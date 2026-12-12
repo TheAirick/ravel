@@ -24,7 +24,8 @@ void main()
     if (contentSize.x > 0.5 && contentSize.y > 0.5
         && v_localPos.x >= 0.0 && v_localPos.y >= 0.0
         && v_localPos.x <= contentSize.x && v_localPos.y <= contentSize.y) {
-        vec2 uv = uvRect.xy + (v_localPos / contentSize) * uvRect.zw;
+        vec2 localNorm = clamp(v_localPos / contentSize, vec2(0.0), vec2(1.0));
+        vec2 uv = uvRect.xy + localNorm * uvRect.zw;
         vec4 texel = texture(tex, uv);
         color = (forceOpaque > 0.5) ? vec4(texel.rgb, 1.0) : texel;
     }

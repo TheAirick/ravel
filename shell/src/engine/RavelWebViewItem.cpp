@@ -747,12 +747,48 @@ void RavelWebViewItem::setViewportLocked(bool locked)
         return;
     m_viewportLocked = locked;
     emit viewportLockedChanged();
-    if (!m_viewportLocked && m_viewportSyncDeferred) {
-        m_viewportSyncDeferred = false;
-        syncViewportGeometry();
+    auto pending = m_resizeCoalescer.setLocked(locked);
+    if (!m_viewportLocked) {
+        if (pending.has_value()) {
+            m_viewportSyncDeferred = false;
+            dispatchViewportResize(*pending);
+        } else if (m_viewportSyncDeferred) {
+            m_viewportSyncDeferred = false;
+            syncViewportGeometry();
+        }
         if ((m_pageSurface && m_pageSurface->is_showing()) || m_presentationMode == QStringLiteral("qt-dmabuf"))
             presentCurrentFrame(false);
     }
+}
+
+void RavelWebViewItem::setResizeThrottleActive(bool active)
+{
+    if (m_resizeThrottleActive == active)
+        return;
+    m_resizeThrottleActive = active;
+    emit resizeThrottleActiveChanged();
+    if (!m_resizeThrottleActive) {
+        m_dragResizeThrottleTimer.stop();
+        syncViewportGeometry();
+    }
+}
+
+void RavelWebViewItem::setEdgeFillColor(QColor const& color)
+{
+    if (!color.isValid())
+        return;
+    QColor const opaque(color.red(), color.green(), color.blue(), 255);
+    if (m_edgeFillColor == opaque)
+        return;
+    m_edgeFillColor = opaque;
+    emit edgeFillColorChanged();
+    if (!m_hasPageBackgroundColor)
+        update();
+}
+
+QColor RavelWebViewItem::effectiveBackgroundColor() const
+{
+    return m_hasPageBackgroundColor ? m_backgroundColor : m_edgeFillColor;
 }
 
 void RavelWebViewItem::setCornerRadius(qreal radius)
@@ -782,7 +818,8 @@ void RavelWebViewItem::syncViewportToSize(qreal logicalWidth, qreal logicalHeigh
     double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     int const pixel_w = std::max(1, static_cast<int>(std::lround(logicalWidth * dpr)));
     int const pixel_h = std::max(1, static_cast<int>(std::lround(logicalHeight * dpr)));
-    m_pageView->update_viewport({ pixel_w, pixel_h }, dpr);
+    if (auto req = m_resizeCoalescer.requestResize({ pixel_w, pixel_h }, dpr, /*forceImmediate=*/true))
+        dispatchViewportResize(*req);
 }
 
 void RavelWebViewItem::setLoadProgress(qreal value)
@@ -816,6 +853,19 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
     setActiveFocusOnTab(true);
+
+    m_resizeWatchdogTimer.setSingleShot(true);
+    m_resizeWatchdogTimer.setInterval(150);
+    QObject::connect(&m_resizeWatchdogTimer, &QTimer::timeout, this, [this]() {
+        if (auto req = m_resizeCoalescer.onWatchdogTimeout())
+            dispatchViewportResize(*req);
+    });
+
+    m_dragResizeThrottleTimer.setSingleShot(true);
+    m_dragResizeThrottleTimer.setInterval(50);
+    QObject::connect(&m_dragResizeThrottleTimer, &QTimer::timeout, this, [this]() {
+        syncViewportGeometry();
+    });
 
     QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool focused) {
         if (m_pageView)
@@ -860,6 +910,9 @@ RavelWebViewItem::~RavelWebViewItem()
 
 void RavelWebViewItem::shutdown()
 {
+    m_resizeWatchdogTimer.stop();
+    m_dragResizeThrottleTimer.stop();
+    m_resizeCoalescer.reset();
     if (m_screenChangedConnection) {
         QObject::disconnect(m_screenChangedConnection);
         m_screenChangedConnection = {};
@@ -1416,6 +1469,8 @@ void RavelWebViewItem::ensurePageView()
         return;
     }
     m_pageView = page_view_or_error.release_value();
+    m_resizeCoalescer.setInitialViewport({ init_w, init_h }, dpr);
+    m_resizeCoalescer.setLocked(m_viewportLocked);
     if (isVisible())
         RavelWebApplication::the().set_active_view(m_pageView.ptr());
 
@@ -1510,7 +1565,12 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_page_background_color_change = [this](Gfx::Color color) {
-        m_backgroundColor = QColor(color.red(), color.green(), color.blue(), color.alpha());
+        if (color.alpha() > 0) {
+            m_backgroundColor = QColor(color.red(), color.green(), color.blue(), 255);
+            m_hasPageBackgroundColor = true;
+        } else {
+            m_hasPageBackgroundColor = false;
+        }
         update();
     };
 
@@ -1666,21 +1726,49 @@ void RavelWebViewItem::setCanGoForward(bool value)
     emit canGoForwardChanged();
 }
 
+void RavelWebViewItem::dispatchViewportResize(ViewportResizeCoalescer::DispatchRequest const& request)
+{
+    if (!m_pageView)
+        return;
+    m_pageView->update_viewport({ request.pixelSize.width(), request.pixelSize.height() }, request.dpr);
+    m_resizeWatchdogTimer.start();
+}
+
+void RavelWebViewItem::flushPendingViewportResizeAfterFrame()
+{
+    m_resizeWatchdogTimer.stop();
+    if (auto req = m_resizeCoalescer.onFrameReady())
+        dispatchViewportResize(*req);
+}
+
 void RavelWebViewItem::syncViewportGeometry()
 {
     if (!m_pageView)
         return;
-    if (m_viewportLocked) {
-        m_viewportSyncDeferred = true;
-        return;
-    }
     if (width() < 2.0 || height() < 2.0)
         return;
 
     double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     int const pixel_w = std::max(1, static_cast<int>(std::lround(width() * dpr)));
     int const pixel_h = std::max(1, static_cast<int>(std::lround(height() * dpr)));
-    m_pageView->update_viewport({ pixel_w, pixel_h }, dpr);
+
+    if (m_viewportLocked) {
+        m_viewportSyncDeferred = true;
+        (void)m_resizeCoalescer.requestResize({ pixel_w, pixel_h }, dpr, false);
+        return;
+    }
+
+    if (m_resizeThrottleActive && m_dragResizeThrottleTimer.isActive()) {
+        if (m_resizeCoalescer.isInFlight())
+            (void)m_resizeCoalescer.requestResize({ pixel_w, pixel_h }, dpr, false);
+        return;
+    }
+
+    if (auto req = m_resizeCoalescer.requestResize({ pixel_w, pixel_h }, dpr, false)) {
+        dispatchViewportResize(*req);
+        if (m_resizeThrottleActive)
+            m_dragResizeThrottleTimer.start();
+    }
 }
 
 void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
@@ -1811,6 +1899,7 @@ void RavelWebViewItem::handleFrameReady()
     if (m_pageView)
         m_pageView->clear_readback_cache();
     presentCurrentFrame(true);
+    flushPendingViewportResizeAfterFrame();
 }
 
 void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
@@ -2071,7 +2160,7 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 rootNode->appendChildNode(rootNode->softwareBgNode);
             }
             rootNode->softwareBgNode->setRect(boundingRect());
-            rootNode->softwareBgNode->setColor(m_backgroundColor);
+            rootNode->softwareBgNode->setColor(effectiveBackgroundColor());
         }
         return rootNode;
     }
@@ -2178,7 +2267,7 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                     boundingRect(),
                     contentSize,
                     uvRect,
-                    m_backgroundColor,
+                    effectiveBackgroundColor(),
                     static_cast<float>(m_cornerRadius),
                     /*forceOpaque=*/true);
                 return rootNode;
@@ -2202,7 +2291,7 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 rootNode->appendChildNode(rootNode->softwareBgNode);
             }
             rootNode->softwareBgNode->setRect(boundingRect());
-            rootNode->softwareBgNode->setColor(m_backgroundColor);
+            rootNode->softwareBgNode->setColor(effectiveBackgroundColor());
 
             QRectF const targetRect(0.0, 0.0, contentSize.width(), contentSize.height());
             if (!rootNode->softwareTexNode) {
@@ -2246,7 +2335,7 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 boundingRect(),
                 contentSize,
                 QRectF(0.0, 0.0, 1.0, 1.0),
-                m_backgroundColor,
+                effectiveBackgroundColor(),
                 static_cast<float>(m_cornerRadius),
                 /*forceOpaque=*/true);
         }
@@ -2268,7 +2357,7 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             rootNode->appendChildNode(rootNode->softwareBgNode);
         }
         rootNode->softwareBgNode->setRect(boundingRect());
-        rootNode->softwareBgNode->setColor(m_backgroundColor);
+        rootNode->softwareBgNode->setColor(effectiveBackgroundColor());
     } else {
         rootNode->clearSoftwareNodes();
     }

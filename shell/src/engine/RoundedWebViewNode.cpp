@@ -130,6 +130,27 @@ float rounded_rect_coverage(float px, float py, float width, float height, float
     return 1.0f - smoothstep(-0.5f * pixel_width, 0.5f * pixel_width, dist);
 }
 
+AnchoredUvSample compute_anchored_uv(
+    float px,
+    float py,
+    float content_width,
+    float content_height,
+    QRectF const& uv_rect)
+{
+    if (content_width <= 0.5f || content_height <= 0.5f
+        || px < 0.0f || py < 0.0f
+        || px > content_width || py > content_height) {
+        return {};
+    }
+    float const nx = std::clamp(px / content_width, 0.0f, 1.0f);
+    float const ny = std::clamp(py / content_height, 0.0f, 1.0f);
+    return AnchoredUvSample {
+        .in_content = true,
+        .u = static_cast<float>(uv_rect.x()) + nx * static_cast<float>(uv_rect.width()),
+        .v = static_cast<float>(uv_rect.y()) + ny * static_cast<float>(uv_rect.height()),
+    };
+}
+
 RoundedWebViewMaterial::RoundedWebViewMaterial()
 {
     setFlag(QSGMaterial::RequiresFullMatrix, true);

@@ -2,6 +2,7 @@
 
 #include "BackingStoreRelease.h"
 #include "DmaBufTextureImporter.h"
+#include "ViewportResizeCoalescer.h"
 
 #include <AK/Function.h>
 #include <AK/NonnullRefPtr.h>
@@ -19,6 +20,7 @@
 #include <QQuickItem>
 #include <QSize>
 #include <QString>
+#include <QTimer>
 
 #include <atomic>
 #include <memory>
@@ -46,6 +48,8 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool usesWaylandSubsurface READ usesWaylandSubsurface NOTIFY usesWaylandSubsurfaceChanged)
     Q_PROPERTY(bool overlayCovered READ overlayCovered WRITE setOverlayCovered NOTIFY overlayCoveredChanged)
     Q_PROPERTY(bool viewportLocked READ viewportLocked WRITE setViewportLocked NOTIFY viewportLockedChanged)
+    Q_PROPERTY(bool resizeThrottleActive READ resizeThrottleActive WRITE setResizeThrottleActive NOTIFY resizeThrottleActiveChanged)
+    Q_PROPERTY(QColor edgeFillColor READ edgeFillColor WRITE setEdgeFillColor NOTIFY edgeFillColorChanged)
     Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
     Q_PROPERTY(QString faviconSource READ faviconSource NOTIFY faviconSourceChanged)
     Q_PROPERTY(QColor themeColor READ themeColor NOTIFY themeColorChanged)
@@ -79,6 +83,10 @@ public:
     void setOverlayCovered(bool covered);
     bool viewportLocked() const { return m_viewportLocked; }
     void setViewportLocked(bool locked);
+    bool resizeThrottleActive() const { return m_resizeThrottleActive; }
+    void setResizeThrottleActive(bool active);
+    QColor edgeFillColor() const { return m_edgeFillColor; }
+    void setEdgeFillColor(QColor const& color);
     qreal cornerRadius() const { return m_cornerRadius; }
     void setCornerRadius(qreal radius);
     u64 qtDmaBufImportCount() const;
@@ -137,6 +145,8 @@ signals:
     void usesWaylandSubsurfaceChanged();
     void overlayCoveredChanged();
     void viewportLockedChanged();
+    void resizeThrottleActiveChanged();
+    void edgeFillColorChanged();
     void cornerRadiusChanged();
     void faviconSourceChanged();
     void themeColorChanged();
@@ -186,6 +196,9 @@ private:
     void presentCurrentFrame(bool hasNewContent);
     void setPresentationMode(QString const& mode);
     void syncViewportGeometry();
+    void dispatchViewportResize(ViewportResizeCoalescer::DispatchRequest const& request);
+    void flushPendingViewportResizeAfterFrame();
+    QColor effectiveBackgroundColor() const;
     void syncWindowConnections(QQuickWindow* window);
     void handleFrameReady();
     void handleParentWindowCommitted();
@@ -282,8 +295,14 @@ private:
     bool m_skipInitialStartPage { false };
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };
+    bool m_resizeThrottleActive { false };
+    ViewportResizeCoalescer m_resizeCoalescer;
+    QTimer m_resizeWatchdogTimer;
+    QTimer m_dragResizeThrottleTimer;
 
+    QColor m_edgeFillColor { QColor(0x11, 0x13, 0x18) };
     QColor m_backgroundColor { QColor(0x11, 0x13, 0x18) };
+    bool m_hasPageBackgroundColor { false };
     QImage m_frameImage;
     double m_frameDevicePixelRatio { 1.0 };
     bool m_frameDirty { false };

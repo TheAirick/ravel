@@ -11,11 +11,24 @@
 
 namespace Ravel {
 
-// Pure SDF rounded-rectangle helpers matching shell/shaders/rounded_webview.frag.
-// Unit-tested directly in ravel-presentation-tests.
+// Pure SDF rounded-rectangle & 1:1 top-left UV anchor helpers matching
+// shell/shaders/rounded_webview.frag. Unit-tested directly in ravel-presentation-tests.
 float clamp_corner_radius(float radius, float width, float height);
 float rounded_rect_sdf(float px, float py, float width, float height, float corner_radius);
 float rounded_rect_coverage(float px, float py, float width, float height, float corner_radius, float dpr = 1.0f);
+
+struct AnchoredUvSample {
+    bool in_content { false };
+    float u { 0.0f };
+    float v { 0.0f };
+};
+
+AnchoredUvSample compute_anchored_uv(
+    float px,
+    float py,
+    float content_width,
+    float content_height,
+    QRectF const& uv_rect = QRectF(0.0, 0.0, 1.0, 1.0));
 
 class RoundedWebViewMaterial final : public QSGMaterial {
 public:
