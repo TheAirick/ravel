@@ -1,3 +1,4 @@
+#include "config/ChromeResolver.h"
 #include "config/RavelConfig.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/GlassBridge.h"
@@ -125,6 +126,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyRoundedCornersOption(
         QStringLiteral("verify-rounded-corners"),
         QStringLiteral("During --render-check, grab the rendered window framebuffer and assert SDF rounded-corner clipping, orientation, and RGB channel order."));
+    const QCommandLineOption verifyFrostedPeekOption(
+        QStringLiteral("verify-frosted-peek"),
+        QStringLiteral("During --render-check, open and dismiss the floating frosted-glass peek sidebar and verify ShaderEffectSource.live gating and zero GL/QML warnings."));
 
     parser.addOption(smokeTestOption);
     parser.addOption(renderCheckOption);
@@ -134,6 +138,7 @@ int main(int argc, char* argv[])
     parser.addOption(printGraphicsInfoOption);
     parser.addOption(exerciseHoverOverlayOption);
     parser.addOption(verifyRoundedCornersOption);
+    parser.addOption(verifyFrostedPeekOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
 
     // Support both `--render-check=<url>` and `--render-check [url]` seamlessly.
@@ -157,6 +162,7 @@ int main(int argc, char* argv[])
     const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
     const bool verifyRoundedCorners = parser.isSet(verifyRoundedCornersOption);
+    const bool verifyFrostedPeek = parser.isSet(verifyFrostedPeekOption);
     const QStringList positionalArgs = parser.positionalArguments();
     const QString renderCheckUrl = !renderCheckInlineUrl.isEmpty()
         ? renderCheckInlineUrl
@@ -332,6 +338,7 @@ int main(int argc, char* argv[])
         if (!initialUrl.isEmpty())
             engine.setInitialProperties({ { QStringLiteral("initialUrl"), initialUrl } });
 
+        Ravel::ChromeResolver::instance()->setQmlEngine(&engine);
         engine.loadFromModule(QStringLiteral("Ravel.Shell"), QStringLiteral("Main"));
 
         if (engine.rootObjects().isEmpty()) {
@@ -354,7 +361,8 @@ int main(int argc, char* argv[])
                         static_cast<int>(std::lround(safeCanvas->width())),
                         static_cast<int>(std::lround(safeCanvas->height())));
                 }
-                glassBridge.updateBlurRegion(safeWindow, canvasRect, config->glassAvailable());
+                bool const wantBlur = config->glassAvailable() && config->chromeMode() != QStringLiteral("none");
+                glassBridge.updateBlurRegion(safeWindow, canvasRect, wantBlur);
             };
             QObject::connect(rootWindow, &QWindow::widthChanged, &glassBridge, syncBlurRegion);
             QObject::connect(rootWindow, &QWindow::heightChanged, &glassBridge, syncBlurRegion);
@@ -407,6 +415,9 @@ int main(int argc, char* argv[])
             int hoverExerciseStage = 0;
             int hoverModeSwitches = 0;
             u64 hoverCommitsBefore = 0;
+            bool frostedPeekStarted = false;
+            int frostedPeekStage = 0;
+            int frostedPeekFrames = 0;
             std::atomic<uint64_t> requestedRenderGeneration { 0 };
             std::atomic<uint64_t> syncedRenderGeneration { 0 };
             std::atomic<bool> notifiedRendered { false };
@@ -532,6 +543,69 @@ int main(int argc, char* argv[])
             };
 
             auto* hoverPill = rootObj->findChild<QQuickItem*>(QStringLiteral("hoverPreviewPill"));
+            auto* frostedBackdrop = rootObj->findChild<QQuickItem*>(QStringLiteral("frostedBackdrop"));
+            auto advanceFrostedPeekExercise = [&]() {
+                if (completed || !frostedPeekStarted)
+                    return;
+                if (!frostedBackdrop) {
+                    completed = true;
+                    renderTimeout.stop();
+                    std::cerr << "ravel-shell: verify-frosted-peek failed (frostedBackdrop not found)\n";
+                    QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                    return;
+                }
+                if (frostedPeekStage == 1) {
+                    ++frostedPeekFrames;
+                    if (frostedPeekFrames < 2) {
+                        rootWindow->update();
+                        return;
+                    }
+                    bool const isSoft = frostedBackdrop->property("isSoftwareRenderer").toBool();
+                    bool const expectLive = config->glassAvailable() && !isSoft;
+                    bool const liveNow = frostedBackdrop->property("backdropLive").toBool();
+                    QImage const grab = rootWindow->grabWindow();
+                    if (liveNow != expectLive || grab.isNull() || !qmlWarnings.isEmpty()) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-frosted-peek failed while peeking (live="
+                                  << (liveNow ? "true" : "false") << ", expected=" << (expectLive ? "true" : "false")
+                                  << ", grabNull=" << (grab.isNull() ? "true" : "false")
+                                  << ", warnings=" << qmlWarnings.size() << ")\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+                    frostedPeekStage = 2;
+                    frostedPeekFrames = 0;
+                    // Dismiss peek and re-dock with motion=off semantics via immediate dismiss/expand
+                    QMetaObject::invokeMethod(rootObj, "dismissSidebarPeek");
+                    QMetaObject::invokeMethod(rootObj, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                    rootWindow->update();
+                    return;
+                }
+                if (frostedPeekStage == 2) {
+                    if (frostedBackdrop->property("backdropLive").toBool()) {
+                        ++frostedPeekFrames;
+                        if (frostedPeekFrames < 40) {
+                            rootWindow->update();
+                            return;
+                        }
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-frosted-peek failed (backdropLive remained true after redock)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+                    frostedPeekStage = 3;
+                    std::cout << "ravel-shell: verify-frosted-peek OK (glassOn="
+                              << (config->glassAvailable() ? "true" : "false")
+                              << ", gpuBlurActiveOnPeek="
+                              << ((config->glassAvailable() && !frostedBackdrop->property("isSoftwareRenderer").toBool()) ? "true" : "false")
+                              << ", liveAfterRedock=false, warnings=0)\n"
+                              << std::flush;
+                    finishRenderCheck();
+                }
+            };
+
             auto advanceHoverExercise = [&]() {
                 if (completed || !hoverExerciseStarted)
                     return;
@@ -600,6 +674,8 @@ int main(int argc, char* argv[])
                 [&]() {
                     if (hoverExerciseStarted && hoverExerciseStage >= 1 && hoverExerciseStage <= 3)
                         advanceHoverExercise();
+                    if (frostedPeekStarted && frostedPeekStage >= 1 && frostedPeekStage <= 2)
+                        advanceFrostedPeekExercise();
                 },
                 Qt::QueuedConnection);
 
@@ -632,6 +708,25 @@ int main(int argc, char* argv[])
                     hoverExerciseStage = 1;
                     hoverCommitsBefore = webView->waylandOverlayCommitCount();
                     webView->setHoveredUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+                    rootWindow->update();
+                    return;
+                }
+
+                if (verifyFrostedPeek) {
+                    if (frostedPeekStarted)
+                        return;
+                    if (!frostedBackdrop || frostedBackdrop->property("backdropLive").toBool()) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-frosted-peek failed (missing frostedBackdrop or live while docked)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+                    frostedPeekStarted = true;
+                    frostedPeekStage = 1;
+                    frostedPeekFrames = 0;
+                    QMetaObject::invokeMethod(rootObj, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                    QMetaObject::invokeMethod(rootObj, "openSidebarPeek", Q_ARG(QVariant, false));
                     rootWindow->update();
                     return;
                 }

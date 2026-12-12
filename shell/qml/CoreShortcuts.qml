@@ -1,0 +1,109 @@
+import QtQuick
+import Ravel.Shell
+
+// Global keyboard shortcuts loaded across ALL chrome modes ("sidebar" and "none", §6.1 & §6.3).
+Item {
+    id: shortcutsRoot
+
+    required property var targetRoot
+    required property var tabManager
+
+    visible: false
+
+    Shortcut {
+        sequences: ["Ctrl+L", "Alt+D"]
+        onActivated: shortcutsRoot.targetRoot.focusUrlBarAndReveal()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+T"
+        onActivated: shortcutsRoot.targetRoot.openNewTabAndFocusUrl()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+W"
+        onActivated: shortcutsRoot.tabManager.closeTab(shortcutsRoot.tabManager.activeTabId)
+    }
+
+    Shortcut {
+        sequence: "Alt+Left"
+        onActivated: shortcutsRoot.tabManager.goBack()
+    }
+
+    Shortcut {
+        sequence: "Alt+Right"
+        onActivated: shortcutsRoot.tabManager.goForward()
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+R", StandardKey.Refresh, "F5"]
+        onActivated: shortcutsRoot.tabManager.reload()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Tab"
+        onActivated: shortcutsRoot.tabManager.cycleNextTab()
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+Shift+Tab", "Ctrl+Backtab"]
+        onActivated: shortcutsRoot.tabManager.cyclePreviousTab()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+G"
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0)
+                shortcutsRoot.tabManager.addTabToNewGroup(shortcutsRoot.tabManager.activeTabId)
+        }
+    }
+
+    Shortcut {
+        sequence: "F2"
+        enabled: shortcutsRoot.targetRoot.canRenameFocusedSidebarGroup()
+        onActivated: shortcutsRoot.targetRoot.renameFocusedSidebarGroup()
+    }
+
+    Shortcut {
+        sequence: RavelConfig.toggleSidebarKey
+        enabled: !shortcutsRoot.targetRoot.isZeroChrome
+        onActivated: shortcutsRoot.targetRoot.setSidebarCollapsedAnimated(!shortcutsRoot.targetRoot.sidebarCollapsed)
+    }
+
+    // Fullscreen toggle (§1.3)
+    Shortcut {
+        sequence: "F11"
+        onActivated: {
+            if (shortcutsRoot.targetRoot.visibility === Window.FullScreen)
+                shortcutsRoot.targetRoot.showNormal()
+            else
+                shortcutsRoot.targetRoot.showFullScreen()
+        }
+    }
+
+    // Workspace / Space switching shortcuts (§4.3)
+    Shortcut {
+        sequence: RavelConfig.workspacePrevKey
+        onActivated: shortcutsRoot.tabManager.previousWorkspace()
+    }
+    Shortcut {
+        sequence: RavelConfig.workspaceNextKey
+        onActivated: shortcutsRoot.tabManager.nextWorkspace()
+    }
+    Shortcut { sequence: "Alt+1"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(0) }
+    Shortcut { sequence: "Alt+2"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(1) }
+    Shortcut { sequence: "Alt+3"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(2) }
+    Shortcut { sequence: "Alt+4"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(3) }
+    Shortcut { sequence: "Alt+5"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(4) }
+    Shortcut { sequence: "Alt+6"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(5) }
+    Shortcut { sequence: "Alt+7"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(6) }
+    Shortcut { sequence: "Alt+8"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(7) }
+    Shortcut { sequence: "Alt+9"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(8) }
+
+    // Escape: cancel active drag, dismiss zero-chrome command bar, or dismiss floating peek
+    Shortcut {
+        sequence: "Escape"
+        enabled: shortcutsRoot.targetRoot.hasEscapeAction()
+        onActivated: shortcutsRoot.targetRoot.handleEscapeAction()
+    }
+}

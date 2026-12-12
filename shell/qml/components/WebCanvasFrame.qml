@@ -11,6 +11,7 @@ Item {
     property int cornerRadius: Theme.canvasRadius
     property bool rimVisible: true
     property bool viewportLocked: false
+    property bool resizeThrottleActive: false
     property bool sidebarPeeking: false
     property bool sidebarHasOpenOverlay: false
 
@@ -52,6 +53,8 @@ Item {
                     skipInitialStartPage: tabSlot.skipStartPage
                     visible: tabSlot.isActive
                     viewportLocked: canvasFrame.viewportLocked
+                    resizeThrottleActive: canvasFrame.resizeThrottleActive
+                    edgeFillColor: Theme.canvasBackdrop
                     cornerRadius: canvasFrame.cornerRadius
                     overlayCovered: (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay) && tabWebView.usesWaylandSubsurface
 

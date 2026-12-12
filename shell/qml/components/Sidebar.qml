@@ -16,6 +16,7 @@ Item {
 
     readonly property bool urlBarFocused: urlPill.editing
     readonly property bool resizing: resizeMouse.pressed
+    readonly property bool collapseSnapPending: resizeMouse.collapseSnapActive
     readonly property bool dragActive: dragState.active
     readonly property bool hasOpenOverlay: sidebarList.hasOpenOverlay
         || essentialsGrid.hasOpenMenu
@@ -398,6 +399,15 @@ Item {
         anchors.topMargin: Theme.sidebarPadTop
         anchors.bottomMargin: Theme.sidebarPadBottom
         spacing: Theme.stackGap
+        opacity: sidebar.collapseSnapPending ? 0.72 : 1.0
+
+        Behavior on opacity {
+            OpacityAnimator {
+                duration: Motion.fast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeOutCurve
+            }
+        }
 
         TopUtilityRow {
             id: utilityRow
@@ -571,6 +581,7 @@ Item {
     // Sidebar resize handle on the canvas-facing edge (§1.4; hidden while floating in peek mode)
     Item {
         id: resizeZone
+        objectName: "sidebarResizeZone"
         visible: !sidebar.peekMode
         width: Theme.resizeHandleWidth
         anchors.top: parent.top
@@ -579,15 +590,25 @@ Item {
         z: 10
 
         Rectangle {
+            id: resizeGrip
+            objectName: "sidebarResizeGrip"
             anchors.centerIn: parent
             width: Theme.resizeGripWidth
             height: Theme.resizeGripHeight
             radius: 1
-            color: Theme.resizeGrip
-            opacity: resizeMouse.pressed ? 1.0 : 0.0
+            color: resizeMouse.collapseSnapActive ? Theme.accent : Theme.resizeGrip
+            opacity: (resizeMouse.containsMouse || resizeMouse.pressed) ? 1.0 : 0.0
 
             Behavior on opacity {
                 OpacityAnimator {
+                    duration: Motion.fast
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+
+            Behavior on color {
+                ColorAnimation {
                     duration: Motion.fast
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.easeOutCurve
@@ -597,14 +618,18 @@ Item {
 
         MouseArea {
             id: resizeMouse
+            objectName: "sidebarResizeMouse"
             anchors.fill: parent
+            hoverEnabled: true
             cursorShape: Qt.SplitHCursor
             property real startGlobalX: 0
             property int startWidth: Theme.sidebarDefaultWidth
+            property bool collapseSnapActive: false
 
             onPressed: function(mouse) {
                 startGlobalX = mapToGlobal(mouse.x, mouse.y).x
                 startWidth = Math.round(sidebar.width)
+                collapseSnapActive = false
             }
 
             onPositionChanged: function(mouse) {
@@ -613,18 +638,38 @@ Item {
                 var currentGlobalX = mapToGlobal(mouse.x, mouse.y).x
                 var delta = sidebar.isRightSide ? (startGlobalX - currentGlobalX) : (currentGlobalX - startGlobalX)
                 var proposed = Math.round(startWidth + delta)
-                var clamped = Math.max(Theme.sidebarMinWidth, Math.min(sidebar.maxAllowedWidth, proposed))
+                if (proposed < Theme.sidebarCollapseSnap) {
+                    collapseSnapActive = true
+                    return
+                }
+                collapseSnapActive = false
+                var upper = Math.max(Theme.sidebarMinWidth, sidebar.maxAllowedWidth)
+                var clamped = Math.max(Theme.sidebarMinWidth, Math.min(upper, proposed))
                 sidebar.resizeWidthRequested(clamped)
             }
 
             onReleased: function(mouse) {
                 var currentGlobalX = mapToGlobal(mouse.x, mouse.y).x
                 var delta = sidebar.isRightSide ? (startGlobalX - currentGlobalX) : (currentGlobalX - startGlobalX)
-                if (startWidth + delta < Theme.sidebarCollapseSnap)
+                var shouldCollapse = collapseSnapActive || (startWidth + delta < Theme.sidebarCollapseSnap)
+                collapseSnapActive = false
+                if (shouldCollapse) {
+                    // Restore last valid pre-drag width so re-expanding returns to a good width (§1.4).
+                    var upper = Math.max(Theme.sidebarMinWidth, sidebar.maxAllowedWidth)
+                    var preserved = Math.max(Theme.sidebarMinWidth, Math.min(upper, startWidth))
+                    sidebar.resizeWidthRequested(preserved)
                     sidebar.toggleCollapsed()
+                }
             }
 
-            onDoubleClicked: sidebar.resetWidthRequested()
+            onCanceled: {
+                collapseSnapActive = false
+            }
+
+            onDoubleClicked: {
+                collapseSnapActive = false
+                sidebar.resetWidthRequested()
+            }
         }
     }
 }

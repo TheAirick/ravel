@@ -160,6 +160,7 @@ qt6_add_shaders(ravel-shaders "ravel_effect_shaders"
     GLSL "100es,300es,150,120"
     FILES
         shaders/fade_right.frag
+        shaders/frosted_backdrop.frag
         shaders/tile.frag
 )
 target_link_libraries(ravel-shaders PRIVATE Qt6::Core Qt6::Gui Qt6::Quick)
@@ -181,14 +182,21 @@ set_source_files_properties(qml/Main.qml
         QT_RESOURCE_ALIAS Main.qml
 )
 
+set_source_files_properties(qml/CoreShortcuts.qml
+    PROPERTIES
+        QT_RESOURCE_ALIAS CoreShortcuts.qml
+)
+
 foreach(_comp
     ArchiveDrawer.qml
     ArchiveNoticeRow.qml
     BottomStrip.qml
+    ChromeHost.qml
     DragGhost.qml
     EssentialTile.qml
     EssentialsGrid.qml
     FadeText.qml
+    FrostedBackdrop.qml
     IconButton.qml
     LoadingLine.qml
     NewTabRow.qml
@@ -201,10 +209,12 @@ foreach(_comp
     TabGroupSection.qml
     TabRow.qml
     TileSurface.qml
+    ToastBanner.qml
     TopUtilityRow.qml
     UrlPill.qml
     WebCanvasFrame.qml
     WindowControls.qml
+    ZeroChromeCommandBar.qml
 )
     set_source_files_properties("qml/components/${_comp}"
         PROPERTIES
@@ -232,6 +242,7 @@ qt_add_executable(ravel-shell
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
     src/engine/StringUtils.h
+    src/engine/ViewportResizeCoalescer.h
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
@@ -242,6 +253,8 @@ qt_add_qml_module(ravel-shell
     URI Ravel.Shell
     VERSION 1.0
     SOURCES
+        src/config/ChromeResolver.h
+        src/config/ChromeResolver.cpp
         src/config/RavelConfig.h
         src/config/RavelConfig.cpp
         src/engine/RavelWebViewItem.h
@@ -257,14 +270,17 @@ qt_add_qml_module(ravel-shell
     QML_FILES
         qml/Theme.qml
         qml/Motion.qml
+        qml/CoreShortcuts.qml
         qml/Main.qml
         qml/components/ArchiveDrawer.qml
         qml/components/ArchiveNoticeRow.qml
         qml/components/BottomStrip.qml
+        qml/components/ChromeHost.qml
         qml/components/DragGhost.qml
         qml/components/EssentialTile.qml
         qml/components/EssentialsGrid.qml
         qml/components/FadeText.qml
+        qml/components/FrostedBackdrop.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
         qml/components/NewTabRow.qml
@@ -277,10 +293,12 @@ qt_add_qml_module(ravel-shell
         qml/components/TabGroupSection.qml
         qml/components/TabRow.qml
         qml/components/TileSurface.qml
+        qml/components/ToastBanner.qml
         qml/components/TopUtilityRow.qml
         qml/components/UrlPill.qml
         qml/components/WebCanvasFrame.qml
         qml/components/WindowControls.qml
+        qml/components/ZeroChromeCommandBar.qml
 )
 
 target_include_directories(ravel-shell PRIVATE
@@ -356,6 +374,8 @@ add_test(NAME ravel-url-tests COMMAND ravel-url-tests)
 
 add_executable(ravel-presentation-tests
     tests/test_wayland_presentation.cpp
+    src/config/ChromeResolver.h
+    src/config/ChromeResolver.cpp
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
     src/engine/BackingStoreRelease.h
@@ -375,6 +395,7 @@ add_executable(ravel-presentation-tests
     src/engine/RavelWebViewItem.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
+    src/engine/ViewportResizeCoalescer.h
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
@@ -445,6 +466,8 @@ add_test(NAME ravel-presentation-tests COMMAND ravel-presentation-tests)
 
 add_executable(ravel-tabmodel-tests
     tests/test_tab_model.cpp
+    src/config/ChromeResolver.h
+    src/config/ChromeResolver.cpp
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
     src/engine/BackingStoreRelease.h
@@ -464,6 +487,7 @@ add_executable(ravel-tabmodel-tests
     src/engine/RavelWebViewItem.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
+    src/engine/ViewportResizeCoalescer.h
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h

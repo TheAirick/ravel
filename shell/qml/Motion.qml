@@ -27,6 +27,8 @@ QtObject {
     readonly property int pressUp: ms(120)
     readonly property int sidebarCollapse: ms(220)
     readonly property int sidebarExpand: ms(260)
+    readonly property int peekIn: ms(200)
+    readonly property int peekOut: ms(160)
     readonly property int loadingSimulate: ms(3000)
     readonly property int loadingFinish: ms(120)
     readonly property int loadingFade: ms(240)
