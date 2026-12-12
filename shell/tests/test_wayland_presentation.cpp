@@ -1,3 +1,4 @@
+#include "config/ChromeResolver.h"
 #include "config/RavelConfig.h"
 #include "engine/BackingStoreRelease.h"
 #include "engine/DmaBufTextureImporter.h"
@@ -5,6 +6,7 @@
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/RoundedWebViewNode.h"
+#include "engine/ViewportResizeCoalescer.h"
 #include "engine/WaylandGpu.h"
 #include "model/EssentialsModel.h"
 #include "model/SidebarListModel.h"
@@ -12,8 +14,10 @@
 #include "model/WorkspacesModel.h"
 
 #include <QDateTime>
+#include <QFile>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QTemporaryDir>
 
 #include <AK/Array.h>
 #include <AK/NonnullRefPtr.h>
@@ -532,6 +536,11 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::EssentialsModel>("Ravel.Shell", 1, 0, "EssentialsModel");
         qmlRegisterType<Ravel::WorkspacesModel>("Ravel.Shell", 1, 0, "WorkspacesModel");
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RavelConfig", Ravel::RavelConfig::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "Chrome", Ravel::ChromeResolver::instance());
+        QTemporaryDir cleanChromeDir;
+        Ravel::ChromeResolver::instance()->setBuiltinBaseUrlForTesting(
+            QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/")));
+        Ravel::ChromeResolver::instance()->setOverrideDirForTesting(cleanChromeDir.path(), false);
         qmlRegisterSingletonType(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Theme.qml")),
             "Ravel.Shell",
@@ -544,14 +553,22 @@ void test_hover_overlay_and_qml_policy()
             1,
             0,
             "Motion");
+        qmlRegisterType(
+            QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/CoreShortcuts.qml")),
+            "Ravel.Shell",
+            1,
+            0,
+            "CoreShortcuts");
         for (char const* comp : {
                  "ArchiveDrawer",
                  "ArchiveNoticeRow",
                  "BottomStrip",
+                 "ChromeHost",
                  "DragGhost",
                  "EssentialTile",
                  "EssentialsGrid",
                  "FadeText",
+                 "FrostedBackdrop",
                  "IconButton",
                  "LoadingLine",
                  "NewTabRow",
@@ -564,10 +581,12 @@ void test_hover_overlay_and_qml_policy()
                  "TabGroupSection",
                  "TabRow",
                  "TileSurface",
+                 "ToastBanner",
                  "TopUtilityRow",
                  "UrlPill",
                  "WebCanvasFrame",
                  "WindowControls",
+                 "ZeroChromeCommandBar",
              }) {
             qmlRegisterType(
                 QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/") + QString::fromLatin1(comp) + QStringLiteral(".qml")),
@@ -578,6 +597,7 @@ void test_hover_overlay_and_qml_policy()
         }
 
         QQmlApplicationEngine engine;
+        Ravel::ChromeResolver::instance()->setQmlEngine(&engine);
         QList<QQmlError> warnings;
         QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app, [&](QList<QQmlError> const& list) {
             for (auto const& w : list)
@@ -1156,6 +1176,222 @@ void test_hover_overlay_and_qml_policy()
                         // Clean up back to docked state.
                         QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
                         QCoreApplication::processEvents();
+
+                        // 7. RAV-28: Frosted peek backdrop gating, smooth motion completion,
+                        //    sidebar drag-resize (< 180px collapse snap & double-click reset),
+                        //    Tier 2 broken-override error toast, and Tier 3 Zero-Chrome + Command Bar!
+                        {
+                            // 7a. Frosted peek backdrop `live` gating
+                            auto* frostedBackdrop = root->findChild<QQuickItem*>(QStringLiteral("frostedBackdrop"));
+                            check(frostedBackdrop != nullptr
+                                    && !frostedBackdrop->property("backdropLive").toBool()
+                                    && !frostedBackdrop->isVisible(),
+                                "RAV-28: FrostedBackdrop is inactive with live == false while docked");
+
+                            QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                            QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                            QCoreApplication::processEvents();
+                            check(frostedBackdrop != nullptr
+                                    && frostedBackdrop->isVisible()
+                                    && frostedBackdrop->property("isSoftwareRenderer").toBool()
+                                    && !frostedBackdrop->property("backdropLive").toBool(),
+                                "RAV-28: FrostedBackdrop activates opaque software fallback cleanly with 0 warnings in offscreen peek mode");
+
+                            QMetaObject::invokeMethod(root, "dismissSidebarPeek");
+                            QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                            QCoreApplication::processEvents();
+                            check(frostedBackdrop != nullptr && !frostedBackdrop->isVisible()
+                                    && !frostedBackdrop->property("backdropLive").toBool(),
+                                "RAV-28: FrostedBackdrop deactivates cleanly on return to docked mode");
+
+                            // 7b. Smooth sidebar collapse/expand, peek slide-in/slide-out, and pin-from-peek completion with motion enabled
+                            Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
+                            QCoreApplication::processEvents();
+
+                            QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                            check(wait_until([&]() {
+                                      return root->property("sidebarCollapsed").toBool()
+                                          && !root->property("canvasAnimating").toBool()
+                                          && !sidebarContainer->isVisible();
+                                  },
+                                      1500),
+                                "RAV-28: animated docked sidebar collapse settles cleanly to hidden");
+
+                            QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                            check(wait_until([&]() {
+                                      return root->property("sidebarPeeking").toBool()
+                                          && root->property("peekSurfaceVisible").toBool()
+                                          && sidebarContainer->isVisible()
+                                          && std::abs(sidebarContainer->x() - 6.0) < 1.0;
+                                  },
+                                      1500),
+                                "RAV-28: animated floating peek slide-in settles smoothly at x = 6");
+
+                            QMetaObject::invokeMethod(root, "dismissSidebarPeek");
+                            check(wait_until([&]() {
+                                      return !root->property("sidebarPeeking").toBool()
+                                          && !root->property("peekSurfaceVisible").toBool()
+                                          && !sidebarContainer->isVisible();
+                                  },
+                                      1500),
+                                "RAV-28: animated floating peek slide-out settles and clears peekSurfaceVisible");
+
+                            // Pin from peek -> docked smoothly without blink
+                            QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                            wait_until([&]() { return std::abs(sidebarContainer->x() - 6.0) < 1.0; }, 1500);
+                            QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                            check(wait_until([&]() {
+                                      return !root->property("sidebarCollapsed").toBool()
+                                          && !root->property("sidebarPeeking").toBool()
+                                          && !root->property("peekSurfaceVisible").toBool()
+                                          && !root->property("canvasAnimating").toBool()
+                                          && std::abs(sidebarContainer->x() - 0.0) < 1.0;
+                                  },
+                                      1500),
+                                "RAV-28: pinning from peek -> docked glides seamlessly to x = 0 and clears peekSurfaceVisible");
+
+                            // Return to motion=off for deterministic drag-resize & zero-chrome assertions
+                            Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
+                            QCoreApplication::processEvents();
+
+                            // 7c. Sidebar drag-resize, double-click reset, and < 180px collapse snap preserving width (§1.4)
+                            auto* resizeMouse = root->findChild<QQuickItem*>(QStringLiteral("sidebarResizeMouse"));
+                            check(resizeMouse != nullptr, "RAV-28: Sidebar exposes sidebarResizeMouse handle");
+                            if (resizeMouse) {
+                                int const initialW = root->property("sidebarWidth").toInt();
+                                QPointF const handleCenter = resizeMouse->mapToScene(QPointF(resizeMouse->width() * 0.5, resizeMouse->height() * 0.5));
+                                QPointF const widerScene(handleCenter.x() + 42.0, handleCenter.y());
+
+                                QMouseEvent pDrag(QEvent::MouseButtonPress, handleCenter, rootWindow->mapToGlobal(handleCenter), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &pDrag);
+                                QCoreApplication::processEvents();
+                                QMouseEvent mDrag(QEvent::MouseMove, widerScene, rootWindow->mapToGlobal(widerScene), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &mDrag);
+                                QCoreApplication::processEvents();
+                                QMouseEvent rDrag(QEvent::MouseButtonRelease, widerScene, rootWindow->mapToGlobal(widerScene), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &rDrag);
+                                QCoreApplication::processEvents();
+                                check(root->property("sidebarWidth").toInt() == initialW + 42,
+                                    "RAV-28: dragging sidebar resize handle updates sidebarWidth smoothly");
+
+                                // Double-click resets to density default (308)
+                                QPointF const newCenter = resizeMouse->mapToScene(QPointF(resizeMouse->width() * 0.5, resizeMouse->height() * 0.5));
+                                QPointF const newGlobal = rootWindow->mapToGlobal(newCenter);
+                                QMouseEvent c1Press(QEvent::MouseButtonPress, newCenter, newGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &c1Press);
+                                QMouseEvent c1Rel(QEvent::MouseButtonRelease, newCenter, newGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &c1Rel);
+                                QMouseEvent c2Press(QEvent::MouseButtonPress, newCenter, newGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &c2Press);
+                                QMouseEvent dblEv(QEvent::MouseButtonDblClick, newCenter, newGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &dblEv);
+                                QMouseEvent c2Rel(QEvent::MouseButtonRelease, newCenter, newGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &c2Rel);
+                                QCoreApplication::processEvents();
+                                check(root->property("sidebarWidth").toInt() == 308,
+                                    "RAV-28: double-clicking resize handle resets sidebarWidth to density default (308)");
+
+                                // Drag narrower than 180px triggers collapse snap cue and collapses on release while preserving 308px width!
+                                QPointF const resetCenter = resizeMouse->mapToScene(QPointF(resizeMouse->width() * 0.5, resizeMouse->height() * 0.5));
+                                QPointF const snapScene(resetCenter.x() - 160.0, resetCenter.y());
+                                QMouseEvent pSnap(QEvent::MouseButtonPress, resetCenter, rootWindow->mapToGlobal(resetCenter), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &pSnap);
+                                QCoreApplication::processEvents();
+                                QMouseEvent mSnap(QEvent::MouseMove, snapScene, rootWindow->mapToGlobal(snapScene), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &mSnap);
+                                QCoreApplication::processEvents();
+                                check(sidebarItem->property("collapseSnapPending").toBool(),
+                                    "RAV-28: dragging sidebar narrower than 180px activates collapse snap cue");
+                                QMouseEvent rSnap(QEvent::MouseButtonRelease, snapScene, rootWindow->mapToGlobal(snapScene), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &rSnap);
+                                QCoreApplication::processEvents();
+                                check(root->property("sidebarCollapsed").toBool()
+                                        && root->property("sidebarWidth").toInt() == 308,
+                                    "RAV-28: releasing below 180px collapses sidebar while preserving pre-drag width (308)");
+
+                                // Re-expand back to docked
+                                QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                                QCoreApplication::processEvents();
+                            }
+
+                            // 7d. Tier 2 broken custom QML override shows fallback toast banner and keeps browser alive
+                            {
+                                QString const brokenSidebar = cleanChromeDir.filePath(QStringLiteral("Sidebar.qml"));
+                                {
+                                    QFile f(brokenSidebar);
+                                    if (f.open(QIODevice::WriteOnly | QIODevice::Text))
+                                        f.write("import QtQuick\nItem {\n    broken syntax here !!!\n}\n");
+                                }
+                                Ravel::ChromeResolver::instance()->reload();
+                                QCoreApplication::processEvents();
+                                auto* toast = root->findChild<QQuickItem*>(QStringLiteral("chromeToastBanner"));
+                                auto* toastText = root->findChild<QQuickItem*>(QStringLiteral("chromeToastText"));
+                                auto* restoredSidebar = root->findChild<QQuickItem*>(QStringLiteral("sidebar"));
+                                check(toast != nullptr && toast->property("showing").toBool()
+                                        && toastText != nullptr
+                                        && toastText->property("text").toString().contains(QStringLiteral("Custom chrome: Sidebar.qml:"))
+                                        && restoredSidebar != nullptr,
+                                    "RAV-28: broken custom Sidebar.qml shows dark-glass error toast and falls back to built-in Sidebar");
+                                if (toast)
+                                    QMetaObject::invokeMethod(toast, "dismiss");
+                                QFile::remove(brokenSidebar);
+                                Ravel::ChromeResolver::instance()->reload();
+                                QCoreApplication::processEvents();
+                            }
+
+                            // 7e. Tier 3 Zero-Chrome (`[chrome] mode = "none"`) + Transient Command Bar (§6.3)
+                            {
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                    QStringLiteral("[chrome]\nmode = \"none\"\n[zero_chrome]\ncommand_bar = true\n[motion]\nmode = \"off\"\n"));
+                                QCoreApplication::processEvents();
+
+                                auto* sidebarLoader = root->findChild<QQuickItem*>(QStringLiteral("sidebarLoader"));
+                                auto* cmdBar = root->findChild<QQuickItem*>(QStringLiteral("zeroChromeCommandBar"));
+                                auto* cmdCard = root->findChild<QQuickItem*>(QStringLiteral("zeroChromeCommandCard"));
+                                check(root->property("isZeroChrome").toBool()
+                                        && webCanvas->property("inset").toInt() == 0
+                                        && webCanvas->property("cornerRadius").toInt() == 0
+                                        && !webCanvas->property("rimVisible").toBool()
+                                        && std::abs(webCanvas->x()) < 0.5
+                                        && std::abs(webCanvas->y()) < 0.5
+                                        && std::abs(webCanvas->width() - static_cast<qreal>(rootWindow->width())) < 0.5
+                                        && std::abs(webCanvas->height() - static_cast<qreal>(rootWindow->height())) < 0.5
+                                        && sidebarLoader != nullptr && !sidebarLoader->property("active").toBool()
+                                        && !hotZone->isVisible(),
+                                    "RAV-28: Zero-Chrome renders full-bleed WebCanvasFrame (inset=0, radius=0, no rim) with Sidebar unloaded");
+
+                                // Ctrl+L opens 560px transient command bar centered 12px from top
+                                QMetaObject::invokeMethod(root, "focusUrlBarAndReveal");
+                                QCoreApplication::processEvents();
+                                check(cmdBar != nullptr && cmdBar->property("open").toBool()
+                                        && cmdCard != nullptr
+                                        && std::abs(cmdCard->width() - 560.0) < 0.5
+                                        && std::abs(cmdCard->y() - 12.0) < 0.5,
+                                    "RAV-28: Ctrl+L in Zero-Chrome opens 560px command bar 12px from top");
+
+                                // Esc dismisses command bar cleanly
+                                QMetaObject::invokeMethod(root, "handleEscapeAction");
+                                QCoreApplication::processEvents();
+                                check(cmdBar != nullptr && !cmdBar->property("open").toBool(),
+                                    "RAV-28: Esc dismisses Zero-Chrome command bar immediately");
+
+                                // command_bar = false suppresses Ctrl+L command bar
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                    QStringLiteral("[chrome]\nmode = \"none\"\n[zero_chrome]\ncommand_bar = false\n[motion]\nmode = \"off\"\n"));
+                                QCoreApplication::processEvents();
+                                QMetaObject::invokeMethod(root, "focusUrlBarAndReveal");
+                                QCoreApplication::processEvents();
+                                check(cmdBar != nullptr && !cmdBar->property("open").toBool(),
+                                    "RAV-28: [zero_chrome] command_bar = false suppresses Ctrl+L command bar");
+
+                                // Restore sidebar mode cleanly and confirm 0 QML warnings across entire RAV-28 suite!
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                    QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
+                                QCoreApplication::processEvents();
+                                check(warnings.isEmpty(),
+                                    "RAV-28: FrostedBackdrop, animations, drag-resize, ChromeResolver fallback, and Zero-Chrome emit 0 QML warnings");
+                            }
+                        }
                     }
                 }
 
@@ -1171,6 +1407,95 @@ void test_hover_overlay_and_qml_policy()
     }
 }
 
+void test_resize_coalescer_and_uv_anchoring()
+{
+    // 1. 1-in-flight resize coalescing: rapid burst of 20 size updates sends size #1 immediately,
+    //    coalesces #2..#19, and dispatches #20 the instant frame #1 arrives.
+    {
+        Ravel::ViewportResizeCoalescer coalescer;
+        coalescer.setInitialViewport(QSize(1280, 800), 1.0);
+
+        int dispatchCount = 0;
+        QSize lastDispatched;
+
+        for (int i = 1; i <= 20; ++i) {
+            auto req = coalescer.requestResize(QSize(1280 + i, 800), 1.0);
+            if (req.has_value()) {
+                ++dispatchCount;
+                lastDispatched = req->pixelSize;
+            }
+        }
+        check(dispatchCount == 1
+                && lastDispatched == QSize(1281, 800)
+                && coalescer.isInFlight()
+                && coalescer.hasPending()
+                && coalescer.pendingSize() == QSize(1300, 800),
+            "ViewportResizeCoalescer sends #1 immediately and coalesces #2..#20 into single pending latest size");
+
+        auto flushed = coalescer.onFrameReady();
+        check(flushed.has_value() && flushed->pixelSize == QSize(1300, 800) && coalescer.isInFlight() && !coalescer.hasPending(),
+            "ViewportResizeCoalescer dispatches final size #20 immediately when frame #1 arrives");
+
+        auto afterFinal = coalescer.onFrameReady();
+        check(!afterFinal.has_value() && !coalescer.isInFlight() && !coalescer.hasPending(),
+            "ViewportResizeCoalescer settles idle after final frame returns");
+
+        // Watchdog timeout recovers cleanly if Ladybird coalesces/drops a frame
+        auto reqA = coalescer.requestResize(QSize(1400, 900), 1.0);
+        auto reqB = coalescer.requestResize(QSize(1450, 920), 1.0);
+        check(reqA.has_value() && !reqB.has_value() && coalescer.hasPending(),
+            "ViewportResizeCoalescer queues second resize while first is in flight");
+        auto recovered = coalescer.onWatchdogTimeout();
+        check(recovered.has_value() && recovered->pixelSize == QSize(1450, 920),
+            "ViewportResizeCoalescer watchdog flushes pending resize if frame callback never arrives");
+        (void)coalescer.onFrameReady();
+
+        // Viewport lock (resize-once animation policy) defers resizes until unlock, while forceImmediate bypasses lock
+        (void)coalescer.setLocked(true);
+        auto deferred = coalescer.requestResize(QSize(1100, 920), 1.0);
+        check(!deferred.has_value() && coalescer.hasPending(),
+            "ViewportResizeCoalescer defers resize while viewportLocked is true");
+        auto unlocked = coalescer.setLocked(false);
+        check(unlocked.has_value() && unlocked->pixelSize == QSize(1100, 920),
+            "ViewportResizeCoalescer flushes deferred resize immediately on unlock");
+        (void)coalescer.onFrameReady();
+
+        (void)coalescer.setLocked(true);
+        auto forced = coalescer.requestResize(QSize(1268, 920), 1.0, /*forceImmediate=*/true);
+        check(forced.has_value() && forced->pixelSize == QSize(1268, 920),
+            "ViewportResizeCoalescer forceImmediate dispatches collapse-start resize while locked");
+    }
+
+    // 2. 1:1 top-left UV anchoring math (steady state, growing, shrinking, padded dma-buf)
+    {
+        // Steady state: itemSize == contentSize == 1000x700
+        auto const sMid = Ravel::compute_anchored_uv(500.0f, 350.0f, 1000.0f, 700.0f);
+        check(sMid.in_content && std::abs(sMid.u - 0.5f) < 0.0001f && std::abs(sMid.v - 0.5f) < 0.0001f,
+            "compute_anchored_uv maps steady-state center to (0.5, 0.5)");
+
+        // Growing (item 1200x800 > content 1000x700): top-left maps 1:1 with zero stretch; exposed edges return in_content=false
+        auto const gInside = Ravel::compute_anchored_uv(500.0f, 350.0f, 1000.0f, 700.0f);
+        auto const gRightEdge = Ravel::compute_anchored_uv(1100.0f, 350.0f, 1000.0f, 700.0f);
+        auto const gBottomEdge = Ravel::compute_anchored_uv(500.0f, 750.0f, 1000.0f, 700.0f);
+        check(gInside.in_content && std::abs(gInside.u - 0.5f) < 0.0001f && std::abs(gInside.v - 0.5f) < 0.0001f
+                && !gRightEdge.in_content && !gBottomEdge.in_content,
+            "compute_anchored_uv anchors growing canvas 1:1 from top-left and fills newly exposed edges");
+
+        // Shrinking (item 800x600 < content 1000x700): maps 1:1 (cropping right/bottom with zero squishing!)
+        auto const shCorner = Ravel::compute_anchored_uv(800.0f, 600.0f, 1000.0f, 700.0f);
+        check(shCorner.in_content
+                && std::abs(shCorner.u - 0.8f) < 0.0001f
+                && std::abs(shCorner.v - (600.0f / 700.0f)) < 0.0001f,
+            "compute_anchored_uv crops shrinking canvas 1:1 from top-left without stretching");
+
+        // Padded dma-buf uvRect (frame 960x640 inside 1280x800 buffer)
+        QRectF const paddedUv(0.0, 0.0, 0.75, 0.8);
+        auto const padEnd = Ravel::compute_anchored_uv(960.0f, 640.0f, 960.0f, 640.0f, paddedUv);
+        check(padEnd.in_content && std::abs(padEnd.u - 0.75f) < 0.0001f && std::abs(padEnd.v - 0.8f) < 0.0001f,
+            "compute_anchored_uv respects padded dma-buf uvRect bounds cleanly");
+    }
+}
+
 }
 
 int main()
@@ -1179,6 +1504,7 @@ int main()
     test_opaque_drm_formats();
     test_backing_store_release_lease();
     test_rounded_rect_sdf_and_dmabuf_importer_helpers();
+    test_resize_coalescer_and_uv_anchoring();
     test_off_wayland_and_zero_telemetry();
     test_hover_overlay_and_qml_policy();
 

@@ -1,3 +1,4 @@
+#include "config/ChromeResolver.h"
 #include "config/RavelConfig.h"
 #include "engine/FaviconPalette.h"
 #include "engine/GlassBridge.h"
@@ -8,12 +9,16 @@
 #include "model/WorkspacesModel.h"
 
 #include <QBuffer>
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
+#include <QQmlEngine>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QVector>
 
 #include <cmath>
@@ -485,6 +490,7 @@ void test_ravel_config_defaults_and_toml_loading()
     check(cfg.windowInset() == 6, "RavelConfig default windowInset is 6");
     check(cfg.windowRadius() == 10, "RavelConfig default windowRadius is 10");
     check(cfg.motionMode() == QStringLiteral("full"), "RavelConfig default motionMode is full");
+    check(cfg.zeroChromeCommandBar(), "RavelConfig default zeroChromeCommandBar is true");
 
     // Parse full TOML strings including hex colors with '#' inside quotes.
     QString const configToml = QStringLiteral(R"TOML(
@@ -576,6 +582,7 @@ family = "Inter Variable"
     cfg.loadFromPaths(fixturesDir + QStringLiteral("/config-valid.toml"), QString(), false);
     check(cfg.lastConfigValid(), "shared config-valid.toml passes RavelConfig validation");
     check(cfg.chromeMode() == QStringLiteral("sidebar"), "shared fixture parses [chrome] mode");
+    check(!cfg.zeroChromeCommandBar(), "shared fixture parses [zero_chrome] command_bar = false");
     check(cfg.sidebarSide() == QStringLiteral("right"), "shared fixture parses [sidebar] side");
     check(cfg.sidebarWidth() == 290, "shared fixture parses [sidebar] width");
     check(cfg.sidebarCollapsed(), "shared fixture parses [sidebar] collapsed");
@@ -634,6 +641,23 @@ family = "Inter Variable"
         "RavelConfig rejects uppercase window.glass enum Off");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"2h\"\n")),
         "RavelConfig rejects unsupported tabs.archive_after value");
+
+    // RAV-28: [zero_chrome] command_bar strict lowercase parity with Rust ravel-ipc
+    check(cfg.loadFromTomlStrings(QStringLiteral("[chrome]\nmode = \"none\"\n[zero_chrome]\ncommand_bar = false\n"))
+            && cfg.chromeMode() == QStringLiteral("none")
+            && !cfg.zeroChromeCommandBar(),
+        "RavelConfig accepts [zero_chrome] command_bar = false");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\ncommand_bar = true\n"))
+            && cfg.zeroChromeCommandBar(),
+        "RavelConfig accepts [zero_chrome] command_bar = true");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[Zero_Chrome]\ncommand_bar = false\n")),
+        "RavelConfig rejects uppercase section [Zero_Chrome]");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\nCommand_Bar = false\n")),
+        "RavelConfig rejects uppercase key Command_Bar");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\ncommand_bar = TRUE\n")),
+        "RavelConfig rejects uppercase boolean TRUE in [zero_chrome]");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\nunknown_key = true\n")),
+        "RavelConfig rejects unknown key in [zero_chrome]");
 }
 
 void test_glass_bridge_policies()
@@ -1146,6 +1170,96 @@ void test_auto_archive()
         "archive_after = 'never' disables auto-archiving completely");
 }
 
+void test_chrome_resolver()
+{
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "ChromeResolver: QTemporaryDir created");
+    if (!tempDir.isValid())
+        return;
+
+    QQmlEngine engine;
+    Ravel::ChromeResolver resolver(false);
+    resolver.setQmlEngine(&engine);
+    resolver.setOverrideDirForTesting(tempDir.path(), /*watch=*/true);
+
+    QStringList receivedErrors;
+    int reloadCount = 0;
+    QObject::connect(&resolver, &Ravel::ChromeResolver::errorOccurred, &resolver, [&](QString const& msg) {
+        receivedErrors.append(msg);
+    });
+    QObject::connect(&resolver, &Ravel::ChromeResolver::chromeReloaded, &resolver, [&]() {
+        ++reloadCount;
+    });
+
+    // 1. Default resolution with no override file returns built-in qrc:/ URL.
+    QUrl const defaultUrl = resolver.resolveComponent(QStringLiteral("UrlPill"));
+    check(defaultUrl == QUrl(QStringLiteral("qrc:/qt/qml/Ravel/Shell/components/UrlPill.qml"))
+            && !resolver.hasValidOverride(QStringLiteral("UrlPill"))
+            && receivedErrors.isEmpty(),
+        "ChromeResolver resolves missing override to built-in qrc:/ component cleanly");
+
+    check(resolver.resolveComponent(QStringLiteral("UnknownSlot")).isEmpty(),
+        "ChromeResolver rejects unsupported slot names");
+
+    // 2. Valid custom QML override resolves to local file URL with zero errors.
+    QString const validOverridePath = tempDir.filePath(QStringLiteral("UrlPill.qml"));
+    {
+        QFile f(validOverridePath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Text))
+            f.write("import QtQuick\nItem { property string url: \"\" }\n");
+    }
+    int const genBeforeValid = resolver.reloadGeneration();
+    int const slotGenBefore = resolver.slotGeneration(QStringLiteral("UrlPill"));
+    int const canvasGenBefore = resolver.slotGeneration(QStringLiteral("WebCanvasFrame"));
+    resolver.reload();
+
+    QUrl const validResolved = resolver.resolveComponent(QStringLiteral("UrlPill"));
+    check(validResolved.isLocalFile()
+            && validResolved.toLocalFile() == validOverridePath
+            && resolver.hasValidOverride(QStringLiteral("UrlPill"))
+            && receivedErrors.isEmpty(),
+        "ChromeResolver resolves valid custom QML override to user file URL");
+    check(resolver.reloadGeneration() == genBeforeValid + 1
+            && resolver.slotGeneration(QStringLiteral("UrlPill")) == slotGenBefore + 1
+            && resolver.slotGeneration(QStringLiteral("WebCanvasFrame")) == canvasGenBefore,
+        "ChromeResolver hot-reload increments reloadGeneration and changed slotGeneration only");
+
+    // 3. Deliberately broken custom QML override emits error toast and falls back to built-in qrc:/ URL.
+    QString const brokenOverridePath = tempDir.filePath(QStringLiteral("TabRow.qml"));
+    {
+        QFile f(brokenOverridePath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Text))
+            f.write("import QtQuick\nItem {\n    this is deliberately broken syntax !!!\n}\n");
+    }
+    resolver.reload();
+
+    QUrl const brokenResolved = resolver.resolveComponent(QStringLiteral("TabRow"));
+    check(brokenResolved == QUrl(QStringLiteral("qrc:/qt/qml/Ravel/Shell/components/TabRow.qml"))
+            && !resolver.hasValidOverride(QStringLiteral("TabRow")),
+        "ChromeResolver falls back to built-in qrc:/ component when override fails to compile");
+    check(receivedErrors.size() == 1
+            && receivedErrors.first().contains(QStringLiteral("Custom chrome: TabRow.qml:"))
+            && receivedErrors.first().contains(QStringLiteral("Using default."))
+            && resolver.lastError() == receivedErrors.first(),
+        "ChromeResolver emits plain-English error toast message with filename and line number");
+
+    // 4. QFileSystemWatcher debounced hot-reload fires when an override file is edited on disk.
+    int const genBeforeWatch = resolver.reloadGeneration();
+    {
+        QFile f(validOverridePath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Text))
+            f.write("import QtQuick\nItem { property string url: \"reloaded\" }\n");
+    }
+    QElapsedTimer watchTimer;
+    watchTimer.start();
+    while (resolver.reloadGeneration() == genBeforeWatch && watchTimer.elapsed() < 1000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(10);
+    }
+    check(resolver.reloadGeneration() > genBeforeWatch && reloadCount >= 3,
+        "ChromeResolver QFileSystemWatcher triggers debounced hot-reload on file edit");
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -1166,6 +1280,7 @@ int main(int argc, char* argv[])
     test_essentials_and_stacks();
     test_workspaces_and_isolation();
     test_auto_archive();
+    test_chrome_resolver();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";
