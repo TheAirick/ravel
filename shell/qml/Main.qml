@@ -1,8 +1,11 @@
 import QtQuick
 import QtQuick.Layouts
+import Ravel.Shell
 
 Window {
     id: root
+
+    property string initialUrl: ""
 
     width: Theme.windowDefaultWidth
     height: Theme.windowDefaultHeight
@@ -10,107 +13,276 @@ Window {
     minimumHeight: Theme.windowMinHeight
     visible: true
     color: Theme.background
-    title: qsTr("Ravel — Composed for Linux")
+    title: webView.title.length > 0 ? (webView.title + " — Ravel") : qsTr("Ravel")
 
-    RowLayout {
+    Shortcut {
+        sequences: [StandardKey.Find, "Ctrl+L", "Alt+D"]
+        onActivated: {
+            urlInput.forceActiveFocus()
+            urlInput.selectAll()
+        }
+    }
+
+    Shortcut {
+        sequence: "Alt+Left"
+        onActivated: webView.goBack()
+    }
+
+    Shortcut {
+        sequence: "Alt+Right"
+        onActivated: webView.goForward()
+    }
+
+    Shortcut {
+        sequences: [StandardKey.Refresh, "F5"]
+        onActivated: webView.reload()
+    }
+
+    ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Theme.spaceSm
-        spacing: Theme.spaceSm
+        spacing: 0
 
-        // Collapsible sidebar placeholder (Workspaces / Essentials / Pinned Tabs)
+        // Slim top navigation strip
         Rectangle {
-            id: sidebarRail
+            id: topBar
 
-            Layout.preferredWidth: Theme.sidebarWidth
-            Layout.fillHeight: true
-            radius: Theme.radiusMd
+            Layout.fillWidth: true
+            Layout.preferredHeight: Theme.topBarHeight
             color: Theme.surface
-            border.width: Theme.borderWidth
-            border.color: Theme.border
 
-            ColumnLayout {
+            RowLayout {
                 anchors.fill: parent
-                anchors.margins: Theme.spaceMd
-                spacing: Theme.spaceMd
+                anchors.leftMargin: Theme.spaceSm
+                anchors.rightMargin: Theme.spaceSm
+                spacing: Theme.spaceXs
 
-                Text {
-                    text: qsTr("Ravel")
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontSizeLg
-                    font.weight: Font.DemiBold
-                }
-
+                // Back button
                 Rectangle {
-                    Layout.fillWidth: true
-                    height: Theme.borderWidth
-                    color: Theme.border
+                    Layout.preferredWidth: Theme.navButtonSize
+                    Layout.preferredHeight: Theme.navButtonSize
+                    radius: Theme.radiusSm
+                    color: backMouse.containsMouse && webView.canGoBack ? Theme.surfaceHover : "transparent"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "\u2190"
+                        color: webView.canGoBack ? Theme.textPrimary : Theme.textDisabled
+                        font.pixelSize: Theme.fontSizeLg
+                    }
+
+                    MouseArea {
+                        id: backMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: webView.canGoBack
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: webView.goBack()
+                    }
                 }
 
-                Text {
-                    text: qsTr("Workspaces")
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontSizeSm
-                    font.weight: Font.Medium
-                }
-
+                // Forward button
                 Rectangle {
+                    Layout.preferredWidth: Theme.navButtonSize
+                    Layout.preferredHeight: Theme.navButtonSize
+                    radius: Theme.radiusSm
+                    color: forwardMouse.containsMouse && webView.canGoForward ? Theme.surfaceHover : "transparent"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: "\u2192"
+                        color: webView.canGoForward ? Theme.textPrimary : Theme.textDisabled
+                        font.pixelSize: Theme.fontSizeLg
+                    }
+
+                    MouseArea {
+                        id: forwardMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: webView.canGoForward
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: webView.goForward()
+                    }
+                }
+
+                // Reload / Stop button
+                Rectangle {
+                    Layout.preferredWidth: Theme.navButtonSize
+                    Layout.preferredHeight: Theme.navButtonSize
+                    radius: Theme.radiusSm
+                    color: reloadMouse.containsMouse ? Theme.surfaceHover : "transparent"
+
+                    Text {
+                        anchors.centerIn: parent
+                        text: webView.isLoading ? "\u2715" : "\u21BB"
+                        color: Theme.textPrimary
+                        font.pixelSize: Theme.fontSizeMd
+                    }
+
+                    MouseArea {
+                        id: reloadMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (webView.isLoading)
+                                webView.stopLoading()
+                            else
+                                webView.reload()
+                        }
+                    }
+                }
+
+                // Editable URL bar
+                Rectangle {
+                    id: urlBar
+
                     Layout.fillWidth: true
-                    height: Theme.spaceXl
+                    Layout.preferredHeight: Theme.urlBarHeight
+                    Layout.leftMargin: Theme.spaceXs
+                    Layout.rightMargin: Theme.spaceXs
                     radius: Theme.radiusSm
                     color: Theme.surfaceElevated
                     border.width: Theme.borderWidth
-                    border.color: Theme.accent
+                    border.color: urlInput.activeFocus ? Theme.accent : Theme.border
+
+                    TextInput {
+                        id: urlInput
+
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.spaceSm
+                        anchors.rightMargin: Theme.spaceSm
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.textPrimary
+                        selectionColor: Theme.accent
+                        selectedTextColor: Theme.background
+                        font.pixelSize: Theme.fontSizeMd
+                        clip: true
+                        selectByMouse: true
+                        text: webView.url
+
+                        onAccepted: {
+                            var target = text.trim()
+                            if (target.length > 0) {
+                                webView.loadUrl(target)
+                                webView.forceActiveFocus()
+                            }
+                        }
+
+                        Keys.onEscapePressed: {
+                            text = webView.url
+                            webView.forceActiveFocus()
+                        }
+
+                        Connections {
+                            target: webView
+                            function onUrlChanged() {
+                                if (!urlInput.activeFocus)
+                                    urlInput.text = webView.url
+                            }
+                        }
+                    }
 
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
                         anchors.leftMargin: Theme.spaceSm
-                        text: qsTr("Default")
-                        color: Theme.textPrimary
+                        text: qsTr("Enter URL or address...")
+                        color: Theme.textSecondary
                         font.pixelSize: Theme.fontSizeMd
+                        visible: urlInput.text.length === 0 && !urlInput.activeFocus
                     }
                 }
 
-                Item {
-                    Layout.fillHeight: true
-                }
+                // Subtle loading badge / Home trigger
+                Rectangle {
+                    Layout.preferredHeight: Theme.navButtonSize
+                    Layout.preferredWidth: brandLabel.implicitWidth + Theme.spaceMd
+                    radius: Theme.radiusSm
+                    color: homeMouse.containsMouse ? Theme.surfaceHover : "transparent"
 
-                Text {
-                    text: qsTr("Automation: Off")
-                    color: Theme.textSecondary
-                    font.pixelSize: Theme.fontSizeSm
+                    Text {
+                        id: brandLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Ravel")
+                        color: Theme.textSecondary
+                        font.pixelSize: Theme.fontSizeSm
+                        font.weight: Font.Medium
+                    }
+
+                    MouseArea {
+                        id: homeMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: webView.loadStartPage()
+                    }
+                }
+            }
+
+            // Bottom hairline divider + loading indicator
+            Rectangle {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: Theme.borderWidth
+                color: Theme.border
+            }
+
+            Rectangle {
+                id: loadingIndicator
+                anchors.bottom: parent.bottom
+                height: Theme.loadingBarHeight
+                width: topBar.width * 0.28
+                color: Theme.accent
+                visible: webView.isLoading
+
+                NumberAnimation on x {
+                    from: -loadingIndicator.width
+                    to: topBar.width
+                    duration: 1100
+                    loops: Animation.Infinite
+                    running: webView.isLoading
                 }
             }
         }
 
-        // Web viewport host placeholder (LibWebView surface embeds here in RAV-2)
-        Rectangle {
-            id: viewportHost
-
+        // Full-bleed live Ladybird web view
+        Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            radius: Theme.radiusMd
-            color: Theme.surfaceElevated
-            border.width: Theme.borderWidth
-            border.color: Theme.border
+            clip: true
 
-            ColumnLayout {
-                anchors.centerIn: parent
-                spacing: Theme.spaceSm
+            RavelWebViewItem {
+                id: webView
+                objectName: "webView"
+                anchors.fill: parent
+                initialUrl: root.initialUrl
+            }
+
+            // Link hover preview pill
+            Rectangle {
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                anchors.margins: Theme.spaceSm
+                height: Theme.rowHeight - Theme.spaceXs
+                width: Math.min(hoverText.implicitWidth + Theme.spaceMd, parent.width - Theme.spaceMd)
+                radius: Theme.radiusSm
+                color: Theme.surface
+                border.width: Theme.borderWidth
+                border.color: Theme.border
+                visible: webView.hoveredUrl.length > 0
 
                 Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Ravel — Composed for Linux")
-                    color: Theme.textPrimary
-                    font.pixelSize: Theme.fontSizeTitle
-                    font.weight: Font.DemiBold
-                }
-
-                Text {
-                    Layout.alignment: Qt.AlignHCenter
-                    text: qsTr("Qt Quick Wayland shell ready for pinned Ladybird LibWebView embedding (RAV-2)")
+                    id: hoverText
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Theme.spaceSm
+                    anchors.rightMargin: Theme.spaceSm
+                    text: webView.hoveredUrl
                     color: Theme.textSecondary
-                    font.pixelSize: Theme.fontSizeMd
+                    font.pixelSize: Theme.fontSizeSm
+                    elide: Text.ElideMiddle
                 }
             }
         }
