@@ -13,7 +13,10 @@
 #include <QPointF>
 #include <QQmlEngine>
 #include <QQuickItem>
+#include <QSize>
 #include <QString>
+
+#include <atomic>
 
 namespace Ravel {
 
@@ -42,11 +45,15 @@ public:
     QString url() const { return m_url; }
     QString title() const { return m_title; }
     QString hoveredUrl() const { return m_hoveredUrl; }
+    void setHoveredUrl(QString const& url);
     bool isLoading() const { return m_isLoading; }
     bool canGoBack() const { return m_canGoBack; }
     bool canGoForward() const { return m_canGoForward; }
     bool hasFrame() const { return m_hasFrame; }
     QString presentationMode() const { return m_presentationMode; }
+    void setPresentationModeForTesting(QString const& mode) { setPresentationMode(mode); }
+    bool isWaylandOverlayShowing() const;
+    u64 waylandOverlayCommitCount() const;
     bool overlayCovered() const { return m_overlayCovered; }
     void setOverlayCovered(bool covered);
     QImage const& lastFrameImage() const { return m_frameImage; }
@@ -107,6 +114,7 @@ private:
     void initWaylandPageSurface();
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
+    void syncHoverOverlay();
     void fallbackFromWaylandSurface(char const* reason);
     void releaseRetiredBackingStoresNoLongerPainted();
     void releaseAllRetiredBackingStores();
@@ -144,6 +152,13 @@ private:
     bool m_overlayCovered { false };
     u64 m_synchronizedCommitCount { 0 };
     QPoint m_lastSyncedSceneOrigin;
+    std::atomic<bool> m_waylandDmaBufActive { false };
+    std::atomic<bool> m_sceneOriginResyncPending { false };
+
+    QString m_overlayUrl;
+    QPoint m_overlaySurfaceOrigin;
+    QSize m_overlayViewSize;
+    double m_overlayDpr { 0.0 };
 
     QString m_url;
     QString m_title;
@@ -168,6 +183,7 @@ private:
     int m_clickCount { 0 };
     QMetaObject::Connection m_screenChangedConnection;
     QMetaObject::Connection m_windowVisibleConnection;
+    QMetaObject::Connection m_beforeSynchronizingConnection;
     QMetaObject::Connection m_frameSwappedConnection;
 };
 

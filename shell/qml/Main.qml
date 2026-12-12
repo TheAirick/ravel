@@ -257,12 +257,14 @@ Window {
                 objectName: "webView"
                 anchors.fill: parent
                 initialUrl: root.initialUrl
-                overlayCovered: hoverPreviewPill.visible
             }
 
-            // Link hover preview pill
+            // Link hover preview pill (fallback for qsg-texture / offscreen / non-Wayland;
+            // in wayland-dmabuf mode RavelWebViewItem draws the pill on a Wayland overlay
+            // subsurface above the page so hovering links never triggers a GPU<->CPU switch)
             Rectangle {
                 id: hoverPreviewPill
+                objectName: "hoverPreviewPill"
                 anchors.left: parent.left
                 anchors.bottom: parent.bottom
                 anchors.margins: Theme.spaceSm
@@ -272,7 +274,7 @@ Window {
                 color: Theme.surface
                 border.width: Theme.borderWidth
                 border.color: Theme.border
-                visible: webView.hoveredUrl.length > 0
+                visible: webView.hoveredUrl.length > 0 && webView.presentationMode !== "wayland-dmabuf"
 
                 Text {
                     id: hoverText

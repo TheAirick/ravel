@@ -119,6 +119,8 @@ qt_add_executable(ravel-shell
     src/engine/EventLoopManagerQt.cpp
     src/engine/HeadlessRunner.h
     src/engine/HeadlessRunner.cpp
+    src/engine/HoverOverlayRenderer.h
+    src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
     src/engine/StringUtils.h
@@ -195,17 +197,32 @@ add_test(NAME ravel-url-tests COMMAND ravel-url-tests)
 
 add_executable(ravel-presentation-tests
     tests/test_wayland_presentation.cpp
+    src/engine/BackingStoreRelease.h
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
+    src/engine/HoverOverlayRenderer.h
+    src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
+    src/engine/RavelWebViewItem.h
+    src/engine/RavelWebViewItem.cpp
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
+    src/engine/WaylandPageSurface.h
+    src/engine/WaylandPageSurface.cpp
+)
+
+set_target_properties(ravel-presentation-tests PROPERTIES
+    AUTOMOC ON
 )
 
 target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+)
+
+target_compile_definitions(ravel-presentation-tests PRIVATE
+    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
 )
 
 target_compile_options(ravel-presentation-tests PRIVATE
@@ -216,6 +233,8 @@ target_compile_options(ravel-presentation-tests PRIVATE
 target_link_libraries(ravel-presentation-tests PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
     Ravel::Ladybird
     ${RAVEL_WAYLAND_LINK_LIBS}
 )

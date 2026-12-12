@@ -1,5 +1,7 @@
 #include "engine/BackingStoreRelease.h"
+#include "engine/HoverOverlayRenderer.h"
 #include "engine/RavelWebApplication.h"
+#include "engine/RavelWebViewItem.h"
 #include "engine/WaylandGpu.h"
 
 #include <AK/Array.h>
@@ -7,6 +9,16 @@
 #include <AK/Vector.h>
 #include <LibMain/Main.h>
 
+#include <QColor>
+#include <QGuiApplication>
+#include <QImage>
+#include <QQmlApplicationEngine>
+#include <QQmlError>
+#include <QQuickItem>
+#include <QUrl>
+#include <QtQml>
+
+#include <cmath>
 #include <cstring>
 #include <iostream>
 
@@ -248,6 +260,157 @@ void test_backing_store_release_lease()
     }
 }
 
+void test_hover_overlay_and_qml_policy()
+{
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    int argc = 1;
+    char arg0[] = "ravel-presentation-tests";
+    char* argv[1] = { arg0 };
+    QGuiApplication app(argc, argv);
+
+    // 1. Blank / whitespace URLs and impossibly narrow widths return a null image (hidden).
+    {
+        check(Ravel::render_hover_preview_pill(QString(), 600, 1.0).isNull(),
+            "hover pill renderer returns null for empty URL");
+        check(Ravel::render_hover_preview_pill(QStringLiteral("   \t\n "), 600, 2.0).isNull(),
+            "hover pill renderer returns null for whitespace-only URL");
+        check(Ravel::render_hover_preview_pill(QStringLiteral("https://example.com"), 0, 1.0).isNull(),
+            "hover pill renderer returns null for zero max width");
+        check(Ravel::render_hover_preview_pill(QStringLiteral("https://example.com"), 12, 1.0).isNull(),
+            "hover pill renderer returns null when max width is below minimum pill width");
+    }
+
+    // 2. Normal URL renders a crisp premultiplied ARGB32 pill with rounded corners and text pixels at 1x, 1.5x, and 2x DPR.
+    {
+        auto const img1x = Ravel::render_hover_preview_pill(QStringLiteral("https://example.com/watch?v=test"), 640, 1.0);
+        check(!img1x.isNull(), "hover pill renderer produces non-null image at 1x DPR");
+        check(img1x.format() == QImage::Format_ARGB32_Premultiplied,
+            "hover pill uses QImage::Format_ARGB32_Premultiplied for WL_SHM_FORMAT_ARGB8888");
+        check(img1x.height() == Ravel::HoverOverlayMetrics::height && img1x.width() >= Ravel::HoverOverlayMetrics::min_logical_width && img1x.width() <= 640,
+            "hover pill 1x dimensions are within expected bounds");
+        check(std::abs(img1x.devicePixelRatio() - 1.0) < 0.001, "hover pill preserves 1x devicePixelRatio");
+        check(qAlpha(img1x.pixel(0, 0)) == 0, "hover pill outer corner pixel is transparent (rounded rect)");
+
+        QRgb const centerBg = img1x.pixel(img1x.width() / 2, img1x.height() / 2);
+        check(qAlpha(centerBg) > 200, "hover pill interior has opaque dark-glass background");
+
+        bool hasTextContrast = false;
+        for (int y = 4; y < img1x.height() - 4 && !hasTextContrast; ++y) {
+            for (int x = 8; x < img1x.width() - 8; ++x) {
+                QRgb const px = img1x.pixel(x, y);
+                if (qRed(px) > 100 && qGreen(px) > 100 && qBlue(px) > 100) {
+                    hasTextContrast = true;
+                    break;
+                }
+            }
+        }
+        check(hasTextContrast, "hover pill renders visible URL text pixels");
+
+        auto const img2x = Ravel::render_hover_preview_pill(QStringLiteral("https://example.com/watch?v=test"), 640, 2.0);
+        check(!img2x.isNull()
+                && img2x.format() == QImage::Format_ARGB32_Premultiplied
+                && img2x.height() == Ravel::HoverOverlayMetrics::height * 2
+                && img2x.width() == img1x.width() * 2
+                && std::abs(img2x.devicePixelRatio() - 2.0) < 0.001,
+            "hover pill 2x HiDPI image scales physical pixels cleanly with DPR=2.0");
+
+        auto const img15x = Ravel::render_hover_preview_pill(QStringLiteral("https://example.com/watch?v=test"), 640, 1.5);
+        check(!img15x.isNull()
+                && img15x.height() == static_cast<int>(std::lround(Ravel::HoverOverlayMetrics::height * 1.5))
+                && std::abs(img15x.devicePixelRatio() - 1.5) < 0.001,
+            "hover pill fractional 1.5x HiDPI image scales cleanly");
+    }
+
+    // 3. Long URL is middle-elided cleanly and clamped to maxLogicalWidth.
+    {
+        QString const longUrl = QStringLiteral("https://www.youtube.com/watch?v=") + QString(400, QLatin1Char('a'));
+        constexpr int maxLogicalWidth = 260;
+        auto const imgLong = Ravel::render_hover_preview_pill(longUrl, maxLogicalWidth, 2.0);
+        check(!imgLong.isNull(), "hover pill renderer handles very long URL");
+        check(imgLong.deviceIndependentSize().width() <= static_cast<qreal>(maxLogicalWidth) + 0.5,
+            "hover pill clamps very long URL logical width to maxLogicalWidth");
+        check(imgLong.width() <= maxLogicalWidth * 2,
+            "hover pill clamps very long URL physical width at 2x DPR");
+    }
+
+    // 4. Bottom-left overlay positioning relative to view surface origin.
+    {
+        QPoint const pos = Ravel::hover_preview_pill_position(QPoint(10, 46), QSize(1280, 754), QSize(220, 28));
+        check(pos == QPoint(18, 764),
+            "hover_preview_pill_position places pill at bottom-left with Theme.spaceSm margin");
+
+        QPoint const clampedPos = Ravel::hover_preview_pill_position(QPoint(0, 46), QSize(300, 16), QSize(100, 28));
+        check(clampedPos == QPoint(8, 46),
+            "hover_preview_pill_position clamps y to view top when view is shorter than pill");
+    }
+
+    // 5. Real Main.qml + RavelWebViewItem: hovering links in wayland-dmabuf mode never flips
+    //    overlayCovered to true and keeps the QML fallback pill hidden.
+    {
+        qmlRegisterType<Ravel::RavelWebViewItem>("Ravel.Shell", 1, 0, "RavelWebViewItem");
+        qmlRegisterSingletonType(
+            QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Theme.qml")),
+            "Ravel.Shell",
+            1,
+            0,
+            "Theme");
+
+        QQmlApplicationEngine engine;
+        QList<QQmlError> warnings;
+        QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app, [&](QList<QQmlError> const& list) {
+            warnings.append(list);
+        });
+
+        engine.load(QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Main.qml")));
+        check(!engine.rootObjects().isEmpty() && warnings.isEmpty(),
+            "Main.qml loads cleanly without warnings in presentation test");
+
+        if (!engine.rootObjects().isEmpty()) {
+            auto* root = engine.rootObjects().first();
+            auto* webView = root->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView"));
+            auto* hoverPill = root->findChild<QQuickItem*>(QStringLiteral("hoverPreviewPill"));
+            check(webView != nullptr && hoverPill != nullptr,
+                "Main.qml exposes webView and hoverPreviewPill items");
+
+            if (webView && hoverPill) {
+                int overlayCoveredTransitions = 0;
+                QObject::connect(webView, &Ravel::RavelWebViewItem::overlayCoveredChanged, &app, [&]() {
+                    ++overlayCoveredTransitions;
+                });
+
+                webView->setPresentationModeForTesting(QStringLiteral("wayland-dmabuf"));
+                webView->setHoveredUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+                check(!webView->overlayCovered() && overlayCoveredTransitions == 0,
+                    "wayland-dmabuf link hover keeps overlayCovered == false (zero GPU<->CPU thrash)");
+                check(!hoverPill->isVisible(),
+                    "wayland-dmabuf link hover hides QML fallback hoverPreviewPill");
+
+                webView->setHoveredUrl(QStringLiteral("https://www.youtube.com/watch?v=another-link"));
+                webView->setHoveredUrl(QString());
+                check(!webView->overlayCovered() && overlayCoveredTransitions == 0,
+                    "wayland-dmabuf rapid link hover/unhover never toggles overlayCovered");
+
+                // In qsg-texture fallback mode, the QML hoverPreviewPill displays normally while overlayCovered remains false.
+                webView->setPresentationModeForTesting(QStringLiteral("qsg-texture"));
+                webView->setHoveredUrl(QStringLiteral("https://example.com"));
+                check(hoverPill->isVisible() && !webView->overlayCovered(),
+                    "qsg-texture fallback shows QML hoverPreviewPill without toggling overlayCovered");
+                webView->setHoveredUrl(QString());
+                check(!hoverPill->isVisible(),
+                    "qsg-texture fallback hides QML hoverPreviewPill on unhover");
+
+                // Future modal overlays can still drive overlayCovered explicitly.
+                webView->setOverlayCovered(true);
+                check(webView->overlayCovered(), "explicit setOverlayCovered(true) remains functional");
+                webView->setOverlayCovered(false);
+                check(!webView->overlayCovered(), "explicit setOverlayCovered(false) remains functional");
+
+                webView->shutdown();
+            }
+        }
+    }
+}
+
 }
 
 int main()
@@ -256,6 +419,7 @@ int main()
     test_opaque_drm_formats();
     test_backing_store_release_lease();
     test_off_wayland_and_zero_telemetry();
+    test_hover_overlay_and_qml_policy();
 
     if (failures > 0) {
         std::cerr << failures << " presentation/telemetry test(s) failed\n";

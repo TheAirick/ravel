@@ -1,5 +1,6 @@
 #include "RavelWebViewItem.h"
 
+#include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
 #include "StringUtils.h"
 #include "WaylandGpu.h"
@@ -575,10 +576,15 @@ void RavelWebViewItem::shutdown()
         QObject::disconnect(m_windowVisibleConnection);
         m_windowVisibleConnection = {};
     }
+    if (m_beforeSynchronizingConnection) {
+        QObject::disconnect(m_beforeSynchronizingConnection);
+        m_beforeSynchronizingConnection = {};
+    }
     if (m_frameSwappedConnection) {
         QObject::disconnect(m_frameSwappedConnection);
         m_frameSwappedConnection = {};
     }
+    m_overlayUrl.clear();
 
     destroyWaylandPageSurface();
     releaseAllRetiredBackingStores();
@@ -588,6 +594,25 @@ void RavelWebViewItem::shutdown()
             RavelWebApplication::the().clear_active_view(m_pageView.ptr());
         m_pageView.clear();
     }
+}
+
+void RavelWebViewItem::setHoveredUrl(QString const& url)
+{
+    if (m_hoveredUrl == url)
+        return;
+    m_hoveredUrl = url;
+    emit hoveredUrlChanged();
+    syncHoverOverlay();
+}
+
+bool RavelWebViewItem::isWaylandOverlayShowing() const
+{
+    return m_pageSurface && m_pageSurface->is_overlay_showing();
+}
+
+u64 RavelWebViewItem::waylandOverlayCommitCount() const
+{
+    return m_pageSurface ? m_pageSurface->overlay_commit_count() : 0;
 }
 
 void RavelWebViewItem::setOverlayCovered(bool covered)
@@ -734,14 +759,107 @@ void RavelWebViewItem::releaseAllRetiredBackingStores()
 
 void RavelWebViewItem::hideWaylandPageSurface()
 {
-    if (!m_pageSurface || !m_pageSurface->is_showing())
+    if (!m_pageSurface)
         return;
-    m_pageSurface->set_synchronized(true);
-    m_pageSurface->hide();
-    m_synchronizedCommitCount = m_pageSurface->commit_count();
-    update();
-    if (auto* win = window())
+    bool changed = false;
+    if (m_pageSurface->is_overlay_showing()) {
+        m_pageSurface->hide_overlay();
+        m_overlayUrl.clear();
+        changed = true;
+    }
+    if (m_pageSurface->is_showing()) {
+        m_pageSurface->set_synchronized(true);
+        m_pageSurface->hide();
+        m_synchronizedCommitCount = m_pageSurface->commit_count();
+        changed = true;
+    }
+    if (changed) {
+        update();
+        if (auto* win = window())
+            win->update();
+    }
+}
+
+void RavelWebViewItem::syncHoverOverlay()
+{
+    auto* win = window();
+    bool const canShowOverlay = m_pageSurface
+        && !m_waylandSurfaceFailed
+        && !m_overlayCovered
+        && m_presentationMode == QStringLiteral("wayland-dmabuf")
+        && isVisible()
+        && win
+        && win->isVisible()
+        && !m_hoveredUrl.isEmpty();
+
+    if (!canShowOverlay) {
+        if (m_pageSurface && m_pageSurface->is_overlay_showing()) {
+            m_pageSurface->hide_overlay();
+            m_overlayUrl.clear();
+            update();
+            if (win)
+                win->update();
+        }
+        return;
+    }
+
+    int const viewW = static_cast<int>(std::lround(width()));
+    int const viewH = static_cast<int>(std::lround(height()));
+    if (viewW < HoverOverlayMetrics::min_logical_width + 2 * HoverOverlayMetrics::margin
+        || viewH < HoverOverlayMetrics::height) {
+        if (m_pageSurface->is_overlay_showing()) {
+            m_pageSurface->hide_overlay();
+            m_overlayUrl.clear();
+            update();
+            win->update();
+        }
+        return;
+    }
+
+    QPointF const sceneOrigin = mapToScene(QPointF(0.0, 0.0));
+    QPoint const roundedSceneOrigin(
+        static_cast<int>(std::lround(sceneOrigin.x())),
+        static_cast<int>(std::lround(sceneOrigin.y())));
+    QMargins const frameMargins = win->frameMargins();
+    QPoint const surfaceOrigin(
+        roundedSceneOrigin.x() + frameMargins.left(),
+        roundedSceneOrigin.y() + frameMargins.top());
+    QSize const viewSize(viewW, viewH);
+    double const dpr = win->effectiveDevicePixelRatio() > 0.0 ? win->effectiveDevicePixelRatio() : 1.0;
+
+    if (m_pageSurface->is_overlay_showing()
+        && m_overlayUrl == m_hoveredUrl
+        && m_overlaySurfaceOrigin == surfaceOrigin
+        && m_overlayViewSize == viewSize
+        && std::abs(m_overlayDpr - dpr) < 0.001) {
+        return;
+    }
+
+    int const maxPillWidth = viewW - 2 * HoverOverlayMetrics::margin;
+    QImage const pillImage = render_hover_preview_pill(m_hoveredUrl, maxPillWidth, dpr);
+    if (pillImage.isNull()) {
+        if (m_pageSurface->is_overlay_showing()) {
+            m_pageSurface->hide_overlay();
+            m_overlayUrl.clear();
+            update();
+            win->update();
+        }
+        return;
+    }
+
+    QSize const pillLogicalSize(
+        static_cast<int>(std::lround(pillImage.deviceIndependentSize().width())),
+        static_cast<int>(std::lround(pillImage.deviceIndependentSize().height())));
+    QPoint const overlayPos = hover_preview_pill_position(surfaceOrigin, viewSize, pillLogicalSize);
+
+    if (m_pageSurface->show_overlay(*win, pillImage, overlayPos)) {
+        m_overlayUrl = m_hoveredUrl;
+        m_overlaySurfaceOrigin = surfaceOrigin;
+        m_overlayViewSize = viewSize;
+        m_overlayDpr = dpr;
+        update();
         win->update();
+    }
 }
 
 void RavelWebViewItem::fallbackFromWaylandSurface(char const* reason)
@@ -771,6 +889,7 @@ void RavelWebViewItem::setPresentationMode(QString const& mode)
     if (m_presentationMode == mode)
         return;
     m_presentationMode = mode;
+    m_waylandDmaBufActive.store(mode == QStringLiteral("wayland-dmabuf"), std::memory_order_release);
     if (debug_graphics_enabled())
         std::cerr << "ravel-shell: presentationMode=" << mode.toStdString() << '\n';
     emit presentationModeChanged();
@@ -891,18 +1010,11 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_link_hover = [this](URL::URL const& hovered) {
-        auto const text = qstring_from_ak_string(hovered.serialize());
-        if (m_hoveredUrl != text) {
-            m_hoveredUrl = text;
-            emit hoveredUrlChanged();
-        }
+        setHoveredUrl(qstring_from_ak_string(hovered.serialize()));
     };
 
     m_pageView->on_link_unhover = [this]() {
-        if (!m_hoveredUrl.isEmpty()) {
-            m_hoveredUrl.clear();
-            emit hoveredUrlChanged();
-        }
+        setHoveredUrl({});
     };
 
     m_pageView->on_cursor_change = [this](Gfx::Cursor const& cursor) {
@@ -1073,6 +1185,10 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         QObject::disconnect(m_windowVisibleConnection);
         m_windowVisibleConnection = {};
     }
+    if (m_beforeSynchronizingConnection) {
+        QObject::disconnect(m_beforeSynchronizingConnection);
+        m_beforeSynchronizingConnection = {};
+    }
     if (m_frameSwappedConnection) {
         QObject::disconnect(m_frameSwappedConnection);
         m_frameSwappedConnection = {};
@@ -1083,6 +1199,7 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
             syncViewportGeometry();
             if (m_pageView)
                 m_pageView->update_screen_rects();
+            syncHoverOverlay();
         });
         m_windowVisibleConnection = QObject::connect(win, &QWindow::visibleChanged, this, [this](bool visible) {
             if (!visible)
@@ -1090,6 +1207,36 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
             else if (m_pageView)
                 presentCurrentFrame(false);
         });
+        // Check ancestor scene-origin moves (e.g. animated sidebars or split panes) during
+        // scene-graph sync even when RavelWebViewItem itself is not dirtied, keeping both
+        // the page and hover-overlay Wayland subsurfaces aligned cleanly.
+        m_beforeSynchronizingConnection = QObject::connect(
+            win,
+            &QQuickWindow::beforeSynchronizing,
+            this,
+            [this]() {
+                if (!m_waylandDmaBufActive.load(std::memory_order_acquire))
+                    return;
+                QPointF const sceneOrigin = mapToScene(QPointF(0.0, 0.0));
+                QPoint const roundedSceneOrigin(
+                    static_cast<int>(std::lround(sceneOrigin.x())),
+                    static_cast<int>(std::lround(sceneOrigin.y())));
+                if (roundedSceneOrigin == m_lastSyncedSceneOrigin)
+                    return;
+                if (m_sceneOriginResyncPending.exchange(true, std::memory_order_acq_rel))
+                    return;
+                QMetaObject::invokeMethod(
+                    this,
+                    [this]() {
+                        m_sceneOriginResyncPending.store(false, std::memory_order_release);
+                        if (m_pageSurface && m_pageSurface->is_showing()) {
+                            presentCurrentFrame(false);
+                            syncHoverOverlay();
+                        }
+                    },
+                    Qt::QueuedConnection);
+            },
+            Qt::DirectConnection);
         // Desynchronize only after QQuickWindow::frameSwapped so the parent Wayland buffer
         // has actually committed the matching subsurface position/visibility state.
         m_frameSwappedConnection = QObject::connect(
@@ -1197,6 +1344,7 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
             m_frameDirty = false;
         }
         setPresentationMode(QStringLiteral("wayland-dmabuf"));
+        syncHoverOverlay();
 
         if (!m_hasFrame) {
             m_hasFrame = true;
@@ -1252,23 +1400,6 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     auto* textureNode = static_cast<QSGSimpleTextureNode*>(rootNode->firstChild());
 
     if (m_presentationMode == QStringLiteral("wayland-dmabuf")) {
-        // Detect ancestor layout/transform moves (e.g. collapsing sidebar or Split View)
-        // during scene-graph sync and reposition the Wayland subsurface on the GUI thread.
-        QPointF const sceneOrigin = mapToScene(QPointF(0.0, 0.0));
-        QPoint const roundedSceneOrigin(
-            static_cast<int>(std::lround(sceneOrigin.x())),
-            static_cast<int>(std::lround(sceneOrigin.y())));
-        if (roundedSceneOrigin != m_lastSyncedSceneOrigin) {
-            m_lastSyncedSceneOrigin = roundedSceneOrigin;
-            QMetaObject::invokeMethod(
-                this,
-                [this]() {
-                    if (m_pageSurface && m_pageSurface->is_showing())
-                        presentCurrentFrame(false);
-                },
-                Qt::QueuedConnection);
-        }
-
         if (textureNode) {
             rootNode->removeChildNode(textureNode);
             delete textureNode;
@@ -1316,10 +1447,12 @@ void RavelWebViewItem::geometryChange(QRectF const& newGeometry, QRectF const& o
         syncViewportGeometry();
         if (m_pageSurface && m_pageSurface->is_showing())
             presentCurrentFrame(false);
+        syncHoverOverlay();
         update();
     } else if (newGeometry.topLeft() != oldGeometry.topLeft()) {
         if (m_pageSurface && m_pageSurface->is_showing())
             presentCurrentFrame(false);
+        syncHoverOverlay();
     }
 }
 
@@ -1330,6 +1463,7 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
         syncWindowConnections(value.window);
     } else if (change == ItemDevicePixelRatioHasChanged) {
         syncViewportGeometry();
+        syncHoverOverlay();
     }
 }
 

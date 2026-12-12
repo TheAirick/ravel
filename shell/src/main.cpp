@@ -114,6 +114,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption printGraphicsInfoOption(
         QStringLiteral("print-graphics-info"),
         QStringLiteral("Print Wayland dma-buf, Vulkan GPU, and VA-API hardware video diagnostics and exit cleanly."));
+    const QCommandLineOption exerciseHoverOverlayOption(
+        QStringLiteral("exercise-hover-overlay"),
+        QStringLiteral("During --render-check, show, update, and hide the hover preview overlay and verify zero mode switches."));
 
     parser.addOption(smokeTestOption);
     parser.addOption(renderCheckOption);
@@ -121,12 +124,14 @@ int main(int argc, char* argv[])
     parser.addOption(headlessReadOption);
     parser.addOption(headlessSnapshotOption);
     parser.addOption(printGraphicsInfoOption);
+    parser.addOption(exerciseHoverOverlayOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
     parser.process(app);
 
     const bool smokeTest = parser.isSet(smokeTestOption);
     const bool renderCheck = parser.isSet(renderCheckOption);
     const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
+    const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
     const QString renderCheckUrl = parser.value(renderCheckOption);
     const QStringList positionalArgs = parser.positionalArguments();
     const QString initialUrl = renderCheck
@@ -309,6 +314,10 @@ int main(int argc, char* argv[])
             }
 
             bool completed = false;
+            bool hoverExerciseStarted = false;
+            int hoverExerciseStage = 0;
+            int hoverModeSwitches = 0;
+            u64 hoverCommitsBefore = 0;
             std::atomic<uint64_t> requestedRenderGeneration { 0 };
             std::atomic<uint64_t> syncedRenderGeneration { 0 };
             std::atomic<bool> notifiedRendered { false };
@@ -317,22 +326,14 @@ int main(int argc, char* argv[])
             int lastWidth = 0;
             int lastHeight = 0;
 
-            auto tryFinish = [&]() {
-                if (completed || !webView->hasFrame() || !pageLoaded)
+            QObject::connect(webView, &Ravel::RavelWebViewItem::presentationModeChanged, &app, [&]() {
+                if (hoverExerciseStarted)
+                    ++hoverModeSwitches;
+            });
+
+            auto finishRenderCheck = [&]() {
+                if (completed)
                     return;
-
-                uint64_t expected = 0;
-                if (requestedRenderGeneration.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
-                    // Request a fresh Qt Quick scene-graph sync + render pass now that a real
-                    // WebContent frame is available; beforeSynchronizing tracks the generation so
-                    // threaded render loops never count a stale pre-hasFrame afterRendering.
-                    webView->update();
-                    rootWindow->update();
-                }
-
-                if (!sceneGraphRendered)
-                    return;
-
                 completed = true;
                 renderTimeout.stop();
 
@@ -370,6 +371,100 @@ int main(int argc, char* argv[])
                           << ", title=\"" << webView->title().toStdString() << "\")\n"
                           << std::flush;
                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(0); });
+            };
+
+            auto advanceHoverExercise = [&]() {
+                if (completed || !hoverExerciseStarted)
+                    return;
+
+                bool const expectWaylandOverlay = webView->presentationMode() == QStringLiteral("wayland-dmabuf");
+                if (hoverExerciseStage == 1) {
+                    if (webView->overlayCovered() || hoverModeSwitches != 0
+                        || (expectWaylandOverlay && !webView->isWaylandOverlayShowing())) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: hover-overlay-check failed at stage 1 (show)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+                    hoverExerciseStage = 2;
+                    webView->setHoveredUrl(QStringLiteral(
+                        "https://www.youtube.com/watch?v=abcdefghijk&list=PLravel_long_hover_preview_url_for_elision_and_rapid_update_check"));
+                    return;
+                }
+                if (hoverExerciseStage == 2) {
+                    if (webView->overlayCovered() || hoverModeSwitches != 0
+                        || (expectWaylandOverlay && !webView->isWaylandOverlayShowing())) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: hover-overlay-check failed at stage 2 (update)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+                    hoverExerciseStage = 3;
+                    webView->setHoveredUrl(QString());
+                    return;
+                }
+                if (hoverExerciseStage == 3) {
+                    u64 const commitsDelta = webView->waylandOverlayCommitCount() - hoverCommitsBefore;
+                    if (webView->overlayCovered() || hoverModeSwitches != 0
+                        || webView->isWaylandOverlayShowing()
+                        || (expectWaylandOverlay && commitsDelta < 3)) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: hover-overlay-check failed at stage 3 (hide, commitsDelta="
+                                  << commitsDelta << ", modeSwitches=" << hoverModeSwitches << ")\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+                    hoverExerciseStage = 4;
+                    std::cout << "ravel-shell: hover-overlay-check OK (presentationMode="
+                              << webView->presentationMode().toStdString()
+                              << ", overlayCommits=" << commitsDelta
+                              << ", modeSwitches=" << hoverModeSwitches
+                              << ", overlayCovered=false)\n"
+                              << std::flush;
+                    finishRenderCheck();
+                }
+            };
+
+            QObject::connect(
+                rootWindow,
+                &QQuickWindow::frameSwapped,
+                &app,
+                [&]() {
+                    if (hoverExerciseStarted && hoverExerciseStage >= 1 && hoverExerciseStage <= 3)
+                        advanceHoverExercise();
+                },
+                Qt::QueuedConnection);
+
+            auto tryFinish = [&]() {
+                if (completed || !webView->hasFrame() || !pageLoaded)
+                    return;
+
+                uint64_t expected = 0;
+                if (requestedRenderGeneration.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+                    // Request a fresh Qt Quick scene-graph sync + render pass now that a real
+                    // WebContent frame is available; beforeSynchronizing tracks the generation so
+                    // threaded render loops never count a stale pre-hasFrame afterRendering.
+                    webView->update();
+                    rootWindow->update();
+                }
+
+                if (!sceneGraphRendered)
+                    return;
+
+                if (exerciseHoverOverlay) {
+                    if (hoverExerciseStarted)
+                        return;
+                    hoverExerciseStarted = true;
+                    hoverExerciseStage = 1;
+                    hoverCommitsBefore = webView->waylandOverlayCommitCount();
+                    webView->setHoveredUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+                    return;
+                }
+
+                finishRenderCheck();
             };
 
             QObject::connect(webView, &Ravel::RavelWebViewItem::framePainted, &app, [&](int w, int h) {
