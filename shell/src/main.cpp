@@ -252,6 +252,10 @@ int main(int argc, char* argv[])
         }
 
         if (smokeTest) {
+            if (auto* webView = engine.rootObjects().first()->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView"))) {
+                webView->setOverlayCovered(true);
+                webView->setOverlayCovered(false);
+            }
             if (!qmlWarnings.isEmpty()) {
                 std::cerr << "ravel-shell: smoke test failed with "
                           << qmlWarnings.size() << " QML warning(s)\n";

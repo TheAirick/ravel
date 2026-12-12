@@ -1,7 +1,9 @@
+#include "engine/BackingStoreRelease.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/WaylandGpu.h"
 
 #include <AK/Array.h>
+#include <AK/NonnullRefPtr.h>
 #include <AK/Vector.h>
 #include <LibMain/Main.h>
 
@@ -161,12 +163,98 @@ void test_off_wayland_and_zero_telemetry()
         "NativeHeadless mode advertises no DRM format modifiers");
 }
 
+void test_backing_store_release_lease()
+{
+    // 1. View finishes first, then Wayland compositor finishes -> released exactly once.
+    {
+        int release_count = 0;
+        auto lease = make_ref_counted<Ravel::BackingStoreRelease>([&]() { ++release_count; });
+
+        check(!lease->is_released(), "lease starts unreleased");
+        check(lease->view_finished_reading(), "first view_finished_reading claims view half");
+        check(!lease->is_released() && release_count == 0,
+            "lease stays unreleased until compositor finishes");
+        check(!lease->view_finished_reading(), "duplicate view_finished_reading returns false");
+        check(release_count == 0, "duplicate view_finished_reading does not fire callback");
+
+        lease->compositor_finished_reading();
+        check(lease->is_released() && release_count == 1,
+            "view-then-compositor fires release callback exactly once");
+
+        lease->compositor_finished_reading();
+        check(release_count == 1, "duplicate compositor_finished_reading never double-releases");
+    }
+
+    // 2. Wayland compositor finishes first, then view finishes -> released exactly once.
+    {
+        int release_count = 0;
+        auto lease = make_ref_counted<Ravel::BackingStoreRelease>([&]() { ++release_count; });
+
+        lease->compositor_finished_reading();
+        check(!lease->is_released() && release_count == 0,
+            "compositor-first does not prematurely release before view finishes");
+
+        check(lease->view_finished_reading(), "view_finished_reading completes compositor-first lease");
+        check(lease->is_released() && release_count == 1,
+            "compositor-then-view fires release callback exactly once");
+
+        check(!lease->view_finished_reading() && release_count == 1,
+            "second view_finished_reading after completion returns false without double-release");
+    }
+
+    // 3. Runtime fallback retirement simulation: retired store held by compositor,
+    //    intercepted once on view release, removed on completion so reused bitmap IDs are not intercepted.
+    {
+        struct RetiredEntry {
+            u64 page_id;
+            i32 bitmap_id;
+            NonnullRefPtr<Ravel::BackingStoreRelease> release;
+        };
+        Vector<RetiredEntry> retired;
+        int compositor_notify_count = 0;
+
+        auto lease = make_ref_counted<Ravel::BackingStoreRelease>([&]() { ++compositor_notify_count; });
+        retired.append({ 7, 42, lease });
+
+        auto intercept_view_release = [&](u64 page_id, i32 bitmap_id) -> bool {
+            if (auto index = retired.find_first_index_if([&](auto const& store) {
+                    return store.page_id == page_id && store.bitmap_id == bitmap_id;
+                });
+                index.has_value()) {
+                auto& entry_release = *retired[*index].release;
+                bool const handled = entry_release.view_finished_reading();
+                if (entry_release.is_released())
+                    retired.remove(*index);
+                if (handled)
+                    return true;
+            }
+            return false;
+        };
+
+        // Compositor releases wl_buffer before view calls release_backing_store(42).
+        lease->compositor_finished_reading();
+        check(compositor_notify_count == 0 && retired.size() == 1,
+            "fallback retirement: wl_buffer.release waits for view before notifying compositor");
+
+        // View releases bitmap 42 -> lease handles it, notifies compositor once, removes itself.
+        check(intercept_view_release(7, 42),
+            "fallback retirement: view release is intercepted by retired lease");
+        check(compositor_notify_count == 1 && retired.is_empty(),
+            "fallback retirement: lease fires exactly once and removes itself");
+
+        // A later presentation reusing bitmap ID 42 must not be intercepted by the completed lease.
+        check(!intercept_view_release(7, 42) && compositor_notify_count == 1,
+            "fallback retirement: reused bitmap ID passes through normally with zero double-release");
+    }
+}
+
 }
 
 int main()
 {
     test_modifier_selection();
     test_opaque_drm_formats();
+    test_backing_store_release_lease();
     test_off_wayland_and_zero_telemetry();
 
     if (failures > 0) {

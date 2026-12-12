@@ -257,10 +257,12 @@ Window {
                 objectName: "webView"
                 anchors.fill: parent
                 initialUrl: root.initialUrl
+                overlayCovered: hoverPreviewPill.visible
             }
 
             // Link hover preview pill
             Rectangle {
+                id: hoverPreviewPill
                 anchors.left: parent.left
                 anchors.bottom: parent.bottom
                 anchors.margins: Theme.spaceSm

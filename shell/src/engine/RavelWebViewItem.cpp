@@ -26,6 +26,7 @@
 #include <QInputDevice>
 #include <QInputMethodEvent>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QQuickWindow>
 #include <QSGSimpleRectNode>
@@ -39,6 +40,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <sys/stat.h>
 
 namespace Ravel {
 
@@ -356,10 +358,14 @@ public:
         return snapshot_from_bitmap(*bitmap, frame->size, frame->device_pixel_ratio);
     }
 
-    QImage capture_frame_for_diagnostics() const
+    // Returns the displayed frame as a QImage for CPU/QSG fallback painting (e.g. while an
+    // overlay covers the page before ladybird-gpu finishes reallocating CPU backing stores).
+    // Uses zero-overhead bitmap_if_present() when available, and caches a single Vulkan
+    // dma-buf readback per SharedImageBuffer only during the brief overlay transition.
+    Optional<FrameSnapshot> capture_frame_for_cpu_paint() const
     {
         if (auto cpu = capture_cpu_frame(); cpu.has_value())
-            return cpu->image;
+            return cpu;
 
 #if defined(USE_VULKAN_DMABUF_IMAGES)
         auto const frame = backing_stores().displayed_frame();
@@ -368,6 +374,13 @@ public:
         auto const* dmabuf = frame->shared_image_buffer->linux_dmabuf_handle();
         if (!dmabuf)
             return {};
+
+        if (m_cached_readback_buffer == frame->shared_image_buffer && !m_cached_readback_image.isNull()) {
+            return FrameSnapshot {
+                .image = m_cached_readback_image,
+                .device_pixel_ratio = frame->device_pixel_ratio > 0.0 ? frame->device_pixel_ratio : 1.0,
+            };
+        }
 
         static NeverDestroyed<Optional<Gfx::VulkanContext>> readback_ctx = []() -> Optional<Gfx::VulkanContext> {
             auto ctx = Gfx::create_vulkan_context(presentation_gpu_device());
@@ -383,10 +396,25 @@ public:
             return {};
 
         auto snapshot = snapshot_from_bitmap(*bitmap_or_error.value(), frame->size, frame->device_pixel_ratio);
-        return snapshot.image;
+        m_cached_readback_buffer = frame->shared_image_buffer;
+        m_cached_readback_image = snapshot.image;
+        return snapshot;
 #else
         return {};
 #endif
+    }
+
+    QImage capture_frame_for_diagnostics() const
+    {
+        if (auto snapshot = capture_frame_for_cpu_paint(); snapshot.has_value())
+            return snapshot->image;
+        return {};
+    }
+
+    void clear_readback_cache()
+    {
+        m_cached_readback_buffer = nullptr;
+        m_cached_readback_image = {};
     }
 
     void update_viewport(Gfx::IntSize size, double dpr)
@@ -495,6 +523,8 @@ private:
     RavelWebViewItem& m_owner;
     Core::AnonymousBuffer m_theme;
     Gfx::IntSize m_viewport_size;
+    mutable Gfx::SharedImageBuffer const* m_cached_readback_buffer { nullptr };
+    mutable QImage m_cached_readback_image;
 };
 
 RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
@@ -549,17 +579,30 @@ void RavelWebViewItem::shutdown()
         QObject::disconnect(m_frameSwappedConnection);
         m_frameSwappedConnection = {};
     }
-    if (m_afterRenderingConnection) {
-        QObject::disconnect(m_afterRenderingConnection);
-        m_afterRenderingConnection = {};
-    }
 
     destroyWaylandPageSurface();
+    releaseAllRetiredBackingStores();
 
     if (m_pageView) {
         if (WebView::Application::is_initialized())
             RavelWebApplication::the().clear_active_view(m_pageView.ptr());
         m_pageView.clear();
+    }
+}
+
+void RavelWebViewItem::setOverlayCovered(bool covered)
+{
+    if (m_overlayCovered == covered)
+        return;
+    m_overlayCovered = covered;
+    emit overlayCoveredChanged();
+
+    if (!m_pageView)
+        return;
+
+    if (m_pageSurface && !m_waylandSurfaceFailed) {
+        m_pageView->set_presents_from_cpu_memory(m_overlayCovered);
+        presentCurrentFrame(false);
     }
 }
 
@@ -607,6 +650,7 @@ void RavelWebViewItem::destroyWaylandPageSurface()
 {
     if (m_pageSurface) {
         m_pageSurface->retire_buffers([this](WaylandPageSurface::HeldBackingStore const& held) -> Function<void()> {
+            bool viewFinishedReading = false;
             u64 contextId = 0;
             if (auto index = m_backingStoresWaitingForRelease.find_first_index_if([&](auto const& entry) {
                     return entry.page_id == held.page_id && entry.bitmap_id == held.bitmap_id;
@@ -614,22 +658,37 @@ void RavelWebViewItem::destroyWaylandPageSurface()
                 index.has_value()) {
                 auto entry = m_backingStoresWaitingForRelease.take(*index);
                 contextId = entry.compositor_context_id;
+                viewFinishedReading = true;
             } else if (m_pageView && m_pageView->current_page_id() == held.page_id) {
                 contextId = m_pageView->current_compositor_context_id();
             }
 
             if (held.bitmap_id < 0 || contextId == 0)
                 return {};
-            return [contextId, bitmapId = held.bitmap_id]() {
+
+            auto release = make_ref_counted<BackingStoreRelease>([contextId, bitmapId = held.bitmap_id]() {
                 if (WebView::Application::is_initialized()) {
                     WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
                         Web::CompositorContextId { contextId }, bitmapId);
                 }
-            };
+            });
+            if (viewFinishedReading) {
+                release->view_finished_reading();
+            } else {
+                m_retiredBackingStores.append({
+                    .page_id = held.page_id,
+                    .bitmap_id = held.bitmap_id,
+                    .device = static_cast<u64>(held.device),
+                    .inode = static_cast<u64>(held.inode),
+                    .release = release,
+                });
+            }
+            return [release = move(release)]() { release->compositor_finished_reading(); };
         });
         m_pageSurface.clear();
     }
 
+    // Unheld pending releases do not need to wait for a Wayland wl_buffer.release event.
     for (auto const& entry : exchange(m_backingStoresWaitingForRelease, {})) {
         if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
             m_pageView->release_backing_store_now(entry.bitmap_id);
@@ -638,6 +697,39 @@ void RavelWebViewItem::destroyWaylandPageSurface()
                 Web::CompositorContextId { entry.compositor_context_id }, entry.bitmap_id);
         }
     }
+
+    releaseRetiredBackingStoresNoLongerPainted();
+}
+
+void RavelWebViewItem::releaseRetiredBackingStoresNoLongerPainted()
+{
+    m_retiredBackingStores.remove_all_matching([](auto const& store) { return store.release->is_released(); });
+    if (m_retiredBackingStores.is_empty())
+        return;
+
+    auto const displayed = m_pageView ? m_pageView->backing_stores().displayed_frame() : Optional<WebView::PageBackingStores::Frame> {};
+    auto const* dmabuf = (displayed.has_value() && displayed->shared_image_buffer)
+        ? displayed->shared_image_buffer->linux_dmabuf_handle()
+        : nullptr;
+    struct stat object_stat {};
+    bool const hasIdentity = dmabuf && !dmabuf->objects.is_empty() && fstat(dmabuf->objects.first().fd(), &object_stat) == 0;
+    if (dmabuf && !hasIdentity)
+        return;
+
+    for (size_t i = m_retiredBackingStores.size(); i-- > 0;) {
+        auto const& store = m_retiredBackingStores[i];
+        if (hasIdentity && store.device == static_cast<u64>(object_stat.st_dev) && store.inode == static_cast<u64>(object_stat.st_ino))
+            continue;
+        store.release->view_finished_reading();
+        if (store.release->is_released())
+            m_retiredBackingStores.remove(i);
+    }
+}
+
+void RavelWebViewItem::releaseAllRetiredBackingStores()
+{
+    for (auto const& store : exchange(m_retiredBackingStores, {}))
+        store.release->view_finished_reading();
 }
 
 void RavelWebViewItem::hideWaylandPageSurface()
@@ -686,6 +778,18 @@ void RavelWebViewItem::setPresentationMode(QString const& mode)
 
 bool RavelWebViewItem::deferBackingStoreReleaseIfHeld(u64 pageId, u64 compositorContextId, i32 bitmapId)
 {
+    if (auto index = m_retiredBackingStores.find_first_index_if([&](auto const& store) {
+            return store.page_id == pageId && store.bitmap_id == bitmapId;
+        });
+        index.has_value()) {
+        auto& release = *m_retiredBackingStores[*index].release;
+        bool const handled = release.view_finished_reading();
+        if (release.is_released())
+            m_retiredBackingStores.remove(*index);
+        if (handled)
+            return true;
+    }
+
     if (!m_pageSurface || !m_pageSurface->holds_backing_store(pageId, bitmapId))
         return false;
 
@@ -726,7 +830,7 @@ void RavelWebViewItem::ensurePageView()
     }
 
     initWaylandPageSurface();
-    bool const preferCpuMemory = !m_pageSurface || m_waylandSurfaceFailed;
+    bool const preferCpuMemory = !m_pageSurface || m_waylandSurfaceFailed || m_overlayCovered;
 
     double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     int const init_w = width() >= 2.0 ? static_cast<int>(std::lround(width() * dpr)) : 1280;
@@ -973,10 +1077,6 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         QObject::disconnect(m_frameSwappedConnection);
         m_frameSwappedConnection = {};
     }
-    if (m_afterRenderingConnection) {
-        QObject::disconnect(m_afterRenderingConnection);
-        m_afterRenderingConnection = {};
-    }
 
     if (win) {
         m_screenChangedConnection = QObject::connect(win, &QWindow::screenChanged, this, [this](QScreen*) {
@@ -990,15 +1090,11 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
             else if (m_pageView)
                 presentCurrentFrame(false);
         });
+        // Desynchronize only after QQuickWindow::frameSwapped so the parent Wayland buffer
+        // has actually committed the matching subsurface position/visibility state.
         m_frameSwappedConnection = QObject::connect(
             win,
             &QQuickWindow::frameSwapped,
-            this,
-            [this]() { handleParentWindowCommitted(); },
-            Qt::QueuedConnection);
-        m_afterRenderingConnection = QObject::connect(
-            win,
-            &QQuickWindow::afterRendering,
             this,
             [this]() { handleParentWindowCommitted(); },
             Qt::QueuedConnection);
@@ -1012,6 +1108,8 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
 
 void RavelWebViewItem::handleFrameReady()
 {
+    if (m_pageView)
+        m_pageView->clear_readback_cache();
     presentCurrentFrame(true);
 }
 
@@ -1025,7 +1123,7 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         return;
 
     auto const* dmabuf = displayed->shared_image_buffer->linux_dmabuf_handle();
-    if (dmabuf && m_pageSurface && !m_waylandSurfaceFailed) {
+    if (dmabuf && m_pageSurface && !m_waylandSurfaceFailed && !m_overlayCovered) {
         auto* win = window();
         if (!isVisible() || !win || !win->isVisible() || width() < 2.0 || height() < 2.0) {
             hideWaylandPageSurface();
@@ -1054,10 +1152,14 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         }
 
         QPointF const sceneOrigin = mapToScene(QPointF(0.0, 0.0));
+        QPoint const roundedSceneOrigin(
+            static_cast<int>(std::lround(sceneOrigin.x())),
+            static_cast<int>(std::lround(sceneOrigin.y())));
+        m_lastSyncedSceneOrigin = roundedSceneOrigin;
         QMargins const frameMargins = win->frameMargins();
         QPoint const surfacePos(
-            static_cast<int>(std::lround(sceneOrigin.x())) + frameMargins.left(),
-            static_cast<int>(std::lround(sceneOrigin.y())) + frameMargins.top());
+            roundedSceneOrigin.x() + frameMargins.left(),
+            roundedSceneOrigin.y() + frameMargins.top());
         QSize const dstSize(
             std::max(1, static_cast<int>(std::lround(srcW / dpr))),
             std::max(1, static_cast<int>(std::lround(srcH / dpr))));
@@ -1108,13 +1210,17 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
             update();
             win->update();
         }
+        releaseRetiredBackingStoresNoLongerPainted();
         return;
     }
 
-    // Seamless fallback to Qt Quick QSGSimpleTextureNode path (offscreen, X11, CPU frames, or Wayland fallback).
+    // Seamless fallback to Qt Quick QSGSimpleTextureNode path (offscreen, X11, CPU frames,
+    // QML overlays covering the page, or Wayland fallback).
     hideWaylandPageSurface();
 
-    auto snapshot = m_pageView->capture_cpu_frame();
+    auto snapshot = m_overlayCovered
+        ? m_pageView->capture_frame_for_cpu_paint()
+        : m_pageView->capture_cpu_frame();
     if (!snapshot.has_value() || snapshot->image.isNull())
         return;
 
@@ -1131,6 +1237,7 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
 
     emit framePainted(m_frameImage.width(), m_frameImage.height());
     update();
+    releaseRetiredBackingStoresNoLongerPainted();
 }
 
 QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
@@ -1145,6 +1252,23 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     auto* textureNode = static_cast<QSGSimpleTextureNode*>(rootNode->firstChild());
 
     if (m_presentationMode == QStringLiteral("wayland-dmabuf")) {
+        // Detect ancestor layout/transform moves (e.g. collapsing sidebar or Split View)
+        // during scene-graph sync and reposition the Wayland subsurface on the GUI thread.
+        QPointF const sceneOrigin = mapToScene(QPointF(0.0, 0.0));
+        QPoint const roundedSceneOrigin(
+            static_cast<int>(std::lround(sceneOrigin.x())),
+            static_cast<int>(std::lround(sceneOrigin.y())));
+        if (roundedSceneOrigin != m_lastSyncedSceneOrigin) {
+            m_lastSyncedSceneOrigin = roundedSceneOrigin;
+            QMetaObject::invokeMethod(
+                this,
+                [this]() {
+                    if (m_pageSurface && m_pageSurface->is_showing())
+                        presentCurrentFrame(false);
+                },
+                Qt::QueuedConnection);
+        }
+
         if (textureNode) {
             rootNode->removeChildNode(textureNode);
             delete textureNode;

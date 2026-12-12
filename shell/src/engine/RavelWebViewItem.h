@@ -1,11 +1,15 @@
 #pragma once
 
+#include "BackingStoreRelease.h"
+
+#include <AK/NonnullRefPtr.h>
 #include <AK/OwnPtr.h>
 #include <AK/Vector.h>
 #include <LibWebCommon/PixelUnits.h>
 
 #include <QColor>
 #include <QImage>
+#include <QPoint>
 #include <QPointF>
 #include <QQmlEngine>
 #include <QQuickItem>
@@ -28,6 +32,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY canGoForwardChanged)
     Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
     Q_PROPERTY(QString presentationMode READ presentationMode NOTIFY presentationModeChanged)
+    Q_PROPERTY(bool overlayCovered READ overlayCovered WRITE setOverlayCovered NOTIFY overlayCoveredChanged)
     Q_PROPERTY(QString initialUrl READ initialUrl WRITE setInitialUrl NOTIFY initialUrlChanged)
 
 public:
@@ -42,6 +47,8 @@ public:
     bool canGoForward() const { return m_canGoForward; }
     bool hasFrame() const { return m_hasFrame; }
     QString presentationMode() const { return m_presentationMode; }
+    bool overlayCovered() const { return m_overlayCovered; }
+    void setOverlayCovered(bool covered);
     QImage const& lastFrameImage() const { return m_frameImage; }
     // Diagnostic-only frame capture (zero-copy presentation never copies frames during normal painting;
     // --render-check calls this once at the end to verify pixel variance on wayland-dmabuf frames).
@@ -71,6 +78,7 @@ signals:
     void canGoForwardChanged();
     void hasFrameChanged();
     void presentationModeChanged();
+    void overlayCoveredChanged();
     void initialUrlChanged();
     void loadFinished(QString const& url);
     void framePainted(int width, int height);
@@ -100,6 +108,8 @@ private:
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
     void fallbackFromWaylandSurface(char const* reason);
+    void releaseRetiredBackingStoresNoLongerPainted();
+    void releaseAllRetiredBackingStores();
     void presentCurrentFrame(bool hasNewContent);
     void setPresentationMode(QString const& mode);
     void syncViewportGeometry();
@@ -117,12 +127,23 @@ private:
         i32 bitmap_id { -1 };
     };
 
+    struct RetiredBackingStore {
+        u64 page_id { 0 };
+        i32 bitmap_id { -1 };
+        u64 device { 0 };
+        u64 inode { 0 };
+        NonnullRefPtr<BackingStoreRelease> release;
+    };
+
     OwnPtr<RavelPageView> m_pageView;
     OwnPtr<WaylandPageSurface> m_pageSurface;
     Vector<PendingBackingStoreRelease> m_backingStoresWaitingForRelease;
+    Vector<RetiredBackingStore> m_retiredBackingStores;
     bool m_waylandSurfaceFailed { false };
     bool m_waylandPendingNewContent { false };
+    bool m_overlayCovered { false };
     u64 m_synchronizedCommitCount { 0 };
+    QPoint m_lastSyncedSceneOrigin;
 
     QString m_url;
     QString m_title;
@@ -148,7 +169,6 @@ private:
     QMetaObject::Connection m_screenChangedConnection;
     QMetaObject::Connection m_windowVisibleConnection;
     QMetaObject::Connection m_frameSwappedConnection;
-    QMetaObject::Connection m_afterRenderingConnection;
 };
 
 }

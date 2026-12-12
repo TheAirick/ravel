@@ -12,7 +12,7 @@
 #include <climits>
 #include <iostream>
 
-#if defined(RAVEL_HAS_WAYLAND_DMABUF)
+#if defined(RAVEL_HAS_WAYLAND_DMABUF) && QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
 #    include <libdrm/drm_fourcc.h>
 #    include <sys/stat.h>
 #    include <wayland-client.h>
@@ -27,7 +27,7 @@
 
 namespace Ravel {
 
-#if defined(RAVEL_HAS_WAYLAND_DMABUF)
+#if defined(RAVEL_HAS_WAYLAND_DMABUF) && QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
 
 Optional<WaylandPageSurface::Globals> const& WaylandPageSurface::cached_globals()
 {

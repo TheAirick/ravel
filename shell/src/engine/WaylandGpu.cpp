@@ -236,6 +236,10 @@ Optional<WaylandCompositorDevice> wayland_compositor_main_device()
         .done = [](void*, zwp_linux_dmabuf_feedback_v1*) {},
         .format_table = [](void* data, zwp_linux_dmabuf_feedback_v1*, int32_t fd, uint32_t size) {
             auto& fb = *static_cast<DmaBufFeedback*>(data);
+            if (!fb.format_table.is_empty()) {
+                munmap(const_cast<u8*>(fb.format_table.data()), fb.format_table.size());
+                fb.format_table = {};
+            }
             auto* table = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
             ::close(fd);
             if (table != MAP_FAILED)

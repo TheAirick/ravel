@@ -27,7 +27,8 @@ if(PkgConfig_FOUND)
     pkg_check_modules(WAYLAND_SCANNER QUIET wayland-scanner)
     pkg_check_modules(LIBDRM QUIET IMPORTED_TARGET libdrm)
 
-    if(WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_FOUND AND WAYLAND_SCANNER_FOUND AND LIBDRM_FOUND AND Vulkan_FOUND)
+    if(Qt6_VERSION VERSION_GREATER_EQUAL 6.10
+       AND WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_FOUND AND WAYLAND_SCANNER_FOUND AND LIBDRM_FOUND AND Vulkan_FOUND)
         pkg_get_variable(WAYLAND_PROTOCOLS_DATADIR wayland-protocols pkgdatadir)
         pkg_get_variable(WAYLAND_SCANNER_EXECUTABLE wayland-scanner wayland_scanner)
 
@@ -113,6 +114,7 @@ set_source_files_properties(qml/Main.qml
 
 qt_add_executable(ravel-shell
     src/main.cpp
+    src/engine/BackingStoreRelease.h
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/HeadlessRunner.h
