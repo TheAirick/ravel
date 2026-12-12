@@ -385,7 +385,10 @@ EOF
           qtPluginPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtPluginPrefix qtPackages;
           qtQmlPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtQmlPrefix qtPackages;
           fontsConf = pkgs.makeFontsConf {
-            fontDirectories = [ pkgs.dejavu_fonts ];
+            fontDirectories = [
+              pkgs.inter
+              pkgs.dejavu_fonts
+            ];
           };
         in
         {
@@ -404,6 +407,7 @@ EOF
               pkgs.ninja
               pkgs.pkg-config
               pkgs.wayland-scanner
+              pkgs.qt6.qtshadertools
 
               # Verification utilities
               pkgs.jq

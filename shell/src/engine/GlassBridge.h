@@ -1,0 +1,57 @@
+#pragma once
+
+#include <QObject>
+#include <QPointer>
+#include <QRect>
+#include <QString>
+
+class QQuickWindow;
+class QWindow;
+
+namespace Ravel {
+
+// Probes Wayland compositor blur capabilities and desktop tiling/floating environment
+// using standard Wayland protocols and environment conventions only (zero distro coupling).
+class GlassBridge final : public QObject {
+    Q_OBJECT
+
+public:
+    explicit GlassBridge(QObject* parent = nullptr);
+    ~GlassBridge() override;
+
+    // Must be called before creating the QQuickWindow so Qt requests an ARGB visual
+    // when glass translucency may be used.
+    static void configureAlphaBuffer(QString const& glassMode);
+
+    static bool isWaylandPlatform();
+    static bool isOffscreenPlatform();
+
+    // Probes Wayland blur availability:
+    // 1) ext_background_effect_manager_v1 (with blur capability)
+    // 2) org_kde_kwin_blur_manager
+    // 3) Hyprland native translucent window blur (HYPRLAND_INSTANCE_SIGNATURE)
+    // Otherwise returns false so Ravel falls back cleanly to opaque (alpha = 1.0).
+    static bool compositorSupportsBlur();
+
+    // Pure resolution helpers (unit-tested directly).
+    static bool resolveGlassAvailable(QString const& glassMode, bool compositorBlurSupported, bool offscreen);
+    static bool isTilingDesktopForEnv(
+        QString const& currentDesktop,
+        QString const& sessionDesktop,
+        bool hasHyprlandSignature,
+        bool hasSwaySocket,
+        bool hasNiriSocket);
+    static bool isTilingDesktop();
+    static QString resolveWindowControls(QString const& configuredMode, bool tilingDesktop);
+
+    // Requests compositor blur behind the window minus the opaque web canvas rect
+    // when ext_background_effect_manager_v1 is supported.
+    void updateBlurRegion(QWindow* window, QRect const& canvasRect, bool glassEnabled);
+    void clearBlurRegion();
+
+private:
+    struct WaylandBlurState;
+    WaylandBlurState* m_blurState { nullptr };
+};
+
+}

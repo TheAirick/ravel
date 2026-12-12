@@ -9,6 +9,11 @@ use thiserror::Error;
 #[serde(default, deny_unknown_fields)]
 pub struct RavelConfig {
     pub chrome: ChromeConfig,
+    pub sidebar: SidebarConfig,
+    pub window: WindowConfig,
+    pub tabs: TabsConfig,
+    pub motion: MotionConfig,
+    pub keys: KeysConfig,
     pub workspaces: WorkspacesConfig,
     pub automation: AutomationConfig,
 }
@@ -53,6 +58,21 @@ impl RavelConfig {
                 "workspaces.default_workspace must not be empty".to_owned(),
             ));
         }
+        if !(220..=420).contains(&self.sidebar.width) {
+            return Err(ConfigError::Validation(
+                "sidebar.width must be between 220 and 420".to_owned(),
+            ));
+        }
+        if self.window.inset > 32 {
+            return Err(ConfigError::Validation(
+                "window.inset must be <= 32".to_owned(),
+            ));
+        }
+        if self.window.radius > 32 {
+            return Err(ConfigError::Validation(
+                "window.radius must be <= 32".to_owned(),
+            ));
+        }
         Ok(())
     }
 
@@ -89,6 +109,168 @@ pub enum SidebarPosition {
     #[default]
     Left,
     Right,
+}
+
+/// Sidebar layout and interaction configuration (`[sidebar]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SidebarConfig {
+    pub side: SidebarPosition,
+    pub width: u16,
+    pub collapsed: bool,
+    pub density: SidebarDensity,
+    pub new_tab_position: NewTabPosition,
+    pub stack_popover_trigger: StackPopoverTrigger,
+}
+
+impl Default for SidebarConfig {
+    fn default() -> Self {
+        Self {
+            side: SidebarPosition::Left,
+            width: 308,
+            collapsed: false,
+            density: SidebarDensity::Default,
+            new_tab_position: NewTabPosition::Bottom,
+            stack_popover_trigger: StackPopoverTrigger::Click,
+        }
+    }
+}
+
+/// Sidebar visual density preset.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SidebarDensity {
+    Compact,
+    #[default]
+    Default,
+    Comfortable,
+}
+
+/// Placement of the `+ New Tab` row inside the sidebar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum NewTabPosition {
+    #[default]
+    Bottom,
+    Top,
+}
+
+/// Interaction trigger for opening a stacked tab picker popover.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StackPopoverTrigger {
+    #[default]
+    Click,
+    Hover,
+}
+
+/// Frameless window surface, glass, and controls configuration (`[window]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WindowConfig {
+    pub controls: WindowControlsMode,
+    pub glass: GlassMode,
+    pub inset: u16,
+    pub radius: u16,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            controls: WindowControlsMode::Auto,
+            glass: GlassMode::Auto,
+            inset: 6,
+            radius: 10,
+        }
+    }
+}
+
+/// Window control placement policy.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WindowControlsMode {
+    #[default]
+    Auto,
+    None,
+    Left,
+    Right,
+}
+
+/// Wayland translucent glass mode.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GlassMode {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+/// Tab lifecycle and group behavior (`[tabs]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TabsConfig {
+    pub collapsed_group_shows: CollapsedGroupShows,
+    pub archive_after: String,
+    pub middle_click: String,
+}
+
+impl Default for TabsConfig {
+    fn default() -> Self {
+        Self {
+            collapsed_group_shows: CollapsedGroupShows::ActiveAndLoaded,
+            archive_after: "12h".to_owned(),
+            middle_click: "below-source".to_owned(),
+        }
+    }
+}
+
+/// Which child tabs stay visible under a collapsed Tab Group.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CollapsedGroupShows {
+    #[default]
+    ActiveAndLoaded,
+    Active,
+    None,
+}
+
+/// Motion / animation scaling configuration (`[motion]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MotionConfig {
+    pub mode: MotionMode,
+}
+
+/// Animation scaling preset.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MotionMode {
+    #[default]
+    Full,
+    Reduced,
+    Off,
+}
+
+/// Keyboard shortcut overrides (`[keys]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct KeysConfig {
+    pub toggle_sidebar: String,
+    pub workspace_prev: String,
+    pub workspace_next: String,
+    pub workspace_n: String,
+}
+
+impl Default for KeysConfig {
+    fn default() -> Self {
+        Self {
+            toggle_sidebar: "Ctrl+Shift+S".to_owned(),
+            workspace_prev: "Ctrl+Alt+Left".to_owned(),
+            workspace_next: "Ctrl+Alt+Right".to_owned(),
+            workspace_n: "Alt+{n}".to_owned(),
+        }
+    }
 }
 
 /// Workspace defaults.
@@ -169,7 +351,69 @@ mod tests {
         assert!(!cfg.automation.allow_agent_auth);
         assert!(!cfg.is_agent_auth_effective());
         assert_eq!(cfg.chrome.mode, ChromeMode::Sidebar);
+        assert_eq!(cfg.sidebar.width, 308);
+        assert_eq!(cfg.sidebar.density, SidebarDensity::Default);
+        assert_eq!(cfg.sidebar.new_tab_position, NewTabPosition::Bottom);
+        assert_eq!(
+            cfg.sidebar.stack_popover_trigger,
+            StackPopoverTrigger::Click
+        );
+        assert_eq!(
+            cfg.tabs.collapsed_group_shows,
+            CollapsedGroupShows::ActiveAndLoaded
+        );
+        assert_eq!(cfg.window.controls, WindowControlsMode::Auto);
+        assert_eq!(cfg.window.glass, GlassMode::Auto);
+        assert_eq!(cfg.window.inset, 6);
+        assert_eq!(cfg.window.radius, 10);
+        assert_eq!(cfg.motion.mode, MotionMode::Full);
         assert_eq!(cfg.workspaces.default_workspace, "Default");
+    }
+
+    #[test]
+    fn parses_rav4_sidebar_window_tabs_motion_sections() {
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [sidebar]
+            side = "right"
+            width = 280
+            collapsed = true
+            density = "compact"
+            new_tab_position = "top"
+            stack_popover_trigger = "hover"
+
+            [window]
+            controls = "left"
+            glass = "off"
+            inset = 8
+            radius = 12
+
+            [tabs]
+            collapsed_group_shows = "active"
+            archive_after = "24h"
+            middle_click = "below-source"
+
+            [motion]
+            mode = "reduced"
+            "#,
+        )
+        .expect("parse RAV-4 config sections");
+
+        assert_eq!(cfg.sidebar.side, SidebarPosition::Right);
+        assert_eq!(cfg.sidebar.width, 280);
+        assert!(cfg.sidebar.collapsed);
+        assert_eq!(cfg.sidebar.density, SidebarDensity::Compact);
+        assert_eq!(cfg.sidebar.new_tab_position, NewTabPosition::Top);
+        assert_eq!(
+            cfg.sidebar.stack_popover_trigger,
+            StackPopoverTrigger::Hover
+        );
+        assert_eq!(cfg.window.controls, WindowControlsMode::Left);
+        assert_eq!(cfg.window.glass, GlassMode::Off);
+        assert_eq!(cfg.window.inset, 8);
+        assert_eq!(cfg.window.radius, 12);
+        assert_eq!(cfg.tabs.collapsed_group_shows, CollapsedGroupShows::Active);
+        assert_eq!(cfg.motion.mode, MotionMode::Reduced);
     }
 
     #[test]

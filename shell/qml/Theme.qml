@@ -1,44 +1,150 @@
 pragma Singleton
 import QtQuick
+import Ravel.Shell
 
 QtObject {
-    // Color tokens (Tier-1 dotfiles/theme sync hooks in Phase 1)
-    readonly property color background: "#111318"
-    readonly property color surface: "#171A21"
-    readonly property color surfaceElevated: "#1E222B"
-    readonly property color surfaceHover: "#262C38"
-    readonly property color border: "#2A303C"
-    readonly property color textPrimary: "#ECEFF4"
-    readonly property color textSecondary: "#9AA5B4"
-    readonly property color textDisabled: "#5C6675"
-    readonly property color accent: "#7AA2F7"
+    id: t
 
-    // Spacing scale
+    // ---- config inputs ----
+    readonly property string density: RavelConfig.density
+    readonly property bool dark: RavelConfig.darkMode
+    readonly property bool glassOn: RavelConfig.glassAvailable
+    readonly property int d: density === "compact" ? 0 : (density === "comfortable" ? 2 : 1)
+
+    function pick(compactVal, defaultVal, comfortableVal) {
+        return d === 0 ? compactVal : (d === 2 ? comfortableVal : defaultVal)
+    }
+
+    // ---- ink & alpha helpers (§2.12–2.13) ----
+    readonly property color ink: dark ? "#FFFFFF" : "#000000"
+    function inkA(a) { return Qt.rgba(ink.r, ink.g, ink.b, a) }
+    function withA(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+
+    // ---- surface & color tokens (§2.12) ----
+    readonly property color glass: withA(RavelConfig.glassColor, glassOn ? RavelConfig.glassOpacity : 1.0)
+    readonly property color elevated: withA(RavelConfig.elevatedColor, dark ? 0.95 : 1.0)
+    readonly property color elevatedStroke: inkA(0.10)
+    readonly property color popover: withA(RavelConfig.popoverColor, glassOn ? 0.94 : 1.0)
+    readonly property color popoverStroke: inkA(0.12)
+    readonly property color canvasRim: dark ? inkA(0.07) : inkA(0.08)
+    readonly property color canvasBackdrop: dark ? "#111318" : "#FFFFFF"
+
+    readonly property color fillHover: inkA(0.05)
+    readonly property color fillMuted: inkA(0.09)
+    readonly property color fillUrlHover: inkA(0.12)
+    readonly property color fillStrong: inkA(0.14)
+    readonly property color fillButtonHover: inkA(0.08)
+    readonly property color fillPressed: inkA(0.05)
+    readonly property color stroke: inkA(0.13)
+    readonly property color strokeHover: inkA(0.16)
+    readonly property color strokeStrong: inkA(0.28)
+
+    readonly property color textPrimary: dark ? inkA(0.92) : inkA(0.88)
+    readonly property color textActive: dark ? inkA(0.95) : inkA(0.94)
+    readonly property color textRow: dark ? inkA(0.86) : inkA(0.82)
+    readonly property color textSecondary: dark ? inkA(0.62) : inkA(0.60)
+    readonly property color textTertiary: inkA(0.42)
+    readonly property color textDisabled: inkA(0.26)
+
+    readonly property color iconPrimary: inkA(0.78)
+    readonly property color iconMuted: inkA(0.45)
+    readonly property color iconDisabled: inkA(0.26)
+
+    readonly property color accent: RavelConfig.accent
+    readonly property color accentText: RavelConfig.accentText
+    readonly property color danger: RavelConfig.danger
+    readonly property color dangerHover: withA(danger, 0.85)
+    readonly property color workspaceAccent: accent
+    readonly property color workspaceTint: withA(workspaceAccent, glassOn ? RavelConfig.workspaceTintAlpha : (RavelConfig.workspaceTintAlpha * 0.75))
+    readonly property color focusRing: withA(accent, 0.65)
+    readonly property color resizeGrip: inkA(0.25)
+
+    // ---- typography (§0.2 & §2.12) ----
+    readonly property string fontFamily: RavelConfig.fontFamily
+    readonly property int fontBody: pick(12, 13, 14)
+    readonly property int fontSmall: pick(10, 11, 12)
+    readonly property int fontWeightRegular: Font.Normal
+    readonly property int fontWeightMedium: Font.Medium
+    readonly property int fontWeightSemiBold: Font.DemiBold
+
+    // ---- density geometry (§2.1 & §1.4) ----
+    readonly property int sidebarPadX: pick(6, 8, 10)
+    readonly property int sidebarPadTop: pick(6, 8, 10)
+    readonly property int sidebarPadBottom: pick(6, 8, 10)
+    readonly property int stackGap: pick(5, 6, 8)
+    readonly property int utilityRowH: pick(28, 32, 36)
+    readonly property int utilityBtn: pick(26, 28, 30)
+    readonly property int utilityBtnGap: pick(6, 7, 8)
+    readonly property int utilityRowInsetX: 2
+    readonly property int urlPillH: pick(30, 34, 38)
+    readonly property int urlPadX: 12
+    readonly property int tileH: pick(34, 40, 46)
+    readonly property int tileGap: pick(5, 6, 8)
+    readonly property int rowH: pick(30, 34, 38)
+    readonly property int rowGap: pick(2, 3, 4)
+    readonly property int dividerBlockH: pick(13, 17, 21)
+    readonly property int bottomStripH: pick(26, 28, 32)
+    readonly property int favicon: 16
+    readonly property int radiusControl: pick(8, 10, 12)
+    readonly property int radiusRow: pick(7, 8, 9)
+    readonly property int radiusButton: 7
+    readonly property int radiusClose: 5
+    readonly property int rowPadL: pick(8, 9, 10)
+    readonly property int iconTextGap: pick(6, 7, 8)
+    readonly property int indentStep: pick(14, 16, 18)
+
+    readonly property int closeBtnSize: 20
+    readonly property int closeBtnInset: 6
+    readonly property int closeGlyphSize: 10
+    readonly property int newTabGlyphSize: 12
+    readonly property int windowControlSize: 24
+    readonly property int windowControlGap: 4
+    readonly property int windowControlGroupGap: 6
+    readonly property int windowControlGlyphSize: 12
+
+    readonly property int sidebarDefaultWidth: pick(280, 308, 336)
+    readonly property int sidebarMinWidth: pick(220, 220, 240)
+    readonly property int sidebarMaxWidth: 420
+    readonly property int sidebarCollapseSnap: 180
+    readonly property int resizeHandleWidth: 8
+    readonly property int resizeGripWidth: 2
+    readonly property int resizeGripHeight: 40
+    readonly property int windowResizeEdge: 6
+    readonly property int windowResizeCorner: 12
+
+    readonly property int canvasInset: RavelConfig.windowInset
+    readonly property int canvasRadius: RavelConfig.windowRadius
+    readonly property int fadeW: 24
+    readonly property int loadingLineH: 2
+    readonly property int loadingLineInset: 10
+    readonly property int borderWidth: 1
+
+    // ---- window defaults ----
+    readonly property int windowDefaultWidth: 1280
+    readonly property int windowDefaultHeight: 800
+    readonly property int windowMinWidth: 720
+    readonly property int windowMinHeight: 480
+
+    // ---- legacy aliases (kept for compatibility until post-RAV-4 cleanup) ----
+    readonly property color background: glass
+    readonly property color surface: popover
+    readonly property color surfaceElevated: elevated
+    readonly property color surfaceHover: fillHover
+    readonly property color border: stroke
     readonly property int spaceXs: 4
     readonly property int spaceSm: 8
     readonly property int spaceMd: 16
     readonly property int spaceLg: 24
     readonly property int spaceXl: 32
-
-    // Radii
     readonly property int radiusSm: 6
     readonly property int radiusMd: 10
     readonly property int radiusLg: 14
-
-    // Typography
-    readonly property int fontSizeSm: 12
-    readonly property int fontSizeMd: 14
-    readonly property int fontSizeLg: 16
-
-    // Layout geometry
-    readonly property int windowDefaultWidth: 1280
-    readonly property int windowDefaultHeight: 800
-    readonly property int windowMinWidth: 720
-    readonly property int windowMinHeight: 480
+    readonly property int fontSizeSm: fontSmall
+    readonly property int fontSizeMd: fontBody
+    readonly property int fontSizeLg: favicon
     readonly property int topBarHeight: 46
-    readonly property int rowHeight: 32
-    readonly property int urlBarHeight: 30
-    readonly property int navButtonSize: 30
-    readonly property int loadingBarHeight: 2
-    readonly property int borderWidth: 1
+    readonly property int rowHeight: rowH
+    readonly property int urlBarHeight: urlPillH
+    readonly property int navButtonSize: utilityBtn
+    readonly property int loadingBarHeight: loadingLineH
 }

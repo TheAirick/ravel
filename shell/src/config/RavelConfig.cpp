@@ -1,0 +1,598 @@
+#include "config/RavelConfig.h"
+
+#include "engine/GlassBridge.h"
+
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QJSEngine>
+#include <QStandardPaths>
+#include <QTimer>
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+
+namespace Ravel {
+
+namespace {
+
+// Strips a TOML `# ...` comment outside single/double quotes.
+QString strip_toml_comment(QString const& line)
+{
+    bool inDouble = false;
+    bool inSingle = false;
+    bool escaped = false;
+    for (qsizetype i = 0; i < line.size(); ++i) {
+        QChar const ch = line.at(i);
+        if (escaped) {
+            escaped = false;
+            continue;
+        }
+        if (inDouble && ch == QLatin1Char('\\')) {
+            escaped = true;
+            continue;
+        }
+        if (!inSingle && ch == QLatin1Char('"')) {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (!inDouble && ch == QLatin1Char('\'')) {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (!inDouble && !inSingle && ch == QLatin1Char('#'))
+            return line.left(i);
+    }
+    return line;
+}
+
+QString unquote_toml_string(QString const& raw)
+{
+    QString const trimmed = raw.trimmed();
+    if (trimmed.size() >= 2 && trimmed.startsWith(QLatin1Char('"')) && trimmed.endsWith(QLatin1Char('"'))) {
+        QString out;
+        out.reserve(trimmed.size() - 2);
+        bool escaped = false;
+        for (qsizetype i = 1; i + 1 < trimmed.size(); ++i) {
+            QChar const ch = trimmed.at(i);
+            if (escaped) {
+                switch (ch.unicode()) {
+                case 'n':
+                    out.append(QLatin1Char('\n'));
+                    break;
+                case 't':
+                    out.append(QLatin1Char('\t'));
+                    break;
+                case 'r':
+                    out.append(QLatin1Char('\r'));
+                    break;
+                case '\\':
+                    out.append(QLatin1Char('\\'));
+                    break;
+                case '"':
+                    out.append(QLatin1Char('"'));
+                    break;
+                default:
+                    out.append(ch);
+                    break;
+                }
+                escaped = false;
+            } else if (ch == QLatin1Char('\\')) {
+                escaped = true;
+            } else {
+                out.append(ch);
+            }
+        }
+        return out;
+    }
+    if (trimmed.size() >= 2 && trimmed.startsWith(QLatin1Char('\'')) && trimmed.endsWith(QLatin1Char('\'')))
+        return trimmed.mid(1, trimmed.size() - 2);
+    return trimmed;
+}
+
+bool parse_toml_bool(QString const& raw, bool& out)
+{
+    QString const lowered = raw.trimmed().toLower();
+    if (lowered == QStringLiteral("true")) {
+        out = true;
+        return true;
+    }
+    if (lowered == QStringLiteral("false")) {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+bool parse_toml_int(QString const& raw, int& out)
+{
+    bool ok = false;
+    int const parsed = raw.trimmed().toInt(&ok);
+    if (ok)
+        out = parsed;
+    return ok;
+}
+
+bool parse_toml_double(QString const& raw, double& out)
+{
+    bool ok = false;
+    double const parsed = raw.trimmed().toDouble(&ok);
+    if (ok && std::isfinite(parsed)) {
+        out = parsed;
+        return true;
+    }
+    return false;
+}
+
+void parse_simple_toml(QString const& content, std::function<void(QString const&, QString const&, QString const&)> const& visitor)
+{
+    QString currentSection;
+    QStringList const lines = content.split(QLatin1Char('\n'));
+    for (QString const& rawLine : lines) {
+        QString const line = strip_toml_comment(rawLine).trimmed();
+        if (line.isEmpty())
+            continue;
+        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
+            // Skip array-of-tables [[...]] for now.
+            if (line.startsWith(QStringLiteral("[[")))
+                continue;
+            currentSection = line.mid(1, line.size() - 2).trimmed().toLower();
+            continue;
+        }
+        qsizetype const eqIdx = line.indexOf(QLatin1Char('='));
+        if (eqIdx <= 0)
+            continue;
+        QString const key = line.left(eqIdx).trimmed().toLower();
+        QString const value = line.mid(eqIdx + 1).trimmed();
+        if (!key.isEmpty() && !value.isEmpty())
+            visitor(currentSection, key, value);
+    }
+}
+
+QString expand_include_path(QString const& includeRaw, QString const& baseDir)
+{
+    QString expanded = includeRaw.trimmed();
+    if (expanded.startsWith(QStringLiteral("~/")))
+        expanded = QDir::homePath() + expanded.mid(1);
+    QFileInfo const info(expanded);
+    if (info.isRelative() && !baseDir.isEmpty())
+        return QDir(baseDir).filePath(expanded);
+    return expanded;
+}
+
+QString read_file_utf8(QString const& path)
+{
+    QFile file(path);
+    if (!file.exists() || !file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return {};
+    return QString::fromUtf8(file.readAll());
+}
+
+}
+
+RavelConfig::RavelConfig(bool autoLoadFromDisk, QObject* parent)
+    : QObject(parent)
+{
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, [this](QString const&) {
+        // Atomic editor saves replace files; reload on next tick and re-arm watchers.
+        QTimer::singleShot(50, this, [this]() {
+            reload();
+        });
+    });
+
+    resetToDefaults();
+    if (autoLoadFromDisk) {
+        loadFromPaths(defaultConfigPath(), defaultThemePath(), true);
+    } else {
+        recomputeDerivedState();
+    }
+}
+
+RavelConfig* RavelConfig::instance()
+{
+    static RavelConfig* s_instance = new RavelConfig(true);
+    return s_instance;
+}
+
+RavelConfig* RavelConfig::create(QQmlEngine*, QJSEngine*)
+{
+    auto* inst = instance();
+    QJSEngine::setObjectOwnership(inst, QJSEngine::CppOwnership);
+    return inst;
+}
+
+QString RavelConfig::defaultConfigPath()
+{
+    QString configBase = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")).trimmed();
+    if (configBase.isEmpty())
+        configBase = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    if (configBase.isEmpty())
+        configBase = QDir::homePath() + QStringLiteral("/.config");
+    return QDir(configBase).filePath(QStringLiteral("ravel/config.toml"));
+}
+
+QString RavelConfig::defaultThemePath()
+{
+    QString configBase = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")).trimmed();
+    if (configBase.isEmpty())
+        configBase = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    if (configBase.isEmpty())
+        configBase = QDir::homePath() + QStringLiteral("/.config");
+    return QDir(configBase).filePath(QStringLiteral("ravel/theme.toml"));
+}
+
+void RavelConfig::resetToDefaults()
+{
+    m_chromeMode = QStringLiteral("sidebar");
+    m_density = QStringLiteral("default");
+    m_darkMode = true;
+    m_glassMode = QStringLiteral("auto");
+
+    m_hasCustomGlassColor = false;
+    m_hasCustomGlassOpacity = false;
+    m_hasCustomElevatedColor = false;
+    m_hasCustomPopoverColor = false;
+    m_hasCustomAccent = false;
+    m_hasCustomAccentText = false;
+    m_hasCustomDanger = false;
+    m_hasCustomWorkspaceTintAlpha = false;
+    m_fontFamily = QStringLiteral("Inter");
+
+    m_sidebarWidth = 308;
+    m_sidebarWidthExplicit = false;
+    m_sidebarCollapsed = false;
+    m_sidebarSide = QStringLiteral("left");
+    m_newTabPosition = QStringLiteral("bottom");
+    m_stackPopoverTrigger = QStringLiteral("click");
+    m_collapsedGroupShows = QStringLiteral("active-and-loaded");
+
+    m_windowControls = QStringLiteral("auto");
+    m_windowInset = 6;
+    m_windowRadius = 10;
+    m_motionMode = QStringLiteral("full");
+    m_toggleSidebarKey = QStringLiteral("Ctrl+Shift+S");
+}
+
+void RavelConfig::loadFromPaths(QString const& configPath, QString const& themePath, bool watchFiles)
+{
+    m_configPath = configPath;
+    m_themePath = themePath;
+    m_watchFiles = watchFiles;
+    reload();
+}
+
+void RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& themeToml)
+{
+    m_configPath.clear();
+    m_themePath.clear();
+    m_watchFiles = false;
+    updateFileWatchers();
+
+    int const prevWidth = m_sidebarWidth;
+    bool const prevCollapsed = m_sidebarCollapsed;
+
+    resetToDefaults();
+    if (!configToml.isEmpty())
+        applyConfigToml(configToml);
+    if (!themeToml.isEmpty())
+        applyThemeToml(themeToml, QString(), 0);
+    recomputeDerivedState();
+
+    emit configChanged();
+    if (m_sidebarWidth != prevWidth)
+        emit sidebarWidthChanged();
+    if (m_sidebarCollapsed != prevCollapsed)
+        emit sidebarCollapsedChanged();
+}
+
+void RavelConfig::reload()
+{
+    int const prevWidth = m_sidebarWidth;
+    bool const prevCollapsed = m_sidebarCollapsed;
+
+    resetToDefaults();
+
+    if (!m_configPath.isEmpty()) {
+        QString const configContent = read_file_utf8(m_configPath);
+        if (!configContent.isEmpty())
+            applyConfigToml(configContent);
+    }
+
+    if (!m_themePath.isEmpty()) {
+        QString const themeContent = read_file_utf8(m_themePath);
+        if (!themeContent.isEmpty())
+            applyThemeToml(themeContent, QFileInfo(m_themePath).absolutePath(), 0);
+    }
+
+    recomputeDerivedState();
+    updateFileWatchers();
+
+    emit configChanged();
+    if (m_sidebarWidth != prevWidth)
+        emit sidebarWidthChanged();
+    if (m_sidebarCollapsed != prevCollapsed)
+        emit sidebarCollapsedChanged();
+}
+
+void RavelConfig::refreshPlatformCapabilities()
+{
+    m_hasCapabilityOverride = false;
+    recomputeDerivedState();
+    emit configChanged();
+}
+
+void RavelConfig::setPlatformCapabilitiesForTesting(bool compositorBlurSupported, bool offscreen, bool tilingDesktop)
+{
+    m_hasCapabilityOverride = true;
+    m_compositorBlurSupported = compositorBlurSupported;
+    m_isOffscreen = offscreen;
+    m_isTilingDesktop = tilingDesktop;
+    recomputeDerivedState();
+    emit configChanged();
+}
+
+int RavelConfig::defaultSidebarWidthForDensity() const
+{
+    if (m_density == QStringLiteral("compact"))
+        return 280;
+    if (m_density == QStringLiteral("comfortable"))
+        return 336;
+    return 308;
+}
+
+void RavelConfig::setSidebarWidth(int width)
+{
+    int const clamped = std::clamp(width, 220, 420);
+    if (m_sidebarWidth == clamped)
+        return;
+    m_sidebarWidth = clamped;
+    m_sidebarWidthExplicit = true;
+    emit sidebarWidthChanged();
+}
+
+void RavelConfig::setSidebarCollapsed(bool collapsed)
+{
+    if (m_sidebarCollapsed == collapsed)
+        return;
+    m_sidebarCollapsed = collapsed;
+    emit sidebarCollapsedChanged();
+}
+
+void RavelConfig::applyConfigToml(QString const& content)
+{
+    bool sidebarSideExplicit = false;
+
+    parse_simple_toml(content, [&](QString const& section, QString const& key, QString const& rawValue) {
+        if (section.isEmpty()) {
+            if (key == QStringLiteral("chrome")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("sidebar") || v == QStringLiteral("none"))
+                    m_chromeMode = v;
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("chrome")) {
+            if (key == QStringLiteral("mode")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("sidebar") || v == QStringLiteral("none")
+                    || v == QStringLiteral("compact") || v == QStringLiteral("top-bar")) {
+                    m_chromeMode = (v == QStringLiteral("none")) ? QStringLiteral("none") : QStringLiteral("sidebar");
+                }
+            } else if (key == QStringLiteral("sidebar_position") && !sidebarSideExplicit) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("left") || v == QStringLiteral("right"))
+                    m_sidebarSide = v;
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("sidebar")) {
+            if (key == QStringLiteral("side")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("left") || v == QStringLiteral("right")) {
+                    m_sidebarSide = v;
+                    sidebarSideExplicit = true;
+                }
+            } else if (key == QStringLiteral("width")) {
+                int w = 0;
+                if (parse_toml_int(rawValue, w)) {
+                    m_sidebarWidth = std::clamp(w, 220, 420);
+                    m_sidebarWidthExplicit = true;
+                }
+            } else if (key == QStringLiteral("collapsed")) {
+                bool collapsed = false;
+                if (parse_toml_bool(rawValue, collapsed))
+                    m_sidebarCollapsed = collapsed;
+            } else if (key == QStringLiteral("density")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("compact") || v == QStringLiteral("default") || v == QStringLiteral("comfortable"))
+                    m_density = v;
+            } else if (key == QStringLiteral("new_tab_position")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("bottom") || v == QStringLiteral("top"))
+                    m_newTabPosition = v;
+            } else if (key == QStringLiteral("stack_popover_trigger")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("click") || v == QStringLiteral("hover"))
+                    m_stackPopoverTrigger = v;
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("window")) {
+            if (key == QStringLiteral("controls")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("auto") || v == QStringLiteral("none")
+                    || v == QStringLiteral("left") || v == QStringLiteral("right")) {
+                    m_windowControls = v;
+                }
+            } else if (key == QStringLiteral("glass")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("auto") || v == QStringLiteral("on") || v == QStringLiteral("off"))
+                    m_glassMode = v;
+            } else if (key == QStringLiteral("inset")) {
+                int inset = 0;
+                if (parse_toml_int(rawValue, inset))
+                    m_windowInset = std::clamp(inset, 0, 32);
+            } else if (key == QStringLiteral("radius")) {
+                int radius = 0;
+                if (parse_toml_int(rawValue, radius))
+                    m_windowRadius = std::clamp(radius, 0, 32);
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("tabs")) {
+            if (key == QStringLiteral("collapsed_group_shows")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("active-and-loaded")
+                    || v == QStringLiteral("active")
+                    || v == QStringLiteral("none")) {
+                    m_collapsedGroupShows = v;
+                }
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("motion")) {
+            if (key == QStringLiteral("mode")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v == QStringLiteral("full") || v == QStringLiteral("reduced") || v == QStringLiteral("off"))
+                    m_motionMode = v;
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("keys")) {
+            if (key == QStringLiteral("toggle_sidebar")) {
+                QString const v = unquote_toml_string(rawValue).trimmed();
+                if (!v.isEmpty())
+                    m_toggleSidebarKey = v;
+            }
+            return;
+        }
+    });
+
+    if (!m_sidebarWidthExplicit)
+        m_sidebarWidth = defaultSidebarWidthForDensity();
+}
+
+void RavelConfig::applyThemeToml(QString const& content, QString const& baseDir, int includeDepth)
+{
+    if (includeDepth > 4)
+        return;
+
+    parse_simple_toml(content, [&](QString const& section, QString const& key, QString const& rawValue) {
+        if (section.isEmpty() && key == QStringLiteral("include")) {
+            QString const includePath = expand_include_path(unquote_toml_string(rawValue), baseDir);
+            QString const included = read_file_utf8(includePath);
+            if (!included.isEmpty())
+                applyThemeToml(included, QFileInfo(includePath).absolutePath(), includeDepth + 1);
+            return;
+        }
+
+        if ((section.isEmpty() || section == QStringLiteral("colors")) && key == QStringLiteral("mode")) {
+            QString const v = unquote_toml_string(rawValue).toLower();
+            if (v == QStringLiteral("dark"))
+                m_darkMode = true;
+            else if (v == QStringLiteral("light"))
+                m_darkMode = false;
+            return;
+        }
+
+        if (section == QStringLiteral("colors")) {
+            auto parse_color = [&](QColor& target, bool& flag) {
+                QColor const c(unquote_toml_string(rawValue));
+                if (c.isValid()) {
+                    target = c;
+                    flag = true;
+                }
+            };
+            if (key == QStringLiteral("glass")) {
+                parse_color(m_glassColor, m_hasCustomGlassColor);
+            } else if (key == QStringLiteral("glass_opacity")) {
+                double op = 0.0;
+                if (parse_toml_double(rawValue, op)) {
+                    m_glassOpacity = std::clamp(op, 0.0, 1.0);
+                    m_hasCustomGlassOpacity = true;
+                }
+            } else if (key == QStringLiteral("elevated")) {
+                parse_color(m_elevatedColor, m_hasCustomElevatedColor);
+            } else if (key == QStringLiteral("popover")) {
+                parse_color(m_popoverColor, m_hasCustomPopoverColor);
+            } else if (key == QStringLiteral("accent")) {
+                parse_color(m_accent, m_hasCustomAccent);
+            } else if (key == QStringLiteral("accent_text")) {
+                parse_color(m_accentText, m_hasCustomAccentText);
+            } else if (key == QStringLiteral("danger")) {
+                parse_color(m_danger, m_hasCustomDanger);
+            } else if (key == QStringLiteral("workspace_tint")) {
+                double alpha = 0.0;
+                if (parse_toml_double(rawValue, alpha)) {
+                    m_workspaceTintAlpha = std::clamp(alpha, 0.0, 1.0);
+                    m_hasCustomWorkspaceTintAlpha = true;
+                }
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("font") && key == QStringLiteral("family")) {
+            QString const fam = unquote_toml_string(rawValue).trimmed();
+            if (!fam.isEmpty())
+                m_fontFamily = fam;
+            return;
+        }
+    });
+}
+
+void RavelConfig::recomputeDerivedState()
+{
+    if (!m_hasCustomGlassColor)
+        m_glassColor = m_darkMode ? QColor(QStringLiteral("#1E1D22")) : QColor(QStringLiteral("#F3F2F5"));
+    if (!m_hasCustomGlassOpacity)
+        m_glassOpacity = m_darkMode ? 0.78 : 0.80;
+    if (!m_hasCustomElevatedColor)
+        m_elevatedColor = m_darkMode ? QColor(QStringLiteral("#2B2A30")) : QColor(QStringLiteral("#FFFFFF"));
+    if (!m_hasCustomPopoverColor)
+        m_popoverColor = m_darkMode ? QColor(QStringLiteral("#262627")) : QColor(QStringLiteral("#FBFBFC"));
+    if (!m_hasCustomAccent)
+        m_accent = m_darkMode ? QColor(QStringLiteral("#7AA2F7")) : QColor(QStringLiteral("#3D6FE0"));
+    if (!m_hasCustomAccentText)
+        m_accentText = m_darkMode ? QColor(QStringLiteral("#0B0D12")) : QColor(QStringLiteral("#FFFFFF"));
+    if (!m_hasCustomDanger)
+        m_danger = m_darkMode ? QColor(QStringLiteral("#F26D6D")) : QColor(QStringLiteral("#D93C3C"));
+    if (!m_hasCustomWorkspaceTintAlpha)
+        m_workspaceTintAlpha = m_darkMode ? 0.08 : 0.06;
+
+    bool const blurSupported = m_hasCapabilityOverride
+        ? m_compositorBlurSupported
+        : GlassBridge::compositorSupportsBlur();
+    bool const offscreen = m_hasCapabilityOverride
+        ? m_isOffscreen
+        : GlassBridge::isOffscreenPlatform();
+    bool const tiling = m_hasCapabilityOverride
+        ? m_isTilingDesktop
+        : GlassBridge::isTilingDesktop();
+
+    m_glassAvailable = GlassBridge::resolveGlassAvailable(m_glassMode, blurSupported, offscreen);
+    m_effectiveWindowControls = GlassBridge::resolveWindowControls(m_windowControls, tiling);
+}
+
+void RavelConfig::updateFileWatchers()
+{
+    QStringList const watched = m_watcher.files();
+    if (!watched.isEmpty())
+        m_watcher.removePaths(watched);
+
+    if (!m_watchFiles)
+        return;
+
+    if (!m_configPath.isEmpty() && QFileInfo::exists(m_configPath))
+        m_watcher.addPath(m_configPath);
+    if (!m_themePath.isEmpty() && QFileInfo::exists(m_themePath))
+        m_watcher.addPath(m_themePath);
+}
+
+}
