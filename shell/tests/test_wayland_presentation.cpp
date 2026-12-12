@@ -577,6 +577,7 @@ void test_hover_overlay_and_qml_policy()
                  "Sidebar",
                  "SidebarList",
                  "SidebarTray",
+                 "SoftShadow",
                  "SpaceSwitcher",
                  "StackPopover",
                  "TabGroupSection",
@@ -668,18 +669,35 @@ void test_hover_overlay_and_qml_policy()
                 auto* rootWindow = qobject_cast<QQuickWindow*>(root);
                 auto* webCanvas = root->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
                 auto* hotZone = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekHotZone"));
+                auto* hotZoneMouse = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekHotZoneMouse"));
+                auto* edgePill = root->findChild<QQuickItem*>(QStringLiteral("collapsedEdgePill"));
+                auto* peekOpenTimer = root->findChild<QObject*>(QStringLiteral("sidebarPeekOpenTimer"));
+                auto* sidebarClipHost = root->findChild<QQuickItem*>(QStringLiteral("sidebarClipHost"));
                 auto* sidebarContainer = root->findChild<QQuickItem*>(QStringLiteral("sidebarContainer"));
                 auto* peekCard = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekCard"));
                 auto* sidebarItem = root->findChild<QQuickItem*>(QStringLiteral("sidebar"));
                 auto* urlInput = root->findChild<QQuickItem*>(QStringLiteral("urlInput"));
 
-                check(rootWindow && webCanvas && hotZone && sidebarContainer && peekCard && sidebarItem && urlInput,
-                    "Main.qml exposes webCanvasFrame, sidebarPeekHotZone, sidebarContainer, sidebarPeekCard, sidebar, and urlInput");
+                check(rootWindow && webCanvas && hotZone && hotZoneMouse && edgePill && peekOpenTimer
+                        && sidebarClipHost && sidebarContainer && peekCard && sidebarItem && urlInput,
+                    "Main.qml exposes webCanvasFrame, sidebarPeekHotZone, collapsedEdgePill, sidebarClipHost, sidebarContainer, sidebarPeekCard, sidebar, and urlInput");
 
-                if (rootWindow && webCanvas && hotZone && sidebarContainer && peekCard && sidebarItem && urlInput) {
+                if (rootWindow && webCanvas && hotZone && hotZoneMouse && edgePill && peekOpenTimer
+                    && sidebarClipHost && sidebarContainer && peekCard && sidebarItem && urlInput) {
                     webView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
 
-                    // 1. Collapse sidebar -> docked sidebar hides without flashing peek card, edge hot-zone activates, canvas expands to full collapsed width.
+                    // Edge pill is hidden while docked; dwell timer is 55 ms.
+                    check(!edgePill->isVisible() && peekOpenTimer->property("interval").toInt() == 55,
+                        "Fix 4: collapsedEdgePill is hidden while docked and hover-peek dwell is 55 ms");
+
+                    // 1. Collapse sidebar -> docked sidebar hides without flashing peek card, 18px edge hot-zone + subtle gutter pill activate, canvas expands.
+                    // Place pointer away from the left edge first so we verify exact unhovered rest dimensions (3x44 at x=1.5).
+                    {
+                        QPointF const centerPt(rootWindow->width() * 0.5, rootWindow->height() * 0.5);
+                        QMouseEvent parkEv(QEvent::MouseMove, centerPt, rootWindow->mapToGlobal(centerPt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWindow, &parkEv);
+                        QCoreApplication::processEvents();
+                    }
                     QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
                     QCoreApplication::processEvents();
                     int const expectedCollapsedWidth = rootWindow->width() - 2 * Ravel::RavelConfig::instance()->windowInset();
@@ -688,12 +706,33 @@ void test_hover_overlay_and_qml_policy()
                             && !sidebarContainer->property("isFloatingPeek").toBool()
                             && !peekCard->isVisible()
                             && hotZone->isVisible()
-                            && std::abs(hotZone->width() - 8.0) < 0.5
-                            && std::abs(hotZone->x() - 0.0) < 0.5,
-                        "collapsing sidebar activates 8px edge hot-zone without flashing floating peek card");
+                            && edgePill->isVisible()
+                            && std::abs(hotZone->width() - 18.0) < 0.5
+                            && std::abs(hotZone->x() - 0.0) < 0.5
+                            && std::abs(edgePill->width() - 3.0) < 0.5
+                            && std::abs(edgePill->height() - 44.0) < 0.5
+                            && std::abs(edgePill->x() - 1.5) < 0.5,
+                        "Fix 4: collapsing sidebar activates 18px edge hot-zone and 3x44px gutter pill at x=1.5 without flashing peek card");
                     check(std::abs(webCanvas->x() - 6.0) < 0.5
                             && std::abs(webCanvas->width() - static_cast<qreal>(expectedCollapsedWidth)) < 0.5,
                         "collapsing sidebar expands webCanvas to full collapsed width");
+
+                    // 1b. Clicking inside the 18px hot-zone opens peek immediately (0 ms) and hides the gutter pill.
+                    {
+                        QPointF const hotPt = hotZoneMouse->mapToScene(QPointF(12.0, hotZoneMouse->height() * 0.5));
+                        QPointF const hotGlobal = rootWindow->mapToGlobal(hotPt);
+                        QMouseEvent hPress(QEvent::MouseButtonPress, hotPt, hotGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent hRel(QEvent::MouseButtonRelease, hotPt, hotGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWindow, &hPress);
+                        QCoreApplication::sendEvent(rootWindow, &hRel);
+                        QCoreApplication::processEvents();
+                        check(root->property("sidebarPeeking").toBool() && !edgePill->isVisible(),
+                            "Fix 4: clicking inside 18px hot-zone opens floating peek immediately and hides collapsedEdgePill");
+                        QMetaObject::invokeMethod(root, "dismissSidebarPeek");
+                        QCoreApplication::processEvents();
+                        check(!root->property("sidebarPeeking").toBool() && edgePill->isVisible(),
+                            "Fix 4: dismissing floating peek restores collapsedEdgePill visibility");
+                    }
 
                     // 2. Trigger peek -> floating card shows ABOVE webCanvas with ZERO canvas reflow and overlayCovered == false in qt-dmabuf.
                     qreal const canvasXBeforePeek = webCanvas->x();
@@ -1213,18 +1252,108 @@ void test_hover_overlay_and_qml_policy()
                                     && !frostedBackdrop->property("backdropLive").toBool(),
                                 "RAV-28: FrostedBackdrop deactivates cleanly on return to docked mode");
 
-                            // 7b. Smooth sidebar collapse/expand, peek slide-in/slide-out, and pin-from-peek completion with motion enabled
+                            // 7b. Smooth sidebar collapse/expand (Fix 1 zero-overlap lockstep), peek slide-in/slide-out, and pin-from-peek completion with motion enabled
                             Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
                             QCoreApplication::processEvents();
 
-                            QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
-                            check(wait_until([&]() {
-                                      return root->property("sidebarCollapsed").toBool()
-                                          && !root->property("canvasAnimating").toBool()
-                                          && !sidebarContainer->isVisible();
-                                  },
-                                      1500),
-                                "RAV-28: animated docked sidebar collapse settles cleanly to hidden");
+                            // Fix 1 regression: during docked collapse AND docked expand (left & right sides),
+                            // sidebarContainer stays strictly locked to webCanvas and clipped so ZERO chrome
+                            // ever overlaps the page mid-animation!
+                            {
+                                int collapseMidSamples = 0;
+                                bool collapseOverlapDetected = false;
+                                bool collapseUnclippedDetected = false;
+                                auto leftCollapseConn = QObject::connect(webCanvas, &QQuickItem::xChanged, &app, [&]() {
+                                    qreal const cx = webCanvas->x();
+                                    if (cx > 10.0 && cx < 300.0) {
+                                        ++collapseMidSamples;
+                                        qreal const sidebarRight = sidebarContainer->mapToItem(
+                                            rootWindow->contentItem(), QPointF(sidebarContainer->width(), 0.0)).x();
+                                        if (sidebarRight > cx + 0.5)
+                                            collapseOverlapDetected = true;
+                                        if (!sidebarClipHost->clip()
+                                            || (sidebarClipHost->x() + sidebarClipHost->width()) > cx + 0.5)
+                                            collapseUnclippedDetected = true;
+                                    }
+                                });
+
+                                QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                                check(wait_until([&]() {
+                                          return root->property("sidebarCollapsed").toBool()
+                                              && !root->property("canvasAnimating").toBool()
+                                              && !sidebarContainer->isVisible();
+                                      },
+                                          1500),
+                                    "RAV-28: animated docked sidebar collapse settles cleanly to hidden");
+                                QObject::disconnect(leftCollapseConn);
+                                check(collapseMidSamples > 0 && !collapseOverlapDetected && !collapseUnclippedDetected,
+                                    "Fix 1: left docked collapse keeps sidebar right edge locked <= webCanvas.x with active clipping on every mid-animation frame");
+
+                                int expandMidSamples = 0;
+                                bool expandOverlapDetected = false;
+                                bool expandUnclippedDetected = false;
+                                auto leftExpandConn = QObject::connect(webCanvas, &QQuickItem::xChanged, &app, [&]() {
+                                    qreal const cx = webCanvas->x();
+                                    if (cx > 10.0 && cx < 300.0) {
+                                        ++expandMidSamples;
+                                        qreal const sidebarRight = sidebarContainer->mapToItem(
+                                            rootWindow->contentItem(), QPointF(sidebarContainer->width(), 0.0)).x();
+                                        if (sidebarRight > cx + 0.5)
+                                            expandOverlapDetected = true;
+                                        if (!sidebarClipHost->clip()
+                                            || (sidebarClipHost->x() + sidebarClipHost->width()) > cx + 0.5)
+                                            expandUnclippedDetected = true;
+                                    }
+                                });
+
+                                QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                                check(wait_until([&]() {
+                                          return !root->property("sidebarCollapsed").toBool()
+                                              && !root->property("canvasAnimating").toBool()
+                                              && sidebarContainer->isVisible()
+                                              && std::abs(webCanvas->x() - 308.0) < 1.0;
+                                      },
+                                          1500),
+                                    "Fix 1: animated docked sidebar expand settles cleanly at x = 0 / webCanvas.x = 308");
+                                QObject::disconnect(leftExpandConn);
+                                check(expandMidSamples > 0 && !expandOverlapDetected && !expandUnclippedDetected,
+                                    "Fix 1: left docked expand keeps sidebar right edge locked <= webCanvas.x with active clipping on every mid-animation frame");
+
+                                // Mirror check on right-side docked sidebar!
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                    QStringLiteral("[motion]\nmode = \"reduced\"\n[sidebar]\nside = \"right\"\n"));
+                                QCoreApplication::processEvents();
+                                int rightMidSamples = 0;
+                                bool rightOverlapDetected = false;
+                                auto rightCollapseConn = QObject::connect(webCanvas, &QQuickItem::widthChanged, &app, [&]() {
+                                    qreal const canvasRight = webCanvas->x() + webCanvas->width();
+                                    qreal const dockedRight = rootWindow->width() - 308.0;
+                                    qreal const collapsedRight = rootWindow->width() - 6.0;
+                                    if (canvasRight > dockedRight + 4.0 && canvasRight < collapsedRight - 4.0) {
+                                        ++rightMidSamples;
+                                        qreal const sidebarLeft = sidebarContainer->mapToItem(
+                                            rootWindow->contentItem(), QPointF(0.0, 0.0)).x();
+                                        if (sidebarLeft < canvasRight - 0.5 || !sidebarClipHost->clip())
+                                            rightOverlapDetected = true;
+                                    }
+                                });
+                                QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                                check(wait_until([&]() {
+                                          return root->property("sidebarCollapsed").toBool()
+                                              && !root->property("canvasAnimating").toBool()
+                                              && !sidebarContainer->isVisible();
+                                      },
+                                          1500),
+                                    "Fix 1: right-side animated docked collapse settles cleanly");
+                                QObject::disconnect(rightCollapseConn);
+                                check(rightMidSamples > 0 && !rightOverlapDetected,
+                                    "Fix 1: right docked collapse keeps sidebar left edge locked >= webCanvas right edge with active clipping");
+
+                                // Restore left sidebar side while collapsed for subsequent peek tests.
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                    QStringLiteral("[motion]\nmode = \"reduced\"\n[sidebar]\nside = \"left\"\ncollapsed = true\n"));
+                                QCoreApplication::processEvents();
+                            }
 
                             QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
                             check(wait_until([&]() {
@@ -1418,9 +1547,10 @@ void test_hover_overlay_and_qml_policy()
                                     }
                                 }
 
-                                // Bug #5: Archive after ▸ flyout submenu opens cleanly, keeps hasOpenOverlay == true, and updates RavelConfig.archiveAfter!
+                                // Fix 3 (Bug #5): Archive after ▸ flyout & Sort by keep menu open, move checkmark, and update parent label live!
                                 {
                                     Ravel::RavelConfig::instance()->setArchiveAfter(QStringLiteral("7d"));
+                                    tabMgr->sortTodayTabs(QStringLiteral("manual"));
                                     QMetaObject::invokeMethod(
                                         sidebarList,
                                         "openTodayMenu",
@@ -1437,8 +1567,9 @@ void test_hover_overlay_and_qml_policy()
                                             Q_ARG(QVariant, QStringLiteral("archive-after")));
                                     }
                                     auto* archiveRow = qobject_cast<QQuickItem*>(archiveRowVar.value<QObject*>());
-                                    check(todayMenu && todayMenu->property("visible").toBool() && archiveRow != nullptr,
-                                        "Bug #5: Today menu exposes Archive after submenu trigger row");
+                                    check(todayMenu && todayMenu->property("visible").toBool() && archiveRow != nullptr
+                                            && archiveRow->property("labelText").toString() == QStringLiteral("Archive after: 7d"),
+                                        "Bug #5: Today menu exposes Archive after: 7d submenu trigger row");
                                     if (todayMenu && archiveRow) {
                                         QPointF const rowScene = archiveRow->mapToScene(QPointF(archiveRow->width() * 0.5, archiveRow->height() * 0.5));
                                         QMouseEvent rPress(QEvent::MouseButtonPress, rowScene, rootWindow->mapToGlobal(rowScene), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
@@ -1447,37 +1578,110 @@ void test_hover_overlay_and_qml_policy()
                                         QCoreApplication::sendEvent(rootWindow, &rRel);
                                         QCoreApplication::processEvents();
 
-                                        QVariant opt24hVar;
+                                        QVariant opt30dVar;
                                         QMetaObject::invokeMethod(
                                             todayMenu,
                                             "findSubmenuRowById",
-                                            Q_RETURN_ARG(QVariant, opt24hVar),
-                                            Q_ARG(QVariant, QStringLiteral("archive-after:24h")));
-                                        auto* opt24h = qobject_cast<QQuickItem*>(opt24hVar.value<QObject*>());
+                                            Q_RETURN_ARG(QVariant, opt30dVar),
+                                            Q_ARG(QVariant, QStringLiteral("archive-after:30d")));
+                                        auto* opt30d = qobject_cast<QQuickItem*>(opt30dVar.value<QObject*>());
                                         auto* submenuObj = todayMenu->property("submenuPopupItem").value<QObject*>();
                                         check(todayMenu->property("visible").toBool()
                                                 && todayMenu->property("hasOpenSubmenu").toBool()
                                                 && sidebarItem->property("hasOpenOverlay").toBool()
                                                 && submenuObj != nullptr && submenuObj->property("visible").toBool()
-                                                && opt24h != nullptr,
+                                                && opt30d != nullptr,
                                             "Bug #5: clicking Archive after opens flyout submenu without closing parent menu and keeps hasOpenOverlay true");
 
-                                        if (opt24h) {
-                                            QPointF const optScene = opt24h->mapToScene(QPointF(opt24h->width() * 0.5, opt24h->height() * 0.5));
+                                        if (opt30d) {
+                                            QPointF const optScene = opt30d->mapToScene(QPointF(opt30d->width() * 0.5, opt30d->height() * 0.5));
                                             QMouseEvent oPress(QEvent::MouseButtonPress, optScene, rootWindow->mapToGlobal(optScene), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                                             QMouseEvent oRel(QEvent::MouseButtonRelease, optScene, rootWindow->mapToGlobal(optScene), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                                             QCoreApplication::sendEvent(rootWindow, &oPress);
                                             QCoreApplication::sendEvent(rootWindow, &oRel);
                                             QCoreApplication::processEvents();
-                                            check(Ravel::RavelConfig::instance()->archiveAfter() == QStringLiteral("24h")
-                                                    && !todayMenu->property("visible").toBool()
-                                                    && !todayMenu->property("hasOpenSubmenu").toBool(),
-                                                "Bug #5: selecting '24 hours' in Archive after flyout updates RavelConfig.archiveAfter and closes both menus cleanly");
+
+                                            QVariant updatedArchiveRowVar;
+                                            QMetaObject::invokeMethod(
+                                                todayMenu,
+                                                "findRowById",
+                                                Q_RETURN_ARG(QVariant, updatedArchiveRowVar),
+                                                Q_ARG(QVariant, QStringLiteral("archive-after")));
+                                            auto* updatedArchiveRow = qobject_cast<QQuickItem*>(updatedArchiveRowVar.value<QObject*>());
+
+                                            QVariant updated30dVar;
+                                            QMetaObject::invokeMethod(
+                                                todayMenu,
+                                                "findSubmenuRowById",
+                                                Q_RETURN_ARG(QVariant, updated30dVar),
+                                                Q_ARG(QVariant, QStringLiteral("archive-after:30d")));
+                                            auto* updated30d = qobject_cast<QQuickItem*>(updated30dVar.value<QObject*>());
+
+                                            QVariant updated7dVar;
+                                            QMetaObject::invokeMethod(
+                                                todayMenu,
+                                                "findSubmenuRowById",
+                                                Q_RETURN_ARG(QVariant, updated7dVar),
+                                                Q_ARG(QVariant, QStringLiteral("archive-after:7d")));
+                                            auto* updated7d = qobject_cast<QQuickItem*>(updated7dVar.value<QObject*>());
+
+                                            check(Ravel::RavelConfig::instance()->archiveAfter() == QStringLiteral("30d")
+                                                    && todayMenu->property("visible").toBool()
+                                                    && todayMenu->property("hasOpenSubmenu").toBool()
+                                                    && updatedArchiveRow != nullptr
+                                                    && updatedArchiveRow->property("labelText").toString() == QStringLiteral("Archive after: 30d")
+                                                    && updated30d != nullptr && updated30d->property("isChecked").toBool()
+                                                    && updated7d != nullptr && !updated7d->property("isChecked").toBool(),
+                                                "Fix 3: selecting '30 days' in Archive after flyout keeps menus open, moves checkmark to 30d, and updates parent label to 'Archive after: 30d'");
+                                        }
+
+                                        // Also verify clicking 'Domain' in Sort by directly (even while Archive after flyout is open!)
+                                        // closes the flyout cleanly, keeps Today menu open, and moves checkmark to Domain!
+                                        QVariant sortDomainVar;
+                                        QMetaObject::invokeMethod(
+                                            todayMenu,
+                                            "findRowById",
+                                            Q_RETURN_ARG(QVariant, sortDomainVar),
+                                            Q_ARG(QVariant, QStringLiteral("sort:domain")));
+                                        auto* sortDomainRow = qobject_cast<QQuickItem*>(sortDomainVar.value<QObject*>());
+                                        if (sortDomainRow) {
+                                            QPointF const sortScene = sortDomainRow->mapToScene(QPointF(sortDomainRow->width() * 0.5, sortDomainRow->height() * 0.5));
+                                            QMouseEvent sPress(QEvent::MouseButtonPress, sortScene, rootWindow->mapToGlobal(sortScene), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                            QMouseEvent sRel(QEvent::MouseButtonRelease, sortScene, rootWindow->mapToGlobal(sortScene), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                            QCoreApplication::sendEvent(rootWindow, &sPress);
+                                            QCoreApplication::sendEvent(rootWindow, &sRel);
+                                            QCoreApplication::processEvents();
+
+                                            QVariant updatedDomainVar;
+                                            QMetaObject::invokeMethod(
+                                                todayMenu,
+                                                "findRowById",
+                                                Q_RETURN_ARG(QVariant, updatedDomainVar),
+                                                Q_ARG(QVariant, QStringLiteral("sort:domain")));
+                                            auto* updatedDomainRow = qobject_cast<QQuickItem*>(updatedDomainVar.value<QObject*>());
+                                            check(tabMgr->todaySortMode() == QStringLiteral("domain")
+                                                    && todayMenu->property("visible").toBool()
+                                                    && !todayMenu->property("hasOpenSubmenu").toBool()
+                                                    && updatedDomainRow != nullptr
+                                                    && updatedDomainRow->property("isChecked").toBool(),
+                                                "Fix 3: selecting 'Domain' in Sort by keeps Today menu open, closes flyout, and moves checkmark to Domain");
                                         }
                                     }
                                     if (todayMenu && todayMenu->property("visible").toBool())
                                         QMetaObject::invokeMethod(todayMenu, "close");
                                     QCoreApplication::processEvents();
+
+                                    // Fix 2: Verify analytic SoftShadow components instantiate cleanly under software fallback with 0 warnings.
+                                    auto* peekSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekSoftShadow"));
+                                    auto* zeroChromeSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("zeroChromeSoftShadow"));
+                                    auto* dragGhostSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("dragGhostSoftShadow"));
+                                    auto* toastSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("toastBannerSoftShadow"));
+                                    check(peekSoftShadow != nullptr && zeroChromeSoftShadow != nullptr
+                                            && dragGhostSoftShadow != nullptr && toastSoftShadow != nullptr
+                                            && peekSoftShadow->property("isSoftwareRenderer").toBool()
+                                            && !peekSoftShadow->property("gpuShadowEnabled").toBool()
+                                            && warnings.isEmpty(),
+                                        "Fix 2: SoftShadow instantiates across peek/popovers/command bar/drag ghost/toast with clean Software fallback and 0 warnings");
                                 }
 
                                 // Bug #6 (folder icon legibility) + Bottom SidebarTray (Clear + Smart Tidy Undo banners)
