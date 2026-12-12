@@ -12,7 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick ShaderTools)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 ShaderTools)
 find_package(Qt6 QUIET COMPONENTS WaylandClient)
 find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
@@ -155,6 +155,12 @@ qt6_add_shaders(ravel-shaders "ravel_shaders"
         shaders/rounded_webview.vert
         shaders/rounded_webview.frag
 )
+qt6_add_shaders(ravel-shaders "ravel_effect_shaders"
+    PREFIX "/ravel"
+    GLSL "300es,150,120"
+    FILES
+        shaders/fade_right.frag
+)
 target_link_libraries(ravel-shaders PRIVATE Qt6::Core Qt6::Gui Qt6::Quick)
 
 set_source_files_properties(qml/Theme.qml
@@ -175,9 +181,16 @@ set_source_files_properties(qml/Main.qml
 )
 
 foreach(_comp
+    FadeText.qml
     IconButton.qml
     LoadingLine.qml
+    NewTabRow.qml
+    PopoverCard.qml
+    SectionDivider.qml
     Sidebar.qml
+    SidebarList.qml
+    TabGroupSection.qml
+    TabRow.qml
     TopUtilityRow.qml
     UrlPill.qml
     WebCanvasFrame.qml
@@ -221,15 +234,24 @@ qt_add_qml_module(ravel-shell
         src/config/RavelConfig.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
+        src/model/SidebarListModel.h
+        src/model/SidebarListModel.cpp
         src/model/TabManager.h
         src/model/TabManager.cpp
     QML_FILES
         qml/Theme.qml
         qml/Motion.qml
         qml/Main.qml
+        qml/components/FadeText.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
+        qml/components/NewTabRow.qml
+        qml/components/PopoverCard.qml
+        qml/components/SectionDivider.qml
         qml/components/Sidebar.qml
+        qml/components/SidebarList.qml
+        qml/components/TabGroupSection.qml
+        qml/components/TabRow.qml
         qml/components/TopUtilityRow.qml
         qml/components/UrlPill.qml
         qml/components/WebCanvasFrame.qml
@@ -257,6 +279,7 @@ target_link_libraries(ravel-shell PRIVATE
     Qt6::Gui
     Qt6::Qml
     Qt6::Quick
+    Qt6::QuickControls2
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -329,6 +352,8 @@ add_executable(ravel-presentation-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/model/SidebarListModel.h
+    src/model/SidebarListModel.cpp
     src/model/TabManager.h
     src/model/TabManager.cpp
 )
@@ -358,6 +383,7 @@ target_link_libraries(ravel-presentation-tests PRIVATE
     Qt6::Gui
     Qt6::Qml
     Qt6::Quick
+    Qt6::QuickControls2
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -409,6 +435,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/model/SidebarListModel.h
+    src/model/SidebarListModel.cpp
     src/model/TabManager.h
     src/model/TabManager.cpp
 )
@@ -438,6 +466,7 @@ target_link_libraries(ravel-tabmodel-tests PRIVATE
     Qt6::Gui
     Qt6::Qml
     Qt6::Quick
+    Qt6::QuickControls2
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}

@@ -6,6 +6,7 @@
 #include "engine/RavelWebViewItem.h"
 #include "engine/RoundedWebViewNode.h"
 #include "engine/WaylandGpu.h"
+#include "model/SidebarListModel.h"
 #include "model/TabManager.h"
 
 #include <AK/Array.h>
@@ -504,6 +505,7 @@ void test_hover_overlay_and_qml_policy()
     {
         qmlRegisterType<Ravel::RavelWebViewItem>("Ravel.Shell", 1, 0, "RavelWebViewItem");
         qmlRegisterType<Ravel::TabManager>("Ravel.Shell", 1, 0, "TabManager");
+        qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RavelConfig", Ravel::RavelConfig::instance());
         qmlRegisterSingletonType(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Theme.qml")),
@@ -517,7 +519,22 @@ void test_hover_overlay_and_qml_policy()
             1,
             0,
             "Motion");
-        for (char const* comp : { "IconButton", "LoadingLine", "Sidebar", "TopUtilityRow", "UrlPill", "WebCanvasFrame", "WindowControls" }) {
+        for (char const* comp : {
+                 "FadeText",
+                 "IconButton",
+                 "LoadingLine",
+                 "NewTabRow",
+                 "PopoverCard",
+                 "SectionDivider",
+                 "Sidebar",
+                 "SidebarList",
+                 "TabGroupSection",
+                 "TabRow",
+                 "TopUtilityRow",
+                 "UrlPill",
+                 "WebCanvasFrame",
+                 "WindowControls",
+             }) {
             qmlRegisterType(
                 QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/") + QString::fromLatin1(comp) + QStringLiteral(".qml")),
                 "Ravel.Shell",
@@ -685,6 +702,76 @@ void test_hover_overlay_and_qml_policy()
                     check(root->property("sidebarCollapsed").toBool()
                             && !root->property("sidebarPeeking").toBool(),
                         "Esc / focusWebViewRequested dismisses peek card immediately");
+
+                    // 5. RAV-26: Exercise SidebarList with Pinned & Today groups, collapsed peek children,
+                    //    long overflowing FadeText (software-renderer fallback), SectionDivider, and PopoverCard
+                    //    keeping hover-peek open — asserting 0 QML warnings throughout!
+                    QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                    QCoreApplication::processEvents();
+                    auto* sidebarList = root->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
+                    auto* listModel = root->findChild<Ravel::SidebarListModel*>(QStringLiteral("sidebarListModel"));
+                    check(sidebarList != nullptr && listModel != nullptr && tabMgr != nullptr,
+                        "Main.qml instantiates sidebarList and sidebarListModel cleanly");
+
+                    if (sidebarList && listModel && tabMgr) {
+                        QString const gPinned = tabMgr->createGroup(QStringLiteral("AI"), true, QColor(QStringLiteral("#7AA2F7")));
+                        int const tPeek = tabMgr->createTabInGroup(
+                            gPinned,
+                            QStringLiteral("https://very-long-overflowing-subdomain-for-fadetext-software-fallback-check.example.com/a/very/long/path"),
+                            false);
+                        int const tAsleep = tabMgr->createTabInGroup(gPinned, QStringLiteral("https://asleep.example.com"), false);
+                        tabMgr->setTabLoaded(tAsleep, false);
+                        tabMgr->setGroupExpanded(gPinned, false);
+
+                        QString const gToday = tabMgr->createGroup(QStringLiteral("Research"), false);
+                        int const tResearch = tabMgr->createTabInGroup(gToday, QStringLiteral("https://nixos.org"), true);
+                        tabMgr->setTabAudibleForTesting(tResearch, true);
+                        QCoreApplication::processEvents();
+
+                        check(listModel->rowIndexForTab(tPeek) >= 0 && listModel->rowIndexForTab(tAsleep) == -1,
+                            "QML SidebarListModel displays collapsed peek child and hides asleep child");
+                        check(listModel->rowIndexForGroup(gPinned) >= 0 && listModel->rowIndexForGroup(gToday) >= 0,
+                            "QML SidebarListModel renders both Pinned and Today Tab Groups");
+
+                        // Open a Today PopoverCard while peeking and confirm hasOpenOverlay prevents peek dismiss.
+                        QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                        QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                        QCoreApplication::processEvents();
+                        QMetaObject::invokeMethod(
+                            sidebarList,
+                            "openTodayMenu",
+                            Q_ARG(QVariant, 20.0),
+                            Q_ARG(QVariant, 20.0),
+                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(sidebarList))));
+                        QCoreApplication::processEvents();
+                        check(sidebarItem->property("hasOpenOverlay").toBool(),
+                            "opening Today PopoverCard sets sidebar.hasOpenOverlay == true (keeps hover-peek open)");
+
+                        auto* todayMenu = root->findChild<QObject*>(QStringLiteral("todayMenu"));
+                        if (todayMenu)
+                            QMetaObject::invokeMethod(todayMenu, "close");
+                        QCoreApplication::processEvents();
+                        check(!sidebarItem->property("hasOpenOverlay").toBool(),
+                            "closing Today PopoverCard clears sidebar.hasOpenOverlay");
+
+                        // Verify inline group rename also keeps sidebar.hasOpenOverlay == true.
+                        sidebarList->setProperty("renamingGroupId", gToday);
+                        QCoreApplication::processEvents();
+                        check(sidebarItem->property("hasOpenOverlay").toBool(),
+                            "inline group rename sets sidebar.hasOpenOverlay == true (keeps hover-peek open)");
+                        sidebarList->setProperty("renamingGroupId", QString());
+                        QCoreApplication::processEvents();
+                        check(!sidebarItem->property("hasOpenOverlay").toBool(),
+                            "ending inline group rename clears sidebar.hasOpenOverlay");
+
+                        // Verify 0 QML warnings after full RAV-26 sidebar exercise (including FadeText software fallback).
+                        check(warnings.isEmpty(),
+                            "RAV-26 SidebarList + TabGroups + Divider + Peek + FadeText + PopoverCard emit 0 QML warnings");
+
+                        // Clean up back to docked state.
+                        QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                        QCoreApplication::processEvents();
+                    }
                 }
 
                 // Future modal overlays can still drive overlayCovered explicitly.

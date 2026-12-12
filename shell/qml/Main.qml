@@ -74,7 +74,7 @@ Window {
     }
 
     function scheduleSidebarPeekDismiss() {
-        if (!root.sidebarPeeking || sidebar.urlBarFocused || sidebar.resizing
+        if (!root.sidebarPeeking || sidebar.urlBarFocused || sidebar.resizing || sidebar.hasOpenOverlay
             || sidebarPeekHotZoneMouse.containsMouse || sidebarPeekHover.hovered) {
             sidebarPeekCloseTimer.stop()
             return
@@ -140,7 +140,7 @@ Window {
         repeat: false
         onTriggered: {
             if (root.sidebarCollapsed && root.sidebarPeeking
-                && !sidebar.urlBarFocused && !sidebar.resizing
+                && !sidebar.urlBarFocused && !sidebar.resizing && !sidebar.hasOpenOverlay
                 && !sidebarPeekHotZoneMouse.containsMouse && !sidebarPeekHover.hovered) {
                 root.dismissSidebarPeek()
             }
@@ -189,13 +189,26 @@ Window {
     }
 
     Shortcut {
+        sequence: "Ctrl+G"
+        onActivated: {
+            if (tabManager.activeTabId >= 0)
+                tabManager.addTabToNewGroup(tabManager.activeTabId)
+        }
+    }
+
+    Shortcut {
+        sequence: "F2"
+        onActivated: sidebar.renameFocusedGroup()
+    }
+
+    Shortcut {
         sequence: RavelConfig.toggleSidebarKey
         onActivated: root.setSidebarCollapsedAnimated(!root.sidebarCollapsed)
     }
 
     Shortcut {
         sequence: "Escape"
-        enabled: root.sidebarCollapsed && root.sidebarPeeking && !sidebar.urlBarFocused
+        enabled: root.sidebarCollapsed && root.sidebarPeeking && !sidebar.urlBarFocused && !sidebar.hasOpenOverlay
         onActivated: {
             root.dismissSidebarPeek()
             tabManager.focusActiveWebView()
@@ -388,6 +401,12 @@ Window {
 
             onUrlBarFocusedChanged: {
                 if (urlBarFocused)
+                    sidebarPeekCloseTimer.stop()
+                else if (root.sidebarPeeking)
+                    root.scheduleSidebarPeekDismiss()
+            }
+            onHasOpenOverlayChanged: {
+                if (hasOpenOverlay)
                     sidebarPeekCloseTimer.stop()
                 else if (root.sidebarPeeking)
                     root.scheduleSidebarPeekDismiss()

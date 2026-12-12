@@ -1,0 +1,114 @@
+#pragma once
+
+#include "config/RavelConfig.h"
+#include "model/TabManager.h"
+
+#include <QAbstractListModel>
+#include <QColor>
+#include <QHash>
+#include <QMetaObject>
+#include <QPointer>
+#include <QQmlEngine>
+#include <QString>
+#include <QVector>
+
+namespace Ravel {
+
+struct SidebarRow {
+    QString kind;
+    QString rowKey;
+    int tabId { -1 };
+    QString groupId;
+    QString title;
+    QString url;
+    QString faviconSource;
+    int depth { 0 };
+    bool isActive { false };
+    bool isLoaded { true };
+    bool isLoading { false };
+    bool isAudible { false };
+    bool isMuted { false };
+    bool isPinned { false };
+    bool isPeek { false };
+    bool isExpanded { true };
+    bool recentlySpawned { false };
+    QColor groupColor;
+    int childCount { 0 };
+    bool activeInGroup { false };
+
+    bool operator==(SidebarRow const& other) const = default;
+};
+
+// Flat, filtered sidebar row projection built from TabManager + RavelConfig (§4.1).
+// Uses minimal row diffing (beginInsertRows/beginRemoveRows/dataChanged) whenever
+// relative row order is preserved so Qt Quick ListView animations run smoothly at 120fps.
+class SidebarListModel : public QAbstractListModel {
+    Q_OBJECT
+    QML_ELEMENT
+
+    Q_PROPERTY(Ravel::TabManager* tabManager READ tabManager WRITE setTabManager NOTIFY tabManagerChanged)
+    Q_PROPERTY(Ravel::RavelConfig* config READ config WRITE setConfig NOTIFY configChanged)
+    Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+
+public:
+    enum Roles {
+        KindRole = Qt::UserRole + 1,
+        RowKeyRole,
+        TabIdRole,
+        GroupIdRole,
+        TitleRole,
+        UrlRole,
+        FaviconSourceRole,
+        DepthRole,
+        IsActiveRole,
+        IsLoadedRole,
+        IsLoadingRole,
+        IsAudibleRole,
+        IsMutedRole,
+        IsPinnedRole,
+        IsPeekRole,
+        IsExpandedRole,
+        RecentlySpawnedRole,
+        GroupColorRole,
+        ChildCountRole,
+        ActiveInGroupRole,
+    };
+    Q_ENUM(Roles)
+
+    explicit SidebarListModel(QObject* parent = nullptr);
+    ~SidebarListModel() override = default;
+
+    int rowCount(QModelIndex const& parent = QModelIndex()) const override;
+    QVariant data(QModelIndex const& index, int role = Qt::DisplayRole) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+    TabManager* tabManager() const { return m_tabManager.data(); }
+    void setTabManager(TabManager* manager);
+
+    RavelConfig* config() const { return m_config.data(); }
+    void setConfig(RavelConfig* cfg);
+
+    Q_INVOKABLE int rowIndexForTab(int tabId) const;
+    Q_INVOKABLE int rowIndexForGroup(QString const& groupId) const;
+
+    SidebarRow const* rowAt(int index) const;
+
+signals:
+    void tabManagerChanged();
+    void configChanged();
+    void countChanged();
+
+private:
+    QVector<SidebarRow> buildRows() const;
+    void rebuildRows();
+    void applyDiff(QVector<SidebarRow> const& nextRows);
+    static QList<int> changedRolesBetween(SidebarRow const& a, SidebarRow const& b);
+
+    QPointer<TabManager> m_tabManager;
+    QPointer<RavelConfig> m_config;
+    QMetaObject::Connection m_tabStructureConn;
+    QMetaObject::Connection m_configConn;
+    QVector<SidebarRow> m_rows;
+};
+
+}

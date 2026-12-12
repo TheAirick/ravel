@@ -1,12 +1,14 @@
 #include "config/RavelConfig.h"
 #include "engine/GlassBridge.h"
 #include "engine/HoverOverlayRenderer.h"
+#include "model/SidebarListModel.h"
 #include "model/TabManager.h"
 
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
 #include <QTemporaryDir>
+#include <QVector>
 
 #include <cmath>
 #include <iostream>
@@ -107,6 +109,310 @@ void test_middle_click_smart_placement()
     auto const* tabFromPinned = manager.tabById(fromPinned);
     check(tabFromPinned && tabFromPinned->groupId.isEmpty() && !tabFromPinned->isPinned,
         "middle-click from pinned tab does not inherit pinned group or pinned flag");
+
+    // Verify background spawn signal fires for activate=false and NOT for activate=true.
+    QVector<int> spawnedSignals;
+    QObject::connect(&manager, &Ravel::TabManager::tabSpawnedInBackground, &manager, [&](int id) {
+        spawnedSignals.append(id);
+    });
+    int const bgTab = manager.openUrlFromSource(QStringLiteral("https://bg.example.com"), false, a);
+    int const fgTab = manager.openUrlFromSource(QStringLiteral("https://fg.example.com"), true, a);
+    auto const* bgEntry = manager.tabById(bgTab);
+    auto const* fgEntry = manager.tabById(fgTab);
+    check(spawnedSignals.size() == 1 && spawnedSignals.first() == bgTab
+            && bgEntry && bgEntry->recentlySpawned
+            && fgEntry && !fgEntry->recentlySpawned && manager.activeTabId() == fgTab,
+        "openUrlFromSource emits tabSpawnedInBackground and sets recentlySpawned only for background spawns");
+}
+
+void test_tab_groups_crud_and_utilities()
+{
+    Ravel::TabManager manager;
+
+    // 1. Group creation & max nesting depth 2 guard (§2.6)
+    QString const gRoot = manager.createGroup(QStringLiteral("AI"), /*isPinned=*/true, QColor(QStringLiteral("#7AA2F7")));
+    check(!gRoot.isEmpty() && manager.groupById(gRoot) != nullptr, "createGroup creates top-level pinned group");
+    check(manager.groupById(gRoot)->isPinned && manager.groupById(gRoot)->isExpanded,
+        "newly created group starts expanded with requested pinned state");
+
+    QString const gChild = manager.createGroup(QStringLiteral("Models"), /*isPinned=*/false, QColor(), gRoot);
+    check(!gChild.isEmpty() && manager.groupById(gChild) != nullptr
+            && manager.groupById(gChild)->parentGroupId == gRoot
+            && manager.groupById(gChild)->isPinned,
+        "createGroup supports depth-2 subgroup inheriting parent pinned state");
+
+    QString const gTooDeep = manager.createGroup(QStringLiteral("TooDeep"), true, QColor(), gChild);
+    check(gTooDeep.isEmpty(), "createGroup rejects depth-3 nesting (> max depth 2)");
+
+    QString const gBadParent = manager.createGroup(QStringLiteral("BadParent"), false, QColor(), QStringLiteral("missing-id"));
+    check(gBadParent.isEmpty(), "createGroup rejects unknown parentGroupId");
+
+    // 2. Rename, color, expand/collapse
+    check(manager.renameGroup(gRoot, QStringLiteral("AI Research"))
+            && manager.groupById(gRoot)->name == QStringLiteral("AI Research"),
+        "renameGroup updates group name");
+    check(!manager.renameGroup(gRoot, QStringLiteral("   ")), "renameGroup rejects blank names");
+
+    check(manager.setGroupColor(gRoot, QColor(QStringLiteral("#9ECE6A")))
+            && manager.groupById(gRoot)->color == QColor(QStringLiteral("#9ECE6A")),
+        "setGroupColor updates color");
+    check(manager.setGroupColor(gRoot, QColor(0, 0, 0, 0))
+            && !manager.groupById(gRoot)->color.isValid(),
+        "setGroupColor with transparent color resets to invalid default QColor");
+
+    check(manager.toggleGroupExpanded(gRoot) && !manager.groupById(gRoot)->isExpanded,
+        "toggleGroupExpanded collapses expanded group");
+    check(manager.setGroupExpanded(gRoot, true) && manager.groupById(gRoot)->isExpanded,
+        "setGroupExpanded expands collapsed group");
+
+    // 3. Pin/unpin group moves group, child subgroup, and member tabs cleanly
+    int const t1 = manager.createTabInGroup(gRoot, QStringLiteral("https://claude.ai"), true);
+    int const t2 = manager.createTabInGroup(gChild, QStringLiteral("https://chatgpt.com"), false);
+    check(manager.tabById(t1)->isPinned && manager.tabById(t2)->isPinned,
+        "createTabInGroup inherits pinned state from group");
+
+    check(manager.setGroupPinned(gRoot, false), "setGroupPinned(false) unpins group tree");
+    check(!manager.groupById(gRoot)->isPinned && !manager.groupById(gChild)->isPinned
+            && !manager.tabById(t1)->isPinned && !manager.tabById(t2)->isPinned,
+        "setGroupPinned updates group, child subgroup, and all member tabs");
+
+    check(manager.setGroupPinned(gRoot, true), "setGroupPinned(true) pins group tree back");
+    check(manager.groupById(gRoot)->isPinned && manager.groupById(gChild)->isPinned
+            && manager.tabById(t1)->isPinned && manager.tabById(t2)->isPinned,
+        "setGroupPinned(true) restores pinned flag across group tree");
+
+    // 4. addTabToNewGroup, duplicateTab, mute/audio, groupsForPicker
+    int const todayTab = manager.createTab(QStringLiteral("https://nixos.org"), true);
+    QString const todayGrp = manager.addTabToNewGroup(todayTab, QStringLiteral("Linux"));
+    check(!todayGrp.isEmpty() && manager.groupById(todayGrp) != nullptr
+            && !manager.groupById(todayGrp)->isPinned
+            && manager.tabById(todayTab)->groupId == todayGrp,
+        "addTabToNewGroup creates a Today group for a Today tab and assigns the tab");
+
+    int const dupTab = manager.duplicateTab(todayTab);
+    check(dupTab > 0 && dupTab != todayTab
+            && manager.tabById(dupTab)->url == QStringLiteral("https://nixos.org")
+            && manager.tabById(dupTab)->groupId == todayGrp
+            && manager.activeTabId() == dupTab,
+        "duplicateTab clones URL and group and activates the duplicate");
+
+    manager.setTabAudibleForTesting(dupTab, true);
+    check(manager.tabById(dupTab)->isAudible && !manager.tabById(dupTab)->isMuted,
+        "setTabAudibleForTesting marks tab audible");
+    check(manager.toggleTabMuted(dupTab) && manager.tabById(dupTab)->isMuted,
+        "toggleTabMuted toggles mute on");
+    check(!manager.toggleTabMuted(dupTab) && !manager.tabById(dupTab)->isMuted,
+        "toggleTabMuted toggles mute off");
+
+    QVariantList const picker = manager.groupsForPicker();
+    check(picker.size() == 3, "groupsForPicker returns all 3 groups in current workspace");
+
+    // 5. closeGroup closes member tabs + child subgroups while preserving remaining tabs
+    check(manager.closeGroup(gRoot), "closeGroup closes pinned group tree");
+    check(manager.groupById(gRoot) == nullptr && manager.groupById(gChild) == nullptr
+            && manager.tabById(t1) == nullptr && manager.tabById(t2) == nullptr,
+        "closeGroup removes parent group, child subgroup, and all member tabs");
+
+    // Closing the last remaining group spawns a fresh welcome tab (last-tab invariant).
+    check(manager.closeGroup(todayGrp), "closeGroup closes final Today group");
+    check(manager.rowCount() == 1 && manager.activeTabId() > 0 && manager.activeUrl().isEmpty(),
+        "closing final group preserves last-tab invariant with a fresh welcome tab");
+}
+
+void test_today_clear_sort_and_tidy()
+{
+    Ravel::TabManager manager;
+    int modelResets = 0;
+    QObject::connect(&manager, &QAbstractItemModel::modelReset, &manager, [&]() { ++modelResets; });
+
+    int const pinned = manager.createTab(QStringLiteral("https://pinned.example.com"), true);
+    manager.setTabPinned(pinned, true);
+
+    int const zTab = manager.createTab(QStringLiteral("https://zeta.org/page"), false);
+    int const aTab = manager.createTab(QStringLiteral("https://alpha.org/home"), false);
+    int const mTab = manager.createTab(QStringLiteral("https://middle.org/docs"), false);
+
+    // Activate in specific order: aTab, then zTab -> recent order should be zTab, aTab, mTab.
+    manager.activateTab(aTab);
+    manager.activateTab(zTab);
+
+    manager.sortTodayTabs(QStringLiteral("recent"));
+    check(modelResets == 0, "sortTodayTabs uses beginMoveRows without resetting TabManager model");
+    check(manager.indexOfTab(zTab) < manager.indexOfTab(aTab)
+            && manager.indexOfTab(aTab) < manager.indexOfTab(mTab),
+        "sortTodayTabs(recent) orders Today tabs by descending lastActivatedMs");
+
+    manager.sortTodayTabs(QStringLiteral("domain"));
+    check(manager.indexOfTab(aTab) < manager.indexOfTab(mTab)
+            && manager.indexOfTab(mTab) < manager.indexOfTab(zTab),
+        "sortTodayTabs(domain) orders Today tabs alphabetically by normalized host");
+
+    // Tidy without duplicates sorts cleanly; tidy with duplicate domains groups 2+ matching hosts.
+    int const gh1 = manager.createTab(QStringLiteral("https://github.com/org/repo1"), false);
+    int const gh2 = manager.createTab(QStringLiteral("https://www.github.com/org/repo2"), false);
+    int const yt1 = manager.createTab(QStringLiteral("https://youtube.com/watch?v=1"), false);
+    int const yt2 = manager.createTab(QStringLiteral("https://youtube.com/watch?v=2"), false);
+
+    int const organized = manager.tidyTodayTabs();
+    check(organized >= 4, "tidyTodayTabs reports count of organized tabs");
+    check(!manager.tabById(gh1)->groupId.isEmpty()
+            && manager.tabById(gh1)->groupId == manager.tabById(gh2)->groupId,
+        "tidyTodayTabs groups 2+ ungrouped github.com tabs together");
+    auto const* ghGroup = manager.groupById(manager.tabById(gh1)->groupId);
+    check(ghGroup && ghGroup->name == QStringLiteral("GitHub") && !ghGroup->isPinned,
+        "tidyTodayTabs names GitHub group cleanly in Today section");
+    check(!manager.tabById(yt1)->groupId.isEmpty()
+            && manager.tabById(yt1)->groupId == manager.tabById(yt2)->groupId,
+        "tidyTodayTabs groups 2+ ungrouped youtube.com tabs together");
+    check(manager.tabById(aTab)->groupId.isEmpty(),
+        "tidyTodayTabs leaves singleton-domain tabs ungrouped");
+
+    // clearTodayTabs closes all unpinned Today tabs & empty Today groups, activating Pinned tab.
+    manager.activateTab(gh1);
+    int const cleared = manager.clearTodayTabs();
+    check(cleared == 7, "clearTodayTabs returns exact count of cleared Today tabs");
+    check(manager.todayCount() == 0 && manager.pinnedCount() == 1
+            && manager.activeTabId() == pinned && manager.groups().isEmpty(),
+        "clearTodayTabs clears Today tabs and empty Today groups and activates remaining Pinned tab");
+
+    // When NO Pinned tabs exist, clearTodayTabs opens one fresh welcome tab so browser is never tabless.
+    manager.setTabPinned(pinned, false);
+    int const clearedAll = manager.clearTodayTabs();
+    check(clearedAll == 1 && manager.rowCount() == 1 && manager.activeTabId() != pinned
+            && manager.activeUrl().isEmpty(),
+        "clearTodayTabs with no Pinned tabs spawns one fresh welcome tab");
+}
+
+void test_sidebar_list_model_rules_and_diffs()
+{
+    Ravel::RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral(R"TOML(
+[sidebar]
+new_tab_position = "bottom"
+[tabs]
+collapsed_group_shows = "active-and-loaded"
+)TOML"));
+
+    Ravel::TabManager manager;
+    Ravel::SidebarListModel model;
+    model.setConfig(&cfg);
+    model.setTabManager(&manager);
+
+    int resets = 0;
+    int inserts = 0;
+    int removes = 0;
+    QObject::connect(&model, &QAbstractItemModel::modelReset, &model, [&]() { ++resets; });
+    QObject::connect(&model, &QAbstractItemModel::rowsInserted, &model, [&](QModelIndex const&, int, int) { ++inserts; });
+    QObject::connect(&model, &QAbstractItemModel::rowsRemoved, &model, [&](QModelIndex const&, int, int) { ++removes; });
+
+    // Setup: 1 ungrouped pinned tab, 1 pinned group ("AI") with 2 direct tabs + 1 nested subgroup with 1 tab,
+    // plus 2 Today tabs.
+    int const pSolo = manager.createTab(QStringLiteral("https://mail.example.com"), true);
+    manager.setTabPinned(pSolo, true);
+
+    QString const gAI = manager.createGroup(QStringLiteral("AI"), /*isPinned=*/true);
+    int const pActive = manager.createTabInGroup(gAI, QStringLiteral("https://claude.ai"), true);
+    int const pLoaded = manager.createTabInGroup(gAI, QStringLiteral("https://docs.rs"), false);
+    int const pAsleep = manager.createTabInGroup(gAI, QStringLiteral("https://archive.org"), false);
+    manager.setTabLoaded(pAsleep, false);
+
+    QString const gSub = manager.createGroup(QStringLiteral("Sub"), /*isPinned=*/true, QColor(), gAI);
+    int const pSubLoaded = manager.createTabInGroup(gSub, QStringLiteral("https://sub.example.com"), false);
+
+    int const today1 = manager.createTab(QStringLiteral("https://today1.example.com"), false);
+    int const today2 = manager.createTab(QStringLiteral("https://today2.example.com"), false);
+
+    // Verify expanded order:
+    // [0] pSolo (tab), [1] gAI (group, d=0), [2] pActive (d=1), [3] pLoaded (d=1),
+    // [4] pAsleep (d=1), [5] gSub (group, d=1), [6] pSubLoaded (d=2),
+    // [7] divider, [8] today1, [9] today2
+    check(model.rowCount() == 10, "SidebarListModel expanded row count matches Pinned + Divider + Today");
+    check(model.rowAt(0)->tabId == pSolo && model.rowAt(0)->isPinned && model.rowAt(0)->depth == 0,
+        "SidebarListModel places ungrouped pinned tab first at depth 0");
+    check(model.rowAt(1)->kind == QStringLiteral("group") && model.rowAt(1)->groupId == gAI
+            && model.rowAt(1)->childCount == 4 && model.rowAt(1)->activeInGroup,
+        "SidebarListModel computes group childCount (including nested subgroup) and activeInGroup");
+    check(model.rowAt(5)->kind == QStringLiteral("group") && model.rowAt(5)->depth == 1
+            && model.rowAt(6)->tabId == pSubLoaded && model.rowAt(6)->depth == 2 && !model.rowAt(6)->isPeek,
+        "SidebarListModel renders nested depth-2 subgroup and children at depth 2 when expanded");
+    check(model.rowAt(7)->kind == QStringLiteral("divider"),
+        "SidebarListModel places divider between Pinned and Today");
+    check(model.rowAt(8)->tabId == today1 && model.rowAt(9)->tabId == today2,
+        "SidebarListModel places Today tabs after divider");
+    check(model.rowIndexForTab(today2) == 9, "rowIndexForTab locates Today tab row index accurately");
+
+    // Collapse gAI under default "active-and-loaded" mode (§4.1):
+    // Should remove pAsleep and gSub header, keep pActive, pLoaded, and pSubLoaded as peek children (depth=1, isPeek=true),
+    // using incremental beginRemoveRows/dataChanged (ZERO modelReset!).
+    resets = 0;
+    removes = 0;
+    manager.setGroupExpanded(gAI, false);
+    check(resets == 0 && removes > 0, "collapsing group uses incremental row removal without modelReset");
+    // Expected: pSolo(0), gAI(1), pActive(2,peek), pLoaded(3,peek), pSubLoaded(4,peek), divider(5), today1(6), today2(7)
+    check(model.rowCount() == 8, "collapsed active-and-loaded shows active + loaded children (including nested)");
+    check(model.rowAt(2)->tabId == pActive && model.rowAt(2)->isPeek && model.rowAt(2)->depth == 1
+            && model.rowAt(3)->tabId == pLoaded && model.rowAt(3)->isPeek && model.rowAt(3)->depth == 1
+            && model.rowAt(4)->tabId == pSubLoaded && model.rowAt(4)->isPeek && model.rowAt(4)->depth == 1,
+        "collapsed active-and-loaded marks peek children with isPeek=true at depth=1 and hides asleep tabs");
+    check(model.rowIndexForTab(pAsleep) == -1, "asleep tab is hidden under collapsed group");
+
+    // Live-switch config to collapsed_group_shows = "active" (strict Zen):
+    resets = 0;
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+    check(resets == 0, "live switching collapsed_group_shows to active diffs incrementally");
+    // Expected: pSolo(0), gAI(1), pActive(2,peek), divider(3), today1(4), today2(5)
+    check(model.rowCount() == 6 && model.rowAt(2)->tabId == pActive && model.rowAt(2)->isPeek
+            && model.rowIndexForTab(pLoaded) == -1 && model.rowIndexForTab(pSubLoaded) == -1,
+        "collapsed_group_shows=active shows ONLY the active tab as peek child");
+
+    // Live-switch config to collapsed_group_shows = "none":
+    resets = 0;
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"none\"\n"));
+    check(resets == 0, "live switching collapsed_group_shows to none diffs incrementally");
+    // Expected: pSolo(0), gAI(1), divider(2), today1(3), today2(4)
+    check(model.rowCount() == 5 && model.rowIndexForTab(pActive) == -1,
+        "collapsed_group_shows=none hides ALL children under collapsed group including active");
+
+    // Live-switch new_tab_position = "top" -> inserts "newTab" row directly below divider:
+    resets = 0;
+    inserts = 0;
+    cfg.loadFromTomlStrings(QStringLiteral(R"TOML(
+[sidebar]
+new_tab_position = "top"
+[tabs]
+collapsed_group_shows = "active-and-loaded"
+)TOML"));
+    check(resets == 0 && inserts > 0, "live switching new_tab_position=top inserts incrementally");
+    int dividerRow = -1;
+    for (int i = 0; i < model.rowCount(); ++i) {
+        if (model.rowAt(i)->kind == QStringLiteral("divider")) {
+            dividerRow = i;
+            break;
+        }
+    }
+    check(dividerRow >= 0 && dividerRow + 1 < model.rowCount()
+            && model.rowAt(dividerRow + 1)->kind == QStringLiteral("newTab"),
+        "new_tab_position=top places newTab row directly below divider");
+
+    // Collapse Pinned section -> hides all Pinned rows, keeps Divider at index 0, newTab at 1, Today after:
+    resets = 0;
+    removes = 0;
+    manager.togglePinnedCollapsed();
+    check(resets == 0 && removes > 0 && manager.pinnedCollapsed(),
+        "togglePinnedCollapsed hides Pinned rows incrementally");
+    check(model.rowCount() == 4
+            && model.rowAt(0)->kind == QStringLiteral("divider")
+            && model.rowAt(1)->kind == QStringLiteral("newTab")
+            && model.rowAt(2)->tabId == today1
+            && model.rowAt(3)->tabId == today2,
+        "pinnedCollapsed keeps divider at top followed by top newTab and Today rows");
+
+    // Expand Pinned section back -> restores Pinned rows above divider:
+    resets = 0;
+    inserts = 0;
+    manager.togglePinnedCollapsed();
+    check(resets == 0 && inserts > 0 && !manager.pinnedCollapsed() && model.rowAt(0)->tabId == pSolo,
+        "uncollapsing Pinned restores Pinned section incrementally");
 }
 
 void test_url_host_helpers()
@@ -360,6 +666,9 @@ int main(int argc, char* argv[])
 
     test_tab_creation_switching_and_closing();
     test_middle_click_smart_placement();
+    test_tab_groups_crud_and_utilities();
+    test_today_clear_sort_and_tidy();
+    test_sidebar_list_model_rules_and_diffs();
     test_url_host_helpers();
     test_ravel_config_defaults_and_toml_loading();
     test_glass_bridge_policies();

@@ -49,6 +49,8 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
     Q_PROPERTY(QString faviconSource READ faviconSource NOTIFY faviconSourceChanged)
     Q_PROPERTY(QColor themeColor READ themeColor NOTIFY themeColorChanged)
+    Q_PROPERTY(bool isAudible READ isAudible NOTIFY isAudibleChanged)
+    Q_PROPERTY(bool isMuted READ isMuted WRITE setMuted NOTIFY isMutedChanged)
     Q_PROPERTY(QString initialUrl READ initialUrl WRITE setInitialUrl NOTIFY initialUrlChanged)
     Q_PROPERTY(int tabId READ tabId WRITE setTabId NOTIFY tabIdChanged)
     Q_PROPERTY(bool skipInitialStartPage READ skipInitialStartPage WRITE setSkipInitialStartPage NOTIFY skipInitialStartPageChanged)
@@ -82,6 +84,9 @@ public:
     u64 qtDmaBufCacheHitCount() const;
     QString faviconSource() const { return m_faviconSource; }
     QColor themeColor() const { return m_themeColor; }
+    bool isAudible() const { return m_isAudible; }
+    bool isMuted() const { return m_isMuted; }
+    Q_INVOKABLE void setMuted(bool muted);
     int tabId() const { return m_tabId; }
     void setTabId(int tabId);
     bool skipInitialStartPage() const { return m_skipInitialStartPage; }
@@ -127,6 +132,8 @@ signals:
     void cornerRadiusChanged();
     void faviconSourceChanged();
     void themeColorChanged();
+    void isAudibleChanged();
+    void isMutedChanged();
     void initialUrlChanged();
     void tabIdChanged();
     void skipInitialStartPageChanged();
@@ -256,6 +263,8 @@ private:
     int m_tabId { -1 };
     qreal m_loadProgress { 0.0 };
     bool m_isLoading { false };
+    bool m_isAudible { false };
+    bool m_isMuted { false };
     bool m_canGoBack { false };
     bool m_canGoForward { false };
     bool m_hasFrame { false };

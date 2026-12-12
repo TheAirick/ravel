@@ -1505,6 +1505,18 @@ void RavelWebViewItem::ensurePageView()
         update();
     };
 
+    m_pageView->on_tab_indicator_change = [this](WebView::TabIndicator indicator, bool visible) {
+        if (indicator != WebView::TabIndicator::PlayingAudio)
+            return;
+        if (m_isAudible == visible)
+            return;
+        m_isAudible = visible;
+        emit isAudibleChanged();
+    };
+
+    if (m_isMuted)
+        m_pageView->set_page_mute_state(Web::HTML::MuteState::Muted);
+
     setCanGoBack(m_pageView->can_navigate_back());
     setCanGoForward(m_pageView->can_navigate_forward());
 
@@ -1617,6 +1629,16 @@ void RavelWebViewItem::stopLoading()
 {
     if (m_pageView)
         m_pageView->stop_loading();
+}
+
+void RavelWebViewItem::setMuted(bool muted)
+{
+    if (m_isMuted == muted)
+        return;
+    m_isMuted = muted;
+    if (m_pageView)
+        m_pageView->set_page_mute_state(muted ? Web::HTML::MuteState::Muted : Web::HTML::MuteState::Unmuted);
+    emit isMutedChanged();
 }
 
 void RavelWebViewItem::setCanGoBack(bool value)
