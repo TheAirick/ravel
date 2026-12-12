@@ -571,14 +571,13 @@ void DmaBufTextureImporter::prune_except(ReadonlySpan<void const*> live_shared_i
     }
 }
 
-Vector<BackingStoreId> DmaBufTextureImporter::poll_completed_releases(bool allow_brief_wait)
+Vector<BackingStoreId> DmaBufTextureImporter::poll_completed_releases(bool flush_commands)
 {
     Vector<BackingStoreId> completed;
-    u64 const timeout_ns = allow_brief_wait ? 5'000'000ULL : 0ULL;
 
     for (size_t i = m_in_flight_stores.size(); i-- > 0;) {
         auto& item = m_in_flight_stores[i];
-        if (is_gpu_fence_signaled(item.gl_sync, timeout_ns)) {
+        if (is_gpu_fence_signaled(item.gl_sync, flush_commands ? 1ULL : 0ULL)) {
             destroy_gpu_fence(item.gl_sync);
             item.gl_sync = nullptr;
             completed.append(item.store);
@@ -591,7 +590,7 @@ Vector<BackingStoreId> DmaBufTextureImporter::poll_completed_releases(bool allow
 
     for (size_t i = m_retired_textures.size(); i-- > 0;) {
         auto& item = m_retired_textures[i];
-        if (is_gpu_fence_signaled(item.gl_sync, 0)) {
+        if (is_gpu_fence_signaled(item.gl_sync, 0ULL)) {
             destroy_gpu_fence(item.gl_sync);
             item.gl_sync = nullptr;
             destroy_cached_texture(item.resource);
@@ -678,7 +677,7 @@ void DmaBufTextureImporter::destroy_gpu_fence(void* sync) const
 #endif
 }
 
-bool DmaBufTextureImporter::is_gpu_fence_signaled(void* sync, u64 timeout_ns) const
+bool DmaBufTextureImporter::is_gpu_fence_signaled(void* sync, u64 flush_flag) const
 {
 #if defined(RAVEL_HAS_EGL_DMABUF)
     if (!sync)
@@ -687,14 +686,18 @@ bool DmaBufTextureImporter::is_gpu_fence_signaled(void* sync, u64 timeout_ns) co
     auto* extra = gl_ctx ? gl_ctx->extraFunctions() : nullptr;
     if (!extra)
         return true;
+    // Always poll with 0 ns timeout to preserve 120 Hz render-thread frame pacing;
+    // unsignaled fences are retried on the next frame via window->update().
     GLenum const status = extra->glClientWaitSync(
         static_cast<GLsync>(sync),
-        timeout_ns > 0 ? GL_SYNC_FLUSH_COMMANDS_BIT : 0,
-        timeout_ns);
+        flush_flag != 0 ? GL_SYNC_FLUSH_COMMANDS_BIT : 0,
+        0ULL);
+    if (status == GL_WAIT_FAILED && debug_graphics_enabled())
+        std::cerr << "ravel-shell: qt-dmabuf glClientWaitSync returned GL_WAIT_FAILED\n";
     return status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED || status == GL_WAIT_FAILED;
 #else
     (void)sync;
-    (void)timeout_ns;
+    (void)flush_flag;
     return true;
 #endif
 }

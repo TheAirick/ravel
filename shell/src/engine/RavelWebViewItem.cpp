@@ -308,21 +308,55 @@ Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
     return Web::ScrollGesturePhase::None;
 }
 
+}
+
+struct RavelWebViewItem::RenderSideState {
+    std::mutex mutex;
+    std::weak_ptr<DmaBufTextureImporter> importer;
+    std::atomic<bool> alive { true };
+    // Only read/written on the GUI thread! Render-thread callbacks post to QCoreApplication::instance()
+    // capturing std::shared_ptr<RenderSideState> by value and never touch these pointers off the GUI thread.
+    QPointer<RavelWebViewItem> owner;
+    QPointer<QQuickWindow> window;
+};
+
+void RavelWebViewItem::postQtDmaBufReleasesToGui(
+    std::shared_ptr<RenderSideState> state,
+    Vector<BackingStoreId> completed,
+    bool requestWindowUpdate)
+{
+    if (!state || !state->alive.load(std::memory_order_acquire))
+        return;
+    if (completed.is_empty() && !requestWindowUpdate)
+        return;
+    if (auto* app = QCoreApplication::instance()) {
+        QMetaObject::invokeMethod(
+            app,
+            [state = std::move(state), completed = move(completed), requestWindowUpdate]() {
+                if (!state->owner)
+                    return;
+                if (!completed.is_empty())
+                    state->owner->releaseCompletedQtDmaBufStores(completed);
+                if (requestWindowUpdate && state->window && state->window->isVisible())
+                    state->window->update();
+            },
+            Qt::QueuedConnection);
+    }
+}
+
 class RavelWebViewRootNode final : public QSGNode {
 public:
-    explicit RavelWebViewRootNode(std::shared_ptr<QtDmaBufLeaseTracker> leaseTracker)
+    RavelWebViewRootNode(
+        std::shared_ptr<QtDmaBufLeaseTracker> leaseTracker,
+        std::shared_ptr<RavelWebViewItem::RenderSideState> renderState)
         : m_leaseTracker(std::move(leaseTracker))
+        , m_renderState(std::move(renderState))
     {
     }
 
     ~RavelWebViewRootNode() override
     {
-        if (roundedNode && !roundedNode->ownsTexture())
-            roundedNode->setTexture(nullptr, false);
-        if (importer) {
-            importer->destroy_all_resources();
-            importer.reset();
-        }
+        retireQtDmaBufImporter();
     }
 
     std::shared_ptr<DmaBufTextureImporter> ensureImporter()
@@ -330,6 +364,24 @@ public:
         if (!importer)
             importer = std::make_shared<DmaBufTextureImporter>(m_leaseTracker);
         return importer;
+    }
+
+    void retireQtDmaBufImporter()
+    {
+        if (roundedNode && !roundedNode->ownsTexture())
+            roundedNode->setTexture(nullptr, false);
+        if (!importer)
+            return;
+
+        auto released = importer->destroy_all_resources();
+        importer.reset();
+        if (m_renderState) {
+            {
+                std::lock_guard<std::mutex> lock(m_renderState->mutex);
+                m_renderState->importer.reset();
+            }
+            RavelWebViewItem::postQtDmaBufReleasesToGui(m_renderState, move(released), false);
+        }
     }
 
     void clearRoundedNode()
@@ -361,13 +413,12 @@ public:
     }
 
     std::shared_ptr<QtDmaBufLeaseTracker> m_leaseTracker;
+    std::shared_ptr<RavelWebViewItem::RenderSideState> m_renderState;
     std::shared_ptr<DmaBufTextureImporter> importer;
     RoundedWebViewNode* roundedNode { nullptr };
     QSGSimpleRectNode* softwareBgNode { nullptr };
     QSGSimpleTextureNode* softwareTexNode { nullptr };
 };
-
-}
 
 class RavelPageView final : public WebView::ViewImplementation {
 public:
@@ -748,7 +799,9 @@ void RavelWebViewItem::updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitm
 RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     : QQuickItem(parent)
     , m_qtDmaBufLeaseTracker(std::make_shared<QtDmaBufLeaseTracker>())
+    , m_renderState(std::make_shared<RenderSideState>())
 {
+    m_renderState->owner = this;
     setFlag(QQuickItem::ItemHasContents, true);
     setFlag(QQuickItem::ItemAcceptsInputMethod, true);
     setAcceptedMouseButtons(Qt::AllButtons);
@@ -826,9 +879,12 @@ void RavelWebViewItem::shutdown()
     m_pendingQtDmaBufFrame = {};
     if (m_qtDmaBufLeaseTracker)
         m_qtDmaBufLeaseTracker->clear_pending_store();
-    {
-        std::lock_guard<std::mutex> lock(m_renderImporterMutex);
-        m_renderImporter.reset();
+    if (m_renderState) {
+        m_renderState->alive.store(false, std::memory_order_release);
+        m_renderState->owner = nullptr;
+        m_renderState->window = nullptr;
+        std::lock_guard<std::mutex> lock(m_renderState->mutex);
+        m_renderState->importer.reset();
     }
 
     destroyWaylandPageSurface();
@@ -924,6 +980,7 @@ void RavelWebViewItem::initWaylandPageSurface()
         m_waylandPendingNewContent = false;
         presentCurrentFrame(hasNew);
     };
+    updateUsesWaylandSubsurface();
 }
 
 void RavelWebViewItem::destroyWaylandPageSurface()
@@ -967,6 +1024,7 @@ void RavelWebViewItem::destroyWaylandPageSurface()
         });
         m_pageSurface.clear();
     }
+    updateUsesWaylandSubsurface();
 
     // Unheld pending releases do not need to wait for a Wayland wl_buffer.release event.
     for (auto const& entry : exchange(m_backingStoresWaitingForRelease, {})) {
@@ -1140,6 +1198,28 @@ void RavelWebViewItem::syncHoverOverlay()
     }
 }
 
+void RavelWebViewItem::updateUsesWaylandSubsurface()
+{
+    if (m_usesWaylandSubsurfaceOverride)
+        return;
+    bool const next = (m_pageSurface != nullptr)
+        && !m_waylandSurfaceFailed
+        && (!m_qtDmaBufEnabled || m_qtDmaBufFailed);
+    if (m_usesWaylandSubsurface == next)
+        return;
+    m_usesWaylandSubsurface = next;
+    emit usesWaylandSubsurfaceChanged();
+}
+
+void RavelWebViewItem::setUsesWaylandSubsurfaceForTesting(bool uses)
+{
+    m_usesWaylandSubsurfaceOverride = true;
+    if (m_usesWaylandSubsurface == uses)
+        return;
+    m_usesWaylandSubsurface = uses;
+    emit usesWaylandSubsurfaceChanged();
+}
+
 void RavelWebViewItem::fallbackFromQtDmaBuf(QString const& reason)
 {
     if (m_qtDmaBufFailed)
@@ -1173,6 +1253,7 @@ void RavelWebViewItem::fallbackFromQtDmaBuf(QString const& reason)
     }
 
     initWaylandPageSurface();
+    updateUsesWaylandSubsurface();
     if (!m_pageSurface || m_waylandSurfaceFailed || m_overlayCovered) {
         if (m_pageView)
             m_pageView->set_presents_from_cpu_memory(true);
@@ -1211,6 +1292,7 @@ void RavelWebViewItem::fallbackFromWaylandSurface(char const* reason)
     if (m_waylandSurfaceFailed)
         return;
     m_waylandSurfaceFailed = true;
+    updateUsesWaylandSubsurface();
 
     if (debug_graphics_enabled())
         std::cerr << "ravel-shell: Wayland dma-buf presentation unavailable (" << reason << "), falling back to qsg-texture\n";
@@ -1297,6 +1379,7 @@ void RavelWebViewItem::ensurePageView()
     m_qtDmaBufEnabled = is_qt_dmabuf_enabled_for_platform() && !m_qtDmaBufFailed;
     if (!m_qtDmaBufEnabled)
         initWaylandPageSurface();
+    updateUsesWaylandSubsurface();
     bool const canUseGpuDmaBuf = m_qtDmaBufEnabled || (m_pageSurface && !m_waylandSurfaceFailed && !m_overlayCovered);
     bool const preferCpuMemory = !canUseGpuDmaBuf;
 
@@ -1596,6 +1679,9 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         m_frameSwappedConnection = {};
     }
 
+    if (m_renderState)
+        m_renderState->window = win;
+
     if (win) {
         m_screenChangedConnection = QObject::connect(win, &QWindow::screenChanged, this, [this](QScreen*) {
             syncViewportGeometry();
@@ -1639,30 +1725,22 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
                     Qt::QueuedConnection);
             },
             Qt::DirectConnection);
-        auto pollQtDmaBufFences = [this, safeSelf = QPointer<RavelWebViewItem>(this), safeWin = QPointer<QQuickWindow>(win)](bool allowBriefWait) {
+        auto pollQtDmaBufFences = [state = m_renderState](bool isFrameSwapped) {
+            if (!state || !state->alive.load(std::memory_order_acquire))
+                return;
             std::shared_ptr<DmaBufTextureImporter> importer;
             {
-                std::lock_guard<std::mutex> lock(m_renderImporterMutex);
-                importer = m_renderImporter.lock();
+                std::lock_guard<std::mutex> lock(state->mutex);
+                importer = state->importer.lock();
             }
             if (!importer || !importer->has_in_flight_releases() || !QOpenGLContext::currentContext())
                 return;
 
-            auto completed = importer->poll_completed_releases(allowBriefWait);
-            bool const stillPending = allowBriefWait && importer->has_in_flight_releases();
-            if (!completed.is_empty() || stillPending) {
-                QMetaObject::invokeMethod(
-                    this,
-                    [safeSelf, safeWin, completed = move(completed), stillPending]() {
-                        if (!safeSelf)
-                            return;
-                        if (!completed.is_empty())
-                            safeSelf->releaseCompletedQtDmaBufStores(completed);
-                        if (stillPending && safeWin && safeWin->isVisible())
-                            safeWin->update();
-                    },
-                    Qt::QueuedConnection);
-            }
+            // Always poll non-blockingly (0 ns timeout); flush on frameSwapped and retry on
+            // the next frame via window->update() if any fence is still in flight.
+            auto completed = importer->poll_completed_releases(/*flush_commands=*/isFrameSwapped);
+            bool const stillPending = isFrameSwapped && importer->has_in_flight_releases();
+            RavelWebViewItem::postQtDmaBufReleasesToGui(state, move(completed), stillPending);
         };
 
         m_afterRenderingConnection = QObject::connect(
@@ -1932,7 +2010,7 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
 {
     auto* rootNode = static_cast<RavelWebViewRootNode*>(oldNode);
     if (!rootNode)
-        rootNode = new RavelWebViewRootNode(m_qtDmaBufLeaseTracker);
+        rootNode = new RavelWebViewRootNode(m_qtDmaBufLeaseTracker, m_renderState);
 
     auto* win = window();
     auto const graphicsApi = (win && win->rendererInterface())
@@ -1940,6 +2018,11 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
         : QSGRendererInterface::Software;
     bool const isSoftware = (graphicsApi == QSGRendererInterface::Software || graphicsApi == QSGRendererInterface::Unknown);
     bool const isOpenGL = (graphicsApi == QSGRendererInterface::OpenGL);
+
+    // Whenever presentation leaves qt-dmabuf (fallback or CPU mode), retire the active
+    // EGL dma-buf binding and forward all released backing stores back to the GUI thread.
+    if (m_presentationMode != QStringLiteral("qt-dmabuf") && rootNode->importer)
+        rootNode->retireQtDmaBufImporter();
 
     if (m_presentationMode == QStringLiteral("wayland-dmabuf")) {
         rootNode->clearRoundedNode();
@@ -1964,11 +2047,21 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
 
     // Tier 1: Zero-copy EGL dma-buf texture rendered via SDF rounded-rect QSGMaterial.
     if (m_presentationMode == QStringLiteral("qt-dmabuf") && m_pendingQtDmaBufFrame.valid && win) {
+        auto postFallback = [state = m_renderState](QString reason) {
+            if (auto* app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(
+                    app,
+                    [state = std::move(state), reason = std::move(reason)]() {
+                        if (state && state->owner)
+                            state->owner->fallbackFromQtDmaBuf(reason);
+                    },
+                    Qt::QueuedConnection);
+            }
+        };
+
         if (!isOpenGL) {
-            QMetaObject::invokeMethod(
-                this,
-                [this]() { fallbackFromQtDmaBuf(QStringLiteral("Qt Quick graphics API is not OpenGL")); },
-                Qt::QueuedConnection);
+            rootNode->retireQtDmaBufImporter();
+            postFallback(QStringLiteral("Qt Quick graphics API is not OpenGL"));
             return rootNode;
         }
 
@@ -1995,9 +2088,9 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
 
             if (planesOk) {
                 auto importer = rootNode->ensureImporter();
-                {
-                    std::lock_guard<std::mutex> lock(m_renderImporterMutex);
-                    m_renderImporter = importer;
+                if (m_renderState) {
+                    std::lock_guard<std::mutex> lock(m_renderState->mutex);
+                    m_renderState->importer = importer;
                 }
 
                 DmaBufCacheKey const key {
@@ -2013,10 +2106,8 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 auto const importResult = importer->import_or_get(*win, key, planes.span());
                 if (!importResult.texture) {
                     QString const err = importResult.error;
-                    QMetaObject::invokeMethod(
-                        this,
-                        [this, err]() { fallbackFromQtDmaBuf(err); },
-                        Qt::QueuedConnection);
+                    rootNode->retireQtDmaBufImporter();
+                    postFallback(err);
                     return rootNode;
                 }
 
@@ -2032,12 +2123,8 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 importer->prune_except(livePtrs.span());
 
                 auto completed = importer->poll_completed_releases(false);
-                if (!completed.is_empty()) {
-                    QMetaObject::invokeMethod(
-                        this,
-                        [this, completed = move(completed)]() { releaseCompletedQtDmaBufStores(completed); },
-                        Qt::QueuedConnection);
-                }
+                if (!completed.is_empty())
+                    RavelWebViewItem::postQtDmaBufReleasesToGui(m_renderState, move(completed), false);
 
                 rootNode->clearSoftwareNodes();
                 if (!rootNode->roundedNode) {

@@ -8,6 +8,7 @@ Window {
     property string initialUrl: ""
     property bool sidebarCollapsed: RavelConfig.sidebarCollapsed
     property bool sidebarPeeking: false
+    property bool peekSurfaceVisible: false
     property int sidebarWidth: RavelConfig.sidebarWidth
     property bool canvasAnimating: false
 
@@ -33,6 +34,7 @@ Window {
         sidebarPeekOpenTimer.stop()
         sidebarPeekCloseTimer.stop()
         root.sidebarPeeking = false
+        root.peekSurfaceVisible = false
         if (root.sidebarCollapsed === nextCollapsed)
             return
         var activeView = tabManager.activeWebView
@@ -57,6 +59,7 @@ Window {
                 sidebar.focusUrlBar()
             return
         }
+        root.peekSurfaceVisible = true
         root.sidebarPeeking = true
         if (focusUrl)
             sidebar.focusUrlBar()
@@ -66,6 +69,8 @@ Window {
         sidebarPeekOpenTimer.stop()
         sidebarPeekCloseTimer.stop()
         root.sidebarPeeking = false
+        if (Motion.scale === 0.0)
+            root.peekSurfaceVisible = false
     }
 
     function scheduleSidebarPeekDismiss() {
@@ -220,7 +225,7 @@ Window {
         cornerRadius: root.effectiveRadius
         rimVisible: !root.isFullscreen
         viewportLocked: root.canvasAnimating
-        peekOverlayActive: root.sidebarPeeking
+        sidebarPeeking: root.sidebarPeeking
 
         x: root.isRightSidebar
             ? root.effectiveInset
@@ -275,7 +280,9 @@ Window {
         objectName: "sidebarContainer"
         z: 25
 
-        readonly property bool isFloatingPeek: root.sidebarCollapsed
+        // Stays false during docked -> collapsed slide-out so the departing docked sidebar
+        // never briefly flashes the floating peek card shadow or y=6 inset.
+        readonly property bool isFloatingPeek: root.peekSurfaceVisible
         readonly property int peekInset: Theme.canvasInset
 
         width: root.sidebarWidth
@@ -297,6 +304,10 @@ Window {
                 duration: (!root.sidebarCollapsed || root.sidebarPeeking) ? Motion.sidebarExpand : Motion.sidebarCollapse
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: (!root.sidebarCollapsed || root.sidebarPeeking) ? Motion.easeOutCurve : Motion.easeInOutCurve
+                onRunningChanged: {
+                    if (!running && !root.sidebarPeeking)
+                        root.peekSurfaceVisible = false
+                }
             }
         }
 

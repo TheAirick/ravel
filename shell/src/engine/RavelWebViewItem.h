@@ -27,6 +27,7 @@
 namespace Ravel {
 
 class RavelPageView;
+class RavelWebViewRootNode;
 class WaylandPageSurface;
 
 class RavelWebViewItem : public QQuickItem {
@@ -42,6 +43,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY canGoForwardChanged)
     Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
     Q_PROPERTY(QString presentationMode READ presentationMode NOTIFY presentationModeChanged)
+    Q_PROPERTY(bool usesWaylandSubsurface READ usesWaylandSubsurface NOTIFY usesWaylandSubsurfaceChanged)
     Q_PROPERTY(bool overlayCovered READ overlayCovered WRITE setOverlayCovered NOTIFY overlayCoveredChanged)
     Q_PROPERTY(bool viewportLocked READ viewportLocked WRITE setViewportLocked NOTIFY viewportLockedChanged)
     Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
@@ -66,6 +68,8 @@ public:
     bool hasFrame() const { return m_hasFrame; }
     QString presentationMode() const { return m_presentationMode; }
     void setPresentationModeForTesting(QString const& mode) { setPresentationMode(mode); }
+    bool usesWaylandSubsurface() const { return m_usesWaylandSubsurface; }
+    void setUsesWaylandSubsurfaceForTesting(bool uses);
     bool isWaylandOverlayShowing() const;
     u64 waylandOverlayCommitCount() const;
     bool overlayCovered() const { return m_overlayCovered; }
@@ -117,6 +121,7 @@ signals:
     void canGoForwardChanged();
     void hasFrameChanged();
     void presentationModeChanged();
+    void usesWaylandSubsurfaceChanged();
     void overlayCoveredChanged();
     void viewportLockedChanged();
     void cornerRadiusChanged();
@@ -149,12 +154,14 @@ protected:
 
 private:
     friend class RavelPageView;
+    friend class RavelWebViewRootNode;
 
     void ensurePageView();
     void initWaylandPageSurface();
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
     void syncHoverOverlay();
+    void updateUsesWaylandSubsurface();
     void fallbackFromQtDmaBuf(QString const& reason);
     void fallbackFromWaylandSurface(char const* reason);
     void releaseCompletedQtDmaBufStores(Vector<BackingStoreId> const& completed);
@@ -204,17 +211,24 @@ private:
         bool valid { false };
     };
 
+    struct RenderSideState;
+    static void postQtDmaBufReleasesToGui(
+        std::shared_ptr<RenderSideState> state,
+        Vector<BackingStoreId> completed,
+        bool requestWindowUpdate);
+
     OwnPtr<RavelPageView> m_pageView;
     OwnPtr<WaylandPageSurface> m_pageSurface;
     Vector<PendingBackingStoreRelease> m_backingStoresWaitingForRelease;
     Vector<RetiredBackingStore> m_retiredBackingStores;
     PendingQtDmaBufFrame m_pendingQtDmaBufFrame;
     std::shared_ptr<QtDmaBufLeaseTracker> m_qtDmaBufLeaseTracker;
-    std::mutex m_renderImporterMutex;
-    std::weak_ptr<DmaBufTextureImporter> m_renderImporter;
+    std::shared_ptr<RenderSideState> m_renderState;
     bool m_qtDmaBufEnabled { false };
     bool m_qtDmaBufFailed { false };
     bool m_waylandSurfaceFailed { false };
+    bool m_usesWaylandSubsurface { false };
+    bool m_usesWaylandSubsurfaceOverride { false };
     bool m_waylandPendingNewContent { false };
     bool m_overlayCovered { false };
     qreal m_cornerRadius { 0.0 };

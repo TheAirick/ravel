@@ -132,6 +132,7 @@ float rounded_rect_coverage(float px, float py, float width, float height, float
 
 RoundedWebViewMaterial::RoundedWebViewMaterial()
 {
+    setFlag(QSGMaterial::RequiresFullMatrix, true);
     setFlag(QSGMaterial::Blending, false);
 }
 

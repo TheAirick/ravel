@@ -126,9 +126,9 @@ public:
     // Retires any cached textures whose backing SharedImageBuffer is no longer alive.
     void prune_except(ReadonlySpan<void const*> live_shared_image_buffers);
 
-    // Polls GPU fences on the render thread, destroys any completed retired textures,
-    // and returns backing store IDs whose GPU reads have finished.
-    Vector<BackingStoreId> poll_completed_releases(bool allow_brief_wait = false);
+    // Polls GPU fences non-blockingly (0 ns timeout) on the render thread, destroys any
+    // completed retired textures, and returns backing store IDs whose GPU reads have finished.
+    Vector<BackingStoreId> poll_completed_releases(bool flush_commands = false);
 
     bool has_in_flight_releases() const;
     size_t cached_entry_count() const { return m_cache.size(); }

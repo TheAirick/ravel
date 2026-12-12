@@ -368,6 +368,51 @@ void test_rounded_rect_sdf_and_dmabuf_importer_helpers()
         check(a == aSame && !(a == diffInode) && !(a == diffPtr),
             "DmaBufCacheKey differentiates pointer, device, inode, size, format, and modifier");
     }
+
+    // 7. Mid-stream qt-dmabuf fallback and teardown release every bound & in-flight backing store.
+    {
+        auto tracker = std::make_shared<Ravel::QtDmaBufLeaseTracker>();
+        Ravel::DmaBufTextureImporter importer(tracker);
+
+        Ravel::BackingStoreId const storeA { 7, 101 };
+        Ravel::BackingStoreId const storeB { 7, 102 };
+
+        tracker->set_pending_store(storeA);
+        importer.set_active_binding(nullptr, storeA);
+        check(tracker->holds(storeA.page_id, storeA.bitmap_id),
+            "mid-stream fallback: bound store A is held by tracker");
+
+        // Switch from A -> B so A enters in-flight fence list while B becomes bound.
+        tracker->set_pending_store(storeB);
+        importer.set_active_binding(nullptr, storeB);
+        check(tracker->holds(storeA.page_id, storeA.bitmap_id) && tracker->holds(storeB.page_id, storeB.bitmap_id),
+            "mid-stream fallback: switching A -> B holds both in-flight A and bound B");
+
+        // Non-blocking poll releases A once fence is complete (null fence without GL context).
+        auto completed = importer.poll_completed_releases(false);
+        check(completed.contains_slow(storeA) && !tracker->holds(storeA.page_id, storeA.bitmap_id)
+                && tracker->holds(storeB.page_id, storeB.bitmap_id),
+            "mid-stream fallback: poll_completed_releases returns A and keeps B held");
+
+        // Simulate fallbackFromQtDmaBuf clearing pending store, then updatePaintNode / ~RavelWebViewRootNode
+        // calling destroy_all_resources() to release B back to the GUI thread.
+        tracker->clear_pending_store();
+        check(tracker->holds(storeB.page_id, storeB.bitmap_id),
+            "mid-stream fallback: clearing pending store alone leaves bound B held until render-thread teardown");
+
+        auto releasedOnFallback = importer.destroy_all_resources();
+        check(releasedOnFallback.contains_slow(storeB)
+                && !tracker->holds(storeB.page_id, storeB.bitmap_id)
+                && tracker->all_held_stores().is_empty(),
+            "mid-stream fallback: destroy_all_resources releases B and clears all tracker leases");
+    }
+
+    // 8. RoundedWebViewMaterial requires full matrix so Split View items at x > 0 keep local UVs/corners.
+    {
+        Ravel::RoundedWebViewMaterial material;
+        check(material.flags().testFlag(QSGMaterial::RequiresFullMatrix),
+            "RoundedWebViewMaterial enables QSGMaterial::RequiresFullMatrix");
+    }
 }
 
 void test_hover_overlay_and_qml_policy()
@@ -562,16 +607,18 @@ void test_hover_overlay_and_qml_policy()
                 if (rootWindow && webCanvas && hotZone && sidebarContainer && peekCard && sidebarItem && urlInput) {
                     webView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
 
-                    // 1. Collapse sidebar -> docked sidebar hides, edge hot-zone activates, canvas expands to full collapsed width.
+                    // 1. Collapse sidebar -> docked sidebar hides without flashing peek card, edge hot-zone activates, canvas expands to full collapsed width.
                     QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
                     QCoreApplication::processEvents();
                     int const expectedCollapsedWidth = rootWindow->width() - 2 * Ravel::RavelConfig::instance()->windowInset();
                     check(root->property("sidebarCollapsed").toBool()
                             && !root->property("sidebarPeeking").toBool()
+                            && !sidebarContainer->property("isFloatingPeek").toBool()
+                            && !peekCard->isVisible()
                             && hotZone->isVisible()
                             && std::abs(hotZone->width() - 8.0) < 0.5
                             && std::abs(hotZone->x() - 0.0) < 0.5,
-                        "collapsing sidebar activates 8px edge hot-zone and hides peek card");
+                        "collapsing sidebar activates 8px edge hot-zone without flashing floating peek card");
                     check(std::abs(webCanvas->x() - 6.0) < 0.5
                             && std::abs(webCanvas->width() - static_cast<qreal>(expectedCollapsedWidth)) < 0.5,
                         "collapsing sidebar expands webCanvas to full collapsed width");
@@ -582,6 +629,7 @@ void test_hover_overlay_and_qml_policy()
                     QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
                     QCoreApplication::processEvents();
                     check(root->property("sidebarPeeking").toBool()
+                            && sidebarContainer->property("isFloatingPeek").toBool()
                             && sidebarContainer->isVisible()
                             && peekCard->isVisible()
                             && std::abs(sidebarContainer->x() - 6.0) < 0.5
@@ -594,15 +642,22 @@ void test_hover_overlay_and_qml_policy()
                     check(!webView->overlayCovered(),
                         "triggering peek keeps overlayCovered == false in qt-dmabuf mode");
 
-                    // Verify wayland-dmabuf fallback sets overlayCovered == true while peeking, and false when dismissed.
+                    // Verify wayland-dmabuf fallback binds overlayCovered to usesWaylandSubsurface (never presentationMode),
+                    // so switching to qsg-texture during peek never triggers a QML binding loop.
+                    webView->setUsesWaylandSubsurfaceForTesting(true);
                     webView->setPresentationModeForTesting(QStringLiteral("wayland-dmabuf"));
                     QCoreApplication::processEvents();
                     check(webView->overlayCovered(),
                         "wayland-dmabuf fallback sets overlayCovered == true while sidebar peek card is open");
+                    webView->setPresentationModeForTesting(QStringLiteral("qsg-texture"));
+                    QCoreApplication::processEvents();
+                    check(webView->overlayCovered() && warnings.isEmpty(),
+                        "switching presentationMode to qsg-texture during peek keeps overlayCovered == true with zero QML binding loop warnings");
+                    webView->setUsesWaylandSubsurfaceForTesting(false);
                     webView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
                     QCoreApplication::processEvents();
                     check(!webView->overlayCovered(),
-                        "switching back to qt-dmabuf restores overlayCovered == false during peek");
+                        "disabling usesWaylandSubsurface (qt-dmabuf) restores overlayCovered == false during peek");
 
                     // 3. Clicking sidebar toggle inside peek pins/uncollapses sidebar back to docked mode.
                     QMetaObject::invokeMethod(sidebarItem, "toggleCollapsed");

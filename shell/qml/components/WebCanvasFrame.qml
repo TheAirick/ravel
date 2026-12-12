@@ -11,7 +11,7 @@ Item {
     property int cornerRadius: Theme.canvasRadius
     property bool rimVisible: true
     property bool viewportLocked: false
-    property bool peekOverlayActive: false
+    property bool sidebarPeeking: false
 
     // Dark opaque canvas backdrop
     Rectangle {
@@ -50,7 +50,7 @@ Item {
                     visible: tabSlot.isActive
                     viewportLocked: canvasFrame.viewportLocked
                     cornerRadius: canvasFrame.cornerRadius
-                    overlayCovered: canvasFrame.peekOverlayActive && presentationMode === "wayland-dmabuf"
+                    overlayCovered: canvasFrame.sidebarPeeking && tabWebView.usesWaylandSubsurface
 
                     Component.onCompleted: {
                         if (canvasFrame.tabManager)
