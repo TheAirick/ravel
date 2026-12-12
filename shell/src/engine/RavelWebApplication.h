@@ -36,6 +36,11 @@ public:
             m_active_view = nullptr;
     }
     void set_open_url_handler(Function<void(URL::URL const&)> handler) { m_on_open_url = move(handler); }
+    void set_open_url_in_new_tab_handler(
+        Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> handler)
+    {
+        m_on_open_url_in_new_tab = move(handler);
+    }
 
 private:
     RavelWebApplication(ByteString ladybird_libexec_dir, EventLoopMode loop_mode, ProcessCoordination coordination);
@@ -64,6 +69,7 @@ private:
     ProcessCoordination m_process_coordination { ProcessCoordination::Isolated };
     WebView::ViewImplementation* m_active_view { nullptr };
     Function<void(URL::URL const&)> m_on_open_url;
+    Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_url_in_new_tab;
 };
 
 }

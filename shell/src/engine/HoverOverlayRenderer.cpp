@@ -31,7 +31,14 @@ QImage render_hover_preview_pill(QString const& url, int maxLogicalWidth, double
 
     int const horizontalPadding = HoverOverlayMetrics::horizontal_padding;
     qreal const maxTextWidth = static_cast<qreal>(std::max(1, clampedMaxWidth - 2 * horizontalPadding));
-    QString const displayText = metrics.elidedText(trimmed, Qt::ElideMiddle, maxTextWidth);
+    // Pre-truncate huge URLs (e.g. megabyte data: URIs) before QFontMetricsF::elidedText.
+    constexpr qsizetype maxPreElideLength = 512;
+    QString elideInput = trimmed;
+    if (elideInput.size() > maxPreElideLength) {
+        constexpr qsizetype keepHalf = 250;
+        elideInput = elideInput.left(keepHalf) + QStringLiteral("...") + elideInput.right(keepHalf);
+    }
+    QString const displayText = metrics.elidedText(elideInput, Qt::ElideMiddle, maxTextWidth);
     if (displayText.isEmpty())
         return {};
 

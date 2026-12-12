@@ -20,6 +20,8 @@
 #include <LibWebCommon/UIEvents/MouseButton.h>
 #include <LibWebView/ViewImplementation.h>
 
+#include <QBuffer>
+#include <QByteArray>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QGuiApplication>
@@ -313,10 +315,12 @@ public:
         Core::AnonymousBuffer theme,
         Gfx::IntSize initial_viewport,
         double initial_dpr,
-        bool prefer_cpu_memory)
+        bool prefer_cpu_memory,
+        Web::HTML::VisibilityState initial_visibility,
+        Optional<WebView::CanonicalTraversable&> parent_traversable)
     {
         auto view = adopt_own(*new RavelPageView(owner, move(theme), initial_viewport, initial_dpr));
-        TRY(view->initialize_tab(Web::HTML::VisibilityState::Visible));
+        TRY(view->initialize_tab(initial_visibility, parent_traversable));
         view->set_presents_from_cpu_memory(prefer_cpu_memory);
         view->set_window_size(initial_viewport);
         view->handle_resize();
@@ -528,6 +532,136 @@ private:
     mutable QImage m_cached_readback_image;
 };
 
+namespace {
+
+WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
+Function<String(int, bool, WebView::CanonicalTraversable&)> s_newWebViewCallback;
+
+QString encode_favicon_data_url(Gfx::Bitmap const& bitmap)
+{
+    if (bitmap.width() <= 0 || bitmap.height() <= 0)
+        return {};
+
+    QImage::Format format = QImage::Format_Invalid;
+    switch (bitmap.format()) {
+    case Gfx::BitmapFormat::BGRA8888:
+        format = QImage::Format_ARGB32;
+        break;
+    case Gfx::BitmapFormat::BGRx8888:
+        format = QImage::Format_RGB32;
+        break;
+    case Gfx::BitmapFormat::RGBA8888:
+        format = QImage::Format_RGBA8888;
+        break;
+    case Gfx::BitmapFormat::RGBx8888:
+        format = QImage::Format_RGBX8888;
+        break;
+    default:
+        return {};
+    }
+
+    QImage view(
+        bitmap.scanline_u8(0),
+        bitmap.width(),
+        bitmap.height(),
+        static_cast<qsizetype>(bitmap.pitch()),
+        format);
+    QImage image = view.copy();
+    if (image.width() > 64 || image.height() > 64)
+        image = image.scaled(32, 32, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+
+    QByteArray pngBytes;
+    QBuffer buffer(&pngBytes);
+    if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG"))
+        return {};
+
+    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(pngBytes.toBase64());
+}
+
+}
+
+void RavelWebViewItem::setPendingParentTraversable(WebView::CanonicalTraversable* traversable)
+{
+    s_pendingParentTraversable = traversable;
+}
+
+void RavelWebViewItem::setNewWebViewCallback(Function<String(int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback)
+{
+    s_newWebViewCallback = move(callback);
+}
+
+WebView::ViewImplementation const* RavelWebViewItem::pageViewPtr() const
+{
+    return m_pageView.ptr();
+}
+
+String RavelWebViewItem::pageViewHandle() const
+{
+    if (!m_pageView)
+        return {};
+    return m_pageView->handle();
+}
+
+void RavelWebViewItem::setTabId(int tabId)
+{
+    if (m_tabId == tabId)
+        return;
+    m_tabId = tabId;
+    emit tabIdChanged();
+}
+
+void RavelWebViewItem::setSkipInitialStartPage(bool skip)
+{
+    if (m_skipInitialStartPage == skip)
+        return;
+    m_skipInitialStartPage = skip;
+    emit skipInitialStartPageChanged();
+}
+
+void RavelWebViewItem::setViewportLocked(bool locked)
+{
+    if (m_viewportLocked == locked)
+        return;
+    m_viewportLocked = locked;
+    emit viewportLockedChanged();
+    if (!m_viewportLocked && m_viewportSyncDeferred) {
+        m_viewportSyncDeferred = false;
+        syncViewportGeometry();
+        if (m_pageSurface && m_pageSurface->is_showing())
+            presentCurrentFrame(false);
+    }
+}
+
+void RavelWebViewItem::syncViewportToSize(qreal logicalWidth, qreal logicalHeight)
+{
+    if (!m_pageView || logicalWidth < 2.0 || logicalHeight < 2.0)
+        return;
+    double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    int const pixel_w = std::max(1, static_cast<int>(std::lround(logicalWidth * dpr)));
+    int const pixel_h = std::max(1, static_cast<int>(std::lround(logicalHeight * dpr)));
+    m_pageView->update_viewport({ pixel_w, pixel_h }, dpr);
+}
+
+void RavelWebViewItem::setLoadProgress(qreal value)
+{
+    qreal const clamped = std::clamp(value, 0.0, 1.0);
+    if (std::abs(m_loadProgress - clamped) < 0.0001)
+        return;
+    m_loadProgress = clamped;
+    emit loadProgressChanged();
+}
+
+void RavelWebViewItem::updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitmap)
+{
+    QString nextSource;
+    if (bitmap.has_value())
+        nextSource = encode_favicon_data_url(*bitmap);
+    if (m_faviconSource == nextSource)
+        return;
+    m_faviconSource = nextSource;
+    emit faviconSourceChanged();
+}
+
 RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     : QQuickItem(parent)
 {
@@ -543,18 +677,30 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     });
 
     QObject::connect(this, &QQuickItem::visibleChanged, this, [this]() {
-        if (m_pageView) {
-            m_pageView->set_system_visibility_state(
-                isVisible() ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
-        }
-        if (!isVisible())
+        bool const nowVisible = isVisible();
+        if (!nowVisible) {
+            // Immediately unmap both page and hover-overlay Wayland subsurfaces so inactive
+            // background tabs never paint over the active tab.
             hideWaylandPageSurface();
-        else if (m_pageView)
+            if (m_pageView) {
+                m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+                if (WebView::Application::is_initialized())
+                    RavelWebApplication::the().clear_active_view(m_pageView.ptr());
+            }
+            return;
+        }
+
+        if (m_pageView) {
+            if (WebView::Application::is_initialized())
+                RavelWebApplication::the().set_active_view(m_pageView.ptr());
+            m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+            syncViewportGeometry();
             presentCurrentFrame(false);
+        }
     });
 
     auto repositionSubsurface = [this]() {
-        if (m_pageSurface && m_pageSurface->is_showing())
+        if (isVisible() && m_pageSurface && m_pageSurface->is_showing())
             presentCurrentFrame(false);
     };
     QObject::connect(this, &QQuickItem::xChanged, this, repositionSubsurface);
@@ -621,6 +767,11 @@ void RavelWebViewItem::setOverlayCovered(bool covered)
         return;
     m_overlayCovered = covered;
     emit overlayCoveredChanged();
+
+    // Always hide the Wayland subsurface immediately when covered, even if displayed_frame()
+    // is currently empty.
+    if (m_overlayCovered)
+        hideWaylandPageSurface();
 
     if (!m_pageView)
         return;
@@ -836,11 +987,32 @@ void RavelWebViewItem::syncHoverOverlay()
     }
 
     int const maxPillWidth = viewW - 2 * HoverOverlayMetrics::margin;
+
+    // Fast path: when only the subsurface origin/height changed (e.g. sidebar animation or
+    // vertical window resize) and the rendered pill image is unchanged, reposition the
+    // existing wl_subsurface without re-rasterizing or reallocating wl_shm.
+    if (m_pageSurface->is_overlay_showing()
+        && m_overlayUrl == m_hoveredUrl
+        && m_overlayMaxPillWidth == maxPillWidth
+        && !m_overlayPillSize.isEmpty()
+        && std::abs(m_overlayDpr - dpr) < 0.001) {
+        QPoint const overlayPos = hover_preview_pill_position(surfaceOrigin, viewSize, m_overlayPillSize);
+        if (m_pageSurface->move_overlay(overlayPos)) {
+            m_overlaySurfaceOrigin = surfaceOrigin;
+            m_overlayViewSize = viewSize;
+            update();
+            win->update();
+        }
+        return;
+    }
+
     QImage const pillImage = render_hover_preview_pill(m_hoveredUrl, maxPillWidth, dpr);
     if (pillImage.isNull()) {
         if (m_pageSurface->is_overlay_showing()) {
             m_pageSurface->hide_overlay();
             m_overlayUrl.clear();
+            m_overlayPillSize = {};
+            m_overlayMaxPillWidth = 0;
             update();
             win->update();
         }
@@ -856,6 +1028,8 @@ void RavelWebViewItem::syncHoverOverlay()
         m_overlayUrl = m_hoveredUrl;
         m_overlaySurfaceOrigin = surfaceOrigin;
         m_overlayViewSize = viewSize;
+        m_overlayPillSize = pillLogicalSize;
+        m_overlayMaxPillWidth = maxPillWidth;
         m_overlayDpr = dpr;
         update();
         win->update();
@@ -955,22 +1129,45 @@ void RavelWebViewItem::ensurePageView()
     int const init_w = width() >= 2.0 ? static_cast<int>(std::lround(width() * dpr)) : 1280;
     int const init_h = height() >= 2.0 ? static_cast<int>(std::lround(height() * dpr)) : 720;
 
+    Optional<WebView::CanonicalTraversable&> parentTraversable;
+    if (s_pendingParentTraversable) {
+        parentTraversable = *s_pendingParentTraversable;
+        s_pendingParentTraversable = nullptr;
+    }
+
     auto page_view_or_error = RavelPageView::try_create(
         *this,
         theme_or_error.release_value(),
         Gfx::IntSize(init_w, init_h),
         dpr,
-        preferCpuMemory);
+        preferCpuMemory,
+        isVisible() ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden,
+        parentTraversable);
     if (page_view_or_error.is_error()) {
         std::cerr << "ravel-shell: failed to initialize Ladybird page view: "
                   << page_view_or_error.error().string_literal().characters_without_null_termination() << '\n';
         return;
     }
     m_pageView = page_view_or_error.release_value();
-    RavelWebApplication::the().set_active_view(m_pageView.ptr());
+    if (isVisible())
+        RavelWebApplication::the().set_active_view(m_pageView.ptr());
 
     m_pageView->on_ready_to_paint = [this]() {
         handleFrameReady();
+    };
+
+    m_pageView->on_new_web_view = [this](Web::HTML::ActivateTab activate_tab, Web::HTML::WebViewHints, WebView::CanonicalTraversable& traversable) -> String {
+        if (s_newWebViewCallback)
+            return s_newWebViewCallback(m_tabId, activate_tab == Web::HTML::ActivateTab::Yes, traversable);
+        return {};
+    };
+
+    m_pageView->on_activate_tab = [this]() {
+        emit activateRequested();
+    };
+
+    m_pageView->on_close = [this]() {
+        emit closeRequested();
     };
 
     m_pageView->on_url_change = [this](URL::URL const& new_url) {
@@ -993,11 +1190,16 @@ void RavelWebViewItem::ensurePageView()
         }
     };
 
+    m_pageView->on_load_start = [this]() {
+        setLoadProgress(0.0);
+    };
+
     m_pageView->on_loading_state_change = [this](bool loading) {
         if (m_isLoading != loading) {
             m_isLoading = loading;
             emit isLoadingChanged();
         }
+        setLoadProgress(loading ? 0.0 : 1.0);
     };
 
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
@@ -1006,7 +1208,20 @@ void RavelWebViewItem::ensurePageView()
             m_url = serialized;
             emit urlChanged();
         }
+        setLoadProgress(1.0);
         emit loadFinished(serialized);
+    };
+
+    m_pageView->on_favicon_change = [this](Optional<Gfx::Bitmap const&> bitmap, Optional<URL::URL const&>) {
+        updateFaviconFromBitmap(bitmap);
+    };
+
+    m_pageView->on_theme_color_change = [this](Gfx::Color color) {
+        QColor const next(color.red(), color.green(), color.blue(), color.alpha());
+        if (m_themeColor != next) {
+            m_themeColor = next;
+            emit themeColorChanged();
+        }
     };
 
     m_pageView->on_link_hover = [this](URL::URL const& hovered) {
@@ -1045,7 +1260,7 @@ void RavelWebViewItem::ensurePageView()
         loadUrl(url);
     } else if (!m_initialUrl.isEmpty()) {
         loadUrl(m_initialUrl);
-    } else {
+    } else if (!m_skipInitialStartPage) {
         loadStartPage();
     }
 }
@@ -1166,6 +1381,10 @@ void RavelWebViewItem::syncViewportGeometry()
 {
     if (!m_pageView)
         return;
+    if (m_viewportLocked) {
+        m_viewportSyncDeferred = true;
+        return;
+    }
     if (width() < 2.0 || height() < 2.0)
         return;
 
@@ -1202,7 +1421,7 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
             syncHoverOverlay();
         });
         m_windowVisibleConnection = QObject::connect(win, &QWindow::visibleChanged, this, [this](bool visible) {
-            if (!visible)
+            if (!visible || !isVisible())
                 hideWaylandPageSurface();
             else if (m_pageView)
                 presentCurrentFrame(false);
@@ -1246,8 +1465,10 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
             [this]() { handleParentWindowCommitted(); },
             Qt::QueuedConnection);
         syncViewportGeometry();
-        if (m_pageView)
+        if (m_pageView && isVisible())
             presentCurrentFrame(false);
+        else
+            hideWaylandPageSurface();
     } else {
         hideWaylandPageSurface();
     }
@@ -1264,6 +1485,13 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
 {
     if (!m_pageView)
         return;
+
+    // Inactive background tabs must never keep a Wayland subsurface mapped or present
+    // frames over the active tab.
+    if (!isVisible()) {
+        hideWaylandPageSurface();
+        return;
+    }
 
     auto const displayed = m_pageView->backing_stores().displayed_frame();
     if (!displayed.has_value() || !displayed->shared_image_buffer)

@@ -158,9 +158,14 @@ Optional<WebView::ViewImplementation&> RavelWebApplication::active_web_view() co
     return {};
 }
 
-void RavelWebApplication::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab, WebView::ViewImplementation const*) const
+void RavelWebApplication::open_url_in_new_tab(
+    URL::URL const& url,
+    Web::HTML::ActivateTab activate_tab,
+    WebView::ViewImplementation const* source_view) const
 {
-    if (m_on_open_url)
+    if (m_on_open_url_in_new_tab)
+        m_on_open_url_in_new_tab(url, activate_tab, source_view);
+    else if (m_on_open_url)
         m_on_open_url(url);
     else if (m_active_view)
         m_active_view->load_from_browser_ui(url);
@@ -168,7 +173,9 @@ void RavelWebApplication::open_url_in_new_tab(URL::URL const& url, Web::HTML::Ac
 
 void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate)
 {
-    if (m_on_open_url)
+    if (m_on_open_url_in_new_tab)
+        m_on_open_url_in_new_tab(url, Web::HTML::ActivateTab::Yes, m_active_view);
+    else if (m_on_open_url)
         m_on_open_url(url);
     else if (m_active_view)
         m_active_view->load_from_browser_ui(url);

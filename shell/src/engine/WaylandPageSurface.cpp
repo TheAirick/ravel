@@ -616,6 +616,17 @@ bool WaylandPageSurface::show_overlay(QWindow& parent, QImage const& image, QPoi
     return true;
 }
 
+bool WaylandPageSurface::move_overlay(QPoint position)
+{
+    if (!m_overlay_is_attached || !m_overlay_subsurface)
+        return false;
+    if (m_overlay_position == position)
+        return true;
+    wl_subsurface_set_position(m_overlay_subsurface, position.x(), position.y());
+    m_overlay_position = position;
+    return true;
+}
+
 void WaylandPageSurface::hide_overlay()
 {
     if (!m_overlay_is_attached)
@@ -691,6 +702,11 @@ bool WaylandPageSurface::holds_backing_store(u64, i32) const
 }
 
 bool WaylandPageSurface::show_overlay(QWindow&, QImage const&, QPoint)
+{
+    return false;
+}
+
+bool WaylandPageSurface::move_overlay(QPoint)
 {
     return false;
 }

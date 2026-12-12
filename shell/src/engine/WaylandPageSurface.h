@@ -88,6 +88,7 @@ public:
     // page subsurface at logical coordinates relative to the parent QWindow's wl_surface.
     // Takes effect atomically on the parent window's next commit. Returns false if unavailable.
     bool show_overlay(QWindow& parent, QImage const& image, QPoint position);
+    bool move_overlay(QPoint position);
     void hide_overlay();
     bool is_overlay_showing() const { return m_overlay_is_attached; }
     u64 overlay_commit_count() const { return m_overlay_commit_count; }

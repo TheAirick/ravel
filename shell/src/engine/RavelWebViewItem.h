@@ -2,10 +2,13 @@
 
 #include "BackingStoreRelease.h"
 
+#include <AK/Function.h>
 #include <AK/NonnullRefPtr.h>
 #include <AK/OwnPtr.h>
+#include <AK/String.h>
 #include <AK/Vector.h>
 #include <LibWebCommon/PixelUnits.h>
+#include <LibWebView/Forward.h>
 
 #include <QColor>
 #include <QImage>
@@ -31,12 +34,18 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
     Q_PROPERTY(QString hoveredUrl READ hoveredUrl NOTIFY hoveredUrlChanged)
     Q_PROPERTY(bool isLoading READ isLoading NOTIFY isLoadingChanged)
+    Q_PROPERTY(qreal loadProgress READ loadProgress NOTIFY loadProgressChanged)
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY canGoBackChanged)
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY canGoForwardChanged)
     Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
     Q_PROPERTY(QString presentationMode READ presentationMode NOTIFY presentationModeChanged)
     Q_PROPERTY(bool overlayCovered READ overlayCovered WRITE setOverlayCovered NOTIFY overlayCoveredChanged)
+    Q_PROPERTY(bool viewportLocked READ viewportLocked WRITE setViewportLocked NOTIFY viewportLockedChanged)
+    Q_PROPERTY(QString faviconSource READ faviconSource NOTIFY faviconSourceChanged)
+    Q_PROPERTY(QColor themeColor READ themeColor NOTIFY themeColorChanged)
     Q_PROPERTY(QString initialUrl READ initialUrl WRITE setInitialUrl NOTIFY initialUrlChanged)
+    Q_PROPERTY(int tabId READ tabId WRITE setTabId NOTIFY tabIdChanged)
+    Q_PROPERTY(bool skipInitialStartPage READ skipInitialStartPage WRITE setSkipInitialStartPage NOTIFY skipInitialStartPageChanged)
 
 public:
     explicit RavelWebViewItem(QQuickItem* parent = nullptr);
@@ -47,6 +56,7 @@ public:
     QString hoveredUrl() const { return m_hoveredUrl; }
     void setHoveredUrl(QString const& url);
     bool isLoading() const { return m_isLoading; }
+    qreal loadProgress() const { return m_loadProgress; }
     bool canGoBack() const { return m_canGoBack; }
     bool canGoForward() const { return m_canGoForward; }
     bool hasFrame() const { return m_hasFrame; }
@@ -56,6 +66,18 @@ public:
     u64 waylandOverlayCommitCount() const;
     bool overlayCovered() const { return m_overlayCovered; }
     void setOverlayCovered(bool covered);
+    bool viewportLocked() const { return m_viewportLocked; }
+    void setViewportLocked(bool locked);
+    QString faviconSource() const { return m_faviconSource; }
+    QColor themeColor() const { return m_themeColor; }
+    int tabId() const { return m_tabId; }
+    void setTabId(int tabId);
+    bool skipInitialStartPage() const { return m_skipInitialStartPage; }
+    void setSkipInitialStartPage(bool skip);
+    WebView::ViewImplementation const* pageViewPtr() const;
+    String pageViewHandle() const;
+    static void setPendingParentTraversable(WebView::CanonicalTraversable* traversable);
+    static void setNewWebViewCallback(Function<String(int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback);
     QImage const& lastFrameImage() const { return m_frameImage; }
     // Diagnostic-only frame capture (zero-copy presentation never copies frames during normal painting;
     // --render-check calls this once at the end to verify pixel variance on wayland-dmabuf frames).
@@ -71,6 +93,7 @@ public:
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stopLoading();
+    Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
 
     void shutdown();
 
@@ -81,12 +104,20 @@ signals:
     void titleChanged();
     void hoveredUrlChanged();
     void isLoadingChanged();
+    void loadProgressChanged();
     void canGoBackChanged();
     void canGoForwardChanged();
     void hasFrameChanged();
     void presentationModeChanged();
     void overlayCoveredChanged();
+    void viewportLockedChanged();
+    void faviconSourceChanged();
+    void themeColorChanged();
     void initialUrlChanged();
+    void tabIdChanged();
+    void skipInitialStartPageChanged();
+    void activateRequested();
+    void closeRequested();
     void loadFinished(QString const& url);
     void framePainted(int width, int height);
 
@@ -127,6 +158,8 @@ private:
     bool deferBackingStoreReleaseIfHeld(u64 pageId, u64 compositorContextId, i32 bitmapId);
     void setCanGoBack(bool value);
     void setCanGoForward(bool value);
+    void setLoadProgress(qreal value);
+    void updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitmap);
     void updateCursorFromLadybird(int standardCursor);
 
     struct PendingBackingStoreRelease {
@@ -158,20 +191,29 @@ private:
     QString m_overlayUrl;
     QPoint m_overlaySurfaceOrigin;
     QSize m_overlayViewSize;
+    QSize m_overlayPillSize;
+    int m_overlayMaxPillWidth { 0 };
     double m_overlayDpr { 0.0 };
 
     QString m_url;
     QString m_title;
     QString m_hoveredUrl;
+    QString m_faviconSource;
+    QColor m_themeColor;
     QString m_initialUrl;
     QString m_pendingUrl;
     QString m_pendingHtml;
     QString m_presentationMode { QStringLiteral("none") };
+    int m_tabId { -1 };
+    qreal m_loadProgress { 0.0 };
     bool m_isLoading { false };
     bool m_canGoBack { false };
     bool m_canGoForward { false };
     bool m_hasFrame { false };
     bool m_showingStartPage { false };
+    bool m_skipInitialStartPage { false };
+    bool m_viewportLocked { false };
+    bool m_viewportSyncDeferred { false };
 
     QColor m_backgroundColor { QColor(0x11, 0x13, 0x18) };
     QImage m_frameImage;
