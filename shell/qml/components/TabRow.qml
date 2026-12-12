@@ -195,8 +195,10 @@ Item {
 
     MouseArea {
         id: rowMouse
+        objectName: "tabRowMouse_" + tabRow.tabId
         anchors.fill: parent
         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+        preventStealing: true
         cursorShape: Qt.PointingHandCursor
         property real pressX: 0
         property real pressY: 0

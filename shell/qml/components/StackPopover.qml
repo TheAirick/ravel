@@ -14,6 +14,9 @@ Popup {
     property var members: []
     property int highlightedIndex: 0
     property bool renaming: false
+    property bool dragOutActive: false
+    property double lastCloseTimestamp: 0
+    property string lastClosedStackId: ""
     property int sidebarContentWidth: 292
     property Item sidebarContentRef: null
     property Item lastAnchorItem: null
@@ -32,7 +35,7 @@ Popup {
     padding: 0
     margins: 6
     z: 110
-    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+    closePolicy: dragOutActive ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
 
     readonly property int headerH: 31
     readonly property int rowPitch: 37
@@ -42,6 +45,17 @@ Popup {
 
     width: Math.max(200, sidebarContentWidth)
     height: Math.max(headerH + rowPitch + 5, desiredHeight)
+
+    function memberRowAt(idx) {
+        return memberList.itemAtIndex(idx)
+    }
+
+    function finishDragOut(gx, gy) {
+        dragOutActive = false
+        memberDragOutEnded(gx, gy)
+        if (visible)
+            close()
+    }
 
     function refreshMembers() {
         if (!tabManager || stackId.length === 0) {
@@ -61,6 +75,20 @@ Popup {
             highlightedIndex = 0
     }
 
+    function toggleOrOpenForStack(sid, sname, anchorItem, startInRename) {
+        if (!sid || sid.length === 0)
+            return
+        if (stackPopover.visible && !stackPopover.dragOutActive && stackPopover.stackId === sid) {
+            stackPopover.close()
+            return
+        }
+        // Guard against S3 click-to-close race (Polish 2): if CloseOnPressOutside just dismissed
+        // this exact stack on the current mouse press, do not immediately reopen on release.
+        if (sid === stackPopover.lastClosedStackId && (Date.now() - stackPopover.lastCloseTimestamp) < 220)
+            return
+        openForStack(sid, sname, anchorItem, startInRename)
+    }
+
     function openForStack(sid, sname, anchorItem, startInRename) {
         if (!tabManager || sid.length === 0 || !anchorItem)
             return
@@ -68,6 +96,7 @@ Popup {
         stackName = (sname && sname.length > 0) ? sname : qsTr("Stack")
         lastAnchorItem = anchorItem
         renaming = false
+        dragOutActive = false
 
         var list = tabManager.stackMembers(sid)
         if (!list || list.length <= 1)
@@ -154,7 +183,10 @@ Popup {
     }
 
     onClosed: {
+        lastCloseTimestamp = Date.now()
+        lastClosedStackId = stackId
         renaming = false
+        dragOutActive = false
         if (lastAnchorItem && lastAnchorItem.visible)
             lastAnchorItem.forceActiveFocus()
     }
@@ -206,6 +238,14 @@ Popup {
     }
 
     background: Item {
+        opacity: stackPopover.dragOutActive ? 0.0 : 1.0
+        Behavior on opacity {
+            OpacityAnimator {
+                duration: Motion.ms(120)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeInCurve
+            }
+        }
         Rectangle {
             x: -8
             y: 4
@@ -235,6 +275,14 @@ Popup {
         id: keyScope
         anchors.fill: parent
         focus: true
+        opacity: stackPopover.dragOutActive ? 0.0 : 1.0
+        Behavior on opacity {
+            OpacityAnimator {
+                duration: Motion.ms(120)
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeInCurve
+            }
+        }
 
         HoverHandler {
             id: cardHover
@@ -291,6 +339,7 @@ Popup {
         // Header (31px tall, §3.4)
         Item {
             id: headerBar
+            enabled: !stackPopover.dragOutActive
             anchors.top: parent.top
             anchors.left: parent.left
             anchors.right: parent.right
@@ -436,8 +485,10 @@ Popup {
 
                 MouseArea {
                     id: rowMouse
+                    objectName: "stackMemberMouse_" + memberRow.index
                     anchors.fill: parent
                     acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+                    preventStealing: true
                     cursorShape: Qt.PointingHandCursor
                     property real pressX: 0
                     property real pressY: 0
@@ -454,12 +505,14 @@ Popup {
                             return
                         var g = memberRow.mapToGlobal(mouse.x, mouse.y)
                         if (!draggingOut) {
-                            // §3.6: once pointer is > 8px outside the card, fade card out and start free drag ghost!
+                            // §3.6 & M1: once pointer is > 8px outside the card, fade card out WITHOUT
+                            // closing the Popup so this MouseArea keeps its grab until release/cancel!
                             var localInCard = memberRow.mapToItem(keyScope, mouse.x, mouse.y)
                             var outside = localInCard.x < -8 || localInCard.x > keyScope.width + 8
                                 || localInCard.y < -8 || localInCard.y > keyScope.height + 8
                             if (outside) {
                                 draggingOut = true
+                                stackPopover.dragOutActive = true
                                 stackPopover.memberDragOutStarted(
                                     memberRow.rowTabId,
                                     stackPopover.stackId,
@@ -467,7 +520,6 @@ Popup {
                                     memberRow.rowFavicon,
                                     g.x,
                                     g.y)
-                                stackPopover.close()
                             }
                         } else {
                             stackPopover.memberDragOutMoved(g.x, g.y)
@@ -478,7 +530,7 @@ Popup {
                         if (draggingOut) {
                             draggingOut = false
                             var g = memberRow.mapToGlobal(mouse.x, mouse.y)
-                            stackPopover.memberDragOutEnded(g.x, g.y)
+                            stackPopover.finishDragOut(g.x, g.y)
                             return
                         }
                         if (mouse.button === Qt.MiddleButton) {
@@ -505,7 +557,7 @@ Popup {
                     onCanceled: {
                         if (draggingOut) {
                             draggingOut = false
-                            stackPopover.memberDragOutEnded(-1, -1)
+                            stackPopover.finishDragOut(-1, -1)
                         }
                     }
                 }

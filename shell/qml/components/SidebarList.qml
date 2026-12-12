@@ -12,6 +12,7 @@ Item {
     property string renamingGroupId: ""
     property string lastFocusedGroupId: ""
     property int draggingTabId: -1
+    property string draggingStackId: ""
     property string dropTargetRowKey: ""
 
     readonly property bool hasOpenOverlay: tabContextMenu.visible
@@ -30,6 +31,11 @@ Item {
     signal rowDragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
     signal rowDragMoved(real globalX, real globalY)
     signal rowDragEnded(real globalX, real globalY)
+
+    function rowItemForTab(tabId) {
+        var idx = listModel.rowIndexForTab(tabId)
+        return idx >= 0 ? listView.itemAtIndex(idx) : null
+    }
 
     function renameFocusedGroup() {
         if (lastFocusedGroupId.length > 0 && listModel.rowIndexForGroup(lastFocusedGroupId) >= 0)
@@ -351,7 +357,9 @@ Item {
                     width: listView.width
                     tabManager: sidebarList.tabManager
                     dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey
-                    isBeingDragged: sidebarList.draggingTabId >= 0 && sidebarList.draggingTabId === tabId
+                    isBeingDragged: isStack
+                        ? (sidebarList.draggingStackId.length > 0 && sidebarList.draggingStackId === stackId)
+                        : (sidebarList.draggingTabId >= 0 && sidebarList.draggingTabId === tabId)
 
                     onActivateRequested: function(id) {
                         if (sidebarList.tabManager)

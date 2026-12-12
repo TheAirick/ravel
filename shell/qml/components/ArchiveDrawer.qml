@@ -262,6 +262,23 @@ Item {
                         drawer.searchQuery = text
                         drawer.refreshRows()
                     }
+
+                    Keys.onEscapePressed: drawer.closeDrawer()
+                    Keys.onPressed: function(event) {
+                        if (event.key === Qt.Key_Down) {
+                            drawer.stepHighlight(1)
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_Up) {
+                            drawer.stepHighlight(-1)
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            drawer.restoreHighlighted()
+                            event.accepted = true
+                        } else if (event.key === Qt.Key_Delete && searchInput.text.length === 0) {
+                            drawer.forgetHighlighted()
+                            event.accepted = true
+                        }
+                    }
                 }
             }
 

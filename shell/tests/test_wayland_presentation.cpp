@@ -12,6 +12,8 @@
 #include "model/WorkspacesModel.h"
 
 #include <QDateTime>
+#include <QKeyEvent>
+#include <QMouseEvent>
 
 #include <AK/Array.h>
 #include <AK/NonnullRefPtr.h>
@@ -883,14 +885,171 @@ void test_hover_overlay_and_qml_policy()
                                     && sidebarItem->property("hasOpenOverlay").toBool(),
                                 "Opening StackPopover transitions tile to S3 and keeps sidebar.hasOpenOverlay == true");
 
-                            // Verify StackPopover rename + dissolve closes popover cleanly
+                            // Verify StackPopover rename + Polish 2 S3 click-to-close guard + M1 drag-out regression
                             tabMgr->renameStack(essStackId, QStringLiteral("Work Mail"));
+                            QCoreApplication::processEvents();
+
+                            // M1 regression: drag a row > 12px outside StackPopover card using offscreen QMouseEvents
+                            // sent directly to rootWindow (zero global desktop input) and verify drag does NOT cancel!
+                            {
+                                QVariant rowVar;
+                                QMetaObject::invokeMethod(stackPopover, "memberRowAt", Q_RETURN_ARG(QVariant, rowVar), Q_ARG(QVariant, 0));
+                                auto* memberRowObj = qobject_cast<QQuickItem*>(rowVar.value<QObject*>());
+                                auto* memberMouse = memberRowObj
+                                    ? memberRowObj->findChild<QQuickItem*>(QStringLiteral("stackMemberMouse_0"))
+                                    : nullptr;
+                                check(memberMouse != nullptr, "M1: StackPopover exposes stackMemberMouse_0 for drag-out");
+                                if (memberMouse) {
+                                    QPointF const pressScene = memberMouse->mapToScene(QPointF(memberMouse->width() * 0.5, memberMouse->height() * 0.5));
+                                    QPointF const outsideScene(
+                                        pressScene.x(),
+                                        stackPopover->property("y").toReal() + stackPopover->property("height").toReal() + 36.0);
+                                    QPointF const pressGlobal = rootWindow->mapToGlobal(pressScene);
+                                    QPointF const outsideGlobal = rootWindow->mapToGlobal(outsideScene);
+
+                                    QMouseEvent pressEv(QEvent::MouseButtonPress, pressScene, pressGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &pressEv);
+                                    QCoreApplication::processEvents();
+
+                                    QMouseEvent moveEv(QEvent::MouseMove, outsideScene, outsideGlobal, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &moveEv);
+                                    QCoreApplication::processEvents();
+
+                                    check(stackPopover->property("dragOutActive").toBool()
+                                            && stackPopover->property("visible").toBool()
+                                            && sidebarItem->property("dragActive").toBool(),
+                                        "M1: dragging row outside StackPopover fades card without closing/canceling grab");
+
+                                    QMouseEvent releaseEv(QEvent::MouseButtonRelease, outsideScene, outsideGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &releaseEv);
+                                    QCoreApplication::processEvents();
+
+                                    check(!stackPopover->property("visible").toBool()
+                                            && !stackPopover->property("dragOutActive").toBool()
+                                            && !sidebarItem->property("dragActive").toBool()
+                                            && tabMgr->stackMembers(essStackId).size() == 2,
+                                        "M1: releasing StackPopover drag-out unstacks member cleanly and closes popover");
+                                }
+                            }
+
+                            // Re-fetch live tile0 after M1 unstack rebuilt EssentialsModel slots.
+                            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                            QVariant tileVarAfter;
+                            QMetaObject::invokeMethod(essentialsGrid, "tileAt", Q_RETURN_ARG(QVariant, tileVarAfter), Q_ARG(QVariant, 0));
+                            tile0 = qobject_cast<QQuickItem*>(tileVarAfter.value<QObject*>());
+
+                            // Polish 2: immediately calling toggleOrOpenForStack on the just-closed stack suppresses reopen.
+                            QMetaObject::invokeMethod(
+                                stackPopover,
+                                "toggleOrOpenForStack",
+                                Q_ARG(QVariant, essStackId),
+                                Q_ARG(QVariant, QStringLiteral("Work Mail")),
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                Q_ARG(QVariant, false));
+                            QCoreApplication::processEvents();
+                            check(!stackPopover->property("visible").toBool(),
+                                "Polish 2: toggleOrOpenForStack suppresses immediate reopen right after CloseOnPressOutside");
+
+                            // Reopen programmatically and confirm dissolving stack auto-closes StackPopover
+                            QMetaObject::invokeMethod(
+                                stackPopover,
+                                "openForStack",
+                                Q_ARG(QVariant, essStackId),
+                                Q_ARG(QVariant, QStringLiteral("Work Mail")),
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                Q_ARG(QVariant, false));
                             QCoreApplication::processEvents();
                             tabMgr->unstackAll(essStackId);
                             QCoreApplication::processEvents();
                             check(!stackPopover->property("visible").toBool()
                                     && !sidebarItem->property("hasOpenOverlay").toBool(),
                                 "Dissolving stack auto-closes StackPopover and clears hasOpenOverlay");
+
+                            // M2 regression: dragging a TabRow vertically inside a scrollable ListView is NOT stolen!
+                            {
+                                QVector<int> scrollTabs;
+                                for (int s = 0; s < 22; ++s) {
+                                    scrollTabs.append(tabMgr->createTab(
+                                        QStringLiteral("https://scroll-%1.example.com").arg(s), false));
+                                }
+                                QCoreApplication::processEvents();
+                                auto* tabListView = root->findChild<QQuickItem*>(QStringLiteral("tabList"));
+                                if (tabListView)
+                                    QMetaObject::invokeMethod(tabListView, "forceLayout");
+                                QCoreApplication::processEvents();
+                                check(tabListView != nullptr
+                                        && tabListView->property("contentHeight").toReal() > tabListView->height(),
+                                    "M2: SidebarList ListView is scrollable (contentHeight > height)");
+
+                                int const dragRowId = scrollTabs.first();
+                                QVariant rowItemVar;
+                                QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, rowItemVar), Q_ARG(QVariant, dragRowId));
+                                auto* rowDelegate = qobject_cast<QQuickItem*>(rowItemVar.value<QObject*>());
+                                auto* rowMouse = rowDelegate
+                                    ? rowDelegate->findChild<QQuickItem*>(QStringLiteral("tabRowMouse_%1").arg(dragRowId))
+                                    : nullptr;
+                                check(rowMouse != nullptr && rowMouse->property("preventStealing").toBool(),
+                                    "M2: TabRow MouseArea has preventStealing enabled");
+                                if (rowMouse) {
+                                    QPointF const p0 = rowMouse->mapToScene(QPointF(rowMouse->width() * 0.5, rowMouse->height() * 0.5));
+                                    QPointF const p1(p0.x(), p0.y() + 42.0);
+                                    QMouseEvent evPress(QEvent::MouseButtonPress, p0, rootWindow->mapToGlobal(p0), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &evPress);
+                                    QCoreApplication::processEvents();
+                                    QMouseEvent evMove(QEvent::MouseMove, p1, rootWindow->mapToGlobal(p1), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &evMove);
+                                    QCoreApplication::processEvents();
+                                    check(sidebarItem->property("dragActive").toBool(),
+                                        "M2: vertical drag inside scrollable ListView stays active without Flickable stealing grab");
+                                    QMouseEvent evRel(QEvent::MouseButtonRelease, p1, rootWindow->mapToGlobal(p1), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &evRel);
+                                    QCoreApplication::processEvents();
+                                    check(!sidebarItem->property("dragActive").toBool(),
+                                        "M2: vertical drag inside scrollable ListView finishes cleanly on release");
+                                }
+                                for (int sid : scrollTabs)
+                                    tabMgr->closeTab(sid);
+                                QCoreApplication::processEvents();
+                            }
+
+                            // M3 regression: dragging a Stacked Pinned row onto Today does NOT split the stack!
+                            {
+                                int const ps1 = tabMgr->createTab(QStringLiteral("https://ps1.example.com"), false);
+                                int const ps2 = tabMgr->createTab(QStringLiteral("https://ps2.example.com"), false);
+                                int const todayDrop = tabMgr->createTab(QStringLiteral("https://today-drop.example.com"), false);
+                                tabMgr->setTabPinned(ps1, true);
+                                tabMgr->setTabPinned(ps2, true);
+                                QString const pStack = tabMgr->stackTabs(ps1, ps2);
+                                QCoreApplication::processEvents();
+
+                                QPointF const dropGlobal = sidebarList->mapToGlobal(QPointF(40.0, sidebarList->height() - 24.0));
+                                QMetaObject::invokeMethod(
+                                    sidebarItem,
+                                    "beginDrag",
+                                    Q_ARG(QVariant, QStringLiteral("row")),
+                                    Q_ARG(QVariant, -1),
+                                    Q_ARG(QVariant, ps1),
+                                    Q_ARG(QVariant, true),
+                                    Q_ARG(QVariant, true),
+                                    Q_ARG(QVariant, pStack),
+                                    Q_ARG(QVariant, QStringLiteral("Stack")),
+                                    Q_ARG(QVariant, QString()),
+                                    Q_ARG(QVariant, dropGlobal.x()),
+                                    Q_ARG(QVariant, dropGlobal.y()));
+                                QMetaObject::invokeMethod(
+                                    sidebarItem,
+                                    "finishDrag",
+                                    Q_ARG(QVariant, dropGlobal.x()),
+                                    Q_ARG(QVariant, dropGlobal.y()));
+                                QCoreApplication::processEvents();
+                                check(tabMgr->stackMembers(pStack).size() == 2
+                                        && tabMgr->tabById(ps1)->stackId == pStack
+                                        && tabMgr->tabById(ps2)->stackId == pStack,
+                                    "M3: dropping a whole Pinned stack onto Today never splits out MRU member");
+                                tabMgr->closeStack(pStack);
+                                tabMgr->closeTab(todayDrop);
+                                QCoreApplication::processEvents();
+                            }
 
                             // BottomStrip: create Workspace & verify SpaceSwitcher + workspaceProfileKey wiring
                             QString const ws2 = tabMgr->createWorkspace(QStringLiteral("Research"), QStringLiteral("R"), QColor(QStringLiteral("#9ECE6A")));
@@ -928,11 +1087,33 @@ void test_hover_overlay_and_qml_policy()
                             check(archiveDrawer->property("open").toBool()
                                     && sidebarItem->property("hasOpenOverlay").toBool(),
                                 "Opening ArchiveDrawer sets open == true and sidebar.hasOpenOverlay == true");
-                            QMetaObject::invokeMethod(archiveDrawer, "closeDrawer");
+
+                            // Polish 5a: collapsing sidebar closes ArchiveDrawer cleanly
+                            QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
                             QCoreApplication::processEvents();
+                            check(!archiveDrawer->property("open").toBool(),
+                                "Polish 5: collapsing sidebar closes ArchiveDrawer");
+                            QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                            QCoreApplication::processEvents();
+
+                            // Polish 5b: Delete forgets highlighted item when search input is empty, Esc closes drawer
+                            QMetaObject::invokeMethod(sidebarItem, "openArchiveDrawer");
+                            QCoreApplication::processEvents();
+                            if (auto* searchInput = root->findChild<QQuickItem*>(QStringLiteral("archiveSearchInput"))) {
+                                searchInput->forceActiveFocus();
+                                QCoreApplication::processEvents();
+                                QKeyEvent delEv(QEvent::KeyPress, Qt::Key_Delete, Qt::NoModifier);
+                                QCoreApplication::sendEvent(searchInput, &delEv);
+                                QCoreApplication::processEvents();
+                                check(tabMgr->archivedCount() == 0,
+                                    "Polish 5: Delete in empty ArchiveDrawer search input forgets highlighted archived tab");
+                                QKeyEvent escEv(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                                QCoreApplication::sendEvent(searchInput, &escEv);
+                                QCoreApplication::processEvents();
+                            }
                             check(!archiveDrawer->property("open").toBool()
                                     && !sidebarItem->property("hasOpenOverlay").toBool(),
-                                "Closing ArchiveDrawer clears open and hasOpenOverlay");
+                                "Polish 5: Esc in ArchiveDrawer search input closes drawer and clears hasOpenOverlay");
 
                             // Folded RAV-26 nit check: TabGroupSection rename trigger sets renamingGroupId cleanly
                             QString const gFocus = tabMgr->createGroup(QStringLiteral("FocusGroup"), false);

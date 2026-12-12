@@ -58,11 +58,19 @@ Item {
         folderExpandTimer.stop()
         dragAutoScrollTimer.stop()
         dragState.reset()
+        if (stackPopover.dragOutActive) {
+            stackPopover.dragOutActive = false
+            stackPopover.close()
+        }
     }
 
     onCollapsedChanged: {
-        if (collapsed)
+        if (collapsed) {
+            stackPopover.dragOutActive = false
             stackPopover.close()
+            if (archiveDrawer.open)
+                archiveDrawer.closeDrawer()
+        }
     }
 
     Connections {
@@ -248,8 +256,11 @@ Item {
         // 1. Committed 220ms dwell target (stacking or dropping into folder)
         if (dragState.dwellReady) {
             if (dragState.dwellKind === "essentialStack" && dragState.dwellTargetTabId >= 0) {
-                if (dragState.sourceKind === "popoverUnstack")
+                if (dragState.sourceKind === "popoverUnstack") {
                     sidebar.tabManager.unstackTab(dragState.tabId)
+                    // Polish 3: promote member from Pinned stack popover to Essential before stacking.
+                    sidebar.tabManager.setTabEssential(dragState.tabId, true)
+                }
                 sidebar.tabManager.stackTabs(dragState.dwellTargetTabId, dragState.tabId)
             } else if (dragState.dwellKind === "pinnedStack" && dragState.dwellTargetTabId >= 0) {
                 if (dragState.sourceKind === "popoverUnstack") {
@@ -258,9 +269,15 @@ Item {
                 }
                 sidebar.tabManager.stackTabs(dragState.dwellTargetTabId, dragState.tabId)
             } else if (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId.length > 0) {
-                if (dragState.sourceKind === "popoverUnstack")
-                    sidebar.tabManager.unstackTab(dragState.tabId)
-                sidebar.tabManager.moveTabIntoGroup(dragState.tabId, dragState.dwellTargetGroupId)
+                if (dragState.isStack && dragState.sourceKind !== "popoverUnstack") {
+                    // M3: move whole Pinned stack as a unit (Essential stack onto folder is a safe no-op).
+                    if (dragState.isPinned && dragState.stackId.length > 0)
+                        sidebar.tabManager.moveStackIntoGroup(dragState.stackId, dragState.dwellTargetGroupId)
+                } else {
+                    if (dragState.sourceKind === "popoverUnstack")
+                        sidebar.tabManager.unstackTab(dragState.tabId)
+                    sidebar.tabManager.moveTabIntoGroup(dragState.tabId, dragState.dwellTargetGroupId)
+                }
             }
             dragState.reset()
             return
@@ -275,9 +292,11 @@ Item {
                     sidebar.tabManager.reorderEssentialSlot(dragState.sourceSlotIndex, eHit.slotIndex)
                 } else if (dragState.sourceKind === "popoverUnstack") {
                     // Dropping back on own stack tile cancels (§3.6); dropping elsewhere unstacks!
-                    if (eHit.stackId !== dragState.stackId)
+                    if (eHit.stackId !== dragState.stackId) {
                         sidebar.tabManager.unstackTab(dragState.tabId)
-                } else if (dragState.sourceKind === "row" && dragState.tabId >= 0) {
+                        sidebar.tabManager.setTabEssential(dragState.tabId, true)
+                    }
+                } else if (dragState.sourceKind === "row" && !dragState.isStack && dragState.tabId >= 0) {
                     sidebar.tabManager.setTabEssential(dragState.tabId, true)
                 }
                 dragState.reset()
@@ -295,6 +314,13 @@ Item {
                     sidebar.tabManager.moveTabToPinned(dragState.tabId)
                 else
                     sidebar.tabManager.moveTabToToday(dragState.tabId)
+            } else if (dragState.isStack) {
+                // M3: dragging a whole stack never splits it — reorder Pinned stack within Pinned,
+                // and treat incompatible cross-section drops as a safe no-op!
+                if (dragState.sourceKind === "row" && dragState.isPinned && dragState.stackId.length > 0
+                    && lHit.kind === "tab" && lHit.isPinned && lHit.tabId >= 0) {
+                    sidebar.tabManager.reorderStackRelative(dragState.stackId, lHit.tabId, lHit.zone === "bottom")
+                }
             } else if (lHit.kind === "tab" && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId) {
                 sidebar.tabManager.reorderTabRelative(dragState.tabId, lHit.tabId, lHit.zone === "bottom")
             } else if (lHit.kind === "divider" || lHit.aboveDivider) {
@@ -424,8 +450,8 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: implicitHeight
             tabManager: sidebar.tabManager
-            openStackId: stackPopover.visible ? stackPopover.stackId : ""
-            pointerOverPopover: stackPopover.visible && stackPopover.pointerHovered
+            openStackId: (stackPopover.visible && !stackPopover.dragOutActive) ? stackPopover.stackId : ""
+            pointerOverPopover: stackPopover.visible && !stackPopover.dragOutActive && stackPopover.pointerHovered
             draggingSlotIndex: (dragState.active && dragState.sourceKind === "essential") ? dragState.sourceSlotIndex : -1
             dropTargetSlotIndex: (dragState.active && dragState.dwellReady && dragState.dwellKind === "essentialStack")
                 ? dragState.dwellTargetSlotIndex
@@ -433,7 +459,7 @@ Item {
 
             onOpenStackPopoverRequested: function(sid, anchorTile) {
                 var sname = anchorTile && anchorTile.stackName ? anchorTile.stackName : qsTr("Stack")
-                stackPopover.openForStack(sid, sname, anchorTile, false)
+                stackPopover.toggleOrOpenForStack(sid, sname, anchorTile, false)
             }
             onCloseStackPopoverRequested: stackPopover.close()
             onFocusWebViewRequested: sidebar.focusWebViewRequested()
@@ -463,7 +489,8 @@ Item {
                 height: parent.height
                 tabManager: sidebar.tabManager
                 newTabPosition: sidebar.newTabPosition
-                draggingTabId: (dragState.active && dragState.sourceKind === "row") ? dragState.tabId : -1
+                draggingTabId: (dragState.active && dragState.sourceKind === "row" && !dragState.isStack) ? dragState.tabId : -1
+                draggingStackId: (dragState.active && dragState.sourceKind === "row" && dragState.isStack) ? dragState.stackId : ""
                 dropTargetRowKey: (dragState.active && dragState.dwellReady
                     && (dragState.dwellKind === "pinnedStack" || dragState.dwellKind === "folder"))
                     ? dragState.dwellTargetRowKey
@@ -481,7 +508,7 @@ Item {
                 onNewTabRequested: sidebar.newTabRequested()
                 onFocusWebViewRequested: sidebar.focusWebViewRequested()
                 onOpenStackPopoverRequested: function(sid, sname, anchorItem) {
-                    stackPopover.openForStack(sid, sname, anchorItem, false)
+                    stackPopover.toggleOrOpenForStack(sid, sname, anchorItem, false)
                 }
                 onOpenArchiveDrawerRequested: sidebar.openArchiveDrawer()
                 onRowDragStarted: function(tid, pinned, stacked, sid, ttl, fav, gx, gy) {

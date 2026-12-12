@@ -43,6 +43,7 @@ struct ArchivedTabEntry {
     QString title;
     QString url;
     QString faviconSource;
+    QString groupId;
     QString workspaceId;
     qint64 archivedAtMs { 0 };
     int originalTodayOrder { 0 };
@@ -246,7 +247,9 @@ public:
     Q_INVOKABLE bool moveTabToPinned(int tabId, int targetIndex = -1);
     Q_INVOKABLE bool moveTabToToday(int tabId, int targetIndex = -1);
     Q_INVOKABLE bool moveTabIntoGroup(int tabId, QString const& groupId);
+    Q_INVOKABLE bool moveStackIntoGroup(QString const& stackId, QString const& groupId);
     Q_INVOKABLE bool reorderTabRelative(int draggedTabId, int targetTabId, bool insertAfter);
+    Q_INVOKABLE bool reorderStackRelative(QString const& draggedStackId, int targetTabId, bool insertAfter);
 
     // Workspaces / Spaces (§4.3)
     Q_INVOKABLE QString createWorkspace(
@@ -365,6 +368,8 @@ private:
     void removeTabFromStackInternal(int tabId, bool insertBesideInEssentials);
     void removeEssentialSlotKey(QString const& slotKey);
     int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
+    QVector<int> visibleTabOrderForActiveWorkspace() const;
+    void connectConfigSignals();
     static QString tidyGroupNameForHost(QString const& normalizedHost);
 
     QVector<TabEntry> m_tabs;
@@ -386,6 +391,7 @@ private:
     QString m_todaySortMode { QStringLiteral("manual") };
     bool m_boundToWebApp { false };
     QPointer<RavelConfig> m_configOverride;
+    QMetaObject::Connection m_configChangedConn;
     QTimer m_autoArchiveTimer;
     QTimer m_archiveNoticeTimer;
 };

@@ -868,6 +868,29 @@ void test_essentials_and_stacks()
             && listModel.rowAt(stackRowIdx)->stackFavicons.size() == 3,
         "SidebarListModel collapses Pinned Stack into a single row with 3 favicons and stackCount=3");
 
+    // Drag helpers: M3 reorderStackRelative & moveStackIntoGroup keep Pinned stack intact as a unit
+    int const pSolo = manager.createTab(QStringLiteral("https://solo-pinned.example.com"), false);
+    manager.setTabPinned(pSolo, true);
+    QString const pGrp = manager.createGroup(QStringLiteral("PinnedFolder"), /*isPinned=*/true);
+    QString const tGrp = manager.createGroup(QStringLiteral("TodayFolder"), /*isPinned=*/false);
+    check(manager.reorderStackRelative(pinnedStack, pSolo, /*insertAfter=*/true)
+            && manager.stackMembers(pinnedStack).size() == 3
+            && manager.indexOfTab(pSolo) < manager.indexOfTab(p1)
+            && manager.indexOfTab(p1) < manager.indexOfTab(p2)
+            && manager.indexOfTab(p2) < manager.indexOfTab(p3),
+        "M3: reorderStackRelative moves whole Pinned stack together without splitting");
+    check(!manager.moveStackIntoGroup(pinnedStack, tGrp)
+            && manager.stackMembers(pinnedStack).size() == 3,
+        "M3: moveStackIntoGroup rejects moving Pinned stack into Today group without splitting");
+    check(manager.moveStackIntoGroup(pinnedStack, pGrp)
+            && manager.tabById(p1)->groupId == pGrp
+            && manager.tabById(p2)->groupId == pGrp
+            && manager.tabById(p3)->groupId == pGrp
+            && manager.stackMembers(pinnedStack).size() == 3,
+        "M3: moveStackIntoGroup moves all Pinned stack members together into Pinned group");
+    manager.closeGroup(tGrp);
+    manager.closeTab(pSolo);
+
     // Drag helpers: moveTabToToday unstacks a pinned stack member cleanly
     check(manager.moveTabToToday(p3) && !manager.tabById(p3)->isPinned && manager.tabById(p3)->stackId.isEmpty()
             && manager.stackMembers(pinnedStack).size() == 2,
@@ -903,8 +926,10 @@ void test_workspaces_and_isolation()
 
     QString const workId = manager.createWorkspace(QStringLiteral("Work"), QStringLiteral("W"), QColor(QStringLiteral("#9ECE6A")));
     check(!workId.isEmpty() && wsModel.rowCount() == 2, "createWorkspace adds a new Space");
-    check(manager.profileKeyForWorkspace(workId) != manager.profileKeyForWorkspace(QStringLiteral("default")),
-        "each Workspace receives a distinct profileKey");
+    check(manager.profileKeyForWorkspace(workId) == workId
+            && !manager.profileKeyForWorkspace(workId).startsWith(QStringLiteral("space-space-"))
+            && manager.profileKeyForWorkspace(workId) != manager.profileKeyForWorkspace(QStringLiteral("default")),
+        "Polish 6: each Workspace receives a clean non-double-prefixed distinct profileKey");
 
     // Switch to Work -> remembers Personal's lastActiveTabId (pTab2), creates fresh tab in empty Work Space,
     // updates activeWorkspaceAccent, hides Personal tabs from SidebarListModel while keeping Essentials global!
@@ -942,6 +967,68 @@ void test_workspaces_and_isolation()
     // Deleting Work removes its tabs cleanly while keeping Personal intact
     check(manager.deleteWorkspace(workId) && wsModel.rowCount() == 1 && manager.tabById(workTab) == nullptr,
         "deleteWorkspace removes Space and its tabs cleanly");
+
+    // M4: Active tab isolation across Spaces on closeTab and cycleNextTab / cyclePreviousTab
+    {
+        Ravel::RavelConfig liveCfg(false);
+        Ravel::TabManager isoMgr;
+        isoMgr.setConfigForTesting(&liveCfg);
+
+        // Polish 1: live theme reload updates default Space accent signal & value.
+        int wsSignals = 0;
+        QObject::connect(&isoMgr, &Ravel::TabManager::activeWorkspaceChanged, &isoMgr, [&]() { ++wsSignals; });
+        liveCfg.loadFromTomlStrings(QString(), QStringLiteral("[colors]\naccent = \"#E0AF68\"\n"));
+        check(wsSignals >= 1 && isoMgr.activeWorkspaceAccent() == QColor(QStringLiteral("#E0AF68")),
+            "Polish 1: live theme reload updates default Space activeWorkspaceAccent");
+
+        int const a1 = isoMgr.createTab(QStringLiteral("https://space-a-1.example.com"), true);
+        int const a2 = isoMgr.createTab(QStringLiteral("https://space-a-2.example.com"), false);
+        QString const spaceB = isoMgr.createWorkspace(QStringLiteral("Space B"));
+        isoMgr.switchWorkspace(spaceB);
+        int const b1 = isoMgr.activeTabId();
+        check(b1 > 0 && isoMgr.tabById(b1)->workspaceId == spaceB, "Space B starts with its own tab b1");
+
+        // Closing the ONLY tab in Space B (with no Essentials) must spawn a fresh tab in Space B,
+        // NEVER activating Space A's tabs!
+        isoMgr.closeTab(b1);
+        check(isoMgr.activeWorkspaceId() == spaceB
+                && isoMgr.activeTabId() != a1 && isoMgr.activeTabId() != a2
+                && isoMgr.tabById(isoMgr.activeTabId()) != nullptr
+                && isoMgr.tabById(isoMgr.activeTabId())->workspaceId == spaceB,
+            "M4: closing last tab in Space B spawns fresh tab in Space B without crossing into Space A");
+
+        // Ctrl+Tab / Ctrl+Shift+Tab only walk visible tabs in active Space (Essentials + Space B), never Space A!
+        int const bFresh = isoMgr.activeTabId();
+        int const b2 = isoMgr.createTab(QStringLiteral("https://space-b-2.example.com"), false);
+        int const ess = isoMgr.createTab(QStringLiteral("https://global-ess.example.com"), false);
+        isoMgr.setTabEssential(ess, true);
+
+        QSet<int> visitedNext;
+        isoMgr.activateTab(bFresh);
+        for (int step = 0; step < 6; ++step) {
+            isoMgr.cycleNextTab();
+            visitedNext.insert(isoMgr.activeTabId());
+        }
+        check(visitedNext == QSet<int>({ ess, bFresh, b2 })
+                && !visitedNext.contains(a1) && !visitedNext.contains(a2),
+            "M4: cycleNextTab stays strictly within active Space + global Essentials");
+
+        QSet<int> visitedPrev;
+        for (int step = 0; step < 6; ++step) {
+            isoMgr.cyclePreviousTab();
+            visitedPrev.insert(isoMgr.activeTabId());
+        }
+        check(visitedPrev == QSet<int>({ ess, bFresh, b2 })
+                && !visitedPrev.contains(a1) && !visitedPrev.contains(a2),
+            "M4: cyclePreviousTab stays strictly within active Space + global Essentials");
+
+        // Closing active Essential while in Space B falls back to Space B tab, never Space A.
+        isoMgr.activateTab(ess);
+        isoMgr.closeTab(ess);
+        check(isoMgr.activeWorkspaceId() == spaceB
+                && (isoMgr.activeTabId() == bFresh || isoMgr.activeTabId() == b2),
+            "M4: closing active Essential falls back to current Space tab, never another Space");
+    }
 }
 
 void test_auto_archive()
@@ -1018,7 +1105,21 @@ void test_auto_archive()
     check(restoredByUndo == 2 && manager.lastArchivedCount() == 0 && manager.archivedCount() == 0,
         "undoLastArchive restores archived batch and clears archive notice");
 
-    // Re-archive one tab, then test restoreArchivedTab & forgetArchivedTab
+    // Re-archive one tab inside a Today group, then test undo preserves group membership (Polish 4),
+    // plus restoreArchivedTab & forgetArchivedTab
+    QString const todayGrp = manager.createGroup(QStringLiteral("Reading"), /*isPinned=*/false);
+    int const groupedExpired = manager.createTabInGroup(todayGrp, QStringLiteral("https://grouped-old.example.com"), false);
+    manager.setTabLastActiveMsForTesting(groupedExpired, nowMs - 14 * hourMs);
+    check(manager.runAutoArchivePass(nowMs) == 1 && manager.tabById(groupedExpired) == nullptr,
+        "Polish 4: auto-archive archives expired Today tab inside a Today group");
+    check(manager.undoLastArchive() == 1, "Polish 4: undoLastArchive restores grouped Today tab");
+    bool restoredInGroup = false;
+    for (auto const& t : manager.tabs()) {
+        if (t.url == QStringLiteral("https://grouped-old.example.com") && t.groupId == todayGrp)
+            restoredInGroup = true;
+    }
+    check(restoredInGroup, "Polish 4: undoLastArchive restores original Today groupId when group still exists");
+
     int const oldTarget = manager.createTab(QStringLiteral("https://restore-me.example.com"), false);
     int const forgetTarget = manager.createTab(QStringLiteral("https://forget-me.example.com"), false);
     manager.setTabLastActiveMsForTesting(oldTarget, nowMs - 14 * hourMs);
