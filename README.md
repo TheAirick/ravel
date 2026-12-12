@@ -83,3 +83,29 @@ cargo run -p raveld -- --check-config
 cargo run -p raveld -- --print-socket-path
 cargo run -p ravel-cli -- status
 ```
+
+### Opt-In Local Control Socket & Starter CLI
+
+To opt in to the local Unix socket (`$XDG_RUNTIME_DIR/ravel/socket`, permissions `0700` dir / `0600` socket), add to `~/.config/ravel/config.toml`:
+
+```toml
+[automation]
+enabled = true
+```
+
+Or start `raveld` for a single session without editing your config:
+
+```sh
+# Terminal 1: start the local daemon
+cargo run -p raveld -- --enable-automation
+
+# Terminal 2: drive Ravel over the Unix socket
+cargo run -p ravel-cli -- status
+cargo run -p ravel-cli -- open https://example.com
+cargo run -p ravel-cli -- read --tab tab_1
+cargo run -p ravel-cli -- snapshot --tab tab_1
+cargo run -p ravel-cli -- tabs
+cargo run -p ravel-cli -- close tab_1
+```
+
+Pass `--visible` to `ravel open` to launch a live `ravel-shell` window, or `--json` to any `ravel` subcommand for structured NDJSON/JSON output.

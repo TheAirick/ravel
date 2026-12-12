@@ -33,11 +33,16 @@ nix develop --command cargo fmt --all -- --check
 nix develop --command cargo clippy --workspace --all-targets -- -D warnings
 nix develop --command cargo test --workspace
 
-# 3. Qt Quick / QML shell build & headless QML smoke test
+# 3. Qt Quick / QML shell build, CTest & headless smoke/read/snapshot checks
 nix develop --command cmake -S shell -B build/shell -G Ninja
 nix develop --command cmake --build build/shell
+nix develop --command ctest --test-dir build/shell --output-on-failure
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
 
-# 4. Upstream Ladybird engine pin verification
+# 4. Opt-in local daemon + starter CLI (automation.enabled = false by default)
+nix develop --command cargo run -p raveld -- --enable-automation
+nix develop --command cargo run -p ravel-cli -- status
+
+# 5. Upstream Ladybird engine pin verification
 nix develop --command ./scripts/verify-ladybird-pin.sh
 ```

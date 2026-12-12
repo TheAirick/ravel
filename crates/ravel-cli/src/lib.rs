@@ -1,11 +1,19 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use ravel_ipc::{
-    resolve_config_path, resolve_socket_path, Command, ConfigError, OpenRequest, PathError,
-    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, SnapshotRequest, PROTOCOL_VERSION,
+    read_bounded_line, resolve_config_path, resolve_socket_path, validate_url, write_ndjson_frame,
+    CloseTabRequest, Command, ConfigError, ErrorCode, FrameError, OpenRequest, PathError,
+    ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
+    ResponsePayload, ResponseResult, SnapshotElement, SnapshotRequest, TabMode, UrlValidationError,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde::Serialize;
-use std::path::PathBuf;
+use std::io::{self, BufReader, BufWriter, ErrorKind};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 use thiserror::Error;
+
+const CLIENT_IO_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// Command-line interface for the `ravel` client.
 #[derive(Debug, Clone, Parser, PartialEq, Eq)]
@@ -19,7 +27,11 @@ pub struct CliArgs {
     #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
 
-    /// Emit machine-readable JSON output (or the prepared IPC request envelope).
+    /// Override path to the local Unix socket (defaults to $XDG_RUNTIME_DIR/ravel/socket).
+    #[arg(long, global = true, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+
+    /// Emit machine-readable JSON output.
     #[arg(long, global = true)]
     pub json: bool,
 
@@ -30,43 +42,72 @@ pub struct CliArgs {
 /// Supported `ravel` subcommands.
 #[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
 pub enum CliCommand {
-    /// Inspect local daemon configuration, automation kill switch, and socket status.
+    /// Inspect local configuration, automation kill switch, and live `raveld` daemon status.
     Status,
 
-    /// Open a URL in Ravel (stub wired to ravel-ipc OpenRequest).
+    /// Open a URL in `raveld` (offscreen by default, or `--visible` for a live window).
     Open {
-        /// Target URL to open (e.g. https://ravelbrowser.com).
+        /// Target URL to open (e.g. https://ravelbrowser.com or data:text/html,...).
         url: String,
+
+        /// Open in a visible `ravel-shell` window.
+        #[arg(long, conflicts_with = "offscreen")]
+        visible: bool,
+
+        /// Open in an offscreen headless tab (default).
+        #[arg(long, conflicts_with = "visible")]
+        offscreen: bool,
 
         /// Target Workspace name.
         #[arg(long)]
         workspace: Option<String>,
-
-        /// Force opening in a new tab.
-        #[arg(long)]
-        new_tab: bool,
     },
 
-    /// Read structured page content from a tab (stub wired to ravel-ipc ReadRequest).
+    /// Read clean structured Markdown from a URL or open tab.
     Read {
-        /// Optional tab ID (defaults to active tab).
-        #[arg(long)]
+        /// Direct URL to read (omit to read an open tab).
+        #[arg(conflicts_with = "tab")]
+        url: Option<String>,
+
+        /// Open tab ID to read (defaults to most recently opened tab when URL is omitted).
+        #[arg(long, value_name = "TAB_ID")]
         tab: Option<String>,
+
+        /// Maximum number of characters to return.
+        #[arg(long, value_name = "CHARS")]
+        max_chars: Option<usize>,
 
         /// Desired output format.
         #[arg(long, value_enum, default_value_t = CliReadFormat::Markdown)]
         format: CliReadFormat,
     },
 
-    /// Capture an accessibility snapshot of a tab (stub wired to ravel-ipc SnapshotRequest).
+    /// Capture an interactive and landmark DOM snapshot (`@e1`, `@e2`, ...) of a URL or open tab.
     Snapshot {
-        /// Optional tab ID (defaults to active tab).
-        #[arg(long)]
+        /// Direct URL to snapshot (omit to snapshot an open tab).
+        #[arg(conflicts_with = "tab")]
+        url: Option<String>,
+
+        /// Open tab ID to snapshot (defaults to most recently opened tab when URL is omitted).
+        #[arg(long, value_name = "TAB_ID")]
         tab: Option<String>,
+
+        /// Maximum number of snapshot elements to return.
+        #[arg(long, value_name = "COUNT")]
+        max_elements: Option<usize>,
 
         /// Only include interactive elements in the snapshot.
         #[arg(long)]
         interactive_only: bool,
+    },
+
+    /// List currently tracked tabs in `raveld`.
+    Tabs,
+
+    /// Close a tracked tab by ID.
+    Close {
+        /// Tab ID to close (e.g. `tab_1`).
+        tab_id: String,
     },
 }
 
@@ -89,12 +130,22 @@ impl From<CliReadFormat> for ReadFormat {
 /// Structured status summary printed by `ravel status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatusReport {
+    pub ok: bool,
     pub cli_version: String,
     pub protocol_version: u32,
+    pub config_path: String,
     pub automation_enabled: bool,
     pub default_workspace: String,
     pub socket_path: Option<String>,
-    pub socket_present: bool,
+    pub daemon_running: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub daemon_pid: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_tabs: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shell_connected: Option<bool>,
 }
 
 /// Errors returned by `ravel` CLI execution.
@@ -104,8 +155,32 @@ pub enum CliError {
     Path(#[from] PathError),
     #[error(transparent)]
     Config(#[from] ConfigError),
-    #[error("invalid URL '{0}': expected a non-empty URL")]
-    InvalidUrl(String),
+    #[error(transparent)]
+    InvalidUrl(#[from] UrlValidationError),
+    #[error(transparent)]
+    ProtocolVersion(#[from] ProtocolVersionError),
+    #[error(transparent)]
+    Frame(#[from] FrameError),
+    #[error(
+        "local automation is disabled by default (automation.enabled = false in {config_path}).\nTo opt in, add:\n\n  [automation]\n  enabled = true\n\nto {config_path} and start `raveld` (or run `raveld --enable-automation` for a one-off session)."
+    )]
+    AutomationDisabled { config_path: PathBuf },
+    #[error(
+        "could not connect to raveld at '{socket_path}': daemon is not running.\nStart it with `raveld` (or `raveld --enable-automation` for a one-off session)."
+    )]
+    DaemonNotRunning { socket_path: PathBuf },
+    #[error("failed to connect to raveld at '{socket_path}': {source}")]
+    SocketConnect {
+        socket_path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("raveld returned error ({code:?}): {message}")]
+    DaemonError { code: ErrorCode, message: String },
+    #[error("raveld closed the connection without sending a response")]
+    EmptyResponse,
+    #[error("unexpected response payload from raveld")]
+    UnexpectedPayload,
     #[error("failed to serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -116,115 +191,344 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
         CliCommand::Status => Command::Status,
         CliCommand::Open {
             url,
+            visible,
+            offscreen: _,
             workspace,
-            new_tab,
         } => {
-            let trimmed = url.trim();
-            if trimmed.is_empty() {
-                return Err(CliError::InvalidUrl(url.clone()));
-            }
+            let normalized = validate_url(url)?;
+            let mode = if *visible {
+                TabMode::Visible
+            } else {
+                TabMode::Offscreen
+            };
             Command::Open(OpenRequest {
-                url: trimmed.to_owned(),
+                url: normalized,
+                mode,
                 workspace: workspace.clone(),
-                new_tab: *new_tab,
             })
         }
-        CliCommand::Read { tab, format } => Command::Read(ReadRequest {
-            tab_id: tab.clone(),
-            format: (*format).into(),
-        }),
-        CliCommand::Snapshot {
+        CliCommand::Read {
+            url,
             tab,
+            max_chars,
+            format,
+        } => {
+            let normalized = match url {
+                Some(raw) => Some(validate_url(raw)?),
+                None => None,
+            };
+            Command::Read(ReadRequest {
+                tab_id: tab.clone(),
+                url: normalized,
+                max_chars: *max_chars,
+                format: (*format).into(),
+            })
+        }
+        CliCommand::Snapshot {
+            url,
+            tab,
+            max_elements,
             interactive_only,
-        } => Command::Snapshot(SnapshotRequest {
-            tab_id: tab.clone(),
-            interactive_only: *interactive_only,
+        } => {
+            let normalized = match url {
+                Some(raw) => Some(validate_url(raw)?),
+                None => None,
+            };
+            Command::Snapshot(SnapshotRequest {
+                tab_id: tab.clone(),
+                url: normalized,
+                max_elements: *max_elements,
+                interactive_only: *interactive_only,
+            })
+        }
+        CliCommand::Tabs => Command::ListTabs,
+        CliCommand::Close { tab_id } => Command::CloseTab(CloseTabRequest {
+            tab_id: tab_id.clone(),
         }),
     };
 
     Ok(RequestEnvelope::new(1, ipc_command))
 }
 
-/// Executes a parsed [`CliArgs`] invocation and returns rendered output.
+/// Executes a parsed [`CliArgs`] invocation and returns rendered stdout text.
 pub fn run(args: CliArgs) -> Result<String, CliError> {
     let config_path = match args.config {
         Some(custom) => custom,
         None => resolve_config_path()?,
     };
     let loaded = RavelConfig::load_from_path(&config_path)?;
-    let socket_path = resolve_socket_path().ok();
-    let socket_present = socket_path.as_deref().is_some_and(std::path::Path::exists);
+    let socket_path_result = match args.socket {
+        Some(custom) => Ok(custom),
+        None => resolve_socket_path(),
+    };
 
-    match &args.command {
-        CliCommand::Status => {
-            let report = StatusReport {
-                cli_version: env!("CARGO_PKG_VERSION").to_owned(),
-                protocol_version: PROTOCOL_VERSION,
-                automation_enabled: loaded.config.automation.enabled,
-                default_workspace: loaded.config.workspaces.default_workspace,
-                socket_path: socket_path.map(|p| p.display().to_string()),
-                socket_present,
-            };
+    if matches!(args.command, CliCommand::Status) {
+        return run_status(
+            &loaded.config,
+            &loaded.path,
+            socket_path_result.ok().as_deref(),
+            args.json,
+        );
+    }
 
-            if args.json {
-                return Ok(serde_json::to_string_pretty(&report)?);
+    let envelope = build_request_envelope(&args.command)?;
+    let socket_path = match socket_path_result {
+        Ok(path) => path,
+        Err(err) => {
+            if !loaded.config.automation.enabled {
+                return Err(CliError::AutomationDisabled {
+                    config_path: loaded.path,
+                });
             }
-
-            let socket_display = report
-                .socket_path
-                .as_deref()
-                .unwrap_or("<unset: XDG_RUNTIME_DIR not set>");
-            let daemon_state = if !report.automation_enabled {
-                "automation disabled (default kill switch)"
-            } else if report.socket_present {
-                "socket present"
-            } else {
-                "socket not listening"
-            };
-
-            Ok(format!(
-                "ravel {} (IPC v{})\nworkspace: {}\nautomation.enabled: {}\nsocket: {} ({})",
-                report.cli_version,
-                report.protocol_version,
-                report.default_workspace,
-                report.automation_enabled,
-                socket_display,
-                daemon_state
-            ))
+            return Err(CliError::Path(err));
         }
-        other => {
-            let envelope = build_request_envelope(other)?;
-            if args.json {
-                return Ok(serde_json::to_string_pretty(&envelope)?);
-            }
+    };
 
-            let state_note = if !loaded.config.automation.enabled {
-                "local automation is disabled (set automation.enabled = true in ~/.config/ravel/config.toml to opt in)"
-            } else if !socket_present {
-                "raveld socket is not listening yet (Phase 0 IPC transport stub)"
-            } else {
-                "socket transport dispatch arrives in RAV-2"
-            };
+    let response = send_request(
+        &socket_path,
+        &envelope,
+        loaded.config.automation.enabled,
+        &loaded.path,
+    )?;
 
-            Ok(format!(
-                "prepared IPC v{} request ({}): {}\nnote: {}",
-                envelope.version,
-                command_label(&envelope.command),
-                serde_json::to_string(&envelope)?,
-                state_note
-            ))
+    let payload = unwrap_response(response)?;
+    if args.json {
+        return Ok(serde_json::to_string_pretty(&payload)?);
+    }
+
+    format_payload(&payload)
+}
+
+fn run_status(
+    config: &RavelConfig,
+    config_path: &Path,
+    socket_path: Option<&Path>,
+    json: bool,
+) -> Result<String, CliError> {
+    let live_status = socket_path.and_then(|path| {
+        let req = RequestEnvelope::new(1, Command::Status);
+        let resp = send_request_raw(path, &req).ok()?;
+        match unwrap_response(resp).ok()? {
+            ResponsePayload::Status {
+                version,
+                daemon_pid,
+                active_tabs,
+                shell_connected,
+                ..
+            } => Some((version, daemon_pid, active_tabs, shell_connected)),
+            _ => None,
         }
+    });
+
+    let report = match live_status {
+        Some((version, daemon_pid, active_tabs, shell_connected)) => StatusReport {
+            ok: true,
+            cli_version: env!("CARGO_PKG_VERSION").to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            config_path: config_path.display().to_string(),
+            automation_enabled: true,
+            default_workspace: config.workspaces.default_workspace.clone(),
+            socket_path: socket_path.map(|p| p.display().to_string()),
+            daemon_running: true,
+            daemon_version: Some(version),
+            daemon_pid: Some(daemon_pid),
+            active_tabs: Some(active_tabs),
+            shell_connected: Some(shell_connected),
+        },
+        None => StatusReport {
+            ok: false,
+            cli_version: env!("CARGO_PKG_VERSION").to_owned(),
+            protocol_version: PROTOCOL_VERSION,
+            config_path: config_path.display().to_string(),
+            automation_enabled: config.automation.enabled,
+            default_workspace: config.workspaces.default_workspace.clone(),
+            socket_path: socket_path.map(|p| p.display().to_string()),
+            daemon_running: false,
+            daemon_version: None,
+            daemon_pid: None,
+            active_tabs: None,
+            shell_connected: None,
+        },
+    };
+
+    if json {
+        return Ok(serde_json::to_string_pretty(&report)?);
+    }
+
+    let socket_display = report
+        .socket_path
+        .as_deref()
+        .unwrap_or("<unset: XDG_RUNTIME_DIR not set or invalid>");
+
+    if report.daemon_running {
+        Ok(format!(
+            "ravel {} (IPC v{})\ndaemon: running (raveld {}, pid={})\nworkspace: {}\nautomation.enabled: true\nactive_tabs: {}\nshell_connected: {}\nsocket: {}",
+            report.cli_version,
+            report.protocol_version,
+            report.daemon_version.as_deref().unwrap_or("unknown"),
+            report.daemon_pid.unwrap_or(0),
+            report.default_workspace,
+            report.active_tabs.unwrap_or(0),
+            report.shell_connected.unwrap_or(false),
+            socket_display,
+        ))
+    } else if !report.automation_enabled {
+        Ok(format!(
+            "ravel {} (IPC v{})\ndaemon: not running\nworkspace: {}\nautomation.enabled: false (off by default)\nsocket: {}\nhint: enable `[automation] enabled = true` in {} and start `raveld` (or run `raveld --enable-automation`).",
+            report.cli_version,
+            report.protocol_version,
+            report.default_workspace,
+            socket_display,
+            report.config_path,
+        ))
+    } else {
+        Ok(format!(
+            "ravel {} (IPC v{})\ndaemon: not running\nworkspace: {}\nautomation.enabled: true\nsocket: {}\nhint: start the daemon with `raveld`.",
+            report.cli_version,
+            report.protocol_version,
+            report.default_workspace,
+            socket_display,
+        ))
     }
 }
 
-fn command_label(command: &Command) -> &'static str {
-    match command {
-        Command::Ping => "ping",
-        Command::Status => "status",
-        Command::Open(_) => "open",
-        Command::Read(_) => "read",
-        Command::Snapshot(_) => "snapshot",
+fn send_request(
+    socket_path: &Path,
+    envelope: &RequestEnvelope,
+    config_automation_enabled: bool,
+    config_path: &Path,
+) -> Result<ResponseEnvelope, CliError> {
+    match send_request_raw(socket_path, envelope) {
+        Ok(resp) => Ok(resp),
+        Err(CliError::SocketConnect { source, .. })
+            if matches!(
+                source.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused
+            ) =>
+        {
+            if !config_automation_enabled {
+                Err(CliError::AutomationDisabled {
+                    config_path: config_path.to_path_buf(),
+                })
+            } else {
+                Err(CliError::DaemonNotRunning {
+                    socket_path: socket_path.to_path_buf(),
+                })
+            }
+        }
+        Err(other) => Err(other),
     }
+}
+
+fn send_request_raw(
+    socket_path: &Path,
+    envelope: &RequestEnvelope,
+) -> Result<ResponseEnvelope, CliError> {
+    let stream = UnixStream::connect(socket_path).map_err(|source| CliError::SocketConnect {
+        socket_path: socket_path.to_path_buf(),
+        source,
+    })?;
+    let _ = stream.set_read_timeout(Some(CLIENT_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_IO_TIMEOUT));
+
+    let write_stream = stream
+        .try_clone()
+        .map_err(|source| CliError::SocketConnect {
+            socket_path: socket_path.to_path_buf(),
+            source,
+        })?;
+    let mut writer = BufWriter::new(write_stream);
+    let mut reader = BufReader::new(stream);
+
+    write_ndjson_frame(&mut writer, envelope, MAX_FRAME_BYTES)?;
+
+    let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)?.ok_or(CliError::EmptyResponse)?;
+    let response: ResponseEnvelope = serde_json::from_str(&line)?;
+    response.validate_version()?;
+    Ok(response)
+}
+
+fn unwrap_response(response: ResponseEnvelope) -> Result<ResponsePayload, CliError> {
+    match response.result {
+        ResponseResult::Ok { payload } => Ok(payload),
+        ResponseResult::Error { code, message } => Err(CliError::DaemonError { code, message }),
+    }
+}
+
+fn format_payload(payload: &ResponsePayload) -> Result<String, CliError> {
+    match payload {
+        ResponsePayload::Opened {
+            tab_id,
+            url,
+            title,
+            mode,
+            workspace,
+        } => {
+            if title.is_empty() {
+                Ok(format!("{tab_id} [{}] ({workspace}) {url}", mode.as_str()))
+            } else {
+                Ok(format!(
+                    "{tab_id} [{}] ({workspace}) {title} — {url}",
+                    mode.as_str()
+                ))
+            }
+        }
+        ResponsePayload::Read { markdown, .. } => Ok(markdown.clone()),
+        ResponsePayload::Snapshot { elements, .. } => Ok(format_snapshot_elements(elements)),
+        ResponsePayload::Tabs { tabs } => {
+            if tabs.is_empty() {
+                return Ok("(no open tabs)".to_owned());
+            }
+            let lines: Vec<String> = tabs
+                .iter()
+                .map(|tab| {
+                    if tab.title.is_empty() {
+                        format!(
+                            "{}  [{}]  ({})  {}",
+                            tab.tab_id,
+                            tab.mode.as_str(),
+                            tab.workspace,
+                            tab.url
+                        )
+                    } else {
+                        format!(
+                            "{}  [{}]  ({})  {} — {}",
+                            tab.tab_id,
+                            tab.mode.as_str(),
+                            tab.workspace,
+                            tab.title,
+                            tab.url
+                        )
+                    }
+                })
+                .collect();
+            Ok(lines.join("\n"))
+        }
+        ResponsePayload::Closed { tab_id } => Ok(format!("closed {tab_id}")),
+        _ => Err(CliError::UnexpectedPayload),
+    }
+}
+
+/// Formats snapshot elements into crisp `@e1 [role] "name" (href)` lines.
+#[must_use]
+pub fn format_snapshot_elements(elements: &[SnapshotElement]) -> String {
+    if elements.is_empty() {
+        return "(no snapshot elements)".to_owned();
+    }
+    elements
+        .iter()
+        .map(|el| {
+            let mut line = format!("{} [{}] \"{}\"", el.ref_id, el.role, el.name);
+            if let Some(ref href) = el.href {
+                line.push_str(&format!(" ({href})"));
+            }
+            if let Some(ref value) = el.value {
+                line.push_str(&format!(" value=\"{value}\""));
+            }
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[cfg(test)]
@@ -239,7 +543,7 @@ mod tests {
             "https://ravelbrowser.com",
             "--workspace",
             "Work",
-            "--new-tab",
+            "--visible",
         ])
         .expect("parse open args");
 
@@ -249,33 +553,52 @@ mod tests {
             env.command,
             Command::Open(OpenRequest {
                 url: "https://ravelbrowser.com".to_owned(),
+                mode: TabMode::Visible,
                 workspace: Some("Work".to_owned()),
-                new_tab: true,
             })
         );
     }
 
     #[test]
     fn builds_read_and_snapshot_request_envelopes() {
-        let read_args =
-            CliArgs::try_parse_from(["ravel", "read", "--tab", "t1", "--format", "text"])
-                .expect("parse read");
+        let read_args = CliArgs::try_parse_from([
+            "ravel",
+            "read",
+            "--tab",
+            "tab_1",
+            "--max-chars",
+            "500",
+            "--format",
+            "text",
+        ])
+        .expect("parse read");
         let read_env = build_request_envelope(&read_args.command).expect("build read");
         assert_eq!(
             read_env.command,
             Command::Read(ReadRequest {
-                tab_id: Some("t1".to_owned()),
+                tab_id: Some("tab_1".to_owned()),
+                url: None,
+                max_chars: Some(500),
                 format: ReadFormat::Text,
             })
         );
 
-        let snap_args =
-            CliArgs::try_parse_from(["ravel", "snapshot", "--interactive-only"]).expect("parse");
+        let snap_args = CliArgs::try_parse_from([
+            "ravel",
+            "snapshot",
+            "https://example.com",
+            "--max-elements",
+            "20",
+            "--interactive-only",
+        ])
+        .expect("parse snapshot");
         let snap_env = build_request_envelope(&snap_args.command).expect("build snapshot");
         assert_eq!(
             snap_env.command,
             Command::Snapshot(SnapshotRequest {
                 tab_id: None,
+                url: Some("https://example.com".to_owned()),
+                max_elements: Some(20),
                 interactive_only: true,
             })
         );
@@ -285,37 +608,68 @@ mod tests {
     fn status_command_reports_disabled_automation_by_default() {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing_cfg = dir.path().join("config.toml");
+        let missing_sock = dir.path().join("ravel").join("socket");
 
         let out = run(CliArgs {
             config: Some(missing_cfg),
+            socket: Some(missing_sock),
             json: false,
             command: CliCommand::Status,
         })
         .expect("status should succeed");
 
         assert!(out.contains("automation.enabled: false"));
-        assert!(out.contains("automation disabled"));
+        assert!(out.contains("off by default"));
     }
 
     #[test]
-    fn open_command_emits_valid_ipc_json_envelope() {
+    fn open_command_explains_automation_kill_switch_when_disabled() {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing_cfg = dir.path().join("config.toml");
+        let missing_sock = dir.path().join("ravel").join("socket");
 
-        let out = run(CliArgs {
+        let err = run(CliArgs {
             config: Some(missing_cfg),
-            json: true,
+            socket: Some(missing_sock),
+            json: false,
             command: CliCommand::Open {
                 url: "https://ravelbrowser.com".to_owned(),
+                visible: false,
+                offscreen: true,
                 workspace: None,
-                new_tab: false,
             },
         })
-        .expect("open --json should succeed");
+        .expect_err("open must fail cleanly when automation disabled and daemon stopped");
 
-        let parsed: RequestEnvelope =
-            serde_json::from_str(&out).expect("must deserialize back to RequestEnvelope");
-        assert_eq!(parsed.version, PROTOCOL_VERSION);
-        assert!(matches!(parsed.command, Command::Open(_)));
+        assert!(matches!(err, CliError::AutomationDisabled { .. }));
+        assert!(err.to_string().contains("automation.enabled = false"));
+    }
+
+    #[test]
+    fn formats_snapshot_elements_readably() {
+        let formatted = format_snapshot_elements(&[
+            SnapshotElement {
+                ref_id: "@e1".to_owned(),
+                role: "button".to_owned(),
+                tag: "button".to_owned(),
+                name: "Launch".to_owned(),
+                href: None,
+                value: None,
+                interactive: true,
+            },
+            SnapshotElement {
+                ref_id: "@e2".to_owned(),
+                role: "link".to_owned(),
+                tag: "a".to_owned(),
+                name: "Docs".to_owned(),
+                href: Some("https://example.com/".to_owned()),
+                value: None,
+                interactive: true,
+            },
+        ]);
+        assert_eq!(
+            formatted,
+            "@e1 [button] \"Launch\"\n@e2 [link] \"Docs\" (https://example.com/)"
+        );
     }
 }
