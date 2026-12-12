@@ -74,6 +74,15 @@
                     hash = ladybirdPin.cargo_deps_hash;
                   };
 
+                  patches =
+                    (prev.patches or [ ])
+                    ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                      # NixOS non-FHS distro packaging patch: allow read-only /nix/store and
+                      # /run/opengl-driver in LibSandbox::add_gpu_driver_paths so ladybird-gpu
+                      # and ladybird-video can load Vulkan/NVIDIA/VA-API drivers under Landlock.
+                      ./pins/patches/nixos-landlock-driver-paths.patch
+                    ];
+
                   postPatch = ''
                     sed -i '/iconutil/d' UI/CMakeLists.txt
 
@@ -394,6 +403,7 @@ EOF
               pkgs.cmake
               pkgs.ninja
               pkgs.pkg-config
+              pkgs.wayland-scanner
 
               # Verification utilities
               pkgs.jq
@@ -402,6 +412,9 @@ EOF
             buildInputs = qtPackages ++ [
               pkgs.wayland
               pkgs.wayland-protocols
+              pkgs.libdrm
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
               pkgs.libxkbcommon
               pkgs.angle
               ladybirdEngine
@@ -424,6 +437,18 @@ EOF
               export QML_IMPORT_PATH="${qtQmlPath}''${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
               export CMAKE_PREFIX_PATH="${ladybirdSdk}''${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
               export PKG_CONFIG_PATH="${pkgs.angle}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+
+              # Ensure host NixOS Vulkan ICDs and VA-API drivers remain discoverable by
+              # ladybird-gpu, ladybird-video, and ladybird-probe even in minimal shells.
+              if [ -d /run/opengl-driver/share/vulkan/icd.d ]; then
+                case ":''${XDG_DATA_DIRS:-}:" in
+                  *:/run/opengl-driver/share:*) ;;
+                  *) export XDG_DATA_DIRS="''${XDG_DATA_DIRS:+$XDG_DATA_DIRS:}/run/opengl-driver/share" ;;
+                esac
+              fi
+              if [ -d /run/opengl-driver/lib/dri ] && [ -z "''${LIBVA_DRIVERS_PATH:-}" ]; then
+                export LIBVA_DRIVERS_PATH="/run/opengl-driver/lib/dri"
+              fi
             '';
           };
         }

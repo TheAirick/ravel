@@ -24,6 +24,7 @@ The canonical pin metadata lives in [`pins/ladybird.json`](../pins/ladybird.json
    - Linux hardware video & desktop deps: `libva` (enables `USE_VAAPI=1` with `USE_VULKAN_DMABUF_IMAGES=1`), `dbus`, `libyuv`, `pipewire`, `libxcb-wm`, `wayland`, `wayland-scanner`, `brotli`
    - Patched `pdf.js` (`pkgs.pdfjs` 6.5.438) passed cleanly via `-DPDFJS_DIR=$PWD/pdfjs` (matching upstream's new `FindPDFJS.cmake`)
    - Lightweight `makeBinaryWrapper` wrapper around `bin/*` and `libexec/*` injecting `LD_LIBRARY_PATH` for `pkgs.ffmpeg.lib` (`libavcodec.so.63`, `libswresample.so.7`) and `pkgs.libva` (`libva.so.2`, `libva-drm.so.2`), because upstream `dlopen()`s them at runtime (so Nix's `patchelf --shrink-rpath` strips their store paths from `RUNPATH`) and `Process::helper_process_environment()` strips parent `LD_LIBRARY_PATH`.
+   - Minimal NixOS non-FHS distro packaging patch ([`pins/patches/nixos-landlock-driver-paths.patch`](../pins/patches/nixos-landlock-driver-paths.patch)): allows read-only access to `/nix/store`, `/run/opengl-driver`, and `/run/opengl-driver-32` inside `Sandbox::add_gpu_driver_paths()` (`Libraries/LibSandbox/GpuDriverPaths.cpp`, used only by `ladybird-gpu` and `ladybird-video`). This is purely a NixOS packaging patch (not a `LibWeb`/`LibJS` fork; no-op on FHS distros) so GPU and video helpers keep Linux Landlock + Seccomp enabled while loading Nix-packaged Vulkan/NVIDIA/Mesa/VA-API drivers.
 3. **1-file return to `nixpkgs-cached`:** Once `nixpkgs-unstable` catches up to a post-Alpha Ladybird build, switching back to zero-recompile cached builds is a single update to [`pins/ladybird.json`](../pins/ladybird.json) (`"strategy": "nixpkgs-cached"` + updated rev/hashes) and `nix flake update nixpkgs`.
 
 ---
@@ -80,21 +81,18 @@ Running `./scripts/verify-ladybird-pin.sh` and an automated transitive header au
 - **Dev shell environment:** `nix develop` exports `LADYBIRD_PREFIX`, `LADYBIRD_SDK_DIR`, `LADYBIRD_INCLUDE_DIR`, `LADYBIRD_LIB_DIR`, `LADYBIRD_LIBEXEC_DIR`, `LADYBIRD_PIN_REV`, `LADYBIRD_PIN_VERSION`, and `CMAKE_PREFIX_PATH`.
 
 ### Nix SDK Overlay (`packages.<system>.ladybird-sdk`)
-Auditing all **756** transitive headers referenced by `LibWebView/*.h` on `518646bc0c14` showed upstream fixed 5 of the earlier 6 missing `Export.h` headers (`LibCore`, `LibDatabase`, `LibDevTools`, `LibGC`, `LibWeb` are now installed upstream), leaving 17 header paths resolved by `ladybird-sdk` (~1s overlay derivation with a built-in broken-symlink check):
+Auditing all **756** transitive headers referenced by `LibWebView/*.h` on `518646bc0c14` showed upstream fixed 5 of the earlier 6 missing `Export.h` headers (`LibCore`, `LibDatabase`, `LibDevTools`, `LibGC`, `LibWeb` are now installed upstream), leaving **43** header paths resolved by `ladybird-sdk` (~1s overlay derivation with a built-in broken-symlink check):
 
 1. **4 omitted `Export.h` headers** (generated only if not already installed by upstream):
    - `LibRequests/Export.h` (`REQUESTS_API`), `LibCamera/Export.h` (`CAMERA_API`), `LibImageDecoderClient/Export.h` (`IMAGEDECODERCLIENT_API`), `LibMediaClient/Export.h` (`MEDIACLIENT_API`)
-2. **8 IPC endpoint headers installed under `include/Libraries/`** rather than service subdirs (guarded by existence checks so zero stale/broken symlinks can be created):
-   - `Compositor/Compositor{Control,Presentation}{Client,Server}Endpoint.h` → `include/Libraries/LibCompositing/`
-   - `MediaServer/Media{Client,Server}Endpoint.h` → `include/Libraries/LibMediaClient/`
-   - `RequestServer/RequestServerControl{Client,Server}Endpoint.h` → `include/Libraries/LibRequests/`
-   - Plus additional service IPC endpoints (`AudioServer`, `CameraServer`, `ImageDecoder`, `VideoDecoderServer`, `WebContent`)
+2. **34 service IPC endpoint header symlinks across 8 service directories** installed under `include/Libraries/` rather than service subdirs (guarded by existence checks so zero stale/broken symlinks can be created):
+   - `Compositor` (6), `MediaServer` (2), `RequestServer` (4), `AudioServer` (4), `CameraServer` (4), `ImageDecoder` (4), `VideoDecoderServer` (4), `WebContent` (6)
 3. **4 source headers** copied from `ladybirdEngine.src`:
    - `Services/RequestServer/{CacheLevel.h,IsPrivate.h,RequestType.h,SiteBinding.h}`
 4. **1 generated FFI header:**
    - `LibURL/RustFFI.h` generated hermetically via `cbindgen` from `Libraries/LibURL/Rust/`.
 5. **Clean CMake target ([`shell/cmake/RavelLadybird.cmake`](../shell/cmake/RavelLadybird.cmake)):**
-   - Links directly against prebuilt `liblagom-*.so` in `$LADYBIRD_SDK_DIR/lib` with `-Wl,-rpath,$LADYBIRD_LIB_DIR` and `USE_VULKAN_DMABUF_IMAGES`, bypassing `Lagom::GenericClangPlugin` in upstream `ladybirdTargets.cmake`.
+   - Links directly against prebuilt `liblagom-*.so` in `$LADYBIRD_SDK_DIR/lib` with `-Wl,-rpath,$LADYBIRD_LIB_DIR`, `USE_VULKAN=1`, and `USE_VULKAN_DMABUF_IMAGES=1` (matching `liblagom-gfx.so` ABI layout), propagates ABI-affecting flags such as `LADYBIRD_HAS_UPDATE_CHECK` from `ladybirdTargets.cmake` (tracked via `CMAKE_CONFIGURE_DEPENDS`), and bypasses `Lagom::GenericClangPlugin` in upstream `ladybirdTargets.cmake`.
 
 ---
 
@@ -111,25 +109,21 @@ Ravel's `shell/src/engine/` bridge has been updated cleanly for the post-Alpha `
 
 ---
 
-## 5. Concrete `RAV-22` Notes — Zero-Copy Wayland `dma-buf` Presentation & Hardware Video
+## 5. `RAV-22` Implementation — Zero-Copy Wayland `dma-buf` Presentation & Hardware Video
 
-Inspecting `518646bc0c14`'s `UI/Qt/WaylandPageSurface.{h,cpp}`, `UI/Qt/WaylandGpu.{h,cpp}`, `UI/Qt/WebContentViewLinux.cpp`, `Libraries/LibWebView/{Application.h,CompositorPresentationClient.h,PageBackingStores.h,ViewImplementation.h}`, and `Services/VideoDecoderServer/main.cpp` gives exact API pointers for implementing `RAV-22` (fixing YouTube Theater mode CPU-copy 10–15 fps lag):
+Ravel's Qt Quick shell (`shell/src/engine/`) implements zero-copy Wayland `dma-buf` presentation and hardware video plumbing cleanly on top of pinned upstream Ladybird `518646bc0c14` without forking `LibWeb`/`LibJS`:
 
-1. **Advertise the Wayland Compositor's Presentation GPU & DRM Modifiers (`WebView::Application`):**
-   - Mirror `UI/Qt/WaylandGpu.{h,cpp}` (`wayland_compositor_main_device()`): bind `zwp_linux_dmabuf_v1` v4 and call `zwp_linux_dmabuf_v1_get_default_feedback()` in a single Wayland roundtrip to collect `main_device` (`dev_t`) and the `DRM_FORMAT_XRGB8888` format modifiers in the matching tranche.
-   - Mirror `UI/Qt/WebContentViewLinux.cpp` (`presentation_gpu()`): match that `dev_t` against Vulkan physical devices via `VK_EXT_physical_device_drm` (`VkPhysicalDeviceDrmPropertiesEXT` primary/render major:minor) and convert with `Gfx::gpu_device_identity_of(physical_device)`.
-   - Override `RavelWebApplication::platform_presentation_gpu_device()` and `RavelWebApplication::platform_presentation_drm_format_modifiers()` so `ladybird-gpu` (`Compositor`) renders on the exact same GPU and with DRM modifiers the Wayland compositor can import zero-copy (or direct scan-out).
-   - Remove the unconditional `webApp->notify_compositor_gpu_presentation_unavailable()` call in `shell/src/main.cpp` (and `set_presents_from_cpu_memory(true)` in `RavelPageView`) when Wayland dma-buf presentation is active; only call them on non-Wayland / `QT_QPA_PLATFORM=offscreen` / fallback paths.
-2. **Present `Gfx::LinuxDmaBufHandle` Frames on a Synchronized `wl_subsurface` (`WaylandPageSurface` pattern):**
-   - `CompositorPresentationClient` delivers `did_allocate_backing_stores`, `did_add_backing_stores`, `did_retire_backing_stores`, and `did_present_frame` into `ViewImplementation::backing_stores()` (`PageBackingStores`).
-   - On `on_ready_to_paint` / `ViewImplementation::did_accept_presented_backing_store(i32 bitmap_id, Gfx::IntRect)`, fetch `backing_stores().displayed_frame()`. When `frame->shared_image_buffer->linux_dmabuf_handle()` is non-null:
-     - `Gfx::LinuxDmaBufHandle` (`LibGfx/LinuxDmaBufHandle.h`) exposes `size`, `drm_format`, `modifier`, `objects` (`Vector<IPC::File, 4>`), and `planes` (`object_index`, `offset`, `pitch`).
-     - Map `DRM_FORMAT_ARGB8888` → `DRM_FORMAT_XRGB8888` (opaque) so the Wayland compositor can skip blending and enable direct scan-out.
-     - Import via `zwp_linux_dmabuf_v1` v3 (`zwp_linux_buffer_params_v1_add` + `create`) and cache the resulting `wl_buffer*` per backing store (`shared_image_buffer` / `dev_t`+`ino_t`).
-     - Attach to a `wl_subsurface` parented to the `QQuickWindow`'s `wl_surface` (via `QNativeInterface::QWaylandApplication` / `QPlatformNativeInterface`), position it to `RavelWebViewItem::mapToScene({0, 0})`, scale/crop with `wp_viewport_set_source` + `wp_viewport_set_destination`, and set an empty `wl_surface_set_input_region` so Qt Quick keeps receiving all mouse/wheel/keyboard input underneath.
-   - **Buffer Release Synchronization:** Override `ViewImplementation::release_backing_store(i32 bitmap_id)` so backing stores currently attached/held by the Wayland compositor wait for `wl_buffer.release` before calling `ViewImplementation::release_backing_store(bitmap_id)` (which sends `notify_compositor_presented_bitmap_ready_to_paint` back to `ladybird-gpu`).
-   - **Overlay / Fallback Coexistence:** Keep the existing `QSGSimpleTextureNode` CPU-memory path for `QT_QPA_PLATFORM=offscreen`, X11, and whenever floating QML chrome (command palette, dialogs, menus) overlaps the page (`set_presents_from_cpu_memory(true)` while covered, hiding the subsurface).
-3. **Hardware Video Decoding (`libexec/ladybird-video` / `VideoDecoderServer`):**
-   - `ladybird-video` is now built with both `USE_VULKAN_DMABUF_IMAGES=1` and `USE_VAAPI=1` (`libva` 2.24.1).
-   - Once `ladybird-gpu` runs in GPU presentation mode, `WebView::Application::when_compositor_gpu_device_is_known()` automatically propagates `CompositorGpuDevice { identity, render_node }` via `--gpu-device` and `--gpu-render-node` to `ladybird-video`, which opens `Media::VAAPIDisplay::create_for_process(*vaapi_render_node)` and/or `Media::VulkanVideoDevice::create_for_process(*gpu_device_identity)` to hand decoded video frames directly to `ladybird-gpu` as dma-bufs — giving an end-to-end zero-copy pipeline from hardware video decode → Vulkan compositor → Wayland subsurface scan-out!
-   - **NixOS Vulkan ICD / VA-API driver note:** During offscreen testing on NixOS, `ladybird-gpu` logged `vkCreateInstance returned -9` (`VK_ERROR_INCOMPATIBLE_DRIVER`) when `Process::helper_process_environment()` omitted Vulkan ICD search paths; in `RAV-22`, verify `XDG_DATA_DIRS` / `VK_DRIVER_FILES` (e.g. `/run/opengl-driver/share/vulkan/icd.d` on NixOS) and `LIBVA_DRIVERS_PATH` reach `ladybird-gpu` and `ladybird-video` under a live Wayland session.
+1. **Wayland GPU Discovery & `RavelWebApplication` Hooks (`shell/src/engine/WaylandGpu.{h,cpp}`, `RavelWebApplication.{h,cpp}`):**
+   - Queries `zwp_linux_dmabuf_v1` v4 default feedback on a dedicated Wayland event queue (`WaylandRegistry`) to discover the compositor's main DRM device (`dev_t`) and importable `DRM_FORMAT_XRGB8888` modifiers.
+   - Matches that `dev_t` against Vulkan physical devices via `VK_EXT_physical_device_drm` (`VkPhysicalDeviceDrmPropertiesEXT`) and converts with `Gfx::gpu_device_identity_of(physical_device)`, degrading gracefully to `{}` off Wayland, under `QT_QPA_PLATFORM=offscreen`, or when feedback/Vulkan is unavailable.
+   - Overrides `RavelWebApplication::platform_presentation_gpu_device()` and `platform_presentation_drm_format_modifiers()` so `ladybird-gpu` and `ladybird-video` render and decode on the compositor's GPU with compatible modifiers.
+   - Explicitly disables upstream `UpdateChecker` (`update_checks_enabled = false`) and crash report uploads (`CrashReportSending::NeverSend`) in `RavelWebApplication` to uphold Ravel's zero-telemetry guardrail.
+2. **Zero-Copy Wayland `dma-buf` Subsurface with Seamless Fallback (`shell/src/engine/WaylandPageSurface.{h,cpp}`, `RavelWebViewItem.{h,cpp}`):**
+   - Generates `linux-dmabuf-v1` and `viewporter` client protocols via `wayland-scanner` in `shell/CMakeLists.txt`.
+   - Attaches a `wl_subsurface` to the `QQuickWindow`'s native `wl_surface`, positioned at `RavelWebViewItem::mapToScene({0, 0}) + frameMargins`, sized/cropped via `wp_viewporter`, with an empty `wl_region` input region so Qt Quick keeps 100% of pointer, wheel, hover, and keyboard input.
+   - Maps `DRM_FORMAT_ARGB8888` → `DRM_FORMAT_XRGB8888` (opaque) for direct scan-out, caches `wl_buffer` objects keyed by `(shared_image_buffer, st_dev, st_ino)`, and overrides `ViewImplementation::release_backing_store(i32)` to hold buffer release until the compositor delivers `wl_buffer.release` (with `retire_buffers()` preventing leaks or premature reuse on resize/fallback/shutdown).
+   - Falls back seamlessly to `QSGSimpleTextureNode` on `QT_QPA_PLATFORM=offscreen`, X11, missing protocols, CPU frames, or incompatible modifiers, and exposes read-only `RavelWebViewItem.presentationMode` (`"wayland-dmabuf"` | `"qsg-texture"` | `"none"`) plus `--print-graphics-info` and `RAVEL_DEBUG_GRAPHICS=1`.
+3. **Hardware Video Decoding (`libexec/ladybird-video`) & NixOS Runtime Plumbing (`flake.nix`, `pins/patches/nixos-landlock-driver-paths.patch`, `scripts/run-ravel.sh`):**
+   - `ladybird-video` is built with `USE_VULKAN_DMABUF_IMAGES=1` and `USE_VAAPI=1` (`libva`), and `Process::helper_process_environment()` preserves `XDG_DATA_DIRS`, `VK_*`, and `LIBVA_*` for `ladybird-gpu`, `ladybird-video`, and `ladybird-probe`.
+   - `pins/patches/nixos-landlock-driver-paths.patch` (NixOS non-FHS distro packaging patch in `flake.nix`) grants read-only Landlock access to `/nix/store` and `/run/opengl-driver{,-32}` inside `Sandbox::add_gpu_driver_paths()` so `ladybird-gpu` and `ladybird-video` load Vulkan/NVIDIA/Mesa/VA-API drivers safely with Landlock + Seccomp fully enabled.
+   - `flake.nix` (`devShells.default.shellHook`) and `scripts/run-ravel.sh` ensure `/run/opengl-driver/share` (Vulkan ICDs) and `/run/opengl-driver/lib/dri` (`LIBVA_DRIVERS_PATH`) remain exposed on NixOS hosts when present, without hardcoding any user or distro-specific paths.

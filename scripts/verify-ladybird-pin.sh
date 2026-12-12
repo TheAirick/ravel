@@ -123,6 +123,7 @@ REQUIRED_HEADERS=(
     "include/LibWebView/Profile.h"
     "include/LibWebView/WebContentClient.h"
     "include/LibWebView/CompositorPresentationClient.h"
+    "include/LibWebView/PageBackingStores.h"
     "include/LibWebView/RequestServerManager.h"
     "include/LibWebView/CookieJar.h"
     "include/LibWebView/AccessibilityTreeManager.h"

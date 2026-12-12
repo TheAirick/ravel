@@ -1,0 +1,17 @@
+diff --git a/Libraries/LibSandbox/GpuDriverPaths.cpp b/Libraries/LibSandbox/GpuDriverPaths.cpp
+index 1111111..2222222 100644
+--- a/Libraries/LibSandbox/GpuDriverPaths.cpp
++++ b/Libraries/LibSandbox/GpuDriverPaths.cpp
+@@ -128,6 +128,11 @@ ErrorOr<void> add_gpu_driver_paths(Vector<PathRule>& paths)
+     TRY(add_path_if_exists(paths, "/lib"sv, PathRule::Access::ReadOnly));
+     TRY(add_path_if_exists(paths, "/lib64"sv, PathRule::Access::ReadOnly));
+     TRY(add_path_if_exists(paths, "/usr/lib"sv, PathRule::Access::ReadOnly));
+     TRY(add_path_if_exists(paths, "/usr/local/lib"sv, PathRule::Access::ReadOnly));
++    // NixOS non-FHS packaging: Vulkan ICDs, VA-API drivers, and their shared library
++    // dependencies live under read-only /nix/store paths symlinked from /run/opengl-driver.
++    TRY(add_path_if_exists(paths, "/nix/store"sv, PathRule::Access::ReadOnly));
++    TRY(add_path_if_exists(paths, "/run/opengl-driver"sv, PathRule::Access::ReadOnly));
++    TRY(add_path_if_exists(paths, "/run/opengl-driver-32"sv, PathRule::Access::ReadOnly));
+     // The driver loads more libraries after Landlock is in place, and they must come from where the libraries that we
+     // already use came from. Otherwise the dynamic loader skips to another copy, such as the system's instead of our own.
+     TRY(add_loaded_library_directories(paths));

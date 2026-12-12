@@ -79,6 +79,7 @@ if(NOT TARGET Ravel::Ladybird)
     # (e.g. LADYBIRD_HAS_UPDATE_CHECK, which changes WebView::Application and Settings vtables/layout).
     set(_ravel_ladybird_targets_file "${RAVEL_LADYBIRD_SDK_DIR}/share/Ladybird/ladybirdTargets.cmake")
     if(EXISTS "${_ravel_ladybird_targets_file}")
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_ravel_ladybird_targets_file}")
         file(READ "${_ravel_ladybird_targets_file}" _ravel_ladybird_targets_content)
         if(_ravel_ladybird_targets_content MATCHES "LADYBIRD_HAS_UPDATE_CHECK")
             list(APPEND _ravel_ladybird_compile_defs LADYBIRD_HAS_UPDATE_CHECK)
