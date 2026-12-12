@@ -2310,6 +2310,224 @@ void test_hover_overlay_and_qml_policy()
                                 check(warnings.isEmpty(),
                                     "RAV-28: FrostedBackdrop, animations, drag-resize, ChromeResolver fallback, and Zero-Chrome emit 0 QML warnings");
                             }
+
+                            // 7f. RAV-24: HTML5 Video Fullscreen & Browser F11 Fullscreen Choreography
+                            {
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                    QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n"));
+                                rootWindow->showNormal();
+                                QCoreApplication::processEvents();
+
+                                auto* fsToast = root->findChild<QQuickItem*>(QStringLiteral("fullscreenExitToast"));
+                                auto* fsSidebarContainer = root->findChild<QQuickItem*>(QStringLiteral("sidebarContainer"));
+                                auto* fsHotZone = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekHotZone"));
+                                auto* fsEdgePill = root->findChild<QQuickItem*>(QStringLiteral("collapsedEdgePill"));
+                                auto* activeView = tabMgr->activeWebView();
+                                check(fsToast != nullptr && fsSidebarContainer != nullptr && fsHotZone != nullptr
+                                        && fsEdgePill != nullptr && activeView != nullptr,
+                                    "RAV-24: fullscreenExitToast, sidebarContainer, hotZone, edgePill, and activeWebView exist");
+
+                                if (fsToast && fsSidebarContainer && fsHotZone && fsEdgePill && activeView) {
+                                    // 1. HTML5 fullscreen enter from Windowed + docked sidebar
+                                    activeView->setHtmlFullscreenForTesting(true);
+                                    QCoreApplication::processEvents();
+
+                                    QVariant hasEscVar;
+                                    QMetaObject::invokeMethod(root, "hasEscapeAction", Q_RETURN_ARG(QVariant, hasEscVar));
+                                    check(rootWindow->visibility() == QWindow::FullScreen
+                                            && tabMgr->activeHtmlFullscreen()
+                                            && webCanvas->property("inset").toInt() == 0
+                                            && webCanvas->property("cornerRadius").toInt() == 0
+                                            && std::abs(activeView->cornerRadius()) < 0.01
+                                            && !webCanvas->property("rimVisible").toBool()
+                                            && std::abs(webCanvas->x()) < 0.5
+                                            && std::abs(webCanvas->y()) < 0.5
+                                            && std::abs(webCanvas->width() - static_cast<qreal>(rootWindow->width())) < 0.5
+                                            && std::abs(webCanvas->height() - static_cast<qreal>(rootWindow->height())) < 0.5
+                                            && !fsSidebarContainer->isVisible()
+                                            && !fsHotZone->isVisible()
+                                            && !fsEdgePill->isVisible()
+                                            && fsToast->property("showing").toBool()
+                                            && fsToast->isVisible()
+                                            && !fsToast->isEnabled()
+                                            && fsToast->property("message").toString() == QStringLiteral("Press Esc to exit full screen")
+                                            && hasEscVar.toBool(),
+                                        "RAV-24: HTML5 fullscreen enter fullscreens window, zeroes inset/radius/rim, hides sidebar & edge pill, and shows non-interactive Esc toast");
+
+                                    // Hover-peek is suppressed during HTML5 fullscreen
+                                    QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                                    QCoreApplication::processEvents();
+                                    check(!root->property("sidebarPeeking").toBool() && !fsSidebarContainer->isVisible(),
+                                        "RAV-24: hover-peek is strictly suppressed during HTML5 fullscreen");
+
+                                    // 2. Esc exits HTML5 fullscreen and restores Windowed + docked sidebar cleanly
+                                    QMetaObject::invokeMethod(root, "handleEscapeAction");
+                                    QCoreApplication::processEvents();
+                                    check(!tabMgr->activeHtmlFullscreen()
+                                            && !activeView->htmlFullscreen()
+                                            && rootWindow->visibility() == QWindow::Windowed
+                                            && !root->property("sidebarCollapsed").toBool()
+                                            && !Ravel::RavelConfig::instance()->sidebarCollapsed()
+                                            && fsSidebarContainer->isVisible()
+                                            && webCanvas->property("inset").toInt() > 0
+                                            && webCanvas->property("cornerRadius").toInt() > 0
+                                            && webCanvas->property("rimVisible").toBool()
+                                            && !fsToast->property("showing").toBool(),
+                                        "RAV-24: Esc exits HTML5 fullscreen, restores Windowed visibility, docked sidebar, rounded corners, and dismisses toast");
+
+                                    // 3. Enter HTML5 fullscreen from Maximized -> web-initiated exit restores Maximized
+                                    rootWindow->showMaximized();
+                                    QCoreApplication::processEvents();
+                                    check(rootWindow->visibility() == QWindow::Maximized,
+                                        "RAV-24: window enters Maximized state cleanly before HTML5 fullscreen");
+                                    activeView->setHtmlFullscreenForTesting(true);
+                                    QCoreApplication::processEvents();
+                                    check(rootWindow->visibility() == QWindow::FullScreen && tabMgr->activeHtmlFullscreen(),
+                                        "RAV-24: HTML5 fullscreen from Maximized promotes window to FullScreen");
+                                    activeView->setHtmlFullscreenForTesting(false);
+                                    QCoreApplication::processEvents();
+                                    check(!tabMgr->activeHtmlFullscreen()
+                                            && rootWindow->visibility() == QWindow::Maximized
+                                            && !root->property("sidebarCollapsed").toBool(),
+                                        "RAV-24: web-initiated HTML5 fullscreen exit restores prior Maximized window and sidebar state");
+
+                                    // Back to Windowed for tab switch / close / F11 / external exit checks
+                                    rootWindow->showNormal();
+                                    QCoreApplication::processEvents();
+
+                                    // 4. Switching active tab exits HTML5 fullscreen and restores window cleanly
+                                    int const fsTab2 = tabMgr->createTab(QStringLiteral("https://other.example.com"), false);
+                                    QCoreApplication::processEvents();
+                                    activeView = tabMgr->activeWebView();
+                                    activeView->setHtmlFullscreenForTesting(true);
+                                    QCoreApplication::processEvents();
+                                    check(rootWindow->visibility() == QWindow::FullScreen && tabMgr->activeHtmlFullscreen(),
+                                        "RAV-24: tab1 enters HTML5 fullscreen before tab switch");
+                                    tabMgr->activateTab(fsTab2);
+                                    QCoreApplication::processEvents();
+                                    check(tabMgr->activeTabId() == fsTab2
+                                            && !tabMgr->activeHtmlFullscreen()
+                                            && rootWindow->visibility() == QWindow::Windowed
+                                            && !root->property("sidebarCollapsed").toBool(),
+                                        "RAV-24: switching active tab exits HTML5 fullscreen and restores window + sidebar");
+
+                                    // 5. Closing a fullscreen tab exits HTML5 fullscreen and restores window cleanly
+                                    auto* tab2View = tabMgr->activeWebView();
+                                    check(tab2View != nullptr, "RAV-24: tab2 WebView is attached");
+                                    if (tab2View) {
+                                        tab2View->setHtmlFullscreenForTesting(true);
+                                        QCoreApplication::processEvents();
+                                        check(rootWindow->visibility() == QWindow::FullScreen && tabMgr->activeHtmlFullscreen(),
+                                            "RAV-24: tab2 enters HTML5 fullscreen before close");
+                                        tabMgr->closeTab(fsTab2);
+                                        QCoreApplication::processEvents();
+                                        check(tabMgr->activeTabId() != fsTab2
+                                                && tabMgr->tabById(fsTab2) == nullptr
+                                                && !tabMgr->activeHtmlFullscreen()
+                                                && rootWindow->visibility() == QWindow::Windowed
+                                                && !root->property("sidebarCollapsed").toBool(),
+                                            "RAV-24: closing a fullscreen tab exits HTML5 fullscreen and restores window cleanly");
+                                    }
+
+                                    // 5b. Switching Workspaces while in HTML5 fullscreen exits HTML5 fullscreen and restores window
+                                    QString const origSpace = tabMgr->activeWorkspaceId();
+                                    QString const fsSpace = tabMgr->createWorkspace(QStringLiteral("Cinema"));
+                                    QCoreApplication::processEvents();
+                                    activeView = tabMgr->activeWebView();
+                                    if (activeView) {
+                                        activeView->setHtmlFullscreenForTesting(true);
+                                        QCoreApplication::processEvents();
+                                        check(rootWindow->visibility() == QWindow::FullScreen && tabMgr->activeHtmlFullscreen(),
+                                            "RAV-24: active tab enters HTML5 fullscreen before workspace switch");
+                                        tabMgr->switchWorkspace(fsSpace);
+                                        QCoreApplication::processEvents();
+                                        check(tabMgr->activeWorkspaceId() == fsSpace
+                                                && !tabMgr->activeHtmlFullscreen()
+                                                && rootWindow->visibility() == QWindow::Windowed
+                                                && !root->property("sidebarCollapsed").toBool(),
+                                            "RAV-24: switching workspaces exits HTML5 fullscreen and restores window + sidebar");
+                                        tabMgr->switchWorkspace(origSpace);
+                                        tabMgr->deleteWorkspace(fsSpace);
+                                        QCoreApplication::processEvents();
+                                    }
+
+                                    // 6. Browser F11 fullscreen toggles cleanly, enables hover-peek, and nests HTML5 fullscreen!
+                                    QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
+                                    QCoreApplication::processEvents();
+                                    check(rootWindow->visibility() == QWindow::FullScreen
+                                            && root->property("browserFullscreen").toBool()
+                                            && !tabMgr->activeHtmlFullscreen()
+                                            && webCanvas->property("inset").toInt() == 0
+                                            && webCanvas->property("cornerRadius").toInt() == 0
+                                            && !webCanvas->property("rimVisible").toBool()
+                                            && root->property("sidebarCollapsed").toBool()
+                                            && !Ravel::RavelConfig::instance()->sidebarCollapsed()
+                                            && fsHotZone->isVisible(),
+                                        "RAV-24: F11 enters browser fullscreen (inset=0, radius=0, no rim, sidebar auto-hidden into hover-peek without mutating config)");
+
+                                    QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                                    QCoreApplication::processEvents();
+                                    check(root->property("sidebarPeeking").toBool(),
+                                        "RAV-24: hover-peek works normally inside browser F11 fullscreen");
+
+                                    // Enter HTML5 fullscreen WHILE in F11 -> peek dismissed & suppressed
+                                    activeView = tabMgr->activeWebView();
+                                    activeView->setHtmlFullscreenForTesting(true);
+                                    QCoreApplication::processEvents();
+                                    check(rootWindow->visibility() == QWindow::FullScreen
+                                            && tabMgr->activeHtmlFullscreen()
+                                            && !root->property("sidebarPeeking").toBool()
+                                            && !fsHotZone->isVisible(),
+                                        "RAV-24: entering HTML5 fullscreen from F11 dismisses & suppresses hover-peek");
+
+                                    // Exiting HTML5 fullscreen via Esc returns to F11 (NOT Windowed!)
+                                    QMetaObject::invokeMethod(root, "handleEscapeAction");
+                                    QCoreApplication::processEvents();
+                                    check(!tabMgr->activeHtmlFullscreen()
+                                            && rootWindow->visibility() == QWindow::FullScreen
+                                            && root->property("browserFullscreen").toBool()
+                                            && root->property("sidebarCollapsed").toBool()
+                                            && fsHotZone->isVisible(),
+                                        "RAV-24: exiting HTML5 fullscreen entered from F11 stays in F11 with hover-peek re-enabled");
+
+                                    // Pressing F11 again exits browser fullscreen and restores Windowed + docked sidebar
+                                    QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
+                                    QCoreApplication::processEvents();
+                                    check(!root->property("browserFullscreen").toBool()
+                                            && rootWindow->visibility() == QWindow::Windowed
+                                            && !root->property("sidebarCollapsed").toBool()
+                                            && fsSidebarContainer->isVisible(),
+                                        "RAV-24: second F11 exits browser fullscreen and restores Windowed visibility + docked sidebar");
+
+                                    // Pressing F11 while in HTML5 fullscreen exits HTML5 fullscreen cleanly (never stuck!)
+                                    activeView->setHtmlFullscreenForTesting(true);
+                                    QCoreApplication::processEvents();
+                                    QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
+                                    QCoreApplication::processEvents();
+                                    check(!tabMgr->activeHtmlFullscreen()
+                                            && !root->property("browserFullscreen").toBool()
+                                            && rootWindow->visibility() == QWindow::Windowed
+                                            && !root->property("sidebarCollapsed").toBool(),
+                                        "RAV-24: F11 pressed during HTML5 fullscreen cleanly exits HTML5 fullscreen without getting stuck");
+
+                                    // 7. External compositor exit (Hyprland Super+F -> Windowed) syncs back to exitActiveHtmlFullscreen()
+                                    activeView->setHtmlFullscreenForTesting(true);
+                                    QCoreApplication::processEvents();
+                                    check(rootWindow->visibility() == QWindow::FullScreen && tabMgr->activeHtmlFullscreen(),
+                                        "RAV-24: HTML5 fullscreen active before simulated external compositor exit");
+                                    rootWindow->setVisibility(QWindow::Windowed);
+                                    QCoreApplication::processEvents();
+                                    check(!tabMgr->activeHtmlFullscreen()
+                                            && !activeView->htmlFullscreen()
+                                            && rootWindow->visibility() == QWindow::Windowed
+                                            && !root->property("sidebarCollapsed").toBool()
+                                            && !fsToast->property("showing").toBool(),
+                                        "RAV-24: external compositor un-fullscreen syncs back to exitActiveHtmlFullscreen() and restores chrome");
+
+                                    check(warnings.isEmpty(),
+                                        "RAV-24: HTML5 fullscreen and F11 choreography emit 0 QML warnings");
+                                }
+                            }
                         }
                     }
                 }

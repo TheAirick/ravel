@@ -1639,6 +1639,87 @@ void test_session_persistence_and_lazy_restore()
     }
 }
 
+void test_html5_fullscreen_tab_lifecycle()
+{
+    Ravel::TabManager mgr;
+    int stateChangedCount = 0;
+    QObject::connect(&mgr, &Ravel::TabManager::activeTabStateChanged, [&]() { ++stateChangedCount; });
+
+    int const tab1 = mgr.createTab(QStringLiteral("https://video.example.com/1"), true);
+    int const tab2 = mgr.createTab(QStringLiteral("https://video.example.com/2"), false);
+
+    Ravel::RavelWebViewItem view1;
+    Ravel::RavelWebViewItem view2;
+    mgr.attachWebView(tab1, &view1);
+    mgr.attachWebView(tab2, &view2);
+
+    check(!mgr.activeHtmlFullscreen() && !view1.htmlFullscreen() && !view2.htmlFullscreen(),
+        "RAV-24: HTML5 fullscreen starts false on all tabs");
+
+    // 1. Active tab enters HTML5 fullscreen -> TabManager exposes activeHtmlFullscreen == true
+    stateChangedCount = 0;
+    view1.setHtmlFullscreenForTesting(true);
+    check(mgr.activeHtmlFullscreen() && view1.htmlFullscreen() && stateChangedCount >= 1,
+        "RAV-24: active tab entering HTML5 fullscreen updates TabManager.activeHtmlFullscreen and notifies");
+
+    // 2. Inactive tab cannot hijack HTML5 fullscreen
+    view2.setHtmlFullscreenForTesting(true);
+    check(!view2.htmlFullscreen() && mgr.activeHtmlFullscreen() && view1.htmlFullscreen(),
+        "RAV-24: inactive tab claiming HTML5 fullscreen is rejected immediately without disturbing active tab");
+
+    // 3. exitActiveHtmlFullscreen() exits DOM fullscreen on active webView and clears TabManager state
+    stateChangedCount = 0;
+    mgr.exitActiveHtmlFullscreen();
+    check(!mgr.activeHtmlFullscreen() && !view1.htmlFullscreen() && stateChangedCount >= 1,
+        "RAV-24: exitActiveHtmlFullscreen() exits active RavelWebViewItem fullscreen and emits activeTabStateChanged");
+
+    // 4. Switching active tab exits HTML5 fullscreen on the outgoing tab first
+    view1.setHtmlFullscreenForTesting(true);
+    check(mgr.activeHtmlFullscreen() && view1.htmlFullscreen(),
+        "RAV-24: active tab re-enters HTML5 fullscreen before tab switch");
+    mgr.activateTab(tab2);
+    check(mgr.activeTabId() == tab2 && !view1.htmlFullscreen() && !mgr.activeHtmlFullscreen(),
+        "RAV-24: activateTab() cleanly exits HTML5 fullscreen on outgoing tab");
+
+    // 5. Creating and activating a new tab exits HTML5 fullscreen on the outgoing tab
+    view2.setHtmlFullscreenForTesting(true);
+    check(mgr.activeHtmlFullscreen() && view2.htmlFullscreen(),
+        "RAV-24: tab2 enters HTML5 fullscreen before new tab creation");
+    int const tab3 = mgr.createTab(QStringLiteral("https://video.example.com/3"), true);
+    check(mgr.activeTabId() == tab3 && !view2.htmlFullscreen() && !mgr.activeHtmlFullscreen(),
+        "RAV-24: createTab(activate=true) exits HTML5 fullscreen on outgoing tab");
+
+    // 6. Closing a fullscreen tab exits HTML5 fullscreen cleanly
+    mgr.activateTab(tab1);
+    view1.setHtmlFullscreenForTesting(true);
+    check(mgr.activeHtmlFullscreen() && view1.htmlFullscreen(),
+        "RAV-24: tab1 enters HTML5 fullscreen before closeTab");
+    mgr.closeTab(tab1);
+    check(!view1.htmlFullscreen() && !mgr.activeHtmlFullscreen(),
+        "RAV-24: closeTab() exits HTML5 fullscreen on closing tab and clears activeHtmlFullscreen");
+
+    // 7. Switching Workspaces exits HTML5 fullscreen on the outgoing tab
+    QString const workSpaceId = mgr.createWorkspace(QStringLiteral("Work"));
+    mgr.activateTab(tab2);
+    view2.setHtmlFullscreenForTesting(true);
+    check(mgr.activeHtmlFullscreen() && view2.htmlFullscreen(),
+        "RAV-24: tab2 enters HTML5 fullscreen before workspace switch");
+    mgr.switchWorkspace(workSpaceId);
+    check(mgr.activeWorkspaceId() == workSpaceId && !view2.htmlFullscreen() && !mgr.activeHtmlFullscreen(),
+        "RAV-24: switchWorkspace() exits HTML5 fullscreen cleanly");
+
+    // 8. Model-only tab (without attached RavelWebViewItem) also supports exitActiveHtmlFullscreen cleanly
+    int const headlessTab = mgr.activeTabId();
+    mgr.setTabHtmlFullscreenForTesting(headlessTab, true);
+    check(mgr.activeHtmlFullscreen(),
+        "RAV-24: setTabHtmlFullscreenForTesting works on model-only active tab");
+    mgr.exitActiveHtmlFullscreen();
+    check(!mgr.activeHtmlFullscreen(),
+        "RAV-24: exitActiveHtmlFullscreen clears model-only tab fullscreen cleanly");
+
+    mgr.detachWebView(tab2, &view2);
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -1661,6 +1742,7 @@ int main(int argc, char* argv[])
     test_auto_archive();
     test_chrome_resolver();
     test_session_persistence_and_lazy_restore();
+    test_html5_fullscreen_tab_lifecycle();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

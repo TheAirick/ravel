@@ -29,6 +29,7 @@
 #include <atomic>
 #include <csignal>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <string_view>
 #include <sys/sysmacros.h>
@@ -130,6 +131,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyFrostedPeekOption(
         QStringLiteral("verify-frosted-peek"),
         QStringLiteral("During --render-check, open and dismiss the floating frosted-glass peek sidebar and verify ShaderEffectSource.live gating and zero GL/QML warnings."));
+    const QCommandLineOption verifyHtmlFullscreenOption(
+        QStringLiteral("verify-html-fullscreen"),
+        QStringLiteral("Verify real end-to-end Ladybird HTML5 requestFullscreen(), Escape exit, and document.exitFullscreen() round-trips without sending desktop input."));
     const QCommandLineOption temporaryProfileOption(
         QStringLiteral("temporary-profile"),
         QStringLiteral("Run with a temporary profile and disable loading/saving XDG session state."));
@@ -146,6 +150,7 @@ int main(int argc, char* argv[])
     parser.addOption(exerciseHoverOverlayOption);
     parser.addOption(verifyRoundedCornersOption);
     parser.addOption(verifyFrostedPeekOption);
+    parser.addOption(verifyHtmlFullscreenOption);
     parser.addOption(temporaryProfileOption);
     parser.addOption(resetSessionOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
@@ -167,7 +172,8 @@ int main(int argc, char* argv[])
     parser.process(normalizedArgs);
 
     const bool smokeTest = parser.isSet(smokeTestOption);
-    const bool renderCheck = parser.isSet(renderCheckOption);
+    const bool verifyHtmlFullscreen = parser.isSet(verifyHtmlFullscreenOption);
+    const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen;
     const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
     const bool verifyRoundedCorners = parser.isSet(verifyRoundedCornersOption);
@@ -180,9 +186,30 @@ int main(int argc, char* argv[])
         && !printGraphicsInfo
         && !Ravel::SessionStore::isSessionDisabledByEnvironment();
     const QStringList positionalArgs = parser.positionalArguments();
-    const QString renderCheckUrl = !renderCheckInlineUrl.isEmpty()
+    QString renderCheckUrl = !renderCheckInlineUrl.isEmpty()
         ? renderCheckInlineUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
+    if (verifyHtmlFullscreen && renderCheckUrl.isEmpty()) {
+        QByteArray const html = QByteArrayLiteral(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>FS:INIT</title>"
+            "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#101828;overflow:hidden}"
+            "#btn{position:fixed;inset:0;width:100%;height:100%;margin:0;border:0;"
+            "background:linear-gradient(135deg,#1d4ed8,#7c3aed);color:#fff;font:600 24px sans-serif;cursor:pointer}"
+            "</style></head><body><button id=\"btn\">Toggle Fullscreen</button><script>"
+            "const btn=document.getElementById('btn');"
+            "document.addEventListener('fullscreenchange',()=>{"
+            "document.title=document.fullscreenElement?'FS:ON':'FS:OFF';"
+            "});"
+            "btn.addEventListener('click',()=>{"
+            "if(!document.fullscreenElement){"
+            "document.documentElement.requestFullscreen().catch(e=>{document.title='FS:ERR:'+e.name;});"
+            "}else{"
+            "document.exitFullscreen().catch(e=>{document.title='FS:EXITERR:'+e.name;});"
+            "}"
+            "});"
+            "</script></body></html>");
+        renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
+    }
     const QString initialUrl = renderCheck
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
@@ -431,6 +458,30 @@ int main(int argc, char* argv[])
         }
 
         QTimer renderTimeout;
+        QTimer htmlFsPollTimer;
+        bool completed = false;
+        bool hoverExerciseStarted = false;
+        int hoverExerciseStage = 0;
+        int hoverModeSwitches = 0;
+        u64 hoverCommitsBefore = 0;
+        bool frostedPeekStarted = false;
+        int frostedPeekStage = 0;
+        int frostedPeekFrames = 0;
+        bool htmlFsStarted = false;
+        int htmlFsStage = 0;
+        std::atomic<uint64_t> requestedRenderGeneration { 0 };
+        std::atomic<uint64_t> syncedRenderGeneration { 0 };
+        std::atomic<bool> notifiedRendered { false };
+        bool pageLoaded = false;
+        bool sceneGraphRendered = false;
+        int lastWidth = 0;
+        int lastHeight = 0;
+        std::function<void()> finishRenderCheck;
+        std::function<void()> advanceHtmlFsExercise;
+        std::function<void()> advanceFrostedPeekExercise;
+        std::function<void()> advanceHoverExercise;
+        std::function<void()> tryFinish;
+
         if (renderCheck) {
             auto* rootObj = engine.rootObjects().first();
             auto* rootWindow = qobject_cast<QQuickWindow*>(rootObj);
@@ -440,32 +491,17 @@ int main(int argc, char* argv[])
                 return 1;
             }
 
-            bool completed = false;
-            bool hoverExerciseStarted = false;
-            int hoverExerciseStage = 0;
-            int hoverModeSwitches = 0;
-            u64 hoverCommitsBefore = 0;
-            bool frostedPeekStarted = false;
-            int frostedPeekStage = 0;
-            int frostedPeekFrames = 0;
-            std::atomic<uint64_t> requestedRenderGeneration { 0 };
-            std::atomic<uint64_t> syncedRenderGeneration { 0 };
-            std::atomic<bool> notifiedRendered { false };
-            bool pageLoaded = false;
-            bool sceneGraphRendered = false;
-            int lastWidth = 0;
-            int lastHeight = 0;
-
             QObject::connect(webView, &Ravel::RavelWebViewItem::presentationModeChanged, &app, [&]() {
                 if (hoverExerciseStarted)
                     ++hoverModeSwitches;
             });
 
-            auto finishRenderCheck = [&]() {
+            finishRenderCheck = [&, rootObj, rootWindow, webView]() {
                 if (completed)
                     return;
                 completed = true;
                 renderTimeout.stop();
+                htmlFsPollTimer.stop();
 
                 QImage const frame = webView->captureDisplayedFrameImage();
                 QRgb const corner = frame.isNull() ? 0 : frame.pixel(0, 0);
@@ -574,7 +610,122 @@ int main(int argc, char* argv[])
 
             auto* hoverPill = rootObj->findChild<QQuickItem*>(QStringLiteral("hoverPreviewPill"));
             auto* frostedBackdrop = rootObj->findChild<QQuickItem*>(QStringLiteral("frostedBackdrop"));
-            auto advanceFrostedPeekExercise = [&]() {
+            auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+            auto* webCanvasItem = rootObj->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+            auto* fsToastItem = rootObj->findChild<QQuickItem*>(QStringLiteral("fullscreenExitToast"));
+
+            auto failHtmlFs = [&, rootWindow, webView](QString const& reason) {
+                if (completed)
+                    return;
+                completed = true;
+                renderTimeout.stop();
+                htmlFsPollTimer.stop();
+                std::cerr << "ravel-shell: verify-html-fullscreen FAILED (" << reason.toStdString()
+                          << ", stage=" << htmlFsStage
+                          << ", htmlFs=" << (webView->htmlFullscreen() ? "true" : "false")
+                          << ", viewportFs=" << (webView->isViewportFullscreenForTesting() ? "true" : "false")
+                          << ", title=\"" << webView->title().toStdString()
+                          << "\", visibility=" << static_cast<int>(rootWindow->visibility()) << ")\n";
+                QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+            };
+
+            advanceHtmlFsExercise = [&, rootObj, rootWindow, webView, tabMgr, webCanvasItem, fsToastItem, failHtmlFs]() {
+                if (completed || !htmlFsStarted)
+                    return;
+                if (!tabMgr || !webCanvasItem || !fsToastItem) {
+                    failHtmlFs(QStringLiteral("missing tabManager, webCanvasFrame, or fullscreenExitToast"));
+                    return;
+                }
+                QString const title = webView->title();
+                if (title.startsWith(QStringLiteral("FS:ERR:")) || title.startsWith(QStringLiteral("FS:EXITERR:"))) {
+                    failHtmlFs(QStringLiteral("DOM fullscreen promise rejected: ") + title);
+                    return;
+                }
+
+                if (htmlFsStage == 1) {
+                    if (webView->htmlFullscreen()
+                        && tabMgr->activeHtmlFullscreen()
+                        && webView->isViewportFullscreenForTesting()
+                        && title == QStringLiteral("FS:ON")) {
+                        if (webCanvasItem->property("inset").toInt() != 0
+                            || webCanvasItem->property("cornerRadius").toInt() != 0
+                            || webCanvasItem->property("rimVisible").toBool()
+                            || std::abs(webCanvasItem->x()) >= 1.0
+                            || std::abs(webCanvasItem->y()) >= 1.0
+                            || std::abs(webCanvasItem->width() - static_cast<qreal>(rootWindow->width())) >= 1.0
+                            || std::abs(webCanvasItem->height() - static_cast<qreal>(rootWindow->height())) >= 1.0
+                            || !fsToastItem->property("showing").toBool()
+                            || fsToastItem->isEnabled()) {
+                            failHtmlFs(QStringLiteral("fullscreen chrome/geometry/toast invariant failed on enter"));
+                            return;
+                        }
+                        htmlFsStage = 2;
+                        QMetaObject::invokeMethod(rootObj, "handleEscapeAction");
+                        rootWindow->update();
+                    }
+                    return;
+                }
+
+                if (htmlFsStage == 2) {
+                    if (!webView->htmlFullscreen()
+                        && !tabMgr->activeHtmlFullscreen()
+                        && !webView->isViewportFullscreenForTesting()
+                        && title == QStringLiteral("FS:OFF")
+                        && rootWindow->visibility() != QWindow::FullScreen) {
+                        if (fsToastItem->property("showing").toBool()) {
+                            failHtmlFs(QStringLiteral("fullscreenExitToast remained showing after Esc exit"));
+                            return;
+                        }
+                        htmlFsStage = 3;
+                        QTimer::singleShot(50, &app, [webView, &completed]() {
+                            if (completed)
+                                return;
+                            webView->sendSyntheticClickForTesting(webView->width() * 0.5, webView->height() * 0.5);
+                        });
+                    }
+                    return;
+                }
+
+                if (htmlFsStage == 3) {
+                    if (webView->htmlFullscreen()
+                        && tabMgr->activeHtmlFullscreen()
+                        && webView->isViewportFullscreenForTesting()
+                        && title == QStringLiteral("FS:ON")) {
+                        htmlFsStage = 4;
+                        QTimer::singleShot(50, &app, [webView, &completed]() {
+                            if (completed)
+                                return;
+                            webView->sendSyntheticClickForTesting(webView->width() * 0.5, webView->height() * 0.5);
+                        });
+                    }
+                    return;
+                }
+
+                if (htmlFsStage == 4) {
+                    if (!webView->htmlFullscreen()
+                        && !tabMgr->activeHtmlFullscreen()
+                        && !webView->isViewportFullscreenForTesting()
+                        && title == QStringLiteral("FS:OFF")
+                        && rootWindow->visibility() != QWindow::FullScreen) {
+                        htmlFsStage = 5;
+                        htmlFsPollTimer.stop();
+                        std::cout << "ravel-shell: verify-html-fullscreen OK (enterViaClick=true, domFullscreenOn=true"
+                                  << ", escExit=true, domFullscreenOffAfterEsc=true"
+                                  << ", webExitFullscreen=true, domFullscreenOffAfterWebExit=true"
+                                  << ", toastShownAndNonInteractive=true"
+                                  << ", presentationMode=" << webView->presentationMode().toStdString() << ")\n"
+                                  << std::flush;
+                        finishRenderCheck();
+                    }
+                }
+            };
+
+            htmlFsPollTimer.setInterval(50);
+            QObject::connect(&htmlFsPollTimer, &QTimer::timeout, &app, advanceHtmlFsExercise);
+            QObject::connect(webView, &Ravel::RavelWebViewItem::htmlFullscreenChanged, &app, advanceHtmlFsExercise);
+            QObject::connect(webView, &Ravel::RavelWebViewItem::titleChanged, &app, advanceHtmlFsExercise);
+            QObject::connect(rootWindow, &QWindow::visibilityChanged, &app, advanceHtmlFsExercise);
+            advanceFrostedPeekExercise = [&, rootObj, rootWindow, frostedBackdrop]() {
                 if (completed || !frostedPeekStarted)
                     return;
                 if (!frostedBackdrop) {
@@ -636,7 +787,7 @@ int main(int argc, char* argv[])
                 }
             };
 
-            auto advanceHoverExercise = [&]() {
+            advanceHoverExercise = [&, rootWindow, webView, hoverPill]() {
                 if (completed || !hoverExerciseStarted)
                     return;
 
@@ -709,7 +860,7 @@ int main(int argc, char* argv[])
                 },
                 Qt::QueuedConnection);
 
-            auto tryFinish = [&]() {
+            tryFinish = [&, rootObj, rootWindow, webView, frostedBackdrop]() {
                 if (completed || !webView->hasFrame() || !pageLoaded)
                     return;
 
@@ -757,6 +908,17 @@ int main(int argc, char* argv[])
                     frostedPeekFrames = 0;
                     QMetaObject::invokeMethod(rootObj, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
                     QMetaObject::invokeMethod(rootObj, "openSidebarPeek", Q_ARG(QVariant, false));
+                    rootWindow->update();
+                    return;
+                }
+
+                if (verifyHtmlFullscreen) {
+                    if (htmlFsStarted)
+                        return;
+                    htmlFsStarted = true;
+                    htmlFsStage = 1;
+                    htmlFsPollTimer.start();
+                    webView->sendSyntheticClickForTesting(webView->width() * 0.5, webView->height() * 0.5);
                     rootWindow->update();
                     return;
                 }
@@ -812,10 +974,11 @@ int main(int argc, char* argv[])
                 Qt::DirectConnection);
 
             renderTimeout.setSingleShot(true);
-            QObject::connect(&renderTimeout, &QTimer::timeout, &app, [&]() {
+            QObject::connect(&renderTimeout, &QTimer::timeout, &app, [&, webView]() {
                 if (completed)
                     return;
                 completed = true;
+                htmlFsPollTimer.stop();
                 std::cerr << "ravel-shell: render-check timed out (hasFrame="
                           << (webView->hasFrame() ? "true" : "false")
                           << ", presentationMode=" << webView->presentationMode().toStdString()
