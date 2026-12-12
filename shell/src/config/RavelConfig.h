@@ -16,6 +16,7 @@ class RavelConfig : public QObject {
     QML_SINGLETON
 
     Q_PROPERTY(QString chromeMode READ chromeMode NOTIFY configChanged)
+    Q_PROPERTY(bool zeroChromeCommandBar READ zeroChromeCommandBar NOTIFY configChanged)
     Q_PROPERTY(QString density READ density NOTIFY configChanged)
     Q_PROPERTY(bool darkMode READ darkMode NOTIFY configChanged)
     Q_PROPERTY(QString glassMode READ glassMode NOTIFY configChanged)
@@ -73,6 +74,7 @@ public:
     void setPlatformCapabilitiesForTesting(bool compositorBlurSupported, bool offscreen, bool tilingDesktop);
 
     QString chromeMode() const { return m_chromeMode; }
+    bool zeroChromeCommandBar() const { return m_zeroChromeCommandBar; }
     QString density() const { return m_density; }
     bool darkMode() const { return m_darkMode; }
     QString glassMode() const { return m_glassMode; }
@@ -137,6 +139,7 @@ private:
     bool m_isTilingDesktop { false };
 
     QString m_chromeMode { QStringLiteral("sidebar") };
+    bool m_zeroChromeCommandBar { true };
     QString m_density { QStringLiteral("default") };
     bool m_darkMode { true };
     QString m_glassMode { QStringLiteral("auto") };

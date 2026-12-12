@@ -9,6 +9,7 @@ use thiserror::Error;
 #[serde(default, deny_unknown_fields)]
 pub struct RavelConfig {
     pub chrome: ChromeConfig,
+    pub zero_chrome: ZeroChromeConfig,
     pub sidebar: SidebarConfig,
     pub window: WindowConfig,
     pub tabs: TabsConfig,
@@ -98,6 +99,19 @@ impl RavelConfig {
 pub struct ChromeConfig {
     pub mode: ChromeMode,
     pub sidebar_position: SidebarPosition,
+}
+
+/// Tier-3 Zero-Chrome (`[chrome] mode = "none"`) behavior (`[zero_chrome]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ZeroChromeConfig {
+    pub command_bar: bool,
+}
+
+impl Default for ZeroChromeConfig {
+    fn default() -> Self {
+        Self { command_bar: true }
+    }
 }
 
 /// Supported chrome presentation modes.
@@ -360,6 +374,7 @@ mod tests {
         assert!(!cfg.automation.allow_agent_auth);
         assert!(!cfg.is_agent_auth_effective());
         assert_eq!(cfg.chrome.mode, ChromeMode::Sidebar);
+        assert!(cfg.zero_chrome.command_bar);
         assert_eq!(cfg.sidebar.width, 308);
         assert_eq!(cfg.sidebar.density, SidebarDensity::Default);
         assert_eq!(cfg.sidebar.new_tab_position, NewTabPosition::Bottom);
@@ -536,6 +551,7 @@ mod tests {
             .expect("shared config-valid.toml must parse cleanly");
         assert_eq!(valid.source, ConfigSource::File);
         assert_eq!(valid.config.chrome.mode, ChromeMode::Sidebar);
+        assert!(!valid.config.zero_chrome.command_bar);
         assert_eq!(valid.config.sidebar.side, SidebarPosition::Right);
         assert_eq!(valid.config.sidebar.width, 290);
         assert!(valid.config.sidebar.collapsed);
@@ -576,11 +592,44 @@ mod tests {
             ("uppercase enum", "[sidebar]\ndensity = \"Compact\"\n"),
             ("uppercase bool", "[sidebar]\ncollapsed = TRUE\n"),
             ("uppercase glass", "[window]\nglass = \"Off\"\n"),
+            (
+                "uppercase zero_chrome section",
+                "[Zero_Chrome]\ncommand_bar = false\n",
+            ),
+            (
+                "uppercase zero_chrome key",
+                "[zero_chrome]\nCommand_Bar = false\n",
+            ),
+            (
+                "uppercase zero_chrome bool",
+                "[zero_chrome]\ncommand_bar = TRUE\n",
+            ),
         ] {
             let err = RavelConfig::from_toml_str(toml_str)
                 .expect_err(&format!("must reject {label} strictly"));
             assert!(matches!(err, ConfigError::Parse(_)));
         }
+
+        let bad_zero_chrome_field = RavelConfig::from_toml_str("[zero_chrome]\nunknown = true\n")
+            .expect_err("must reject unknown field in [zero_chrome]");
+        assert!(matches!(bad_zero_chrome_field, ConfigError::Parse(_)));
+
+        let zero_chrome_cfg = RavelConfig::from_toml_str(
+            r#"
+            [chrome]
+            mode = "none"
+
+            [zero_chrome]
+            command_bar = false
+            "#,
+        )
+        .expect("parse zero-chrome config");
+        assert_eq!(zero_chrome_cfg.chrome.mode, ChromeMode::None);
+        assert!(!zero_chrome_cfg.zero_chrome.command_bar);
+        assert!(
+            !zero_chrome_cfg.automation.enabled,
+            "zero-chrome mode must never implicitly enable automation"
+        );
 
         let bad_archive = RavelConfig::from_toml_str("[tabs]\narchive_after = \"2h\"\n")
             .expect_err("must reject unsupported tabs.archive_after value");

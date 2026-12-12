@@ -226,6 +226,7 @@ QString RavelConfig::defaultThemePath()
 void RavelConfig::resetToDefaults()
 {
     m_chromeMode = QStringLiteral("sidebar");
+    m_zeroChromeCommandBar = true;
     m_density = QStringLiteral("default");
     m_darkMode = true;
     m_glassMode = QStringLiteral("auto");
@@ -438,6 +439,19 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                 }
             } else {
                 fail(QStringLiteral("unknown field '%1' in [chrome]").arg(key));
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("zero_chrome")) {
+            if (key == QStringLiteral("command_bar")) {
+                bool enabled = true;
+                if (!parse_toml_bool(rawValue, enabled))
+                    fail(QStringLiteral("zero_chrome.command_bar must be a boolean"));
+                else
+                    m_zeroChromeCommandBar = enabled;
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [zero_chrome]").arg(key));
             }
             return;
         }

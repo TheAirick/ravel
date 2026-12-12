@@ -2,6 +2,9 @@
 mode = "sidebar"
 sidebar_position = "left"
 
+[zero_chrome]
+command_bar = false
+
 [sidebar]
 side = "right"
 width = 290
