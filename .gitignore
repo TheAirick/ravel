@@ -1,0 +1,30 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# CMake / C++
+/build/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+compile_commands.json
+*.ninja
+.ninja_deps
+.ninja_log
+
+# Nix
+/result
+/result-*
+.direnv/
+
+# Editors & OS
+*.swp
+*.swo
+*~
+.DS_Store
+.vscode/
+.idea/
+
+# Local caches & temporary files
+/.cache/
+*.log
