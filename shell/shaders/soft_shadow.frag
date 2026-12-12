@@ -51,13 +51,13 @@ void main()
     float contactLobe = exp(-0.5 * tc * tc * 1.6);
 
     // Feather smoothly to exact 0.0 well before the quad boundary -> zero visible box edge.
-    float spreadFade = smoothstep(maxSpread, maxSpread * 0.15, max(dShadow, 0.0));
+    float spreadFade = 1.0 - smoothstep(maxSpread * 0.15, maxSpread, max(dShadow, 0.0));
     vec2 edgeDist = quadSize * 0.5 - abs(pCard);
     float edgeFade = smoothstep(0.0, 6.0, min(edgeDist.x, edgeDist.y));
 
     // Knock out the card interior with anti-aliasing so translucent frosted glass cards
-    // never darken unevenly from their own shadow behind them.
-    float outsideCard = smoothstep(-0.75, 0.75, dCard);
+    // never darken unevenly and opaque cards never show a light hairline seam.
+    float outsideCard = smoothstep(-1.5, 0.0, dCard);
 
     float shadowMask = clamp(keyLobe * 0.88 + contactLobe * 0.24, 0.0, 1.0)
         * spreadFade * edgeFade * outsideCard;

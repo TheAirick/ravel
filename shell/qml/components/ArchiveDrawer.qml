@@ -136,16 +136,6 @@ Item {
             }
         }
 
-        SoftShadow {
-            objectName: "archiveDrawerSoftShadow"
-            anchors.fill: parent
-            radius: Theme.radiusControl
-            blurSigma: 10.0
-            spread: 22.0
-            offsetY: -4.0
-            active: drawer.visible && cardContainer.opacity > 0.01
-        }
-
         // Frosted dark glass surface matching sidebar & popovers (§2.11 & §4.4)
         FrostedBackdrop {
             id: archiveFrostedBackdrop

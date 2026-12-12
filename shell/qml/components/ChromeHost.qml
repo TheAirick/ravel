@@ -77,17 +77,19 @@ Item {
             || sidebarHAnim.running || peekCardFadeAnim.running || peekShadowFadeAnim.running
         var anyCanvasRunning = host.externalCanvasAnimating
         if (!sidebarAnimsRunning && !anyCanvasRunning) {
-            if (!host.sidebarPeeking && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01))
-                host.peekSurfaceVisible = false
+            var hidePeek = !host.sidebarPeeking && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01)
             host.dockedAnimating = false
             host.peekAnimating = false
             host.pinFromPeekAnimating = false
             host.canvasAnimating = false
-        } else if (!sidebarAnimsRunning && !host.canvasAnimating) {
-            if (!host.sidebarPeeking && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01))
+            if (hidePeek)
                 host.peekSurfaceVisible = false
+        } else if (!sidebarAnimsRunning && !host.canvasAnimating) {
+            var hidePeekOnly = !host.sidebarPeeking && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01)
             host.peekAnimating = false
             host.pinFromPeekAnimating = false
+            if (hidePeekOnly)
+                host.peekSurfaceVisible = false
         }
     }
 
@@ -459,6 +461,7 @@ Item {
                 enabled: (host.peekAnimating || host.pinFromPeekAnimating) && !host.sidebarResizing && !host.isZeroChrome && Motion.scale > 0
                 NumberAnimation {
                     id: sidebarXAnim
+                    objectName: "sidebarXAnim"
                     duration: sidebarContainer.activeAnimDuration
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: sidebarContainer.activeAnimCurve

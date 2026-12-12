@@ -1349,6 +1349,88 @@ void test_hover_overlay_and_qml_policy()
                                 check(rightMidSamples > 0 && !rightOverlapDetected,
                                     "Fix 1: right docked collapse keeps sidebar left edge locked >= webCanvas right edge with active clipping");
 
+                                // Right-side peek-dismiss + right-side pin-from-peek settle ordering regression (Must-Fix 1):
+                                // Clearing animation flags BEFORE peekSurfaceVisible = false ensures Behavior on x is
+                                // disabled when isFloatingPeek flips, preventing a ~2x scene-X jump on right-side pin-from-peek
+                                // and preventing a lingering sidebarXAnim / 6px sliver on peek-dismiss!
+                                {
+                                    auto* sidebarXAnim = root->findChild<QObject*>(QStringLiteral("sidebarXAnim"));
+                                    check(sidebarXAnim != nullptr, "Must-Fix 1: ChromeHost exposes sidebarXAnim");
+                                    qreal const expectedDockedRightSceneX = rootWindow->width() - root->property("sidebarWidth").toReal();
+
+                                    // 1. Right-side peek-in then peek-dismiss must settle with sidebarXAnim.running == false and hidden container.
+                                    QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                                    check(wait_until([&]() {
+                                              return root->property("sidebarPeeking").toBool()
+                                                  && root->property("peekSurfaceVisible").toBool()
+                                                  && std::abs(sidebarContainer->mapToItem(rootWindow->contentItem(), QPointF(0.0, 0.0)).x()
+                                                      - (expectedDockedRightSceneX - 6.0))
+                                                      < 1.0;
+                                          },
+                                              1500),
+                                        "Must-Fix 1: right-side floating peek settles cleanly at width - sidebarWidth - 6");
+
+                                    QMetaObject::invokeMethod(root, "dismissSidebarPeek");
+                                    check(wait_until([&]() {
+                                              return !root->property("sidebarPeeking").toBool()
+                                                  && !root->property("peekSurfaceVisible").toBool()
+                                                  && !sidebarContainer->isVisible();
+                                          },
+                                              1500),
+                                        "Must-Fix 1: right-side peek-dismiss settles cleanly to hidden");
+                                    QCoreApplication::processEvents();
+                                    check(sidebarXAnim != nullptr && !sidebarXAnim->property("running").toBool()
+                                            && !sidebarContainer->isVisible(),
+                                        "Must-Fix 1: right-side peek-dismiss leaves zero lingering sidebarXAnim.running or 6px gutter sliver");
+
+                                    // 2. Right-side pin-from-peek must land cleanly at expectedDockedRightSceneX with ZERO 2x jump!
+                                    QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                                    wait_until([&]() {
+                                        return root->property("sidebarPeeking").toBool()
+                                            && std::abs(sidebarContainer->mapToItem(rootWindow->contentItem(), QPointF(0.0, 0.0)).x()
+                                                - (expectedDockedRightSceneX - 6.0))
+                                                < 1.0;
+                                    },
+                                        1500);
+
+                                    bool rightPinOvershotSceneX = false;
+                                    auto trackRightSceneX = [&]() {
+                                        qreal const sx = sidebarContainer->mapToItem(rootWindow->contentItem(), QPointF(0.0, 0.0)).x();
+                                        if (sx > expectedDockedRightSceneX + 0.5)
+                                            rightPinOvershotSceneX = true;
+                                    };
+                                    // Use QueuedConnection so we observe post-binding-pass frame coordinates
+                                    // (avoiding the synchronous mid-binding instant between sidebarClipHost.x and sidebarContainer.x).
+                                    auto pinXConn1 = QObject::connect(sidebarContainer, &QQuickItem::xChanged, &app, trackRightSceneX, Qt::QueuedConnection);
+                                    auto pinXConn2 = QObject::connect(sidebarClipHost, &QQuickItem::xChanged, &app, trackRightSceneX, Qt::QueuedConnection);
+
+                                    QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                                    check(wait_until([&]() {
+                                              return !root->property("sidebarCollapsed").toBool()
+                                                  && !root->property("sidebarPeeking").toBool()
+                                                  && !root->property("peekSurfaceVisible").toBool()
+                                                  && !root->property("canvasAnimating").toBool();
+                                          },
+                                              1500),
+                                        "Must-Fix 1: right-side pin-from-peek settles cleanly to docked");
+                                    // Pump a few event-loop ticks after landing to catch any post-landing re-triggered x animation.
+                                    QElapsedTimer postLandTimer;
+                                    postLandTimer.start();
+                                    while (postLandTimer.elapsed() < 60) {
+                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                        trackRightSceneX();
+                                        QThread::msleep(5);
+                                    }
+                                    QObject::disconnect(pinXConn1);
+                                    QObject::disconnect(pinXConn2);
+
+                                    qreal const finalRightSceneX = sidebarContainer->mapToItem(rootWindow->contentItem(), QPointF(0.0, 0.0)).x();
+                                    check(!rightPinOvershotSceneX
+                                            && std::abs(finalRightSceneX - expectedDockedRightSceneX) < 0.5
+                                            && sidebarXAnim != nullptr && !sidebarXAnim->property("running").toBool(),
+                                        "Must-Fix 1: right-side pin-from-peek never exceeds rootWindow.width - sidebarWidth + 0.5 and leaves no lingering sidebarXAnim");
+                                }
+
                                 // Restore left sidebar side while collapsed for subsequent peek tests.
                                 Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                     QStringLiteral("[motion]\nmode = \"reduced\"\n[sidebar]\nside = \"left\"\ncollapsed = true\n"));
@@ -1373,6 +1455,13 @@ void test_hover_overlay_and_qml_policy()
                                   },
                                       1500),
                                 "RAV-28: animated floating peek slide-out settles and clears peekSurfaceVisible");
+                            {
+                                auto* sidebarXAnim = root->findChild<QObject*>(QStringLiteral("sidebarXAnim"));
+                                QCoreApplication::processEvents();
+                                check(sidebarXAnim != nullptr && !sidebarXAnim->property("running").toBool()
+                                        && !sidebarContainer->isVisible(),
+                                    "Must-Fix 1: left-side peek-dismiss leaves zero lingering sidebarXAnim.running or gutter sliver");
+                            }
 
                             // Pin from peek -> docked smoothly without landing flicker (Bug #2 regression)
                             QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
