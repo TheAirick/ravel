@@ -46,17 +46,134 @@
                   rev = ladybirdPin.rev;
                   hash = ladybirdPin.src_hash;
                 };
-              in
-              pkgs.ladybird.overrideAttrs (prev: {
-                version = ladybirdPin.version;
-                src = overriddenSrc;
-                cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
-                  pname = prev.pname;
+                # Header-only LLVM libc math headers required by upstream Ladybird AK
+                # (matches Meta/CMake/vcpkg/overlay-ports/llvm-libc/portfile.cmake).
+                llvmLibcSrc = pkgs.fetchFromGitHub {
+                  owner = "llvm";
+                  repo = "llvm-project";
+                  rev = "e54169423e7ee5d8b41c2f1b6f7a59000c901ee0";
+                  sparseCheckout = [ "libc" ];
+                  hash = "sha256-rYvY2rTNwA3Ovy3y/hI3nTp9v8kJbhxB2gseLcZ5vWA=";
+                };
+                llvmLibcHeaders = pkgs.runCommand "llvm-libc-headers-e5416942" { } ''
+                  set -euo pipefail
+                  for dir in hdr include shared src/__support src/string/memory_utils; do
+                    mkdir -p "$out/include/llvm-libc/$dir"
+                    (cd "${llvmLibcSrc}/libc/$dir" && find . -name '*.h' -print0 | while IFS= read -r -d "" f; do
+                      install -Dm644 "$f" "$out/include/llvm-libc/$dir/$f"
+                    done)
+                  done
+                '';
+                ladybirdEngineUnwrapped = pkgs.ladybird.overrideAttrs (prev: {
                   version = ladybirdPin.version;
                   src = overriddenSrc;
-                  hash = ladybirdPin.cargo_deps_hash;
-                };
-              })
+                  cargoDeps = pkgs.rustPlatform.fetchCargoVendor {
+                    pname = prev.pname;
+                    version = ladybirdPin.version;
+                    src = overriddenSrc;
+                    hash = ladybirdPin.cargo_deps_hash;
+                  };
+
+                  postPatch = ''
+                    sed -i '/iconutil/d' UI/CMakeLists.txt
+
+                    # New Rust releases can deprecate APIs used by upstream crates.
+                    substituteInPlace Meta/CMake/rust_crate.cmake \
+                      --replace-fail 'set(RUSTC_TARGET_FLAGS -Dwarnings ' 'set(RUSTC_TARGET_FLAGS '
+
+                    # Upstream suffixes its reduced FFmpeg build to coexist with system FFmpeg.
+                    # Use nixpkgs' FFmpeg, which already provides the additional decoders.
+                    substituteInPlace Meta/CMake/check_for_dependencies.cmake \
+                      --replace-fail libavcodec-ladybird libavcodec \
+                      --replace-fail libavutil-ladybird libavutil \
+                      --replace-fail libswresample-ladybird libswresample
+
+                    perl -0pi -e \
+                      's/find_package\(ICU 78\.[0-9]+ EXACT REQUIRED COMPONENTS data i18n uc\)/find_package(ICU ${pkgs.icu78.version} EXACT REQUIRED COMPONENTS data i18n uc)/ or die "ICU dependency not found\n"' \
+                      Meta/CMake/check_for_dependencies.cmake
+
+                    # Install the same PDF viewer assets and integration patch as the vcpkg build.
+                    # Upstream now discovers PDF.js via FindPDFJS.cmake (-DPDFJS_DIR).
+                    cp -r ${pkgs.pdfjs}/share/pdf.js pdfjs
+                    chmod -R u+w pdfjs
+                    patch -d pdfjs -p1 < Meta/CMake/vcpkg/overlay-ports/pdfjs/0001-ladybird-embed.patch
+
+                    # Don't set absolute paths in RPATH
+                    substituteInPlace Meta/CMake/lagom_install_options.cmake \
+                      --replace-fail "\''${CMAKE_INSTALL_BINDIR}" "bin" \
+                      --replace-fail "\''${CMAKE_INSTALL_LIBDIR}" "lib"
+                  '';
+
+                  preConfigure = (prev.preConfigure or "") + ''
+                    cmakeFlagsArray+=("-DPDFJS_DIR=$PWD/pdfjs")
+                  '';
+
+                  nativeBuildInputs =
+                    (prev.nativeBuildInputs or [ ])
+                    ++ [
+                      pkgs.brotli
+                    ]
+                    ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                      pkgs.wayland-scanner
+                    ];
+
+                  buildInputs =
+                    (prev.buildInputs or [ ])
+                    ++ [
+                      llvmLibcHeaders
+                      pkgs.libyuv
+                    ]
+                    ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [
+                      pkgs.dbus
+                      pkgs.libva
+                      pkgs.libxcb-wm
+                      pkgs.pipewire
+                      pkgs.wayland
+                    ];
+
+                  cmakeFlags = (prev.cmakeFlags or [ ]) ++ [
+                    (pkgs.lib.cmakeFeature "LLVM_LIBC_INCLUDE_DIR" "${llvmLibcHeaders}/include")
+                  ];
+                });
+                # Upstream Linux helpers dlopen() FFmpeg (libavcodec/libswresample) and libva at
+                # runtime instead of linking DT_NEEDED, so Nix's patchelf --shrink-rpath strips
+                # their store paths and Process::helper_process_environment() strips parent
+                # LD_LIBRARY_PATH. Wrap bin/* and libexec/* with the exact runtime library path.
+                runtimeDlopenLibPath = pkgs.lib.makeLibraryPath (
+                  [ pkgs.ffmpeg.lib ]
+                  ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.libva ]
+                );
+              in
+              pkgs.runCommand "ladybird-wrapped-${ladybirdPin.version}"
+                {
+                  nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+                  passthru = {
+                    inherit (ladybirdEngineUnwrapped)
+                      pname
+                      version
+                      src
+                      cargoDeps
+                      ;
+                    unwrapped = ladybirdEngineUnwrapped;
+                  };
+                }
+                ''
+                  set -eo pipefail
+                  mkdir -p "$out/bin" "$out/libexec"
+                  for dir in include lib share; do
+                    if [ -e "${ladybirdEngineUnwrapped}/$dir" ]; then
+                      ln -s "${ladybirdEngineUnwrapped}/$dir" "$out/$dir"
+                    fi
+                  done
+                  for dir in bin libexec; do
+                    for exe in "${ladybirdEngineUnwrapped}/$dir/"*; do
+                      [ -e "$exe" ] || continue
+                      name="$(basename "$exe")"
+                      makeWrapper "$exe" "$out/$dir/$name" \
+                        --prefix LD_LIBRARY_PATH : "${runtimeDlopenLibPath}"
+                    done
+                  done
+                ''
             else
               throw "Unsupported pins/ladybird.json strategy: ${ladybirdPin.strategy}";
 
@@ -104,12 +221,16 @@
                 }
 
                 # Helper to emit a standard CMake GenerateExportHeader-compatible Export.h shim
+                # only when upstream did not install it.
                 write_export_header() {
                   local lib="$1"
                   local macro="$2"
                   local upper
                   upper="$(printf '%s' "$lib" | tr '[:lower:]' '[:upper:]')"
                   materialize_include_dir "$lib"
+                  if [ -e "$out/include/$lib/Export.h" ]; then
+                    return 0
+                  fi
                   cat > "$out/include/$lib/Export.h" <<EOF
 #ifndef ''${macro}_H
 #define ''${macro}_H
@@ -142,11 +263,14 @@
 EOF
                 }
 
-                # 1. Six standard Export.h headers omitted from upstream install
+                # 1. Export.h headers omitted from upstream install (skipped if upstream already ships them)
+                write_export_header LibCamera CAMERA_API
                 write_export_header LibCore CORE_API
                 write_export_header LibDatabase DATABASE_API
                 write_export_header LibDevTools DEVTOOLS_API
                 write_export_header LibGC GC_API
+                write_export_header LibImageDecoderClient IMAGEDECODERCLIENT_API
+                write_export_header LibMediaClient MEDIACLIENT_API
                 write_export_header LibRequests REQUESTS_API
                 write_export_header LibWeb WEB_API
 
@@ -154,13 +278,16 @@ EOF
                 link_service_header() {
                   local service="$1"
                   local src_rel="$2"
+                  if [ ! -e "${ladybirdEngine}/include/$src_rel" ]; then
+                    return 0
+                  fi
                   local fname
                   fname="$(basename "$src_rel")"
                   materialize_include_dir "$service"
                   ln -sf "${ladybirdEngine}/include/$src_rel" "$out/include/$service/$fname"
                 }
 
-                # Core 8 documented in docs/LADYBIRD_PIN.md + remaining service IPC endpoints
+                # Service IPC endpoints (present across Nov 2026 & Dec 2026 upstream builds)
                 link_service_header Compositor Libraries/LibCompositing/CompositorControlClientEndpoint.h
                 link_service_header Compositor Libraries/LibCompositing/CompositorControlServerEndpoint.h
                 link_service_header Compositor Libraries/LibCompositing/CompositorPresentationClientEndpoint.h
@@ -181,8 +308,15 @@ EOF
                 link_service_header AudioServer Libraries/LibAudio/AudioServerControlClientEndpoint.h
                 link_service_header AudioServer Libraries/LibAudio/AudioServerControlEndpoint.h
 
+                link_service_header CameraServer Libraries/LibCamera/CameraClientEndpoint.h
+                link_service_header CameraServer Libraries/LibCamera/CameraServerEndpoint.h
+                link_service_header CameraServer Libraries/LibCamera/CameraServerControlClientEndpoint.h
+                link_service_header CameraServer Libraries/LibCamera/CameraServerControlEndpoint.h
+
                 link_service_header ImageDecoder Libraries/LibImageDecoderClient/ImageDecoderClientEndpoint.h
                 link_service_header ImageDecoder Libraries/LibImageDecoderClient/ImageDecoderServerEndpoint.h
+                link_service_header ImageDecoder Libraries/LibImageDecoderClient/ImageDecoderControlClientEndpoint.h
+                link_service_header ImageDecoder Libraries/LibImageDecoderClient/ImageDecoderControlEndpoint.h
 
                 link_service_header VideoDecoderServer Libraries/LibMediaCodecs/VideoDecoderClientEndpoint.h
                 link_service_header VideoDecoderServer Libraries/LibMediaCodecs/VideoDecoderServerEndpoint.h
@@ -207,10 +341,19 @@ EOF
 
                 # 4. Generate LibURL/RustFFI.h hermetically from upstream LibURL/Rust sources
                 materialize_include_dir LibURL
-                cbindgen \
-                  --config "${ladybirdEngine.src}/Libraries/LibURL/Rust/cbindgen.toml" \
-                  --output "$out/include/LibURL/RustFFI.h" \
-                  "${ladybirdEngine.src}/Libraries/LibURL/Rust/src/lib.rs"
+                if [ ! -e "$out/include/LibURL/RustFFI.h" ]; then
+                  cbindgen \
+                    --config "${ladybirdEngine.src}/Libraries/LibURL/Rust/cbindgen.toml" \
+                    --output "$out/include/LibURL/RustFFI.h" \
+                    "${ladybirdEngine.src}/Libraries/LibURL/Rust/src/lib.rs"
+                fi
+
+                # 5. Guard against stale or broken symlinks in the SDK overlay
+                if find "$out/include" -xtype l | grep -q .; then
+                  echo "error: broken symlinks found in ladybird-sdk:" >&2
+                  find "$out/include" -xtype l >&2
+                  exit 1
+                fi
               '';
         in
         {
@@ -296,11 +439,12 @@ EOF
           ladybird-pin-check = pkgs.runCommand "ravel-ladybird-pin-check" { } ''
             test "${ladybirdEngine.src.rev}" = "${ladybirdPin.rev}"
             test -f "${ladybirdEngine}/lib/liblagom-webview.so"
-            test -x "${ladybirdEngine}/libexec/WebContent"
-            test -x "${ladybirdEngine}/libexec/RequestServer"
-            test -x "${ladybirdEngine}/libexec/Compositor"
+            test -x "${ladybirdEngine}/libexec/ladybird-render" -o -x "${ladybirdEngine}/libexec/WebContent"
+            test -x "${ladybirdEngine}/libexec/ladybird-net" -o -x "${ladybirdEngine}/libexec/RequestServer"
+            test -x "${ladybirdEngine}/libexec/ladybird-gpu" -o -x "${ladybirdEngine}/libexec/Compositor"
             test -f "${ladybirdEngine}/include/LibWebView/ViewImplementation.h"
             test -f "${ladybirdSdk}/include/LibCore/Export.h"
+            test -f "${ladybirdSdk}/include/LibRequests/Export.h"
             test -f "${ladybirdSdk}/include/LibURL/RustFFI.h"
             test -f "${ladybirdSdk}/include/RequestServer/SiteBinding.h"
             test -f "${ladybirdSdk}/include/Compositor/CompositorPresentationClientEndpoint.h"

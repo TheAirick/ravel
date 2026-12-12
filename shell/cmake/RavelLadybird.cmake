@@ -68,10 +68,25 @@ if(NOT TARGET Ravel::Ladybird)
         "-Wl,-rpath,${RAVEL_LADYBIRD_LIB_DIR}"
     )
 
-    target_compile_definitions(Ravel::Ladybird INTERFACE
-        # Match Linux liblagom-gfx.so ABI for Gfx::SharedImage / Gfx::SharedImageBuffer layout.
-        USE_VULKAN_DMABUF_IMAGES
+    set(_ravel_ladybird_compile_defs
+        # Match Linux liblagom-gfx.so ABI for Gfx::SharedImage / Gfx::SharedImageBuffer / VulkanContext layout.
+        USE_VULKAN=1
+        USE_VULKAN_DMABUF_IMAGES=1
         "RAVEL_DEFAULT_LADYBIRD_LIBEXEC_DIR=\"${RAVEL_LADYBIRD_LIBEXEC_DIR}\""
+    )
+
+    # Propagate ABI-affecting interface definitions exported by upstream ladybirdTargets.cmake
+    # (e.g. LADYBIRD_HAS_UPDATE_CHECK, which changes WebView::Application and Settings vtables/layout).
+    set(_ravel_ladybird_targets_file "${RAVEL_LADYBIRD_SDK_DIR}/share/Ladybird/ladybirdTargets.cmake")
+    if(EXISTS "${_ravel_ladybird_targets_file}")
+        file(READ "${_ravel_ladybird_targets_file}" _ravel_ladybird_targets_content)
+        if(_ravel_ladybird_targets_content MATCHES "LADYBIRD_HAS_UPDATE_CHECK")
+            list(APPEND _ravel_ladybird_compile_defs LADYBIRD_HAS_UPDATE_CHECK)
+        endif()
+    endif()
+
+    target_compile_definitions(Ravel::Ladybird INTERFACE
+        ${_ravel_ladybird_compile_defs}
     )
 endif()
 
