@@ -12,7 +12,6 @@
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
-#include <LibWebView/Menu.h>
 #include <LibWebView/ViewImplementation.h>
 
 #include <QCoreApplication>
@@ -294,48 +293,24 @@ Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
     return Web::ScrollGesturePhase::None;
 }
 
-class NavigationActionObserver final : public WebView::Action::Observer {
-public:
-    explicit NavigationActionObserver(Function<void(bool)> on_enabled)
-        : m_on_enabled(move(on_enabled))
-    {
-    }
-
-    void on_enabled_state_changed(WebView::Action& action) override
-    {
-        if (m_on_enabled)
-            m_on_enabled(action.enabled());
-    }
-
-private:
-    Function<void(bool)> m_on_enabled;
-};
-
 }
 
 class RavelPageView final : public WebView::ViewImplementation {
 public:
     AK_ALLOC_WITH_KMALLOC;
 
-    explicit RavelPageView(RavelWebViewItem& owner, Core::AnonymousBuffer theme, Gfx::IntSize initial_viewport, double initial_dpr)
-        : WebView::ViewImplementation(WebView::IsPrivate::No)
-        , m_owner(owner)
-        , m_theme(move(theme))
-        , m_viewport_size(initial_viewport)
+    static ErrorOr<NonnullOwnPtr<RavelPageView>> try_create(
+        RavelWebViewItem& owner,
+        Core::AnonymousBuffer theme,
+        Gfx::IntSize initial_viewport,
+        double initial_dpr)
     {
-        m_device_pixel_ratio = initial_dpr > 0.0 ? initial_dpr : 1.0;
-
-        initialize_tab(Web::HTML::VisibilityState::Visible);
-        set_presents_from_cpu_memory(true);
-        set_window_size(initial_viewport);
-        handle_resize();
-
-        navigate_back_action().add_observer(make<NavigationActionObserver>([this](bool enabled) {
-            m_owner.setCanGoBack(enabled);
-        }));
-        navigate_forward_action().add_observer(make<NavigationActionObserver>([this](bool enabled) {
-            m_owner.setCanGoForward(enabled);
-        }));
+        auto view = adopt_own(*new RavelPageView(owner, move(theme), initial_viewport, initial_dpr));
+        TRY(view->initialize_tab(Web::HTML::VisibilityState::Visible));
+        view->set_presents_from_cpu_memory(true);
+        view->set_window_size(initial_viewport);
+        view->handle_resize();
+        return view;
     }
 
     ~RavelPageView() override = default;
@@ -347,26 +322,16 @@ public:
 
     Optional<FrameSnapshot> capture_current_frame() const
     {
-        Gfx::SharedImageBuffer const* buffer = nullptr;
-        Gfx::IntSize painted_size;
-        double dpr = m_device_pixel_ratio;
-
-        if (m_has_usable_bitmap && m_front_bitmap.shared_image_buffer) {
-            buffer = m_front_bitmap.shared_image_buffer.ptr();
-            painted_size = m_front_bitmap.last_painted_size.to_type<int>();
-            dpr = m_front_bitmap.last_painted_device_pixel_ratio;
-        } else if (m_backup_shared_image_buffer) {
-            buffer = m_backup_shared_image_buffer.ptr();
-            painted_size = m_backup_bitmap_size.to_type<int>();
-            dpr = m_backup_bitmap_device_pixel_ratio;
-        }
-
-        if (!buffer)
+        auto const frame = backing_stores().displayed_frame();
+        if (!frame.has_value() || !frame->shared_image_buffer)
             return {};
 
-        auto bitmap = buffer->bitmap_if_present();
+        auto bitmap = frame->shared_image_buffer->bitmap_if_present();
         if (!bitmap || bitmap->width() <= 0 || bitmap->height() <= 0)
             return {};
+
+        Gfx::IntSize const painted_size = frame->size;
+        double const dpr = frame->device_pixel_ratio;
 
         int const copy_w = std::clamp(
             painted_size.width() > 0 ? painted_size.width() : bitmap->width(),
@@ -403,6 +368,20 @@ public:
     }
 
 private:
+    explicit RavelPageView(RavelWebViewItem& owner, Core::AnonymousBuffer theme, Gfx::IntSize initial_viewport, double initial_dpr)
+        : WebView::ViewImplementation(WebView::IsPrivate::No)
+        , m_owner(owner)
+        , m_theme(move(theme))
+        , m_viewport_size(initial_viewport)
+    {
+        m_device_pixel_ratio = initial_dpr > 0.0 ? initial_dpr : 1.0;
+    }
+
+    void did_change_state() override
+    {
+        m_owner.setCanGoBack(can_navigate_back());
+        m_owner.setCanGoForward(can_navigate_forward());
+    }
     Core::AnonymousBuffer system_theme() override
     {
         return m_theme;
@@ -514,7 +493,13 @@ void RavelWebViewItem::ensurePageView()
     int const init_w = width() >= 2.0 ? static_cast<int>(std::lround(width() * dpr)) : 1280;
     int const init_h = height() >= 2.0 ? static_cast<int>(std::lround(height() * dpr)) : 720;
 
-    m_pageView = make<RavelPageView>(*this, theme_or_error.release_value(), Gfx::IntSize(init_w, init_h), dpr);
+    auto page_view_or_error = RavelPageView::try_create(*this, theme_or_error.release_value(), Gfx::IntSize(init_w, init_h), dpr);
+    if (page_view_or_error.is_error()) {
+        std::cerr << "ravel-shell: failed to initialize Ladybird page view: "
+                  << page_view_or_error.error().string_literal().characters_without_null_termination() << '\n';
+        return;
+    }
+    m_pageView = page_view_or_error.release_value();
     RavelWebApplication::the().set_active_view(m_pageView.ptr());
 
     m_pageView->on_ready_to_paint = [this]() {
@@ -587,8 +572,8 @@ void RavelWebViewItem::ensurePageView()
         update();
     };
 
-    setCanGoBack(m_pageView->navigate_back_action().enabled());
-    setCanGoForward(m_pageView->navigate_forward_action().enabled());
+    setCanGoBack(m_pageView->can_navigate_back());
+    setCanGoForward(m_pageView->can_navigate_forward());
 
     if (!m_pendingHtml.isEmpty()) {
         auto html = m_pendingHtml;
@@ -639,7 +624,7 @@ void RavelWebViewItem::loadUrl(QString const& url)
         m_url = normalized;
         emit urlChanged();
     }
-    m_pageView->load(*parsed);
+    m_pageView->load_from_browser_ui(*parsed);
 }
 
 void RavelWebViewItem::loadHtml(QString const& html)

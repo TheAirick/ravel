@@ -39,8 +39,10 @@ inline AK::Utf16String utf16_string_from_qstring(QString const& value)
 
 inline QString qstring_from_utf16_view(AK::Utf16View const& value)
 {
-    if (value.has_ascii_storage())
-        return qstring_from_ak_string(value.bytes());
+    if (value.has_latin1_storage()) {
+        auto const latin1 = value.latin1_span();
+        return QString::fromLatin1(reinterpret_cast<char const*>(latin1.data()), static_cast<qsizetype>(latin1.size()));
+    }
     return QString::fromUtf16(value.utf16_span().data(), static_cast<qsizetype>(value.length_in_code_units()));
 }
 

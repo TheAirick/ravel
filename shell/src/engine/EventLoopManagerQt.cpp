@@ -194,9 +194,9 @@ void dispatch_unix_signal(int signal_number)
     }
 }
 
-void fire_timer(Core::EventReceiver& receiver)
+void fire_timer(Core::EventReceiver& receiver, u64 timer_generation)
 {
-    Core::TimerEvent event;
+    Core::TimerEvent event { timer_generation };
     receiver.dispatch_event(event);
 }
 
@@ -301,10 +301,6 @@ EventLoopManagerQt::~EventLoopManagerQt()
 {
     delete m_signal_socket_notifier;
     m_signal_socket_notifier = nullptr;
-    if (m_signal_socket_fds[0] >= 0)
-        ::close(m_signal_socket_fds[0]);
-    if (m_signal_socket_fds[1] >= 0)
-        ::close(m_signal_socket_fds[1]);
 }
 
 NonnullOwnPtr<Core::EventLoopImplementation> EventLoopManagerQt::make_implementation()
@@ -319,9 +315,9 @@ intptr_t EventLoopManagerQt::register_timer(Core::EventReceiver& object, AK::Dur
     timer->setInterval(AK::clamp_to<int>(interval.to_ceiled_milliseconds()));
     timer->setSingleShot(!should_reload);
     auto weak_object = object.make_weak_ptr();
-    QObject::connect(timer, &QTimer::timeout, [weak_object = move(weak_object)] {
+    QObject::connect(timer, &QTimer::timeout, [weak_object = move(weak_object), timer_generation = object.timer_generation()] {
         if (auto strong = weak_object.strong_ref())
-            fire_timer(*strong);
+            fire_timer(*strong, timer_generation);
     });
     timer->start();
     return bit_cast<intptr_t>(timer);
@@ -399,8 +395,8 @@ bool EventLoopManagerQt::event_target_received_event(Badge<EventLoopEventTarget>
 void EventLoopManagerQt::handle_signal(int signal_number)
 {
     auto& manager = static_cast<EventLoopManagerQt&>(Core::EventLoopManager::the());
-    if (manager.m_signal_socket_fds[1] >= 0) {
-        [[maybe_unused]] auto written = ::write(manager.m_signal_socket_fds[1], &signal_number, sizeof(signal_number));
+    if (manager.m_signal_sockets[1].is_valid()) {
+        [[maybe_unused]] auto written = ::write(manager.m_signal_sockets[1].native(), &signal_number, sizeof(signal_number));
     }
 }
 
@@ -440,14 +436,14 @@ void EventLoopManagerQt::install_main_loop_signal_notifier(Badge<EventLoopImplem
     if (m_signal_socket_notifier)
         return;
 
-    MUST(Core::System::socketpair(AF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0, m_signal_socket_fds));
-    m_signal_socket_notifier = new QSocketNotifier(m_signal_socket_fds[0], QSocketNotifier::Read);
+    m_signal_sockets = MUST(Core::System::socketpair(AF_LOCAL, SOCK_STREAM | SOCK_CLOEXEC, 0));
+    m_signal_socket_notifier = new QSocketNotifier(static_cast<qintptr>(m_signal_sockets[0].native()), QSocketNotifier::Read);
     QObject::connect(m_signal_socket_notifier, &QSocketNotifier::activated, [this] {
         int signal_number = 0;
         ssize_t nread = 0;
         do {
             errno = 0;
-            nread = ::read(m_signal_socket_fds[0], &signal_number, sizeof(signal_number));
+            nread = ::read(m_signal_sockets[0].native(), &signal_number, sizeof(signal_number));
             if (nread >= 0)
                 break;
         } while (errno == EINTR);

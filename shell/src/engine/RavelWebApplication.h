@@ -47,7 +47,7 @@ private:
     }
 
     Optional<WebView::ViewImplementation&> active_web_view() const override;
-    void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab) const override;
+    void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
     void open_url_in_new_window(URL::URL const&, WebView::IsPrivate) override;
 
     bool supports_clipboard_type(ClipboardType) const override;

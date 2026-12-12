@@ -23,7 +23,12 @@ namespace {
 
 bool has_required_helpers(ByteString const& dir)
 {
-    static constexpr AK::StringView required[] = {
+    static constexpr AK::StringView modern_required[] = {
+        "ladybird-render"sv,
+        "ladybird-net"sv,
+        "ladybird-gpu"sv,
+    };
+    static constexpr AK::StringView legacy_required[] = {
         "WebContent"sv,
         "RequestServer"sv,
         "Compositor"sv,
@@ -32,12 +37,16 @@ bool has_required_helpers(ByteString const& dir)
     if (!FileSystem::is_directory(dir))
         return false;
 
-    for (auto const helper : required) {
-        auto const candidate = LexicalPath::join(dir, helper).string();
-        if (::access(candidate.characters(), X_OK) != 0)
-            return false;
-    }
-    return true;
+    auto has_all = [&](auto const& names) {
+        for (auto const helper : names) {
+            auto const candidate = LexicalPath::join(dir, helper).string();
+            if (::access(candidate.characters(), X_OK) != 0)
+                return false;
+        }
+        return true;
+    };
+
+    return has_all(modern_required) || has_all(legacy_required);
 }
 
 }
@@ -71,7 +80,7 @@ ErrorOr<ByteString> RavelWebApplication::resolve_ladybird_libexec_dir()
     }
 
     return Error::from_string_literal(
-        "Unable to locate Ladybird helper binaries (WebContent, RequestServer, Compositor). "
+        "Unable to locate Ladybird helper binaries (ladybird-render/WebContent, ladybird-net/RequestServer, ladybird-gpu/Compositor). "
         "Set LADYBIRD_LIBEXEC_DIR or run inside 'nix develop'.");
 }
 
@@ -112,12 +121,12 @@ Optional<WebView::ViewImplementation&> RavelWebApplication::active_web_view() co
     return {};
 }
 
-void RavelWebApplication::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab) const
+void RavelWebApplication::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab, WebView::ViewImplementation const*) const
 {
     if (m_on_open_url)
         m_on_open_url(url);
     else if (m_active_view)
-        m_active_view->load(url);
+        m_active_view->load_from_browser_ui(url);
 }
 
 void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate)
@@ -125,7 +134,7 @@ void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::I
     if (m_on_open_url)
         m_on_open_url(url);
     else if (m_active_view)
-        m_active_view->load(url);
+        m_active_view->load_from_browser_ui(url);
 }
 
 bool RavelWebApplication::supports_clipboard_type(ClipboardType type) const

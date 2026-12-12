@@ -149,7 +149,7 @@ int run_headless_check(char const* argv0, QString const& rawUrl, int timeoutSeco
 
         timeout_timer->start();
         load_requested = true;
-        view->load(target_url);
+        view->load_from_browser_ui(target_url);
 
         auto exec_result = app->execute();
         if (!exec_result.is_error() && exit_code != 0)

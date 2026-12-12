@@ -1,10 +1,12 @@
 #pragma once
 
+#include <AK/Array.h>
 #include <AK/Badge.h>
 #include <AK/Function.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/kmalloc.h>
 #include <LibCore/EventLoopImplementation.h>
+#include <LibCore/Handle.h>
 
 #include <QEvent>
 #include <QObject>
@@ -54,7 +56,7 @@ private:
 
     NonnullOwnPtr<EventLoopEventTarget> m_main_thread_event_target;
     QSocketNotifier* m_signal_socket_notifier { nullptr };
-    int m_signal_socket_fds[2] = { -1, -1 };
+    Array<Core::SocketHandle, 2> m_signal_sockets;
 };
 
 class EventLoopImplementationQt final : public Core::EventLoopImplementation {
