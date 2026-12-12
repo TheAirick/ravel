@@ -6,7 +6,7 @@ use thiserror::Error;
 
 /// Top-level Ravel user configuration (`~/.config/ravel/config.toml`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct RavelConfig {
     pub chrome: ChromeConfig,
     pub workspaces: WorkspacesConfig,
@@ -65,7 +65,7 @@ impl RavelConfig {
 
 /// Browser chrome layout configuration.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct ChromeConfig {
     pub mode: ChromeMode,
     pub sidebar_position: SidebarPosition,
@@ -93,7 +93,7 @@ pub enum SidebarPosition {
 
 /// Workspace defaults.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct WorkspacesConfig {
     pub default_workspace: String,
 }
@@ -110,7 +110,7 @@ impl Default for WorkspacesConfig {
 ///
 /// Defaults strictly to `enabled = false` (no socket, no agent access, zero AI UI).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AutomationConfig {
     pub enabled: bool,
     pub default_trust: AutomationTrust,
@@ -242,5 +242,36 @@ mod tests {
         )
         .expect_err("must reject blank workspace name");
         assert!(matches!(err, ConfigError::Validation(_)));
+    }
+
+    #[test]
+    fn rejects_unknown_config_fields_and_typos() {
+        let typo_automation = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enable = true
+            "#,
+        )
+        .expect_err("must fail fast on typo 'enable' instead of 'enabled'");
+        assert!(matches!(typo_automation, ConfigError::Parse(_)));
+        assert!(typo_automation.to_string().contains("unknown field"));
+
+        let unknown_section = RavelConfig::from_toml_str(
+            r#"
+            [automations]
+            enabled = true
+            "#,
+        )
+        .expect_err("must reject unknown top-level section");
+        assert!(matches!(unknown_section, ConfigError::Parse(_)));
+
+        let typo_chrome = RavelConfig::from_toml_str(
+            r#"
+            [chrome]
+            sidebar = "left"
+            "#,
+        )
+        .expect_err("must reject unknown chrome field");
+        assert!(matches!(typo_chrome, ConfigError::Parse(_)));
     }
 }

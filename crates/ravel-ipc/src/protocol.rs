@@ -1,8 +1,12 @@
 use serde::{Deserialize, Serialize};
+use std::io::{self, BufRead, Read, Write};
 use thiserror::Error;
 
 /// Current wire protocol version for local Ravel IPC envelopes.
 pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Maximum permitted size in bytes for a single NDJSON request or response line (16 MiB).
+pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 /// Versioned request envelope sent from clients (such as `ravel`) to `raveld`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,6 +71,38 @@ impl ResponseEnvelope {
             },
         }
     }
+
+    /// Validates that the response envelope uses the supported protocol version.
+    pub fn validate_version(&self) -> Result<(), ProtocolVersionError> {
+        if self.version == PROTOCOL_VERSION {
+            Ok(())
+        } else {
+            Err(ProtocolVersionError {
+                expected: PROTOCOL_VERSION,
+                found: self.version,
+            })
+        }
+    }
+}
+
+/// Tab execution mode for `open`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabMode {
+    #[default]
+    Offscreen,
+    Visible,
+}
+
+impl TabMode {
+    /// Returns the lowercase wire representation (`"offscreen"` or `"visible"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Offscreen => "offscreen",
+            Self::Visible => "visible",
+        }
+    }
 }
 
 /// Supported commands over the local Ravel Unix socket.
@@ -78,16 +114,18 @@ pub enum Command {
     Open(OpenRequest),
     Read(ReadRequest),
     Snapshot(SnapshotRequest),
+    ListTabs,
+    CloseTab(CloseTabRequest),
 }
 
 /// Parameters for opening a URL in a workspace/tab.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenRequest {
     pub url: String,
+    #[serde(default)]
+    pub mode: TabMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace: Option<String>,
-    #[serde(default)]
-    pub new_tab: bool,
 }
 
 /// Output format for the `read` command.
@@ -99,22 +137,36 @@ pub enum ReadFormat {
     Text,
 }
 
-/// Parameters for reading content from a live tab.
+/// Parameters for reading clean Markdown/text from an open tab or URL.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_chars: Option<usize>,
     #[serde(default)]
     pub format: ReadFormat,
 }
 
-/// Parameters for capturing an accessibility snapshot from a live tab.
+/// Parameters for capturing a DOM/accessibility snapshot from an open tab or URL.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SnapshotRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_elements: Option<usize>,
     #[serde(default)]
     pub interactive_only: bool,
+}
+
+/// Parameters for closing a tracked tab.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloseTabRequest {
+    pub tab_id: String,
 }
 
 /// Outcome body of a [`ResponseEnvelope`].
@@ -125,62 +177,108 @@ pub enum ResponseResult {
     Error { code: ErrorCode, message: String },
 }
 
+/// Summary of an active tab tracked by `raveld`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabInfo {
+    pub tab_id: String,
+    pub url: String,
+    pub title: String,
+    pub mode: TabMode,
+    pub workspace: String,
+}
+
 /// Structured success payloads returned by `raveld`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponsePayload {
     Pong {
+        ok: bool,
+        version: String,
         protocol_version: u32,
-        daemon_version: String,
+        daemon_pid: u32,
+        socket_path: String,
+        automation_enabled: bool,
+        active_tabs: usize,
+        shell_connected: bool,
     },
     Status {
-        running: bool,
-        automation_enabled: bool,
+        ok: bool,
+        version: String,
+        protocol_version: u32,
+        daemon_pid: u32,
         socket_path: String,
-        active_workspace: String,
-        open_tabs: usize,
+        automation_enabled: bool,
+        active_tabs: usize,
+        shell_connected: bool,
+        default_workspace: String,
     },
     Opened {
         tab_id: String,
         url: String,
+        title: String,
+        mode: TabMode,
         workspace: String,
     },
     Read {
-        tab_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab_id: Option<String>,
         url: String,
         title: String,
-        format: ReadFormat,
-        content: String,
+        markdown: String,
+        #[serde(default)]
+        truncated: bool,
     },
     Snapshot {
-        tab_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tab_id: Option<String>,
         url: String,
-        nodes: Vec<SnapshotNode>,
+        title: String,
+        elements: Vec<SnapshotElement>,
+        #[serde(default)]
+        truncated: bool,
+    },
+    Tabs {
+        tabs: Vec<TabInfo>,
+    },
+    Closed {
+        tab_id: String,
     },
 }
 
-/// Single node in an accessibility snapshot returned by `snapshot`.
+/// Single interactive or structural element in a snapshot returned by `snapshot`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SnapshotNode {
+pub struct SnapshotElement {
+    #[serde(rename = "ref")]
     pub ref_id: String,
     pub role: String,
+    pub tag: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub href: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
     pub interactive: bool,
 }
+
+/// Backwards-compatible alias for [`SnapshotElement`].
+pub type SnapshotNode = SnapshotElement;
 
 /// Machine-readable error codes returned by `raveld`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     AutomationDisabled,
-    UnsupportedProtocolVersion,
+    InvalidUrl,
+    TabNotFound,
+    EngineError,
+    Timeout,
+    ProtocolMismatch,
     InvalidRequest,
-    NotImplemented,
-    NotFound,
+    FrameTooLarge,
     Internal,
 }
 
-/// Error returned when a request envelope carries an unsupported protocol version.
+/// Error returned when a request or response envelope carries an unsupported protocol version.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("unsupported IPC protocol version {found} (expected {expected})")]
 pub struct ProtocolVersionError {
@@ -188,9 +286,190 @@ pub struct ProtocolVersionError {
     pub found: u32,
 }
 
+/// Errors encountered when reading or writing bounded NDJSON frames.
+#[derive(Debug, Error)]
+pub enum FrameError {
+    #[error("IPC frame exceeded maximum allowed size of {limit} bytes")]
+    TooLarge { limit: usize },
+    #[error("IPC frame is not valid UTF-8: {0}")]
+    InvalidUtf8(#[from] std::string::FromUtf8Error),
+    #[error("IPC JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("IPC I/O error: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// Reads a single newline-delimited frame bounded by `max_bytes` (excluding the
+/// trailing newline). Returns `Ok(None)` on clean EOF before any bytes are read.
+pub fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, FrameError> {
+    let mut buf = Vec::new();
+    let limit = max_bytes.saturating_add(1) as u64;
+    let bytes_read = reader.take(limit).read_until(b'\n', &mut buf)?;
+    if bytes_read == 0 {
+        return Ok(None);
+    }
+
+    let ended_with_newline = buf.last() == Some(&b'\n');
+    if ended_with_newline {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+        if buf.len() > max_bytes {
+            return Err(FrameError::TooLarge { limit: max_bytes });
+        }
+    } else if buf.len() > max_bytes {
+        return Err(FrameError::TooLarge { limit: max_bytes });
+    }
+
+    let line = String::from_utf8(buf)?;
+    Ok(Some(line))
+}
+
+/// Serializes `value` as a single-line NDJSON frame, enforcing `max_bytes`, and flushes.
+pub fn write_ndjson_frame<W: Write, T: Serialize>(
+    writer: &mut W,
+    value: &T,
+    max_bytes: usize,
+) -> Result<(), FrameError> {
+    let payload = serde_json::to_vec(value)?;
+    if payload.len() > max_bytes {
+        return Err(FrameError::TooLarge { limit: max_bytes });
+    }
+    writer.write_all(&payload)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    Ok(())
+}
+
+/// Errors returned when validating a user-supplied URL.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("invalid URL '{url}': {reason}")]
+pub struct UrlValidationError {
+    pub url: String,
+    pub reason: String,
+}
+
+/// Validates and normalizes a URL accepted by Ravel CLI and `raveld`.
+///
+/// Accepts `http://`, `https://`, `data:`, `file://`, `about:`, as well as bare
+/// hostnames such as `example.com` or `localhost:8080`. Rejects empty input,
+/// control characters, whitespace-only or malformed URLs, and unsupported schemes
+/// such as `javascript:`.
+pub fn validate_url(raw: &str) -> Result<String, UrlValidationError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(UrlValidationError {
+            url: raw.to_owned(),
+            reason: "expected a non-empty URL".to_owned(),
+        });
+    }
+
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err(UrlValidationError {
+            url: raw.to_owned(),
+            reason: "URL must not contain control characters".to_owned(),
+        });
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+
+    if lower.starts_with("javascript:") || lower.starts_with("vbscript:") {
+        return Err(UrlValidationError {
+            url: raw.to_owned(),
+            reason: "unsupported URL scheme".to_owned(),
+        });
+    }
+
+    if lower.starts_with("data:") {
+        if !trimmed[5..].contains(',') {
+            return Err(UrlValidationError {
+                url: raw.to_owned(),
+                reason: "data: URL must include a comma separating metadata and payload".to_owned(),
+            });
+        }
+        return Ok(trimmed.to_owned());
+    }
+
+    if lower.starts_with("about:") {
+        if trimmed.len() <= 6 || trimmed.chars().any(char::is_whitespace) {
+            return Err(UrlValidationError {
+                url: raw.to_owned(),
+                reason: "about: URL must specify a non-empty target without spaces".to_owned(),
+            });
+        }
+        return Ok(trimmed.to_owned());
+    }
+
+    if lower.starts_with("file://") {
+        let rest = &trimmed[7..];
+        if rest.is_empty() {
+            return Err(UrlValidationError {
+                url: raw.to_owned(),
+                reason: "file:// URL must include a path".to_owned(),
+            });
+        }
+        return Ok(trimmed.to_owned());
+    }
+
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        let scheme_end = trimmed.find("://").unwrap_or(0) + 3;
+        let rest = &trimmed[scheme_end..];
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if host.is_empty() || trimmed.chars().any(char::is_whitespace) {
+            return Err(UrlValidationError {
+                url: raw.to_owned(),
+                reason: "expected a valid host without spaces".to_owned(),
+            });
+        }
+        return Ok(trimmed.to_owned());
+    }
+
+    if trimmed.contains("://") {
+        return Err(UrlValidationError {
+            url: raw.to_owned(),
+            reason: "only http://, https://, data:, file://, and about: URLs are supported"
+                .to_owned(),
+        });
+    }
+
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(UrlValidationError {
+            url: raw.to_owned(),
+            reason: "URL must not contain spaces".to_owned(),
+        });
+    }
+
+    // Bare host / localhost ergonomics (matches shell/src/engine/StringUtils.h).
+    let host_part = trimmed.split(['/', '?', '#']).next().unwrap_or("");
+    let host_only = host_part
+        .split_once(':')
+        .map_or(host_part, |(host, _)| host);
+    if host_only.eq_ignore_ascii_case("localhost")
+        || host_only == "127.0.0.1"
+        || host_part.starts_with("[::1]")
+    {
+        return Ok(format!("http://{trimmed}"));
+    }
+
+    if host_only.contains('.') && !host_only.starts_with('.') && !host_only.ends_with('.') {
+        return Ok(format!("https://{trimmed}"));
+    }
+
+    Err(UrlValidationError {
+        url: raw.to_owned(),
+        reason: "expected a valid http://, https://, data:, file://, about:, or hostname URL"
+            .to_owned(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Cursor;
 
     #[test]
     fn round_trips_request_envelopes() {
@@ -201,14 +480,16 @@ mod tests {
                 3,
                 Command::Open(OpenRequest {
                     url: "https://ravelbrowser.com".to_owned(),
+                    mode: TabMode::Offscreen,
                     workspace: Some("Work".to_owned()),
-                    new_tab: true,
                 }),
             ),
             RequestEnvelope::new(
                 4,
                 Command::Read(ReadRequest {
-                    tab_id: Some("tab-1".to_owned()),
+                    tab_id: Some("tab_1".to_owned()),
+                    url: None,
+                    max_chars: Some(4096),
                     format: ReadFormat::Markdown,
                 }),
             ),
@@ -216,7 +497,16 @@ mod tests {
                 5,
                 Command::Snapshot(SnapshotRequest {
                     tab_id: None,
+                    url: Some("https://example.com".to_owned()),
+                    max_elements: Some(50),
                     interactive_only: true,
+                }),
+            ),
+            RequestEnvelope::new(6, Command::ListTabs),
+            RequestEnvelope::new(
+                7,
+                Command::CloseTab(CloseTabRequest {
+                    tab_id: "tab_1".to_owned(),
                 }),
             ),
         ];
@@ -243,15 +533,27 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_response_envelopes() {
+    fn round_trips_response_envelopes_and_snapshot_ref_field() {
         let ok = ResponseEnvelope::ok(
             1,
-            ResponsePayload::Pong {
-                protocol_version: PROTOCOL_VERSION,
-                daemon_version: "0.1.0".to_owned(),
+            ResponsePayload::Snapshot {
+                tab_id: Some("tab_1".to_owned()),
+                url: "https://example.com/".to_owned(),
+                title: "Example".to_owned(),
+                elements: vec![SnapshotElement {
+                    ref_id: "@e1".to_owned(),
+                    role: "link".to_owned(),
+                    tag: "a".to_owned(),
+                    name: "Docs".to_owned(),
+                    href: Some("https://example.com/docs".to_owned()),
+                    value: None,
+                    interactive: true,
+                }],
+                truncated: false,
             },
         );
         let ok_json = serde_json::to_string(&ok).expect("serialize ok response");
+        assert!(ok_json.contains("\"ref\":\"@e1\""));
         let ok_decoded: ResponseEnvelope =
             serde_json::from_str(&ok_json).expect("deserialize ok response");
         assert_eq!(ok, ok_decoded);
@@ -262,8 +564,62 @@ mod tests {
             "automation is disabled in config",
         );
         let err_json = serde_json::to_string(&err).expect("serialize err response");
+        assert!(err_json.contains("\"automation_disabled\""));
         let err_decoded: ResponseEnvelope =
             serde_json::from_str(&err_json).expect("deserialize err response");
         assert_eq!(err, err_decoded);
+    }
+
+    #[test]
+    fn bounded_ndjson_reader_rejects_oversized_frames() {
+        let huge = format!("{}\n", "x".repeat(65));
+        let mut cursor = Cursor::new(huge.as_bytes());
+        let err = read_bounded_line(&mut cursor, 64).expect_err("must reject oversized frame");
+        assert!(matches!(err, FrameError::TooLarge { limit: 64 }));
+
+        let exact = format!("{}\n", "a".repeat(64));
+        let mut cursor = Cursor::new(exact.as_bytes());
+        let line = read_bounded_line(&mut cursor, 64)
+            .expect("exact limit should succeed")
+            .expect("non-empty line");
+        assert_eq!(line.len(), 64);
+
+        let eof = read_bounded_line(&mut cursor, 64).expect("clean EOF");
+        assert!(eof.is_none());
+    }
+
+    #[test]
+    fn validates_and_normalizes_urls() {
+        assert_eq!(
+            validate_url("https://example.com").unwrap(),
+            "https://example.com"
+        );
+        assert_eq!(
+            validate_url("localhost:8080/health").unwrap(),
+            "http://localhost:8080/health"
+        );
+        assert_eq!(
+            validate_url("example.com/docs").unwrap(),
+            "https://example.com/docs"
+        );
+        assert_eq!(
+            validate_url("data:text/html,<h1>Hi</h1>").unwrap(),
+            "data:text/html,<h1>Hi</h1>"
+        );
+        assert_eq!(validate_url("about:blank").unwrap(), "about:blank");
+
+        for bad in [
+            "",
+            "   ",
+            "javascript:alert(1)",
+            "http://",
+            "://missing",
+            "not a url",
+            "data:text/html",
+            "ftp://example.com",
+            "https://example.com/\nnewline",
+        ] {
+            assert!(validate_url(bad).is_err(), "expected error for '{bad}'");
+        }
     }
 }

@@ -247,6 +247,7 @@ dependencies = [
 name = "ravel-ipc"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "tempfile",
@@ -259,7 +260,10 @@ name = "raveld"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "libc",
  "ravel-ipc",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror",
 ]
