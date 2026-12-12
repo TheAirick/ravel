@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BackingStoreRelease.h"
+#include "DmaBufTextureImporter.h"
 
 #include <AK/Function.h>
 #include <AK/NonnullRefPtr.h>
@@ -20,6 +21,8 @@
 #include <QString>
 
 #include <atomic>
+#include <memory>
+#include <mutex>
 
 namespace Ravel {
 
@@ -41,6 +44,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QString presentationMode READ presentationMode NOTIFY presentationModeChanged)
     Q_PROPERTY(bool overlayCovered READ overlayCovered WRITE setOverlayCovered NOTIFY overlayCoveredChanged)
     Q_PROPERTY(bool viewportLocked READ viewportLocked WRITE setViewportLocked NOTIFY viewportLockedChanged)
+    Q_PROPERTY(qreal cornerRadius READ cornerRadius WRITE setCornerRadius NOTIFY cornerRadiusChanged)
     Q_PROPERTY(QString faviconSource READ faviconSource NOTIFY faviconSourceChanged)
     Q_PROPERTY(QColor themeColor READ themeColor NOTIFY themeColorChanged)
     Q_PROPERTY(QString initialUrl READ initialUrl WRITE setInitialUrl NOTIFY initialUrlChanged)
@@ -68,6 +72,10 @@ public:
     void setOverlayCovered(bool covered);
     bool viewportLocked() const { return m_viewportLocked; }
     void setViewportLocked(bool locked);
+    qreal cornerRadius() const { return m_cornerRadius; }
+    void setCornerRadius(qreal radius);
+    u64 qtDmaBufImportCount() const;
+    u64 qtDmaBufCacheHitCount() const;
     QString faviconSource() const { return m_faviconSource; }
     QColor themeColor() const { return m_themeColor; }
     int tabId() const { return m_tabId; }
@@ -111,6 +119,7 @@ signals:
     void presentationModeChanged();
     void overlayCoveredChanged();
     void viewportLockedChanged();
+    void cornerRadiusChanged();
     void faviconSourceChanged();
     void themeColorChanged();
     void initialUrlChanged();
@@ -146,7 +155,9 @@ private:
     void destroyWaylandPageSurface();
     void hideWaylandPageSurface();
     void syncHoverOverlay();
+    void fallbackFromQtDmaBuf(QString const& reason);
     void fallbackFromWaylandSurface(char const* reason);
+    void releaseCompletedQtDmaBufStores(Vector<BackingStoreId> const& completed);
     void releaseRetiredBackingStoresNoLongerPainted();
     void releaseAllRetiredBackingStores();
     void presentCurrentFrame(bool hasNewContent);
@@ -176,13 +187,37 @@ private:
         NonnullRefPtr<BackingStoreRelease> release;
     };
 
+    struct PendingQtDmaBufFrame {
+        Gfx::SharedImageBuffer const* shared_image_buffer { nullptr };
+        u64 page_id { 0 };
+        u64 compositor_context_id { 0 };
+        i32 bitmap_id { -1 };
+        u64 device { 0 };
+        u64 inode { 0 };
+        int buf_w { 0 };
+        int buf_h { 0 };
+        int frame_w { 0 };
+        int frame_h { 0 };
+        u32 drm_format { 0 };
+        u64 modifier { 0 };
+        double dpr { 1.0 };
+        bool valid { false };
+    };
+
     OwnPtr<RavelPageView> m_pageView;
     OwnPtr<WaylandPageSurface> m_pageSurface;
     Vector<PendingBackingStoreRelease> m_backingStoresWaitingForRelease;
     Vector<RetiredBackingStore> m_retiredBackingStores;
+    PendingQtDmaBufFrame m_pendingQtDmaBufFrame;
+    std::shared_ptr<QtDmaBufLeaseTracker> m_qtDmaBufLeaseTracker;
+    std::mutex m_renderImporterMutex;
+    std::weak_ptr<DmaBufTextureImporter> m_renderImporter;
+    bool m_qtDmaBufEnabled { false };
+    bool m_qtDmaBufFailed { false };
     bool m_waylandSurfaceFailed { false };
     bool m_waylandPendingNewContent { false };
     bool m_overlayCovered { false };
+    qreal m_cornerRadius { 0.0 };
     u64 m_synchronizedCommitCount { 0 };
     QPoint m_lastSyncedSceneOrigin;
     std::atomic<bool> m_waylandDmaBufActive { false };
@@ -226,6 +261,8 @@ private:
     QMetaObject::Connection m_screenChangedConnection;
     QMetaObject::Connection m_windowVisibleConnection;
     QMetaObject::Connection m_beforeSynchronizingConnection;
+    QMetaObject::Connection m_afterRenderingConnection;
+    QMetaObject::Connection m_renderFrameSwappedConnection;
     QMetaObject::Connection m_frameSwappedConnection;
 };
 

@@ -12,22 +12,36 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick ShaderTools)
 find_package(Qt6 QUIET COMPONENTS WaylandClient)
 find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
 
 set(RAVEL_HAS_WAYLAND_DMABUF FALSE)
+set(RAVEL_HAS_EGL_DMABUF FALSE)
 set(RAVEL_HAS_WAYLAND_CLIENT FALSE)
 set(RAVEL_HAS_EXT_BACKGROUND_EFFECT FALSE)
 set(RAVEL_WAYLAND_PROTOCOL_SOURCES "")
 set(RAVEL_WAYLAND_LINK_LIBS "")
+set(RAVEL_EGL_LINK_LIBS "")
 
 if(PkgConfig_FOUND)
     pkg_check_modules(WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
     pkg_check_modules(WAYLAND_PROTOCOLS QUIET wayland-protocols)
     pkg_check_modules(WAYLAND_SCANNER QUIET wayland-scanner)
     pkg_check_modules(LIBDRM QUIET IMPORTED_TARGET libdrm)
+    pkg_check_modules(EGL QUIET IMPORTED_TARGET egl)
+    pkg_check_modules(OPENGL QUIET IMPORTED_TARGET gl)
+
+    if(EGL_FOUND AND OPENGL_FOUND AND LIBDRM_FOUND)
+        set(RAVEL_HAS_EGL_DMABUF TRUE)
+        list(APPEND RAVEL_EGL_LINK_LIBS
+            PkgConfig::EGL
+            PkgConfig::OPENGL
+            PkgConfig::LIBDRM
+        )
+        message(STATUS "Ravel: zero-copy EGL dma-buf Qt Quick texture import enabled")
+    endif()
 
     if(WAYLAND_CLIENT_FOUND)
         set(RAVEL_HAS_WAYLAND_CLIENT TRUE)
@@ -132,6 +146,17 @@ qt_standard_project_setup(REQUIRES 6.8)
 
 include(RavelLadybird)
 
+qt_add_library(ravel-shaders STATIC)
+qt6_add_shaders(ravel-shaders "ravel_shaders"
+    BATCHABLE
+    PREFIX "/ravel"
+    GLSL "300es,150,120"
+    FILES
+        shaders/rounded_webview.vert
+        shaders/rounded_webview.frag
+)
+target_link_libraries(ravel-shaders PRIVATE Qt6::Core Qt6::Gui Qt6::Quick)
+
 set_source_files_properties(qml/Theme.qml
     PROPERTIES
         QT_QML_SINGLETON_TYPE TRUE
@@ -167,6 +192,8 @@ endforeach()
 qt_add_executable(ravel-shell
     src/main.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/DmaBufTextureImporter.h
+    src/engine/DmaBufTextureImporter.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/GlassBridge.h
@@ -177,6 +204,8 @@ qt_add_executable(ravel-shell
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
+    src/engine/RoundedWebViewNode.h
+    src/engine/RoundedWebViewNode.cpp
     src/engine/StringUtils.h
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
@@ -229,7 +258,9 @@ target_link_libraries(ravel-shell PRIVATE
     Qt6::Qml
     Qt6::Quick
     Ravel::Ladybird
+    ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
+    ${RAVEL_EGL_LINK_LIBS}
 )
 
 if(Qt6WaylandClient_FOUND)
@@ -242,6 +273,10 @@ endif()
 
 if(RAVEL_HAS_WAYLAND_DMABUF)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EGL_DMABUF)
+    target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_EGL_DMABUF=1)
 endif()
 
 if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
@@ -276,6 +311,8 @@ add_executable(ravel-presentation-tests
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/DmaBufTextureImporter.h
+    src/engine/DmaBufTextureImporter.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/GlassBridge.h
@@ -286,6 +323,8 @@ add_executable(ravel-presentation-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/RoundedWebViewNode.h
+    src/engine/RoundedWebViewNode.cpp
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
@@ -320,7 +359,9 @@ target_link_libraries(ravel-presentation-tests PRIVATE
     Qt6::Qml
     Qt6::Quick
     Ravel::Ladybird
+    ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
+    ${RAVEL_EGL_LINK_LIBS}
 )
 
 if(Qt6WaylandClient_FOUND)
@@ -335,6 +376,10 @@ if(RAVEL_HAS_WAYLAND_DMABUF)
     target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
 endif()
 
+if(RAVEL_HAS_EGL_DMABUF)
+    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
+endif()
+
 if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
 endif()
@@ -346,6 +391,8 @@ add_executable(ravel-tabmodel-tests
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
     src/engine/BackingStoreRelease.h
+    src/engine/DmaBufTextureImporter.h
+    src/engine/DmaBufTextureImporter.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/GlassBridge.h
@@ -356,6 +403,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/engine/RoundedWebViewNode.h
+    src/engine/RoundedWebViewNode.cpp
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
@@ -390,7 +439,9 @@ target_link_libraries(ravel-tabmodel-tests PRIVATE
     Qt6::Qml
     Qt6::Quick
     Ravel::Ladybird
+    ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
+    ${RAVEL_EGL_LINK_LIBS}
 )
 
 if(Qt6WaylandClient_FOUND)
@@ -403,6 +454,10 @@ endif()
 
 if(RAVEL_HAS_WAYLAND_DMABUF)
     target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EGL_DMABUF)
+    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
 endif()
 
 if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)

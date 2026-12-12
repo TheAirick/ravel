@@ -453,6 +453,12 @@ EOF
               if [ -d /run/opengl-driver/lib/dri ] && [ -z "''${LIBVA_DRIVERS_PATH:-}" ]; then
                 export LIBVA_DRIVERS_PATH="/run/opengl-driver/lib/dri"
               fi
+              if [ -d /run/opengl-driver/share/glvnd/egl_vendor.d ] && [ -z "''${__EGL_VENDOR_LIBRARY_DIRS:-}" ]; then
+                export __EGL_VENDOR_LIBRARY_DIRS="/run/opengl-driver/share/glvnd/egl_vendor.d"
+              fi
+              if [ -d /run/opengl-driver/share/egl/egl_external_platform.d ] && [ -z "''${__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS:-}" ]; then
+                export __EGL_EXTERNAL_PLATFORM_CONFIG_DIRS="/run/opengl-driver/share/egl/egl_external_platform.d"
+              fi
             '';
           };
         }

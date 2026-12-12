@@ -2,6 +2,7 @@
 
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
+#include "RoundedWebViewNode.h"
 #include "StringUtils.h"
 #include "WaylandGpu.h"
 #include "WaylandPageSurface.h"
@@ -31,7 +32,10 @@
 #include <QKeyEvent>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QOpenGLContext>
+#include <QPointer>
 #include <QQuickWindow>
+#include <QSGRendererInterface>
 #include <QSGSimpleRectNode>
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
@@ -303,6 +307,65 @@ Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
     }
     return Web::ScrollGesturePhase::None;
 }
+
+class RavelWebViewRootNode final : public QSGNode {
+public:
+    explicit RavelWebViewRootNode(std::shared_ptr<QtDmaBufLeaseTracker> leaseTracker)
+        : m_leaseTracker(std::move(leaseTracker))
+    {
+    }
+
+    ~RavelWebViewRootNode() override
+    {
+        if (roundedNode && !roundedNode->ownsTexture())
+            roundedNode->setTexture(nullptr, false);
+        if (importer) {
+            importer->destroy_all_resources();
+            importer.reset();
+        }
+    }
+
+    std::shared_ptr<DmaBufTextureImporter> ensureImporter()
+    {
+        if (!importer)
+            importer = std::make_shared<DmaBufTextureImporter>(m_leaseTracker);
+        return importer;
+    }
+
+    void clearRoundedNode()
+    {
+        if (!roundedNode)
+            return;
+        if (!roundedNode->ownsTexture())
+            roundedNode->setTexture(nullptr, false);
+        removeChildNode(roundedNode);
+        delete roundedNode;
+        roundedNode = nullptr;
+    }
+
+    void clearSoftwareNodes()
+    {
+        if (softwareTexNode) {
+            if (softwareBgNode)
+                softwareBgNode->removeChildNode(softwareTexNode);
+            else
+                removeChildNode(softwareTexNode);
+            delete softwareTexNode;
+            softwareTexNode = nullptr;
+        }
+        if (softwareBgNode) {
+            removeChildNode(softwareBgNode);
+            delete softwareBgNode;
+            softwareBgNode = nullptr;
+        }
+    }
+
+    std::shared_ptr<QtDmaBufLeaseTracker> m_leaseTracker;
+    std::shared_ptr<DmaBufTextureImporter> importer;
+    RoundedWebViewNode* roundedNode { nullptr };
+    QSGSimpleRectNode* softwareBgNode { nullptr };
+    QSGSimpleTextureNode* softwareTexNode { nullptr };
+};
 
 }
 
@@ -627,9 +690,29 @@ void RavelWebViewItem::setViewportLocked(bool locked)
     if (!m_viewportLocked && m_viewportSyncDeferred) {
         m_viewportSyncDeferred = false;
         syncViewportGeometry();
-        if (m_pageSurface && m_pageSurface->is_showing())
+        if ((m_pageSurface && m_pageSurface->is_showing()) || m_presentationMode == QStringLiteral("qt-dmabuf"))
             presentCurrentFrame(false);
     }
+}
+
+void RavelWebViewItem::setCornerRadius(qreal radius)
+{
+    qreal const clamped = std::max<qreal>(0.0, radius);
+    if (std::abs(m_cornerRadius - clamped) < 0.001)
+        return;
+    m_cornerRadius = clamped;
+    emit cornerRadiusChanged();
+    update();
+}
+
+u64 RavelWebViewItem::qtDmaBufImportCount() const
+{
+    return m_qtDmaBufLeaseTracker ? m_qtDmaBufLeaseTracker->import_count.load(std::memory_order_relaxed) : 0;
+}
+
+u64 RavelWebViewItem::qtDmaBufCacheHitCount() const
+{
+    return m_qtDmaBufLeaseTracker ? m_qtDmaBufLeaseTracker->cache_hit_count.load(std::memory_order_relaxed) : 0;
 }
 
 void RavelWebViewItem::syncViewportToSize(qreal logicalWidth, qreal logicalHeight)
@@ -664,6 +747,7 @@ void RavelWebViewItem::updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitm
 
 RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     : QQuickItem(parent)
+    , m_qtDmaBufLeaseTracker(std::make_shared<QtDmaBufLeaseTracker>())
 {
     setFlag(QQuickItem::ItemHasContents, true);
     setFlag(QQuickItem::ItemAcceptsInputMethod, true);
@@ -726,11 +810,26 @@ void RavelWebViewItem::shutdown()
         QObject::disconnect(m_beforeSynchronizingConnection);
         m_beforeSynchronizingConnection = {};
     }
+    if (m_afterRenderingConnection) {
+        QObject::disconnect(m_afterRenderingConnection);
+        m_afterRenderingConnection = {};
+    }
+    if (m_renderFrameSwappedConnection) {
+        QObject::disconnect(m_renderFrameSwappedConnection);
+        m_renderFrameSwappedConnection = {};
+    }
     if (m_frameSwappedConnection) {
         QObject::disconnect(m_frameSwappedConnection);
         m_frameSwappedConnection = {};
     }
     m_overlayUrl.clear();
+    m_pendingQtDmaBufFrame = {};
+    if (m_qtDmaBufLeaseTracker)
+        m_qtDmaBufLeaseTracker->clear_pending_store();
+    {
+        std::lock_guard<std::mutex> lock(m_renderImporterMutex);
+        m_renderImporter.reset();
+    }
 
     destroyWaylandPageSurface();
     releaseAllRetiredBackingStores();
@@ -767,6 +866,11 @@ void RavelWebViewItem::setOverlayCovered(bool covered)
         return;
     m_overlayCovered = covered;
     emit overlayCoveredChanged();
+
+    // In qt-dmabuf mode, Qt Quick composites QML overlays natively above the web canvas
+    // with zero GPU<->CPU readback or subsurface toggling.
+    if (m_qtDmaBufEnabled && !m_qtDmaBufFailed)
+        return;
 
     // Always hide the Wayland subsurface immediately when covered, even if displayed_frame()
     // is currently empty.
@@ -1036,6 +1140,72 @@ void RavelWebViewItem::syncHoverOverlay()
     }
 }
 
+void RavelWebViewItem::fallbackFromQtDmaBuf(QString const& reason)
+{
+    if (m_qtDmaBufFailed)
+        return;
+    m_qtDmaBufFailed = true;
+    m_qtDmaBufEnabled = false;
+    m_pendingQtDmaBufFrame = {};
+    if (m_qtDmaBufLeaseTracker)
+        m_qtDmaBufLeaseTracker->clear_pending_store();
+
+    if (debug_graphics_enabled()) {
+        std::cerr << "ravel-shell: qt-dmabuf EGL import unavailable ("
+                  << reason.toStdString()
+                  << "), falling back to wayland-dmabuf / qsg-texture\n";
+    }
+
+    // Release any pending backing store leases no longer held by the render thread.
+    for (size_t i = m_backingStoresWaitingForRelease.size(); i-- > 0;) {
+        auto const& entry = m_backingStoresWaitingForRelease[i];
+        bool const stillHeld = (m_qtDmaBufLeaseTracker && m_qtDmaBufLeaseTracker->holds(entry.page_id, entry.bitmap_id))
+            || (m_pageSurface && m_pageSurface->holds_backing_store(entry.page_id, entry.bitmap_id));
+        if (stillHeld)
+            continue;
+        auto taken = m_backingStoresWaitingForRelease.take(i);
+        if (m_pageView && m_pageView->current_page_id() == taken.page_id) {
+            m_pageView->release_backing_store_now(taken.bitmap_id);
+        } else if (WebView::Application::is_initialized() && taken.compositor_context_id != 0) {
+            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
+                Web::CompositorContextId { taken.compositor_context_id }, taken.bitmap_id);
+        }
+    }
+
+    initWaylandPageSurface();
+    if (!m_pageSurface || m_waylandSurfaceFailed || m_overlayCovered) {
+        if (m_pageView)
+            m_pageView->set_presents_from_cpu_memory(true);
+        if ((!m_pageSurface || m_waylandSurfaceFailed) && WebView::Application::is_initialized())
+            RavelWebApplication::the().notify_compositor_gpu_presentation_unavailable();
+    }
+
+    presentCurrentFrame(true);
+    update();
+}
+
+void RavelWebViewItem::releaseCompletedQtDmaBufStores(Vector<BackingStoreId> const& completed)
+{
+    for (auto const& id : completed) {
+        if (m_qtDmaBufLeaseTracker && m_qtDmaBufLeaseTracker->holds(id.page_id, id.bitmap_id))
+            continue;
+        if (m_pageSurface && m_pageSurface->holds_backing_store(id.page_id, id.bitmap_id))
+            continue;
+        auto index = m_backingStoresWaitingForRelease.find_first_index_if([&](auto const& entry) {
+            return entry.page_id == id.page_id && entry.bitmap_id == id.bitmap_id;
+        });
+        if (!index.has_value())
+            continue;
+        auto entry = m_backingStoresWaitingForRelease.take(*index);
+        if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
+            m_pageView->release_backing_store_now(entry.bitmap_id);
+        } else if (WebView::Application::is_initialized() && entry.compositor_context_id != 0) {
+            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
+                Web::CompositorContextId { entry.compositor_context_id }, entry.bitmap_id);
+        }
+    }
+}
+
 void RavelWebViewItem::fallbackFromWaylandSurface(char const* reason)
 {
     if (m_waylandSurfaceFailed)
@@ -1083,7 +1253,9 @@ bool RavelWebViewItem::deferBackingStoreReleaseIfHeld(u64 pageId, u64 compositor
             return true;
     }
 
-    if (!m_pageSurface || !m_pageSurface->holds_backing_store(pageId, bitmapId))
+    bool const heldByWayland = m_pageSurface && m_pageSurface->holds_backing_store(pageId, bitmapId);
+    bool const heldByQtDmaBuf = m_qtDmaBufLeaseTracker && m_qtDmaBufLeaseTracker->holds(pageId, bitmapId);
+    if (!heldByWayland && !heldByQtDmaBuf)
         return false;
 
     if (!m_backingStoresWaitingForRelease.contains([&](auto const& entry) {
@@ -1122,8 +1294,11 @@ void RavelWebViewItem::ensurePageView()
         return;
     }
 
-    initWaylandPageSurface();
-    bool const preferCpuMemory = !m_pageSurface || m_waylandSurfaceFailed || m_overlayCovered;
+    m_qtDmaBufEnabled = is_qt_dmabuf_enabled_for_platform() && !m_qtDmaBufFailed;
+    if (!m_qtDmaBufEnabled)
+        initWaylandPageSurface();
+    bool const canUseGpuDmaBuf = m_qtDmaBufEnabled || (m_pageSurface && !m_waylandSurfaceFailed && !m_overlayCovered);
+    bool const preferCpuMemory = !canUseGpuDmaBuf;
 
     double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     int const init_w = width() >= 2.0 ? static_cast<int>(std::lround(width() * dpr)) : 1280;
@@ -1408,6 +1583,14 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         QObject::disconnect(m_beforeSynchronizingConnection);
         m_beforeSynchronizingConnection = {};
     }
+    if (m_afterRenderingConnection) {
+        QObject::disconnect(m_afterRenderingConnection);
+        m_afterRenderingConnection = {};
+    }
+    if (m_renderFrameSwappedConnection) {
+        QObject::disconnect(m_renderFrameSwappedConnection);
+        m_renderFrameSwappedConnection = {};
+    }
     if (m_frameSwappedConnection) {
         QObject::disconnect(m_frameSwappedConnection);
         m_frameSwappedConnection = {};
@@ -1456,6 +1639,46 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
                     Qt::QueuedConnection);
             },
             Qt::DirectConnection);
+        auto pollQtDmaBufFences = [this, safeSelf = QPointer<RavelWebViewItem>(this), safeWin = QPointer<QQuickWindow>(win)](bool allowBriefWait) {
+            std::shared_ptr<DmaBufTextureImporter> importer;
+            {
+                std::lock_guard<std::mutex> lock(m_renderImporterMutex);
+                importer = m_renderImporter.lock();
+            }
+            if (!importer || !importer->has_in_flight_releases() || !QOpenGLContext::currentContext())
+                return;
+
+            auto completed = importer->poll_completed_releases(allowBriefWait);
+            bool const stillPending = allowBriefWait && importer->has_in_flight_releases();
+            if (!completed.is_empty() || stillPending) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [safeSelf, safeWin, completed = move(completed), stillPending]() {
+                        if (!safeSelf)
+                            return;
+                        if (!completed.is_empty())
+                            safeSelf->releaseCompletedQtDmaBufStores(completed);
+                        if (stillPending && safeWin && safeWin->isVisible())
+                            safeWin->update();
+                    },
+                    Qt::QueuedConnection);
+            }
+        };
+
+        m_afterRenderingConnection = QObject::connect(
+            win,
+            &QQuickWindow::afterRendering,
+            this,
+            [pollQtDmaBufFences]() { pollQtDmaBufFences(false); },
+            Qt::DirectConnection);
+
+        m_renderFrameSwappedConnection = QObject::connect(
+            win,
+            &QQuickWindow::frameSwapped,
+            this,
+            [pollQtDmaBufFences]() { pollQtDmaBufFences(true); },
+            Qt::DirectConnection);
+
         // Desynchronize only after QQuickWindow::frameSwapped so the parent Wayland buffer
         // has actually committed the matching subsurface position/visibility state.
         m_frameSwappedConnection = QObject::connect(
@@ -1498,6 +1721,95 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         return;
 
     auto const* dmabuf = displayed->shared_image_buffer->linux_dmabuf_handle();
+
+    // Tier 1 (Primary on Wayland OpenGL/EGL): Zero-copy EGL dma-buf import into Qt Quick's
+    // scene graph + SDF rounded-rectangle shader. QML overlays composite natively above.
+    if (dmabuf && m_qtDmaBufEnabled && !m_qtDmaBufFailed) {
+        auto* win = window();
+        if (!win || !win->isVisible() || width() < 2.0 || height() < 2.0)
+            return;
+
+        if (dmabuf->objects.is_empty() || dmabuf->planes.is_empty() || dmabuf->planes.size() > 4) {
+            fallbackFromQtDmaBuf(QStringLiteral("invalid dma-buf object or plane layout"));
+            return;
+        }
+        bool planesValid = true;
+        for (auto const& plane : dmabuf->planes) {
+            if (plane.object_index >= dmabuf->objects.size()) {
+                planesValid = false;
+                break;
+            }
+        }
+        if (!planesValid) {
+            fallbackFromQtDmaBuf(QStringLiteral("dma-buf plane object_index out of range"));
+            return;
+        }
+
+        struct stat object_stat {};
+        if (fstat(dmabuf->objects[0].fd(), &object_stat) < 0) {
+            fallbackFromQtDmaBuf(QStringLiteral("fstat failed on dma-buf fd"));
+            return;
+        }
+
+        double const dpr = displayed->device_pixel_ratio > 0.0
+            ? displayed->device_pixel_ratio
+            : (win->effectiveDevicePixelRatio() > 0.0 ? win->effectiveDevicePixelRatio() : 1.0);
+        int const bufW = dmabuf->size.width();
+        int const bufH = dmabuf->size.height();
+        int const frameW = std::clamp(
+            displayed->size.width() > 0 ? displayed->size.width() : bufW,
+            1,
+            std::max(1, bufW));
+        int const frameH = std::clamp(
+            displayed->size.height() > 0 ? displayed->size.height() : bufH,
+            1,
+            std::max(1, bufH));
+
+        hideWaylandPageSurface();
+
+        u64 const pageId = m_pageView->current_page_id();
+        i32 const bitmapId = displayed->bitmap_id.value_or(-1);
+        m_pendingQtDmaBufFrame = PendingQtDmaBufFrame {
+            .shared_image_buffer = displayed->shared_image_buffer,
+            .page_id = pageId,
+            .compositor_context_id = m_pageView->current_compositor_context_id(),
+            .bitmap_id = bitmapId,
+            .device = static_cast<u64>(object_stat.st_dev),
+            .inode = static_cast<u64>(object_stat.st_ino),
+            .buf_w = bufW,
+            .buf_h = bufH,
+            .frame_w = frameW,
+            .frame_h = frameH,
+            .drm_format = dmabuf->drm_format,
+            .modifier = dmabuf->modifier,
+            .dpr = dpr,
+            .valid = true,
+        };
+        if (m_qtDmaBufLeaseTracker)
+            m_qtDmaBufLeaseTracker->set_pending_store({ pageId, bitmapId });
+
+        if (!m_frameImage.isNull()) {
+            m_frameImage = {};
+            m_frameDirty = false;
+        }
+
+        bool const switchedMode = m_presentationMode != QStringLiteral("qt-dmabuf");
+        setPresentationMode(QStringLiteral("qt-dmabuf"));
+
+        if (!m_hasFrame) {
+            m_hasFrame = true;
+            emit hasFrameChanged();
+        }
+        if (hasNewContent || switchedMode)
+            emit framePainted(frameW, frameH);
+
+        update();
+        releaseRetiredBackingStoresNoLongerPainted();
+        return;
+    }
+
+    // Tier 2 (Fallback when EGL dma-buf import is unavailable or subsurface is forced):
+    // Wayland zwp_linux_dmabuf_v1 wl_subsurface + wl_shm hover overlay.
     if (dmabuf && m_pageSurface && !m_waylandSurfaceFailed && !m_overlayCovered) {
         auto* win = window();
         if (!isVisible() || !win || !win->isVisible() || width() < 2.0 || height() < 2.0) {
@@ -1618,53 +1930,230 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
 
 QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
 {
-    auto* rootNode = static_cast<QSGSimpleRectNode*>(oldNode);
+    auto* rootNode = static_cast<RavelWebViewRootNode*>(oldNode);
     if (!rootNode)
-        rootNode = new QSGSimpleRectNode();
+        rootNode = new RavelWebViewRootNode(m_qtDmaBufLeaseTracker);
 
-    rootNode->setRect(boundingRect());
-    rootNode->setColor(m_backgroundColor);
-
-    auto* textureNode = static_cast<QSGSimpleTextureNode*>(rootNode->firstChild());
+    auto* win = window();
+    auto const graphicsApi = (win && win->rendererInterface())
+        ? win->rendererInterface()->graphicsApi()
+        : QSGRendererInterface::Software;
+    bool const isSoftware = (graphicsApi == QSGRendererInterface::Software || graphicsApi == QSGRendererInterface::Unknown);
+    bool const isOpenGL = (graphicsApi == QSGRendererInterface::OpenGL);
 
     if (m_presentationMode == QStringLiteral("wayland-dmabuf")) {
-        if (textureNode) {
-            rootNode->removeChildNode(textureNode);
-            delete textureNode;
+        rootNode->clearRoundedNode();
+        if (m_cornerRadius > 0.0) {
+            rootNode->clearSoftwareNodes();
+        } else {
+            if (rootNode->softwareTexNode) {
+                if (rootNode->softwareBgNode)
+                    rootNode->softwareBgNode->removeChildNode(rootNode->softwareTexNode);
+                delete rootNode->softwareTexNode;
+                rootNode->softwareTexNode = nullptr;
+            }
+            if (!rootNode->softwareBgNode) {
+                rootNode->softwareBgNode = new QSGSimpleRectNode();
+                rootNode->appendChildNode(rootNode->softwareBgNode);
+            }
+            rootNode->softwareBgNode->setRect(boundingRect());
+            rootNode->softwareBgNode->setColor(m_backgroundColor);
         }
         return rootNode;
     }
 
-    if (!m_frameImage.isNull() && window()) {
+    // Tier 1: Zero-copy EGL dma-buf texture rendered via SDF rounded-rect QSGMaterial.
+    if (m_presentationMode == QStringLiteral("qt-dmabuf") && m_pendingQtDmaBufFrame.valid && win) {
+        if (!isOpenGL) {
+            QMetaObject::invokeMethod(
+                this,
+                [this]() { fallbackFromQtDmaBuf(QStringLiteral("Qt Quick graphics API is not OpenGL")); },
+                Qt::QueuedConnection);
+            return rootNode;
+        }
+
+        auto const displayed = m_pageView ? m_pageView->backing_stores().displayed_frame() : Optional<WebView::PageBackingStores::Frame> {};
+        auto const* dmabuf = (displayed.has_value()
+                                 && displayed->shared_image_buffer == m_pendingQtDmaBufFrame.shared_image_buffer)
+            ? displayed->shared_image_buffer->linux_dmabuf_handle()
+            : nullptr;
+
+        if (dmabuf && !dmabuf->objects.is_empty() && !dmabuf->planes.is_empty() && dmabuf->planes.size() <= 4) {
+            Vector<DmaBufPlaneSpec, 4> planes;
+            bool planesOk = true;
+            for (auto const& p : dmabuf->planes) {
+                if (p.object_index >= dmabuf->objects.size()) {
+                    planesOk = false;
+                    break;
+                }
+                planes.append({
+                    .fd = dmabuf->objects[p.object_index].fd(),
+                    .offset = p.offset,
+                    .pitch = p.pitch,
+                });
+            }
+
+            if (planesOk) {
+                auto importer = rootNode->ensureImporter();
+                {
+                    std::lock_guard<std::mutex> lock(m_renderImporterMutex);
+                    m_renderImporter = importer;
+                }
+
+                DmaBufCacheKey const key {
+                    .shared_image_buffer = m_pendingQtDmaBufFrame.shared_image_buffer,
+                    .device = m_pendingQtDmaBufFrame.device,
+                    .inode = m_pendingQtDmaBufFrame.inode,
+                    .width = m_pendingQtDmaBufFrame.buf_w,
+                    .height = m_pendingQtDmaBufFrame.buf_h,
+                    .drm_format = m_pendingQtDmaBufFrame.drm_format,
+                    .modifier = m_pendingQtDmaBufFrame.modifier,
+                };
+
+                auto const importResult = importer->import_or_get(*win, key, planes.span());
+                if (!importResult.texture) {
+                    QString const err = importResult.error;
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this, err]() { fallbackFromQtDmaBuf(err); },
+                        Qt::QueuedConnection);
+                    return rootNode;
+                }
+
+                importer->set_active_binding(
+                    importResult.texture,
+                    { m_pendingQtDmaBufFrame.page_id, m_pendingQtDmaBufFrame.bitmap_id });
+
+                auto const liveBuffers = m_pageView->backing_stores().shared_image_buffers();
+                Vector<void const*> livePtrs;
+                livePtrs.ensure_capacity(liveBuffers.size());
+                for (auto const* ptr : liveBuffers)
+                    livePtrs.append(ptr);
+                importer->prune_except(livePtrs.span());
+
+                auto completed = importer->poll_completed_releases(false);
+                if (!completed.is_empty()) {
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this, completed = move(completed)]() { releaseCompletedQtDmaBufStores(completed); },
+                        Qt::QueuedConnection);
+                }
+
+                rootNode->clearSoftwareNodes();
+                if (!rootNode->roundedNode) {
+                    rootNode->roundedNode = new RoundedWebViewNode();
+                    rootNode->appendChildNode(rootNode->roundedNode);
+                }
+
+                double const dpr = m_pendingQtDmaBufFrame.dpr > 0.0 ? m_pendingQtDmaBufFrame.dpr : 1.0;
+                QSizeF const contentSize(
+                    static_cast<qreal>(m_pendingQtDmaBufFrame.frame_w) / dpr,
+                    static_cast<qreal>(m_pendingQtDmaBufFrame.frame_h) / dpr);
+                QRectF const uvRect(
+                    0.0,
+                    0.0,
+                    static_cast<qreal>(m_pendingQtDmaBufFrame.frame_w) / static_cast<qreal>(std::max(1, m_pendingQtDmaBufFrame.buf_w)),
+                    static_cast<qreal>(m_pendingQtDmaBufFrame.frame_h) / static_cast<qreal>(std::max(1, m_pendingQtDmaBufFrame.buf_h)));
+
+                rootNode->roundedNode->setTexture(importResult.texture, /*ownsTexture=*/false);
+                rootNode->roundedNode->setPresentation(
+                    boundingRect(),
+                    contentSize,
+                    uvRect,
+                    m_backgroundColor,
+                    static_cast<float>(m_cornerRadius),
+                    /*forceOpaque=*/true);
+                return rootNode;
+            }
+        }
+        return rootNode;
+    }
+
+    // Tier 3: CPU QImage texture upload (offscreen, X11, or fallback).
+    if (!m_frameImage.isNull() && win) {
         double const dpr = m_frameDevicePixelRatio > 0.0 ? m_frameDevicePixelRatio : 1.0;
-        QRectF const target_rect(
-            0.0,
-            0.0,
+        QSizeF const contentSize(
             static_cast<qreal>(m_frameImage.width()) / dpr,
             static_cast<qreal>(m_frameImage.height()) / dpr);
 
-        if (!textureNode) {
-            if (auto* texture = window()->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque)) {
-                textureNode = new QSGSimpleTextureNode();
-                textureNode->setOwnsTexture(true);
-                textureNode->setFiltering(QSGTexture::Linear);
-                textureNode->setTexture(texture);
-                textureNode->setRect(target_rect);
-                rootNode->appendChildNode(textureNode);
-                m_frameDirty = false;
+        if (isSoftware) {
+            // Qt's software backend only renders QSGSimpleTextureNode, not custom QSGMaterial shaders.
+            rootNode->clearRoundedNode();
+            if (!rootNode->softwareBgNode) {
+                rootNode->softwareBgNode = new QSGSimpleRectNode();
+                rootNode->appendChildNode(rootNode->softwareBgNode);
             }
-        } else {
-            if (m_frameDirty || !textureNode->texture()) {
-                if (auto* texture = window()->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque)) {
-                    textureNode->setTexture(texture);
+            rootNode->softwareBgNode->setRect(boundingRect());
+            rootNode->softwareBgNode->setColor(m_backgroundColor);
+
+            QRectF const targetRect(0.0, 0.0, contentSize.width(), contentSize.height());
+            if (!rootNode->softwareTexNode) {
+                if (auto* texture = win->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque)) {
+                    rootNode->softwareTexNode = new QSGSimpleTextureNode();
+                    rootNode->softwareTexNode->setOwnsTexture(true);
+                    rootNode->softwareTexNode->setFiltering(QSGTexture::Linear);
+                    rootNode->softwareTexNode->setTexture(texture);
+                    rootNode->softwareTexNode->setRect(targetRect);
+                    rootNode->softwareBgNode->appendChildNode(rootNode->softwareTexNode);
                     m_frameDirty = false;
                 }
+            } else {
+                if (m_frameDirty || !rootNode->softwareTexNode->texture()) {
+                    if (auto* texture = win->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque)) {
+                        rootNode->softwareTexNode->setTexture(texture);
+                        m_frameDirty = false;
+                    }
+                }
+                if (rootNode->softwareTexNode->texture())
+                    rootNode->softwareTexNode->setRect(targetRect);
             }
-            if (textureNode->texture())
-                textureNode->setRect(target_rect);
+            return rootNode;
         }
+
+        // GPU RHI backend: render CPU QImage using the same SDF rounded-rect QSGMaterial!
+        rootNode->clearSoftwareNodes();
+        if (!rootNode->roundedNode) {
+            rootNode->roundedNode = new RoundedWebViewNode();
+            rootNode->appendChildNode(rootNode->roundedNode);
+        }
+        if (m_frameDirty || !rootNode->roundedNode->texture() || !rootNode->roundedNode->ownsTexture()) {
+            if (auto* texture = win->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque)) {
+                texture->setFiltering(QSGTexture::Linear);
+                rootNode->roundedNode->setTexture(texture, /*ownsTexture=*/true);
+                m_frameDirty = false;
+            }
+        }
+        if (rootNode->roundedNode->texture()) {
+            rootNode->roundedNode->setPresentation(
+                boundingRect(),
+                contentSize,
+                QRectF(0.0, 0.0, 1.0, 1.0),
+                m_backgroundColor,
+                static_cast<float>(m_cornerRadius),
+                /*forceOpaque=*/true);
+        }
+        return rootNode;
     }
 
+    // No frame yet: on software or sharp-corner mode paint background; with rounded corners on GPU
+    // let WebCanvasFrame's rounded Rectangle backdrop show cleanly through with zero sharp edges.
+    rootNode->clearRoundedNode();
+    if (isSoftware || m_cornerRadius <= 0.0) {
+        if (rootNode->softwareTexNode) {
+            if (rootNode->softwareBgNode)
+                rootNode->softwareBgNode->removeChildNode(rootNode->softwareTexNode);
+            delete rootNode->softwareTexNode;
+            rootNode->softwareTexNode = nullptr;
+        }
+        if (!rootNode->softwareBgNode) {
+            rootNode->softwareBgNode = new QSGSimpleRectNode();
+            rootNode->appendChildNode(rootNode->softwareBgNode);
+        }
+        rootNode->softwareBgNode->setRect(boundingRect());
+        rootNode->softwareBgNode->setColor(m_backgroundColor);
+    } else {
+        rootNode->clearSoftwareNodes();
+    }
     return rootNode;
 }
 

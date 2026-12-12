@@ -1,4 +1,5 @@
 #include "config/RavelConfig.h"
+#include "engine/DmaBufTextureImporter.h"
 #include "engine/GlassBridge.h"
 #include "engine/HeadlessRunner.h"
 #include "engine/RavelWebApplication.h"
@@ -102,8 +103,7 @@ int main(int argc, char* argv[])
         QStringLiteral("Instantiate QML root window, fail on any QML warning/error, and exit cleanly."));
     const QCommandLineOption renderCheckOption(
         QStringLiteral("render-check"),
-        QStringLiteral("Load <url> in RavelWebViewItem, verify a real WebContent frame renders through the Qt Quick scene graph, and exit cleanly."),
-        QStringLiteral("url"));
+        QStringLiteral("Load optional [url] (or start page) in RavelWebViewItem, verify a real WebContent frame renders through the Qt Quick scene graph, and exit cleanly."));
     const QCommandLineOption headlessCheckOption(
         QStringLiteral("headless-check"),
         QStringLiteral("Load <url> in an offscreen HeadlessWebView without creating a window and print JSON."),
@@ -122,6 +122,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption exerciseHoverOverlayOption(
         QStringLiteral("exercise-hover-overlay"),
         QStringLiteral("During --render-check, show, update, and hide the hover preview overlay and verify zero mode switches."));
+    const QCommandLineOption verifyRoundedCornersOption(
+        QStringLiteral("verify-rounded-corners"),
+        QStringLiteral("During --render-check, grab the rendered window framebuffer and assert SDF rounded-corner clipping, orientation, and RGB channel order."));
 
     parser.addOption(smokeTestOption);
     parser.addOption(renderCheckOption);
@@ -130,15 +133,34 @@ int main(int argc, char* argv[])
     parser.addOption(headlessSnapshotOption);
     parser.addOption(printGraphicsInfoOption);
     parser.addOption(exerciseHoverOverlayOption);
+    parser.addOption(verifyRoundedCornersOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
-    parser.process(app);
+
+    // Support both `--render-check=<url>` and `--render-check [url]` seamlessly.
+    QStringList normalizedArgs;
+    QString renderCheckInlineUrl;
+    QStringList const rawArgs = app.arguments();
+    normalizedArgs.reserve(rawArgs.size());
+    for (int i = 0; i < rawArgs.size(); ++i) {
+        QString const& arg = rawArgs.at(i);
+        if (arg.startsWith(QStringLiteral("--render-check="))) {
+            normalizedArgs.append(QStringLiteral("--render-check"));
+            renderCheckInlineUrl = arg.mid(QStringLiteral("--render-check=").size());
+        } else {
+            normalizedArgs.append(arg);
+        }
+    }
+    parser.process(normalizedArgs);
 
     const bool smokeTest = parser.isSet(smokeTestOption);
     const bool renderCheck = parser.isSet(renderCheckOption);
     const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
-    const QString renderCheckUrl = parser.value(renderCheckOption);
+    const bool verifyRoundedCorners = parser.isSet(verifyRoundedCornersOption);
     const QStringList positionalArgs = parser.positionalArguments();
+    const QString renderCheckUrl = !renderCheckInlineUrl.isEmpty()
+        ? renderCheckInlineUrl
+        : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
     const QString initialUrl = renderCheck
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
@@ -152,11 +174,13 @@ int main(int argc, char* argv[])
     defaultFont.setHintingPreference(QFont::PreferNoHinting);
     app.setFont(defaultFont);
 
+    bool const qtDmaBufEnabled = Ravel::is_qt_dmabuf_enabled_for_platform();
     bool const waylandDmaBufSupported = Ravel::WaylandPageSurface::is_supported();
     auto const& presentationGpu = Ravel::presentation_gpu_info();
 
     if (Ravel::debug_graphics_enabled() && !printGraphicsInfo && !smokeTest) {
         std::cerr << "ravel-shell: graphics platform=" << QGuiApplication::platformName().toStdString()
+                  << " qtDmaBuf=" << (qtDmaBufEnabled ? "enabled" : "disabled")
                   << " waylandDmaBuf=" << (waylandDmaBufSupported ? "supported" : "unavailable");
         if (presentationGpu.has_value()) {
             std::cerr << " drm=" << major(presentationGpu->drm_device) << ":" << minor(presentationGpu->drm_device)
@@ -207,7 +231,7 @@ int main(int argc, char* argv[])
             return 1;
         }
         webApp = web_app_or_error.release_value();
-        if (!waylandDmaBufSupported) {
+        if (!qtDmaBufEnabled && !waylandDmaBufSupported) {
             // Off Wayland / offscreen / missing protocols: ask Compositor for CPU-shared backing stores.
             webApp->notify_compositor_gpu_presentation_unavailable();
         }
@@ -234,10 +258,21 @@ int main(int argc, char* argv[])
                     return;
                 done = true;
                 timeout.stop();
+                auto const eglCaps = Ravel::probe_egl_dmabuf_capabilities();
+                bool const willUseQtDmaBuf = qtDmaBufEnabled && eglCaps.available;
                 std::cout << "Qt platform: " << QGuiApplication::platformName().toStdString() << '\n';
+                std::cout << "Qt EGL dma-buf import: " << (eglCaps.available ? "supported" : "unavailable");
+                if (!eglCaps.available && !eglCaps.unavailable_reason.isEmpty())
+                    std::cout << " (" << eglCaps.unavailable_reason.toStdString() << ")";
+                std::cout << '\n';
+                std::cout << "EGL dma-buf modifiers: " << (eglCaps.has_dmabuf_modifiers ? "supported" : "unavailable") << '\n';
+                if (!eglCaps.egl_vendor.isEmpty())
+                    std::cout << "EGL vendor: " << eglCaps.egl_vendor.toStdString() << '\n';
+                if (!eglCaps.gl_renderer.isEmpty())
+                    std::cout << "GL renderer: " << eglCaps.gl_renderer.toStdString() << '\n';
                 std::cout << "Wayland dma-buf surface: " << (waylandDmaBufSupported ? "supported" : "unavailable") << '\n';
                 std::cout << "Expected presentationMode: "
-                          << (waylandDmaBufSupported ? "wayland-dmabuf" : "qsg-texture") << '\n';
+                          << (willUseQtDmaBuf ? "qt-dmabuf" : (waylandDmaBufSupported ? "wayland-dmabuf" : "qsg-texture")) << '\n';
                 if (presentationGpu.has_value()) {
                     std::cout << "Wayland DRM device: "
                               << major(presentationGpu->drm_device) << ":" << minor(presentationGpu->drm_device) << '\n';
@@ -408,6 +443,7 @@ int main(int argc, char* argv[])
                 }
 
                 bool const expectVariance = renderCheckUrl != QStringLiteral("about:blank");
+                bool const isQtDmaBuf = webView->presentationMode() == QStringLiteral("qt-dmabuf");
                 if (frame.isNull() || (expectVariance && !hasVariance)) {
                     std::cerr << "ravel-shell: render-check failed (presentationMode="
                               << webView->presentationMode().toStdString()
@@ -416,10 +452,78 @@ int main(int argc, char* argv[])
                     QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                     return;
                 }
+                if (isQtDmaBuf && webView->qtDmaBufImportCount() == 0) {
+                    std::cerr << "ravel-shell: render-check failed (presentationMode=qt-dmabuf but qtDmaBufImports=0)\n";
+                    QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                    return;
+                }
+
+                if (verifyRoundedCorners) {
+                    QImage const grab = rootWindow->grabWindow();
+                    auto* canvasItem = rootObj->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                    if (grab.isNull() || !canvasItem) {
+                        std::cerr << "ravel-shell: verify-rounded-corners failed (null grabWindow or missing webCanvasFrame)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+                    double const dpr = grab.devicePixelRatio() > 0.0 ? grab.devicePixelRatio() : 1.0;
+                    int const cx = static_cast<int>(std::lround(canvasItem->x() * dpr));
+                    int const cy = static_cast<int>(std::lround(canvasItem->y() * dpr));
+                    int const cw = static_cast<int>(std::lround(canvasItem->width() * dpr));
+                    int const ch = static_cast<int>(std::lround(canvasItem->height() * dpr));
+                    auto pxAt = [&](int lx, int ly) -> QColor {
+                        int const px = std::clamp(cx + static_cast<int>(std::lround(lx * dpr)), 0, grab.width() - 1);
+                        int const py = std::clamp(cy + static_cast<int>(std::lround(ly * dpr)), 0, grab.height() - 1);
+                        return grab.pixelColor(px, py);
+                    };
+                    QColor const topLeftOuter = pxAt(0, 0);
+                    QColor const topRightOuter = pxAt(static_cast<int>(canvasItem->width()) - 1, 0);
+                    QColor const bottomLeftOuter = pxAt(0, static_cast<int>(canvasItem->height()) - 1);
+                    QColor const bottomRightOuter = pxAt(static_cast<int>(canvasItem->width()) - 1, static_cast<int>(canvasItem->height()) - 1);
+                    QColor const topInterior = pxAt(40, 20);
+                    QColor const bottomInterior = pxAt(40, static_cast<int>(canvasItem->height()) - 20);
+
+                    std::cout << "ravel-shell: rounded-corners-sample (grab=" << grab.width() << "x" << grab.height()
+                              << " dpr=" << dpr << " canvas=" << cx << "," << cy << " " << cw << "x" << ch
+                              << " topInt=" << topInterior.name(QColor::HexArgb).toStdString()
+                              << " botInt=" << bottomInterior.name(QColor::HexArgb).toStdString()
+                              << " tlOut=" << topLeftOuter.name(QColor::HexArgb).toStdString()
+                              << " trOut=" << topRightOuter.name(QColor::HexArgb).toStdString()
+                              << " blOut=" << bottomLeftOuter.name(QColor::HexArgb).toStdString()
+                              << " brOut=" << bottomRightOuter.name(QColor::HexArgb).toStdString() << ")\n"
+                              << std::flush;
+
+                    // When the caller loads a red-top / blue-bottom test page, enforce exact orientation,
+                    // RGB channel order, and all-4-corner SDF clipping.
+                    if (renderCheckUrl.contains(QStringLiteral("ff0000"), Qt::CaseInsensitive)
+                        && renderCheckUrl.contains(QStringLiteral("0000ff"), Qt::CaseInsensitive)) {
+                        bool const topIsRed = topInterior.red() > 220 && topInterior.green() < 30 && topInterior.blue() < 30;
+                        bool const botIsBlue = bottomInterior.blue() > 220 && bottomInterior.red() < 30 && bottomInterior.green() < 30;
+                        bool const tlClipped = topLeftOuter.red() < 120;
+                        bool const trClipped = topRightOuter.red() < 120;
+                        bool const blClipped = bottomLeftOuter.blue() < 120;
+                        bool const brClipped = bottomRightOuter.blue() < 120;
+                        if (!topIsRed || !botIsBlue || !tlClipped || !trClipped || !blClipped || !brClipped) {
+                            std::cerr << "ravel-shell: verify-rounded-corners FAILED (topIsRed=" << topIsRed
+                                      << " botIsBlue=" << botIsBlue << " tlClipped=" << tlClipped
+                                      << " trClipped=" << trClipped << " blClipped=" << blClipped
+                                      << " brClipped=" << brClipped << ")\n";
+                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                            return;
+                        }
+                        std::cout << "ravel-shell: verify-rounded-corners OK (topIsRed=true, botIsBlue=true, all4CornersClipped=true)\n"
+                                  << std::flush;
+                    }
+                }
 
                 std::cout << "ravel-shell: render-check OK (hasFrame=true, sceneGraphRendered=true"
                           << ", presentationMode=" << webView->presentationMode().toStdString()
-                          << ", frame=" << lastWidth << "x" << lastHeight
+                          << ", cornerRadius=" << webView->cornerRadius();
+                if (isQtDmaBuf) {
+                    std::cout << ", qtDmaBufImports=" << webView->qtDmaBufImportCount()
+                              << ", qtDmaBufCacheHits=" << webView->qtDmaBufCacheHitCount();
+                }
+                std::cout << ", frame=" << lastWidth << "x" << lastHeight
                           << ", corner=#" << std::hex << (corner & 0xFFFFFFu) << std::dec
                           << ", nonUniform=" << (hasVariance ? "true" : "false")
                           << ", title=\"" << webView->title().toStdString() << "\")\n"
@@ -427,14 +531,17 @@ int main(int argc, char* argv[])
                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(0); });
             };
 
+            auto* hoverPill = rootObj->findChild<QQuickItem*>(QStringLiteral("hoverPreviewPill"));
             auto advanceHoverExercise = [&]() {
                 if (completed || !hoverExerciseStarted)
                     return;
 
                 bool const expectWaylandOverlay = webView->presentationMode() == QStringLiteral("wayland-dmabuf");
+                bool const expectQmlHoverPill = !expectWaylandOverlay;
                 if (hoverExerciseStage == 1) {
                     if (webView->overlayCovered() || hoverModeSwitches != 0
-                        || (expectWaylandOverlay && !webView->isWaylandOverlayShowing())) {
+                        || (expectWaylandOverlay && !webView->isWaylandOverlayShowing())
+                        || (expectQmlHoverPill && (!hoverPill || !hoverPill->isVisible() || webView->isWaylandOverlayShowing()))) {
                         completed = true;
                         renderTimeout.stop();
                         std::cerr << "ravel-shell: hover-overlay-check failed at stage 1 (show)\n";
@@ -444,11 +551,13 @@ int main(int argc, char* argv[])
                     hoverExerciseStage = 2;
                     webView->setHoveredUrl(QStringLiteral(
                         "https://www.youtube.com/watch?v=abcdefghijk&list=PLravel_long_hover_preview_url_for_elision_and_rapid_update_check"));
+                    rootWindow->update();
                     return;
                 }
                 if (hoverExerciseStage == 2) {
                     if (webView->overlayCovered() || hoverModeSwitches != 0
-                        || (expectWaylandOverlay && !webView->isWaylandOverlayShowing())) {
+                        || (expectWaylandOverlay && !webView->isWaylandOverlayShowing())
+                        || (expectQmlHoverPill && (!hoverPill || !hoverPill->isVisible() || webView->isWaylandOverlayShowing()))) {
                         completed = true;
                         renderTimeout.stop();
                         std::cerr << "ravel-shell: hover-overlay-check failed at stage 2 (update)\n";
@@ -457,12 +566,14 @@ int main(int argc, char* argv[])
                     }
                     hoverExerciseStage = 3;
                     webView->setHoveredUrl(QString());
+                    rootWindow->update();
                     return;
                 }
                 if (hoverExerciseStage == 3) {
                     u64 const commitsDelta = webView->waylandOverlayCommitCount() - hoverCommitsBefore;
                     if (webView->overlayCovered() || hoverModeSwitches != 0
                         || webView->isWaylandOverlayShowing()
+                        || (expectQmlHoverPill && hoverPill && hoverPill->isVisible())
                         || (expectWaylandOverlay && commitsDelta < 3)) {
                         completed = true;
                         renderTimeout.stop();
@@ -508,6 +619,12 @@ int main(int argc, char* argv[])
                 if (!sceneGraphRendered)
                     return;
 
+                if (webView->presentationMode() == QStringLiteral("qt-dmabuf") && webView->qtDmaBufImportCount() == 0) {
+                    webView->update();
+                    rootWindow->update();
+                    return;
+                }
+
                 if (exerciseHoverOverlay) {
                     if (hoverExerciseStarted)
                         return;
@@ -515,6 +632,7 @@ int main(int argc, char* argv[])
                     hoverExerciseStage = 1;
                     hoverCommitsBefore = webView->waylandOverlayCommitCount();
                     webView->setHoveredUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+                    rootWindow->update();
                     return;
                 }
 
@@ -528,7 +646,9 @@ int main(int argc, char* argv[])
             });
 
             QObject::connect(webView, &Ravel::RavelWebViewItem::loadFinished, &app, [&](QString const& loaded) {
-                if (loaded != QStringLiteral("about:blank") || renderCheckUrl == QStringLiteral("about:blank")) {
+                if (loaded != QStringLiteral("about:blank")
+                    || renderCheckUrl.isEmpty()
+                    || renderCheckUrl == QStringLiteral("about:blank")) {
                     pageLoaded = true;
                     tryFinish();
                 }

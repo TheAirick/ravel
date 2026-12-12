@@ -11,6 +11,7 @@ Item {
     property int cornerRadius: Theme.canvasRadius
     property bool rimVisible: true
     property bool viewportLocked: false
+    property bool peekOverlayActive: false
 
     // Dark opaque canvas backdrop
     Rectangle {
@@ -48,6 +49,8 @@ Item {
                     skipInitialStartPage: tabSlot.skipStartPage
                     visible: tabSlot.isActive
                     viewportLocked: canvasFrame.viewportLocked
+                    cornerRadius: canvasFrame.cornerRadius
+                    overlayCovered: canvasFrame.peekOverlayActive && presentationMode === "wayland-dmabuf"
 
                     Component.onCompleted: {
                         if (canvasFrame.tabManager)
@@ -62,9 +65,9 @@ Item {
             }
         }
 
-        // Link hover preview pill (fallback for qsg-texture / offscreen / non-Wayland;
-        // in wayland-dmabuf mode RavelWebViewItem renders the pill on a Wayland overlay
-        // subsurface above the page so hovering links never triggers a GPU<->CPU switch).
+        // Link hover preview pill (composites natively above the rounded web canvas in
+        // qt-dmabuf and qsg-texture modes; only hidden in wayland-dmabuf fallback mode where
+        // RavelWebViewItem renders the pill on a Wayland wl_shm overlay subsurface).
         Rectangle {
             id: hoverPreviewPill
             objectName: "hoverPreviewPill"
