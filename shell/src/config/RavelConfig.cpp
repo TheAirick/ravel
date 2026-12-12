@@ -94,12 +94,12 @@ QString unquote_toml_string(QString const& raw)
 
 bool parse_toml_bool(QString const& raw, bool& out)
 {
-    QString const lowered = raw.trimmed().toLower();
-    if (lowered == QStringLiteral("true")) {
+    QString const trimmed = raw.trimmed();
+    if (trimmed == QStringLiteral("true")) {
         out = true;
         return true;
     }
-    if (lowered == QStringLiteral("false")) {
+    if (trimmed == QStringLiteral("false")) {
         out = false;
         return true;
     }
@@ -138,13 +138,13 @@ void parse_simple_toml(QString const& content, std::function<void(QString const&
             // Skip array-of-tables [[...]] for now.
             if (line.startsWith(QStringLiteral("[[")))
                 continue;
-            currentSection = line.mid(1, line.size() - 2).trimmed().toLower();
+            currentSection = line.mid(1, line.size() - 2).trimmed();
             continue;
         }
         qsizetype const eqIdx = line.indexOf(QLatin1Char('='));
         if (eqIdx <= 0)
             continue;
-        QString const key = line.left(eqIdx).trimmed().toLower();
+        QString const key = line.left(eqIdx).trimmed();
         QString const value = line.mid(eqIdx + 1).trimmed();
         if (!key.isEmpty() && !value.isEmpty())
             visitor(currentSection, key, value);
@@ -403,7 +403,7 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
 
         if (section == QStringLiteral("chrome")) {
             if (key == QStringLiteral("mode")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("sidebar") || v == QStringLiteral("none")
                     || v == QStringLiteral("compact") || v == QStringLiteral("top-bar")) {
                     m_chromeMode = (v == QStringLiteral("none")) ? QStringLiteral("none") : QStringLiteral("sidebar");
@@ -411,7 +411,7 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                     fail(QStringLiteral("invalid chrome.mode '%1'").arg(v));
                 }
             } else if (key == QStringLiteral("sidebar_position")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("left") || v == QStringLiteral("right")) {
                     if (!sidebarSideExplicit)
                         m_sidebarSide = v;
@@ -426,7 +426,7 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
 
         if (section == QStringLiteral("sidebar")) {
             if (key == QStringLiteral("side")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("left") || v == QStringLiteral("right")) {
                     m_sidebarSide = v;
                     sidebarSideExplicit = true;
@@ -448,19 +448,19 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                 else
                     m_sidebarCollapsed = collapsed;
             } else if (key == QStringLiteral("density")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("compact") || v == QStringLiteral("default") || v == QStringLiteral("comfortable"))
                     m_density = v;
                 else
                     fail(QStringLiteral("invalid sidebar.density '%1'").arg(v));
             } else if (key == QStringLiteral("new_tab_position")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("bottom") || v == QStringLiteral("top"))
                     m_newTabPosition = v;
                 else
                     fail(QStringLiteral("invalid sidebar.new_tab_position '%1'").arg(v));
             } else if (key == QStringLiteral("stack_popover_trigger")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("click") || v == QStringLiteral("hover"))
                     m_stackPopoverTrigger = v;
                 else
@@ -473,7 +473,7 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
 
         if (section == QStringLiteral("window")) {
             if (key == QStringLiteral("controls")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("auto") || v == QStringLiteral("none")
                     || v == QStringLiteral("left") || v == QStringLiteral("right")) {
                     m_windowControls = v;
@@ -481,7 +481,7 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                     fail(QStringLiteral("invalid window.controls '%1'").arg(v));
                 }
             } else if (key == QStringLiteral("glass")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("auto") || v == QStringLiteral("on") || v == QStringLiteral("off"))
                     m_glassMode = v;
                 else
@@ -506,7 +506,7 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
 
         if (section == QStringLiteral("tabs")) {
             if (key == QStringLiteral("collapsed_group_shows")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("active-and-loaded")
                     || v == QStringLiteral("active")
                     || v == QStringLiteral("none")) {
@@ -524,7 +524,7 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
 
         if (section == QStringLiteral("motion")) {
             if (key == QStringLiteral("mode")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v == QStringLiteral("full") || v == QStringLiteral("reduced") || v == QStringLiteral("off"))
                     m_motionMode = v;
                 else
@@ -566,7 +566,7 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                 if (!parse_toml_bool(rawValue, b))
                     fail(QStringLiteral("automation.%1 must be a boolean").arg(key));
             } else if (key == QStringLiteral("default_trust")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
+                QString const v = unquote_toml_string(rawValue);
                 if (v != QStringLiteral("off") && v != QStringLiteral("read-only") && v != QStringLiteral("full-control"))
                     fail(QStringLiteral("invalid automation.default_trust '%1'").arg(v));
             } else {
@@ -601,7 +601,7 @@ void RavelConfig::applyThemeToml(QString const& content, QString const& baseDir,
         }
 
         if ((section.isEmpty() || section == QStringLiteral("colors")) && key == QStringLiteral("mode")) {
-            QString const v = unquote_toml_string(rawValue).toLower();
+            QString const v = unquote_toml_string(rawValue);
             if (v == QStringLiteral("dark"))
                 m_darkMode = true;
             else if (v == QStringLiteral("light"))

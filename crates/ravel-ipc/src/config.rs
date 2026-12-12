@@ -558,4 +558,19 @@ mod tests {
                 .expect_err("shared config-invalid-bounds.toml must be rejected");
         assert!(matches!(invalid_bounds, ConfigError::Validation(_)));
     }
+
+    #[test]
+    fn rejects_uppercase_sections_keys_enums_and_booleans() {
+        for (label, toml_str) in [
+            ("uppercase section", "[Sidebar]\nwidth = 280\n"),
+            ("uppercase key", "[sidebar]\nDensity = \"compact\"\n"),
+            ("uppercase enum", "[sidebar]\ndensity = \"Compact\"\n"),
+            ("uppercase bool", "[sidebar]\ncollapsed = TRUE\n"),
+            ("uppercase glass", "[window]\nglass = \"Off\"\n"),
+        ] {
+            let err = RavelConfig::from_toml_str(toml_str)
+                .expect_err(&format!("must reject {label} strictly"));
+            assert!(matches!(err, ConfigError::Parse(_)));
+        }
+    }
 }

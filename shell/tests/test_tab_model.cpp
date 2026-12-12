@@ -284,6 +284,18 @@ family = "Inter Variable"
         "RavelConfig rejects sidebar.width < 220");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nwidth = 421\n")),
         "RavelConfig rejects sidebar.width > 420");
+
+    // Strict case-sensitivity parity with Rust ravel-ipc serde parser (RAV-25 nit).
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[Sidebar]\nwidth = 280\n")),
+        "RavelConfig rejects uppercase section [Sidebar]");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nDensity = \"compact\"\n")),
+        "RavelConfig rejects uppercase key Density");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\ndensity = \"Compact\"\n")),
+        "RavelConfig rejects uppercase enum value Compact");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\ncollapsed = TRUE\n")),
+        "RavelConfig rejects uppercase boolean TRUE");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[window]\nglass = \"Off\"\n")),
+        "RavelConfig rejects uppercase window.glass enum Off");
 }
 
 void test_glass_bridge_policies()
