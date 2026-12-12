@@ -365,29 +365,29 @@ fn run_status(
             "ravel {} (IPC v{})\ndaemon: running (raveld {}, pid={})\nworkspace: {}\nautomation.enabled: true\nactive_tabs: {}\nshell_connected: {}\nsocket: {}",
             report.cli_version,
             report.protocol_version,
-            report.daemon_version.as_deref().unwrap_or("unknown"),
+            sanitize_terminal_single_line(report.daemon_version.as_deref().unwrap_or("unknown")),
             report.daemon_pid.unwrap_or(0),
-            report.default_workspace,
+            sanitize_terminal_single_line(&report.default_workspace),
             report.active_tabs.unwrap_or(0),
             report.shell_connected.unwrap_or(false),
-            socket_display,
+            sanitize_terminal_single_line(socket_display),
         ))
     } else if !report.automation_enabled {
         Ok(format!(
             "ravel {} (IPC v{})\ndaemon: not running\nworkspace: {}\nautomation.enabled: false (off by default)\nsocket: {}\nhint: enable `[automation] enabled = true` in {} and start `raveld` (or run `raveld --enable-automation`).",
             report.cli_version,
             report.protocol_version,
-            report.default_workspace,
-            socket_display,
-            report.config_path,
+            sanitize_terminal_single_line(&report.default_workspace),
+            sanitize_terminal_single_line(socket_display),
+            sanitize_terminal_single_line(&report.config_path),
         ))
     } else {
         Ok(format!(
             "ravel {} (IPC v{})\ndaemon: not running\nworkspace: {}\nautomation.enabled: true\nsocket: {}\nhint: start the daemon with `raveld`.",
             report.cli_version,
             report.protocol_version,
-            report.default_workspace,
-            socket_display,
+            sanitize_terminal_single_line(&report.default_workspace),
+            sanitize_terminal_single_line(socket_display),
         ))
     }
 }
@@ -464,16 +464,23 @@ fn format_payload(payload: &ResponsePayload) -> Result<String, CliError> {
             mode,
             workspace,
         } => {
-            if title.is_empty() {
-                Ok(format!("{tab_id} [{}] ({workspace}) {url}", mode.as_str()))
+            let safe_tab = sanitize_terminal_single_line(tab_id);
+            let safe_workspace = sanitize_terminal_single_line(workspace);
+            let safe_url = sanitize_terminal_single_line(url);
+            let safe_title = sanitize_terminal_single_line(title);
+            if safe_title.is_empty() {
+                Ok(format!(
+                    "{safe_tab} [{}] ({safe_workspace}) {safe_url}",
+                    mode.as_str()
+                ))
             } else {
                 Ok(format!(
-                    "{tab_id} [{}] ({workspace}) {title} — {url}",
+                    "{safe_tab} [{}] ({safe_workspace}) {safe_title} — {safe_url}",
                     mode.as_str()
                 ))
             }
         }
-        ResponsePayload::Read { markdown, .. } => Ok(markdown.clone()),
+        ResponsePayload::Read { markdown, .. } => Ok(sanitize_terminal_multiline(markdown)),
         ResponsePayload::Snapshot { elements, .. } => Ok(format_snapshot_elements(elements)),
         ResponsePayload::Tabs { tabs } => {
             if tabs.is_empty() {
@@ -482,34 +489,122 @@ fn format_payload(payload: &ResponsePayload) -> Result<String, CliError> {
             let lines: Vec<String> = tabs
                 .iter()
                 .map(|tab| {
-                    if tab.title.is_empty() {
+                    let safe_tab = sanitize_terminal_single_line(&tab.tab_id);
+                    let safe_workspace = sanitize_terminal_single_line(&tab.workspace);
+                    let safe_url = sanitize_terminal_single_line(&tab.url);
+                    let safe_title = sanitize_terminal_single_line(&tab.title);
+                    if safe_title.is_empty() {
                         format!(
-                            "{}  [{}]  ({})  {}",
-                            tab.tab_id,
+                            "{safe_tab}  [{}]  ({safe_workspace})  {safe_url}",
                             tab.mode.as_str(),
-                            tab.workspace,
-                            tab.url
                         )
                     } else {
                         format!(
-                            "{}  [{}]  ({})  {} — {}",
-                            tab.tab_id,
+                            "{safe_tab}  [{}]  ({safe_workspace})  {safe_title} — {safe_url}",
                             tab.mode.as_str(),
-                            tab.workspace,
-                            tab.title,
-                            tab.url
                         )
                     }
                 })
                 .collect();
             Ok(lines.join("\n"))
         }
-        ResponsePayload::Closed { tab_id } => Ok(format!("closed {tab_id}")),
+        ResponsePayload::Closed { tab_id } => {
+            Ok(format!("closed {}", sanitize_terminal_single_line(tab_id)))
+        }
         _ => Err(CliError::UnexpectedPayload),
     }
 }
 
-/// Formats snapshot elements into crisp `@e1 [role] "name" (href)` lines.
+/// Sanitizes untrusted page text for safe multiline terminal output by stripping
+/// ANSI/OSC/CSI escape sequences and all C0 (except `\n` and `\t`), DEL (`0x7F`),
+/// and C1 (`0x80..=0x9F`) control characters.
+#[must_use]
+pub fn sanitize_terminal_multiline(input: &str) -> String {
+    sanitize_terminal_text(input, true)
+}
+
+/// Sanitizes untrusted page text for safe single-line terminal fields (`title`,
+/// `name`, `href`, `value`, `url`), stripping escape sequences and all C0/DEL/C1
+/// control characters while folding `\n`, `\r`, and `\t` to spaces.
+#[must_use]
+pub fn sanitize_terminal_single_line(input: &str) -> String {
+    sanitize_terminal_text(input, false)
+}
+
+fn sanitize_terminal_text(input: &str, keep_newlines_and_tabs: bool) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+
+    while let Some(c) = chars.next() {
+        match c {
+            // 7-bit ESC introducer: strip CSI, OSC, DCS/PM/APC/SOS, or 2-byte ESC sequence.
+            '\u{001B}' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    consume_csi_sequence(&mut chars);
+                }
+                Some(']') | Some('P') | Some('X') | Some('^') | Some('_') => {
+                    chars.next();
+                    consume_string_escape_sequence(&mut chars);
+                }
+                Some(next) if (' '..='~').contains(&next) => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            // 8-bit C1 CSI (`0x9B`)
+            '\u{009B}' => {
+                consume_csi_sequence(&mut chars);
+            }
+            // 8-bit C1 DCS (`0x90`), SOS (`0x98`), OSC (`0x9D`), PM (`0x9E`), APC (`0x9F`)
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                consume_string_escape_sequence(&mut chars);
+            }
+            '\n' | '\t' => {
+                if keep_newlines_and_tabs {
+                    out.push(c);
+                } else {
+                    out.push(' ');
+                }
+            }
+            '\r' => {
+                if !keep_newlines_and_tabs {
+                    out.push(' ');
+                }
+            }
+            // Strip all remaining C0, DEL, and C1 control characters.
+            '\u{0000}'..='\u{001F}' | '\u{007F}'..='\u{009F}' => {}
+            normal => out.push(normal),
+        }
+    }
+
+    out
+}
+
+fn consume_csi_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    for ch in chars.by_ref() {
+        let cp = ch as u32;
+        if (0x40..=0x7E).contains(&cp) {
+            break;
+        }
+    }
+}
+
+fn consume_string_escape_sequence(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\u{0007}' | '\u{009C}' => break,
+            '\u{001B}' if chars.peek() == Some(&'\\') => {
+                chars.next();
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Formats snapshot elements into crisp `@e1 [role] "name" (href)` lines,
+/// sanitizing untrusted page fields against terminal escape injection.
 #[must_use]
 pub fn format_snapshot_elements(elements: &[SnapshotElement]) -> String {
     if elements.is_empty() {
@@ -518,12 +613,17 @@ pub fn format_snapshot_elements(elements: &[SnapshotElement]) -> String {
     elements
         .iter()
         .map(|el| {
-            let mut line = format!("{} [{}] \"{}\"", el.ref_id, el.role, el.name);
+            let safe_ref = sanitize_terminal_single_line(&el.ref_id);
+            let safe_role = sanitize_terminal_single_line(&el.role);
+            let safe_name = sanitize_terminal_single_line(&el.name);
+            let mut line = format!("{safe_ref} [{safe_role}] \"{safe_name}\"");
             if let Some(ref href) = el.href {
-                line.push_str(&format!(" ({href})"));
+                let safe_href = sanitize_terminal_single_line(href);
+                line.push_str(&format!(" ({safe_href})"));
             }
             if let Some(ref value) = el.value {
-                line.push_str(&format!(" value=\"{value}\""));
+                let safe_value = sanitize_terminal_single_line(value);
+                line.push_str(&format!(" value=\"{safe_value}\""));
             }
             line
         })
@@ -671,5 +771,90 @@ mod tests {
             formatted,
             "@e1 [button] \"Launch\"\n@e2 [link] \"Docs\" (https://example.com/)"
         );
+    }
+
+    #[test]
+    fn sanitizes_ansi_csi_and_osc52_from_plain_read_and_snapshot_output() {
+        let hostile_markdown = concat!(
+            "# \x1b[31mDanger\x1b[0m\n\n",
+            "Copy \x1b]52;c;SGVsbG8=\x07this\x1b]52;c;V29ybGQ=\x1b\\ safely.\n",
+            "\tIndented \u{009B}32mC1\u{009B}0m \x00\x07\x7fline"
+        );
+        let read_out = format_payload(&ResponsePayload::Read {
+            tab_id: Some("tab_1".to_owned()),
+            url: "https://example.com/".to_owned(),
+            title: "Doc".to_owned(),
+            markdown: hostile_markdown.to_owned(),
+            truncated: false,
+        })
+        .expect("format read");
+
+        assert_eq!(
+            read_out,
+            "# Danger\n\nCopy this safely.\n\tIndented C1 line"
+        );
+        assert!(!read_out.as_bytes().contains(&0x1b));
+        assert!(!read_out.as_bytes().contains(&0x07));
+        assert!(!read_out.chars().any(|c| {
+            (c <= '\u{001F}' && c != '\n' && c != '\t')
+                || c == '\u{007F}'
+                || ('\u{0080}'..='\u{009F}').contains(&c)
+        }));
+
+        let snap_out = format_payload(&ResponsePayload::Snapshot {
+            tab_id: Some("tab_1".to_owned()),
+            url: "https://example.com/".to_owned(),
+            title: "Snap\x1b]52;c;eA==\x07".to_owned(),
+            elements: vec![
+                SnapshotElement {
+                    ref_id: "@e1".to_owned(),
+                    role: "button".to_owned(),
+                    tag: "button".to_owned(),
+                    name: "\x1b[31mClick\x1b[0m\nNow".to_owned(),
+                    href: None,
+                    value: Some("\x1b]52;c;SGk=\x07val\u{009D}osc\u{009C}ue".to_owned()),
+                    interactive: true,
+                },
+                SnapshotElement {
+                    ref_id: "@e2".to_owned(),
+                    role: "link".to_owned(),
+                    tag: "a".to_owned(),
+                    name: "Docs\x07".to_owned(),
+                    href: Some("https://example.com/\x1b[1mpath\x1b[0m".to_owned()),
+                    value: None,
+                    interactive: true,
+                },
+            ],
+            truncated: false,
+        })
+        .expect("format snapshot");
+
+        assert_eq!(
+            snap_out,
+            "@e1 [button] \"Click Now\" value=\"value\"\n@e2 [link] \"Docs\" (https://example.com/path)"
+        );
+        assert!(!snap_out.as_bytes().contains(&0x1b));
+        assert!(!snap_out.as_bytes().contains(&0x07));
+        assert!(!snap_out.chars().any(|c| {
+            (c <= '\u{001F}' && c != '\n')
+                || c == '\u{007F}'
+                || ('\u{0080}'..='\u{009F}').contains(&c)
+        }));
+
+        let opened_out = format_payload(&ResponsePayload::Opened {
+            tab_id: "tab_1".to_owned(),
+            url: "https://example.com/\x1b]52;c;YWI=\x07".to_owned(),
+            title: "\x1b[31mEvil\x1b[0m\r\nTitle".to_owned(),
+            mode: TabMode::Offscreen,
+            workspace: "Default".to_owned(),
+        })
+        .expect("format opened");
+        assert_eq!(
+            opened_out,
+            "tab_1 [offscreen] (Default) Evil  Title — https://example.com/"
+        );
+        assert!(!opened_out
+            .chars()
+            .any(|c| c <= '\u{001F}' || ('\u{007F}'..='\u{009F}').contains(&c)));
     }
 }

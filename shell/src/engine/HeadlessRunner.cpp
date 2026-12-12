@@ -6,7 +6,9 @@
 #include <AK/JsonArray.h>
 #include <AK/JsonObject.h>
 #include <AK/JsonValue.h>
+#include <AK/StringBuilder.h>
 #include <AK/Time.h>
+#include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
 #include <LibMain/Main.h>
@@ -41,6 +43,29 @@ void print_error_json(AK::StringView message)
     obj.set("ok"sv, false);
     obj.set("error"sv, message);
     print_json(obj);
+}
+
+AK::String strip_control_chars(AK::StringView input, bool keep_newlines_and_tabs)
+{
+    StringBuilder builder;
+    for (u32 cp : Utf8View(input)) {
+        if (cp == '\n' || cp == '\t') {
+            if (keep_newlines_and_tabs)
+                builder.append_code_point(cp);
+            else
+                builder.append(' ');
+            continue;
+        }
+        if (cp == '\r') {
+            if (!keep_newlines_and_tabs)
+                builder.append(' ');
+            continue;
+        }
+        if (cp <= 0x1F || (cp >= 0x7F && cp <= 0x9F))
+            continue;
+        builder.append_code_point(cp);
+    }
+    return MUST(builder.to_string());
 }
 
 constexpr AK::StringView kMarkdownExtractScript = R"RAVEL_JS(
@@ -234,15 +259,23 @@ constexpr AK::StringView kMarkdownExtractScript = R"RAVEL_JS(
         return blocks.join('\n\n');
     }
 
+    function stripControlChars(str, keepNewlinesAndTabs) {
+        const s = String(str || '');
+        if (keepNewlinesAndTabs) {
+            return s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '');
+        }
+        return s.replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
+    }
+
     const root = document.body || document.documentElement;
     let markdown = root ? renderBlock(root) : '';
-    markdown = markdown.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    markdown = stripControlChars(markdown, true).replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     if (!markdown && root) {
-        markdown = String(root.innerText || root.textContent || '').replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+        markdown = stripControlChars(String(root.innerText || root.textContent || ''), true).replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     }
 
     return JSON.stringify({
-        title: String(document.title || ''),
+        title: stripControlChars(document.title || '', false),
         markdown,
     });
 })()
@@ -274,7 +307,10 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
     }
 
     function normalizeText(str) {
-        return String(str || '').replace(/\s+/g, ' ').trim();
+        return String(str || '')
+            .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
     }
 
     function labelTextForControl(el) {
@@ -412,7 +448,7 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
                 interactive: info.interactive,
             };
             if (tag === 'a' && node.hasAttribute('href')) {
-                const resolved = (node.href || node.getAttribute('href') || '').trim();
+                const resolved = normalizeText(node.href || node.getAttribute('href') || '');
                 if (resolved) item.href = resolved;
             }
             if (tag === 'input') {
@@ -420,15 +456,15 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
                 if (inputType === 'checkbox' || inputType === 'radio') {
                     item.value = node.checked ? 'checked' : 'unchecked';
                 } else if (inputType !== 'password' && inputType !== 'button' && inputType !== 'submit' && inputType !== 'reset') {
-                    const val = String(node.value || '');
+                    const val = normalizeText(node.value || '');
                     if (val) item.value = val;
                 }
             } else if (tag === 'textarea') {
-                const val = String(node.value || '');
+                const val = normalizeText(node.value || '');
                 if (val) item.value = val;
             } else if (tag === 'select') {
                 const opt = node.options && node.selectedIndex >= 0 ? node.options[node.selectedIndex] : null;
-                const val = opt ? normalizeText(opt.text || opt.value) : String(node.value || '');
+                const val = opt ? normalizeText(opt.text || opt.value) : normalizeText(node.value || '');
                 if (val) item.value = val;
             }
             elements.push(item);
@@ -443,7 +479,7 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
     if (root) walk(root);
 
     return JSON.stringify({
-        title: String(document.title || ''),
+        title: normalizeText(document.title || ''),
         elements,
     });
 })()
@@ -566,10 +602,10 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                 }
 
                 auto const& extracted = parsed.value().as_object();
-                auto title = page_title_str;
+                auto title = strip_control_chars(page_title_str, false);
                 if (title.is_empty()) {
                     if (auto js_title = extracted.get_string("title"sv); js_title.has_value())
-                        title = *js_title;
+                        title = strip_control_chars(*js_title, false);
                 }
 
                 JsonObject obj;
@@ -578,7 +614,9 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                 obj.set("title"sv, title);
 
                 if (mode == HeadlessMode::Read) {
-                    auto markdown = extracted.get_string("markdown"sv).value_or(AK::String {});
+                    auto markdown = strip_control_chars(
+                        extracted.get_string("markdown"sv).value_or(AK::String {}),
+                        true);
                     obj.set("markdown"sv, markdown);
                 } else {
                     if (auto elements = extracted.get_array("elements"sv); elements.has_value())
@@ -614,8 +652,8 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                         JsonObject obj;
                         obj.set("ok"sv, true);
                         obj.set("url"sv, final_url_str);
-                        obj.set("title"sv, page_title_str);
-                        obj.set("text"sv, page_text);
+                        obj.set("title"sv, strip_control_chars(page_title_str, false));
+                        obj.set("text"sv, strip_control_chars(page_text, true));
                         print_json(obj);
                         exit_code = 0;
                         Core::EventLoop::current().quit(0);
