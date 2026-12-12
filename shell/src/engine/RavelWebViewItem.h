@@ -59,6 +59,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(int tabId READ tabId WRITE setTabId NOTIFY tabIdChanged)
     Q_PROPERTY(QString workspaceProfileKey READ workspaceProfileKey WRITE setWorkspaceProfileKey NOTIFY workspaceProfileKeyChanged)
     Q_PROPERTY(bool skipInitialStartPage READ skipInitialStartPage WRITE setSkipInitialStartPage NOTIFY skipInitialStartPageChanged)
+    Q_PROPERTY(bool deferredLoad READ deferredLoad WRITE setDeferredLoad NOTIFY deferredLoadChanged)
 
 public:
     explicit RavelWebViewItem(QQuickItem* parent = nullptr);
@@ -107,6 +108,8 @@ public:
     void setWorkspaceProfileKey(QString const& key);
     bool skipInitialStartPage() const { return m_skipInitialStartPage; }
     void setSkipInitialStartPage(bool skip);
+    bool deferredLoad() const { return m_deferredLoad; }
+    void setDeferredLoad(bool deferred);
     WebView::ViewImplementation const* pageViewPtr() const;
     String pageViewHandle() const;
     static void setPendingParentTraversable(WebView::CanonicalTraversable* traversable);
@@ -156,6 +159,7 @@ signals:
     void tabIdChanged();
     void workspaceProfileKeyChanged();
     void skipInitialStartPageChanged();
+    void deferredLoadChanged();
     void activateRequested();
     void closeRequested();
     void loadFinished(QString const& url);
@@ -293,6 +297,7 @@ private:
     bool m_hasFrame { false };
     bool m_showingStartPage { false };
     bool m_skipInitialStartPage { false };
+    bool m_deferredLoad { false };
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };
     bool m_resizeThrottleActive { false };

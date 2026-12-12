@@ -265,6 +265,8 @@ qt_add_qml_module(ravel-shell
         src/engine/RavelWebViewItem.cpp
         src/model/EssentialsModel.h
         src/model/EssentialsModel.cpp
+        src/model/SessionStore.h
+        src/model/SessionStore.cpp
         src/model/SidebarListModel.h
         src/model/SidebarListModel.cpp
         src/model/TabManager.h
@@ -408,6 +410,8 @@ add_executable(ravel-presentation-tests
     src/engine/WaylandPageSurface.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
+    src/model/SessionStore.h
+    src/model/SessionStore.cpp
     src/model/SidebarListModel.h
     src/model/SidebarListModel.cpp
     src/model/TabManager.h
@@ -500,6 +504,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/WaylandPageSurface.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
+    src/model/SessionStore.h
+    src/model/SessionStore.cpp
     src/model/SidebarListModel.h
     src/model/SidebarListModel.cpp
     src/model/TabManager.h

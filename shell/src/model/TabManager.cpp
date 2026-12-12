@@ -4,12 +4,16 @@
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
+#include "model/SessionStore.h"
 
 #include <LibWebView/Application.h>
 
 #include <QDate>
 #include <QDateTime>
 #include <QHash>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QJsonValue>
 #include <QMetaObject>
 #include <QSet>
 #include <QTimer>
@@ -18,6 +22,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iostream>
 
 namespace Ravel {
 
@@ -27,6 +32,25 @@ constexpr qint64 kHourMs = 3600LL * 1000LL;
 constexpr qint64 kDayMs = 24LL * kHourMs;
 constexpr int kAutoArchivePollIntervalMs = 5 * 60 * 1000;
 constexpr int kArchiveNoticeDurationMs = 10 * 1000;
+constexpr int kSessionAutoSaveDebounceMs = 300;
+
+int numeric_suffix_for_prefix(QString const& value, QString const& prefix)
+{
+    if (!value.startsWith(prefix))
+        return 0;
+    bool ok = false;
+    int const parsed = value.mid(prefix.size()).toInt(&ok);
+    return (ok && parsed > 0) ? parsed : 0;
+}
+
+QColor parse_optional_color(QString const& hex)
+{
+    QString const trimmed = hex.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    QColor const c(trimmed);
+    return (c.isValid() && c.alpha() > 0) ? c : QColor();
+}
 
 QString normalized_http_host(QString const& rawUrl)
 {
@@ -79,6 +103,21 @@ TabManager::TabManager(QObject* parent)
         emit structureChanged();
     });
 
+    m_sessionSaveTimer.setSingleShot(true);
+    m_sessionSaveTimer.setInterval(kSessionAutoSaveDebounceMs);
+    connect(&m_sessionSaveTimer, &QTimer::timeout, this, [this]() {
+        saveSessionNow();
+    });
+
+    connect(this, &TabManager::structureChanged, this, &TabManager::scheduleSessionSave);
+    connect(this, &TabManager::activeTabChanged, this, &TabManager::scheduleSessionSave);
+    connect(this, &TabManager::activeTabStateChanged, this, &TabManager::scheduleSessionSave);
+    connect(this, &TabManager::pinnedCollapsedChanged, this, &TabManager::scheduleSessionSave);
+    connect(this, &TabManager::activeWorkspaceChanged, this, &TabManager::scheduleSessionSave);
+    connect(this, &TabManager::workspacesChanged, this, &TabManager::scheduleSessionSave);
+    connect(this, &TabManager::archiveNoticeChanged, this, &TabManager::scheduleSessionSave);
+    connect(this, &TabManager::archiveChanged, this, &TabManager::scheduleSessionSave);
+
     connectConfigSignals();
 }
 
@@ -88,6 +127,14 @@ void TabManager::connectConfigSignals()
         QObject::disconnect(m_configChangedConn);
         m_configChangedConn = {};
     }
+    if (m_configSidebarWidthConn) {
+        QObject::disconnect(m_configSidebarWidthConn);
+        m_configSidebarWidthConn = {};
+    }
+    if (m_configSidebarCollapsedConn) {
+        QObject::disconnect(m_configSidebarCollapsedConn);
+        m_configSidebarCollapsedConn = {};
+    }
     if (auto* cfg = effectiveConfig()) {
         m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this]() {
             if (auto const* ws = workspaceById(m_currentWorkspaceId);
@@ -96,11 +143,14 @@ void TabManager::connectConfigSignals()
             }
             emit workspacesChanged();
         });
+        m_configSidebarWidthConn = QObject::connect(cfg, &RavelConfig::sidebarWidthChanged, this, &TabManager::scheduleSessionSave);
+        m_configSidebarCollapsedConn = QObject::connect(cfg, &RavelConfig::sidebarCollapsedChanged, this, &TabManager::scheduleSessionSave);
     }
 }
 
 TabManager::~TabManager()
 {
+    m_sessionSaveTimer.stop();
     m_autoArchiveTimer.stop();
     m_archiveNoticeTimer.stop();
     m_tidyNoticeTimer.stop();
@@ -672,12 +722,18 @@ bool TabManager::activateTab(int tabId)
         return false;
 
     if (m_activeTabId == tabId) {
+        bool const wasDeferred = !m_tabs[targetRow].isLoaded;
+        m_tabs[targetRow].isLoaded = true;
         m_tabs[targetRow].lastActivatedMs = nextActivationTimestamp();
         m_tabs[targetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
         if (!m_tabs[targetRow].stackId.isEmpty()) {
             if (auto* st = mutableStackById(m_tabs[targetRow].stackId))
                 st->mruTabId = tabId;
         }
+        if (m_tabs[targetRow].webView && m_tabs[targetRow].webView->deferredLoad())
+            m_tabs[targetRow].webView->setDeferredLoad(false);
+        if (wasDeferred)
+            emitRowDataChanged(targetRow, { IsLoadedRole });
         return true;
     }
 
@@ -704,6 +760,9 @@ bool TabManager::activateTab(int tabId)
     }
 
     emitRowDataChanged(targetRow, { IsActiveRole, IsLoadedRole });
+
+    if (m_tabs[targetRow].webView && m_tabs[targetRow].webView->deferredLoad())
+        m_tabs[targetRow].webView->setDeferredLoad(false);
 
     emit activeTabChanged();
     emit activeTabStateChanged();
@@ -2952,7 +3011,8 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
 
     disconnectTabConnections(*entry);
     entry->webView = view;
-    entry->isLoaded = true;
+    if (!view->deferredLoad())
+        entry->isLoaded = true;
     view->setWorkspaceProfileKey(profileKeyForWorkspace(entry->workspaceId));
     if (entry->isMuted)
         view->setMuted(true);
@@ -3150,7 +3210,8 @@ void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
     tab.canGoForward = view->canGoForward();
     if (!view->faviconSource().isEmpty())
         tab.faviconSource = view->faviconSource();
-    tab.themeColor = view->themeColor();
+    if (view->themeColor().isValid())
+        tab.themeColor = view->themeColor();
     tab.isAudible = view->isAudible();
     tab.isMuted = view->isMuted();
     tab.hoveredUrl = view->hoveredUrl();
@@ -3261,6 +3322,519 @@ QString TabManager::displayHostForUrl(QString const& rawUrl)
 bool TabManager::isUrlInsecure(QString const& rawUrl)
 {
     return rawUrl.trimmed().startsWith(QStringLiteral("http://"), Qt::CaseInsensitive);
+}
+
+void TabManager::setSessionPathForTesting(QString const& path)
+{
+    m_sessionPathOverride = path.trimmed();
+}
+
+QString TabManager::sessionPath() const
+{
+    if (!m_sessionPathOverride.isEmpty())
+        return m_sessionPathOverride;
+    return SessionStore::defaultSessionPath();
+}
+
+void TabManager::setAutoSaveEnabled(bool enabled)
+{
+    if (m_autoSaveEnabled == enabled)
+        return;
+    m_autoSaveEnabled = enabled;
+    if (!m_autoSaveEnabled)
+        m_sessionSaveTimer.stop();
+}
+
+void TabManager::scheduleSessionSave()
+{
+    if (!m_autoSaveEnabled || m_restoringSession)
+        return;
+    m_sessionSaveTimer.start();
+}
+
+QJsonObject TabManager::serializeSessionToJson() const
+{
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), SessionStore::kSchemaVersion);
+
+    QJsonObject sidebar;
+    auto const* cfg = effectiveConfig();
+    sidebar.insert(QStringLiteral("width"), cfg ? cfg->sidebarWidth() : 308);
+    sidebar.insert(QStringLiteral("collapsed"), cfg ? cfg->sidebarCollapsed() : false);
+    sidebar.insert(QStringLiteral("pinnedCollapsed"), m_pinnedCollapsed);
+    root.insert(QStringLiteral("sidebar"), sidebar);
+
+    root.insert(QStringLiteral("activeWorkspaceId"), m_currentWorkspaceId);
+
+    QJsonArray workspacesArr;
+    for (auto const& ws : m_workspaces) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), ws.id);
+        obj.insert(QStringLiteral("name"), ws.name);
+        obj.insert(QStringLiteral("icon"), ws.icon);
+        obj.insert(
+            QStringLiteral("accent"),
+            (ws.accent.isValid() && ws.accent.alpha() > 0) ? ws.accent.name(QColor::HexRgb) : QString());
+        obj.insert(QStringLiteral("lastActiveTabId"), ws.lastActiveTabId);
+        obj.insert(QStringLiteral("profileKey"), ws.profileKey);
+        workspacesArr.append(obj);
+    }
+    root.insert(QStringLiteral("workspaces"), workspacesArr);
+
+    QJsonArray groupsArr;
+    for (auto const& grp : m_groups) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), grp.id);
+        obj.insert(QStringLiteral("name"), grp.name);
+        obj.insert(
+            QStringLiteral("color"),
+            (grp.color.isValid() && grp.color.alpha() > 0) ? grp.color.name(QColor::HexRgb) : QString());
+        obj.insert(QStringLiteral("isPinned"), grp.isPinned);
+        obj.insert(QStringLiteral("isExpanded"), grp.isExpanded);
+        obj.insert(QStringLiteral("parentGroupId"), grp.parentGroupId);
+        obj.insert(QStringLiteral("workspaceId"), grp.workspaceId);
+        groupsArr.append(obj);
+    }
+    root.insert(QStringLiteral("groups"), groupsArr);
+
+    QJsonArray stacksArr;
+    for (auto const& st : m_stacks) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), st.id);
+        obj.insert(QStringLiteral("name"), st.name);
+        obj.insert(QStringLiteral("isEssential"), st.isEssential);
+        obj.insert(QStringLiteral("workspaceId"), st.workspaceId);
+        obj.insert(QStringLiteral("mruTabId"), st.mruTabId);
+        QJsonArray members;
+        for (int memberId : st.memberTabIds)
+            members.append(memberId);
+        obj.insert(QStringLiteral("memberTabIds"), members);
+        stacksArr.append(obj);
+    }
+    root.insert(QStringLiteral("stacks"), stacksArr);
+
+    QJsonArray essentialSlotsArr;
+    for (auto const& slotKey : m_essentialSlots)
+        essentialSlotsArr.append(slotKey);
+    root.insert(QStringLiteral("essentialSlots"), essentialSlotsArr);
+
+    QJsonArray tabsArr;
+    for (auto const& tab : m_tabs) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), tab.id);
+        obj.insert(QStringLiteral("title"), tab.title);
+        obj.insert(QStringLiteral("url"), tab.url);
+        obj.insert(QStringLiteral("faviconSource"), tab.faviconSource);
+        if (tab.themeColor.isValid() && tab.themeColor.alpha() > 0)
+            obj.insert(QStringLiteral("themeColor"), tab.themeColor.name(QColor::HexRgb));
+        obj.insert(QStringLiteral("isPinned"), tab.isPinned);
+        obj.insert(QStringLiteral("isEssential"), tab.isEssential);
+        obj.insert(QStringLiteral("groupId"), tab.groupId);
+        obj.insert(QStringLiteral("stackId"), tab.stackId);
+        obj.insert(QStringLiteral("workspaceId"), tab.workspaceId);
+        obj.insert(QStringLiteral("lastActiveMs"), tab.lastActiveMs);
+        tabsArr.append(obj);
+    }
+    root.insert(QStringLiteral("tabs"), tabsArr);
+    root.insert(QStringLiteral("activeTabId"), m_activeTabId);
+
+    QJsonArray archivedArr;
+    for (auto const& arch : m_archivedTabs) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("archiveId"), arch.archiveId);
+        obj.insert(QStringLiteral("title"), arch.title);
+        obj.insert(QStringLiteral("url"), arch.url);
+        obj.insert(QStringLiteral("faviconSource"), arch.faviconSource);
+        obj.insert(QStringLiteral("workspaceId"), arch.workspaceId);
+        obj.insert(QStringLiteral("groupId"), arch.groupId);
+        obj.insert(QStringLiteral("archivedAtMs"), arch.archivedAtMs);
+        archivedArr.append(obj);
+    }
+    root.insert(QStringLiteral("archivedTabs"), archivedArr);
+
+    return root;
+}
+
+bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs)
+{
+    if (root.value(QStringLiteral("version")).toInt(-1) != SessionStore::kSchemaVersion)
+        return false;
+
+    QJsonArray const tabsArr = root.value(QStringLiteral("tabs")).toArray();
+    if (tabsArr.isEmpty())
+        return false;
+
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+
+    // 1. Workspaces (always guarantee at least one valid workspace)
+    QVector<WorkspaceEntry> nextWorkspaces;
+    QSet<QString> seenWorkspaceIds;
+    int maxSpaceNum = 0;
+    QJsonArray const workspacesArr = root.value(QStringLiteral("workspaces")).toArray();
+    for (auto const& v : workspacesArr) {
+        if (!v.isObject())
+            continue;
+        QJsonObject const obj = v.toObject();
+        QString const id = obj.value(QStringLiteral("id")).toString().trimmed();
+        if (id.isEmpty() || seenWorkspaceIds.contains(id))
+            continue;
+        seenWorkspaceIds.insert(id);
+        maxSpaceNum = std::max(maxSpaceNum, numeric_suffix_for_prefix(id, QStringLiteral("space-")));
+
+        WorkspaceEntry ws;
+        ws.id = id;
+        ws.name = obj.value(QStringLiteral("name")).toString().trimmed();
+        if (ws.name.isEmpty())
+            ws.name = (id == QStringLiteral("default")) ? QStringLiteral("Personal") : QStringLiteral("Space");
+        ws.icon = obj.value(QStringLiteral("icon")).toString().trimmed();
+        ws.accent = parse_optional_color(obj.value(QStringLiteral("accent")).toString());
+        ws.lastActiveTabId = obj.value(QStringLiteral("lastActiveTabId")).toInt(-1);
+        ws.profileKey = obj.value(QStringLiteral("profileKey")).toString().trimmed();
+        if (ws.profileKey.isEmpty())
+            ws.profileKey = QStringLiteral("space-%1").arg(id);
+        nextWorkspaces.append(ws);
+    }
+    if (nextWorkspaces.isEmpty()) {
+        WorkspaceEntry defaultSpace;
+        defaultSpace.id = QStringLiteral("default");
+        defaultSpace.name = QStringLiteral("Personal");
+        defaultSpace.profileKey = QStringLiteral("space-default");
+        nextWorkspaces.append(defaultSpace);
+        seenWorkspaceIds.insert(defaultSpace.id);
+    }
+    QString const fallbackWorkspaceId = seenWorkspaceIds.contains(QStringLiteral("default"))
+        ? QStringLiteral("default")
+        : nextWorkspaces.first().id;
+
+    // 2. Tab Groups
+    QVector<TabGroupEntry> nextGroups;
+    QSet<QString> seenGroupIds;
+    int maxGroupNum = 0;
+    QJsonArray const groupsArr = root.value(QStringLiteral("groups")).toArray();
+    for (auto const& v : groupsArr) {
+        if (!v.isObject())
+            continue;
+        QJsonObject const obj = v.toObject();
+        QString const id = obj.value(QStringLiteral("id")).toString().trimmed();
+        if (id.isEmpty() || seenGroupIds.contains(id))
+            continue;
+        seenGroupIds.insert(id);
+        maxGroupNum = std::max(maxGroupNum, numeric_suffix_for_prefix(id, QStringLiteral("group-")));
+
+        TabGroupEntry grp;
+        grp.id = id;
+        grp.name = obj.value(QStringLiteral("name")).toString().trimmed();
+        if (grp.name.isEmpty())
+            grp.name = QStringLiteral("Group");
+        grp.color = parse_optional_color(obj.value(QStringLiteral("color")).toString());
+        grp.isPinned = obj.value(QStringLiteral("isPinned")).toBool(false);
+        grp.isExpanded = obj.value(QStringLiteral("isExpanded")).toBool(true);
+        grp.parentGroupId = obj.value(QStringLiteral("parentGroupId")).toString().trimmed();
+        QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
+        grp.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
+        nextGroups.append(grp);
+    }
+    for (auto& grp : nextGroups) {
+        if (!grp.parentGroupId.isEmpty()
+            && (grp.parentGroupId == grp.id || !seenGroupIds.contains(grp.parentGroupId))) {
+            grp.parentGroupId.clear();
+        }
+    }
+
+    // 3. Tabs
+    QVector<TabEntry> nextTabs;
+    QSet<int> seenTabIds;
+    int maxTabId = 0;
+    for (auto const& v : tabsArr) {
+        if (!v.isObject())
+            continue;
+        QJsonObject const obj = v.toObject();
+        int id = obj.value(QStringLiteral("id")).toInt(0);
+        if (id <= 0 || seenTabIds.contains(id))
+            id = maxTabId + 1;
+        seenTabIds.insert(id);
+        maxTabId = std::max(maxTabId, id);
+
+        TabEntry tab;
+        tab.id = id;
+        tab.url = obj.value(QStringLiteral("url")).toString().trimmed();
+        tab.initialUrl = tab.url;
+        tab.title = obj.value(QStringLiteral("title")).toString().trimmed();
+        if (tab.title.isEmpty()) {
+            tab.title = tab.url.isEmpty() ? QStringLiteral("New Tab") : displayHostForUrl(tab.url);
+            if (tab.title.isEmpty())
+                tab.title = QStringLiteral("New Tab");
+        }
+        tab.faviconSource = obj.value(QStringLiteral("faviconSource")).toString();
+        tab.themeColor = parse_optional_color(obj.value(QStringLiteral("themeColor")).toString());
+        tab.isEssential = obj.value(QStringLiteral("isEssential")).toBool(false);
+        tab.isPinned = tab.isEssential ? false : obj.value(QStringLiteral("isPinned")).toBool(false);
+        QString const grpId = obj.value(QStringLiteral("groupId")).toString().trimmed();
+        tab.groupId = (!tab.isEssential && seenGroupIds.contains(grpId)) ? grpId : QString();
+        QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
+        tab.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
+        qint64 const savedLastActive = static_cast<qint64>(obj.value(QStringLiteral("lastActiveMs")).toDouble(0.0));
+        tab.lastActiveMs = savedLastActive > 0 ? savedLastActive : nowMs;
+        tab.lastActivatedMs = tab.lastActiveMs;
+        tab.isActive = false;
+        tab.isLoaded = false;
+        nextTabs.append(tab);
+    }
+
+    if (nextTabs.isEmpty())
+        return false;
+
+    auto findNextTabIdx = [&](int tabId) -> int {
+        for (int i = 0; i < nextTabs.size(); ++i) {
+            if (nextTabs.at(i).id == tabId)
+                return i;
+        }
+        return -1;
+    };
+
+    // 4. Stacks (validate >= 2 distinct existing members, bind stackId consistently)
+    QVector<TabStackEntry> nextStacks;
+    QSet<QString> seenStackIds;
+    QSet<int> assignedStackTabs;
+    int maxStackNum = 0;
+    QJsonArray const stacksArr = root.value(QStringLiteral("stacks")).toArray();
+    for (auto const& v : stacksArr) {
+        if (!v.isObject())
+            continue;
+        QJsonObject const obj = v.toObject();
+        QString const id = obj.value(QStringLiteral("id")).toString().trimmed();
+        if (id.isEmpty() || seenStackIds.contains(id))
+            continue;
+        bool const isEssential = obj.value(QStringLiteral("isEssential")).toBool(false);
+        QString wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
+        if (!isEssential && !seenWorkspaceIds.contains(wsId))
+            wsId = fallbackWorkspaceId;
+
+        QVector<int> validMembers;
+        QJsonArray const membersArr = obj.value(QStringLiteral("memberTabIds")).toArray();
+        for (auto const& mv : membersArr) {
+            int const tid = mv.toInt(-1);
+            if (tid <= 0 || assignedStackTabs.contains(tid) || validMembers.contains(tid))
+                continue;
+            int const tabIdx = findNextTabIdx(tid);
+            if (tabIdx < 0)
+                continue;
+            TabEntry const& tab = nextTabs.at(tabIdx);
+            if (tab.isEssential != isEssential)
+                continue;
+            if (!isEssential && !tab.isPinned)
+                continue;
+            validMembers.append(tid);
+            if (validMembers.size() >= kMaxStackMembers)
+                break;
+        }
+        if (validMembers.size() < 2)
+            continue;
+
+        seenStackIds.insert(id);
+        maxStackNum = std::max(maxStackNum, numeric_suffix_for_prefix(id, QStringLiteral("stack-")));
+
+        TabStackEntry st;
+        st.id = id;
+        st.name = obj.value(QStringLiteral("name")).toString().trimmed();
+        if (st.name.isEmpty())
+            st.name = QStringLiteral("Stack");
+        st.isEssential = isEssential;
+        st.workspaceId = isEssential ? QString() : wsId;
+        st.memberTabIds = validMembers;
+        int const savedMru = obj.value(QStringLiteral("mruTabId")).toInt(-1);
+        st.mruTabId = validMembers.contains(savedMru) ? savedMru : validMembers.first();
+
+        for (int memberId : validMembers) {
+            assignedStackTabs.insert(memberId);
+            int const tabIdx = findNextTabIdx(memberId);
+            if (tabIdx >= 0)
+                nextTabs[tabIdx].stackId = st.id;
+        }
+        nextStacks.append(st);
+    }
+
+    // 5. Essential slots ordering (honor saved order, then append any unindexed Essentials)
+    QStringList nextEssentialSlots;
+    QSet<QString> validEssentialKeys;
+    for (auto const& tab : nextTabs) {
+        if (tab.isEssential && tab.stackId.isEmpty())
+            validEssentialKeys.insert(essential_tab_slot_key(tab.id));
+    }
+    for (auto const& st : nextStacks) {
+        if (st.isEssential)
+            validEssentialKeys.insert(essential_stack_slot_key(st.id));
+    }
+    QJsonArray const savedSlotsArr = root.value(QStringLiteral("essentialSlots")).toArray();
+    for (auto const& sv : savedSlotsArr) {
+        QString const key = sv.toString().trimmed();
+        if (validEssentialKeys.contains(key) && !nextEssentialSlots.contains(key))
+            nextEssentialSlots.append(key);
+    }
+    for (auto const& tab : nextTabs) {
+        if (tab.isEssential && tab.stackId.isEmpty()) {
+            QString const key = essential_tab_slot_key(tab.id);
+            if (!nextEssentialSlots.contains(key))
+                nextEssentialSlots.append(key);
+        }
+    }
+    for (auto const& st : nextStacks) {
+        if (st.isEssential) {
+            QString const key = essential_stack_slot_key(st.id);
+            if (!nextEssentialSlots.contains(key))
+                nextEssentialSlots.append(key);
+        }
+    }
+
+    // 6. Active workspace & active tab
+    QString const savedWsId = root.value(QStringLiteral("activeWorkspaceId")).toString().trimmed();
+    QString const nextActiveWsId = seenWorkspaceIds.contains(savedWsId) ? savedWsId : fallbackWorkspaceId;
+
+    for (auto& ws : nextWorkspaces) {
+        if (ws.lastActiveTabId >= 0) {
+            int const idx = findNextTabIdx(ws.lastActiveTabId);
+            if (idx < 0 || nextTabs.at(idx).isEssential || nextTabs.at(idx).workspaceId != ws.id)
+                ws.lastActiveTabId = -1;
+        }
+    }
+
+    int nextActiveTabId = root.value(QStringLiteral("activeTabId")).toInt(-1);
+    if (findNextTabIdx(nextActiveTabId) < 0) {
+        nextActiveTabId = -1;
+        for (auto const& tab : nextTabs) {
+            if (!tab.isEssential && tab.workspaceId == nextActiveWsId) {
+                nextActiveTabId = tab.id;
+                break;
+            }
+        }
+        if (nextActiveTabId < 0)
+            nextActiveTabId = nextTabs.first().id;
+    }
+
+    for (auto& tab : nextTabs) {
+        bool const active = (tab.id == nextActiveTabId);
+        tab.isActive = active;
+        // Active tab loads immediately (unless caller defers all because a CLI URL will be activated next);
+        // all inactive restored tabs start lazily deferred so startup stays instant!
+        tab.isLoaded = active && !deferAllTabs;
+    }
+
+    // 7. Archived tabs
+    QVector<ArchivedTabEntry> nextArchived;
+    QSet<QString> seenArchiveIds;
+    int maxArchiveNum = 0;
+    QJsonArray const archivedArr = root.value(QStringLiteral("archivedTabs")).toArray();
+    for (auto const& v : archivedArr) {
+        if (!v.isObject())
+            continue;
+        QJsonObject const obj = v.toObject();
+        QString archId = obj.value(QStringLiteral("archiveId")).toString().trimmed();
+        if (archId.isEmpty() || seenArchiveIds.contains(archId))
+            archId = QStringLiteral("archive-%1").arg(++maxArchiveNum);
+        seenArchiveIds.insert(archId);
+        maxArchiveNum = std::max(maxArchiveNum, numeric_suffix_for_prefix(archId, QStringLiteral("archive-")));
+
+        ArchivedTabEntry arch;
+        arch.archiveId = archId;
+        arch.url = obj.value(QStringLiteral("url")).toString().trimmed();
+        arch.title = obj.value(QStringLiteral("title")).toString().trimmed();
+        if (arch.title.isEmpty())
+            arch.title = arch.url.isEmpty() ? QStringLiteral("Archived Tab") : displayHostForUrl(arch.url);
+        arch.faviconSource = obj.value(QStringLiteral("faviconSource")).toString();
+        QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
+        arch.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
+        QString const grpId = obj.value(QStringLiteral("groupId")).toString().trimmed();
+        arch.groupId = seenGroupIds.contains(grpId) ? grpId : QString();
+        qint64 const savedArchMs = static_cast<qint64>(obj.value(QStringLiteral("archivedAtMs")).toDouble(0.0));
+        arch.archivedAtMs = savedArchMs > 0 ? savedArchMs : nowMs;
+        nextArchived.append(arch);
+    }
+
+    // 8. Sidebar state
+    QJsonObject const sidebarObj = root.value(QStringLiteral("sidebar")).toObject();
+    bool const nextPinnedCollapsed = sidebarObj.value(QStringLiteral("pinnedCollapsed")).toBool(false);
+
+    // Commit atomically into model state while suppressing redundant auto-save triggers.
+    m_restoringSession = true;
+    m_sessionSaveTimer.stop();
+
+    for (auto& tab : m_tabs)
+        disconnectTabConnections(tab);
+
+    beginResetModel();
+    m_workspaces = std::move(nextWorkspaces);
+    m_groups = std::move(nextGroups);
+    m_stacks = std::move(nextStacks);
+    m_essentialSlots = std::move(nextEssentialSlots);
+    m_tabs = std::move(nextTabs);
+    m_archivedTabs = std::move(nextArchived);
+    m_lastArchivedIds.clear();
+    m_tidyUndoState = {};
+    m_currentWorkspaceId = nextActiveWsId;
+    m_activeTabId = nextActiveTabId;
+    m_pinnedCollapsed = nextPinnedCollapsed;
+    m_nextTabId = std::max(1, maxTabId + 1);
+    m_nextGroupId = std::max(1, maxGroupNum + 1);
+    m_nextStackId = std::max(1, maxStackNum + 1);
+    m_nextWorkspaceId = std::max(1, maxSpaceNum + 1);
+    m_nextArchiveId = std::max(1, maxArchiveNum + 1);
+    endResetModel();
+
+    if (auto* cfg = effectiveConfig()) {
+        if (sidebarObj.contains(QStringLiteral("width")) && sidebarObj.value(QStringLiteral("width")).isDouble()) {
+            int const savedWidth = sidebarObj.value(QStringLiteral("width")).toInt(0);
+            if (savedWidth >= 180)
+                cfg->setSidebarWidth(savedWidth);
+        }
+        if (sidebarObj.contains(QStringLiteral("collapsed")) && sidebarObj.value(QStringLiteral("collapsed")).isBool())
+            cfg->setSidebarCollapsed(sidebarObj.value(QStringLiteral("collapsed")).toBool(false));
+    }
+
+    emit countChanged();
+    emit pinnedCollapsedChanged();
+    emit workspacesChanged();
+    emit activeWorkspaceChanged();
+    emit activeTabChanged();
+    emit activeTabStateChanged();
+    emit archiveChanged();
+    emit archiveNoticeChanged();
+    emit tidyNoticeChanged();
+    emit structureChanged();
+
+    m_restoringSession = false;
+    return true;
+}
+
+bool TabManager::loadSession(bool deferAllTabs)
+{
+    QString const path = sessionPath();
+    QJsonObject root;
+    QString err;
+    if (!SessionStore::loadJsonFromFile(path, root, &err)) {
+        if (!err.isEmpty())
+            std::cerr << "ravel-shell: ignoring invalid session file (" << err.toStdString() << "); starting fresh\n";
+        return false;
+    }
+    if (!restoreSessionFromJson(root, deferAllTabs)) {
+        std::cerr << "ravel-shell: saved session contained no restorable tabs; starting fresh\n";
+        return false;
+    }
+    return true;
+}
+
+bool TabManager::saveSessionNow()
+{
+    m_sessionSaveTimer.stop();
+    if (m_restoringSession)
+        return false;
+    QString const path = sessionPath();
+    if (path.isEmpty())
+        return false;
+    QString err;
+    bool const ok = SessionStore::saveJsonToFile(path, serializeSessionToJson(), &err);
+    if (!ok && !err.isEmpty())
+        std::cerr << "ravel-shell: failed to save session (" << err.toStdString() << ")\n";
+    return ok;
 }
 
 }

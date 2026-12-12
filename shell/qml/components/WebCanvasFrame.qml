@@ -38,6 +38,7 @@ Item {
                 required property string initialUrl
                 required property bool skipStartPage
                 required property bool isActive
+                required property bool isLoaded
                 required property string workspaceProfileKey
 
                 anchors.fill: parent
@@ -51,6 +52,7 @@ Item {
                     workspaceProfileKey: tabSlot.workspaceProfileKey
                     initialUrl: tabSlot.initialUrl
                     skipInitialStartPage: tabSlot.skipStartPage
+                    deferredLoad: !tabSlot.isLoaded
                     visible: tabSlot.isActive
                     viewportLocked: canvasFrame.viewportLocked
                     resizeThrottleActive: canvasFrame.resizeThrottleActive

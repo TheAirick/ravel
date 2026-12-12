@@ -3,6 +3,7 @@
 #include <QAbstractListModel>
 #include <QColor>
 #include <QHash>
+#include <QJsonObject>
 #include <QMetaObject>
 #include <QPointer>
 #include <QQmlEngine>
@@ -313,6 +314,16 @@ public:
     Q_INVOKABLE void bindToWebApplication();
     Q_INVOKABLE void focusActiveWebView();
 
+    // Automatic XDG session persistence with lazy background restore (§RAV-4)
+    QJsonObject serializeSessionToJson() const;
+    bool restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs = false);
+    Q_INVOKABLE void setSessionPathForTesting(QString const& path);
+    Q_INVOKABLE QString sessionPath() const;
+    Q_INVOKABLE bool loadSession(bool deferAllTabs = false);
+    Q_INVOKABLE bool saveSessionNow();
+    Q_INVOKABLE void setAutoSaveEnabled(bool enabled);
+    Q_INVOKABLE bool isAutoSaveEnabled() const { return m_autoSaveEnabled; }
+
     Q_INVOKABLE static QString displayHostForUrl(QString const& rawUrl);
     Q_INVOKABLE static bool isUrlInsecure(QString const& rawUrl);
 
@@ -380,6 +391,7 @@ private:
     int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
     QVector<int> visibleTabOrderForActiveWorkspace() const;
     void connectConfigSignals();
+    void scheduleSessionSave();
     static QString tidyGroupNameForHost(QString const& normalizedHost);
 
     struct TidyTabBackup {
@@ -420,9 +432,15 @@ private:
     bool m_boundToWebApp { false };
     QPointer<RavelConfig> m_configOverride;
     QMetaObject::Connection m_configChangedConn;
+    QMetaObject::Connection m_configSidebarWidthConn;
+    QMetaObject::Connection m_configSidebarCollapsedConn;
     QTimer m_autoArchiveTimer;
     QTimer m_archiveNoticeTimer;
     QTimer m_tidyNoticeTimer;
+    QTimer m_sessionSaveTimer;
+    QString m_sessionPathOverride;
+    bool m_autoSaveEnabled { false };
+    bool m_restoringSession { false };
 };
 
 }

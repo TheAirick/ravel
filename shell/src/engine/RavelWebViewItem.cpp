@@ -741,6 +741,16 @@ void RavelWebViewItem::setSkipInitialStartPage(bool skip)
     emit skipInitialStartPageChanged();
 }
 
+void RavelWebViewItem::setDeferredLoad(bool deferred)
+{
+    if (m_deferredLoad == deferred)
+        return;
+    m_deferredLoad = deferred;
+    emit deferredLoadChanged();
+    if (!m_deferredLoad && isComponentComplete() && !m_pageView)
+        ensurePageView();
+}
+
 void RavelWebViewItem::setViewportLocked(bool locked)
 {
     if (m_viewportLocked == locked)
@@ -1423,7 +1433,8 @@ void RavelWebViewItem::handleParentWindowCommitted()
 void RavelWebViewItem::componentComplete()
 {
     QQuickItem::componentComplete();
-    ensurePageView();
+    if (!m_deferredLoad)
+        ensurePageView();
 }
 
 void RavelWebViewItem::ensurePageView()

@@ -6,6 +6,8 @@ Window {
     id: root
 
     property string initialUrl: ""
+    property bool sessionPersistenceEnabled: false
+    property bool resetSession: false
 
     readonly property bool isZeroChrome: RavelConfig.chromeMode === "none"
     readonly property Item popoverBackdropSource: windowContentLayer
@@ -132,7 +134,20 @@ Window {
 
     Component.onCompleted: {
         tabManager.bindToWebApplication()
-        tabManager.createTab(root.initialUrl, true)
+        var restored = false
+        if (root.sessionPersistenceEnabled && !root.resetSession)
+            restored = tabManager.loadSession(root.initialUrl.length > 0)
+        if (restored) {
+            if (root.initialUrl.length > 0)
+                tabManager.createTab(root.initialUrl, true)
+        } else {
+            tabManager.createTab(root.initialUrl, true)
+        }
+        if (root.sessionPersistenceEnabled) {
+            tabManager.setAutoSaveEnabled(true)
+            if (root.resetSession)
+                tabManager.saveSessionNow()
+        }
         if (Chrome.lastError.length > 0)
             chromeToast.showMessage(Chrome.lastError)
     }

@@ -7,6 +7,7 @@
 #include "engine/RavelWebViewItem.h"
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
+#include "model/SessionStore.h"
 #include "model/TabManager.h"
 
 #include <LibCore/EventLoop.h>
@@ -129,6 +130,12 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyFrostedPeekOption(
         QStringLiteral("verify-frosted-peek"),
         QStringLiteral("During --render-check, open and dismiss the floating frosted-glass peek sidebar and verify ShaderEffectSource.live gating and zero GL/QML warnings."));
+    const QCommandLineOption temporaryProfileOption(
+        QStringLiteral("temporary-profile"),
+        QStringLiteral("Run with a temporary profile and disable loading/saving XDG session state."));
+    const QCommandLineOption resetSessionOption(
+        QStringLiteral("reset-session"),
+        QStringLiteral("Start with a fresh session instead of restoring the previous session, overwriting the saved session file."));
 
     parser.addOption(smokeTestOption);
     parser.addOption(renderCheckOption);
@@ -139,6 +146,8 @@ int main(int argc, char* argv[])
     parser.addOption(exerciseHoverOverlayOption);
     parser.addOption(verifyRoundedCornersOption);
     parser.addOption(verifyFrostedPeekOption);
+    parser.addOption(temporaryProfileOption);
+    parser.addOption(resetSessionOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
 
     // Support both `--render-check=<url>` and `--render-check [url]` seamlessly.
@@ -163,6 +172,13 @@ int main(int argc, char* argv[])
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
     const bool verifyRoundedCorners = parser.isSet(verifyRoundedCornersOption);
     const bool verifyFrostedPeek = parser.isSet(verifyFrostedPeekOption);
+    const bool temporaryProfile = parser.isSet(temporaryProfileOption);
+    const bool resetSession = parser.isSet(resetSessionOption);
+    const bool sessionPersistenceEnabled = !temporaryProfile
+        && !smokeTest
+        && !renderCheck
+        && !printGraphicsInfo
+        && !Ravel::SessionStore::isSessionDisabledByEnvironment();
     const QStringList positionalArgs = parser.positionalArguments();
     const QString renderCheckUrl = !renderCheckInlineUrl.isEmpty()
         ? renderCheckInlineUrl
@@ -335,8 +351,12 @@ int main(int argc, char* argv[])
             []() { QCoreApplication::exit(1); },
             Qt::QueuedConnection);
 
+        QVariantMap initialProps;
         if (!initialUrl.isEmpty())
-            engine.setInitialProperties({ { QStringLiteral("initialUrl"), initialUrl } });
+            initialProps.insert(QStringLiteral("initialUrl"), initialUrl);
+        initialProps.insert(QStringLiteral("sessionPersistenceEnabled"), sessionPersistenceEnabled);
+        initialProps.insert(QStringLiteral("resetSession"), resetSession);
+        engine.setInitialProperties(initialProps);
 
         Ravel::ChromeResolver::instance()->setQmlEngine(&engine);
         engine.loadFromModule(QStringLiteral("Ravel.Shell"), QStringLiteral("Main"));
@@ -344,6 +364,16 @@ int main(int argc, char* argv[])
         if (engine.rootObjects().isEmpty()) {
             std::cerr << "ravel-shell: failed to instantiate Main.qml\n";
             return 1;
+        }
+
+        if (sessionPersistenceEnabled) {
+            if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
+                QPointer<Ravel::TabManager> safeTabMgr(tabMgr);
+                QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [safeTabMgr]() {
+                    if (safeTabMgr)
+                        safeTabMgr->saveSessionNow();
+                });
+            }
         }
 
         Ravel::GlassBridge glassBridge;
