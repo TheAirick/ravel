@@ -266,12 +266,12 @@ Item {
         return qsTr("Never")
     }
 
-    function openTodayMenu(localX, localY, anchorItem) {
+    function buildTodayMenuItems() {
         if (!sidebarList.tabManager)
-            return
+            return []
         var sortMode = sidebarList.tabManager.todaySortMode
         var archiveSetting = RavelConfig.archiveAfter
-        todayMenu.menuItems = [
+        return [
             { id: "new-group", label: qsTr("New Tab Group"), shortcut: "Ctrl+G" },
             { id: "tidy", label: qsTr("Tidy Today tabs") },
             { id: "clear", label: qsTr("Clear unpinned tabs"), destructive: true },
@@ -281,19 +281,30 @@ Item {
                 id: "archive-after",
                 label: qsTr("Archive after: %1").arg(archiveAfterDisplayLabel(archiveSetting)),
                 submenu: [
-                    { id: "archive-after:12h", label: qsTr("12 hours"), checked: archiveSetting === "12h" },
-                    { id: "archive-after:24h", label: qsTr("24 hours"), checked: archiveSetting === "24h" },
-                    { id: "archive-after:7d", label: qsTr("7 days"), checked: archiveSetting === "7d" },
-                    { id: "archive-after:30d", label: qsTr("30 days"), checked: archiveSetting === "30d" },
-                    { id: "archive-after:never", label: qsTr("Never"), checked: archiveSetting === "never" }
+                    { id: "archive-after:12h", label: qsTr("12 hours"), checked: archiveSetting === "12h", keepOpen: true },
+                    { id: "archive-after:24h", label: qsTr("24 hours"), checked: archiveSetting === "24h", keepOpen: true },
+                    { id: "archive-after:7d", label: qsTr("7 days"), checked: archiveSetting === "7d", keepOpen: true },
+                    { id: "archive-after:30d", label: qsTr("30 days"), checked: archiveSetting === "30d", keepOpen: true },
+                    { id: "archive-after:never", label: qsTr("Never"), checked: archiveSetting === "never", keepOpen: true }
                 ]
             },
             { separator: true },
             { header: qsTr("Sort by") },
-            { id: "sort:manual", label: qsTr("Manual"), checked: sortMode === "manual" },
-            { id: "sort:recent", label: qsTr("Recent"), checked: sortMode === "recent" },
-            { id: "sort:domain", label: qsTr("Domain"), checked: sortMode === "domain" }
+            { id: "sort:manual", label: qsTr("Manual"), checked: sortMode === "manual", keepOpen: true },
+            { id: "sort:recent", label: qsTr("Recent"), checked: sortMode === "recent", keepOpen: true },
+            { id: "sort:domain", label: qsTr("Domain"), checked: sortMode === "domain", keepOpen: true }
         ]
+    }
+
+    function refreshTodayMenuItems() {
+        if (todayMenu.visible)
+            todayMenu.menuItems = buildTodayMenuItems()
+    }
+
+    function openTodayMenu(localX, localY, anchorItem) {
+        if (!sidebarList.tabManager)
+            return
+        todayMenu.menuItems = buildTodayMenuItems()
         todayMenu.openAt(anchorItem, localX, localY)
     }
 
@@ -641,6 +652,13 @@ Item {
         }
     }
 
+    Connections {
+        target: RavelConfig
+        function onConfigChanged() {
+            sidebarList.refreshTodayMenuItems()
+        }
+    }
+
     // Shared in-window PopoverCard for "+ New Tab" Today Menu (§2.9 & §4.4)
     PopoverCard {
         id: todayMenu
@@ -670,8 +688,10 @@ Item {
                 sidebarList.openArchiveDrawerRequested()
             } else if (actionId.startsWith("archive-after:")) {
                 RavelConfig.archiveAfter = actionId.slice("archive-after:".length)
+                sidebarList.refreshTodayMenuItems()
             } else if (actionId.startsWith("sort:")) {
                 sidebarList.tabManager.sortTodayTabs(actionId.slice(5))
+                sidebarList.refreshTodayMenuItems()
             }
         }
     }

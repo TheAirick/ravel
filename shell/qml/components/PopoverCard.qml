@@ -29,6 +29,7 @@ Popup {
     focus: true
     padding: 4
     margins: 6
+    clip: false
     closePolicy: submenuPopup.visible ? Popup.CloseOnEscape : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
 
     z: 100
@@ -42,6 +43,18 @@ Popup {
         }
         if (card.visible)
             card.close()
+    }
+
+    onMenuItemsChanged: {
+        if (!submenuPopup.visible || card.activeSubmenuId.length === 0 || !card.menuItems)
+            return
+        for (var i = 0; i < card.menuItems.length; ++i) {
+            var entry = card.menuItems[i]
+            if (entry && String(entry.id || "") === card.activeSubmenuId && entry.submenu) {
+                submenuPopup.submenuItems = entry.submenu
+                break
+            }
+        }
     }
 
     onClosed: {
@@ -121,7 +134,7 @@ Popup {
         if (!targetParent)
             return
 
-        submenuPopup.parent = targetParent
+        submenuPopup.parent = card.background
         submenuPopup.closedBySelection = false
         submenuPopup.submenuItems = rowData.submenu
         card.activeSubmenuId = rowData.id ? String(rowData.id) : ""
@@ -144,10 +157,12 @@ Popup {
         var maxX = Math.max(margin, targetParent.width - subW - margin)
         var maxY = Math.max(margin, targetParent.height - subH - margin)
 
+        var clampedWinX = Math.round(Math.max(margin, Math.min(chosenX, maxX)))
+        var clampedWinY = Math.round(Math.max(margin, Math.min(rowPos.y - 4, maxY)))
         submenuPopup.width = Math.round(subW)
         submenuPopup.height = Math.round(subH)
-        submenuPopup.x = Math.round(Math.max(margin, Math.min(chosenX, maxX)))
-        submenuPopup.y = Math.round(Math.max(margin, Math.min(rowPos.y - 4, maxY)))
+        submenuPopup.x = clampedWinX - card.x
+        submenuPopup.y = clampedWinY - card.y
         submenuPopup.open()
         submenuColumn.forceLayout()
     }
@@ -255,22 +270,14 @@ Popup {
     }
 
     background: Item {
-        // Subtle layered drop shadow
-        Rectangle {
-            x: -8
-            y: 4
-            width: parent.width + 16
-            height: parent.height + 14
-            radius: Theme.radiusControl + 6
-            color: Qt.rgba(0, 0, 0, 0.14)
-        }
-        Rectangle {
-            x: -4
-            y: 2
-            width: parent.width + 8
-            height: parent.height + 8
-            radius: Theme.radiusControl + 3
-            color: Qt.rgba(0, 0, 0, 0.22)
+        SoftShadow {
+            objectName: "popoverSoftShadow"
+            anchors.fill: parent
+            radius: Theme.radiusControl
+            blurSigma: 12.0
+            spread: 28.0
+            offsetY: 6.0
+            active: card.visible && card.opacity > 0.01
         }
         FrostedBackdrop {
             id: cardFrostedBackdrop
@@ -323,6 +330,7 @@ Popup {
                     readonly property bool hasSubmenu: Boolean(modelData.submenu && modelData.submenu.length > 0)
                     readonly property bool isSubmenuOpen: hasSubmenu && card.hasOpenSubmenu && card.activeSubmenuId === String(modelData.id || "")
                     readonly property bool isEnabled: modelData.enabled === undefined ? true : Boolean(modelData.enabled)
+                    readonly property string labelText: actionLabel.text
 
                     width: menuColumn.width
                     height: isSeparator ? 9 : (isHeader ? 22 : (isSwatches ? 30 : 28))
@@ -513,8 +521,14 @@ Popup {
                                     card.openSubmenuForRow(menuEntry.modelData, actionRow)
                                     return
                                 }
+                                if (submenuPopup.visible) {
+                                    submenuPopup.closedBySelection = true
+                                    submenuPopup.close()
+                                }
                                 var actionId = menuEntry.modelData.id ? String(menuEntry.modelData.id) : ""
-                                card.close()
+                                var keepOpen = Boolean(menuEntry.modelData.keepOpen)
+                                if (!keepOpen)
+                                    card.close()
                                 if (actionId.length > 0)
                                     card.menuItemTriggered(actionId)
                             }
@@ -538,15 +552,16 @@ Popup {
         focus: false
         padding: 4
         margins: 6
+        clip: false
         z: 105
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
         onClosed: {
             var bySelection = closedBySelection
             closedBySelection = false
             card.activeSubmenuId = ""
-            // If user clicked completely outside both parent and submenu, dismiss parent too!
-            if (!bySelection && !cardHover.hovered && card.visible)
+            // CloseOnPressOutsideParent fires only when pressing outside both submenu and parent card.
+            if (!bySelection && card.visible)
                 card.close()
         }
 
@@ -580,21 +595,14 @@ Popup {
         }
 
         background: Item {
-            Rectangle {
-                x: -6
-                y: 3
-                width: parent.width + 12
-                height: parent.height + 10
-                radius: Theme.radiusControl + 4
-                color: Qt.rgba(0, 0, 0, 0.14)
-            }
-            Rectangle {
-                x: -3
-                y: 2
-                width: parent.width + 6
-                height: parent.height + 6
-                radius: Theme.radiusControl + 2
-                color: Qt.rgba(0, 0, 0, 0.22)
+            SoftShadow {
+                objectName: "submenuSoftShadow"
+                anchors.fill: parent
+                radius: Theme.radiusControl
+                blurSigma: 11.0
+                spread: 26.0
+                offsetY: 5.0
+                active: submenuPopup.visible && submenuPopup.opacity > 0.01
             }
             FrostedBackdrop {
                 id: submenuFrostedBackdrop
@@ -606,8 +614,8 @@ Popup {
                         ? card._resolvedBackdropSource
                         : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
                 active: submenuPopup.visible && submenuPopup.opacity > 0.01
-                sourceOffsetX: submenuPopup.x
-                sourceOffsetY: submenuPopup.y
+                sourceOffsetX: card.x + submenuPopup.x
+                sourceOffsetY: card.y + submenuPopup.y
                 radius: Theme.radiusControl
                 borderWidth: Theme.borderWidth
             }
@@ -641,6 +649,7 @@ Popup {
                         required property var modelData
                         readonly property bool isChecked: Boolean(modelData.checked)
                         readonly property bool isEnabled: modelData.enabled === undefined ? true : Boolean(modelData.enabled)
+                        readonly property string labelText: subLabel.text
                         objectName: modelData.id ? ("submenuRow_" + String(modelData.id)) : ""
 
                         width: submenuColumn.width
@@ -649,6 +658,7 @@ Popup {
                         color: (subMouse.containsMouse && isEnabled) ? Theme.fillButtonHover : "transparent"
 
                         Text {
+                            id: subLabel
                             anchors.verticalCenter: parent.verticalCenter
                             x: 10
                             width: Math.max(0, parent.width - x - 24)
@@ -684,9 +694,12 @@ Popup {
                             onEntered: submenuCloseTimer.stop()
                             onClicked: {
                                 var subActionId = subRow.modelData.id ? String(subRow.modelData.id) : ""
-                                submenuPopup.closedBySelection = true
-                                submenuPopup.close()
-                                card.close()
+                                var keepOpen = Boolean(subRow.modelData.keepOpen)
+                                if (!keepOpen) {
+                                    submenuPopup.closedBySelection = true
+                                    submenuPopup.close()
+                                    card.close()
+                                }
                                 if (subActionId.length > 0)
                                     card.menuItemTriggered(subActionId)
                             }
