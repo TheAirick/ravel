@@ -1,8 +1,10 @@
+#include "config/RavelConfig.h"
 #include "engine/BackingStoreRelease.h"
 #include "engine/HoverOverlayRenderer.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/WaylandGpu.h"
+#include "model/TabManager.h"
 
 #include <AK/Array.h>
 #include <AK/NonnullRefPtr.h>
@@ -348,16 +350,34 @@ void test_hover_overlay_and_qml_policy()
     //    overlayCovered to true and keeps the QML fallback pill hidden.
     {
         qmlRegisterType<Ravel::RavelWebViewItem>("Ravel.Shell", 1, 0, "RavelWebViewItem");
+        qmlRegisterType<Ravel::TabManager>("Ravel.Shell", 1, 0, "TabManager");
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RavelConfig", Ravel::RavelConfig::instance());
         qmlRegisterSingletonType(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Theme.qml")),
             "Ravel.Shell",
             1,
             0,
             "Theme");
+        qmlRegisterSingletonType(
+            QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Motion.qml")),
+            "Ravel.Shell",
+            1,
+            0,
+            "Motion");
+        for (char const* comp : { "IconButton", "LoadingLine", "Sidebar", "TopUtilityRow", "UrlPill", "WebCanvasFrame", "WindowControls" }) {
+            qmlRegisterType(
+                QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/") + QString::fromLatin1(comp) + QStringLiteral(".qml")),
+                "Ravel.Shell",
+                1,
+                0,
+                comp);
+        }
 
         QQmlApplicationEngine engine;
         QList<QQmlError> warnings;
         QObject::connect(&engine, &QQmlApplicationEngine::warnings, &app, [&](QList<QQmlError> const& list) {
+            for (auto const& w : list)
+                std::cerr << "QML warning in presentation test: " << w.toString().toStdString() << '\n';
             warnings.append(list);
         });
 
@@ -367,7 +387,8 @@ void test_hover_overlay_and_qml_policy()
 
         if (!engine.rootObjects().isEmpty()) {
             auto* root = engine.rootObjects().first();
-            auto* webView = root->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView"));
+            auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+            auto* webView = tabMgr ? tabMgr->activeWebView() : root->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView"));
             auto* hoverPill = root->findChild<QQuickItem*>(QStringLiteral("hoverPreviewPill"));
             check(webView != nullptr && hoverPill != nullptr,
                 "Main.qml exposes webView and hoverPreviewPill items");

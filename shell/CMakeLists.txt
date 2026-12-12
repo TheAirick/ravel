@@ -18,6 +18,8 @@ find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
 
 set(RAVEL_HAS_WAYLAND_DMABUF FALSE)
+set(RAVEL_HAS_WAYLAND_CLIENT FALSE)
+set(RAVEL_HAS_EXT_BACKGROUND_EFFECT FALSE)
 set(RAVEL_WAYLAND_PROTOCOL_SOURCES "")
 set(RAVEL_WAYLAND_LINK_LIBS "")
 
@@ -26,6 +28,10 @@ if(PkgConfig_FOUND)
     pkg_check_modules(WAYLAND_PROTOCOLS QUIET wayland-protocols)
     pkg_check_modules(WAYLAND_SCANNER QUIET wayland-scanner)
     pkg_check_modules(LIBDRM QUIET IMPORTED_TARGET libdrm)
+
+    if(WAYLAND_CLIENT_FOUND)
+        set(RAVEL_HAS_WAYLAND_CLIENT TRUE)
+    endif()
 
     if(Qt6_VERSION VERSION_GREATER_EQUAL 6.10
        AND WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_FOUND AND WAYLAND_SCANNER_FOUND AND LIBDRM_FOUND AND Vulkan_FOUND)
@@ -37,6 +43,7 @@ if(PkgConfig_FOUND)
             set(_dmabuf_xml "${WAYLAND_PROTOCOLS_DATADIR}/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")
         endif()
         set(_viewporter_xml "${WAYLAND_PROTOCOLS_DATADIR}/stable/viewporter/viewporter.xml")
+        set(_bg_effect_xml "${WAYLAND_PROTOCOLS_DATADIR}/staging/ext-background-effect/ext-background-effect-v1.xml")
 
         if(EXISTS "${_dmabuf_xml}" AND EXISTS "${_viewporter_xml}" AND EXISTS "${WAYLAND_SCANNER_EXECUTABLE}")
             set(_protocol_dir "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
@@ -72,12 +79,34 @@ if(PkgConfig_FOUND)
                 VERBATIM
             )
 
-            add_library(ravel-wayland-protocols STATIC
+            set(_protocol_sources
                 "${_dmabuf_header}"
                 "${_dmabuf_code}"
                 "${_viewporter_header}"
                 "${_viewporter_code}"
             )
+
+            if(EXISTS "${_bg_effect_xml}")
+                set(_bg_effect_header "${_protocol_dir}/ext-background-effect-v1-client-protocol.h")
+                set(_bg_effect_code "${_protocol_dir}/ext-background-effect-v1-protocol.c")
+                add_custom_command(
+                    OUTPUT "${_bg_effect_header}"
+                    COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" client-header "${_bg_effect_xml}" "${_bg_effect_header}"
+                    DEPENDS "${_bg_effect_xml}"
+                    VERBATIM
+                )
+                add_custom_command(
+                    OUTPUT "${_bg_effect_code}"
+                    COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" private-code "${_bg_effect_xml}" "${_bg_effect_code}"
+                    DEPENDS "${_bg_effect_xml}"
+                    VERBATIM
+                )
+                list(APPEND _protocol_sources "${_bg_effect_header}" "${_bg_effect_code}")
+                set(RAVEL_HAS_EXT_BACKGROUND_EFFECT TRUE)
+                message(STATUS "Ravel: ext-background-effect-v1 Wayland blur protocol enabled")
+            endif()
+
+            add_library(ravel-wayland-protocols STATIC ${_protocol_sources})
             target_include_directories(ravel-wayland-protocols PUBLIC "${_protocol_dir}")
             target_link_libraries(ravel-wayland-protocols PUBLIC PkgConfig::WAYLAND_CLIENT)
 
@@ -90,6 +119,8 @@ if(PkgConfig_FOUND)
             )
             message(STATUS "Ravel: zero-copy Wayland dma-buf presentation enabled")
         endif()
+    elseif(WAYLAND_CLIENT_FOUND)
+        list(APPEND RAVEL_WAYLAND_LINK_LIBS PkgConfig::WAYLAND_CLIENT)
     endif()
 endif()
 
@@ -107,16 +138,39 @@ set_source_files_properties(qml/Theme.qml
         QT_RESOURCE_ALIAS Theme.qml
 )
 
+set_source_files_properties(qml/Motion.qml
+    PROPERTIES
+        QT_QML_SINGLETON_TYPE TRUE
+        QT_RESOURCE_ALIAS Motion.qml
+)
+
 set_source_files_properties(qml/Main.qml
     PROPERTIES
         QT_RESOURCE_ALIAS Main.qml
 )
+
+foreach(_comp
+    IconButton.qml
+    LoadingLine.qml
+    Sidebar.qml
+    TopUtilityRow.qml
+    UrlPill.qml
+    WebCanvasFrame.qml
+    WindowControls.qml
+)
+    set_source_files_properties("qml/components/${_comp}"
+        PROPERTIES
+            QT_RESOURCE_ALIAS "components/${_comp}"
+    )
+endforeach()
 
 qt_add_executable(ravel-shell
     src/main.cpp
     src/engine/BackingStoreRelease.h
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
     src/engine/HeadlessRunner.h
     src/engine/HeadlessRunner.cpp
     src/engine/HoverOverlayRenderer.h
@@ -134,16 +188,30 @@ qt_add_qml_module(ravel-shell
     URI Ravel.Shell
     VERSION 1.0
     SOURCES
+        src/config/RavelConfig.h
+        src/config/RavelConfig.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
+        src/model/TabManager.h
+        src/model/TabManager.cpp
     QML_FILES
         qml/Theme.qml
+        qml/Motion.qml
         qml/Main.qml
+        qml/components/IconButton.qml
+        qml/components/LoadingLine.qml
+        qml/components/Sidebar.qml
+        qml/components/TopUtilityRow.qml
+        qml/components/UrlPill.qml
+        qml/components/WebCanvasFrame.qml
+        qml/components/WindowControls.qml
 )
 
 target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
 
 target_compile_definitions(ravel-shell PRIVATE
@@ -168,8 +236,16 @@ if(Qt6WaylandClient_FOUND)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_WAYLAND=1)
 endif()
 
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
 if(RAVEL_HAS_WAYLAND_DMABUF)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
 endif()
 
 enable_testing()
@@ -197,9 +273,13 @@ add_test(NAME ravel-url-tests COMMAND ravel-url-tests)
 
 add_executable(ravel-presentation-tests
     tests/test_wayland_presentation.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
     src/engine/BackingStoreRelease.h
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
     src/engine/HoverOverlayRenderer.h
     src/engine/HoverOverlayRenderer.cpp
     src/engine/RavelWebApplication.h
@@ -210,6 +290,8 @@ add_executable(ravel-presentation-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/model/TabManager.h
+    src/model/TabManager.cpp
 )
 
 set_target_properties(ravel-presentation-tests PROPERTIES
@@ -218,7 +300,9 @@ set_target_properties(ravel-presentation-tests PROPERTIES
 
 target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
 
 target_compile_definitions(ravel-presentation-tests PRIVATE
@@ -239,8 +323,86 @@ target_link_libraries(ravel-presentation-tests PRIVATE
     ${RAVEL_WAYLAND_LINK_LIBS}
 )
 
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
 if(RAVEL_HAS_WAYLAND_DMABUF)
     target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
 endif()
 
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
 add_test(NAME ravel-presentation-tests COMMAND ravel-presentation-tests)
+
+add_executable(ravel-tabmodel-tests
+    tests/test_tab_model.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/engine/BackingStoreRelease.h
+    src/engine/EventLoopManagerQt.h
+    src/engine/EventLoopManagerQt.cpp
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/HoverOverlayRenderer.h
+    src/engine/HoverOverlayRenderer.cpp
+    src/engine/RavelWebApplication.h
+    src/engine/RavelWebApplication.cpp
+    src/engine/RavelWebViewItem.h
+    src/engine/RavelWebViewItem.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+    src/engine/WaylandPageSurface.h
+    src/engine/WaylandPageSurface.cpp
+    src/model/TabManager.h
+    src/model/TabManager.cpp
+)
+
+set_target_properties(ravel-tabmodel-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-tabmodel-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+)
+
+target_compile_options(ravel-tabmodel-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-tabmodel-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_DMABUF)
+    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-tabmodel-tests COMMAND ravel-tabmodel-tests)

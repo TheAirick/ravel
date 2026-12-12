@@ -1,8 +1,11 @@
+#include "config/RavelConfig.h"
+#include "engine/GlassBridge.h"
 #include "engine/HeadlessRunner.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
+#include "model/TabManager.h"
 
 #include <LibCore/EventLoop.h>
 #include <LibMain/Main.h>
@@ -10,10 +13,12 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QFont>
 #include <QGuiApplication>
 #include <QMetaObject>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
+#include <QQuickItem>
 #include <QQuickWindow>
 #include <QTimer>
 
@@ -137,6 +142,15 @@ int main(int argc, char* argv[])
     const QString initialUrl = renderCheck
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
+
+    auto* config = Ravel::RavelConfig::instance();
+    config->refreshPlatformCapabilities();
+    Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
+
+    QFont defaultFont(config->fontFamily());
+    defaultFont.setPixelSize(13);
+    defaultFont.setHintingPreference(QFont::PreferNoHinting);
+    app.setFont(defaultFont);
 
     bool const waylandDmaBufSupported = Ravel::WaylandPageSurface::is_supported();
     auto const& presentationGpu = Ravel::presentation_gpu_info();
@@ -290,8 +304,48 @@ int main(int argc, char* argv[])
             return 1;
         }
 
+        Ravel::GlassBridge glassBridge;
+        if (auto* rootWindow = qobject_cast<QQuickWindow*>(engine.rootObjects().first())) {
+            QPointer<QQuickWindow> safeWindow(rootWindow);
+            QPointer<QQuickItem> safeCanvas(rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame")));
+            auto syncBlurRegion = [&glassBridge, safeWindow, safeCanvas, config]() {
+                if (!safeWindow)
+                    return;
+                QRect canvasRect;
+                if (safeCanvas) {
+                    canvasRect = QRect(
+                        static_cast<int>(std::lround(safeCanvas->x())),
+                        static_cast<int>(std::lround(safeCanvas->y())),
+                        static_cast<int>(std::lround(safeCanvas->width())),
+                        static_cast<int>(std::lround(safeCanvas->height())));
+                }
+                glassBridge.updateBlurRegion(safeWindow, canvasRect, config->glassAvailable());
+            };
+            QObject::connect(rootWindow, &QWindow::widthChanged, &glassBridge, syncBlurRegion);
+            QObject::connect(rootWindow, &QWindow::heightChanged, &glassBridge, syncBlurRegion);
+            QObject::connect(rootWindow, &QWindow::visibleChanged, &glassBridge, syncBlurRegion);
+            QObject::connect(config, &Ravel::RavelConfig::configChanged, &glassBridge, syncBlurRegion);
+            if (safeCanvas) {
+                QObject::connect(safeCanvas, &QQuickItem::xChanged, &glassBridge, syncBlurRegion);
+                QObject::connect(safeCanvas, &QQuickItem::yChanged, &glassBridge, syncBlurRegion);
+                QObject::connect(safeCanvas, &QQuickItem::widthChanged, &glassBridge, syncBlurRegion);
+                QObject::connect(safeCanvas, &QQuickItem::heightChanged, &glassBridge, syncBlurRegion);
+            }
+            QTimer::singleShot(0, &glassBridge, syncBlurRegion);
+        }
+
+        auto locateActiveWebView = [](QObject* rootObj) -> Ravel::RavelWebViewItem* {
+            if (!rootObj)
+                return nullptr;
+            if (auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
+                if (auto* active = tabMgr->activeWebView())
+                    return active;
+            }
+            return rootObj->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView"));
+        };
+
         if (smokeTest) {
-            if (auto* webView = engine.rootObjects().first()->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView"))) {
+            if (auto* webView = locateActiveWebView(engine.rootObjects().first())) {
                 webView->setOverlayCovered(true);
                 webView->setOverlayCovered(false);
             }
@@ -307,7 +361,7 @@ int main(int argc, char* argv[])
         if (renderCheck) {
             auto* rootObj = engine.rootObjects().first();
             auto* rootWindow = qobject_cast<QQuickWindow*>(rootObj);
-            auto* webView = rootObj->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView"));
+            auto* webView = locateActiveWebView(rootObj);
             if (!rootWindow || !webView) {
                 std::cerr << "ravel-shell: render-check could not locate QQuickWindow or RavelWebViewItem\n";
                 return 1;
@@ -536,7 +590,14 @@ int main(int argc, char* argv[])
         }
 
         for (auto* rootObj : engine.rootObjects()) {
-            if (auto* webView = rootObj->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView")))
+            if (auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
+                for (int i = 0; i < tabMgr->rowCount(); ++i) {
+                    if (auto const* tab = tabMgr->tabAt(i); tab && tab->webView)
+                        tab->webView->shutdown();
+                }
+            }
+            auto const webViews = rootObj->findChildren<Ravel::RavelWebViewItem*>();
+            for (auto* webView : webViews)
                 webView->shutdown();
         }
     }
