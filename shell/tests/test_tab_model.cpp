@@ -202,16 +202,17 @@ void test_tab_groups_crud_and_utilities()
 
     // 4. addTabToNewGroup, duplicateTab, mute/audio, groupsForPicker
     int const todayTab = manager.createTab(QStringLiteral("https://nixos.org"), true);
-    QString const todayGrp = manager.addTabToNewGroup(todayTab, QStringLiteral("Linux"));
-    check(!todayGrp.isEmpty() && manager.groupById(todayGrp) != nullptr
-            && !manager.groupById(todayGrp)->isPinned
-            && manager.tabById(todayTab)->groupId == todayGrp,
-        "addTabToNewGroup creates a Today group for a Today tab and assigns the tab");
+    QString const pinnedFromTodayGrp = manager.addTabToNewGroup(todayTab, QStringLiteral("Linux"));
+    check(!pinnedFromTodayGrp.isEmpty() && manager.groupById(pinnedFromTodayGrp) != nullptr
+            && manager.groupById(pinnedFromTodayGrp)->isPinned
+            && manager.tabById(todayTab)->isPinned
+            && manager.tabById(todayTab)->groupId == pinnedFromTodayGrp,
+        "addTabToNewGroup creates a Pinned folder above the divider and pins the tab into it");
 
     int const dupTab = manager.duplicateTab(todayTab);
     check(dupTab > 0 && dupTab != todayTab
             && manager.tabById(dupTab)->url == QStringLiteral("https://nixos.org")
-            && manager.tabById(dupTab)->groupId == todayGrp
+            && manager.tabById(dupTab)->groupId == pinnedFromTodayGrp
             && manager.activeTabId() == dupTab,
         "duplicateTab clones URL and group and activates the duplicate");
 
@@ -233,7 +234,7 @@ void test_tab_groups_crud_and_utilities()
         "closeGroup removes parent group, child subgroup, and all member tabs");
 
     // Closing the last remaining group spawns a fresh welcome tab (last-tab invariant).
-    check(manager.closeGroup(todayGrp), "closeGroup closes final Today group");
+    check(manager.closeGroup(pinnedFromTodayGrp), "closeGroup closes final group");
     check(manager.rowCount() == 1 && manager.activeTabId() > 0 && manager.activeUrl().isEmpty(),
         "closing final group preserves last-tab invariant with a fresh welcome tab");
 }
@@ -266,8 +267,13 @@ void test_today_clear_sort_and_tidy()
             && manager.indexOfTab(mTab) < manager.indexOfTab(zTab),
         "sortTodayTabs(domain) orders Today tabs alphabetically by normalized host");
 
-    // Tidy without duplicates sorts cleanly; tidy with duplicate domains groups 2+ matching hosts,
-    // while ignoring non-host schemes (data:, file:, about:).
+    // Smart domain-affinity Tidy: stray youtube.com Today tabs move directly into existing Pinned "Media" folder,
+    // remaining 2+ github.com tabs create a clean Pinned "GitHub" folder, non-http schemes are ignored, and Undo reverts all!
+    QString const mediaFolder = manager.createGroup(QStringLiteral("Media"), /*isPinned=*/true);
+    int const existingYt = manager.createTabInGroup(mediaFolder, QStringLiteral("https://www.youtube.com/watch?v=existing"), false);
+    check(manager.tabById(existingYt)->isPinned && manager.tabById(existingYt)->groupId == mediaFolder,
+        "existing Media folder holds a youtube.com tab above the divider");
+
     int const gh1 = manager.createTab(QStringLiteral("https://github.com/org/repo1"), false);
     int const gh2 = manager.createTab(QStringLiteral("https://www.github.com/org/repo2"), false);
     int const yt1 = manager.createTab(QStringLiteral("https://youtube.com/watch?v=1"), false);
@@ -280,38 +286,83 @@ void test_today_clear_sort_and_tidy()
     int const about2 = manager.createTab(QStringLiteral("about:blank"), false);
 
     int const organized = manager.tidyTodayTabs();
-    check(organized >= 4, "tidyTodayTabs reports count of organized tabs");
+    check(organized >= 4 && manager.hasTidyUndo() && !manager.tidyNoticeText().isEmpty(),
+        "tidyTodayTabs reports organized count and populates SidebarTray undo notice");
+    check(manager.tabById(yt1)->groupId == mediaFolder && manager.tabById(yt1)->isPinned
+            && manager.tabById(yt2)->groupId == mediaFolder && manager.tabById(yt2)->isPinned,
+        "smart domain-affinity tidyTodayTabs moves stray youtube.com Today tabs directly into existing Media folder");
     check(!manager.tabById(gh1)->groupId.isEmpty()
-            && manager.tabById(gh1)->groupId == manager.tabById(gh2)->groupId,
-        "tidyTodayTabs groups 2+ ungrouped github.com tabs together");
+            && manager.tabById(gh1)->groupId == manager.tabById(gh2)->groupId
+            && manager.tabById(gh1)->isPinned && manager.tabById(gh2)->isPinned,
+        "tidyTodayTabs groups 2+ ungrouped github.com tabs into a Pinned folder");
     auto const* ghGroup = manager.groupById(manager.tabById(gh1)->groupId);
-    check(ghGroup && ghGroup->name == QStringLiteral("GitHub") && !ghGroup->isPinned,
-        "tidyTodayTabs names GitHub group cleanly in Today section");
-    check(!manager.tabById(yt1)->groupId.isEmpty()
-            && manager.tabById(yt1)->groupId == manager.tabById(yt2)->groupId,
-        "tidyTodayTabs groups 2+ ungrouped youtube.com tabs together");
-    check(manager.tabById(aTab)->groupId.isEmpty(),
-        "tidyTodayTabs leaves singleton-domain tabs ungrouped");
+    check(ghGroup && ghGroup->name == QStringLiteral("GitHub") && ghGroup->isPinned,
+        "tidyTodayTabs names GitHub folder cleanly as a Pinned folder above the divider");
+    check(manager.tabById(aTab)->groupId.isEmpty() && !manager.tabById(aTab)->isPinned,
+        "tidyTodayTabs leaves singleton-domain tabs ungrouped in Today");
     check(manager.tabById(data1)->groupId.isEmpty() && manager.tabById(data2)->groupId.isEmpty()
             && manager.tabById(file1)->groupId.isEmpty() && manager.tabById(file2)->groupId.isEmpty()
             && manager.tabById(about1)->groupId.isEmpty() && manager.tabById(about2)->groupId.isEmpty()
             && manager.groups().size() == 2,
         "tidyTodayTabs never groups data:, file:, or about: tabs into bogus host groups");
 
-    // clearTodayTabs closes all unpinned Today tabs & empty Today groups, activating Pinned tab.
-    manager.activateTab(gh1);
-    int const cleared = manager.clearTodayTabs();
-    check(cleared == 13, "clearTodayTabs returns exact count of cleared Today tabs");
-    check(manager.todayCount() == 0 && manager.pinnedCount() == 1
-            && manager.activeTabId() == pinned && manager.groups().isEmpty(),
-        "clearTodayTabs clears Today tabs and empty Today groups and activates remaining Pinned tab");
+    // 1-click Undo reverts smart Tidy cleanly (puts YouTube & GitHub tabs back into Today and removes empty created GitHub folder)
+    int const undoneTidy = manager.undoLastTidy();
+    check(undoneTidy >= 4 && !manager.hasTidyUndo()
+            && !manager.tabById(yt1)->isPinned && manager.tabById(yt1)->groupId.isEmpty()
+            && !manager.tabById(yt2)->isPinned && manager.tabById(yt2)->groupId.isEmpty()
+            && !manager.tabById(gh1)->isPinned && manager.tabById(gh1)->groupId.isEmpty()
+            && manager.groups().size() == 1 && manager.groupById(mediaFolder) != nullptr,
+        "undoLastTidy restores moved tabs to Today, preserves existing Media folder, and removes newly created empty folders");
 
-    // When NO Pinned tabs exist, clearTodayTabs opens one fresh welcome tab so browser is never tabless.
-    manager.setTabPinned(pinned, false);
-    int const clearedAll = manager.clearTodayTabs();
-    check(clearedAll == 1 && manager.rowCount() == 1 && manager.activeTabId() != pinned
-            && manager.activeUrl().isEmpty(),
-        "clearTodayTabs with no Pinned tabs spawns one fresh welcome tab");
+    // Pure domain-affinity Tidy (only 2 YouTube tabs) produces "Moved 2 tabs to Media" summary
+    manager.closeTab(gh1);
+    manager.closeTab(gh2);
+    manager.closeTab(data1);
+    manager.closeTab(data2);
+    manager.closeTab(file1);
+    manager.closeTab(file2);
+    manager.closeTab(about1);
+    manager.closeTab(about2);
+    int const movedOnly = manager.tidyTodayTabs();
+    check(movedOnly == 2 && manager.tidyNoticeText() == QStringLiteral("Moved 2 tabs to Media")
+            && manager.tabById(yt1)->groupId == mediaFolder && manager.tabById(yt2)->groupId == mediaFolder,
+        "tidyTodayTabs reports exact 'Moved 2 tabs to Media' summary when filing into an existing folder");
+    manager.undoLastTidy();
+
+    // Safe Archive-Backed Clear: archives inactive, non-audible Today tabs while preserving active tab, audible tab, Pinned, and Essentials!
+    manager.activateTab(aTab);
+    manager.setTabAudibleForTesting(mTab, true);
+    int const todayBeforeClear = manager.todayCount();
+    int const cleared = manager.clearTodayTabs();
+    // Active aTab and audible mTab stay alive; zTab, yt1, yt2 (3 tabs) are archived!
+    check(cleared == todayBeforeClear - 2
+            && manager.tabById(aTab) != nullptr
+            && manager.tabById(mTab) != nullptr
+            && manager.tabById(pinned) != nullptr
+            && manager.tabById(zTab) == nullptr
+            && manager.archivedCount() == cleared
+            && manager.lastArchivedCount() == cleared
+            && manager.lastArchiveReason() == QStringLiteral("cleared"),
+        "safe clearTodayTabs archives inactive non-audible Today tabs while keeping active, audible, and Pinned tabs safe");
+
+    // Clicking Undo restores every cleared tab cleanly!
+    int const restoredClear = manager.undoLastArchive();
+    check(restoredClear == cleared && manager.todayCount() == todayBeforeClear
+            && manager.archivedCount() == 0 && manager.lastArchivedCount() == 0,
+        "undoLastArchive restores every cleared Today tab cleanly");
+
+    // When only the active Today tab exists (no other Today tabs), clearTodayTabs safely does nothing (returns 0).
+    manager.setTabAudibleForTesting(mTab, false);
+    QVector<int> otherTodayIds;
+    for (auto const& t : manager.tabs()) {
+        if (!t.isEssential && !t.isPinned && t.workspaceId == manager.activeWorkspaceId() && t.id != aTab)
+            otherTodayIds.append(t.id);
+    }
+    for (int id : otherTodayIds)
+        manager.closeTab(id);
+    check(manager.todayCount() == 1 && manager.clearTodayTabs() == 0 && manager.tabById(aTab) != nullptr,
+        "clearTodayTabs with only the active Today tab keeps it safe and returns 0");
 }
 
 void test_sidebar_list_model_rules_and_diffs()
@@ -482,8 +533,8 @@ void test_ravel_config_defaults_and_toml_loading()
         "RavelConfig default newTabPosition is bottom (locked choice 1)");
     check(cfg.stackPopoverTrigger() == QStringLiteral("click"),
         "RavelConfig default stackPopoverTrigger is click (locked choice 2)");
-    check(cfg.collapsedGroupShows() == QStringLiteral("active-and-loaded"),
-        "RavelConfig default collapsedGroupShows is active-and-loaded (locked choice 3)");
+    check(cfg.collapsedGroupShows() == QStringLiteral("active"),
+        "RavelConfig default collapsedGroupShows is active (Zen collapse mode)");
     check(cfg.windowControls() == QStringLiteral("auto"), "RavelConfig default windowControls is auto");
     check(cfg.effectiveWindowControls() == QStringLiteral("none"),
         "RavelConfig auto windowControls resolves to none on tiling WM");
@@ -820,6 +871,13 @@ void test_essentials_and_stacks()
     check(manager.reorderEssentialSlot(2, 0) && essModel.slotAt(0)->tabId == t1,
         "reorderEssentialSlot restores slot order");
 
+    // Promote Today tab directly to a specific Essential slot index
+    int const tPromote = manager.createTab(QStringLiteral("https://promote-slot.example.com"), false);
+    check(manager.promoteTabToEssentialAt(tPromote, 1) && essModel.rowCount() == 4
+            && essModel.slotAt(1)->tabId == tPromote,
+        "promoteTabToEssentialAt promotes Today tab and inserts it at target Essential slot index");
+    manager.closeTab(tPromote);
+
     // Stack two Essentials -> collapses into 1 stack slot in EssentialsModel
     check(manager.stackTabs(t1, t1).isEmpty(), "stackTabs rejects stacking a tab onto itself");
     check(manager.stackTabs(t1, tToday).isEmpty(), "stackTabs rejects stacking Today tab onto Essential");
@@ -1108,13 +1166,14 @@ void test_auto_archive()
     check(manager.tabById(expired1) == nullptr && manager.tabById(expired2) == nullptr,
         "runAutoArchivePass removes expired Today tabs from live tab list");
 
-    // Verify archiveNotice row appears in SidebarListModel
-    bool hasNoticeRow = false;
+    // Verify archiveNotice row is no longer inline in SidebarListModel (now lives in bottom SidebarTray)
+    bool hasInlineNoticeRow = false;
     for (int i = 0; i < listModel.rowCount(); ++i) {
-        if (listModel.rowAt(i)->kind == QStringLiteral("archiveNotice") && listModel.rowAt(i)->childCount == 2)
-            hasNoticeRow = true;
+        if (listModel.rowAt(i)->kind == QStringLiteral("archiveNotice"))
+            hasInlineNoticeRow = true;
     }
-    check(hasNoticeRow, "SidebarListModel emits archiveNotice row with archived batch count");
+    check(!hasInlineNoticeRow && manager.lastArchiveReason() == QStringLiteral("archived"),
+        "Auto-archive notice lives in bottom SidebarTray (no inline archiveNotice row in SidebarListModel)");
 
     // Search filtering & dayGroup formatting
     QVariantList const allArchived = manager.archivedTabs();
@@ -1123,6 +1182,12 @@ void test_auto_archive()
             && filtered.first().toMap().value(QStringLiteral("url")).toString().contains(QStringLiteral("old2"))
             && filtered.first().toMap().value(QStringLiteral("dayGroup")).toString() == QStringLiteral("Today"),
         "archivedTabs supports live case-insensitive filtering and Today dayGroup label");
+
+    // Verify archived tabs are kept indefinitely (no silent 30-day auto-deletion when future pass runs)
+    manager.setTabLastActiveMsForTesting(soonTab, nowMs + 45LL * 24LL * hourMs);
+    manager.runAutoArchivePass(nowMs + 45LL * 24LL * hourMs);
+    check(manager.archivedCount() == 2,
+        "Archived tabs persist indefinitely until restored or manually forgotten (no 30-day auto-delete)");
 
     // Undo restores both tabs cleanly and clears notice!
     int const restoredByUndo = manager.undoLastArchive();

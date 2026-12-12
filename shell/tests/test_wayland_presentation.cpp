@@ -576,6 +576,7 @@ void test_hover_overlay_and_qml_policy()
                  "SectionDivider",
                  "Sidebar",
                  "SidebarList",
+                 "SidebarTray",
                  "SpaceSwitcher",
                  "StackPopover",
                  "TabGroupSection",
@@ -782,8 +783,16 @@ void test_hover_overlay_and_qml_policy()
                         tabMgr->setTabAudibleForTesting(tResearch, true);
                         QCoreApplication::processEvents();
 
+                        // Default collapsed_group_shows = "active" (Bug #6 fix): collapsing hides inactive loaded & asleep children!
+                        check(listModel->rowIndexForTab(tPeek) == -1 && listModel->rowIndexForTab(tAsleep) == -1,
+                            "Bug #6: default collapsed_group_shows=active hides inactive loaded and asleep child tabs when folder is collapsed");
+                        // Activating tPeek inside the collapsed folder peeks ONLY tPeek while keeping tAsleep hidden!
+                        tabMgr->activateTab(tPeek);
+                        QCoreApplication::processEvents();
                         check(listModel->rowIndexForTab(tPeek) >= 0 && listModel->rowIndexForTab(tAsleep) == -1,
-                            "QML SidebarListModel displays collapsed peek child and hides asleep child");
+                            "QML SidebarListModel displays active collapsed peek child and hides inactive children");
+                        tabMgr->activateTab(tResearch);
+                        QCoreApplication::processEvents();
                         check(listModel->rowIndexForGroup(gPinned) >= 0 && listModel->rowIndexForGroup(gToday) >= 0,
                             "QML SidebarListModel renders both Pinned and Today Tab Groups");
 
@@ -1236,9 +1245,23 @@ void test_hover_overlay_and_qml_policy()
                                       1500),
                                 "RAV-28: animated floating peek slide-out settles and clears peekSurfaceVisible");
 
-                            // Pin from peek -> docked smoothly without blink
+                            // Pin from peek -> docked smoothly without landing flicker (Bug #2 regression)
                             QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
                             wait_until([&]() { return std::abs(sidebarContainer->x() - 6.0) < 1.0; }, 1500);
+                            bool peekOpacityRebounded = false;
+                            qreal minPeekOpacitySeen = 1.0;
+                            bool peekHiddenWhileOpaque = false;
+                            auto peekOpConn = QObject::connect(peekCard, &QQuickItem::opacityChanged, &app, [&]() {
+                                qreal const op = peekCard->opacity();
+                                if (op < minPeekOpacitySeen)
+                                    minPeekOpacitySeen = op;
+                                else if (minPeekOpacitySeen < 0.9 && op > minPeekOpacitySeen + 0.05)
+                                    peekOpacityRebounded = true;
+                            });
+                            auto peekVisConn = QObject::connect(peekCard, &QQuickItem::visibleChanged, &app, [&]() {
+                                if (!peekCard->isVisible() && peekCard->opacity() > 0.05)
+                                    peekHiddenWhileOpaque = true;
+                            });
                             QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
                             check(wait_until([&]() {
                                       return !root->property("sidebarCollapsed").toBool()
@@ -1249,10 +1272,279 @@ void test_hover_overlay_and_qml_policy()
                                   },
                                       1500),
                                 "RAV-28: pinning from peek -> docked glides seamlessly to x = 0 and clears peekSurfaceVisible");
+                            QObject::disconnect(peekOpConn);
+                            QObject::disconnect(peekVisConn);
+                            check(!peekOpacityRebounded && !peekHiddenWhileOpaque && peekCard->opacity() <= 0.01,
+                                "Bug #2: pin-from-peek fades FrostedBackdrop smoothly to 0.0 before hiding with zero opacity rebound flicker");
 
-                            // Return to motion=off for deterministic drag-resize & zero-chrome assertions
+                            // Return to motion=off for deterministic drag-resize, live-test polish regressions & zero-chrome assertions
                             Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
                             QCoreApplication::processEvents();
+
+                            // ---- RAV-4 Live-Test Polish Regressions (Bugs #1, #3, #4, #5, #6 + SidebarTray) ----
+                            {
+                                // Bug #3: Hovering directly over dividerPinnedToggle stays stably hovered (no flicker) and clicks collapse/expand Pinned!
+                                auto* tabListView = root->findChild<QQuickItem*>(QStringLiteral("tabList"));
+                                if (tabListView)
+                                    QMetaObject::invokeMethod(tabListView, "forceLayout");
+                                QCoreApplication::processEvents();
+                                QVariant divVar;
+                                QMetaObject::invokeMethod(sidebarList, "dividerRowItem", Q_RETURN_ARG(QVariant, divVar));
+                                auto* dividerItem = qobject_cast<QQuickItem*>(divVar.value<QObject*>());
+                                auto* pinnedToggle = dividerItem
+                                    ? dividerItem->findChild<QQuickItem*>(QStringLiteral("dividerPinnedToggle"))
+                                    : nullptr;
+                                check(dividerItem != nullptr && pinnedToggle != nullptr,
+                                    "Bug #3: SectionDivider exposes dividerPinnedToggle");
+                                if (dividerItem && pinnedToggle) {
+                                    QPointF const ptScene = pinnedToggle->mapToScene(QPointF(16.0, dividerItem->height() * 0.5));
+                                    QPointF const ptGlobal = rootWindow->mapToGlobal(ptScene);
+                                    bool stayedHovered = true;
+                                    for (int step = 0; step < 3; ++step) {
+                                        QPointF const movePt(ptScene.x() + step * 1.0, ptScene.y());
+                                        QMouseEvent hoverEv(QEvent::MouseMove, movePt, rootWindow->mapToGlobal(movePt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                        QCoreApplication::sendEvent(rootWindow, &hoverEv);
+                                        QCoreApplication::processEvents();
+                                        if (!dividerItem->property("isHovered").toBool())
+                                            stayedHovered = false;
+                                    }
+                                    check(stayedHovered && dividerItem->property("isHovered").toBool(),
+                                        "Bug #3: hovering directly over dividerPinnedToggle keeps isHovered stably true with zero flicker");
+
+                                    int const pinnedCountBefore = tabMgr->pinnedCount();
+                                    QMouseEvent clickPress(QEvent::MouseButtonPress, ptScene, ptGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                    QMouseEvent clickRel(QEvent::MouseButtonRelease, ptScene, ptGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &clickPress);
+                                    QCoreApplication::sendEvent(rootWindow, &clickRel);
+                                    QCoreApplication::processEvents();
+                                    check(tabMgr->pinnedCollapsed() && pinnedCountBefore > 0
+                                            && listModel->rowAt(0) != nullptr
+                                            && listModel->rowAt(0)->kind == QStringLiteral("divider"),
+                                        "Bug #3: clicking dividerPinnedToggle collapses Pinned section and hides all Pinned rows in SidebarListModel");
+
+                                    // Click again to restore Pinned section cleanly
+                                    QMouseEvent clickPress2(QEvent::MouseButtonPress, ptScene, ptGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                    QMouseEvent clickRel2(QEvent::MouseButtonRelease, ptScene, ptGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &clickPress2);
+                                    QCoreApplication::sendEvent(rootWindow, &clickRel2);
+                                    QCoreApplication::processEvents();
+                                    check(!tabMgr->pinnedCollapsed(),
+                                        "Bug #3: clicking dividerPinnedToggle again expands Pinned section");
+                                }
+
+                                // Bug #4: Dragging regular Today tab AND Pinned tab onto center of Essential tile auto-promotes + stacks!
+                                {
+                                    int const essBase = tabMgr->createTab(QStringLiteral("https://ess-target.example.com"), false);
+                                    int const todayDrag = tabMgr->createTab(QStringLiteral("https://today-to-ess.example.com"), false);
+                                    int const pinnedDrag = tabMgr->createTab(QStringLiteral("https://pinned-to-ess.example.com"), false);
+                                    tabMgr->setTabEssential(essBase, true);
+                                    tabMgr->setTabPinned(pinnedDrag, true);
+                                    QCoreApplication::processEvents();
+                                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+                                    int const essCountBefore = essentialsGrid->property("count").toInt();
+                                    int const targetSlotIdx = essCountBefore - 1;
+                                    QVariant targetTileVar;
+                                    QMetaObject::invokeMethod(essentialsGrid, "tileAt", Q_RETURN_ARG(QVariant, targetTileVar), Q_ARG(QVariant, targetSlotIdx));
+                                    auto* targetTile = qobject_cast<QQuickItem*>(targetTileVar.value<QObject*>());
+                                    check(targetTile != nullptr, "Bug #4: target Essential tile located for drag-to-stack test");
+                                    if (targetTile) {
+                                        QPointF const tileCenterGlobal = targetTile->mapToGlobal(QPointF(targetTile->width() * 0.5, targetTile->height() * 0.5));
+                                        // 4a. Drag Today tab onto Essential tile center + 220ms dwell -> promotes & stacks!
+                                        QMetaObject::invokeMethod(
+                                            sidebarItem,
+                                            "beginDrag",
+                                            Q_ARG(QVariant, QStringLiteral("row")),
+                                            Q_ARG(QVariant, -1),
+                                            Q_ARG(QVariant, todayDrag),
+                                            Q_ARG(QVariant, false),
+                                            Q_ARG(QVariant, false),
+                                            Q_ARG(QVariant, QString()),
+                                            Q_ARG(QVariant, QStringLiteral("TodayTab")),
+                                            Q_ARG(QVariant, QString()),
+                                            Q_ARG(QVariant, tileCenterGlobal.x()),
+                                            Q_ARG(QVariant, tileCenterGlobal.y()));
+                                        check(wait_until([&]() {
+                                                  return essentialsGrid->property("dropTargetSlotIndex").toInt() == targetSlotIdx;
+                                              },
+                                                  800),
+                                            "Bug #4: dragging Today tab over Essential tile center arms drop ring after 220ms dwell");
+                                        QMetaObject::invokeMethod(
+                                            sidebarItem,
+                                            "finishDrag",
+                                            Q_ARG(QVariant, tileCenterGlobal.x()),
+                                            Q_ARG(QVariant, tileCenterGlobal.y()));
+                                        QCoreApplication::processEvents();
+                                        check(tabMgr->tabById(todayDrag) != nullptr
+                                                && tabMgr->tabById(todayDrag)->isEssential
+                                                && !tabMgr->tabById(todayDrag)->stackId.isEmpty()
+                                                && tabMgr->tabById(todayDrag)->stackId == tabMgr->tabById(essBase)->stackId,
+                                            "Bug #4: dropping Today tab onto Essential tile center auto-promotes and stacks it");
+
+                                        // 4b. Drag Pinned tab onto that same Essential tile center -> auto-promotes & joins stack!
+                                        QMetaObject::invokeMethod(
+                                            sidebarItem,
+                                            "beginDrag",
+                                            Q_ARG(QVariant, QStringLiteral("row")),
+                                            Q_ARG(QVariant, -1),
+                                            Q_ARG(QVariant, pinnedDrag),
+                                            Q_ARG(QVariant, true),
+                                            Q_ARG(QVariant, false),
+                                            Q_ARG(QVariant, QString()),
+                                            Q_ARG(QVariant, QStringLiteral("PinnedTab")),
+                                            Q_ARG(QVariant, QString()),
+                                            Q_ARG(QVariant, tileCenterGlobal.x()),
+                                            Q_ARG(QVariant, tileCenterGlobal.y()));
+                                        check(wait_until([&]() {
+                                                  return essentialsGrid->property("dropTargetSlotIndex").toInt() == targetSlotIdx;
+                                              },
+                                                  800),
+                                            "Bug #4: dragging Pinned tab over Essential tile center arms drop ring after 220ms dwell");
+                                        QMetaObject::invokeMethod(
+                                            sidebarItem,
+                                            "finishDrag",
+                                            Q_ARG(QVariant, tileCenterGlobal.x()),
+                                            Q_ARG(QVariant, tileCenterGlobal.y()));
+                                        QCoreApplication::processEvents();
+                                        QString const mergedStackId = tabMgr->tabById(essBase)->stackId;
+                                        check(tabMgr->tabById(pinnedDrag) != nullptr
+                                                && tabMgr->tabById(pinnedDrag)->isEssential
+                                                && tabMgr->tabById(pinnedDrag)->stackId == mergedStackId
+                                                && tabMgr->stackMembers(mergedStackId).size() == 3,
+                                            "Bug #4: dropping Pinned tab onto Essential tile center auto-promotes and stacks it");
+
+                                        tabMgr->closeStack(mergedStackId);
+                                        QCoreApplication::processEvents();
+                                    }
+                                }
+
+                                // Bug #5: Archive after ▸ flyout submenu opens cleanly, keeps hasOpenOverlay == true, and updates RavelConfig.archiveAfter!
+                                {
+                                    Ravel::RavelConfig::instance()->setArchiveAfter(QStringLiteral("7d"));
+                                    QMetaObject::invokeMethod(
+                                        sidebarList,
+                                        "openTodayMenu",
+                                        Q_ARG(QVariant, 20.0),
+                                        Q_ARG(QVariant, 40.0),
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(sidebarList))));
+                                    QCoreApplication::processEvents();
+                                    QVariant archiveRowVar;
+                                    if (todayMenu) {
+                                        QMetaObject::invokeMethod(
+                                            todayMenu,
+                                            "findRowById",
+                                            Q_RETURN_ARG(QVariant, archiveRowVar),
+                                            Q_ARG(QVariant, QStringLiteral("archive-after")));
+                                    }
+                                    auto* archiveRow = qobject_cast<QQuickItem*>(archiveRowVar.value<QObject*>());
+                                    check(todayMenu && todayMenu->property("visible").toBool() && archiveRow != nullptr,
+                                        "Bug #5: Today menu exposes Archive after submenu trigger row");
+                                    if (todayMenu && archiveRow) {
+                                        QPointF const rowScene = archiveRow->mapToScene(QPointF(archiveRow->width() * 0.5, archiveRow->height() * 0.5));
+                                        QMouseEvent rPress(QEvent::MouseButtonPress, rowScene, rootWindow->mapToGlobal(rowScene), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                        QMouseEvent rRel(QEvent::MouseButtonRelease, rowScene, rootWindow->mapToGlobal(rowScene), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                        QCoreApplication::sendEvent(rootWindow, &rPress);
+                                        QCoreApplication::sendEvent(rootWindow, &rRel);
+                                        QCoreApplication::processEvents();
+
+                                        QVariant opt24hVar;
+                                        QMetaObject::invokeMethod(
+                                            todayMenu,
+                                            "findSubmenuRowById",
+                                            Q_RETURN_ARG(QVariant, opt24hVar),
+                                            Q_ARG(QVariant, QStringLiteral("archive-after:24h")));
+                                        auto* opt24h = qobject_cast<QQuickItem*>(opt24hVar.value<QObject*>());
+                                        auto* submenuObj = todayMenu->property("submenuPopupItem").value<QObject*>();
+                                        check(todayMenu->property("visible").toBool()
+                                                && todayMenu->property("hasOpenSubmenu").toBool()
+                                                && sidebarItem->property("hasOpenOverlay").toBool()
+                                                && submenuObj != nullptr && submenuObj->property("visible").toBool()
+                                                && opt24h != nullptr,
+                                            "Bug #5: clicking Archive after opens flyout submenu without closing parent menu and keeps hasOpenOverlay true");
+
+                                        if (opt24h) {
+                                            QPointF const optScene = opt24h->mapToScene(QPointF(opt24h->width() * 0.5, opt24h->height() * 0.5));
+                                            QMouseEvent oPress(QEvent::MouseButtonPress, optScene, rootWindow->mapToGlobal(optScene), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                            QMouseEvent oRel(QEvent::MouseButtonRelease, optScene, rootWindow->mapToGlobal(optScene), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                            QCoreApplication::sendEvent(rootWindow, &oPress);
+                                            QCoreApplication::sendEvent(rootWindow, &oRel);
+                                            QCoreApplication::processEvents();
+                                            check(Ravel::RavelConfig::instance()->archiveAfter() == QStringLiteral("24h")
+                                                    && !todayMenu->property("visible").toBool()
+                                                    && !todayMenu->property("hasOpenSubmenu").toBool(),
+                                                "Bug #5: selecting '24 hours' in Archive after flyout updates RavelConfig.archiveAfter and closes both menus cleanly");
+                                        }
+                                    }
+                                    if (todayMenu && todayMenu->property("visible").toBool())
+                                        QMetaObject::invokeMethod(todayMenu, "close");
+                                    QCoreApplication::processEvents();
+                                }
+
+                                // Bug #6 (folder icon legibility) + Bottom SidebarTray (Clear + Smart Tidy Undo banners)
+                                {
+                                    QString const prevWs = tabMgr->activeWorkspaceId();
+                                    QString const trayWs = tabMgr->createWorkspace(QStringLiteral("TrayTest"), QStringLiteral("T"));
+                                    tabMgr->switchWorkspace(trayWs);
+                                    QCoreApplication::processEvents();
+
+                                    QString const mediaGrp = tabMgr->createGroup(QStringLiteral("Media"), /*isPinned=*/true);
+                                    int const mediaYt = tabMgr->createTabInGroup(mediaGrp, QStringLiteral("https://www.youtube.com/watch?v=base"), false);
+                                    QCoreApplication::processEvents();
+                                    if (tabListView)
+                                        QMetaObject::invokeMethod(tabListView, "forceLayout");
+                                    QCoreApplication::processEvents();
+
+                                    QVariant mediaRowVar;
+                                    QMetaObject::invokeMethod(sidebarList, "rowItemForGroup", Q_RETURN_ARG(QVariant, mediaRowVar), Q_ARG(QVariant, mediaGrp));
+                                    auto* mediaRowItem = qobject_cast<QQuickItem*>(mediaRowVar.value<QObject*>());
+                                    QColor const folderIconColor = mediaRowItem
+                                        ? mediaRowItem->property("iconColor").value<QColor>()
+                                        : QColor();
+                                    check(mediaRowItem != nullptr
+                                            && !mediaRowItem->property("hasGroupColor").toBool()
+                                            && folderIconColor.isValid()
+                                            && folderIconColor.red() > 120
+                                            && folderIconColor.alpha() > 100,
+                                        "Bug #6: default unset Tab Group folder icon renders crisp Theme.iconPrimary (never black #000000)");
+
+                                    // Smart domain-affinity Tidy into existing Media folder + SidebarTray Undo
+                                    int const strayYt1 = tabMgr->createTab(QStringLiteral("https://youtube.com/watch?v=stray1"), false);
+                                    int const strayYt2 = tabMgr->createTab(QStringLiteral("https://youtube.com/watch?v=stray2"), false);
+                                    auto* tray = root->findChild<QQuickItem*>(QStringLiteral("sidebarTray"));
+                                    auto* tidyText = root->findChild<QQuickItem*>(QStringLiteral("sidebarTrayTidyText"));
+                                    tabMgr->tidyTodayTabs();
+                                    QCoreApplication::processEvents();
+                                    check(tray != nullptr && tray->isVisible()
+                                            && tidyText != nullptr
+                                            && tidyText->property("text").toString() == QStringLiteral("Moved 2 tabs to Media")
+                                            && tabMgr->tabById(strayYt1)->groupId == mediaGrp
+                                            && tabMgr->tabById(strayYt2)->groupId == mediaGrp,
+                                        "SidebarTray displays smart Tidy domain-affinity Undo card after moving stray YouTube tabs to Media");
+                                    tabMgr->undoLastTidy();
+                                    QCoreApplication::processEvents();
+
+                                    // Safe Archive-Backed Clear + SidebarTray Undo
+                                    tabMgr->activateTab(strayYt1);
+                                    tabMgr->clearTodayTabs();
+                                    QCoreApplication::processEvents();
+                                    auto* archiveText = root->findChild<QQuickItem*>(QStringLiteral("sidebarTrayArchiveText"));
+                                    check(tray != nullptr && tray->isVisible()
+                                            && archiveText != nullptr
+                                            && archiveText->property("text").toString().contains(QStringLiteral("cleared"))
+                                            && tabMgr->tabById(strayYt1) != nullptr
+                                            && tabMgr->tabById(strayYt2) == nullptr,
+                                        "SidebarTray displays Clear Undo card while keeping active Today tab safe");
+                                    tabMgr->undoLastArchive();
+                                    QCoreApplication::processEvents();
+                                    check(tabMgr->lastArchivedCount() == 0 && !tray->isVisible(),
+                                        "Undoing Clear restores cleared tabs and hides SidebarTray cleanly");
+
+                                    tabMgr->switchWorkspace(prevWs);
+                                    tabMgr->deleteWorkspace(trayWs);
+                                    QCoreApplication::processEvents();
+                                    (void)mediaYt;
+                                }
+                            }
 
                             // 7c. Sidebar drag-resize, double-click reset, and < 180px collapse snap preserving width (§1.4)
                             auto* resizeMouse = root->findChild<QQuickItem*>(QStringLiteral("sidebarResizeMouse"));
