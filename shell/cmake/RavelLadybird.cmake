@@ -69,6 +69,8 @@ if(NOT TARGET Ravel::Ladybird)
     )
 
     target_compile_definitions(Ravel::Ladybird INTERFACE
+        # Match Linux liblagom-gfx.so ABI for Gfx::SharedImage / Gfx::SharedImageBuffer layout.
+        USE_VULKAN_DMABUF_IMAGES
         "RAVEL_DEFAULT_LADYBIRD_LIBEXEC_DIR=\"${RAVEL_LADYBIRD_LIBEXEC_DIR}\""
     )
 endif()

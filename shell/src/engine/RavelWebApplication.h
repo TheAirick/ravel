@@ -1,0 +1,63 @@
+#pragma once
+
+#include <AK/ByteString.h>
+#include <AK/Error.h>
+#include <AK/Function.h>
+#include <AK/Optional.h>
+#include <LibCore/AnonymousBuffer.h>
+#include <LibURL/URL.h>
+#include <LibWebView/Application.h>
+
+namespace Ravel {
+
+class RavelWebApplication final : public WebView::Application {
+    WEB_VIEW_APPLICATION(RavelWebApplication)
+
+public:
+    enum class EventLoopMode : u8 {
+        QtGui,
+        NativeHeadless,
+    };
+
+    enum class ProcessCoordination : u8 {
+        Enabled,
+        Isolated,
+    };
+
+    static ErrorOr<ByteString> resolve_ladybird_libexec_dir();
+    static ErrorOr<Core::AnonymousBuffer> load_default_system_theme();
+
+    ~RavelWebApplication() override;
+
+    void set_active_view(WebView::ViewImplementation* view) { m_active_view = view; }
+    void clear_active_view(WebView::ViewImplementation* view)
+    {
+        if (m_active_view == view)
+            m_active_view = nullptr;
+    }
+    void set_open_url_handler(Function<void(URL::URL const&)> handler) { m_on_open_url = move(handler); }
+
+private:
+    RavelWebApplication(ByteString ladybird_libexec_dir, EventLoopMode loop_mode, ProcessCoordination coordination);
+
+    Core::EventLoop& create_platform_event_loop() override;
+    bool should_coordinate_browser_process() const override
+    {
+        return m_process_coordination == ProcessCoordination::Enabled;
+    }
+
+    Optional<WebView::ViewImplementation&> active_web_view() const override;
+    void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab) const override;
+    void open_url_in_new_window(URL::URL const&, WebView::IsPrivate) override;
+
+    bool supports_clipboard_type(ClipboardType) const override;
+    Utf16String clipboard_text(ClipboardType = ClipboardType::Text) const override;
+    void set_clipboard_text(String, ClipboardType = ClipboardType::Text) override;
+
+    EventLoopMode m_event_loop_mode { EventLoopMode::QtGui };
+    ProcessCoordination m_process_coordination { ProcessCoordination::Isolated };
+    WebView::ViewImplementation* m_active_view { nullptr };
+    Function<void(URL::URL const&)> m_on_open_url;
+};
+
+}

@@ -1,0 +1,1315 @@
+#include "RavelWebViewItem.h"
+
+#include "RavelWebApplication.h"
+#include "StringUtils.h"
+
+#include <AK/ByteString.h>
+#include <AK/NonnullOwnPtr.h>
+#include <AK/kmalloc.h>
+#include <LibGfx/Bitmap.h>
+#include <LibGfx/Cursor.h>
+#include <LibGfx/SharedImageBuffer.h>
+#include <LibWebCommon/Page/InputEvent.h>
+#include <LibWebCommon/UIEvents/KeyCode.h>
+#include <LibWebCommon/UIEvents/MouseButton.h>
+#include <LibWebView/Menu.h>
+#include <LibWebView/ViewImplementation.h>
+
+#include <QCoreApplication>
+#include <QCursor>
+#include <QGuiApplication>
+#include <QHoverEvent>
+#include <QInputDevice>
+#include <QInputMethodEvent>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QQuickWindow>
+#include <QSGSimpleRectNode>
+#include <QSGSimpleTextureNode>
+#include <QSGTexture>
+#include <QScreen>
+#include <QStyleHints>
+#include <QWheelEvent>
+
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+
+namespace Ravel {
+
+namespace {
+
+Web::UIEvents::MouseButton to_web_mouse_button(Qt::MouseButton button)
+{
+    switch (button) {
+    case Qt::LeftButton:
+        return Web::UIEvents::MouseButton::Primary;
+    case Qt::RightButton:
+        return Web::UIEvents::MouseButton::Secondary;
+    case Qt::MiddleButton:
+        return Web::UIEvents::MouseButton::Middle;
+    case Qt::BackButton:
+        return Web::UIEvents::MouseButton::Backward;
+    case Qt::ForwardButton:
+        return Web::UIEvents::MouseButton::Forward;
+    default:
+        return Web::UIEvents::MouseButton::None;
+    }
+}
+
+Web::UIEvents::MouseButton to_web_mouse_buttons(Qt::MouseButtons buttons)
+{
+    auto result = Web::UIEvents::MouseButton::None;
+    if (buttons.testFlag(Qt::LeftButton))
+        result |= Web::UIEvents::MouseButton::Primary;
+    if (buttons.testFlag(Qt::RightButton))
+        result |= Web::UIEvents::MouseButton::Secondary;
+    if (buttons.testFlag(Qt::MiddleButton))
+        result |= Web::UIEvents::MouseButton::Middle;
+    if (buttons.testFlag(Qt::BackButton))
+        result |= Web::UIEvents::MouseButton::Backward;
+    if (buttons.testFlag(Qt::ForwardButton))
+        result |= Web::UIEvents::MouseButton::Forward;
+    return result;
+}
+
+Web::UIEvents::KeyModifier to_web_modifiers(Qt::KeyboardModifiers modifiers)
+{
+    auto result = Web::UIEvents::KeyModifier::Mod_None;
+    if (modifiers.testFlag(Qt::AltModifier))
+        result |= Web::UIEvents::KeyModifier::Mod_Alt;
+    if (modifiers.testFlag(Qt::ShiftModifier))
+        result |= Web::UIEvents::KeyModifier::Mod_Shift;
+    if (modifiers.testFlag(Qt::ControlModifier))
+        result |= Web::UIEvents::KeyModifier::Mod_Ctrl;
+    if (modifiers.testFlag(Qt::MetaModifier))
+        result |= Web::UIEvents::KeyModifier::Mod_Super;
+    if (modifiers.testFlag(Qt::KeypadModifier))
+        result |= Web::UIEvents::KeyModifier::Mod_Keypad;
+    return result;
+}
+
+Web::UIEvents::KeyCode to_web_keycode(QKeyEvent const& event)
+{
+    struct Mapping {
+        Qt::Key qt_key;
+        Web::UIEvents::KeyCode web_key;
+    };
+
+    static constexpr Mapping mappings[] = {
+        { Qt::Key_0, Web::UIEvents::Key_0 },
+        { Qt::Key_1, Web::UIEvents::Key_1 },
+        { Qt::Key_2, Web::UIEvents::Key_2 },
+        { Qt::Key_3, Web::UIEvents::Key_3 },
+        { Qt::Key_4, Web::UIEvents::Key_4 },
+        { Qt::Key_5, Web::UIEvents::Key_5 },
+        { Qt::Key_6, Web::UIEvents::Key_6 },
+        { Qt::Key_7, Web::UIEvents::Key_7 },
+        { Qt::Key_8, Web::UIEvents::Key_8 },
+        { Qt::Key_9, Web::UIEvents::Key_9 },
+        { Qt::Key_A, Web::UIEvents::Key_A },
+        { Qt::Key_Alt, Web::UIEvents::Key_LeftAlt },
+        { Qt::Key_Ampersand, Web::UIEvents::Key_Ampersand },
+        { Qt::Key_Apostrophe, Web::UIEvents::Key_Apostrophe },
+        { Qt::Key_AsciiCircum, Web::UIEvents::Key_Circumflex },
+        { Qt::Key_AsciiTilde, Web::UIEvents::Key_Tilde },
+        { Qt::Key_Asterisk, Web::UIEvents::Key_Asterisk },
+        { Qt::Key_At, Web::UIEvents::Key_AtSign },
+        { Qt::Key_B, Web::UIEvents::Key_B },
+        { Qt::Key_Backslash, Web::UIEvents::Key_Backslash },
+        { Qt::Key_Backspace, Web::UIEvents::Key_Backspace },
+        { Qt::Key_Bar, Web::UIEvents::Key_Pipe },
+        { Qt::Key_BraceLeft, Web::UIEvents::Key_LeftBrace },
+        { Qt::Key_BraceRight, Web::UIEvents::Key_RightBrace },
+        { Qt::Key_BracketLeft, Web::UIEvents::Key_LeftBracket },
+        { Qt::Key_BracketRight, Web::UIEvents::Key_RightBracket },
+        { Qt::Key_C, Web::UIEvents::Key_C },
+        { Qt::Key_CapsLock, Web::UIEvents::Key_CapsLock },
+        { Qt::Key_Colon, Web::UIEvents::Key_Colon },
+        { Qt::Key_Comma, Web::UIEvents::Key_Comma },
+        { Qt::Key_Control, Web::UIEvents::Key_LeftControl },
+        { Qt::Key_D, Web::UIEvents::Key_D },
+        { Qt::Key_Delete, Web::UIEvents::Key_Delete },
+        { Qt::Key_Dollar, Web::UIEvents::Key_Dollar },
+        { Qt::Key_Down, Web::UIEvents::Key_Down },
+        { Qt::Key_E, Web::UIEvents::Key_E },
+        { Qt::Key_End, Web::UIEvents::Key_End },
+        { Qt::Key_Equal, Web::UIEvents::Key_Equal },
+        { Qt::Key_Enter, Web::UIEvents::Key_Return },
+        { Qt::Key_Escape, Web::UIEvents::Key_Escape },
+        { Qt::Key_Exclam, Web::UIEvents::Key_ExclamationPoint },
+        { Qt::Key_F, Web::UIEvents::Key_F },
+        { Qt::Key_F1, Web::UIEvents::Key_F1 },
+        { Qt::Key_F2, Web::UIEvents::Key_F2 },
+        { Qt::Key_F3, Web::UIEvents::Key_F3 },
+        { Qt::Key_F4, Web::UIEvents::Key_F4 },
+        { Qt::Key_F5, Web::UIEvents::Key_F5 },
+        { Qt::Key_F6, Web::UIEvents::Key_F6 },
+        { Qt::Key_F7, Web::UIEvents::Key_F7 },
+        { Qt::Key_F8, Web::UIEvents::Key_F8 },
+        { Qt::Key_F9, Web::UIEvents::Key_F9 },
+        { Qt::Key_F10, Web::UIEvents::Key_F10 },
+        { Qt::Key_F11, Web::UIEvents::Key_F11 },
+        { Qt::Key_F12, Web::UIEvents::Key_F12 },
+        { Qt::Key_G, Web::UIEvents::Key_G },
+        { Qt::Key_Greater, Web::UIEvents::Key_GreaterThan },
+        { Qt::Key_H, Web::UIEvents::Key_H },
+        { Qt::Key_Home, Web::UIEvents::Key_Home },
+        { Qt::Key_I, Web::UIEvents::Key_I },
+        { Qt::Key_Insert, Web::UIEvents::Key_Insert },
+        { Qt::Key_J, Web::UIEvents::Key_J },
+        { Qt::Key_K, Web::UIEvents::Key_K },
+        { Qt::Key_L, Web::UIEvents::Key_L },
+        { Qt::Key_Left, Web::UIEvents::Key_Left },
+        { Qt::Key_Less, Web::UIEvents::Key_LessThan },
+        { Qt::Key_M, Web::UIEvents::Key_M },
+        { Qt::Key_Menu, Web::UIEvents::Key_Menu },
+        { Qt::Key_Meta, Web::UIEvents::Key_LeftSuper },
+        { Qt::Key_Minus, Web::UIEvents::Key_Minus },
+        { Qt::Key_N, Web::UIEvents::Key_N },
+        { Qt::Key_NumberSign, Web::UIEvents::Key_Hashtag },
+        { Qt::Key_NumLock, Web::UIEvents::Key_NumLock },
+        { Qt::Key_O, Web::UIEvents::Key_O },
+        { Qt::Key_P, Web::UIEvents::Key_P },
+        { Qt::Key_PageDown, Web::UIEvents::Key_PageDown },
+        { Qt::Key_PageUp, Web::UIEvents::Key_PageUp },
+        { Qt::Key_ParenLeft, Web::UIEvents::Key_LeftParen },
+        { Qt::Key_ParenRight, Web::UIEvents::Key_RightParen },
+        { Qt::Key_Percent, Web::UIEvents::Key_Percent },
+        { Qt::Key_Period, Web::UIEvents::Key_Period },
+        { Qt::Key_Plus, Web::UIEvents::Key_Plus },
+        { Qt::Key_Print, Web::UIEvents::Key_PrintScreen },
+        { Qt::Key_Q, Web::UIEvents::Key_Q },
+        { Qt::Key_Question, Web::UIEvents::Key_QuestionMark },
+        { Qt::Key_QuoteDbl, Web::UIEvents::Key_DoubleQuote },
+        { Qt::Key_QuoteLeft, Web::UIEvents::Key_Backtick },
+        { Qt::Key_R, Web::UIEvents::Key_R },
+        { Qt::Key_Return, Web::UIEvents::Key_Return },
+        { Qt::Key_Right, Web::UIEvents::Key_Right },
+        { Qt::Key_S, Web::UIEvents::Key_S },
+        { Qt::Key_ScrollLock, Web::UIEvents::Key_ScrollLock },
+        { Qt::Key_Semicolon, Web::UIEvents::Key_Semicolon },
+        { Qt::Key_Shift, Web::UIEvents::Key_LeftShift },
+        { Qt::Key_Slash, Web::UIEvents::Key_Slash },
+        { Qt::Key_Space, Web::UIEvents::Key_Space },
+        { Qt::Key_Super_L, Web::UIEvents::Key_LeftSuper },
+        { Qt::Key_Super_R, Web::UIEvents::Key_RightSuper },
+        { Qt::Key_SysReq, Web::UIEvents::Key_SysRq },
+        { Qt::Key_T, Web::UIEvents::Key_T },
+        { Qt::Key_Tab, Web::UIEvents::Key_Tab },
+        { Qt::Key_U, Web::UIEvents::Key_U },
+        { Qt::Key_Underscore, Web::UIEvents::Key_Underscore },
+        { Qt::Key_Up, Web::UIEvents::Key_Up },
+        { Qt::Key_V, Web::UIEvents::Key_V },
+        { Qt::Key_W, Web::UIEvents::Key_W },
+        { Qt::Key_X, Web::UIEvents::Key_X },
+        { Qt::Key_Y, Web::UIEvents::Key_Y },
+        { Qt::Key_Z, Web::UIEvents::Key_Z },
+    };
+
+    for (auto const& mapping : mappings) {
+        if (event.key() == mapping.qt_key)
+            return mapping.web_key;
+    }
+    return Web::UIEvents::Key_Invalid;
+}
+
+bool is_running_on_wayland()
+{
+    static bool const wayland = QGuiApplication::platformName().startsWith(QStringLiteral("wayland"));
+    return wayland;
+}
+
+bool wheel_scrolls_continuously(QWheelEvent const& event)
+{
+    if (event.phase() != Qt::NoScrollPhase)
+        return true;
+    if (is_running_on_wayland())
+        return event.source() != Qt::MouseEventNotSynthesized;
+    auto const* device = event.pointingDevice();
+    return device && device->type() == QInputDevice::DeviceType::TouchPad;
+}
+
+struct ComputedWheelDelta {
+    QPointF delta;
+    QPointF tick_120ths;
+    Web::WheelDeltaPrecision precision { Web::WheelDeltaPrecision::Discrete };
+};
+
+ComputedWheelDelta compute_wheel_delta(QWheelEvent const& event)
+{
+    auto make_precise = [](QPointF pixel_delta) -> ComputedWheelDelta {
+        return {
+            pixel_delta,
+            {
+                Web::wheel_tick_120ths_from_pixel_delta(pixel_delta.x(), Web::WheelDeltaPrecision::Precise),
+                Web::wheel_tick_120ths_from_pixel_delta(pixel_delta.y(), Web::WheelDeltaPrecision::Precise),
+            },
+            Web::WheelDeltaPrecision::Precise,
+        };
+    };
+
+    if (is_running_on_wayland() && wheel_scrolls_continuously(event)) {
+        constexpr double gain = 4.0;
+        constexpr double angle_units_per_axis_unit = 12.0;
+        auto const angle = -event.angleDelta();
+        if (!angle.isNull())
+            return make_precise(QPointF(angle) * (gain / angle_units_per_axis_unit));
+        return make_precise(QPointF(-event.pixelDelta()) * gain);
+    }
+
+    auto const pixel_delta = -event.pixelDelta();
+    if (!pixel_delta.isNull() && wheel_scrolls_continuously(event))
+        return make_precise(pixel_delta);
+
+    auto const angle_delta = -event.angleDelta();
+    if (!angle_delta.isNull()) {
+        constexpr double wheel_lines = 3.0;
+        constexpr double line_px = 40.0;
+        constexpr double ticks_per_notch = 120.0;
+        QPointF const notch_120ths(-static_cast<double>(angle_delta.x()), static_cast<double>(angle_delta.y()));
+        return {
+            notch_120ths * ((wheel_lines * line_px) / ticks_per_notch),
+            notch_120ths,
+            Web::WheelDeltaPrecision::Discrete,
+        };
+    }
+
+    return make_precise(pixel_delta);
+}
+
+Web::ScrollGesturePhase to_scroll_gesture_phase(QWheelEvent const& event)
+{
+    switch (event.phase()) {
+    case Qt::ScrollBegin:
+    case Qt::ScrollUpdate:
+        return Web::ScrollGesturePhase::Ongoing;
+    case Qt::ScrollMomentum:
+        return Web::ScrollGesturePhase::Momentum;
+    case Qt::ScrollEnd:
+        return Web::ScrollGesturePhase::Ended;
+    case Qt::NoScrollPhase:
+        break;
+    }
+    return Web::ScrollGesturePhase::None;
+}
+
+class NavigationActionObserver final : public WebView::Action::Observer {
+public:
+    explicit NavigationActionObserver(Function<void(bool)> on_enabled)
+        : m_on_enabled(move(on_enabled))
+    {
+    }
+
+    void on_enabled_state_changed(WebView::Action& action) override
+    {
+        if (m_on_enabled)
+            m_on_enabled(action.enabled());
+    }
+
+private:
+    Function<void(bool)> m_on_enabled;
+};
+
+}
+
+class RavelPageView final : public WebView::ViewImplementation {
+public:
+    AK_ALLOC_WITH_KMALLOC;
+
+    explicit RavelPageView(RavelWebViewItem& owner, Core::AnonymousBuffer theme, Gfx::IntSize initial_viewport, double initial_dpr)
+        : WebView::ViewImplementation(WebView::IsPrivate::No)
+        , m_owner(owner)
+        , m_theme(move(theme))
+        , m_viewport_size(initial_viewport)
+    {
+        m_device_pixel_ratio = initial_dpr > 0.0 ? initial_dpr : 1.0;
+
+        initialize_tab(Web::HTML::VisibilityState::Visible);
+        set_presents_from_cpu_memory(true);
+        set_window_size(initial_viewport);
+        handle_resize();
+
+        navigate_back_action().add_observer(make<NavigationActionObserver>([this](bool enabled) {
+            m_owner.setCanGoBack(enabled);
+        }));
+        navigate_forward_action().add_observer(make<NavigationActionObserver>([this](bool enabled) {
+            m_owner.setCanGoForward(enabled);
+        }));
+    }
+
+    ~RavelPageView() override = default;
+
+    struct FrameSnapshot {
+        QImage image;
+        double device_pixel_ratio { 1.0 };
+    };
+
+    Optional<FrameSnapshot> capture_current_frame() const
+    {
+        Gfx::SharedImageBuffer const* buffer = nullptr;
+        Gfx::IntSize painted_size;
+        double dpr = m_device_pixel_ratio;
+
+        if (m_has_usable_bitmap && m_front_bitmap.shared_image_buffer) {
+            buffer = m_front_bitmap.shared_image_buffer.ptr();
+            painted_size = m_front_bitmap.last_painted_size.to_type<int>();
+            dpr = m_front_bitmap.last_painted_device_pixel_ratio;
+        } else if (m_backup_shared_image_buffer) {
+            buffer = m_backup_shared_image_buffer.ptr();
+            painted_size = m_backup_bitmap_size.to_type<int>();
+            dpr = m_backup_bitmap_device_pixel_ratio;
+        }
+
+        if (!buffer)
+            return {};
+
+        auto bitmap = buffer->bitmap_if_present();
+        if (!bitmap || bitmap->width() <= 0 || bitmap->height() <= 0)
+            return {};
+
+        int const copy_w = std::clamp(
+            painted_size.width() > 0 ? painted_size.width() : bitmap->width(),
+            1,
+            bitmap->width());
+        int const copy_h = std::clamp(
+            painted_size.height() > 0 ? painted_size.height() : bitmap->height(),
+            1,
+            bitmap->height());
+
+        QImage const view_image(
+            bitmap->scanline_u8(0),
+            bitmap->width(),
+            bitmap->height(),
+            static_cast<qsizetype>(bitmap->pitch()),
+            QImage::Format_RGB32);
+
+        return FrameSnapshot {
+            .image = view_image.copy(0, 0, copy_w, copy_h),
+            .device_pixel_ratio = dpr > 0.0 ? dpr : 1.0,
+        };
+    }
+
+    void update_viewport(Gfx::IntSize size, double dpr)
+    {
+        double const clamped_dpr = dpr > 0.0 ? dpr : 1.0;
+        if (m_viewport_size == size && std::abs(m_device_pixel_ratio - clamped_dpr) < 0.001)
+            return;
+
+        m_viewport_size = size;
+        m_device_pixel_ratio = clamped_dpr;
+        set_window_size(size);
+        handle_resize();
+    }
+
+private:
+    Core::AnonymousBuffer system_theme() override
+    {
+        return m_theme;
+    }
+
+    Optional<ScreenRects> screen_rects() const override
+    {
+        auto const screens = QGuiApplication::screens();
+        if (screens.isEmpty())
+            return {};
+
+        ScreenRects result;
+        for (auto const* screen : screens) {
+            auto const dpr = screen->devicePixelRatio();
+            auto to_device_rect = [dpr](QRect const& r) {
+                return Web::DevicePixelRect(
+                    static_cast<int>(std::lround(r.x() * dpr)),
+                    static_cast<int>(std::lround(r.y() * dpr)),
+                    static_cast<int>(std::lround(r.width() * dpr)),
+                    static_cast<int>(std::lround(r.height() * dpr)));
+            };
+            result.rects.append(to_device_rect(screen->geometry()));
+            result.available_rects.append(to_device_rect(screen->availableGeometry()));
+        }
+        result.main_screen_index = 0;
+        return result;
+    }
+
+    Web::DevicePixelSize viewport_size() const override
+    {
+        return { m_viewport_size.width(), m_viewport_size.height() };
+    }
+
+    Gfx::IntPoint to_content_position(Gfx::IntPoint widget_position) const override
+    {
+        return widget_position;
+    }
+
+    Gfx::IntPoint to_widget_position(Gfx::IntPoint content_position) const override
+    {
+        return content_position;
+    }
+
+    RavelWebViewItem& m_owner;
+    Core::AnonymousBuffer m_theme;
+    Gfx::IntSize m_viewport_size;
+};
+
+RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
+    : QQuickItem(parent)
+{
+    setFlag(QQuickItem::ItemHasContents, true);
+    setFlag(QQuickItem::ItemAcceptsInputMethod, true);
+    setAcceptedMouseButtons(Qt::AllButtons);
+    setAcceptHoverEvents(true);
+    setActiveFocusOnTab(true);
+
+    QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool focused) {
+        if (m_pageView)
+            m_pageView->set_has_system_focus(focused);
+    });
+
+    QObject::connect(this, &QQuickItem::visibleChanged, this, [this]() {
+        if (m_pageView) {
+            m_pageView->set_system_visibility_state(
+                isVisible() ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
+        }
+    });
+}
+
+RavelWebViewItem::~RavelWebViewItem()
+{
+    shutdown();
+}
+
+void RavelWebViewItem::shutdown()
+{
+    if (m_screenChangedConnection) {
+        QObject::disconnect(m_screenChangedConnection);
+        m_screenChangedConnection = {};
+    }
+
+    if (m_pageView) {
+        if (WebView::Application::is_initialized())
+            RavelWebApplication::the().clear_active_view(m_pageView.ptr());
+        m_pageView.clear();
+    }
+}
+
+void RavelWebViewItem::componentComplete()
+{
+    QQuickItem::componentComplete();
+    ensurePageView();
+}
+
+void RavelWebViewItem::ensurePageView()
+{
+    if (m_pageView || !WebView::Application::is_initialized())
+        return;
+
+    auto theme_or_error = RavelWebApplication::load_default_system_theme();
+    if (theme_or_error.is_error()) {
+        std::cerr << "ravel-shell: failed to load default Ladybird system theme: "
+                  << theme_or_error.error().string_literal().characters_without_null_termination() << '\n';
+        return;
+    }
+
+    double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    int const init_w = width() >= 2.0 ? static_cast<int>(std::lround(width() * dpr)) : 1280;
+    int const init_h = height() >= 2.0 ? static_cast<int>(std::lround(height() * dpr)) : 720;
+
+    m_pageView = make<RavelPageView>(*this, theme_or_error.release_value(), Gfx::IntSize(init_w, init_h), dpr);
+    RavelWebApplication::the().set_active_view(m_pageView.ptr());
+
+    m_pageView->on_ready_to_paint = [this]() {
+        handleFrameReady();
+    };
+
+    m_pageView->on_url_change = [this](URL::URL const& new_url) {
+        auto const serialized = qstring_from_ak_string(new_url.serialize());
+        if (m_showingStartPage && (serialized == QStringLiteral("about:blank") || serialized.startsWith(QStringLiteral("data:")))) {
+            return;
+        }
+        m_showingStartPage = false;
+        if (m_url != serialized) {
+            m_url = serialized;
+            emit urlChanged();
+        }
+    };
+
+    m_pageView->on_title_change = [this](Utf16String const& new_title) {
+        auto const qt_title = qstring_from_ak_string(new_title.to_utf8());
+        if (m_title != qt_title) {
+            m_title = qt_title;
+            emit titleChanged();
+        }
+    };
+
+    m_pageView->on_loading_state_change = [this](bool loading) {
+        if (m_isLoading != loading) {
+            m_isLoading = loading;
+            emit isLoadingChanged();
+        }
+    };
+
+    m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
+        auto const serialized = qstring_from_ak_string(loaded_url.serialize());
+        if (!m_showingStartPage && m_url != serialized) {
+            m_url = serialized;
+            emit urlChanged();
+        }
+        emit loadFinished(serialized);
+    };
+
+    m_pageView->on_link_hover = [this](URL::URL const& hovered) {
+        auto const text = qstring_from_ak_string(hovered.serialize());
+        if (m_hoveredUrl != text) {
+            m_hoveredUrl = text;
+            emit hoveredUrlChanged();
+        }
+    };
+
+    m_pageView->on_link_unhover = [this]() {
+        if (!m_hoveredUrl.isEmpty()) {
+            m_hoveredUrl.clear();
+            emit hoveredUrlChanged();
+        }
+    };
+
+    m_pageView->on_cursor_change = [this](Gfx::Cursor const& cursor) {
+        cursor.visit(
+            [this](Gfx::StandardCursor standard_cursor) {
+                updateCursorFromLadybird(static_cast<int>(standard_cursor));
+            },
+            [this](Gfx::ImageCursor const&) {
+                setCursor(Qt::ArrowCursor);
+            });
+    };
+
+    m_pageView->on_page_background_color_change = [this](Gfx::Color color) {
+        m_backgroundColor = QColor(color.red(), color.green(), color.blue(), color.alpha());
+        update();
+    };
+
+    setCanGoBack(m_pageView->navigate_back_action().enabled());
+    setCanGoForward(m_pageView->navigate_forward_action().enabled());
+
+    if (!m_pendingHtml.isEmpty()) {
+        auto html = m_pendingHtml;
+        m_pendingHtml.clear();
+        loadHtml(html);
+    } else if (!m_pendingUrl.isEmpty()) {
+        auto url = m_pendingUrl;
+        m_pendingUrl.clear();
+        loadUrl(url);
+    } else if (!m_initialUrl.isEmpty()) {
+        loadUrl(m_initialUrl);
+    } else {
+        loadStartPage();
+    }
+}
+
+void RavelWebViewItem::setInitialUrl(QString const& url)
+{
+    if (m_initialUrl == url)
+        return;
+    m_initialUrl = url;
+    emit initialUrlChanged();
+    if (m_pageView && !m_initialUrl.isEmpty())
+        loadUrl(m_initialUrl);
+}
+
+void RavelWebViewItem::loadUrl(QString const& url)
+{
+    auto const trimmed = url.trimmed();
+    if (trimmed.isEmpty())
+        return;
+
+    if (!m_pageView) {
+        m_pendingUrl = trimmed;
+        m_pendingHtml.clear();
+        return;
+    }
+
+    auto parsed = parse_user_url(trimmed);
+    if (!parsed.has_value()) {
+        std::cerr << "ravel-shell: could not parse URL: " << trimmed.toStdString() << '\n';
+        return;
+    }
+
+    m_showingStartPage = false;
+    auto const normalized = qstring_from_ak_string(parsed->serialize());
+    if (m_url != normalized) {
+        m_url = normalized;
+        emit urlChanged();
+    }
+    m_pageView->load(*parsed);
+}
+
+void RavelWebViewItem::loadHtml(QString const& html)
+{
+    if (!m_pageView) {
+        m_pendingHtml = html;
+        m_pendingUrl.clear();
+        return;
+    }
+
+    m_showingStartPage = false;
+    auto const utf8 = ak_byte_string_from_qstring(html);
+    m_pageView->load_html(utf8.view());
+}
+
+void RavelWebViewItem::loadStartPage()
+{
+    if (!m_pageView) {
+        m_pendingHtml = startPageHtml();
+        m_pendingUrl.clear();
+        return;
+    }
+
+    m_showingStartPage = true;
+    if (!m_url.isEmpty()) {
+        m_url.clear();
+        emit urlChanged();
+    }
+    auto const utf8 = ak_byte_string_from_qstring(startPageHtml());
+    m_pageView->load_html(utf8.view());
+}
+
+void RavelWebViewItem::goBack()
+{
+    if (m_pageView && m_canGoBack)
+        m_pageView->traverse_the_history_by_delta(-1);
+}
+
+void RavelWebViewItem::goForward()
+{
+    if (m_pageView && m_canGoForward)
+        m_pageView->traverse_the_history_by_delta(1);
+}
+
+void RavelWebViewItem::reload()
+{
+    if (!m_pageView)
+        return;
+    if (m_showingStartPage) {
+        loadStartPage();
+        return;
+    }
+    m_pageView->reload();
+}
+
+void RavelWebViewItem::stopLoading()
+{
+    if (m_pageView)
+        m_pageView->stop_loading();
+}
+
+void RavelWebViewItem::setCanGoBack(bool value)
+{
+    if (m_canGoBack == value)
+        return;
+    m_canGoBack = value;
+    emit canGoBackChanged();
+}
+
+void RavelWebViewItem::setCanGoForward(bool value)
+{
+    if (m_canGoForward == value)
+        return;
+    m_canGoForward = value;
+    emit canGoForwardChanged();
+}
+
+void RavelWebViewItem::syncViewportGeometry()
+{
+    if (!m_pageView)
+        return;
+    if (width() < 2.0 || height() < 2.0)
+        return;
+
+    double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
+    int const pixel_w = std::max(1, static_cast<int>(std::lround(width() * dpr)));
+    int const pixel_h = std::max(1, static_cast<int>(std::lround(height() * dpr)));
+    m_pageView->update_viewport({ pixel_w, pixel_h }, dpr);
+}
+
+void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
+{
+    if (m_screenChangedConnection) {
+        QObject::disconnect(m_screenChangedConnection);
+        m_screenChangedConnection = {};
+    }
+
+    if (win) {
+        m_screenChangedConnection = QObject::connect(win, &QWindow::screenChanged, this, [this](QScreen*) {
+            syncViewportGeometry();
+            if (m_pageView)
+                m_pageView->update_screen_rects();
+        });
+        syncViewportGeometry();
+    }
+}
+
+void RavelWebViewItem::handleFrameReady()
+{
+    if (!m_pageView)
+        return;
+
+    auto snapshot = m_pageView->capture_current_frame();
+    if (!snapshot.has_value() || snapshot->image.isNull())
+        return;
+
+    m_frameImage = snapshot->image;
+    m_frameDevicePixelRatio = snapshot->device_pixel_ratio;
+    m_frameDirty = true;
+
+    if (!m_hasFrame) {
+        m_hasFrame = true;
+        emit hasFrameChanged();
+    }
+
+    emit framePainted(m_frameImage.width(), m_frameImage.height());
+    update();
+}
+
+QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)
+{
+    auto* rootNode = static_cast<QSGSimpleRectNode*>(oldNode);
+    if (!rootNode)
+        rootNode = new QSGSimpleRectNode();
+
+    rootNode->setRect(boundingRect());
+    rootNode->setColor(m_backgroundColor);
+
+    if (!m_frameImage.isNull() && window()) {
+        auto* textureNode = static_cast<QSGSimpleTextureNode*>(rootNode->firstChild());
+        if (!textureNode) {
+            textureNode = new QSGSimpleTextureNode();
+            textureNode->setOwnsTexture(true);
+            textureNode->setFiltering(QSGTexture::Linear);
+            rootNode->appendChildNode(textureNode);
+        }
+
+        if (m_frameDirty || !textureNode->texture()) {
+            auto* texture = window()->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque);
+            if (texture)
+                textureNode->setTexture(texture);
+            m_frameDirty = false;
+        }
+
+        double const dpr = m_frameDevicePixelRatio > 0.0 ? m_frameDevicePixelRatio : 1.0;
+        QRectF const target_rect(
+            0.0,
+            0.0,
+            static_cast<qreal>(m_frameImage.width()) / dpr,
+            static_cast<qreal>(m_frameImage.height()) / dpr);
+        textureNode->setRect(target_rect);
+    }
+
+    return rootNode;
+}
+
+void RavelWebViewItem::geometryChange(QRectF const& newGeometry, QRectF const& oldGeometry)
+{
+    QQuickItem::geometryChange(newGeometry, oldGeometry);
+    if (newGeometry.size() != oldGeometry.size()) {
+        syncViewportGeometry();
+        update();
+    }
+}
+
+void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value)
+{
+    QQuickItem::itemChange(change, value);
+    if (change == ItemSceneChange) {
+        syncWindowConnections(value.window);
+    } else if (change == ItemDevicePixelRatioHasChanged) {
+        syncViewportGeometry();
+    }
+}
+
+void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
+{
+    forceActiveFocus(Qt::MouseFocusReason);
+    if (!m_pageView) {
+        event->ignore();
+        return;
+    }
+
+    auto const button = to_web_mouse_button(event->button());
+    if (button == Web::UIEvents::MouseButton::None) {
+        event->ignore();
+        return;
+    }
+
+    auto const* hints = QGuiApplication::styleHints();
+    auto const dbl_ms = hints ? static_cast<quint64>(hints->mouseDoubleClickInterval()) : 400ull;
+    auto const drag_dist = hints ? hints->startDragDistance() : 10;
+
+    auto const elapsed = event->timestamp() - m_lastClickTimestamp;
+    auto const distance = (event->position() - m_lastClickPosition).manhattanLength();
+    if (elapsed < dbl_ms && distance < drag_dist)
+        ++m_clickCount;
+    else
+        m_clickCount = 1;
+    m_lastClickTimestamp = event->timestamp();
+    m_lastClickPosition = event->position();
+
+    double const dpr = m_pageView->device_pixel_ratio();
+    Web::DevicePixelPoint const pos {
+        static_cast<int>(std::lround(event->position().x() * dpr)),
+        static_cast<int>(std::lround(event->position().y() * dpr)),
+    };
+    Web::DevicePixelPoint const screen_pos {
+        static_cast<int>(std::lround(event->globalPosition().x() * dpr)),
+        static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
+    };
+
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseDown,
+        pos,
+        screen_pos,
+        button,
+        to_web_mouse_buttons(event->buttons()),
+        to_web_modifiers(event->modifiers()),
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        m_clickCount,
+        nullptr,
+    });
+    event->accept();
+}
+
+void RavelWebViewItem::mouseReleaseEvent(QMouseEvent* event)
+{
+    if (!m_pageView) {
+        event->ignore();
+        return;
+    }
+
+    auto const button = to_web_mouse_button(event->button());
+    if (button == Web::UIEvents::MouseButton::None) {
+        event->ignore();
+        return;
+    }
+
+    double const dpr = m_pageView->device_pixel_ratio();
+    Web::DevicePixelPoint const pos {
+        static_cast<int>(std::lround(event->position().x() * dpr)),
+        static_cast<int>(std::lround(event->position().y() * dpr)),
+    };
+    Web::DevicePixelPoint const screen_pos {
+        static_cast<int>(std::lround(event->globalPosition().x() * dpr)),
+        static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
+    };
+
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseUp,
+        pos,
+        screen_pos,
+        button,
+        to_web_mouse_buttons(event->buttons()),
+        to_web_modifiers(event->modifiers()),
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        m_clickCount,
+        nullptr,
+    });
+    event->accept();
+}
+
+void RavelWebViewItem::mouseDoubleClickEvent(QMouseEvent* event)
+{
+    mousePressEvent(event);
+}
+
+void RavelWebViewItem::mouseMoveEvent(QMouseEvent* event)
+{
+    if (!m_pageView) {
+        event->ignore();
+        return;
+    }
+
+    double const dpr = m_pageView->device_pixel_ratio();
+    Web::DevicePixelPoint const pos {
+        static_cast<int>(std::lround(event->position().x() * dpr)),
+        static_cast<int>(std::lround(event->position().y() * dpr)),
+    };
+    Web::DevicePixelPoint const screen_pos {
+        static_cast<int>(std::lround(event->globalPosition().x() * dpr)),
+        static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
+    };
+
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseMove,
+        pos,
+        screen_pos,
+        Web::UIEvents::MouseButton::None,
+        to_web_mouse_buttons(event->buttons()),
+        to_web_modifiers(event->modifiers()),
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        0,
+        nullptr,
+    });
+    event->accept();
+}
+
+void RavelWebViewItem::hoverMoveEvent(QHoverEvent* event)
+{
+    if (!m_pageView) {
+        event->ignore();
+        return;
+    }
+
+    double const dpr = m_pageView->device_pixel_ratio();
+    Web::DevicePixelPoint const pos {
+        static_cast<int>(std::lround(event->position().x() * dpr)),
+        static_cast<int>(std::lround(event->position().y() * dpr)),
+    };
+    Web::DevicePixelPoint const screen_pos {
+        static_cast<int>(std::lround(event->globalPosition().x() * dpr)),
+        static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
+    };
+
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseMove,
+        pos,
+        screen_pos,
+        Web::UIEvents::MouseButton::None,
+        Web::UIEvents::MouseButton::None,
+        to_web_modifiers(event->modifiers()),
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        0,
+        nullptr,
+    });
+    event->accept();
+}
+
+void RavelWebViewItem::hoverLeaveEvent(QHoverEvent* event)
+{
+    if (!m_pageView) {
+        event->ignore();
+        return;
+    }
+
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseLeave,
+        { 0, 0 },
+        { 0, 0 },
+        Web::UIEvents::MouseButton::None,
+        Web::UIEvents::MouseButton::None,
+        to_web_modifiers(event->modifiers()),
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        0,
+        nullptr,
+    });
+    event->accept();
+}
+
+void RavelWebViewItem::wheelEvent(QWheelEvent* event)
+{
+    if (!m_pageView) {
+        event->ignore();
+        return;
+    }
+
+    double const dpr = m_pageView->device_pixel_ratio();
+    Web::DevicePixelPoint const pos {
+        static_cast<int>(std::lround(event->position().x() * dpr)),
+        static_cast<int>(std::lround(event->position().y() * dpr)),
+    };
+    Web::DevicePixelPoint const screen_pos {
+        static_cast<int>(std::lround(event->globalPosition().x() * dpr)),
+        static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
+    };
+
+    auto const delta = compute_wheel_delta(*event);
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseWheel,
+        pos,
+        screen_pos,
+        Web::UIEvents::MouseButton::None,
+        to_web_mouse_buttons(event->buttons()),
+        to_web_modifiers(event->modifiers()),
+        delta.delta.x(),
+        delta.delta.y(),
+        delta.tick_120ths.x(),
+        delta.tick_120ths.y(),
+        delta.precision,
+        to_scroll_gesture_phase(*event),
+        0,
+        nullptr,
+    });
+    event->accept();
+}
+
+void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
+{
+    if (!m_pageView) {
+        event->ignore();
+        return;
+    }
+
+    if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && m_isLoading) {
+        stopLoading();
+        event->accept();
+        return;
+    }
+
+    auto const keycode = to_web_keycode(*event);
+    auto const modifiers = to_web_modifiers(event->modifiers());
+    auto const text = event->text();
+    u32 const code_point = text.isEmpty() ? 0u : static_cast<u32>(text.at(0).unicode());
+    bool const should_insert_text = !text.isEmpty();
+
+    if (event->key() == Qt::Key_Backtab) {
+        m_pageView->enqueue_input_event(Web::KeyEvent {
+            Web::KeyEvent::Type::KeyDown,
+            Web::UIEvents::KeyCode::Key_Tab,
+            Web::UIEvents::Mod_Shift,
+            '\t',
+            event->isAutoRepeat(),
+            false,
+            nullptr,
+        });
+    } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
+        m_pageView->enqueue_input_event(Web::KeyEvent {
+            Web::KeyEvent::Type::KeyDown,
+            Web::UIEvents::KeyCode::Key_Return,
+            modifiers,
+            '\n',
+            event->isAutoRepeat(),
+            should_insert_text,
+            nullptr,
+        });
+    } else {
+        m_pageView->enqueue_input_event(Web::KeyEvent {
+            Web::KeyEvent::Type::KeyDown,
+            keycode,
+            modifiers,
+            code_point,
+            event->isAutoRepeat(),
+            should_insert_text,
+            nullptr,
+        });
+    }
+
+    event->accept();
+}
+
+void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
+{
+    if (!m_pageView) {
+        event->ignore();
+        return;
+    }
+
+    auto const keycode = to_web_keycode(*event);
+    auto const modifiers = to_web_modifiers(event->modifiers());
+    auto const text = event->text();
+    u32 const code_point = text.isEmpty() ? 0u : static_cast<u32>(text.at(0).unicode());
+
+    m_pageView->enqueue_input_event(Web::KeyEvent {
+        Web::KeyEvent::Type::KeyUp,
+        event->key() == Qt::Key_Backtab ? Web::UIEvents::KeyCode::Key_Tab : keycode,
+        event->key() == Qt::Key_Backtab ? Web::UIEvents::Mod_Shift : modifiers,
+        code_point,
+        event->isAutoRepeat(),
+        false,
+        nullptr,
+    });
+
+    event->accept();
+}
+
+void RavelWebViewItem::inputMethodEvent(QInputMethodEvent* event)
+{
+    if (!m_pageView) {
+        event->ignore();
+        return;
+    }
+
+    if (!event->commitString().isEmpty() || event->replacementLength() != 0) {
+        m_pageView->commit_text_from_input_method(
+            utf16_string_from_qstring(event->commitString()),
+            event->replacementStart(),
+            event->replacementLength());
+    }
+    m_pageView->set_marked_text_from_input_method(utf16_string_from_qstring(event->preeditString()));
+    event->accept();
+}
+
+void RavelWebViewItem::updateCursorFromLadybird(int standardCursor)
+{
+    switch (static_cast<Gfx::StandardCursor>(standardCursor)) {
+    case Gfx::StandardCursor::Hand:
+        setCursor(Qt::PointingHandCursor);
+        break;
+    case Gfx::StandardCursor::IBeam:
+        setCursor(Qt::IBeamCursor);
+        break;
+    case Gfx::StandardCursor::Crosshair:
+        setCursor(Qt::CrossCursor);
+        break;
+    case Gfx::StandardCursor::Wait:
+        setCursor(Qt::WaitCursor);
+        break;
+    case Gfx::StandardCursor::ResizeHorizontal:
+        setCursor(Qt::SizeHorCursor);
+        break;
+    case Gfx::StandardCursor::ResizeVertical:
+        setCursor(Qt::SizeVerCursor);
+        break;
+    case Gfx::StandardCursor::ResizeDiagonalTLBR:
+        setCursor(Qt::SizeFDiagCursor);
+        break;
+    case Gfx::StandardCursor::ResizeDiagonalBLTR:
+        setCursor(Qt::SizeBDiagCursor);
+        break;
+    case Gfx::StandardCursor::Move:
+        setCursor(Qt::SizeAllCursor);
+        break;
+    case Gfx::StandardCursor::Disallowed:
+        setCursor(Qt::ForbiddenCursor);
+        break;
+    case Gfx::StandardCursor::Hidden:
+        setCursor(Qt::BlankCursor);
+        break;
+    default:
+        setCursor(Qt::ArrowCursor);
+        break;
+    }
+}
+
+QString RavelWebViewItem::startPageHtml()
+{
+    return QStringLiteral(R"HTML(<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Ravel — Start</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #111318;
+      --surface: #171a21;
+      --surface-hover: #1f2430;
+      --border: #2a303c;
+      --text: #eceff4;
+      --muted: #9aa5b4;
+      --accent: #7aa2f7;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100vh;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    main {
+      width: min(680px, 92vw);
+      padding: 40px 32px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+    }
+    h1 {
+      margin: 0 0 8px 0;
+      font-size: 32px;
+      font-weight: 600;
+      letter-spacing: -0.02em;
+    }
+    p.tagline {
+      margin: 0 0 28px 0;
+      color: var(--muted);
+      font-size: 15px;
+      line-height: 1.5;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+    a.card {
+      display: block;
+      padding: 14px 16px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      color: var(--text);
+      text-decoration: none;
+    }
+    a.card:hover {
+      background: var(--surface-hover);
+      border-color: var(--accent);
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .card-url {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    footer {
+      font-size: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Ravel</h1>
+    <p class="tagline">Composed for Linux. Powered by pinned upstream Ladybird.</p>
+    <div class="grid">
+      <a class="card" href="https://example.com">
+        <div class="card-title">Example Domain</div>
+        <div class="card-url">example.com</div>
+      </a>
+      <a class="card" href="https://ladybird.org">
+        <div class="card-title">Ladybird</div>
+        <div class="card-url">ladybird.org</div>
+      </a>
+      <a class="card" href="https://news.ycombinator.com">
+        <div class="card-title">Hacker News</div>
+        <div class="card-url">news.ycombinator.com</div>
+      </a>
+      <a class="card" href="https://nixos.org">
+        <div class="card-title">NixOS</div>
+        <div class="card-url">nixos.org</div>
+      </a>
+    </div>
+    <footer>Type any address in the bar above, or click a link to browse.</footer>
+  </main>
+</body>
+</html>)HTML");
+}
+
+}

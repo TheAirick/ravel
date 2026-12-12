@@ -1,0 +1,167 @@
+#include "RavelWebApplication.h"
+
+#include "EventLoopManagerQt.h"
+#include "StringUtils.h"
+
+#include <AK/LexicalPath.h>
+#include <AK/Vector.h>
+#include <LibCore/Environment.h>
+#include <LibCore/System.h>
+#include <LibFileSystem/FileSystem.h>
+#include <LibGfx/SystemTheme.h>
+#include <LibWebCommon/WebView/Utilities.h>
+#include <LibWebView/ViewImplementation.h>
+
+#include <QClipboard>
+#include <QGuiApplication>
+
+#include <unistd.h>
+
+namespace Ravel {
+
+namespace {
+
+bool has_required_helpers(ByteString const& dir)
+{
+    static constexpr AK::StringView required[] = {
+        "WebContent"sv,
+        "RequestServer"sv,
+        "Compositor"sv,
+    };
+
+    if (!FileSystem::is_directory(dir))
+        return false;
+
+    for (auto const helper : required) {
+        auto const candidate = LexicalPath::join(dir, helper).string();
+        if (::access(candidate.characters(), X_OK) != 0)
+            return false;
+    }
+    return true;
+}
+
+}
+
+ErrorOr<ByteString> RavelWebApplication::resolve_ladybird_libexec_dir()
+{
+    Vector<ByteString> candidates;
+
+    if (auto env_libexec = Core::Environment::get("LADYBIRD_LIBEXEC_DIR"sv); env_libexec.has_value() && !env_libexec->is_empty())
+        candidates.append(ByteString(*env_libexec));
+
+    if (auto env_sdk = Core::Environment::get("LADYBIRD_SDK_DIR"sv); env_sdk.has_value() && !env_sdk->is_empty())
+        candidates.append(LexicalPath::join(*env_sdk, "libexec"sv).string());
+
+    if (auto env_prefix = Core::Environment::get("LADYBIRD_PREFIX"sv); env_prefix.has_value() && !env_prefix->is_empty())
+        candidates.append(LexicalPath::join(*env_prefix, "libexec"sv).string());
+
+    if (auto exe = Core::System::current_executable_path(); !exe.is_error()) {
+        auto const exe_dir = LexicalPath(exe.value()).parent();
+        candidates.append(LexicalPath::join(exe_dir.string(), "libexec"sv).string());
+        candidates.append(LexicalPath::join(exe_dir.parent().string(), "libexec"sv).string());
+    }
+
+#ifdef RAVEL_DEFAULT_LADYBIRD_LIBEXEC_DIR
+    candidates.append(ByteString(RAVEL_DEFAULT_LADYBIRD_LIBEXEC_DIR));
+#endif
+
+    for (auto const& candidate : candidates) {
+        if (has_required_helpers(candidate))
+            return candidate;
+    }
+
+    return Error::from_string_literal(
+        "Unable to locate Ladybird helper binaries (WebContent, RequestServer, Compositor). "
+        "Set LADYBIRD_LIBEXEC_DIR or run inside 'nix develop'.");
+}
+
+ErrorOr<Core::AnonymousBuffer> RavelWebApplication::load_default_system_theme()
+{
+    auto const theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
+    return Gfx::load_system_theme(theme_path.string());
+}
+
+RavelWebApplication::RavelWebApplication(
+    ByteString ladybird_libexec_dir,
+    EventLoopMode loop_mode,
+    ProcessCoordination coordination)
+    : WebView::Application(move(ladybird_libexec_dir))
+    , m_event_loop_mode(loop_mode)
+    , m_process_coordination(coordination)
+{
+}
+
+RavelWebApplication::~RavelWebApplication() = default;
+
+Core::EventLoop& RavelWebApplication::create_platform_event_loop()
+{
+    if (m_event_loop_mode == EventLoopMode::QtGui) {
+        Core::EventLoopManager::install(*new EventLoopManagerQt);
+        auto& event_loop = WebView::Application::create_platform_event_loop();
+        static_cast<EventLoopImplementationQt&>(event_loop.impl()).set_main_loop();
+        return event_loop;
+    }
+
+    return WebView::Application::create_platform_event_loop();
+}
+
+Optional<WebView::ViewImplementation&> RavelWebApplication::active_web_view() const
+{
+    if (m_active_view)
+        return *m_active_view;
+    return {};
+}
+
+void RavelWebApplication::open_url_in_new_tab(URL::URL const& url, Web::HTML::ActivateTab) const
+{
+    if (m_on_open_url)
+        m_on_open_url(url);
+    else if (m_active_view)
+        m_active_view->load(url);
+}
+
+void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::IsPrivate)
+{
+    if (m_on_open_url)
+        m_on_open_url(url);
+    else if (m_active_view)
+        m_active_view->load(url);
+}
+
+bool RavelWebApplication::supports_clipboard_type(ClipboardType type) const
+{
+    if (!QGuiApplication::instance())
+        return false;
+    auto const* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return false;
+    return type == ClipboardType::Text || clipboard->supportsSelection();
+}
+
+Utf16String RavelWebApplication::clipboard_text(ClipboardType type) const
+{
+    if (!QGuiApplication::instance())
+        return {};
+    auto const* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return {};
+    auto const mode = (type == ClipboardType::Selection && clipboard->supportsSelection())
+        ? QClipboard::Selection
+        : QClipboard::Clipboard;
+    return utf16_string_from_qstring(clipboard->text(mode));
+}
+
+void RavelWebApplication::set_clipboard_text(String text, ClipboardType type)
+{
+    if (!QGuiApplication::instance())
+        return;
+    auto* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return;
+    auto const mode = (type == ClipboardType::Selection && clipboard->supportsSelection())
+        ? QClipboard::Selection
+        : QClipboard::Clipboard;
+    clipboard->setText(qstring_from_ak_string(text), mode);
+}
+
+}
