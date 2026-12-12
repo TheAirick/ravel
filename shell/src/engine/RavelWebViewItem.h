@@ -13,6 +13,7 @@
 #include <LibWebView/Forward.h>
 
 #include <QColor>
+#include <QElapsedTimer>
 #include <QImage>
 #include <QPoint>
 #include <QPointF>
@@ -103,6 +104,12 @@ public:
     Q_INVOKABLE void setHtmlFullscreenForTesting(bool fullscreen);
     bool isViewportFullscreenForTesting() const;
     void sendSyntheticClickForTesting(qreal logicalX, qreal logicalY);
+    void updateCursorFromLadybirdForTesting(int standardCursor);
+    void simulatePointerIdleForTesting();
+    int hoverEnterCountForTesting() const { return m_hoverEnterCountForTesting; }
+    int hoverMoveCountForTesting() const { return m_hoverMoveCountForTesting; }
+    int hoverLeaveCountForTesting() const { return m_hoverLeaveCountForTesting; }
+    bool pointerHoveredForTesting() const { return m_pointerHovered; }
     int tabId() const { return m_tabId; }
     void setTabId(int tabId);
     // Per-Space storage/cookie partition key forwarded from TabManager's WorkspaceEntry.
@@ -182,6 +189,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void hoverEnterEvent(QHoverEvent* event) override;
     void hoverMoveEvent(QHoverEvent* event) override;
     void hoverLeaveEvent(QHoverEvent* event) override;
     void wheelEvent(QWheelEvent* event) override;
@@ -219,6 +227,8 @@ private:
     void setLoadProgress(qreal value);
     void updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitmap);
     void updateCursorFromLadybird(int standardCursor);
+    void applyWebCursor(Qt::CursorShape shape);
+    void resetHiddenCursor();
     void handleEnterHtmlFullscreen();
     void handleExitHtmlFullscreenFromWeb();
 
@@ -326,8 +336,16 @@ private:
     quint64 m_lastClickTimestamp { 0 };
     QPointF m_lastClickPosition;
     int m_clickCount { 0 };
+    bool m_pointerHovered { false };
+    bool m_hasLastHoverPosition { false };
+    QPointF m_lastHoverPosition;
+    QElapsedTimer m_lastHoverMoveTimer;
+    int m_hoverEnterCountForTesting { 0 };
+    int m_hoverMoveCountForTesting { 0 };
+    int m_hoverLeaveCountForTesting { 0 };
     QMetaObject::Connection m_screenChangedConnection;
     QMetaObject::Connection m_windowVisibleConnection;
+    QMetaObject::Connection m_windowActiveConnection;
     QMetaObject::Connection m_beforeSynchronizingConnection;
     QMetaObject::Connection m_afterRenderingConnection;
     QMetaObject::Connection m_renderFrameSwappedConnection;

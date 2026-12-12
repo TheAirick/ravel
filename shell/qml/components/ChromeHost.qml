@@ -451,19 +451,21 @@ Item {
         }
     }
 
-    // Passive window-level pointer tracker for Fitts's-law outer-edge peek handling across
-    // tiling WM window gaps (never consumes or blocks pointer/hover events for webCanvas).
-    HoverHandler {
+    // Truly passive window-level pointer observer (QObject eventFilter returning false on every
+    // event) for Fitts's-law outer-edge peek handling across tiling WM window gaps. Never blocks
+    // or short-circuits Qt Quick hover/cursor delivery to RavelWebViewItem beneath ChromeHost.
+    WindowPointerTracker {
         id: windowHover
         objectName: "chromeWindowHover"
+        targetWindow: host.targetWindow
         enabled: !host.isZeroChrome && !host.isHtmlFullscreen
         onHoveredChanged: {
             if (hovered) {
-                host.lastWindowPointerX = point.position.x
-                host.lastWindowPointerY = point.position.y
+                host.lastWindowPointerX = pointerX
+                host.lastWindowPointerY = pointerY
                 var movedInwardPastHotZone = host.isRightSidebar
-                    ? (point.position.x < host.width - Theme.peekEdgeWidth)
-                    : (point.position.x > Theme.peekEdgeWidth)
+                    ? (pointerX < host.width - Theme.peekEdgeWidth)
+                    : (pointerX > Theme.peekEdgeWidth)
                 if (movedInwardPastHotZone)
                     host._hotZoneArmedForOuterSlam = false
                 if (host.sidebarPeeking && !sidebarPeekHover.hovered && !sidebarPeekHotZoneMouse.containsMouse
@@ -473,19 +475,17 @@ Item {
                 host.handleWindowPointerLeft()
             }
         }
-        onPointChanged: {
-            if (hovered) {
-                host.lastWindowPointerX = point.position.x
-                host.lastWindowPointerY = point.position.y
-                var movedInwardPastHotZone = host.isRightSidebar
-                    ? (point.position.x < host.width - Theme.peekEdgeWidth)
-                    : (point.position.x > Theme.peekEdgeWidth)
-                if (movedInwardPastHotZone) {
-                    host._hotZoneArmedForOuterSlam = false
-                    if (host.sidebarPeeking && !sidebarPeekHover.hovered && !sidebarPeekHotZoneMouse.containsMouse
-                        && !sidebarPeekCloseTimer.running)
-                        host.scheduleSidebarPeekDismiss()
-                }
+        onPointerMoved: function(px, py) {
+            host.lastWindowPointerX = px
+            host.lastWindowPointerY = py
+            var movedInwardPastHotZone = host.isRightSidebar
+                ? (px < host.width - Theme.peekEdgeWidth)
+                : (px > Theme.peekEdgeWidth)
+            if (movedInwardPastHotZone) {
+                host._hotZoneArmedForOuterSlam = false
+                if (host.sidebarPeeking && !sidebarPeekHover.hovered && !sidebarPeekHotZoneMouse.containsMouse
+                    && !sidebarPeekCloseTimer.running)
+                    host.scheduleSidebarPeekDismiss()
             }
         }
     }

@@ -864,6 +864,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
     setActiveFocusOnTab(true);
+    setCursor(Qt::ArrowCursor);
 
     m_resizeWatchdogTimer.setSingleShot(true);
     m_resizeWatchdogTimer.setInterval(150);
@@ -886,6 +887,9 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     QObject::connect(this, &QQuickItem::visibleChanged, this, [this]() {
         bool const nowVisible = isVisible();
         if (!nowVisible) {
+            m_pointerHovered = false;
+            m_hasLastHoverPosition = false;
+            resetHiddenCursor();
             if (m_htmlFullscreen)
                 exitHtmlFullscreen();
             // Immediately unmap both page and hover-overlay Wayland subsurfaces so inactive
@@ -899,6 +903,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             return;
         }
 
+        resetHiddenCursor();
         if (m_pageView) {
             if (WebView::Application::is_initialized())
                 RavelWebApplication::the().set_active_view(m_pageView.ptr());
@@ -934,6 +939,13 @@ void RavelWebViewItem::shutdown()
         QObject::disconnect(m_windowVisibleConnection);
         m_windowVisibleConnection = {};
     }
+    if (m_windowActiveConnection) {
+        QObject::disconnect(m_windowActiveConnection);
+        m_windowActiveConnection = {};
+    }
+    m_pointerHovered = false;
+    m_hasLastHoverPosition = false;
+    resetHiddenCursor();
     if (m_beforeSynchronizingConnection) {
         QObject::disconnect(m_beforeSynchronizingConnection);
         m_beforeSynchronizingConnection = {};
@@ -1543,6 +1555,7 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_start = [this]() {
+        resetHiddenCursor();
         setLoadProgress(0.0);
     };
 
@@ -1565,6 +1578,7 @@ void RavelWebViewItem::ensurePageView()
             emit urlChanged();
         }
         setLoadProgress(1.0);
+        resetHiddenCursor();
         emit loadFinished(serialized);
     };
 
@@ -1594,7 +1608,7 @@ void RavelWebViewItem::ensurePageView()
                 updateCursorFromLadybird(static_cast<int>(standard_cursor));
             },
             [this](Gfx::ImageCursor const&) {
-                setCursor(Qt::ArrowCursor);
+                applyWebCursor(Qt::ArrowCursor);
             });
     };
 
@@ -1943,6 +1957,10 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         QObject::disconnect(m_windowVisibleConnection);
         m_windowVisibleConnection = {};
     }
+    if (m_windowActiveConnection) {
+        QObject::disconnect(m_windowActiveConnection);
+        m_windowActiveConnection = {};
+    }
     if (m_beforeSynchronizingConnection) {
         QObject::disconnect(m_beforeSynchronizingConnection);
         m_beforeSynchronizingConnection = {};
@@ -1971,10 +1989,21 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
             syncHoverOverlay();
         });
         m_windowVisibleConnection = QObject::connect(win, &QWindow::visibleChanged, this, [this](bool visible) {
-            if (!visible || !isVisible())
+            if (!visible || !isVisible()) {
+                m_pointerHovered = false;
+                m_hasLastHoverPosition = false;
+                resetHiddenCursor();
                 hideWaylandPageSurface();
-            else if (m_pageView)
+            } else if (m_pageView) {
                 presentCurrentFrame(false);
+            }
+        });
+        m_windowActiveConnection = QObject::connect(win, &QWindow::activeChanged, this, [this, win]() {
+            if (!win->isActive()) {
+                m_pointerHovered = false;
+                m_hasLastHoverPosition = false;
+                resetHiddenCursor();
+            }
         });
         // Check ancestor scene-origin moves (e.g. animated sidebars or split panes) during
         // scene-graph sync even when RavelWebViewItem itself is not dirtied, keeping both
@@ -2558,6 +2587,8 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
 void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
+    m_lastHoverMoveTimer.restart();
+    resetHiddenCursor();
     if (!m_pageView) {
         event->ignore();
         return;
@@ -2696,10 +2727,64 @@ void RavelWebViewItem::mouseMoveEvent(QMouseEvent* event)
     event->accept();
 }
 
+void RavelWebViewItem::hoverEnterEvent(QHoverEvent* event)
+{
+    m_pointerHovered = true;
+    ++m_hoverEnterCountForTesting;
+    m_lastHoverPosition = event->position();
+    m_hasLastHoverPosition = true;
+    m_lastHoverMoveTimer.restart();
+    resetHiddenCursor();
+
+    if (!m_pageView) {
+        event->accept();
+        return;
+    }
+
+    double const dpr = m_pageView->device_pixel_ratio();
+    Web::DevicePixelPoint const pos {
+        static_cast<int>(std::lround(event->position().x() * dpr)),
+        static_cast<int>(std::lround(event->position().y() * dpr)),
+    };
+    Web::DevicePixelPoint const screen_pos {
+        static_cast<int>(std::lround(event->globalPosition().x() * dpr)),
+        static_cast<int>(std::lround(event->globalPosition().y() * dpr)),
+    };
+
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseMove,
+        pos,
+        screen_pos,
+        Web::UIEvents::MouseButton::None,
+        Web::UIEvents::MouseButton::None,
+        to_web_modifiers(event->modifiers()),
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        0,
+        nullptr,
+    });
+    event->accept();
+}
+
 void RavelWebViewItem::hoverMoveEvent(QHoverEvent* event)
 {
+    m_pointerHovered = true;
+    ++m_hoverMoveCountForTesting;
+    QPointF const nextPos = event->position();
+    bool const moved = !m_hasLastHoverPosition || (nextPos - m_lastHoverPosition).manhattanLength() >= 1.0;
+    m_lastHoverPosition = nextPos;
+    m_hasLastHoverPosition = true;
+    if (moved) {
+        m_lastHoverMoveTimer.restart();
+        resetHiddenCursor();
+    }
+
     if (!m_pageView) {
-        event->ignore();
+        event->accept();
         return;
     }
 
@@ -2734,8 +2819,13 @@ void RavelWebViewItem::hoverMoveEvent(QHoverEvent* event)
 
 void RavelWebViewItem::hoverLeaveEvent(QHoverEvent* event)
 {
+    m_pointerHovered = false;
+    m_hasLastHoverPosition = false;
+    ++m_hoverLeaveCountForTesting;
+    resetHiddenCursor();
+
     if (!m_pageView) {
-        event->ignore();
+        event->accept();
         return;
     }
 
@@ -2905,46 +2995,110 @@ void RavelWebViewItem::inputMethodEvent(QInputMethodEvent* event)
     event->accept();
 }
 
+void RavelWebViewItem::applyWebCursor(Qt::CursorShape shape)
+{
+    if (shape == Qt::BlankCursor) {
+        bool const recentlyMoved = m_lastHoverMoveTimer.isValid() && m_lastHoverMoveTimer.elapsed() < 250;
+        if (!m_pointerHovered || recentlyMoved)
+            shape = Qt::ArrowCursor;
+    }
+
+    if (cursor().shape() != shape)
+        setCursor(shape);
+
+    // On Wayland, QQuickItem::setCursor falls back to QCursor::pos() (unavailable on Wayland)
+    // whenever windowPrivate->cursorItem != this. Only RavelWebViewItem ever requests BlankCursor,
+    // so when clearing BlankCursor, ensure the window cursor itself is never left stuck blank.
+    if (shape != Qt::BlankCursor) {
+        if (auto* win = window(); win && win->cursor().shape() == Qt::BlankCursor)
+            win->setCursor(shape);
+    }
+}
+
+void RavelWebViewItem::resetHiddenCursor()
+{
+    if (cursor().shape() == Qt::BlankCursor)
+        applyWebCursor(Qt::ArrowCursor);
+    else if (auto* win = window(); win && win->cursor().shape() == Qt::BlankCursor)
+        win->setCursor(Qt::ArrowCursor);
+}
+
+void RavelWebViewItem::updateCursorFromLadybirdForTesting(int standardCursor)
+{
+    updateCursorFromLadybird(standardCursor);
+}
+
+void RavelWebViewItem::simulatePointerIdleForTesting()
+{
+    m_lastHoverMoveTimer.invalidate();
+}
+
 void RavelWebViewItem::updateCursorFromLadybird(int standardCursor)
 {
+    Qt::CursorShape shape = Qt::ArrowCursor;
     switch (static_cast<Gfx::StandardCursor>(standardCursor)) {
     case Gfx::StandardCursor::Hand:
-        setCursor(Qt::PointingHandCursor);
+        shape = Qt::PointingHandCursor;
         break;
     case Gfx::StandardCursor::IBeam:
-        setCursor(Qt::IBeamCursor);
+        shape = Qt::IBeamCursor;
         break;
     case Gfx::StandardCursor::Crosshair:
-        setCursor(Qt::CrossCursor);
+        shape = Qt::CrossCursor;
         break;
     case Gfx::StandardCursor::Wait:
-        setCursor(Qt::WaitCursor);
+        shape = Qt::WaitCursor;
+        break;
+    case Gfx::StandardCursor::Progress:
+        shape = Qt::BusyCursor;
+        break;
+    case Gfx::StandardCursor::Help:
+        shape = Qt::WhatsThisCursor;
+        break;
+    case Gfx::StandardCursor::OpenHand:
+        shape = Qt::OpenHandCursor;
+        break;
+    case Gfx::StandardCursor::Drag:
+        shape = Qt::ClosedHandCursor;
+        break;
+    case Gfx::StandardCursor::DragCopy:
+        shape = Qt::DragCopyCursor;
+        break;
+    case Gfx::StandardCursor::DragLink:
+        shape = Qt::DragLinkCursor;
         break;
     case Gfx::StandardCursor::ResizeHorizontal:
-        setCursor(Qt::SizeHorCursor);
+        shape = Qt::SizeHorCursor;
         break;
     case Gfx::StandardCursor::ResizeVertical:
-        setCursor(Qt::SizeVerCursor);
+        shape = Qt::SizeVerCursor;
         break;
     case Gfx::StandardCursor::ResizeDiagonalTLBR:
-        setCursor(Qt::SizeFDiagCursor);
+        shape = Qt::SizeFDiagCursor;
         break;
     case Gfx::StandardCursor::ResizeDiagonalBLTR:
-        setCursor(Qt::SizeBDiagCursor);
+        shape = Qt::SizeBDiagCursor;
+        break;
+    case Gfx::StandardCursor::ResizeColumn:
+        shape = Qt::SplitHCursor;
+        break;
+    case Gfx::StandardCursor::ResizeRow:
+        shape = Qt::SplitVCursor;
         break;
     case Gfx::StandardCursor::Move:
-        setCursor(Qt::SizeAllCursor);
+        shape = Qt::SizeAllCursor;
         break;
     case Gfx::StandardCursor::Disallowed:
-        setCursor(Qt::ForbiddenCursor);
+        shape = Qt::ForbiddenCursor;
         break;
     case Gfx::StandardCursor::Hidden:
-        setCursor(Qt::BlankCursor);
+        shape = Qt::BlankCursor;
         break;
     default:
-        setCursor(Qt::ArrowCursor);
+        shape = Qt::ArrowCursor;
         break;
     }
+    applyWebCursor(shape);
 }
 
 QString RavelWebViewItem::startPageHtml()

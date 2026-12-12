@@ -8,6 +8,7 @@
 #include "engine/RoundedWebViewNode.h"
 #include "engine/ViewportResizeCoalescer.h"
 #include "engine/WaylandGpu.h"
+#include "engine/WindowPointerTracker.h"
 #include "model/EssentialsModel.h"
 #include "model/SidebarListModel.h"
 #include "model/TabManager.h"
@@ -15,6 +16,7 @@
 
 #include <QDateTime>
 #include <QFile>
+#include <QHoverEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QTemporaryDir>
@@ -22,6 +24,7 @@
 #include <AK/Array.h>
 #include <AK/NonnullRefPtr.h>
 #include <AK/Vector.h>
+#include <LibGfx/Cursor.h>
 #include <LibMain/Main.h>
 
 #include <QColor>
@@ -531,6 +534,7 @@ void test_hover_overlay_and_qml_policy()
     //    overlayCovered to true and keeps the QML fallback pill hidden.
     {
         qmlRegisterType<Ravel::RavelWebViewItem>("Ravel.Shell", 1, 0, "RavelWebViewItem");
+        qmlRegisterType<Ravel::WindowPointerTracker>("Ravel.Shell", 1, 0, "WindowPointerTracker");
         qmlRegisterType<Ravel::TabManager>("Ravel.Shell", 1, 0, "TabManager");
         qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
         qmlRegisterType<Ravel::EssentialsModel>("Ravel.Shell", 1, 0, "EssentialsModel");
@@ -2526,6 +2530,152 @@ void test_hover_overlay_and_qml_policy()
 
                                     check(warnings.isEmpty(),
                                         "RAV-24: HTML5 fullscreen and F11 choreography emit 0 QML warnings");
+                                }
+                            }
+
+                            // 7g. RAV-24 YouTube Cursor & Hover Delivery Regression (NullBee #bug-01a26c89)
+                            {
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                    QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n"));
+                                rootWindow->showNormal();
+                                QCoreApplication::processEvents();
+
+                                auto* activeView = tabMgr->activeWebView();
+                                auto* chromeWindowHover = root->findChild<QObject*>(QStringLiteral("chromeWindowHover"));
+                                check(activeView != nullptr && chromeWindowHover != nullptr
+                                        && chromeWindowHover->property("enabled").toBool(),
+                                    "RAV-24 cursor: activeWebView exists and ChromeHost windowHover is enabled above webCanvas");
+
+                                if (activeView && chromeWindowHover) {
+                                    auto sendWindowMove = [&](QPointF const& scenePt) {
+                                        QMouseEvent moveEv(
+                                            QEvent::MouseMove,
+                                            scenePt,
+                                            rootWindow->mapToGlobal(scenePt),
+                                            Qt::NoButton,
+                                            Qt::NoButton,
+                                            Qt::NoModifier);
+                                        QCoreApplication::sendEvent(rootWindow, &moveEv);
+                                        QCoreApplication::processEvents();
+                                    };
+
+                                    QPointF const sidebarPt(40.0, rootWindow->height() * 0.5);
+                                    QPointF const webPtA(
+                                        webCanvas->x() + webCanvas->width() * 0.4,
+                                        webCanvas->y() + webCanvas->height() * 0.4);
+                                    QPointF const webPtB(
+                                        webCanvas->x() + webCanvas->width() * 0.6,
+                                        webCanvas->y() + webCanvas->height() * 0.6);
+
+                                    // Park pointer on sidebar first so webView starts unhovered
+                                    sendWindowMove(sidebarPt);
+                                    check(!activeView->pointerHoveredForTesting()
+                                            && activeView->cursor().shape() == Qt::ArrowCursor,
+                                        "RAV-24 cursor: webView starts unhovered with ArrowCursor while pointer is on sidebar");
+
+                                    // 1. Background YouTube autohide (StandardCursor::Hidden) while pointer is on sidebar must NOT arm BlankCursor!
+                                    activeView->simulatePointerIdleForTesting();
+                                    activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::Hidden));
+                                    check(activeView->cursor().shape() == Qt::ArrowCursor,
+                                        "RAV-24 cursor: StandardCursor::Hidden while unhovered does not arm stale BlankCursor");
+
+                                    // 2. Moving pointer from sidebar onto webCanvas WITHOUT clicking MUST reach RavelWebViewItem
+                                    //    even with ChromeHost windowHover active at z:20!
+                                    int const enterBefore = activeView->hoverEnterCountForTesting();
+                                    int const moveBefore = activeView->hoverMoveCountForTesting();
+                                    sendWindowMove(webPtA);
+                                    sendWindowMove(webPtB);
+                                    check(activeView->hoverEnterCountForTesting() > enterBefore
+                                            && activeView->hoverMoveCountForTesting() > moveBefore
+                                            && activeView->pointerHoveredForTesting()
+                                            && activeView->cursor().shape() == Qt::ArrowCursor
+                                            && rootWindow->cursor().shape() == Qt::ArrowCursor,
+                                        "RAV-24 cursor: hover events reach RavelWebViewItem without clicking while ChromeHost windowHover is active");
+
+                                    // 3. Direct QHoverEvent delivery also reaches RavelWebViewItem cleanly
+                                    {
+                                        int const movesBeforeHoverEv = activeView->hoverMoveCountForTesting();
+                                        QPointF const localPtA = activeView->mapFromScene(webPtA);
+                                        QPointF const localPtB = activeView->mapFromScene(webPtB);
+                                        QHoverEvent hoverEv(QEvent::HoverMove, localPtA, rootWindow->mapToGlobal(webPtA), localPtB);
+                                        QCoreApplication::sendEvent(activeView, &hoverEv);
+                                        QCoreApplication::processEvents();
+                                        check(activeView->hoverMoveCountForTesting() > movesBeforeHoverEv,
+                                            "RAV-24 cursor: direct QHoverEvent::HoverMove is accepted by RavelWebViewItem");
+                                    }
+
+                                    // 4. Hidden cursor right after active pointer movement is suppressed (prevents stale pre-JS YouTube flicker/stick)
+                                    activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::Hidden));
+                                    check(activeView->cursor().shape() == Qt::ArrowCursor
+                                            && rootWindow->cursor().shape() == Qt::ArrowCursor,
+                                        "RAV-24 cursor: StandardCursor::Hidden immediately after pointer movement keeps cursor visible");
+
+                                    // 5. Once pointer is idle over the video, StandardCursor::Hidden hides the cursor cleanly
+                                    activeView->simulatePointerIdleForTesting();
+                                    activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::Hidden));
+                                    check(activeView->cursor().shape() == Qt::BlankCursor
+                                            && rootWindow->cursor().shape() == Qt::BlankCursor,
+                                        "RAV-24 cursor: idle hovered video hides cursor with Qt::BlankCursor");
+
+                                    // 6. Moving the pointer on webCanvas WITHOUT clicking immediately restores ArrowCursor!
+                                    sendWindowMove(webPtB);
+                                    check(activeView->cursor().shape() == Qt::ArrowCursor
+                                            && rootWindow->cursor().shape() == Qt::ArrowCursor,
+                                        "RAV-24 cursor: moving pointer on YouTube page without clicking immediately restores Qt::ArrowCursor");
+
+                                    // 7. Leaving webCanvas to sidebar while BlankCursor is active resets webView cursor and never hides on re-entry!
+                                    activeView->simulatePointerIdleForTesting();
+                                    activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::Hidden));
+                                    check(activeView->cursor().shape() == Qt::BlankCursor,
+                                        "RAV-24 cursor: BlankCursor re-armed when idle before leaving to sidebar");
+                                    sendWindowMove(sidebarPt);
+                                    check(!activeView->pointerHoveredForTesting()
+                                            && activeView->cursor().shape() == Qt::ArrowCursor
+                                            && rootWindow->cursor().shape() != Qt::BlankCursor,
+                                        "RAV-24 cursor: leaving webCanvas to sidebar resets BlankCursor to ArrowCursor");
+                                    sendWindowMove(webPtB);
+                                    check(activeView->pointerHoveredForTesting()
+                                            && activeView->cursor().shape() == Qt::ArrowCursor
+                                            && rootWindow->cursor().shape() == Qt::ArrowCursor,
+                                        "RAV-24 cursor: re-entering webCanvas from sidebar without clicking stays visible (ArrowCursor)");
+
+                                    // 8. Switching away from a tab while BlankCursor is active resets cursor cleanly
+                                    activeView->simulatePointerIdleForTesting();
+                                    activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::Hidden));
+                                    check(activeView->cursor().shape() == Qt::BlankCursor,
+                                        "RAV-24 cursor: BlankCursor active before tab switch");
+                                    int const tmpTab = tabMgr->createTab(QStringLiteral("https://blank-reset.example.com"), true);
+                                    QCoreApplication::processEvents();
+                                    check(activeView->cursor().shape() == Qt::ArrowCursor
+                                            && rootWindow->cursor().shape() != Qt::BlankCursor,
+                                        "RAV-24 cursor: switching tabs clears BlankCursor on outgoing webView and window");
+                                    tabMgr->closeTab(tmpTab);
+                                    QCoreApplication::processEvents();
+
+                                    // 9. Extended Ladybird Gfx::StandardCursor mappings work accurately
+                                    activeView = tabMgr->activeWebView();
+                                    if (activeView) {
+                                        activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::Hand));
+                                        bool okMap = (activeView->cursor().shape() == Qt::PointingHandCursor);
+                                        activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::IBeam));
+                                        okMap = okMap && (activeView->cursor().shape() == Qt::IBeamCursor);
+                                        activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::OpenHand));
+                                        okMap = okMap && (activeView->cursor().shape() == Qt::OpenHandCursor);
+                                        activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::ResizeColumn));
+                                        okMap = okMap && (activeView->cursor().shape() == Qt::SplitHCursor);
+                                        activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::ResizeRow));
+                                        okMap = okMap && (activeView->cursor().shape() == Qt::SplitVCursor);
+                                        activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::Progress));
+                                        okMap = okMap && (activeView->cursor().shape() == Qt::BusyCursor);
+                                        activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::Help));
+                                        okMap = okMap && (activeView->cursor().shape() == Qt::WhatsThisCursor);
+                                        activeView->updateCursorFromLadybirdForTesting(static_cast<int>(Gfx::StandardCursor::Arrow));
+                                        okMap = okMap && (activeView->cursor().shape() == Qt::ArrowCursor);
+                                        check(okMap,
+                                            "RAV-24 cursor: all standard Ladybird cursor shapes map to matching Qt cursor shapes");
+                                    }
+                                    check(warnings.isEmpty(),
+                                        "RAV-24 cursor: hover delivery and cursor restoration tests emit 0 QML warnings");
                                 }
                             }
                         }

@@ -264,6 +264,8 @@ qt_add_qml_module(ravel-shell
         src/config/RavelConfig.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
+        src/engine/WindowPointerTracker.h
+        src/engine/WindowPointerTracker.cpp
         src/model/EssentialsModel.h
         src/model/EssentialsModel.cpp
         src/model/SessionStore.h
@@ -410,6 +412,8 @@ add_executable(ravel-presentation-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/engine/WindowPointerTracker.h
+    src/engine/WindowPointerTracker.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
     src/model/SessionStore.h
@@ -504,6 +508,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/engine/WindowPointerTracker.h
+    src/engine/WindowPointerTracker.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
     src/model/SessionStore.h
