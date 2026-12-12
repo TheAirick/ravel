@@ -18,10 +18,12 @@
 
 #include <sys/types.h>
 
+class QImage;
 class QWindow;
 
 struct wl_buffer;
 struct wl_compositor;
+struct wl_shm;
 struct wl_subcompositor;
 struct wl_subsurface;
 struct wl_surface;
@@ -82,6 +84,14 @@ public:
 
     bool holds_backing_store(u64 page_id, i32 bitmap_id) const;
 
+    // Shows a premultiplied ARGB8888 overlay image on a child wl_subsurface stacked above the
+    // page subsurface at logical coordinates relative to the parent QWindow's wl_surface.
+    // Takes effect atomically on the parent window's next commit. Returns false if unavailable.
+    bool show_overlay(QWindow& parent, QImage const& image, QPoint position);
+    void hide_overlay();
+    bool is_overlay_showing() const { return m_overlay_is_attached; }
+    u64 overlay_commit_count() const { return m_overlay_commit_count; }
+
     struct HeldBackingStore {
         u64 page_id { 0 };
         i32 bitmap_id { -1 };
@@ -102,6 +112,7 @@ private:
         wl_subcompositor* subcompositor { nullptr };
         wp_viewporter* viewporter { nullptr };
         zwp_linux_dmabuf_v1* dmabuf { nullptr };
+        wl_shm* shm { nullptr };
     };
 
     enum class BufferState {
@@ -144,6 +155,7 @@ private:
     static void buffer_created(void*, zwp_linux_buffer_params_v1*, wl_buffer*);
     static void buffer_failed(void*, zwp_linux_buffer_params_v1*);
     static void buffer_released(void*, wl_buffer*);
+    static void overlay_buffer_released(void*, wl_buffer*);
 
     Globals m_globals;
     wl_surface* m_surface { nullptr };
@@ -164,6 +176,15 @@ private:
     u64 m_commit_count { 0 };
 
     Vector<NonnullOwnPtr<Buffer>> m_buffers;
+
+    wl_surface* m_overlay_surface { nullptr };
+    wp_viewport* m_overlay_viewport { nullptr };
+    wl_subsurface* m_overlay_subsurface { nullptr };
+    Optional<QPoint> m_overlay_position;
+    bool m_overlay_is_attached { false };
+    u64 m_overlay_commit_count { 0 };
+    // Compositor-held overlay wl_buffers stay alive until wl_buffer.release destroys them.
+    Vector<wl_buffer*> m_overlay_buffers;
 };
 
 }
