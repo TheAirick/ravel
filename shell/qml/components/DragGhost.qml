@@ -2,7 +2,7 @@ import QtQuick
 import Ravel.Shell
 
 // Visual floating proxy following the pointer during sidebar drag-and-drop (§3.6).
-// Renders at α0.92, scale 1.02, with subtle layered drop shadow (zero MultiEffect).
+// Renders at α0.92, scale 1.02, with silky analytic Gaussian drop shadow (zero FBO).
 Item {
     id: ghost
 
@@ -23,14 +23,14 @@ Item {
     scale: 1.02
     enabled: false
 
-    // Layered drop shadow
-    Rectangle {
-        x: -6
-        y: 3
-        width: parent.width + 12
-        height: parent.height + 10
-        radius: (ghost.tileMode ? Theme.radiusControl : Theme.radiusRow) + 4
-        color: Qt.rgba(0, 0, 0, 0.24)
+    SoftShadow {
+        objectName: "dragGhostSoftShadow"
+        anchors.fill: parent
+        radius: ghost.tileMode ? Theme.radiusControl : Theme.radiusRow
+        blurSigma: 10.0
+        spread: 24.0
+        offsetY: 6.0
+        active: ghost.active
     }
 
     Rectangle {

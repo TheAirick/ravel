@@ -162,6 +162,7 @@ qt6_add_shaders(ravel-shaders "ravel_effect_shaders"
         shaders/fade_right.frag
         shaders/frosted_backdrop.frag
         shaders/frosted_blur_pass.frag
+        shaders/soft_shadow.frag
         shaders/tile.frag
 )
 target_link_libraries(ravel-shaders PRIVATE Qt6::Core Qt6::Gui Qt6::Quick)
@@ -206,6 +207,7 @@ foreach(_comp
     Sidebar.qml
     SidebarList.qml
     SidebarTray.qml
+    SoftShadow.qml
     SpaceSwitcher.qml
     StackPopover.qml
     TabGroupSection.qml
@@ -291,6 +293,7 @@ qt_add_qml_module(ravel-shell
         qml/components/Sidebar.qml
         qml/components/SidebarList.qml
         qml/components/SidebarTray.qml
+        qml/components/SoftShadow.qml
         qml/components/SpaceSwitcher.qml
         qml/components/StackPopover.qml
         qml/components/TabGroupSection.qml

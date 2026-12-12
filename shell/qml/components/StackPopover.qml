@@ -36,6 +36,7 @@ Popup {
     focus: true
     padding: 0
     margins: 6
+    clip: false
     z: 110
     closePolicy: dragOutActive ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
 
@@ -255,21 +256,14 @@ Popup {
                 easing.bezierCurve: Motion.easeInCurve
             }
         }
-        Rectangle {
-            x: -8
-            y: 4
-            width: parent.width + 16
-            height: parent.height + 14
-            radius: Theme.radiusControl + 6
-            color: Qt.rgba(0, 0, 0, 0.14)
-        }
-        Rectangle {
-            x: -4
-            y: 2
-            width: parent.width + 8
-            height: parent.height + 8
-            radius: Theme.radiusControl + 3
-            color: Qt.rgba(0, 0, 0, 0.22)
+        SoftShadow {
+            objectName: "stackPopoverSoftShadow"
+            anchors.fill: parent
+            radius: Theme.radiusControl
+            blurSigma: 12.0
+            spread: 28.0
+            offsetY: 6.0
+            active: stackPopover.visible && !stackPopover.dragOutActive && stackPopover.opacity > 0.01
         }
         FrostedBackdrop {
             id: stackFrostedBackdrop

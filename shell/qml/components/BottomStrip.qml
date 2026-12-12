@@ -211,15 +211,19 @@ Item {
         focus: true
         padding: 12
         margins: 6
+        clip: false
         z: 110
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
         background: Item {
-            Rectangle {
-                x: -6; y: 3
-                width: parent.width + 12; height: parent.height + 10
-                radius: Theme.radiusControl + 4
-                color: Qt.rgba(0, 0, 0, 0.22)
+            SoftShadow {
+                objectName: "downloadsSoftShadow"
+                anchors.fill: parent
+                radius: Theme.radiusControl
+                blurSigma: 12.0
+                spread: 28.0
+                offsetY: 6.0
+                active: downloadsPopup.visible && downloadsPopup.opacity > 0.01
             }
             FrostedBackdrop {
                 id: downloadsFrostedBackdrop
@@ -273,6 +277,7 @@ Item {
         focus: true
         padding: 10
         margins: 6
+        clip: false
         z: 110
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
@@ -292,11 +297,14 @@ Item {
         }
 
         background: Item {
-            Rectangle {
-                x: -6; y: 3
-                width: parent.width + 12; height: parent.height + 10
-                radius: Theme.radiusControl + 4
-                color: Qt.rgba(0, 0, 0, 0.24)
+            SoftShadow {
+                objectName: "workspaceEditorSoftShadow"
+                anchors.fill: parent
+                radius: Theme.radiusControl
+                blurSigma: 12.0
+                spread: 28.0
+                offsetY: 6.0
+                active: workspaceEditorPopup.visible && workspaceEditorPopup.opacity > 0.01
             }
             FrostedBackdrop {
                 id: workspaceEditorFrostedBackdrop

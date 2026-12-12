@@ -70,22 +70,14 @@ Item {
             }
         }
 
-        // Layered drop shadow matching PopoverCard (zero FBO)
-        Rectangle {
-            x: -8
-            y: 4
-            width: parent.width + 16
-            height: parent.height + 16
-            radius: Theme.radiusControl + 6
-            color: Qt.rgba(0, 0, 0, 0.16)
-        }
-        Rectangle {
-            x: -4
-            y: 2
-            width: parent.width + 8
-            height: parent.height + 8
-            radius: Theme.radiusControl + 3
-            color: Qt.rgba(0, 0, 0, 0.24)
+        SoftShadow {
+            objectName: "zeroChromeSoftShadow"
+            anchors.fill: parent
+            radius: Theme.radiusControl
+            blurSigma: 14.0
+            spread: 32.0
+            offsetY: 8.0
+            active: cmdRoot.visible && cardContainer.opacity > 0.01
         }
 
         FrostedBackdrop {
