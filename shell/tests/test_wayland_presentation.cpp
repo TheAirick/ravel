@@ -1609,7 +1609,7 @@ void test_hover_overlay_and_qml_policy()
                                     check(!root->property("sidebarPeeking").toBool(),
                                         "RAV-4 outer-edge peek (Behavior B): losing window focus dismisses floating peek cleanly");
 
-                                    // Hovering inward onto webCanvas dismisses an open peek normally
+                                    // Hovering inward onto webCanvas dismisses an open peek normally even while moving continuously!
                                     chromeHostItem->setProperty("windowActiveOverride", true);
                                     QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
                                     QCoreApplication::processEvents();
@@ -1619,8 +1619,48 @@ void test_hover_overlay_and_qml_policy()
                                     QCoreApplication::processEvents();
                                     check(peekCloseTimer->property("running").toBool(),
                                         "RAV-4 outer-edge peek (Behavior B): hovering inward onto web canvas starts normal 250ms dismiss timer");
-                                    check(wait_until([&]() { return !root->property("sidebarPeeking").toBool(); }, 800),
-                                        "RAV-4 outer-edge peek (Behavior B): hovering inward onto web canvas dismisses peek after dwell");
+
+                                    // Must-Fix 2 regression: moving cursor over webCanvas every 100ms for 600ms MUST NOT
+                                    // restart sidebarPeekCloseTimer and MUST dismiss peek!
+                                    for (int moveStep = 1; moveStep <= 6; ++moveStep) {
+                                        QElapsedTimer stepWait;
+                                        stepWait.start();
+                                        while (stepWait.elapsed() < 100) {
+                                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                            QThread::msleep(10);
+                                        }
+                                        QPointF const movingCanvas(500.0 + moveStep * 20.0, 240.0 + moveStep * 4.0);
+                                        QMouseEvent contMove(QEvent::MouseMove, movingCanvas, rootWindow->mapToGlobal(movingCanvas), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                        QCoreApplication::sendEvent(rootWindow, &contMove);
+                                        QCoreApplication::processEvents();
+                                    }
+                                    check(!root->property("sidebarPeeking").toBool(),
+                                        "RAV-4 Must-Fix 2: continuous mouse movement over web canvas every 100ms dismisses floating peek cleanly without resetting dismiss timer");
+
+                                    // Polish nit: fast 125Hz leftward flick exiting from x = 36 (bypassing 18px hotZone) opens peek,
+                                    // and exiting out top-left window border (y = 2) does NOT hold peek open!
+                                    QPointF const fastFlickStart(36.0, 240.0);
+                                    QMouseEvent flickMove(QEvent::MouseMove, fastFlickStart, rootWindow->mapToGlobal(fastFlickStart), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &flickMove);
+                                    QCoreApplication::processEvents();
+                                    QEvent flickLeave(QEvent::Leave);
+                                    QCoreApplication::sendEvent(rootWindow, &flickLeave);
+                                    QCoreApplication::processEvents();
+                                    check(root->property("sidebarPeeking").toBool(),
+                                        "RAV-4 outer-edge peek: fast 125Hz leftward flick exiting from x=36 opens floating peek immediately");
+
+                                    QPointF const topCorner(10.0, 2.0);
+                                    QMouseEvent cornerMove(QEvent::MouseMove, topCorner, rootWindow->mapToGlobal(topCorner), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &cornerMove);
+                                    QCoreApplication::processEvents();
+                                    QEvent cornerLeave(QEvent::Leave);
+                                    QCoreApplication::sendEvent(rootWindow, &cornerLeave);
+                                    QCoreApplication::processEvents();
+                                    check(!chromeHostItem->property("exitedSidebarOuterEdge").toBool()
+                                            && peekCloseTimer->property("running").toBool(),
+                                        "RAV-4 outer-edge peek: exiting out top-left window border (y=2) does not hold peek open");
+                                    QMetaObject::invokeMethod(root, "dismissSidebarPeek");
+                                    QCoreApplication::processEvents();
 
                                     chromeHostItem->setProperty("windowActiveOverride", QVariant());
                                     QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));

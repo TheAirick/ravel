@@ -1505,7 +1505,10 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_url_change = [this](URL::URL const& new_url) {
         auto const serialized = qstring_from_ak_string(new_url.serialize());
-        if (m_showingStartPage && (serialized == QStringLiteral("about:blank") || serialized.startsWith(QStringLiteral("data:")))) {
+        if (m_showingStartPage
+            && (serialized == QStringLiteral("about:blank")
+                || serialized == QStringLiteral("about:srcdoc")
+                || serialized.startsWith(QStringLiteral("data:")))) {
             return;
         }
         m_showingStartPage = false;
@@ -1537,7 +1540,11 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_load_finish = [this](URL::URL const& loaded_url) {
         auto const serialized = qstring_from_ak_string(loaded_url.serialize());
-        if (!m_showingStartPage && m_url != serialized) {
+        bool const isStartPageInternal = serialized == QStringLiteral("about:blank")
+            || serialized == QStringLiteral("about:srcdoc")
+            || serialized.startsWith(QStringLiteral("data:"));
+        if (!(m_showingStartPage && isStartPageInternal) && m_url != serialized) {
+            m_showingStartPage = false;
             m_url = serialized;
             emit urlChanged();
         }

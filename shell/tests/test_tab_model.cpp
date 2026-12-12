@@ -1569,10 +1569,73 @@ void test_session_persistence_and_lazy_restore()
         writeRaw("{\"version\": 99, \"tabs\": [{\"id\": 1, \"url\": \"https://x.test\"}]}");
         check(!mgr.loadSession() && mgr.rowCount() == 0,
             "Session fallback: unsupported schema version returns false cleanly");
+        QString const bakPath = badPath + QStringLiteral(".bak");
+        QByteArray bakBytes;
+        if (QFile bf(bakPath); bf.open(QIODevice::ReadOnly))
+            bakBytes = bf.readAll();
+        check(QFileInfo::exists(bakPath) && bakBytes.contains("\"version\": 99") && !QFileInfo::exists(badPath),
+            "Session backup: unsupported-version session.json is preserved at session.json.bak before fresh overwrite");
 
         writeRaw("{\"version\": 1, \"tabs\": []}");
         check(!mgr.loadSession() && mgr.rowCount() == 0,
             "Session fallback: empty tabs array returns false so caller opens default start tab");
+    }
+
+    // 5. Start-page tabs (`""`, `about:srcdoc`, `about:blank`) serialize & restore cleanly as `url == ""`!
+    {
+        QString const startPath = tempDir.filePath(QStringLiteral("startpage/session.json"));
+        Ravel::TabManager src;
+        src.setSessionPathForTesting(startPath);
+        int const startTabId = src.createTab(QString(), true);
+        int const srcdocTabId = src.createTab(QStringLiteral("about:srcdoc"), false);
+        int const blankTabId = src.createTab(QStringLiteral("about:blank"), false);
+        int const realTabId = src.createTab(QStringLiteral("https://ravelbrowser.com/"), false);
+
+        QJsonObject const serialized = src.serializeSessionToJson();
+        QJsonArray const serializedTabs = serialized.value(QStringLiteral("tabs")).toArray();
+        bool allStartUrlsBlank = (serializedTabs.size() == 4);
+        for (auto const& v : serializedTabs) {
+            QJsonObject const obj = v.toObject();
+            int const tid = obj.value(QStringLiteral("id")).toInt();
+            QString const u = obj.value(QStringLiteral("url")).toString();
+            if ((tid == startTabId || tid == srcdocTabId || tid == blankTabId) && !u.isEmpty())
+                allStartUrlsBlank = false;
+            if (tid == realTabId && u != QStringLiteral("https://ravelbrowser.com/"))
+                allStartUrlsBlank = false;
+        }
+        check(allStartUrlsBlank,
+            "Session start-page sanitization: serializeSessionToJson writes \"\" for Start/about:srcdoc/about:blank tabs");
+
+        check(src.saveSessionNow(), "Session start-page round-trip saves cleanly");
+
+        Ravel::TabManager dst;
+        dst.setSessionPathForTesting(startPath);
+        check(dst.loadSession()
+                && dst.tabById(startTabId) != nullptr && dst.tabById(startTabId)->url.isEmpty()
+                && dst.tabById(srcdocTabId) != nullptr && dst.tabById(srcdocTabId)->url.isEmpty()
+                && dst.tabById(blankTabId) != nullptr && dst.tabById(blankTabId)->url.isEmpty()
+                && dst.tabById(realTabId) != nullptr && dst.tabById(realTabId)->url == QStringLiteral("https://ravelbrowser.com/"),
+            "Session start-page round-trip restores Start/about:srcdoc/about:blank tabs cleanly as url == \"\"");
+
+        // Legacy/hand-edited session containing raw `about:srcdoc` also maps to `""` on load!
+        QJsonObject legacyRoot;
+        legacyRoot.insert(QStringLiteral("version"), Ravel::SessionStore::kSchemaVersion);
+        QJsonArray legacyTabs;
+        QJsonObject legacyTab;
+        legacyTab.insert(QStringLiteral("id"), 1);
+        legacyTab.insert(QStringLiteral("title"), QStringLiteral("about:srcdoc"));
+        legacyTab.insert(QStringLiteral("url"), QStringLiteral("about:srcdoc"));
+        legacyTabs.append(legacyTab);
+        legacyRoot.insert(QStringLiteral("tabs"), legacyTabs);
+        legacyRoot.insert(QStringLiteral("activeTabId"), 1);
+
+        Ravel::TabManager legacyDst;
+        check(legacyDst.restoreSessionFromJson(legacyRoot)
+                && legacyDst.tabById(1) != nullptr
+                && legacyDst.tabById(1)->url.isEmpty()
+                && legacyDst.tabById(1)->initialUrl.isEmpty()
+                && legacyDst.tabById(1)->title == QStringLiteral("New Tab"),
+            "Session restore maps legacy about:srcdoc entries to empty start-page URL and clean New Tab title");
     }
 }
 

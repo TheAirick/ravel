@@ -52,6 +52,16 @@ QColor parse_optional_color(QString const& hex)
     return (c.isValid() && c.alpha() > 0) ? c : QColor();
 }
 
+QString sanitize_session_url(QString const& rawUrl)
+{
+    QString const trimmed = rawUrl.trimmed();
+    if (trimmed.compare(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive) == 0
+        || trimmed.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0) {
+        return {};
+    }
+    return trimmed;
+}
+
 QString normalized_http_host(QString const& rawUrl)
 {
     QUrl const parsed(rawUrl.trimmed());
@@ -3423,7 +3433,7 @@ QJsonObject TabManager::serializeSessionToJson() const
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), tab.id);
         obj.insert(QStringLiteral("title"), tab.title);
-        obj.insert(QStringLiteral("url"), tab.url);
+        obj.insert(QStringLiteral("url"), sanitize_session_url(tab.url));
         obj.insert(QStringLiteral("faviconSource"), tab.faviconSource);
         if (tab.themeColor.isValid() && tab.themeColor.alpha() > 0)
             obj.insert(QStringLiteral("themeColor"), tab.themeColor.name(QColor::HexRgb));
@@ -3557,10 +3567,13 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
 
         TabEntry tab;
         tab.id = id;
-        tab.url = obj.value(QStringLiteral("url")).toString().trimmed();
+        tab.url = sanitize_session_url(obj.value(QStringLiteral("url")).toString());
         tab.initialUrl = tab.url;
         tab.title = obj.value(QStringLiteral("title")).toString().trimmed();
-        if (tab.title.isEmpty()) {
+        if (tab.title.isEmpty()
+            || (tab.url.isEmpty()
+                && (tab.title.compare(QStringLiteral("about:srcdoc"), Qt::CaseInsensitive) == 0
+                    || tab.title.compare(QStringLiteral("about:blank"), Qt::CaseInsensitive) == 0))) {
             tab.title = tab.url.isEmpty() ? QStringLiteral("New Tab") : displayHostForUrl(tab.url);
             if (tab.title.isEmpty())
                 tab.title = QStringLiteral("New Tab");
@@ -3811,12 +3824,23 @@ bool TabManager::loadSession(bool deferAllTabs)
     QJsonObject root;
     QString err;
     if (!SessionStore::loadJsonFromFile(path, root, &err)) {
-        if (!err.isEmpty())
-            std::cerr << "ravel-shell: ignoring invalid session file (" << err.toStdString() << "); starting fresh\n";
+        if (!err.isEmpty()) {
+            QString bakPath;
+            bool const backedUp = SessionStore::backupSessionFile(path, &bakPath);
+            std::cerr << "ravel-shell: ignoring invalid session file (" << err.toStdString() << ")";
+            if (backedUp)
+                std::cerr << " — backed up to " << bakPath.toStdString();
+            std::cerr << "; starting fresh\n";
+        }
         return false;
     }
     if (!restoreSessionFromJson(root, deferAllTabs)) {
-        std::cerr << "ravel-shell: saved session contained no restorable tabs; starting fresh\n";
+        QString bakPath;
+        bool const backedUp = SessionStore::backupSessionFile(path, &bakPath);
+        std::cerr << "ravel-shell: saved session contained no restorable tabs";
+        if (backedUp)
+            std::cerr << " — backed up to " << bakPath.toStdString();
+        std::cerr << "; starting fresh\n";
         return false;
     }
     return true;

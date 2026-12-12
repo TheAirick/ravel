@@ -40,6 +40,8 @@ Item {
     readonly property bool windowPointerInside: windowHover.hovered
     readonly property bool exitedSidebarOuterEdge: !windowHover.hovered
         && lastWindowPointerX >= 0
+        && lastWindowPointerY > 4
+        && lastWindowPointerY < (host.height - 4)
         && (isRightSidebar
             ? (lastWindowPointerX >= host.width - (Theme.peekEdgeWidth + 6))
             : (lastWindowPointerX <= (Theme.peekEdgeWidth + 6)))
@@ -267,19 +269,20 @@ Item {
         Qt.callLater(host.settleAnimationsIfIdle)
     }
 
-    function isOuterEdgeSlamExit(px, py) {
+    function isOuterEdgeSlamExit(px, py, wasHotZoneArmed) {
         if (px < 0 || host.width <= 0)
             return false
-        var nearOuter = host.isRightSidebar
-            ? (px >= host.width - 8)
-            : (px <= 8)
-        if (nearOuter)
+        var awayFromTopBottom = py >= 6 && py <= (host.height - 6)
+        // Fast 125 Hz leftward/rightward flick across outer tiling WM padding (<= 48 px)
+        var nearFastSlamX = host.isRightSidebar
+            ? (px >= host.width - 48)
+            : (px <= 48)
+        if (nearFastSlamX && awayFromTopBottom)
             return true
-        var inHotZoneX = host.isRightSidebar
-            ? (px >= host.width - Theme.peekEdgeWidth)
-            : (px <= Theme.peekEdgeWidth)
-        var awayFromTopBottom = py > 8 && py < (host.height - 8)
-        return inHotZoneX && awayFromTopBottom
+        var nearDirectEdge = wasHotZoneArmed && (host.isRightSidebar
+            ? (px >= host.width - 8)
+            : (px <= 8))
+        return nearDirectEdge
     }
 
     function handleWindowPointerLeft() {
@@ -288,12 +291,11 @@ Item {
         if (host.isZeroChrome)
             return
 
-        // Behavior A — Slam-to-Edge Open: pointer crossed peekHotZone and exited the window
-        // across the sidebar-side outer border into tiling WM padding while Ravel stays active.
+        // Behavior A — Slam-to-Edge Open: cursor flicked/crossed out the sidebar-side outer
+        // border into tiling WM padding while Ravel stays active.
         if (host.sidebarCollapsed && !host.sidebarPeeking && host.windowActive
-            && wasHotZoneArmed
             && !sidebarPeekHotZoneMouse.pressed && !sidebarPeekHotZoneMouse.startedSystemResize
-            && host.isOuterEdgeSlamExit(host.lastWindowPointerX, host.lastWindowPointerY)) {
+            && host.isOuterEdgeSlamExit(host.lastWindowPointerX, host.lastWindowPointerY, wasHotZoneArmed)) {
             sidebarPeekOpenTimer.stop()
             host.openSidebarPeek(false)
             return
@@ -427,7 +429,8 @@ Item {
                     : (point.position.x > Theme.peekEdgeWidth)
                 if (movedInwardPastHotZone)
                     host._hotZoneArmedForOuterSlam = false
-                if (host.sidebarPeeking && !sidebarPeekHover.hovered && !sidebarPeekHotZoneMouse.containsMouse)
+                if (host.sidebarPeeking && !sidebarPeekHover.hovered && !sidebarPeekHotZoneMouse.containsMouse
+                    && !sidebarPeekCloseTimer.running)
                     host.scheduleSidebarPeekDismiss()
             } else {
                 host.handleWindowPointerLeft()
@@ -442,7 +445,8 @@ Item {
                     : (point.position.x > Theme.peekEdgeWidth)
                 if (movedInwardPastHotZone) {
                     host._hotZoneArmedForOuterSlam = false
-                    if (host.sidebarPeeking && !sidebarPeekHover.hovered && !sidebarPeekHotZoneMouse.containsMouse)
+                    if (host.sidebarPeeking && !sidebarPeekHover.hovered && !sidebarPeekHotZoneMouse.containsMouse
+                        && !sidebarPeekCloseTimer.running)
                         host.scheduleSidebarPeekDismiss()
                 }
             }

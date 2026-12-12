@@ -18,6 +18,7 @@ public:
 
     static bool saveJsonToFile(QString const& filePath, QJsonObject const& root, QString* errorOut = nullptr);
     static bool loadJsonFromFile(QString const& filePath, QJsonObject& outRoot, QString* errorOut = nullptr);
+    static bool backupSessionFile(QString const& filePath, QString* backupPathOut = nullptr);
 };
 
 }

@@ -130,4 +130,27 @@ bool SessionStore::loadJsonFromFile(QString const& filePath, QJsonObject& outRoo
     return true;
 }
 
+bool SessionStore::backupSessionFile(QString const& filePath, QString* backupPathOut)
+{
+    if (filePath.trimmed().isEmpty() || !QFile::exists(filePath))
+        return false;
+
+    QString const bakPath = filePath + QStringLiteral(".bak");
+    if (QFile::exists(bakPath))
+        QFile::remove(bakPath);
+
+    bool ok = QFile::rename(filePath, bakPath);
+    if (!ok) {
+        ok = QFile::copy(filePath, bakPath);
+        if (ok)
+            QFile::remove(filePath);
+    }
+    if (ok) {
+        QFile::setPermissions(bakPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        if (backupPathOut)
+            *backupPathOut = bakPath;
+    }
+    return ok;
+}
+
 }
