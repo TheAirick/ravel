@@ -2,6 +2,7 @@
 
 #include "EventLoopManagerQt.h"
 #include "StringUtils.h"
+#include "WaylandGpu.h"
 
 #include <AK/LexicalPath.h>
 #include <AK/Vector.h>
@@ -10,6 +11,7 @@
 #include <LibFileSystem/FileSystem.h>
 #include <LibGfx/SystemTheme.h>
 #include <LibWebCommon/WebView/Utilities.h>
+#include <LibWebView/UpdateCheck.h>
 #include <LibWebView/ViewImplementation.h>
 
 #include <QClipboard>
@@ -104,6 +106,9 @@ RavelWebApplication::~RavelWebApplication() = default;
 
 Core::EventLoop& RavelWebApplication::create_platform_event_loop()
 {
+    if (!should_coordinate_browser_process())
+        enforce_zero_telemetry_defaults();
+
     if (m_event_loop_mode == EventLoopMode::QtGui) {
         Core::EventLoopManager::install(*new EventLoopManagerQt);
         auto& event_loop = WebView::Application::create_platform_event_loop();
@@ -112,6 +117,38 @@ Core::EventLoop& RavelWebApplication::create_platform_event_loop()
     }
 
     return WebView::Application::create_platform_event_loop();
+}
+
+void RavelWebApplication::create_platform_actions()
+{
+    enforce_zero_telemetry_defaults();
+}
+
+void RavelWebApplication::enforce_zero_telemetry_defaults()
+{
+    // Zero-telemetry guardrail (AGENTS.md): disable upstream Ladybird's
+    // UpdateChecker so it never pings download.ladybird.org/releases.json,
+    // and keep crash report submission disabled.
+#if defined(LADYBIRD_HAS_UPDATE_CHECK)
+    settings().set_update_checks_enabled(false);
+    if (auto* checker = update_checker())
+        checker->settings_changed();
+#endif
+    settings().set_crash_report_sending(WebView::CrashReportSending::NeverSend);
+}
+
+Optional<Gfx::GpuDeviceIdentity> RavelWebApplication::platform_presentation_gpu_device() const
+{
+    if (m_event_loop_mode != EventLoopMode::QtGui)
+        return {};
+    return presentation_gpu_device();
+}
+
+Vector<u64> RavelWebApplication::platform_presentation_drm_format_modifiers() const
+{
+    if (m_event_loop_mode != EventLoopMode::QtGui)
+        return {};
+    return presentation_drm_format_modifiers();
 }
 
 Optional<WebView::ViewImplementation&> RavelWebApplication::active_web_view() const

@@ -1,6 +1,8 @@
 #include "engine/HeadlessRunner.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/WaylandGpu.h"
+#include "engine/WaylandPageSurface.h"
 
 #include <LibCore/EventLoop.h>
 #include <LibMain/Main.h>
@@ -9,6 +11,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QGuiApplication>
+#include <QMetaObject>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickWindow>
@@ -20,6 +23,7 @@
 #include <cstring>
 #include <iostream>
 #include <string_view>
+#include <sys/sysmacros.h>
 
 namespace {
 
@@ -75,20 +79,39 @@ int main(int argc, char* argv[])
         QStringLiteral("headless-check"),
         QStringLiteral("Load <url> in an offscreen HeadlessWebView without creating a window and print JSON."),
         QStringLiteral("url"));
+    const QCommandLineOption printGraphicsInfoOption(
+        QStringLiteral("print-graphics-info"),
+        QStringLiteral("Print Wayland dma-buf, Vulkan GPU, and VA-API hardware video diagnostics and exit cleanly."));
 
     parser.addOption(smokeTestOption);
     parser.addOption(renderCheckOption);
     parser.addOption(headlessCheckOption);
+    parser.addOption(printGraphicsInfoOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
     parser.process(app);
 
     const bool smokeTest = parser.isSet(smokeTestOption);
     const bool renderCheck = parser.isSet(renderCheckOption);
+    const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const QString renderCheckUrl = parser.value(renderCheckOption);
     const QStringList positionalArgs = parser.positionalArguments();
     const QString initialUrl = renderCheck
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
+
+    bool const waylandDmaBufSupported = Ravel::WaylandPageSurface::is_supported();
+    auto const& presentationGpu = Ravel::presentation_gpu_info();
+
+    if (Ravel::debug_graphics_enabled() && !printGraphicsInfo && !smokeTest) {
+        std::cerr << "ravel-shell: graphics platform=" << QGuiApplication::platformName().toStdString()
+                  << " waylandDmaBuf=" << (waylandDmaBufSupported ? "supported" : "unavailable");
+        if (presentationGpu.has_value()) {
+            std::cerr << " drm=" << major(presentationGpu->drm_device) << ":" << minor(presentationGpu->drm_device)
+                      << " gpu=\"" << presentationGpu->device_name.characters() << "\""
+                      << " modifiers=" << presentationGpu->drm_format_modifiers.size();
+        }
+        std::cerr << '\n';
+    }
 
     OwnPtr<Ravel::RavelWebApplication> webApp;
     int sigtermHandlerId = 0;
@@ -131,8 +154,10 @@ int main(int argc, char* argv[])
             return 1;
         }
         webApp = web_app_or_error.release_value();
-        // Present CPU-shared backing stores cleanly into Qt Quick QSGTexture on both Wayland and offscreen.
-        webApp->notify_compositor_gpu_presentation_unavailable();
+        if (!waylandDmaBufSupported) {
+            // Off Wayland / offscreen / missing protocols: ask Compositor for CPU-shared backing stores.
+            webApp->notify_compositor_gpu_presentation_unavailable();
+        }
 
         // Ensure SIGTERM / SIGINT unwind cleanly through Qt and Ladybird ProcessManager
         // so zero WebContent/RequestServer/Compositor helper processes are orphaned.
@@ -146,6 +171,51 @@ int main(int argc, char* argv[])
                 QCoreApplication::exit(0);
             });
         });
+
+        if (printGraphicsInfo) {
+            bool done = false;
+            QTimer timeout;
+            timeout.setSingleShot(true);
+            auto emitReport = [&]() {
+                if (done)
+                    return;
+                done = true;
+                timeout.stop();
+                std::cout << "Qt platform: " << QGuiApplication::platformName().toStdString() << '\n';
+                std::cout << "Wayland dma-buf surface: " << (waylandDmaBufSupported ? "supported" : "unavailable") << '\n';
+                std::cout << "Expected presentationMode: "
+                          << (waylandDmaBufSupported ? "wayland-dmabuf" : "qsg-texture") << '\n';
+                if (presentationGpu.has_value()) {
+                    std::cout << "Wayland DRM device: "
+                              << major(presentationGpu->drm_device) << ":" << minor(presentationGpu->drm_device) << '\n';
+                    std::cout << "Presentation GPU: " << presentationGpu->device_name.characters()
+                              << " (" << std::hex << presentationGpu->vendor_id << ":" << presentationGpu->device_id
+                              << std::dec << ")\n";
+                    std::cout << "Importable XRGB8888 modifiers: "
+                              << presentationGpu->drm_format_modifiers.size() << '\n';
+                } else {
+                    std::cout << "Presentation GPU: <none>\n";
+                }
+                auto const report = webApp->describe_platform_features_for_report({});
+                std::cout << report.characters();
+                if (!report.ends_with('\n'))
+                    std::cout << '\n';
+                std::cout << std::flush;
+                QTimer::singleShot(0, &app, []() { QCoreApplication::exit(0); });
+            };
+
+            webApp->when_platform_features_are_current([&]() { emitReport(); });
+            QObject::connect(&timeout, &QTimer::timeout, &app, [&]() { emitReport(); });
+            timeout.start(5000);
+
+            int const infoExitCode = app.exec();
+            if (sigtermHandlerId != 0)
+                Core::EventLoop::unregister_signal(sigtermHandlerId);
+            if (sigintHandlerId != 0)
+                Core::EventLoop::unregister_signal(sigintHandlerId);
+            webApp.clear();
+            return infoExitCode;
+        }
     }
 
     int exitCode = 0;
@@ -201,7 +271,9 @@ int main(int argc, char* argv[])
             }
 
             bool completed = false;
-            std::atomic<bool> readyForSceneGraph { false };
+            std::atomic<uint64_t> requestedRenderGeneration { 0 };
+            std::atomic<uint64_t> syncedRenderGeneration { 0 };
+            std::atomic<bool> notifiedRendered { false };
             bool pageLoaded = false;
             bool sceneGraphRendered = false;
             int lastWidth = 0;
@@ -211,9 +283,11 @@ int main(int argc, char* argv[])
                 if (completed || !webView->hasFrame() || !pageLoaded)
                     return;
 
-                if (!readyForSceneGraph.exchange(true)) {
-                    // Request an explicit Qt Quick scene-graph render pass now that a real
-                    // WebContent frame is available so updatePaintNode + QSG rendering are exercised.
+                uint64_t expected = 0;
+                if (requestedRenderGeneration.compare_exchange_strong(expected, 1, std::memory_order_acq_rel)) {
+                    // Request a fresh Qt Quick scene-graph sync + render pass now that a real
+                    // WebContent frame is available; beforeSynchronizing tracks the generation so
+                    // threaded render loops never count a stale pre-hasFrame afterRendering.
                     webView->update();
                     rootWindow->update();
                 }
@@ -224,7 +298,7 @@ int main(int argc, char* argv[])
                 completed = true;
                 renderTimeout.stop();
 
-                auto const& frame = webView->lastFrameImage();
+                QImage const frame = webView->captureDisplayedFrameImage();
                 QRgb const corner = frame.isNull() ? 0 : frame.pixel(0, 0);
                 bool hasVariance = false;
                 if (!frame.isNull()) {
@@ -242,14 +316,17 @@ int main(int argc, char* argv[])
 
                 bool const expectVariance = renderCheckUrl != QStringLiteral("about:blank");
                 if (frame.isNull() || (expectVariance && !hasVariance)) {
-                    std::cerr << "ravel-shell: render-check failed (frame empty or uniform, corner=#"
+                    std::cerr << "ravel-shell: render-check failed (presentationMode="
+                              << webView->presentationMode().toStdString()
+                              << ", frame empty or uniform, corner=#"
                               << std::hex << (corner & 0xFFFFFFu) << std::dec << ")\n";
                     QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                     return;
                 }
 
-                std::cout << "ravel-shell: render-check OK (hasFrame=true, sceneGraphRendered=true, frame="
-                          << lastWidth << "x" << lastHeight
+                std::cout << "ravel-shell: render-check OK (hasFrame=true, sceneGraphRendered=true"
+                          << ", presentationMode=" << webView->presentationMode().toStdString()
+                          << ", frame=" << lastWidth << "x" << lastHeight
                           << ", corner=#" << std::hex << (corner & 0xFFFFFFu) << std::dec
                           << ", nonUniform=" << (hasVariance ? "true" : "false")
                           << ", title=\"" << webView->title().toStdString() << "\")\n"
@@ -270,19 +347,37 @@ int main(int argc, char* argv[])
                 }
             });
 
-            // afterRendering fires on the Qt Quick render thread after updatePaintNode() and
-            // scene-graph rendering complete; bounce back to the main thread via QueuedConnection.
+            // Track the generation seen by beforeSynchronizing so afterRendering only counts a
+            // frame that actually synchronized after webView->update() + rootWindow->update().
+            QObject::connect(
+                rootWindow,
+                &QQuickWindow::beforeSynchronizing,
+                &app,
+                [&]() {
+                    syncedRenderGeneration.store(
+                        requestedRenderGeneration.load(std::memory_order_acquire),
+                        std::memory_order_release);
+                },
+                Qt::DirectConnection);
+
             QObject::connect(
                 rootWindow,
                 &QQuickWindow::afterRendering,
                 &app,
                 [&]() {
-                    if (!readyForSceneGraph.load())
+                    if (syncedRenderGeneration.load(std::memory_order_acquire) < 1)
                         return;
-                    sceneGraphRendered = true;
-                    tryFinish();
+                    if (notifiedRendered.exchange(true, std::memory_order_acq_rel))
+                        return;
+                    QMetaObject::invokeMethod(
+                        &app,
+                        [&]() {
+                            sceneGraphRendered = true;
+                            tryFinish();
+                        },
+                        Qt::QueuedConnection);
                 },
-                Qt::QueuedConnection);
+                Qt::DirectConnection);
 
             renderTimeout.setSingleShot(true);
             QObject::connect(&renderTimeout, &QTimer::timeout, &app, [&]() {
@@ -291,6 +386,7 @@ int main(int argc, char* argv[])
                 completed = true;
                 std::cerr << "ravel-shell: render-check timed out (hasFrame="
                           << (webView->hasFrame() ? "true" : "false")
+                          << ", presentationMode=" << webView->presentationMode().toStdString()
                           << ", pageLoaded=" << (pageLoaded ? "true" : "false")
                           << ", sceneGraphRendered=" << (sceneGraphRendered ? "true" : "false") << ")\n";
                 QCoreApplication::exit(1);

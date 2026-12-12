@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.24)
 project(ravel-shell
     VERSION 0.1.0
     DESCRIPTION "Ravel — Composed for Linux (Qt Quick / QML Wayland shell)"
-    LANGUAGES CXX
+    LANGUAGES C CXX
 )
 
 set(CMAKE_CXX_STANDARD 23)
@@ -14,6 +14,87 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick)
 find_package(Qt6 QUIET COMPONENTS WaylandClient)
+find_package(PkgConfig QUIET)
+find_package(Vulkan QUIET)
+
+set(RAVEL_HAS_WAYLAND_DMABUF FALSE)
+set(RAVEL_WAYLAND_PROTOCOL_SOURCES "")
+set(RAVEL_WAYLAND_LINK_LIBS "")
+
+if(PkgConfig_FOUND)
+    pkg_check_modules(WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
+    pkg_check_modules(WAYLAND_PROTOCOLS QUIET wayland-protocols)
+    pkg_check_modules(WAYLAND_SCANNER QUIET wayland-scanner)
+    pkg_check_modules(LIBDRM QUIET IMPORTED_TARGET libdrm)
+
+    if(WAYLAND_CLIENT_FOUND AND WAYLAND_PROTOCOLS_FOUND AND WAYLAND_SCANNER_FOUND AND LIBDRM_FOUND AND Vulkan_FOUND)
+        pkg_get_variable(WAYLAND_PROTOCOLS_DATADIR wayland-protocols pkgdatadir)
+        pkg_get_variable(WAYLAND_SCANNER_EXECUTABLE wayland-scanner wayland_scanner)
+
+        set(_dmabuf_xml "${WAYLAND_PROTOCOLS_DATADIR}/stable/linux-dmabuf/linux-dmabuf-v1.xml")
+        if(NOT EXISTS "${_dmabuf_xml}")
+            set(_dmabuf_xml "${WAYLAND_PROTOCOLS_DATADIR}/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")
+        endif()
+        set(_viewporter_xml "${WAYLAND_PROTOCOLS_DATADIR}/stable/viewporter/viewporter.xml")
+
+        if(EXISTS "${_dmabuf_xml}" AND EXISTS "${_viewporter_xml}" AND EXISTS "${WAYLAND_SCANNER_EXECUTABLE}")
+            set(_protocol_dir "${CMAKE_CURRENT_BINARY_DIR}/wayland-protocols")
+            file(MAKE_DIRECTORY "${_protocol_dir}")
+
+            set(_dmabuf_header "${_protocol_dir}/linux-dmabuf-v1-client-protocol.h")
+            set(_dmabuf_code "${_protocol_dir}/linux-dmabuf-v1-protocol.c")
+            add_custom_command(
+                OUTPUT "${_dmabuf_header}"
+                COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" client-header "${_dmabuf_xml}" "${_dmabuf_header}"
+                DEPENDS "${_dmabuf_xml}"
+                VERBATIM
+            )
+            add_custom_command(
+                OUTPUT "${_dmabuf_code}"
+                COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" private-code "${_dmabuf_xml}" "${_dmabuf_code}"
+                DEPENDS "${_dmabuf_xml}"
+                VERBATIM
+            )
+
+            set(_viewporter_header "${_protocol_dir}/viewporter-client-protocol.h")
+            set(_viewporter_code "${_protocol_dir}/viewporter-protocol.c")
+            add_custom_command(
+                OUTPUT "${_viewporter_header}"
+                COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" client-header "${_viewporter_xml}" "${_viewporter_header}"
+                DEPENDS "${_viewporter_xml}"
+                VERBATIM
+            )
+            add_custom_command(
+                OUTPUT "${_viewporter_code}"
+                COMMAND "${WAYLAND_SCANNER_EXECUTABLE}" private-code "${_viewporter_xml}" "${_viewporter_code}"
+                DEPENDS "${_viewporter_xml}"
+                VERBATIM
+            )
+
+            add_library(ravel-wayland-protocols STATIC
+                "${_dmabuf_header}"
+                "${_dmabuf_code}"
+                "${_viewporter_header}"
+                "${_viewporter_code}"
+            )
+            target_include_directories(ravel-wayland-protocols PUBLIC "${_protocol_dir}")
+            target_link_libraries(ravel-wayland-protocols PUBLIC PkgConfig::WAYLAND_CLIENT)
+
+            set(RAVEL_HAS_WAYLAND_DMABUF TRUE)
+            list(APPEND RAVEL_WAYLAND_LINK_LIBS
+                ravel-wayland-protocols
+                PkgConfig::WAYLAND_CLIENT
+                PkgConfig::LIBDRM
+                Vulkan::Vulkan
+            )
+            message(STATUS "Ravel: zero-copy Wayland dma-buf presentation enabled")
+        endif()
+    endif()
+endif()
+
+if(NOT RAVEL_HAS_WAYLAND_DMABUF)
+    message(STATUS "Ravel: building without Wayland dma-buf subsurface (using QSGTexture fallback)")
+endif()
 
 qt_standard_project_setup(REQUIRES 6.8)
 
@@ -39,6 +120,10 @@ qt_add_executable(ravel-shell
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
     src/engine/StringUtils.h
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+    src/engine/WaylandPageSurface.h
+    src/engine/WaylandPageSurface.cpp
 )
 
 qt_add_qml_module(ravel-shell
@@ -72,10 +157,15 @@ target_link_libraries(ravel-shell PRIVATE
     Qt6::Qml
     Qt6::Quick
     Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
 )
 
 if(Qt6WaylandClient_FOUND)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_DMABUF)
+    target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
 endif()
 
 enable_testing()
@@ -100,3 +190,36 @@ target_link_libraries(ravel-url-tests PRIVATE
 )
 
 add_test(NAME ravel-url-tests COMMAND ravel-url-tests)
+
+add_executable(ravel-presentation-tests
+    tests/test_wayland_presentation.cpp
+    src/engine/EventLoopManagerQt.h
+    src/engine/EventLoopManagerQt.cpp
+    src/engine/RavelWebApplication.h
+    src/engine/RavelWebApplication.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+)
+
+target_include_directories(ravel-presentation-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+)
+
+target_compile_options(ravel-presentation-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-presentation-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+
+if(RAVEL_HAS_WAYLAND_DMABUF)
+    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+add_test(NAME ravel-presentation-tests COMMAND ravel-presentation-tests)

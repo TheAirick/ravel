@@ -1,6 +1,8 @@
 #pragma once
 
 #include <AK/OwnPtr.h>
+#include <AK/Vector.h>
+#include <LibWebCommon/PixelUnits.h>
 
 #include <QColor>
 #include <QImage>
@@ -12,6 +14,7 @@
 namespace Ravel {
 
 class RavelPageView;
+class WaylandPageSurface;
 
 class RavelWebViewItem : public QQuickItem {
     Q_OBJECT
@@ -24,6 +27,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool canGoBack READ canGoBack NOTIFY canGoBackChanged)
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY canGoForwardChanged)
     Q_PROPERTY(bool hasFrame READ hasFrame NOTIFY hasFrameChanged)
+    Q_PROPERTY(QString presentationMode READ presentationMode NOTIFY presentationModeChanged)
     Q_PROPERTY(QString initialUrl READ initialUrl WRITE setInitialUrl NOTIFY initialUrlChanged)
 
 public:
@@ -37,7 +41,11 @@ public:
     bool canGoBack() const { return m_canGoBack; }
     bool canGoForward() const { return m_canGoForward; }
     bool hasFrame() const { return m_hasFrame; }
+    QString presentationMode() const { return m_presentationMode; }
     QImage const& lastFrameImage() const { return m_frameImage; }
+    // Diagnostic-only frame capture (zero-copy presentation never copies frames during normal painting;
+    // --render-check calls this once at the end to verify pixel variance on wayland-dmabuf frames).
+    QImage captureDisplayedFrameImage() const;
 
     QString initialUrl() const { return m_initialUrl; }
     void setInitialUrl(QString const& url);
@@ -62,6 +70,7 @@ signals:
     void canGoBackChanged();
     void canGoForwardChanged();
     void hasFrameChanged();
+    void presentationModeChanged();
     void initialUrlChanged();
     void loadFinished(QString const& url);
     void framePainted(int width, int height);
@@ -87,14 +96,33 @@ private:
     friend class RavelPageView;
 
     void ensurePageView();
+    void initWaylandPageSurface();
+    void destroyWaylandPageSurface();
+    void hideWaylandPageSurface();
+    void fallbackFromWaylandSurface(char const* reason);
+    void presentCurrentFrame(bool hasNewContent);
+    void setPresentationMode(QString const& mode);
     void syncViewportGeometry();
     void syncWindowConnections(QQuickWindow* window);
     void handleFrameReady();
+    void handleParentWindowCommitted();
+    bool deferBackingStoreReleaseIfHeld(u64 pageId, u64 compositorContextId, i32 bitmapId);
     void setCanGoBack(bool value);
     void setCanGoForward(bool value);
     void updateCursorFromLadybird(int standardCursor);
 
+    struct PendingBackingStoreRelease {
+        u64 page_id { 0 };
+        u64 compositor_context_id { 0 };
+        i32 bitmap_id { -1 };
+    };
+
     OwnPtr<RavelPageView> m_pageView;
+    OwnPtr<WaylandPageSurface> m_pageSurface;
+    Vector<PendingBackingStoreRelease> m_backingStoresWaitingForRelease;
+    bool m_waylandSurfaceFailed { false };
+    bool m_waylandPendingNewContent { false };
+    u64 m_synchronizedCommitCount { 0 };
 
     QString m_url;
     QString m_title;
@@ -102,6 +130,7 @@ private:
     QString m_initialUrl;
     QString m_pendingUrl;
     QString m_pendingHtml;
+    QString m_presentationMode { QStringLiteral("none") };
     bool m_isLoading { false };
     bool m_canGoBack { false };
     bool m_canGoForward { false };
@@ -117,6 +146,9 @@ private:
     QPointF m_lastClickPosition;
     int m_clickCount { 0 };
     QMetaObject::Connection m_screenChangedConnection;
+    QMetaObject::Connection m_windowVisibleConnection;
+    QMetaObject::Connection m_frameSwappedConnection;
+    QMetaObject::Connection m_afterRenderingConnection;
 };
 
 }

@@ -41,10 +41,14 @@ private:
     RavelWebApplication(ByteString ladybird_libexec_dir, EventLoopMode loop_mode, ProcessCoordination coordination);
 
     Core::EventLoop& create_platform_event_loop() override;
+    void create_platform_actions() override;
     bool should_coordinate_browser_process() const override
     {
         return m_process_coordination == ProcessCoordination::Enabled;
     }
+
+    Optional<Gfx::GpuDeviceIdentity> platform_presentation_gpu_device() const override;
+    Vector<u64> platform_presentation_drm_format_modifiers() const override;
 
     Optional<WebView::ViewImplementation&> active_web_view() const override;
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
@@ -53,6 +57,8 @@ private:
     bool supports_clipboard_type(ClipboardType) const override;
     Utf16String clipboard_text(ClipboardType = ClipboardType::Text) const override;
     void set_clipboard_text(String, ClipboardType = ClipboardType::Text) override;
+
+    void enforce_zero_telemetry_defaults();
 
     EventLoopMode m_event_loop_mode { EventLoopMode::QtGui };
     ProcessCoordination m_process_coordination { ProcessCoordination::Isolated };

@@ -2,13 +2,18 @@
 
 #include "RavelWebApplication.h"
 #include "StringUtils.h"
+#include "WaylandGpu.h"
+#include "WaylandPageSurface.h"
 
 #include <AK/ByteString.h>
+#include <AK/NeverDestroyed.h>
 #include <AK/NonnullOwnPtr.h>
 #include <AK/kmalloc.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/Cursor.h>
 #include <LibGfx/SharedImageBuffer.h>
+#include <LibGfx/VulkanContext.h>
+#include <LibGfx/VulkanImage.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
@@ -28,6 +33,7 @@
 #include <QSGTexture>
 #include <QScreen>
 #include <QStyleHints>
+#include <QTimer>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -303,11 +309,12 @@ public:
         RavelWebViewItem& owner,
         Core::AnonymousBuffer theme,
         Gfx::IntSize initial_viewport,
-        double initial_dpr)
+        double initial_dpr,
+        bool prefer_cpu_memory)
     {
         auto view = adopt_own(*new RavelPageView(owner, move(theme), initial_viewport, initial_dpr));
         TRY(view->initialize_tab(Web::HTML::VisibilityState::Visible));
-        view->set_presents_from_cpu_memory(true);
+        view->set_presents_from_cpu_memory(prefer_cpu_memory);
         view->set_window_size(initial_viewport);
         view->handle_resize();
         return view;
@@ -320,7 +327,23 @@ public:
         double device_pixel_ratio { 1.0 };
     };
 
-    Optional<FrameSnapshot> capture_current_frame() const
+    u64 current_page_id() const
+    {
+        return has_traversable() ? page().id().value() : 0;
+    }
+
+    u64 current_compositor_context_id() const
+    {
+        return has_traversable() ? page().compositor_context_id().value() : 0;
+    }
+
+    void release_backing_store_now(i32 bitmap_id)
+    {
+        if (bitmap_id >= 0 && has_traversable())
+            WebView::ViewImplementation::release_backing_store(bitmap_id);
+    }
+
+    Optional<FrameSnapshot> capture_cpu_frame() const
     {
         auto const frame = backing_stores().displayed_frame();
         if (!frame.has_value() || !frame->shared_image_buffer)
@@ -330,29 +353,40 @@ public:
         if (!bitmap || bitmap->width() <= 0 || bitmap->height() <= 0)
             return {};
 
-        Gfx::IntSize const painted_size = frame->size;
-        double const dpr = frame->device_pixel_ratio;
+        return snapshot_from_bitmap(*bitmap, frame->size, frame->device_pixel_ratio);
+    }
 
-        int const copy_w = std::clamp(
-            painted_size.width() > 0 ? painted_size.width() : bitmap->width(),
-            1,
-            bitmap->width());
-        int const copy_h = std::clamp(
-            painted_size.height() > 0 ? painted_size.height() : bitmap->height(),
-            1,
-            bitmap->height());
+    QImage capture_frame_for_diagnostics() const
+    {
+        if (auto cpu = capture_cpu_frame(); cpu.has_value())
+            return cpu->image;
 
-        QImage const view_image(
-            bitmap->scanline_u8(0),
-            bitmap->width(),
-            bitmap->height(),
-            static_cast<qsizetype>(bitmap->pitch()),
-            QImage::Format_RGB32);
+#if defined(USE_VULKAN_DMABUF_IMAGES)
+        auto const frame = backing_stores().displayed_frame();
+        if (!frame.has_value() || !frame->shared_image_buffer)
+            return {};
+        auto const* dmabuf = frame->shared_image_buffer->linux_dmabuf_handle();
+        if (!dmabuf)
+            return {};
 
-        return FrameSnapshot {
-            .image = view_image.copy(0, 0, copy_w, copy_h),
-            .device_pixel_ratio = dpr > 0.0 ? dpr : 1.0,
-        };
+        static NeverDestroyed<Optional<Gfx::VulkanContext>> readback_ctx = []() -> Optional<Gfx::VulkanContext> {
+            auto ctx = Gfx::create_vulkan_context(presentation_gpu_device());
+            if (ctx.is_error())
+                return {};
+            return ctx.release_value();
+        }();
+        if (!readback_ctx->has_value())
+            return {};
+
+        auto bitmap_or_error = Gfx::read_linux_dmabuf_into_bitmap(readback_ctx->value(), *dmabuf);
+        if (bitmap_or_error.is_error())
+            return {};
+
+        auto snapshot = snapshot_from_bitmap(*bitmap_or_error.value(), frame->size, frame->device_pixel_ratio);
+        return snapshot.image;
+#else
+        return {};
+#endif
     }
 
     void update_viewport(Gfx::IntSize size, double dpr)
@@ -368,6 +402,30 @@ public:
     }
 
 private:
+    static FrameSnapshot snapshot_from_bitmap(Gfx::Bitmap const& bitmap, Gfx::IntSize painted_size, double dpr)
+    {
+        int const copy_w = std::clamp(
+            painted_size.width() > 0 ? painted_size.width() : bitmap.width(),
+            1,
+            bitmap.width());
+        int const copy_h = std::clamp(
+            painted_size.height() > 0 ? painted_size.height() : bitmap.height(),
+            1,
+            bitmap.height());
+
+        QImage const view_image(
+            bitmap.scanline_u8(0),
+            bitmap.width(),
+            bitmap.height(),
+            static_cast<qsizetype>(bitmap.pitch()),
+            QImage::Format_RGB32);
+
+        return FrameSnapshot {
+            .image = view_image.copy(0, 0, copy_w, copy_h),
+            .device_pixel_ratio = dpr > 0.0 ? dpr : 1.0,
+        };
+    }
+
     explicit RavelPageView(RavelWebViewItem& owner, Core::AnonymousBuffer theme, Gfx::IntSize initial_viewport, double initial_dpr)
         : WebView::ViewImplementation(WebView::IsPrivate::No)
         , m_owner(owner)
@@ -375,6 +433,15 @@ private:
         , m_viewport_size(initial_viewport)
     {
         m_device_pixel_ratio = initial_dpr > 0.0 ? initial_dpr : 1.0;
+    }
+
+    void release_backing_store(i32 bitmap_id) override
+    {
+        if (bitmap_id < 0)
+            return;
+        if (m_owner.deferBackingStoreReleaseIfHeld(current_page_id(), current_compositor_context_id(), bitmap_id))
+            return;
+        WebView::ViewImplementation::release_backing_store(bitmap_id);
     }
 
     void did_change_state() override
@@ -449,7 +516,18 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             m_pageView->set_system_visibility_state(
                 isVisible() ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
         }
+        if (!isVisible())
+            hideWaylandPageSurface();
+        else if (m_pageView)
+            presentCurrentFrame(false);
     });
+
+    auto repositionSubsurface = [this]() {
+        if (m_pageSurface && m_pageSurface->is_showing())
+            presentCurrentFrame(false);
+    };
+    QObject::connect(this, &QQuickItem::xChanged, this, repositionSubsurface);
+    QObject::connect(this, &QQuickItem::yChanged, this, repositionSubsurface);
 }
 
 RavelWebViewItem::~RavelWebViewItem()
@@ -463,12 +541,170 @@ void RavelWebViewItem::shutdown()
         QObject::disconnect(m_screenChangedConnection);
         m_screenChangedConnection = {};
     }
+    if (m_windowVisibleConnection) {
+        QObject::disconnect(m_windowVisibleConnection);
+        m_windowVisibleConnection = {};
+    }
+    if (m_frameSwappedConnection) {
+        QObject::disconnect(m_frameSwappedConnection);
+        m_frameSwappedConnection = {};
+    }
+    if (m_afterRenderingConnection) {
+        QObject::disconnect(m_afterRenderingConnection);
+        m_afterRenderingConnection = {};
+    }
+
+    destroyWaylandPageSurface();
 
     if (m_pageView) {
         if (WebView::Application::is_initialized())
             RavelWebApplication::the().clear_active_view(m_pageView.ptr());
         m_pageView.clear();
     }
+}
+
+QImage RavelWebViewItem::captureDisplayedFrameImage() const
+{
+    if (!m_frameImage.isNull())
+        return m_frameImage;
+    if (m_pageView)
+        return m_pageView->capture_frame_for_diagnostics();
+    return {};
+}
+
+void RavelWebViewItem::initWaylandPageSurface()
+{
+    if (m_pageSurface || m_waylandSurfaceFailed || !WaylandPageSurface::is_supported())
+        return;
+
+    m_pageSurface = WaylandPageSurface::create();
+    if (!m_pageSurface)
+        return;
+
+    m_pageSurface->on_backing_store_released = [this](u64 pageId, i32 bitmapId) {
+        auto index = m_backingStoresWaitingForRelease.find_first_index_if([&](auto const& entry) {
+            return entry.page_id == pageId && entry.bitmap_id == bitmapId;
+        });
+        if (!index.has_value())
+            return;
+        auto entry = m_backingStoresWaitingForRelease.take(*index);
+        if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
+            m_pageView->release_backing_store_now(entry.bitmap_id);
+        } else if (WebView::Application::is_initialized() && entry.compositor_context_id != 0) {
+            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
+                Web::CompositorContextId { entry.compositor_context_id }, entry.bitmap_id);
+        }
+    };
+
+    m_pageSurface->on_ready_to_present = [this]() {
+        bool const hasNew = m_waylandPendingNewContent;
+        m_waylandPendingNewContent = false;
+        presentCurrentFrame(hasNew);
+    };
+}
+
+void RavelWebViewItem::destroyWaylandPageSurface()
+{
+    if (m_pageSurface) {
+        m_pageSurface->retire_buffers([this](WaylandPageSurface::HeldBackingStore const& held) -> Function<void()> {
+            u64 contextId = 0;
+            if (auto index = m_backingStoresWaitingForRelease.find_first_index_if([&](auto const& entry) {
+                    return entry.page_id == held.page_id && entry.bitmap_id == held.bitmap_id;
+                });
+                index.has_value()) {
+                auto entry = m_backingStoresWaitingForRelease.take(*index);
+                contextId = entry.compositor_context_id;
+            } else if (m_pageView && m_pageView->current_page_id() == held.page_id) {
+                contextId = m_pageView->current_compositor_context_id();
+            }
+
+            if (held.bitmap_id < 0 || contextId == 0)
+                return {};
+            return [contextId, bitmapId = held.bitmap_id]() {
+                if (WebView::Application::is_initialized()) {
+                    WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
+                        Web::CompositorContextId { contextId }, bitmapId);
+                }
+            };
+        });
+        m_pageSurface.clear();
+    }
+
+    for (auto const& entry : exchange(m_backingStoresWaitingForRelease, {})) {
+        if (m_pageView && m_pageView->current_page_id() == entry.page_id) {
+            m_pageView->release_backing_store_now(entry.bitmap_id);
+        } else if (WebView::Application::is_initialized() && entry.compositor_context_id != 0) {
+            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
+                Web::CompositorContextId { entry.compositor_context_id }, entry.bitmap_id);
+        }
+    }
+}
+
+void RavelWebViewItem::hideWaylandPageSurface()
+{
+    if (!m_pageSurface || !m_pageSurface->is_showing())
+        return;
+    m_pageSurface->set_synchronized(true);
+    m_pageSurface->hide();
+    m_synchronizedCommitCount = m_pageSurface->commit_count();
+    update();
+    if (auto* win = window())
+        win->update();
+}
+
+void RavelWebViewItem::fallbackFromWaylandSurface(char const* reason)
+{
+    if (m_waylandSurfaceFailed)
+        return;
+    m_waylandSurfaceFailed = true;
+
+    if (debug_graphics_enabled())
+        std::cerr << "ravel-shell: Wayland dma-buf presentation unavailable (" << reason << "), falling back to qsg-texture\n";
+
+    hideWaylandPageSurface();
+    if (m_pageView)
+        m_pageView->set_presents_from_cpu_memory(true);
+    if (WebView::Application::is_initialized())
+        RavelWebApplication::the().notify_compositor_gpu_presentation_unavailable();
+
+    // Defer destroying m_pageSurface so any active Wayland listener callback on the stack returns safely.
+    QTimer::singleShot(0, this, [this]() {
+        destroyWaylandPageSurface();
+        presentCurrentFrame(true);
+    });
+}
+
+void RavelWebViewItem::setPresentationMode(QString const& mode)
+{
+    if (m_presentationMode == mode)
+        return;
+    m_presentationMode = mode;
+    if (debug_graphics_enabled())
+        std::cerr << "ravel-shell: presentationMode=" << mode.toStdString() << '\n';
+    emit presentationModeChanged();
+}
+
+bool RavelWebViewItem::deferBackingStoreReleaseIfHeld(u64 pageId, u64 compositorContextId, i32 bitmapId)
+{
+    if (!m_pageSurface || !m_pageSurface->holds_backing_store(pageId, bitmapId))
+        return false;
+
+    if (!m_backingStoresWaitingForRelease.contains([&](auto const& entry) {
+            return entry.page_id == pageId && entry.bitmap_id == bitmapId;
+        })) {
+        m_backingStoresWaitingForRelease.append({
+            .page_id = pageId,
+            .compositor_context_id = compositorContextId,
+            .bitmap_id = bitmapId,
+        });
+    }
+    return true;
+}
+
+void RavelWebViewItem::handleParentWindowCommitted()
+{
+    if (m_pageSurface && m_pageSurface->is_synchronized() && m_pageSurface->commit_count() == m_synchronizedCommitCount)
+        m_pageSurface->set_synchronized(false);
 }
 
 void RavelWebViewItem::componentComplete()
@@ -489,11 +725,19 @@ void RavelWebViewItem::ensurePageView()
         return;
     }
 
+    initWaylandPageSurface();
+    bool const preferCpuMemory = !m_pageSurface || m_waylandSurfaceFailed;
+
     double const dpr = window() ? window()->effectiveDevicePixelRatio() : 1.0;
     int const init_w = width() >= 2.0 ? static_cast<int>(std::lround(width() * dpr)) : 1280;
     int const init_h = height() >= 2.0 ? static_cast<int>(std::lround(height() * dpr)) : 720;
 
-    auto page_view_or_error = RavelPageView::try_create(*this, theme_or_error.release_value(), Gfx::IntSize(init_w, init_h), dpr);
+    auto page_view_or_error = RavelPageView::try_create(
+        *this,
+        theme_or_error.release_value(),
+        Gfx::IntSize(init_w, init_h),
+        dpr,
+        preferCpuMemory);
     if (page_view_or_error.is_error()) {
         std::cerr << "ravel-shell: failed to initialize Ladybird page view: "
                   << page_view_or_error.error().string_literal().characters_without_null_termination() << '\n';
@@ -721,6 +965,18 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         QObject::disconnect(m_screenChangedConnection);
         m_screenChangedConnection = {};
     }
+    if (m_windowVisibleConnection) {
+        QObject::disconnect(m_windowVisibleConnection);
+        m_windowVisibleConnection = {};
+    }
+    if (m_frameSwappedConnection) {
+        QObject::disconnect(m_frameSwappedConnection);
+        m_frameSwappedConnection = {};
+    }
+    if (m_afterRenderingConnection) {
+        QObject::disconnect(m_afterRenderingConnection);
+        m_afterRenderingConnection = {};
+    }
 
     if (win) {
         m_screenChangedConnection = QObject::connect(win, &QWindow::screenChanged, this, [this](QScreen*) {
@@ -728,22 +984,145 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
             if (m_pageView)
                 m_pageView->update_screen_rects();
         });
+        m_windowVisibleConnection = QObject::connect(win, &QWindow::visibleChanged, this, [this](bool visible) {
+            if (!visible)
+                hideWaylandPageSurface();
+            else if (m_pageView)
+                presentCurrentFrame(false);
+        });
+        m_frameSwappedConnection = QObject::connect(
+            win,
+            &QQuickWindow::frameSwapped,
+            this,
+            [this]() { handleParentWindowCommitted(); },
+            Qt::QueuedConnection);
+        m_afterRenderingConnection = QObject::connect(
+            win,
+            &QQuickWindow::afterRendering,
+            this,
+            [this]() { handleParentWindowCommitted(); },
+            Qt::QueuedConnection);
         syncViewportGeometry();
+        if (m_pageView)
+            presentCurrentFrame(false);
+    } else {
+        hideWaylandPageSurface();
     }
 }
 
 void RavelWebViewItem::handleFrameReady()
 {
+    presentCurrentFrame(true);
+}
+
+void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
+{
     if (!m_pageView)
         return;
 
-    auto snapshot = m_pageView->capture_current_frame();
+    auto const displayed = m_pageView->backing_stores().displayed_frame();
+    if (!displayed.has_value() || !displayed->shared_image_buffer)
+        return;
+
+    auto const* dmabuf = displayed->shared_image_buffer->linux_dmabuf_handle();
+    if (dmabuf && m_pageSurface && !m_waylandSurfaceFailed) {
+        auto* win = window();
+        if (!isVisible() || !win || !win->isVisible() || width() < 2.0 || height() < 2.0) {
+            hideWaylandPageSurface();
+            return;
+        }
+
+        auto const importableModifiers = presentation_drm_format_modifiers();
+        auto const modifier = wayland_modifier_for_layout(dmabuf->modifier, importableModifiers.span());
+        if (!modifier.has_value()) {
+            fallbackFromWaylandSurface("incompatible DRM format modifier");
+            return;
+        }
+
+        double const dpr = displayed->device_pixel_ratio > 0.0
+            ? displayed->device_pixel_ratio
+            : win->effectiveDevicePixelRatio();
+        int const frameW = displayed->size.width() > 0 ? displayed->size.width() : dmabuf->size.width();
+        int const frameH = displayed->size.height() > 0 ? displayed->size.height() : dmabuf->size.height();
+        int const viewPxW = std::max(1, static_cast<int>(std::lround(width() * dpr)));
+        int const viewPxH = std::max(1, static_cast<int>(std::lround(height() * dpr)));
+        int const srcW = std::min({ frameW, dmabuf->size.width(), viewPxW });
+        int const srcH = std::min({ frameH, dmabuf->size.height(), viewPxH });
+        if (srcW <= 0 || srcH <= 0) {
+            hideWaylandPageSurface();
+            return;
+        }
+
+        QPointF const sceneOrigin = mapToScene(QPointF(0.0, 0.0));
+        QMargins const frameMargins = win->frameMargins();
+        QPoint const surfacePos(
+            static_cast<int>(std::lround(sceneOrigin.x())) + frameMargins.left(),
+            static_cast<int>(std::lround(sceneOrigin.y())) + frameMargins.top());
+        QSize const dstSize(
+            std::max(1, static_cast<int>(std::lround(srcW / dpr))),
+            std::max(1, static_cast<int>(std::lround(srcH / dpr))));
+
+        WaylandPageSurface::Frame frame {
+            .shared_image_buffer = *displayed->shared_image_buffer,
+            .dmabuf = *dmabuf,
+            .modifier = *modifier,
+            .page_id = m_pageView->current_page_id(),
+            .bitmap_id = displayed->bitmap_id.value_or(-1),
+            .source = QRect(0, 0, srcW, srcH),
+            .position = surfacePos,
+            .destination = dstSize,
+            .has_new_content = hasNewContent,
+        };
+
+        if (!m_pageSurface->is_showing() || m_pageSurface->would_change_placement(frame))
+            m_pageSurface->set_synchronized(true);
+
+        m_pageSurface->forget_buffers_except(m_pageView->backing_stores().shared_image_buffers().span());
+
+        auto const result = m_pageSurface->present(*win, frame);
+        if (result == WaylandPageSurface::PresentResult::Failed) {
+            fallbackFromWaylandSurface("zwp_linux_dmabuf_v1 import failed");
+            return;
+        }
+        if (result == WaylandPageSurface::PresentResult::Pending) {
+            m_waylandPendingNewContent = m_waylandPendingNewContent || hasNewContent;
+            return;
+        }
+
+        bool const switchedMode = m_presentationMode != QStringLiteral("wayland-dmabuf");
+        if (!m_frameImage.isNull()) {
+            m_frameImage = {};
+            m_frameDirty = false;
+        }
+        setPresentationMode(QStringLiteral("wayland-dmabuf"));
+
+        if (!m_hasFrame) {
+            m_hasFrame = true;
+            emit hasFrameChanged();
+        }
+        if (hasNewContent || switchedMode)
+            emit framePainted(srcW, srcH);
+
+        if (m_pageSurface->needs_parent_commit() || switchedMode) {
+            m_synchronizedCommitCount = m_pageSurface->commit_count();
+            update();
+            win->update();
+        }
+        return;
+    }
+
+    // Seamless fallback to Qt Quick QSGSimpleTextureNode path (offscreen, X11, CPU frames, or Wayland fallback).
+    hideWaylandPageSurface();
+
+    auto snapshot = m_pageView->capture_cpu_frame();
     if (!snapshot.has_value() || snapshot->image.isNull())
         return;
 
     m_frameImage = snapshot->image;
     m_frameDevicePixelRatio = snapshot->device_pixel_ratio;
     m_frameDirty = true;
+
+    setPresentationMode(QStringLiteral("qsg-texture"));
 
     if (!m_hasFrame) {
         m_hasFrame = true;
@@ -764,6 +1143,15 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     rootNode->setColor(m_backgroundColor);
 
     auto* textureNode = static_cast<QSGSimpleTextureNode*>(rootNode->firstChild());
+
+    if (m_presentationMode == QStringLiteral("wayland-dmabuf")) {
+        if (textureNode) {
+            rootNode->removeChildNode(textureNode);
+            delete textureNode;
+        }
+        return rootNode;
+    }
+
     if (!m_frameImage.isNull() && window()) {
         double const dpr = m_frameDevicePixelRatio > 0.0 ? m_frameDevicePixelRatio : 1.0;
         QRectF const target_rect(
@@ -802,7 +1190,12 @@ void RavelWebViewItem::geometryChange(QRectF const& newGeometry, QRectF const& o
     QQuickItem::geometryChange(newGeometry, oldGeometry);
     if (newGeometry.size() != oldGeometry.size()) {
         syncViewportGeometry();
+        if (m_pageSurface && m_pageSurface->is_showing())
+            presentCurrentFrame(false);
         update();
+    } else if (newGeometry.topLeft() != oldGeometry.topLeft()) {
+        if (m_pageSurface && m_pageSurface->is_showing())
+            presentCurrentFrame(false);
     }
 }
 
