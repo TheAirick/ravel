@@ -22,6 +22,7 @@
 
 #include <QColor>
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QImage>
 #include <QMetaObject>
@@ -29,6 +30,7 @@
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QThread>
 #include <QUrl>
 #include <QtQml>
 
@@ -74,6 +76,21 @@ void check(bool condition, char const* name)
         return;
     }
     std::cout << "PASS: " << name << '\n';
+}
+
+template <typename Predicate>
+bool wait_until(Predicate&& predicate, int timeoutMs = 1000)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (true) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (predicate())
+            return true;
+        if (timer.elapsed() >= timeoutMs)
+            return false;
+        QThread::msleep(5);
+    }
 }
 
 void test_modifier_selection()
@@ -767,8 +784,7 @@ void test_hover_overlay_and_qml_policy()
                         auto* todayMenu = root->findChild<QObject*>(QStringLiteral("todayMenu"));
                         if (todayMenu)
                             QMetaObject::invokeMethod(todayMenu, "close");
-                        QCoreApplication::processEvents();
-                        check(!sidebarItem->property("hasOpenOverlay").toBool(),
+                        check(wait_until([&]() { return !sidebarItem->property("hasOpenOverlay").toBool(); }),
                             "closing Today PopoverCard clears sidebar.hasOpenOverlay");
 
                         // M1: Opening Today PopoverCard near the bottom of a short 400px window clamps cleanly inside [6, 394].
@@ -806,8 +822,10 @@ void test_hover_overlay_and_qml_policy()
                             check(!activeView->overlayCovered(),
                                 "qt-dmabuf keeps overlayCovered == false while PopoverCard is open");
                         }
-                        if (todayMenu)
+                        if (todayMenu) {
                             QMetaObject::invokeMethod(todayMenu, "close");
+                            wait_until([&]() { return !todayMenu->property("visible").toBool(); });
+                        }
                         rootWindow->resize(rootWindow->width(), origHeight);
                         rootWindow->setMinimumHeight(origMinHeight);
                         QCoreApplication::processEvents();
@@ -818,9 +836,10 @@ void test_hover_overlay_and_qml_policy()
                         check(sidebarItem->property("hasOpenOverlay").toBool(),
                             "inline group rename sets sidebar.hasOpenOverlay == true (keeps hover-peek open)");
                         tabMgr->closeGroup(gToday);
-                        QCoreApplication::processEvents();
-                        check(sidebarList->property("renamingGroupId").toString().isEmpty()
-                                && !sidebarItem->property("hasOpenOverlay").toBool(),
+                        check(wait_until([&]() {
+                                  return sidebarList->property("renamingGroupId").toString().isEmpty()
+                                      && !sidebarItem->property("hasOpenOverlay").toBool();
+                              }),
                             "removing a group being renamed clears renamingGroupId and hasOpenOverlay defensively");
 
                         // Verify 0 QML warnings after full RAV-26 sidebar exercise (including FadeText software fallback).
@@ -922,12 +941,13 @@ void test_hover_overlay_and_qml_policy()
 
                                     QMouseEvent releaseEv(QEvent::MouseButtonRelease, outsideScene, outsideGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                                     QCoreApplication::sendEvent(rootWindow, &releaseEv);
-                                    QCoreApplication::processEvents();
 
-                                    check(!stackPopover->property("visible").toBool()
-                                            && !stackPopover->property("dragOutActive").toBool()
-                                            && !sidebarItem->property("dragActive").toBool()
-                                            && tabMgr->stackMembers(essStackId).size() == 2,
+                                    check(wait_until([&]() {
+                                              return !stackPopover->property("visible").toBool()
+                                                  && !stackPopover->property("dragOutActive").toBool()
+                                                  && !sidebarItem->property("dragActive").toBool()
+                                                  && tabMgr->stackMembers(essStackId).size() == 2;
+                                          }),
                                         "M1: releasing StackPopover drag-out unstacks member cleanly and closes popover");
                                 }
                             }
@@ -946,8 +966,7 @@ void test_hover_overlay_and_qml_policy()
                                 Q_ARG(QVariant, QStringLiteral("Work Mail")),
                                 Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
                                 Q_ARG(QVariant, false));
-                            QCoreApplication::processEvents();
-                            check(!stackPopover->property("visible").toBool(),
+                            check(wait_until([&]() { return !stackPopover->property("visible").toBool(); }),
                                 "Polish 2: toggleOrOpenForStack suppresses immediate reopen right after CloseOnPressOutside");
 
                             // Reopen programmatically and confirm dissolving stack auto-closes StackPopover
@@ -960,9 +979,10 @@ void test_hover_overlay_and_qml_policy()
                                 Q_ARG(QVariant, false));
                             QCoreApplication::processEvents();
                             tabMgr->unstackAll(essStackId);
-                            QCoreApplication::processEvents();
-                            check(!stackPopover->property("visible").toBool()
-                                    && !sidebarItem->property("hasOpenOverlay").toBool(),
+                            check(wait_until([&]() {
+                                      return !stackPopover->property("visible").toBool()
+                                          && !sidebarItem->property("hasOpenOverlay").toBool();
+                                  }),
                                 "Dissolving stack auto-closes StackPopover and clears hasOpenOverlay");
 
                             // M2 regression: dragging a TabRow vertically inside a scrollable ListView is NOT stolen!
@@ -1069,8 +1089,7 @@ void test_hover_overlay_and_qml_policy()
                             auto* wsEditor = root->findChild<QObject*>(QStringLiteral("workspaceEditorPopover"));
                             if (wsEditor)
                                 QMetaObject::invokeMethod(wsEditor, "close");
-                            QCoreApplication::processEvents();
-                            check(!sidebarItem->property("hasOpenOverlay").toBool(),
+                            check(wait_until([&]() { return !sidebarItem->property("hasOpenOverlay").toBool(); }),
                                 "Closing Workspace editor popover clears sidebar.hasOpenOverlay");
 
                             // Auto-Archive & ArchiveDrawer behavioral test

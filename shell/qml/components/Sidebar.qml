@@ -58,15 +58,12 @@ Item {
         folderExpandTimer.stop()
         dragAutoScrollTimer.stop()
         dragState.reset()
-        if (stackPopover.dragOutActive) {
-            stackPopover.dragOutActive = false
+        if (stackPopover.dragOutActive)
             stackPopover.close()
-        }
     }
 
     onCollapsedChanged: {
         if (collapsed) {
-            stackPopover.dragOutActive = false
             stackPopover.close()
             if (archiveDrawer.open)
                 archiveDrawer.closeDrawer()

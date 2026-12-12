@@ -51,10 +51,12 @@ Popup {
     }
 
     function finishDragOut(gx, gy) {
-        dragOutActive = false
         memberDragOutEnded(gx, gy)
+        // Keep dragOutActive == true while closing so opacity stays 0 until onClosed clears it (zero flash).
         if (visible)
             close()
+        else
+            dragOutActive = false
     }
 
     function refreshMembers() {
