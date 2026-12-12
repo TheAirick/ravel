@@ -16,7 +16,7 @@ Window {
     title: webView.title.length > 0 ? (webView.title + " — Ravel") : qsTr("Ravel")
 
     Shortcut {
-        sequences: [StandardKey.Find, "Ctrl+L", "Alt+D"]
+        sequences: ["Ctrl+L", "Alt+D"]
         onActivated: {
             urlInput.forceActiveFocus()
             urlInput.selectAll()

@@ -232,6 +232,9 @@ EOF
           ];
           qtPluginPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtPluginPrefix qtPackages;
           qtQmlPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtQmlPrefix qtPackages;
+          fontsConf = pkgs.makeFontsConf {
+            fontDirectories = [ pkgs.dejavu_fonts ];
+          };
         in
         {
           default = pkgs.mkShell {
@@ -270,6 +273,7 @@ EOF
             LADYBIRD_LIBEXEC_DIR = "${ladybirdSdk}/libexec";
             LADYBIRD_PIN_REV = ladybirdPin.rev;
             LADYBIRD_PIN_VERSION = ladybirdPin.version;
+            FONTCONFIG_FILE = "${fontsConf}";
 
             shellHook = ''
               export QT_PLUGIN_PATH="${qtPluginPath}''${QT_PLUGIN_PATH:+:$QT_PLUGIN_PATH}"

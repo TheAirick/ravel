@@ -7,6 +7,7 @@
 #include <AK/Utf16View.h>
 #include <LibURL/Parser.h>
 #include <LibURL/URL.h>
+#include <LibWebView/URL.h>
 
 #include <QByteArray>
 #include <QString>
@@ -50,26 +51,13 @@ inline Optional<URL::URL> parse_user_url(QString const& raw_input)
         return {};
 
     auto const raw_utf8 = ak_byte_string_from_qstring(trimmed);
-    if (auto parsed = URL::Parser::basic_parse(raw_utf8); parsed.has_value())
-        return parsed;
+    if (auto sanitized = WebView::sanitize_url(raw_utf8.view()); sanitized.has_value())
+        return sanitized;
 
-    // Local filesystem paths become file:// URLs.
+    // Fallback for explicit local filesystem paths that do not exist yet on disk.
     if (trimmed.startsWith(QLatin1Char('/'))) {
         auto const file_url = QUrl::fromLocalFile(trimmed).toEncoded();
         return URL::Parser::basic_parse(AK::StringView(file_url.constData(), static_cast<size_t>(file_url.size())));
-    }
-
-    // Bare hostnames (e.g. "example.com" or "localhost:8080") default to https:// (or http:// for localhost).
-    if (!trimmed.contains(QLatin1Char(' '))) {
-        bool const is_localhost = trimmed == QStringLiteral("localhost")
-            || trimmed.startsWith(QStringLiteral("localhost:"))
-            || trimmed.startsWith(QStringLiteral("localhost/"))
-            || trimmed.startsWith(QStringLiteral("127.0.0.1"))
-            || trimmed.startsWith(QStringLiteral("[::1]"));
-        auto const with_scheme = (is_localhost ? QStringLiteral("http://") : QStringLiteral("https://")) + trimmed;
-        auto const with_scheme_utf8 = ak_byte_string_from_qstring(with_scheme);
-        if (auto parsed = URL::Parser::basic_parse(with_scheme_utf8); parsed.has_value())
-            return parsed;
     }
 
     return {};

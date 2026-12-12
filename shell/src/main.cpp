@@ -2,6 +2,7 @@
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 
+#include <LibCore/EventLoop.h>
 #include <LibMain/Main.h>
 
 #include <QCommandLineOption>
@@ -10,8 +11,12 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
+#include <QQuickWindow>
 #include <QTimer>
 
+#include <algorithm>
+#include <atomic>
+#include <csignal>
 #include <cstring>
 #include <iostream>
 #include <string_view>
@@ -64,7 +69,7 @@ int main(int argc, char* argv[])
         QStringLiteral("Instantiate QML root window, fail on any QML warning/error, and exit cleanly."));
     const QCommandLineOption renderCheckOption(
         QStringLiteral("render-check"),
-        QStringLiteral("Load <url> in RavelWebViewItem, verify a real WebContent frame paints, and exit cleanly."),
+        QStringLiteral("Load <url> in RavelWebViewItem, verify a real WebContent frame renders through the Qt Quick scene graph, and exit cleanly."),
         QStringLiteral("url"));
     const QCommandLineOption headlessCheckOption(
         QStringLiteral("headless-check"),
@@ -86,6 +91,8 @@ int main(int argc, char* argv[])
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
 
     OwnPtr<Ravel::RavelWebApplication> webApp;
+    int sigtermHandlerId = 0;
+    int sigintHandlerId = 0;
     if (!smokeTest) {
         auto libexec_or_error = Ravel::RavelWebApplication::resolve_ladybird_libexec_dir();
         if (libexec_or_error.is_error()) {
@@ -96,11 +103,10 @@ int main(int argc, char* argv[])
         }
 
         char arg0_fallback[] = "ravel-shell";
-        char force_new[] = "--force-new-process";
         char temp_profile[] = "--temporary-profile";
         char* synthetic_argv[2] = {
             argc > 0 ? argv[0] : arg0_fallback,
-            renderCheck ? temp_profile : force_new,
+            temp_profile,
         };
         int const synthetic_argc = 2;
         Vector<AK::StringView> arg_views;
@@ -127,6 +133,19 @@ int main(int argc, char* argv[])
         webApp = web_app_or_error.release_value();
         // Present CPU-shared backing stores cleanly into Qt Quick QSGTexture on both Wayland and offscreen.
         webApp->notify_compositor_gpu_presentation_unavailable();
+
+        // Ensure SIGTERM / SIGINT unwind cleanly through Qt and Ladybird ProcessManager
+        // so zero WebContent/RequestServer/Compositor helper processes are orphaned.
+        sigtermHandlerId = Core::EventLoop::register_signal(SIGTERM, [](int) {
+            QTimer::singleShot(0, QCoreApplication::instance(), []() {
+                QCoreApplication::exit(0);
+            });
+        });
+        sigintHandlerId = Core::EventLoop::register_signal(SIGINT, [](int) {
+            QTimer::singleShot(0, QCoreApplication::instance(), []() {
+                QCoreApplication::exit(0);
+            });
+        });
     }
 
     int exitCode = 0;
@@ -174,22 +193,37 @@ int main(int argc, char* argv[])
         QTimer renderTimeout;
         if (renderCheck) {
             auto* rootObj = engine.rootObjects().first();
+            auto* rootWindow = qobject_cast<QQuickWindow*>(rootObj);
             auto* webView = rootObj->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("webView"));
-            if (!webView) {
-                std::cerr << "ravel-shell: render-check could not locate RavelWebViewItem\n";
+            if (!rootWindow || !webView) {
+                std::cerr << "ravel-shell: render-check could not locate QQuickWindow or RavelWebViewItem\n";
                 return 1;
             }
 
             bool completed = false;
+            std::atomic<bool> readyForSceneGraph { false };
             bool pageLoaded = false;
+            bool sceneGraphRendered = false;
             int lastWidth = 0;
             int lastHeight = 0;
 
             auto tryFinish = [&]() {
                 if (completed || !webView->hasFrame() || !pageLoaded)
                     return;
+
+                if (!readyForSceneGraph.exchange(true)) {
+                    // Request an explicit Qt Quick scene-graph render pass now that a real
+                    // WebContent frame is available so updatePaintNode + QSG rendering are exercised.
+                    webView->update();
+                    rootWindow->update();
+                }
+
+                if (!sceneGraphRendered)
+                    return;
+
                 completed = true;
                 renderTimeout.stop();
+
                 auto const& frame = webView->lastFrameImage();
                 QRgb const corner = frame.isNull() ? 0 : frame.pixel(0, 0);
                 bool hasVariance = false;
@@ -205,7 +239,16 @@ int main(int argc, char* argv[])
                         }
                     }
                 }
-                std::cout << "ravel-shell: render-check OK (hasFrame=true, frame="
+
+                bool const expectVariance = renderCheckUrl != QStringLiteral("about:blank");
+                if (frame.isNull() || (expectVariance && !hasVariance)) {
+                    std::cerr << "ravel-shell: render-check failed (frame empty or uniform, corner=#"
+                              << std::hex << (corner & 0xFFFFFFu) << std::dec << ")\n";
+                    QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                    return;
+                }
+
+                std::cout << "ravel-shell: render-check OK (hasFrame=true, sceneGraphRendered=true, frame="
                           << lastWidth << "x" << lastHeight
                           << ", corner=#" << std::hex << (corner & 0xFFFFFFu) << std::dec
                           << ", nonUniform=" << (hasVariance ? "true" : "false")
@@ -227,6 +270,20 @@ int main(int argc, char* argv[])
                 }
             });
 
+            // afterRendering fires on the Qt Quick render thread after updatePaintNode() and
+            // scene-graph rendering complete; bounce back to the main thread via QueuedConnection.
+            QObject::connect(
+                rootWindow,
+                &QQuickWindow::afterRendering,
+                &app,
+                [&]() {
+                    if (!readyForSceneGraph.load())
+                        return;
+                    sceneGraphRendered = true;
+                    tryFinish();
+                },
+                Qt::QueuedConnection);
+
             renderTimeout.setSingleShot(true);
             QObject::connect(&renderTimeout, &QTimer::timeout, &app, [&]() {
                 if (completed)
@@ -234,7 +291,8 @@ int main(int argc, char* argv[])
                 completed = true;
                 std::cerr << "ravel-shell: render-check timed out (hasFrame="
                           << (webView->hasFrame() ? "true" : "false")
-                          << ", pageLoaded=" << (pageLoaded ? "true" : "false") << ")\n";
+                          << ", pageLoaded=" << (pageLoaded ? "true" : "false")
+                          << ", sceneGraphRendered=" << (sceneGraphRendered ? "true" : "false") << ")\n";
                 QCoreApplication::exit(1);
             });
             renderTimeout.start(15000);
@@ -253,6 +311,11 @@ int main(int argc, char* argv[])
                 webView->shutdown();
         }
     }
+
+    if (sigtermHandlerId != 0)
+        Core::EventLoop::unregister_signal(sigtermHandlerId);
+    if (sigintHandlerId != 0)
+        Core::EventLoop::unregister_signal(sigintHandlerId);
 
     // Destroy RavelWebApplication after QML engine teardown so all WebContent/RequestServer/Compositor
     // helper processes are terminated and reaped cleanly.

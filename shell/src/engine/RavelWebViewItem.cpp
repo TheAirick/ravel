@@ -778,29 +778,35 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
     rootNode->setRect(boundingRect());
     rootNode->setColor(m_backgroundColor);
 
+    auto* textureNode = static_cast<QSGSimpleTextureNode*>(rootNode->firstChild());
     if (!m_frameImage.isNull() && window()) {
-        auto* textureNode = static_cast<QSGSimpleTextureNode*>(rootNode->firstChild());
-        if (!textureNode) {
-            textureNode = new QSGSimpleTextureNode();
-            textureNode->setOwnsTexture(true);
-            textureNode->setFiltering(QSGTexture::Linear);
-            rootNode->appendChildNode(textureNode);
-        }
-
-        if (m_frameDirty || !textureNode->texture()) {
-            auto* texture = window()->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque);
-            if (texture)
-                textureNode->setTexture(texture);
-            m_frameDirty = false;
-        }
-
         double const dpr = m_frameDevicePixelRatio > 0.0 ? m_frameDevicePixelRatio : 1.0;
         QRectF const target_rect(
             0.0,
             0.0,
             static_cast<qreal>(m_frameImage.width()) / dpr,
             static_cast<qreal>(m_frameImage.height()) / dpr);
-        textureNode->setRect(target_rect);
+
+        if (!textureNode) {
+            if (auto* texture = window()->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque)) {
+                textureNode = new QSGSimpleTextureNode();
+                textureNode->setOwnsTexture(true);
+                textureNode->setFiltering(QSGTexture::Linear);
+                textureNode->setTexture(texture);
+                textureNode->setRect(target_rect);
+                rootNode->appendChildNode(textureNode);
+                m_frameDirty = false;
+            }
+        } else {
+            if (m_frameDirty || !textureNode->texture()) {
+                if (auto* texture = window()->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque)) {
+                    textureNode->setTexture(texture);
+                    m_frameDirty = false;
+                }
+            }
+            if (textureNode->texture())
+                textureNode->setRect(target_rect);
+        }
     }
 
     return rootNode;
@@ -925,7 +931,9 @@ void RavelWebViewItem::mouseReleaseEvent(QMouseEvent* event)
 
 void RavelWebViewItem::mouseDoubleClickEvent(QMouseEvent* event)
 {
-    mousePressEvent(event);
+    // Qt Quick already delivers mousePressEvent before mouseDoubleClickEvent,
+    // so forwarding here would send a duplicate MouseDown (turning double-click into triple-click).
+    event->accept();
 }
 
 void RavelWebViewItem::mouseMoveEvent(QMouseEvent* event)

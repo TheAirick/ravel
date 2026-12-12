@@ -77,3 +77,26 @@ target_link_libraries(ravel-shell PRIVATE
 if(Qt6WaylandClient_FOUND)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_WAYLAND=1)
 endif()
+
+enable_testing()
+
+add_executable(ravel-url-tests
+    tests/test_url_parsing.cpp
+)
+
+target_include_directories(ravel-url-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+)
+
+target_compile_options(ravel-url-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-url-tests PRIVATE
+    Qt6::Core
+    Ravel::Ladybird
+)
+
+add_test(NAME ravel-url-tests COMMAND ravel-url-tests)
