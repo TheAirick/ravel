@@ -1,0 +1,897 @@
+use crate::engine::{EngineBridge, EngineError, VisibleProcess};
+use ravel_ipc::{
+    ensure_socket_dir, read_bounded_line, validate_url, verify_socket_file, write_ndjson_frame,
+    Command, ErrorCode, FrameError, OpenRequest, PathError, RavelConfig, ReadRequest,
+    RequestEnvelope, ResponseEnvelope, ResponsePayload, SnapshotRequest, TabInfo, TabMode,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
+};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, BufReader, BufWriter, ErrorKind};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+use thiserror::Error;
+
+const MAX_CONCURRENT_CLIENTS: usize = 32;
+const CLIENT_READ_TIMEOUT: Duration = Duration::from_secs(60);
+const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const STALE_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+
+static SIGNAL_PIPE_WRITE_FD: AtomicI32 = AtomicI32::new(-1);
+static TMP_SOCKET_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Errors encountered while preparing, binding, or running the Unix socket server.
+#[derive(Debug, Error)]
+pub enum ServerError {
+    #[error(transparent)]
+    Path(#[from] PathError),
+    #[error("another raveld instance is already listening on '{0}'")]
+    AlreadyRunning(PathBuf),
+    #[error("refusing to bind over non-socket path '{0}'")]
+    NotASocket(PathBuf),
+    #[error("failed to bind Unix socket at '{path}': {source}")]
+    Bind {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("OS I/O error: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// Handle allowing programmatic shutdown of a running [`DaemonServer`] (e.g. in tests).
+#[derive(Clone)]
+pub struct ShutdownHandle {
+    triggered: Arc<AtomicBool>,
+    write_fd: Arc<Mutex<Option<OwnedFd>>>,
+}
+
+impl ShutdownHandle {
+    /// Signals the server accept loop to wake up and exit cleanly.
+    pub fn trigger(&self) {
+        self.triggered.store(true, Ordering::Release);
+        if let Ok(guard) = self.write_fd.lock() {
+            if let Some(ref fd) = *guard {
+                let byte: u8 = 1;
+                // SAFETY: writing a single byte to our own non-blocking pipe fd.
+                unsafe {
+                    libc::write(fd.as_raw_fd(), (&raw const byte).cast::<libc::c_void>(), 1);
+                }
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn is_triggered(&self) -> bool {
+        self.triggered.load(Ordering::Acquire)
+    }
+}
+
+struct TabEntry {
+    tab_id: String,
+    url: String,
+    title: String,
+    mode: TabMode,
+    workspace: String,
+    visible_process: Option<VisibleProcess>,
+}
+
+impl TabEntry {
+    fn to_info(&self) -> TabInfo {
+        TabInfo {
+            tab_id: self.tab_id.clone(),
+            url: self.url.clone(),
+            title: self.title.clone(),
+            mode: self.mode,
+            workspace: self.workspace.clone(),
+        }
+    }
+}
+
+struct TabRegistry {
+    next_id: u64,
+    tabs: BTreeMap<String, TabEntry>,
+    active_tab_id: Option<String>,
+}
+
+impl TabRegistry {
+    fn new() -> Self {
+        Self {
+            next_id: 1,
+            tabs: BTreeMap::new(),
+            active_tab_id: None,
+        }
+    }
+
+    fn insert(
+        &mut self,
+        url: String,
+        title: String,
+        mode: TabMode,
+        workspace: String,
+        visible_process: Option<VisibleProcess>,
+    ) -> TabInfo {
+        let id = format!("tab_{}", self.next_id);
+        self.next_id += 1;
+        let entry = TabEntry {
+            tab_id: id.clone(),
+            url,
+            title,
+            mode,
+            workspace,
+            visible_process,
+        };
+        let info = entry.to_info();
+        self.tabs.insert(id.clone(), entry);
+        self.active_tab_id = Some(id);
+        info
+    }
+
+    fn resolve_target(&self, tab_id: Option<&str>) -> Option<(String, String)> {
+        let key = match tab_id {
+            Some(id) => id,
+            None => self.active_tab_id.as_deref()?,
+        };
+        self.tabs
+            .get(key)
+            .map(|entry| (entry.tab_id.clone(), entry.url.clone()))
+    }
+
+    fn update_metadata(&mut self, tab_id: &str, url: &str, title: &str) {
+        if let Some(entry) = self.tabs.get_mut(tab_id) {
+            entry.url = url.to_owned();
+            if !title.is_empty() {
+                entry.title = title.to_owned();
+            }
+        }
+    }
+
+    fn close(&mut self, tab_id: &str) -> Option<TabEntry> {
+        let removed = self.tabs.remove(tab_id)?;
+        if self.active_tab_id.as_deref() == Some(tab_id) {
+            self.active_tab_id = self.tabs.keys().next_back().cloned();
+        }
+        Some(removed)
+    }
+
+    fn list(&mut self) -> Vec<TabInfo> {
+        self.reap_exited_visible_processes();
+        self.tabs.values().map(TabEntry::to_info).collect()
+    }
+
+    fn stats(&mut self) -> (usize, bool) {
+        self.reap_exited_visible_processes();
+        let shell_connected = self
+            .tabs
+            .values()
+            .any(|entry| entry.visible_process.is_some());
+        (self.tabs.len(), shell_connected)
+    }
+
+    fn reap_exited_visible_processes(&mut self) {
+        for entry in self.tabs.values_mut() {
+            if let Some(ref mut proc) = entry.visible_process {
+                if !proc.is_alive() {
+                    entry.visible_process = None;
+                }
+            }
+        }
+    }
+
+    fn terminate_all_visible(&mut self) {
+        for entry in self.tabs.values_mut() {
+            if let Some(mut proc) = entry.visible_process.take() {
+                proc.terminate();
+            }
+        }
+    }
+}
+
+struct DaemonState {
+    config: RavelConfig,
+    socket_path: PathBuf,
+    daemon_pid: u32,
+    engine: Arc<dyn EngineBridge>,
+    tabs: Mutex<TabRegistry>,
+}
+
+impl DaemonState {
+    fn handle_request(&self, req: RequestEnvelope) -> ResponseEnvelope {
+        if let Err(err) = req.validate_version() {
+            return ResponseEnvelope::error(req.id, ErrorCode::ProtocolMismatch, err.to_string());
+        }
+
+        match req.command {
+            Command::Ping => self.handle_ping(req.id),
+            Command::Status => self.handle_status(req.id),
+            Command::Open(open) => self.handle_open(req.id, open),
+            Command::Read(read) => self.handle_read(req.id, read),
+            Command::Snapshot(snap) => self.handle_snapshot(req.id, snap),
+            Command::ListTabs => self.handle_list_tabs(req.id),
+            Command::CloseTab(close) => self.handle_close_tab(req.id, &close.tab_id),
+        }
+    }
+
+    fn handle_ping(&self, id: u64) -> ResponseEnvelope {
+        let (active_tabs, shell_connected) = self
+            .tabs
+            .lock()
+            .expect("tab registry lock poisoned")
+            .stats();
+
+        ResponseEnvelope::ok(
+            id,
+            ResponsePayload::Pong {
+                ok: true,
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+                daemon_pid: self.daemon_pid,
+                socket_path: self.socket_path.display().to_string(),
+                automation_enabled: true,
+                active_tabs,
+                shell_connected,
+            },
+        )
+    }
+
+    fn handle_status(&self, id: u64) -> ResponseEnvelope {
+        let (active_tabs, shell_connected) = self
+            .tabs
+            .lock()
+            .expect("tab registry lock poisoned")
+            .stats();
+
+        ResponseEnvelope::ok(
+            id,
+            ResponsePayload::Status {
+                ok: true,
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+                protocol_version: PROTOCOL_VERSION,
+                daemon_pid: self.daemon_pid,
+                socket_path: self.socket_path.display().to_string(),
+                automation_enabled: true,
+                active_tabs,
+                shell_connected,
+                default_workspace: self.config.workspaces.default_workspace.clone(),
+            },
+        )
+    }
+
+    fn handle_open(&self, id: u64, req: OpenRequest) -> ResponseEnvelope {
+        let normalized_url = match validate_url(&req.url) {
+            Ok(url) => url,
+            Err(err) => return ResponseEnvelope::error(id, ErrorCode::InvalidUrl, err.to_string()),
+        };
+
+        let workspace = req
+            .workspace
+            .filter(|w| !w.trim().is_empty())
+            .unwrap_or_else(|| self.config.workspaces.default_workspace.clone());
+
+        match req.mode {
+            TabMode::Offscreen => match self.engine.headless_check(&normalized_url) {
+                Ok(checked) => {
+                    let info = self
+                        .tabs
+                        .lock()
+                        .expect("tab registry lock poisoned")
+                        .insert(
+                            checked.url,
+                            checked.title,
+                            TabMode::Offscreen,
+                            workspace,
+                            None,
+                        );
+                    ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::Opened {
+                            tab_id: info.tab_id,
+                            url: info.url,
+                            title: info.title,
+                            mode: info.mode,
+                            workspace: info.workspace,
+                        },
+                    )
+                }
+                Err(err) => engine_error_response(id, err),
+            },
+            TabMode::Visible => match self.engine.spawn_visible(&normalized_url) {
+                Ok(proc_handle) => {
+                    let info = self
+                        .tabs
+                        .lock()
+                        .expect("tab registry lock poisoned")
+                        .insert(
+                            normalized_url,
+                            String::new(),
+                            TabMode::Visible,
+                            workspace,
+                            Some(proc_handle),
+                        );
+                    ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::Opened {
+                            tab_id: info.tab_id,
+                            url: info.url,
+                            title: info.title,
+                            mode: info.mode,
+                            workspace: info.workspace,
+                        },
+                    )
+                }
+                Err(err) => engine_error_response(id, err),
+            },
+        }
+    }
+
+    fn handle_read(&self, id: u64, req: ReadRequest) -> ResponseEnvelope {
+        let (resolved_tab_id, target_url) =
+            match self.resolve_url_or_tab(req.url.as_deref(), req.tab_id.as_deref()) {
+                Ok(pair) => pair,
+                Err((code, msg)) => return ResponseEnvelope::error(id, code, msg),
+            };
+
+        match self.engine.headless_read(&target_url) {
+            Ok(output) => {
+                if let Some(ref tid) = resolved_tab_id {
+                    self.tabs
+                        .lock()
+                        .expect("tab registry lock poisoned")
+                        .update_metadata(tid, &output.url, &output.title);
+                }
+
+                let (markdown, truncated) = match req.max_chars {
+                    Some(limit) => truncate_chars(&output.markdown, limit),
+                    None => (output.markdown, false),
+                };
+
+                ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::Read {
+                        tab_id: resolved_tab_id,
+                        url: output.url,
+                        title: output.title,
+                        markdown,
+                        truncated,
+                    },
+                )
+            }
+            Err(err) => engine_error_response(id, err),
+        }
+    }
+
+    fn handle_snapshot(&self, id: u64, req: SnapshotRequest) -> ResponseEnvelope {
+        let (resolved_tab_id, target_url) =
+            match self.resolve_url_or_tab(req.url.as_deref(), req.tab_id.as_deref()) {
+                Ok(pair) => pair,
+                Err((code, msg)) => return ResponseEnvelope::error(id, code, msg),
+            };
+
+        match self.engine.headless_snapshot(&target_url) {
+            Ok(output) => {
+                if let Some(ref tid) = resolved_tab_id {
+                    self.tabs
+                        .lock()
+                        .expect("tab registry lock poisoned")
+                        .update_metadata(tid, &output.url, &output.title);
+                }
+
+                let mut elements = if req.interactive_only {
+                    output
+                        .elements
+                        .into_iter()
+                        .filter(|el| el.interactive)
+                        .collect()
+                } else {
+                    output.elements
+                };
+
+                let mut truncated = false;
+                if let Some(limit) = req.max_elements {
+                    if elements.len() > limit {
+                        elements.truncate(limit);
+                        truncated = true;
+                    }
+                }
+
+                ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::Snapshot {
+                        tab_id: resolved_tab_id,
+                        url: output.url,
+                        title: output.title,
+                        elements,
+                        truncated,
+                    },
+                )
+            }
+            Err(err) => engine_error_response(id, err),
+        }
+    }
+
+    fn handle_list_tabs(&self, id: u64) -> ResponseEnvelope {
+        let tabs = self.tabs.lock().expect("tab registry lock poisoned").list();
+        ResponseEnvelope::ok(id, ResponsePayload::Tabs { tabs })
+    }
+
+    fn handle_close_tab(&self, id: u64, tab_id: &str) -> ResponseEnvelope {
+        let removed = self
+            .tabs
+            .lock()
+            .expect("tab registry lock poisoned")
+            .close(tab_id);
+
+        match removed {
+            Some(mut entry) => {
+                if let Some(mut proc) = entry.visible_process.take() {
+                    proc.terminate();
+                }
+                ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::Closed {
+                        tab_id: entry.tab_id,
+                    },
+                )
+            }
+            None => ResponseEnvelope::error(
+                id,
+                ErrorCode::TabNotFound,
+                format!("no open tab with id '{tab_id}'"),
+            ),
+        }
+    }
+
+    fn resolve_url_or_tab(
+        &self,
+        url: Option<&str>,
+        tab_id: Option<&str>,
+    ) -> Result<(Option<String>, String), (ErrorCode, String)> {
+        if let Some(raw_url) = url {
+            let normalized =
+                validate_url(raw_url).map_err(|err| (ErrorCode::InvalidUrl, err.to_string()))?;
+            return Ok((None, normalized));
+        }
+
+        let registry = self.tabs.lock().expect("tab registry lock poisoned");
+        match registry.resolve_target(tab_id) {
+            Some((tid, url)) => Ok((Some(tid), url)),
+            None => {
+                let msg = match tab_id {
+                    Some(id) => format!("no open tab with id '{id}'"),
+                    None => "no open tabs available; pass a URL or open a tab first with `ravel open <url>`".to_owned(),
+                };
+                Err((ErrorCode::TabNotFound, msg))
+            }
+        }
+    }
+}
+
+fn engine_error_response(id: u64, err: EngineError) -> ResponseEnvelope {
+    let code = match err {
+        EngineError::Timeout(_) => ErrorCode::Timeout,
+        _ => ErrorCode::EngineError,
+    };
+    ResponseEnvelope::error(id, code, err.to_string())
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
+    match text.char_indices().nth(max_chars) {
+        Some((byte_idx, _)) => (text[..byte_idx].to_owned(), true),
+        None => (text.to_owned(), false),
+    }
+}
+
+struct BoundSocket {
+    listener: UnixListener,
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+impl Drop for BoundSocket {
+    fn drop(&mut self) {
+        if let Ok(meta) = fs::symlink_metadata(&self.path) {
+            if meta.dev() == self.dev && meta.ino() == self.ino {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
+    }
+}
+
+/// Local Unix socket server for `raveld`.
+pub struct DaemonServer {
+    bound: BoundSocket,
+    state: Arc<DaemonState>,
+    shutdown_read_fd: OwnedFd,
+    shutdown_handle: ShutdownHandle,
+    install_signals: bool,
+}
+
+impl DaemonServer {
+    /// Binds `$XDG_RUNTIME_DIR/ravel/socket` (or explicit `socket_path`) with
+    /// `0700` parent directory and `0600` socket permissions, refusing to clobber
+    /// any live `raveld` daemon.
+    pub fn bind(
+        socket_path: PathBuf,
+        config: RavelConfig,
+        engine: Arc<dyn EngineBridge>,
+        install_signals: bool,
+    ) -> Result<Self, ServerError> {
+        let parent_dir = ensure_socket_dir(&socket_path)?;
+        cleanup_stale_socket_if_dead(&socket_path)?;
+        let bound = bind_socket_0600(&parent_dir, &socket_path)?;
+        bound.listener.set_nonblocking(true)?;
+
+        let (read_fd, write_fd) = create_nonblocking_pipe()?;
+        let shutdown_handle = ShutdownHandle {
+            triggered: Arc::new(AtomicBool::new(false)),
+            write_fd: Arc::new(Mutex::new(Some(write_fd))),
+        };
+
+        let state = Arc::new(DaemonState {
+            config,
+            socket_path,
+            daemon_pid: std::process::id(),
+            engine,
+            tabs: Mutex::new(TabRegistry::new()),
+        });
+
+        Ok(Self {
+            bound,
+            state,
+            shutdown_read_fd: read_fd,
+            shutdown_handle,
+            install_signals,
+        })
+    }
+
+    /// Returns the bound Unix socket path.
+    #[must_use]
+    pub fn socket_path(&self) -> &Path {
+        &self.bound.path
+    }
+
+    /// Returns a clonable handle to trigger graceful shutdown programmatically.
+    #[must_use]
+    pub fn shutdown_handle(&self) -> ShutdownHandle {
+        self.shutdown_handle.clone()
+    }
+
+    /// Runs the accept loop until `SIGINT`, `SIGTERM`, or [`ShutdownHandle::trigger`].
+    /// Removes the Unix socket and cleans up all tracked visible child processes on exit.
+    pub fn run(self) -> Result<(), ServerError> {
+        let _signal_guard = if self.install_signals {
+            let write_raw = self
+                .shutdown_handle
+                .write_fd
+                .lock()
+                .expect("shutdown pipe lock")
+                .as_ref()
+                .map(AsRawFd::as_raw_fd)
+                .unwrap_or(-1);
+            Some(SignalGuard::install(write_raw)?)
+        } else {
+            None
+        };
+
+        let active_clients = Arc::new(AtomicUsize::new(0));
+        let listener_fd = self.bound.listener.as_raw_fd();
+        let shutdown_fd = self.shutdown_read_fd.as_raw_fd();
+
+        while !self.shutdown_handle.is_triggered() {
+            let mut fds = [
+                libc::pollfd {
+                    fd: listener_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: shutdown_fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+
+            // SAFETY: `fds` points to 2 valid `pollfd` structs.
+            let poll_rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, 250) };
+            if poll_rc < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(ServerError::Io(err));
+            }
+
+            if (fds[1].revents & libc::POLLIN) != 0 {
+                drain_pipe(shutdown_fd);
+                self.shutdown_handle
+                    .triggered
+                    .store(true, Ordering::Release);
+                break;
+            }
+
+            if (fds[0].revents & libc::POLLIN) != 0 {
+                loop {
+                    match self.bound.listener.accept() {
+                        Ok((stream, _addr)) => {
+                            let current = active_clients.fetch_add(1, Ordering::AcqRel);
+                            if current >= MAX_CONCURRENT_CLIENTS {
+                                active_clients.fetch_sub(1, Ordering::AcqRel);
+                                let _ = send_overloaded_error(stream);
+                                continue;
+                            }
+                            let state = Arc::clone(&self.state);
+                            let counter = Arc::clone(&active_clients);
+                            thread::spawn(move || {
+                                handle_client(stream, &state);
+                                counter.fetch_sub(1, Ordering::AcqRel);
+                            });
+                        }
+                        Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                        Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+            }
+        }
+
+        // Wait briefly for in-flight request threads to finish cleanly.
+        let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while active_clients.load(Ordering::Acquire) > 0
+            && std::time::Instant::now() < wait_deadline
+        {
+            thread::sleep(Duration::from_millis(15));
+        }
+
+        self.state
+            .tabs
+            .lock()
+            .expect("tab registry lock poisoned")
+            .terminate_all_visible();
+
+        // Explicit drop order: remove signal handler before closing pipe, then remove socket.
+        drop(_signal_guard);
+        drop(self.bound);
+        Ok(())
+    }
+}
+
+fn handle_client(stream: UnixStream, state: &DaemonState) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_read_timeout(Some(CLIENT_READ_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(CLIENT_WRITE_TIMEOUT));
+
+    let Ok(write_stream) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    let mut writer = BufWriter::new(write_stream);
+
+    loop {
+        match read_bounded_line(&mut reader, MAX_FRAME_BYTES) {
+            Ok(None) => break,
+            Ok(Some(line)) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let response = match serde_json::from_str::<RequestEnvelope>(trimmed) {
+                    Ok(req) => state.handle_request(req),
+                    Err(err) => ResponseEnvelope::error(
+                        0,
+                        ErrorCode::InvalidRequest,
+                        format!("malformed IPC request JSON: {err}"),
+                    ),
+                };
+                if write_ndjson_frame(&mut writer, &response, MAX_FRAME_BYTES).is_err() {
+                    break;
+                }
+            }
+            Err(FrameError::TooLarge { limit }) => {
+                let resp = ResponseEnvelope::error(
+                    0,
+                    ErrorCode::FrameTooLarge,
+                    format!("request exceeded maximum frame size of {limit} bytes"),
+                );
+                let _ = write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES);
+                break;
+            }
+            Err(FrameError::InvalidUtf8(err)) => {
+                let resp = ResponseEnvelope::error(
+                    0,
+                    ErrorCode::InvalidRequest,
+                    format!("request is not valid UTF-8: {err}"),
+                );
+                let _ = write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES);
+                break;
+            }
+            Err(FrameError::Io(_)) | Err(FrameError::Json(_)) => break,
+        }
+    }
+}
+
+fn send_overloaded_error(stream: UnixStream) -> Result<(), FrameError> {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+    let mut writer = BufWriter::new(stream);
+    let resp = ResponseEnvelope::error(
+        0,
+        ErrorCode::Internal,
+        "raveld busy: too many concurrent local IPC clients",
+    );
+    write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES)
+}
+
+fn cleanup_stale_socket_if_dead(socket_path: &Path) -> Result<(), ServerError> {
+    let meta = match fs::symlink_metadata(socket_path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(ServerError::Io(err)),
+    };
+
+    if meta.file_type().is_symlink() || !meta.file_type().is_socket() {
+        return Err(ServerError::NotASocket(socket_path.to_path_buf()));
+    }
+
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    let expected_uid = unsafe { libc::geteuid() };
+    if meta.uid() != expected_uid {
+        return Err(ServerError::Path(PathError::InsecureSocketPath {
+            path: socket_path.to_path_buf(),
+            reason: format!(
+                "existing socket is owned by uid {}, expected {}",
+                meta.uid(),
+                expected_uid
+            ),
+        }));
+    }
+
+    // Probe the existing socket: NEVER clobber a live daemon.
+    match UnixStream::connect(socket_path) {
+        Ok(stream) => {
+            let _ = stream.set_read_timeout(Some(STALE_PROBE_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(STALE_PROBE_TIMEOUT));
+            Err(ServerError::AlreadyRunning(socket_path.to_path_buf()))
+        }
+        Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
+            fs::remove_file(socket_path)?;
+            Ok(())
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(ServerError::Bind {
+            path: socket_path.to_path_buf(),
+            source: err,
+        }),
+    }
+}
+
+fn bind_socket_0600(parent_dir: &Path, socket_path: &Path) -> Result<BoundSocket, ServerError> {
+    let nonce = TMP_SOCKET_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent_dir.join(format!(".socket.{}.{nonce}", std::process::id()));
+    let _ = fs::remove_file(&tmp_path);
+
+    let listener = UnixListener::bind(&tmp_path).map_err(|source| ServerError::Bind {
+        path: tmp_path.clone(),
+        source,
+    })?;
+
+    if let Err(err) = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(SOCKET_FILE_MODE)) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ServerError::Bind {
+            path: tmp_path,
+            source: err,
+        });
+    }
+
+    match fs::hard_link(&tmp_path, socket_path) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp_path);
+        }
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ServerError::AlreadyRunning(socket_path.to_path_buf()));
+        }
+        Err(err) => {
+            // Fallback for filesystems that disallow hard-linking Unix sockets
+            // (parent_dir is already 0700 and tmp_path is already 0600).
+            if let Err(rename_err) = fs::rename(&tmp_path, socket_path) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(ServerError::Bind {
+                    path: socket_path.to_path_buf(),
+                    source: if err.kind() == ErrorKind::Unsupported {
+                        rename_err
+                    } else {
+                        err
+                    },
+                });
+            }
+        }
+    }
+
+    verify_socket_file(socket_path)?;
+    let meta = fs::symlink_metadata(socket_path)?;
+
+    Ok(BoundSocket {
+        listener,
+        path: socket_path.to_path_buf(),
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+fn create_nonblocking_pipe() -> Result<(OwnedFd, OwnedFd), io::Error> {
+    let mut fds: [RawFd; 2] = [-1, -1];
+    // SAFETY: `fds` is a valid 2-element array for `pipe2`.
+    let rc = unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `pipe2` returned 0, so both descriptors are valid and uniquely owned.
+    let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    Ok((read_fd, write_fd))
+}
+
+fn drain_pipe(fd: RawFd) {
+    let mut buf = [0u8; 64];
+    loop {
+        // SAFETY: reading from our own non-blocking pipe fd into stack buffer.
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast::<libc::c_void>(), buf.len()) };
+        if n <= 0 {
+            break;
+        }
+    }
+}
+
+extern "C" fn handle_termination_signal(_sig: libc::c_int) {
+    let fd = SIGNAL_PIPE_WRITE_FD.load(Ordering::Acquire);
+    if fd >= 0 {
+        let byte: u8 = 1;
+        // SAFETY: `write` is async-signal-safe per POSIX.
+        unsafe {
+            libc::write(fd, (&raw const byte).cast::<libc::c_void>(), 1);
+        }
+    }
+}
+
+struct SignalGuard;
+
+impl SignalGuard {
+    fn install(write_fd: RawFd) -> Result<Self, io::Error> {
+        SIGNAL_PIPE_WRITE_FD.store(write_fd, Ordering::Release);
+        for sig in [libc::SIGINT, libc::SIGTERM] {
+            // SAFETY: installing a valid async-signal-safe handler with zeroed sa_mask.
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = handle_termination_signal as *const () as usize;
+                sa.sa_flags = libc::SA_RESTART;
+                libc::sigemptyset(&raw mut sa.sa_mask);
+                if libc::sigaction(sig, &raw const sa, std::ptr::null_mut()) != 0 {
+                    SIGNAL_PIPE_WRITE_FD.store(-1, Ordering::Release);
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(Self)
+    }
+}
+
+impl Drop for SignalGuard {
+    fn drop(&mut self) {
+        SIGNAL_PIPE_WRITE_FD.store(-1, Ordering::Release);
+        for sig in [libc::SIGINT, libc::SIGTERM] {
+            // SAFETY: restoring default signal disposition.
+            unsafe {
+                let mut sa: libc::sigaction = std::mem::zeroed();
+                sa.sa_sigaction = libc::SIG_DFL;
+                libc::sigemptyset(&raw mut sa.sa_mask);
+                let _ = libc::sigaction(sig, &raw const sa, std::ptr::null_mut());
+            }
+        }
+    }
+}

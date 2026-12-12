@@ -6,7 +6,9 @@ fn main() -> ExitCode {
     let args = DaemonArgs::parse();
     match run(args) {
         Ok(output) => {
-            println!("{output}");
+            if !output.is_empty() {
+                println!("{output}");
+            }
             ExitCode::SUCCESS
         }
         Err(err) => {

@@ -1,9 +1,16 @@
-use clap::Parser;
+pub mod engine;
+pub mod server;
+
+use clap::{Parser, Subcommand};
+use engine::{ShellEngineBridge, DEFAULT_ENGINE_TIMEOUT};
 use ravel_ipc::{
     resolve_config_path, resolve_socket_path, ConfigError, ConfigSource, LoadedConfig, PathError,
     RavelConfig,
 };
+use server::{DaemonServer, ServerError};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
 use thiserror::Error;
 
 /// Command-line interface for the Ravel core daemon (`raveld`).
@@ -15,8 +22,25 @@ use thiserror::Error;
 )]
 pub struct DaemonArgs {
     /// Override path to `config.toml` (defaults to ~/.config/ravel/config.toml).
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, global = true, value_name = "PATH")]
     pub config: Option<PathBuf>,
+
+    /// Override path to the local Unix socket (defaults to $XDG_RUNTIME_DIR/ravel/socket).
+    #[arg(long, global = true, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+
+    /// Override path to the `ravel-shell` binary.
+    #[arg(long, global = true, value_name = "PATH")]
+    pub shell_bin: Option<PathBuf>,
+
+    /// One-off opt-in to enable the local automation Unix socket for this run
+    /// even when `automation.enabled = false` in config.toml.
+    #[arg(long, global = true)]
+    pub enable_automation: bool,
+
+    /// Subprocess timeout in seconds for headless `ravel-shell` operations.
+    #[arg(long, global = true, value_name = "SECONDS")]
+    pub engine_timeout_secs: Option<u64>,
 
     /// Load and validate configuration, print a summary, and exit.
     #[arg(long, conflicts_with = "print_socket_path")]
@@ -25,6 +49,16 @@ pub struct DaemonArgs {
     /// Print the resolved local Unix socket path ($XDG_RUNTIME_DIR/ravel/socket) and exit.
     #[arg(long, conflicts_with = "check_config")]
     pub print_socket_path: bool,
+
+    #[command(subcommand)]
+    pub command: Option<DaemonCommand>,
+}
+
+/// Optional subcommands for `raveld` (running without a subcommand defaults to `run`).
+#[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
+pub enum DaemonCommand {
+    /// Start the `raveld` daemon and bind the local Unix socket when automation is enabled.
+    Run,
 }
 
 /// Errors returned by `raveld` startup or one-shot inspection commands.
@@ -34,6 +68,8 @@ pub enum DaemonError {
     Path(#[from] PathError),
     #[error(transparent)]
     Config(#[from] ConfigError),
+    #[error(transparent)]
+    Server(#[from] ServerError),
 }
 
 /// Loads configuration from an explicit override or the default XDG config path.
@@ -45,39 +81,60 @@ pub fn load_config(override_path: Option<PathBuf>) -> Result<LoadedConfig, Daemo
     Ok(RavelConfig::load_from_path(&path)?)
 }
 
-/// Executes `raveld` according to parsed [`DaemonArgs`] and returns output text.
+/// Executes `raveld` according to parsed [`DaemonArgs`] and returns status output text.
 pub fn run(args: DaemonArgs) -> Result<String, DaemonError> {
     if args.print_socket_path {
-        let socket_path = resolve_socket_path()?;
+        let socket_path = match args.socket {
+            Some(path) => path,
+            None => resolve_socket_path()?,
+        };
         return Ok(socket_path.display().to_string());
     }
 
     let loaded = load_config(args.config)?;
 
     if args.check_config {
-        let socket_display = match resolve_socket_path() {
-            Ok(path) => path.display().to_string(),
-            Err(_) => "<unset: XDG_RUNTIME_DIR not set>".to_owned(),
+        let socket_display = match args.socket.or_else(|| resolve_socket_path().ok()) {
+            Some(path) => path.display().to_string(),
+            None => "<unset: XDG_RUNTIME_DIR not set or invalid>".to_owned(),
         };
         return Ok(format_config_summary(&loaded, &socket_display));
     }
 
-    let socket_note = if loaded.config.automation.enabled {
-        let socket_path = resolve_socket_path()?;
-        format!(
-            "automation enabled (socket target: {}; listener wiring lands in Phase 0)",
-            socket_path.display()
-        )
-    } else {
-        "automation disabled (default kill switch; no Unix socket bound)".to_owned()
+    let automation_enabled = loaded.config.automation.enabled || args.enable_automation;
+    if !automation_enabled {
+        return Ok(format!(
+            "raveld {} — local automation is disabled by default (automation.enabled = false in {}).\nNo Unix socket was created or bound.\nTo opt in, set `enabled = true` under `[automation]` in {} or start with `raveld --enable-automation`.",
+            env!("CARGO_PKG_VERSION"),
+            loaded.path.display(),
+            loaded.path.display(),
+        ));
+    }
+
+    let socket_path = match args.socket {
+        Some(path) => path,
+        None => resolve_socket_path()?,
     };
 
-    Ok(format!(
-        "raveld {} ready — workspace='{}', chrome={:?}, {}",
+    let timeout = args
+        .engine_timeout_secs
+        .map(Duration::from_secs)
+        .unwrap_or(DEFAULT_ENGINE_TIMEOUT);
+    let engine = Arc::new(ShellEngineBridge::new(args.shell_bin, timeout));
+
+    let server = DaemonServer::bind(socket_path.clone(), loaded.config, engine, true)?;
+    eprintln!(
+        "raveld {} listening on {} (pid={}, press Ctrl-C or send SIGTERM to stop)",
         env!("CARGO_PKG_VERSION"),
-        loaded.config.workspaces.default_workspace,
-        loaded.config.chrome.mode,
-        socket_note
+        server.socket_path().display(),
+        std::process::id()
+    );
+    server.run()?;
+
+    Ok(format!(
+        "raveld {} shut down cleanly (removed {})",
+        env!("CARGO_PKG_VERSION"),
+        socket_path.display()
     ))
 }
 
@@ -100,7 +157,84 @@ fn format_config_summary(loaded: &LoadedConfig, socket_display: &str) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::{
+        EngineBridge, EngineError, HeadlessCheckOutput, HeadlessReadOutput, HeadlessSnapshotOutput,
+        VisibleProcess,
+    };
+    use ravel_ipc::{
+        read_bounded_line, write_ndjson_frame, CloseTabRequest, Command, OpenRequest, ReadRequest,
+        RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult, SnapshotElement,
+        SnapshotRequest, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    };
     use std::fs;
+    use std::io::{BufReader, BufWriter};
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    use std::thread;
+
+    struct FakeEngine;
+
+    impl EngineBridge for FakeEngine {
+        fn headless_check(&self, url: &str) -> Result<HeadlessCheckOutput, EngineError> {
+            Ok(HeadlessCheckOutput {
+                url: url.to_owned(),
+                title: "Fake Title".to_owned(),
+                text: "Hello".to_owned(),
+            })
+        }
+
+        fn headless_read(&self, url: &str) -> Result<HeadlessReadOutput, EngineError> {
+            Ok(HeadlessReadOutput {
+                url: url.to_owned(),
+                title: "Fake Doc".to_owned(),
+                markdown: "# Fake Doc\n\nBody text.".to_owned(),
+            })
+        }
+
+        fn headless_snapshot(&self, url: &str) -> Result<HeadlessSnapshotOutput, EngineError> {
+            Ok(HeadlessSnapshotOutput {
+                url: url.to_owned(),
+                title: "Fake Snap".to_owned(),
+                elements: vec![
+                    SnapshotElement {
+                        ref_id: "@e1".to_owned(),
+                        role: "button".to_owned(),
+                        tag: "button".to_owned(),
+                        name: "Go".to_owned(),
+                        href: None,
+                        value: None,
+                        interactive: true,
+                    },
+                    SnapshotElement {
+                        ref_id: "@e2".to_owned(),
+                        role: "heading".to_owned(),
+                        tag: "h1".to_owned(),
+                        name: "Title".to_owned(),
+                        href: None,
+                        value: None,
+                        interactive: false,
+                    },
+                ],
+            })
+        }
+
+        fn spawn_visible(&self, _url: &str) -> Result<VisibleProcess, EngineError> {
+            Err(EngineError::Execution(
+                "visible spawn not used in FakeEngine".to_owned(),
+            ))
+        }
+    }
+
+    fn send_ipc(socket: &std::path::Path, req: &RequestEnvelope) -> ResponseEnvelope {
+        let stream = UnixStream::connect(socket).expect("connect to daemon socket");
+        let mut writer = BufWriter::new(stream.try_clone().expect("clone stream"));
+        let mut reader = BufReader::new(stream);
+        write_ndjson_frame(&mut writer, req, MAX_FRAME_BYTES).expect("write request");
+        let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
+            .expect("read response")
+            .expect("non-empty response");
+        serde_json::from_str(&line).expect("parse response")
+    }
 
     #[test]
     fn parses_cli_flags() {
@@ -112,6 +246,37 @@ mod tests {
             DaemonArgs::try_parse_from(["raveld", "--print-socket-path"]).expect("parse socket");
         assert!(socket.print_socket_path);
         assert!(!socket.check_config);
+
+        let run_cmd = DaemonArgs::try_parse_from(["raveld", "run", "--enable-automation"])
+            .expect("parse run");
+        assert_eq!(run_cmd.command, Some(DaemonCommand::Run));
+        assert!(run_cmd.enable_automation);
+    }
+
+    #[test]
+    fn kill_switch_prevents_binding_socket_when_automation_disabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_cfg = dir.path().join("config.toml");
+        let socket_path = dir.path().join("ravel").join("socket");
+
+        let output = run(DaemonArgs {
+            config: Some(missing_cfg),
+            socket: Some(socket_path.clone()),
+            shell_bin: None,
+            enable_automation: false,
+            engine_timeout_secs: None,
+            check_config: false,
+            print_socket_path: false,
+            command: Some(DaemonCommand::Run),
+        })
+        .expect("should exit cleanly with kill switch message");
+
+        assert!(output.contains("automation.enabled = false"));
+        assert!(!socket_path.exists(), "socket must not be created");
+        assert!(
+            !socket_path.parent().unwrap().exists(),
+            "socket directory must not be created when disabled"
+        );
     }
 
     #[test]
@@ -121,8 +286,13 @@ mod tests {
 
         let output = run(DaemonArgs {
             config: Some(missing),
+            socket: None,
+            shell_bin: None,
+            enable_automation: false,
+            engine_timeout_secs: None,
             check_config: true,
             print_socket_path: false,
+            command: None,
         })
         .expect("check-config should succeed on missing file");
 
@@ -149,8 +319,13 @@ mod tests {
 
         let output = run(DaemonArgs {
             config: Some(path),
+            socket: None,
+            shell_bin: None,
+            enable_automation: false,
+            engine_timeout_secs: None,
             check_config: true,
             print_socket_path: false,
+            command: None,
         })
         .expect("check-config should parse custom file");
 
@@ -167,11 +342,194 @@ mod tests {
 
         let err = run(DaemonArgs {
             config: Some(path),
+            socket: None,
+            shell_bin: None,
+            enable_automation: false,
+            engine_timeout_secs: None,
             check_config: true,
             print_socket_path: false,
+            command: None,
         })
         .expect_err("invalid TOML must fail");
 
         assert!(matches!(err, DaemonError::Config(ConfigError::Parse(_))));
+    }
+
+    #[test]
+    fn socket_server_enforces_permissions_and_handles_tabs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket_path = dir.path().join("ravel").join("socket");
+
+        let server = DaemonServer::bind(
+            socket_path.clone(),
+            RavelConfig::default(),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind server");
+        let shutdown = server.shutdown_handle();
+
+        // Verify strict 0700 parent dir and 0600 socket permissions.
+        let dir_meta = fs::symlink_metadata(socket_path.parent().unwrap()).expect("stat dir");
+        assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        let sock_meta = fs::symlink_metadata(&socket_path).expect("stat socket");
+        assert_eq!(sock_meta.permissions().mode() & 0o777, 0o600);
+
+        // Verify binding a second server refuses to clobber the live daemon.
+        let dup_err = DaemonServer::bind(
+            socket_path.clone(),
+            RavelConfig::default(),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .err()
+        .expect("second bind must fail while first daemon is live");
+        assert!(matches!(dup_err, ServerError::AlreadyRunning(_)));
+
+        let handle = thread::spawn(move || server.run().expect("server run"));
+
+        // Ping
+        let pong = send_ipc(&socket_path, &RequestEnvelope::new(1, Command::Ping));
+        assert!(matches!(
+            pong.result,
+            ResponseResult::Ok {
+                payload: ResponsePayload::Pong {
+                    ok: true,
+                    active_tabs: 0,
+                    ..
+                }
+            }
+        ));
+
+        // Open -> ListTabs -> Read -> Snapshot -> CloseTab
+        let opened = send_ipc(
+            &socket_path,
+            &RequestEnvelope::new(
+                2,
+                Command::Open(OpenRequest {
+                    url: "https://example.com".to_owned(),
+                    mode: TabMode::Offscreen,
+                    workspace: None,
+                }),
+            ),
+        );
+        let tab_id = match opened.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Opened { tab_id, .. },
+            } => tab_id,
+            other => panic!("unexpected open response: {other:?}"),
+        };
+        assert_eq!(tab_id, "tab_1");
+
+        let read = send_ipc(
+            &socket_path,
+            &RequestEnvelope::new(
+                3,
+                Command::Read(ReadRequest {
+                    tab_id: Some(tab_id.clone()),
+                    url: None,
+                    max_chars: Some(10),
+                    ..Default::default()
+                }),
+            ),
+        );
+        match read.result {
+            ResponseResult::Ok {
+                payload:
+                    ResponsePayload::Read {
+                        markdown,
+                        truncated,
+                        ..
+                    },
+            } => {
+                assert_eq!(markdown.chars().count(), 10);
+                assert!(truncated);
+            }
+            other => panic!("unexpected read response: {other:?}"),
+        }
+
+        let snap = send_ipc(
+            &socket_path,
+            &RequestEnvelope::new(
+                4,
+                Command::Snapshot(SnapshotRequest {
+                    tab_id: Some(tab_id.clone()),
+                    url: None,
+                    max_elements: None,
+                    interactive_only: true,
+                }),
+            ),
+        );
+        match snap.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Snapshot { elements, .. },
+            } => {
+                assert_eq!(elements.len(), 1);
+                assert_eq!(elements[0].ref_id, "@e1");
+            }
+            other => panic!("unexpected snapshot response: {other:?}"),
+        }
+
+        // Protocol version mismatch
+        let mismatch = send_ipc(
+            &socket_path,
+            &RequestEnvelope {
+                version: PROTOCOL_VERSION + 99,
+                id: 5,
+                command: Command::Ping,
+            },
+        );
+        assert!(matches!(
+            mismatch.result,
+            ResponseResult::Error {
+                code: ravel_ipc::ErrorCode::ProtocolMismatch,
+                ..
+            }
+        ));
+
+        let closed = send_ipc(
+            &socket_path,
+            &RequestEnvelope::new(
+                6,
+                Command::CloseTab(CloseTabRequest {
+                    tab_id: tab_id.clone(),
+                }),
+            ),
+        );
+        assert!(matches!(
+            closed.result,
+            ResponseResult::Ok {
+                payload: ResponsePayload::Closed { .. }
+            }
+        ));
+
+        shutdown.trigger();
+        handle.join().expect("server thread joined");
+        assert!(!socket_path.exists(), "socket must be removed on shutdown");
+    }
+
+    #[test]
+    fn cleans_up_stale_dead_socket_before_binding() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ravel_dir = dir.path().join("ravel");
+        fs::create_dir_all(&ravel_dir).expect("mkdir");
+        fs::set_permissions(&ravel_dir, fs::Permissions::from_mode(0o700)).expect("chmod");
+        let socket_path = ravel_dir.join("socket");
+
+        // Create and drop a listener without removing its socket file (simulates crash).
+        {
+            let _stale = UnixListener::bind(&socket_path).expect("bind stale");
+        }
+        assert!(socket_path.exists());
+
+        let server = DaemonServer::bind(
+            socket_path.clone(),
+            RavelConfig::default(),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("should clean stale socket and bind cleanly");
+        drop(server);
+        assert!(!socket_path.exists());
     }
 }

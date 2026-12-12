@@ -27,33 +27,57 @@
 
 namespace {
 
-bool find_headless_check_arg(int argc, char* argv[], QString& outUrl)
+enum class HeadlessCliMode {
+    None,
+    Check,
+    Read,
+    Snapshot,
+};
+
+HeadlessCliMode find_headless_arg(int argc, char* argv[], QString& outUrl)
 {
-    for (int i = 1; i < argc; ++i) {
+    auto match_flag = [&](int& i, std::string_view flag, std::string_view prefix) -> bool {
         std::string_view arg(argv[i]);
-        if (arg == "--headless-check" && i + 1 < argc) {
+        if (arg == flag && i + 1 < argc) {
             outUrl = QString::fromLocal8Bit(argv[i + 1]);
             return true;
         }
-        constexpr std::string_view prefix = "--headless-check=";
         if (arg.starts_with(prefix)) {
             auto value = arg.substr(prefix.size());
             outUrl = QString::fromLocal8Bit(value.data(), static_cast<qsizetype>(value.size()));
             return true;
         }
+        return false;
+    };
+
+    for (int i = 1; i < argc; ++i) {
+        if (match_flag(i, "--headless-check", "--headless-check="))
+            return HeadlessCliMode::Check;
+        if (match_flag(i, "--headless-read", "--headless-read="))
+            return HeadlessCliMode::Read;
+        if (match_flag(i, "--headless-snapshot", "--headless-snapshot="))
+            return HeadlessCliMode::Snapshot;
     }
-    return false;
+    return HeadlessCliMode::None;
 }
 
 }
 
 int main(int argc, char* argv[])
 {
-    // Offscreen headless worker mode never creates a QGuiApplication or QQuickWindow,
-    // ensuring it cannot steal focus or require a display server.
+    // Offscreen headless worker modes never create a QGuiApplication or QQuickWindow,
+    // ensuring they cannot steal focus or require a display server.
     QString headlessUrl;
-    if (find_headless_check_arg(argc, argv, headlessUrl))
+    switch (find_headless_arg(argc, argv, headlessUrl)) {
+    case HeadlessCliMode::Check:
         return Ravel::run_headless_check(argc > 0 ? argv[0] : "ravel-shell", headlessUrl);
+    case HeadlessCliMode::Read:
+        return Ravel::run_headless_read(argc > 0 ? argv[0] : "ravel-shell", headlessUrl);
+    case HeadlessCliMode::Snapshot:
+        return Ravel::run_headless_snapshot(argc > 0 ? argv[0] : "ravel-shell", headlessUrl);
+    case HeadlessCliMode::None:
+        break;
+    }
 
     QGuiApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("Ravel"));
@@ -79,6 +103,14 @@ int main(int argc, char* argv[])
         QStringLiteral("headless-check"),
         QStringLiteral("Load <url> in an offscreen HeadlessWebView without creating a window and print JSON."),
         QStringLiteral("url"));
+    const QCommandLineOption headlessReadOption(
+        QStringLiteral("headless-read"),
+        QStringLiteral("Load <url> in an offscreen HeadlessWebView and print extracted Markdown as JSON."),
+        QStringLiteral("url"));
+    const QCommandLineOption headlessSnapshotOption(
+        QStringLiteral("headless-snapshot"),
+        QStringLiteral("Load <url> in an offscreen HeadlessWebView and print interactive/landmark DOM elements as JSON."),
+        QStringLiteral("url"));
     const QCommandLineOption printGraphicsInfoOption(
         QStringLiteral("print-graphics-info"),
         QStringLiteral("Print Wayland dma-buf, Vulkan GPU, and VA-API hardware video diagnostics and exit cleanly."));
@@ -86,6 +118,8 @@ int main(int argc, char* argv[])
     parser.addOption(smokeTestOption);
     parser.addOption(renderCheckOption);
     parser.addOption(headlessCheckOption);
+    parser.addOption(headlessReadOption);
+    parser.addOption(headlessSnapshotOption);
     parser.addOption(printGraphicsInfoOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
     parser.process(app);
