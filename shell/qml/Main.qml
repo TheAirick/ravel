@@ -210,9 +210,13 @@ Window {
                     enabled: root.canvasAnimating && !root.isZeroChrome && Motion.scale > 0
                     NumberAnimation {
                         id: webCanvasXAnim
-                        duration: root.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand
+                        duration: chromeHost && chromeHost.canvasAnimDuration !== undefined
+                            ? Number(chromeHost.canvasAnimDuration)
+                            : (root.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand)
                         easing.type: Easing.BezierSpline
-                        easing.bezierCurve: root.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve
+                        easing.bezierCurve: chromeHost && chromeHost.canvasAnimCurve !== undefined
+                            ? chromeHost.canvasAnimCurve
+                            : (root.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve)
                         onRunningChanged: {
                             if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
                                 chromeHost.notifyCanvasAnimationSettled()
@@ -224,9 +228,13 @@ Window {
                     enabled: root.canvasAnimating && !root.isZeroChrome && Motion.scale > 0
                     NumberAnimation {
                         id: webCanvasWidthAnim
-                        duration: root.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand
+                        duration: chromeHost && chromeHost.canvasAnimDuration !== undefined
+                            ? Number(chromeHost.canvasAnimDuration)
+                            : (root.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand)
                         easing.type: Easing.BezierSpline
-                        easing.bezierCurve: root.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve
+                        easing.bezierCurve: chromeHost && chromeHost.canvasAnimCurve !== undefined
+                            ? chromeHost.canvasAnimCurve
+                            : (root.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve)
                         onRunningChanged: {
                             if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
                                 chromeHost.notifyCanvasAnimationSettled()

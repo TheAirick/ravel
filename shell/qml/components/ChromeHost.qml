@@ -54,6 +54,12 @@ Item {
     readonly property real canvasTargetHeight: Math.max(2, host.height - 2 * effectiveInset)
     readonly property bool canvasRimVisible: !isZeroChrome && !isFullscreen
     readonly property bool canvasHasOpenOverlay: sidebarHasOpenOverlay || zeroChromeBarOpen
+    readonly property int canvasAnimDuration: lastSidebarTransition === 1 ? Motion.sidebarCollapse : Motion.sidebarExpand
+    readonly property var canvasAnimCurve: lastSidebarTransition === 1 ? Motion.easeInOutCurve : Motion.easeOutCurve
+    readonly property real liveCanvasX: host.webCanvas ? host.webCanvas.x : host.canvasTargetX
+    readonly property real liveCanvasRight: host.webCanvas
+        ? (host.webCanvas.x + host.webCanvas.width)
+        : (host.canvasTargetX + host.canvasTargetWidth)
 
     readonly property Item sidebarItem: sidebarLoader.item
     readonly property bool sidebarUrlBarFocused: sidebarItem ? Boolean(sidebarItem.urlBarFocused) : false
@@ -69,20 +75,19 @@ Item {
             return
         var sidebarAnimsRunning = sidebarXAnim.running || sidebarYAnim.running
             || sidebarHAnim.running || peekCardFadeAnim.running || peekShadowFadeAnim.running
-        if (!sidebarAnimsRunning) {
+        var anyCanvasRunning = host.externalCanvasAnimating
+        if (!sidebarAnimsRunning && !anyCanvasRunning) {
             if (!host.sidebarPeeking && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01))
                 host.peekSurfaceVisible = false
             host.dockedAnimating = false
             host.peekAnimating = false
             host.pinFromPeekAnimating = false
-        }
-        if (!host.externalCanvasAnimating) {
             host.canvasAnimating = false
-            if (!host.sidebarPeeking && !sidebarAnimsRunning
-                && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01)) {
+        } else if (!sidebarAnimsRunning && !host.canvasAnimating) {
+            if (!host.sidebarPeeking && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01))
                 host.peekSurfaceVisible = false
-                host.pinFromPeekAnimating = false
-            }
+            host.peekAnimating = false
+            host.pinFromPeekAnimating = false
         }
     }
 
@@ -375,301 +380,316 @@ Item {
         }
     }
 
-    // Single Mac-Ardia sidebar container transitioning cleanly between docked mode and
-    // floating frosted-glass hover-peek overlay card (§1.5, §5.2). Always stacked above webCanvas (z: 25).
+    // Docked slide clip host: while docked or animating docked collapse/expand, strictly clips
+    // the sidebar to the canvas-excluded sidebar lane so sidebar chrome can NEVER spill over webCanvas.
+    // Unclipped full-window while floating in peek or pin-from-peek so FrostedBackdrop + SoftShadow
+    // composite cleanly above webCanvas (§1.5, §5.2).
     Item {
-        id: sidebarContainer
-        objectName: "sidebarContainer"
+        id: sidebarClipHost
+        objectName: "sidebarClipHost"
         z: 25
+        x: (!sidebarContainer.isFloatingPeek && host.isRightSidebar) ? host.liveCanvasRight : 0
+        y: 0
+        width: {
+            if (sidebarContainer.isFloatingPeek)
+                return host.width
+            if (host.isRightSidebar)
+                return Math.max(0, host.width - host.liveCanvasRight)
+            return Math.max(0, host.liveCanvasX)
+        }
+        height: host.height
+        clip: !sidebarContainer.isFloatingPeek && (host.dockedAnimating || host.sidebarCollapsed)
 
-        readonly property bool isFloatingPeek: !host.isZeroChrome && host.peekSurfaceVisible
-        readonly property bool usePeekGeometry: !host.isZeroChrome && host.sidebarCollapsed && host.peekSurfaceVisible
-        readonly property int peekInset: Theme.canvasInset
-        readonly property int activeAnimDuration: {
-            if (host.lastSidebarTransition === 1)
-                return Motion.sidebarCollapse
-            if (host.lastSidebarTransition === 3)
-                return Motion.peekIn
-            if (host.lastSidebarTransition === 4)
-                return Motion.peekOut
-            return Motion.sidebarExpand
-        }
-        readonly property var activeAnimCurve: {
-            if (host.lastSidebarTransition === 1)
-                return Motion.easeInOutCurve
-            if (host.lastSidebarTransition === 4)
-                return Motion.easeInCurve
-            return Motion.easeOutCurve
-        }
-
-        width: host.sidebarWidth
-        y: usePeekGeometry ? peekInset : 0
-        height: usePeekGeometry
-            ? Math.max(2, host.height - 2 * peekInset)
-            : host.height
-        x: {
-            if (!host.sidebarCollapsed)
-                return host.isRightSidebar ? (host.width - width) : 0
-            if (host.sidebarPeeking)
-                return host.isRightSidebar ? (host.width - width - peekInset) : peekInset
-            if (host.peekSurfaceVisible)
-                return host.isRightSidebar ? (host.width + 12) : (-width - 12)
-            return host.isRightSidebar ? host.width : (-width)
-        }
-        opacity: {
-            if (!host.sidebarCollapsed || host.sidebarPeeking)
-                return 1.0
-            return host.peekSurfaceVisible ? 0.0 : 0.6
-        }
-        visible: !host.isZeroChrome
-            && (!host.sidebarCollapsed || host.sidebarPeeking || host.dockedAnimating || host.peekAnimating || sidebarXAnim.running)
-
-        Behavior on x {
-            enabled: (host.dockedAnimating || host.peekAnimating) && !host.sidebarResizing && !host.isZeroChrome && Motion.scale > 0
-            NumberAnimation {
-                id: sidebarXAnim
-                duration: sidebarContainer.activeAnimDuration
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: sidebarContainer.activeAnimCurve
-                onRunningChanged: {
-                    if (!running)
-                        Qt.callLater(host.settleAnimationsIfIdle)
-                }
-            }
-        }
-
-        Behavior on y {
-            enabled: host.pinFromPeekAnimating && Motion.scale > 0
-            NumberAnimation {
-                id: sidebarYAnim
-                duration: Motion.sidebarExpand
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-                onRunningChanged: {
-                    if (!running)
-                        Qt.callLater(host.settleAnimationsIfIdle)
-                }
-            }
-        }
-
-        Behavior on height {
-            enabled: host.pinFromPeekAnimating && Motion.scale > 0
-            NumberAnimation {
-                id: sidebarHAnim
-                duration: Motion.sidebarExpand
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-                onRunningChanged: {
-                    if (!running)
-                        Qt.callLater(host.settleAnimationsIfIdle)
-                }
-            }
-        }
-
-        Behavior on opacity {
-            enabled: (host.dockedAnimating || host.peekAnimating) && !host.isZeroChrome && Motion.scale > 0
-            OpacityAnimator {
-                duration: sidebarContainer.activeAnimDuration
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: sidebarContainer.activeAnimCurve
-            }
-        }
-
-        // Subtle layered drop shadow for floating peek card (§1.5, 0 12 32 black α0.45 feel, zero FBO).
-        // Cross-fades out smoothly during pin-from-peek; bound to sidebarCollapsed so clearing
-        // pinFromPeekAnimating on landing never snaps opacity back to 1.0.
+        // Single Mac-Ardia sidebar container transitioning cleanly between docked mode and
+        // floating frosted-glass hover-peek overlay card (§1.5, §5.2).
         Item {
-            id: peekShadow
-            objectName: "sidebarPeekShadow"
-            anchors.fill: parent
-            visible: sidebarContainer.isFloatingPeek
-            opacity: host.sidebarCollapsed ? 1.0 : 0.0
-            z: -2
+            id: sidebarContainer
+            objectName: "sidebarContainer"
+            z: 25
 
-            Behavior on opacity {
-                enabled: host.pinFromPeekAnimating && Motion.scale > 0
-                NumberAnimation {
-                    id: peekShadowFadeAnim
-                    duration: Motion.sidebarExpand
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
-                    onRunningChanged: {
-                        if (!running)
-                            Qt.callLater(host.settleAnimationsIfIdle)
-                    }
-                }
+            readonly property bool isFloatingPeek: !host.isZeroChrome && host.peekSurfaceVisible
+            readonly property bool usePeekGeometry: !host.isZeroChrome && host.sidebarCollapsed && host.peekSurfaceVisible
+            readonly property int peekInset: Theme.canvasInset
+            readonly property int activeAnimDuration: {
+                if (host.lastSidebarTransition === 1)
+                    return Motion.sidebarCollapse
+                if (host.lastSidebarTransition === 3)
+                    return Motion.peekIn
+                if (host.lastSidebarTransition === 4)
+                    return Motion.peekOut
+                return Motion.sidebarExpand
             }
-
-            Rectangle {
-                x: -10
-                y: 4
-                width: parent.width + 20
-                height: parent.height + 20
-                radius: Theme.radiusControl + 8
-                color: Qt.rgba(0, 0, 0, 0.14)
-            }
-            Rectangle {
-                x: -5
-                y: 3
-                width: parent.width + 10
-                height: parent.height + 10
-                radius: Theme.radiusControl + 4
-                color: Qt.rgba(0, 0, 0, 0.20)
-            }
-            Rectangle {
-                x: -1
-                y: 1
-                width: parent.width + 2
-                height: parent.height + 3
-                radius: Theme.radiusControl + 1
-                color: Qt.rgba(0, 0, 0, 0.25)
-            }
-        }
-
-        // Floating GPU frosted-glass peek card surface + 1 px hairline rim (§1.5, §2.11).
-        // Bound to sidebarCollapsed so cross-fading 1.0 -> 0.0 over Motion.sidebarExpand during
-        // pin-from-peek lands cleanly at 0.0 before peekSurfaceVisible turns off (zero flicker).
-        Item {
-            id: sidebarPeekCard
-            objectName: "sidebarPeekCard"
-            anchors.fill: parent
-            visible: sidebarContainer.isFloatingPeek
-            opacity: host.sidebarCollapsed ? 1.0 : 0.0
-            z: -1
-
-            Behavior on opacity {
-                enabled: host.pinFromPeekAnimating && Motion.scale > 0
-                NumberAnimation {
-                    id: peekCardFadeAnim
-                    duration: Motion.sidebarExpand
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
-                    onRunningChanged: {
-                        if (!running)
-                            Qt.callLater(host.settleAnimationsIfIdle)
-                    }
-                }
+            readonly property var activeAnimCurve: {
+                if (host.lastSidebarTransition === 1)
+                    return Motion.easeInOutCurve
+                if (host.lastSidebarTransition === 4)
+                    return Motion.easeInCurve
+                return Motion.easeOutCurve
             }
 
-            FrostedBackdrop {
-                id: frostedBackdrop
-                objectName: "frostedBackdrop"
-                anchors.fill: parent
-                sourceItem: (host.targetWindow && host.targetWindow.canvasBackdropSource)
-                    ? host.targetWindow.canvasBackdropSource
-                    : host.webCanvas
-                active: sidebarContainer.isFloatingPeek
-                sourceOffsetX: (host.targetWindow && host.targetWindow.canvasBackdropSource)
-                    ? sidebarContainer.x
-                    : (host.webCanvas ? (sidebarContainer.x - host.webCanvas.x) : 0)
-                sourceOffsetY: (host.targetWindow && host.targetWindow.canvasBackdropSource)
-                    ? sidebarContainer.y
-                    : (host.webCanvas ? (sidebarContainer.y - host.webCanvas.y) : 0)
-                radius: Theme.radiusControl
-                borderWidth: Theme.borderWidth
-            }
-        }
-
-        // Passive pointer hover tracker over the floating peek card (never steals child input)
-        HoverHandler {
-            id: sidebarPeekHover
-            enabled: !host.isZeroChrome && host.sidebarCollapsed && host.sidebarPeeking
-            onHoveredChanged: {
-                if (hovered)
-                    sidebarPeekCloseTimer.stop()
-                else
-                    host.scheduleSidebarPeekDismiss()
-            }
-        }
-
-        // Tier-2 overridable Sidebar slot (resolved via ChromeResolver; unloaded in Zero-Chrome mode)
-        Loader {
-            id: sidebarLoader
-            objectName: "sidebarLoader"
-            anchors.fill: parent
-            active: !host.isZeroChrome
-            asynchronous: false
-            source: Chrome.resolveComponent("Sidebar")
-
-            onLoaded: {
-                if (!item)
-                    return
-                item.objectName = "sidebar"
-            }
-
-            Binding {
-                target: sidebarLoader.item
-                property: "tabManager"
-                value: host.tabManager
-                when: sidebarLoader.item !== null
-            }
-            Binding {
-                target: sidebarLoader.item
-                property: "targetWindow"
-                value: host.targetWindow
-                when: sidebarLoader.item !== null
-            }
-            Binding {
-                target: sidebarLoader.item
-                property: "collapsed"
-                value: host.sidebarCollapsed
-                when: sidebarLoader.item !== null
-            }
-            Binding {
-                target: sidebarLoader.item
-                property: "peekMode"
-                value: sidebarContainer.isFloatingPeek
-                when: sidebarLoader.item !== null
-            }
-            Binding {
-                target: sidebarLoader.item
-                property: "maxAllowedWidth"
-                value: Math.min(Theme.sidebarMaxWidth, Math.floor(host.width * 0.4))
-                when: sidebarLoader.item !== null
-            }
-
-            Connections {
-                target: sidebarLoader.item
-                ignoreUnknownSignals: true
-
-                function onUrlBarFocusedChanged() {
-                    if (host.sidebarUrlBarFocused)
-                        sidebarPeekCloseTimer.stop()
-                    else if (host.sidebarPeeking)
-                        host.scheduleSidebarPeekDismiss()
-                }
-                function onHasOpenOverlayChanged() {
-                    if (host.sidebarHasOpenOverlay)
-                        sidebarPeekCloseTimer.stop()
-                    else if (host.sidebarPeeking)
-                        host.scheduleSidebarPeekDismiss()
-                }
-                function onToggleCollapsed() {
-                    host.setSidebarCollapsedAnimated(!host.sidebarCollapsed)
-                }
-                function onResizeWidthRequested(newWidth) {
-                    host.sidebarWidth = newWidth
-                    RavelConfig.sidebarWidth = newWidth
-                }
-                function onResetWidthRequested() {
-                    var defW = RavelConfig.defaultSidebarWidthForDensity()
-                    host.sidebarWidth = defW
-                    RavelConfig.sidebarWidth = defW
-                }
-                function onNewTabRequested() {
-                    host.openNewTabAndFocusUrl()
-                }
-                function onFocusWebViewRequested() {
+            width: host.sidebarWidth
+            y: usePeekGeometry ? peekInset : 0
+            height: usePeekGeometry
+                ? Math.max(2, host.height - 2 * peekInset)
+                : host.height
+            x: {
+                // Floating peek & pin-from-peek animate independently above webCanvas.
+                if (isFloatingPeek) {
+                    if (!host.sidebarCollapsed)
+                        return host.isRightSidebar ? (host.width - width) : 0
                     if (host.sidebarPeeking)
-                        host.dismissSidebarPeek()
-                    if (host.tabManager)
-                        host.tabManager.focusActiveWebView()
+                        return host.isRightSidebar ? (host.width - width - peekInset) : peekInset
+                    return host.isRightSidebar ? (host.width + 12) : (-width - 12)
+                }
+                // Docked steady state and docked collapse/expand stay locked 1:1 to webCanvas's
+                // live animated edge (zero desync, zero overlap over the page).
+                if (host.isRightSidebar)
+                    return 0
+                return host.liveCanvasX - width
+            }
+            opacity: {
+                if (!host.sidebarCollapsed || host.sidebarPeeking)
+                    return 1.0
+                return host.peekSurfaceVisible ? 0.0 : 0.6
+            }
+            visible: !host.isZeroChrome
+                && (!host.sidebarCollapsed || host.sidebarPeeking || host.dockedAnimating || host.peekAnimating || sidebarXAnim.running)
+
+            Behavior on x {
+                enabled: (host.peekAnimating || host.pinFromPeekAnimating) && !host.sidebarResizing && !host.isZeroChrome && Motion.scale > 0
+                NumberAnimation {
+                    id: sidebarXAnim
+                    duration: sidebarContainer.activeAnimDuration
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: sidebarContainer.activeAnimCurve
+                    onRunningChanged: {
+                        if (!running)
+                            Qt.callLater(host.settleAnimationsIfIdle)
+                    }
+                }
+            }
+
+            Behavior on y {
+                enabled: host.pinFromPeekAnimating && Motion.scale > 0
+                NumberAnimation {
+                    id: sidebarYAnim
+                    duration: Motion.sidebarExpand
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                    onRunningChanged: {
+                        if (!running)
+                            Qt.callLater(host.settleAnimationsIfIdle)
+                    }
+                }
+            }
+
+            Behavior on height {
+                enabled: host.pinFromPeekAnimating && Motion.scale > 0
+                NumberAnimation {
+                    id: sidebarHAnim
+                    duration: Motion.sidebarExpand
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                    onRunningChanged: {
+                        if (!running)
+                            Qt.callLater(host.settleAnimationsIfIdle)
+                    }
+                }
+            }
+
+            Behavior on opacity {
+                enabled: (host.dockedAnimating || host.peekAnimating) && !host.isZeroChrome && Motion.scale > 0
+                OpacityAnimator {
+                    duration: sidebarContainer.activeAnimDuration
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: sidebarContainer.activeAnimCurve
+                }
+            }
+
+            // Silky analytic Gaussian drop shadow for floating peek card (§1.5, 0 12 32 black α0.45 feel, zero FBO).
+            // Cross-fades out smoothly during pin-from-peek; bound to sidebarCollapsed so clearing
+            // pinFromPeekAnimating on landing never snaps opacity back to 1.0.
+            Item {
+                id: peekShadow
+                objectName: "sidebarPeekShadow"
+                anchors.fill: parent
+                visible: sidebarContainer.isFloatingPeek
+                opacity: host.sidebarCollapsed ? 1.0 : 0.0
+                z: -2
+
+                Behavior on opacity {
+                    enabled: host.pinFromPeekAnimating && Motion.scale > 0
+                    NumberAnimation {
+                        id: peekShadowFadeAnim
+                        duration: Motion.sidebarExpand
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.easeOutCurve
+                        onRunningChanged: {
+                            if (!running)
+                                Qt.callLater(host.settleAnimationsIfIdle)
+                        }
+                    }
+                }
+
+                SoftShadow {
+                    objectName: "sidebarPeekSoftShadow"
+                    anchors.fill: parent
+                    radius: Theme.radiusControl
+                    blurSigma: 14.0
+                    spread: 32.0
+                    offsetY: 10.0
+                    shadowColor: Qt.rgba(0, 0, 0, Theme.dark ? 0.50 : 0.28)
+                    active: sidebarContainer.isFloatingPeek
+                }
+            }
+
+            // Floating GPU frosted-glass peek card surface + 1 px hairline rim (§1.5, §2.11).
+            // Bound to sidebarCollapsed so cross-fading 1.0 -> 0.0 over Motion.sidebarExpand during
+            // pin-from-peek lands cleanly at 0.0 before peekSurfaceVisible turns off (zero flicker).
+            Item {
+                id: sidebarPeekCard
+                objectName: "sidebarPeekCard"
+                anchors.fill: parent
+                visible: sidebarContainer.isFloatingPeek
+                opacity: host.sidebarCollapsed ? 1.0 : 0.0
+                z: -1
+
+                Behavior on opacity {
+                    enabled: host.pinFromPeekAnimating && Motion.scale > 0
+                    NumberAnimation {
+                        id: peekCardFadeAnim
+                        duration: Motion.sidebarExpand
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.easeOutCurve
+                        onRunningChanged: {
+                            if (!running)
+                                Qt.callLater(host.settleAnimationsIfIdle)
+                        }
+                    }
+                }
+
+                FrostedBackdrop {
+                    id: frostedBackdrop
+                    objectName: "frostedBackdrop"
+                    anchors.fill: parent
+                    sourceItem: (host.targetWindow && host.targetWindow.canvasBackdropSource)
+                        ? host.targetWindow.canvasBackdropSource
+                        : host.webCanvas
+                    active: sidebarContainer.isFloatingPeek
+                    sourceOffsetX: (host.targetWindow && host.targetWindow.canvasBackdropSource)
+                        ? sidebarContainer.x
+                        : (host.webCanvas ? (sidebarContainer.x - host.webCanvas.x) : 0)
+                    sourceOffsetY: (host.targetWindow && host.targetWindow.canvasBackdropSource)
+                        ? sidebarContainer.y
+                        : (host.webCanvas ? (sidebarContainer.y - host.webCanvas.y) : 0)
+                    radius: Theme.radiusControl
+                    borderWidth: Theme.borderWidth
+                }
+            }
+
+            // Passive pointer hover tracker over the floating peek card (never steals child input)
+            HoverHandler {
+                id: sidebarPeekHover
+                enabled: !host.isZeroChrome && host.sidebarCollapsed && host.sidebarPeeking
+                onHoveredChanged: {
+                    if (hovered)
+                        sidebarPeekCloseTimer.stop()
+                    else
+                        host.scheduleSidebarPeekDismiss()
+                }
+            }
+
+            // Tier-2 overridable Sidebar slot (resolved via ChromeResolver; unloaded in Zero-Chrome mode)
+            Loader {
+                id: sidebarLoader
+                objectName: "sidebarLoader"
+                anchors.fill: parent
+                active: !host.isZeroChrome
+                asynchronous: false
+                source: Chrome.resolveComponent("Sidebar")
+
+                onLoaded: {
+                    if (!item)
+                        return
+                    item.objectName = "sidebar"
+                }
+
+                Binding {
+                    target: sidebarLoader.item
+                    property: "tabManager"
+                    value: host.tabManager
+                    when: sidebarLoader.item !== null
+                }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "targetWindow"
+                    value: host.targetWindow
+                    when: sidebarLoader.item !== null
+                }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "collapsed"
+                    value: host.sidebarCollapsed
+                    when: sidebarLoader.item !== null
+                }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "peekMode"
+                    value: sidebarContainer.isFloatingPeek
+                    when: sidebarLoader.item !== null
+                }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "maxAllowedWidth"
+                    value: Math.min(Theme.sidebarMaxWidth, Math.floor(host.width * 0.4))
+                    when: sidebarLoader.item !== null
+                }
+
+                Connections {
+                    target: sidebarLoader.item
+                    ignoreUnknownSignals: true
+
+                    function onUrlBarFocusedChanged() {
+                        if (host.sidebarUrlBarFocused)
+                            sidebarPeekCloseTimer.stop()
+                        else if (host.sidebarPeeking)
+                            host.scheduleSidebarPeekDismiss()
+                    }
+                    function onHasOpenOverlayChanged() {
+                        if (host.sidebarHasOpenOverlay)
+                            sidebarPeekCloseTimer.stop()
+                        else if (host.sidebarPeeking)
+                            host.scheduleSidebarPeekDismiss()
+                    }
+                    function onToggleCollapsed() {
+                        host.setSidebarCollapsedAnimated(!host.sidebarCollapsed)
+                    }
+                    function onResizeWidthRequested(newWidth) {
+                        host.sidebarWidth = newWidth
+                        RavelConfig.sidebarWidth = newWidth
+                    }
+                    function onResetWidthRequested() {
+                        var defW = RavelConfig.defaultSidebarWidthForDensity()
+                        host.sidebarWidth = defW
+                        RavelConfig.sidebarWidth = defW
+                    }
+                    function onNewTabRequested() {
+                        host.openNewTabAndFocusUrl()
+                    }
+                    function onFocusWebViewRequested() {
+                        if (host.sidebarPeeking)
+                            host.dismissSidebarPeek()
+                        if (host.tabManager)
+                            host.tabManager.focusActiveWebView()
+                    }
                 }
             }
         }
     }
 
-    // Collapsed sidebar edge hot-zone (8 px along sidebar-side window edge, §1.5).
+    // Collapsed sidebar edge hot-zone (18 px forgiving strip along sidebar-side window edge, §1.5)
+    // plus a whisper-quiet 3x44 px gutter handle pill tucked inside the 6 px sidebar-side window
+    // gutter so the window edge stays visually anchored even with tiling WM outer gaps.
     Item {
         id: sidebarPeekHotZone
         objectName: "sidebarPeekHotZone"
@@ -680,16 +700,66 @@ Item {
         height: host.height
         z: host.sidebarPeeking ? 22 : 32
 
+        Rectangle {
+            id: collapsedEdgePill
+            objectName: "collapsedEdgePill"
+            readonly property bool pillHovered: sidebarPeekHotZoneMouse.containsMouse
+            visible: !host.isZeroChrome && host.sidebarCollapsed
+                && !host.sidebarPeeking && !host.peekSurfaceVisible && !host.dockedAnimating
+            width: pillHovered ? 4 : 3
+            height: pillHovered ? 56 : 44
+            radius: 2
+            x: host.isRightSidebar
+                ? (parent.width - 3.0 - width * 0.5)
+                : (3.0 - width * 0.5)
+            anchors.verticalCenter: parent.verticalCenter
+            color: pillHovered ? Theme.inkA(0.55) : Theme.inkA(0.22)
+
+            Behavior on width {
+                NumberAnimation {
+                    duration: collapsedEdgePill.pillHovered ? Motion.hoverIn : Motion.hoverOut
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+            Behavior on height {
+                NumberAnimation {
+                    duration: collapsedEdgePill.pillHovered ? Motion.hoverIn : Motion.hoverOut
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+            Behavior on color {
+                ColorAnimation {
+                    duration: collapsedEdgePill.pillHovered ? Motion.hoverIn : Motion.hoverOut
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+        }
+
         MouseArea {
             id: sidebarPeekHotZoneMouse
             objectName: "sidebarPeekHotZoneMouse"
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.LeftButton
-            cursorShape: host.floatingResizeEnabled ? Qt.SizeHorCursor : Qt.PointingHandCursor
+            property real hoverX: -1
             property real pressX: 0
             property real pressY: 0
             property bool startedSystemResize: false
+
+            function isOnOuterResizeStrip(px) {
+                if (px < 0)
+                    return false
+                return host.isRightSidebar
+                    ? (px >= width - Theme.windowResizeEdge)
+                    : (px <= Theme.windowResizeEdge)
+            }
+
+            cursorShape: (host.floatingResizeEnabled && isOnOuterResizeStrip(hoverX))
+                ? Qt.SizeHorCursor
+                : Qt.PointingHandCursor
 
             onContainsMouseChanged: {
                 if (containsMouse) {
@@ -697,6 +767,7 @@ Item {
                     if (!host.sidebarPeeking && !pressed)
                         sidebarPeekOpenTimer.restart()
                 } else {
+                    hoverX = -1
                     sidebarPeekOpenTimer.stop()
                     if (host.sidebarPeeking)
                         host.scheduleSidebarPeekDismiss()
@@ -704,6 +775,7 @@ Item {
             }
 
             onPressed: function(mouse) {
+                hoverX = mouse.x
                 pressX = mouse.x
                 pressY = mouse.y
                 startedSystemResize = false
@@ -711,14 +783,12 @@ Item {
             }
 
             onPositionChanged: function(mouse) {
+                hoverX = mouse.x
                 if (!pressed || startedSystemResize || !host.floatingResizeEnabled || !host.targetWindow)
                     return
                 var dx = Math.abs(mouse.x - pressX)
                 var dy = Math.abs(mouse.y - pressY)
-                var onOuterResizeStrip = host.isRightSidebar
-                    ? (pressX >= width - Theme.windowResizeEdge)
-                    : (pressX <= Theme.windowResizeEdge)
-                if (onOuterResizeStrip && (dx >= 4 || dy >= 4)) {
+                if (isOnOuterResizeStrip(pressX) && (dx >= 4 || dy >= 4)) {
                     startedSystemResize = true
                     host.targetWindow.startSystemResize(host.isRightSidebar ? Qt.RightEdge : Qt.LeftEdge)
                 }

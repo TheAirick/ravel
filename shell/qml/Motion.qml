@@ -34,7 +34,7 @@ QtObject {
     readonly property int loadingFade: ms(240)
 
     // Interaction dwell / dismiss timers (not motion-scaled, §1.5)
-    readonly property int peekOpenDelay: 100
+    readonly property int peekOpenDelay: 55
     readonly property int peekCloseDelay: 250
 
     // Easing curves (§5.1)
