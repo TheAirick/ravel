@@ -3,7 +3,9 @@
 #include "engine/FaviconPalette.h"
 #include "engine/GlassBridge.h"
 #include "engine/HoverOverlayRenderer.h"
+#include "engine/RavelWebViewItem.h"
 #include "model/EssentialsModel.h"
+#include "model/SessionStore.h"
 #include "model/SidebarListModel.h"
 #include "model/TabManager.h"
 #include "model/WorkspacesModel.h"
@@ -14,8 +16,12 @@
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QQmlEngine>
 #include <QTemporaryDir>
 #include <QThread>
@@ -1325,6 +1331,251 @@ void test_chrome_resolver()
         "ChromeResolver QFileSystemWatcher triggers debounced hot-reload on file edit");
 }
 
+void test_session_persistence_and_lazy_restore()
+{
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "SessionStore test temp dir created");
+    QString const sessionFile = tempDir.filePath(QStringLiteral("state/ravel/session.json"));
+
+    // 1. Default TabManager has auto-save disabled (never pollutes user's ~/.local/state/ravel/session.json!)
+    {
+        Ravel::TabManager defaultMgr;
+        check(!defaultMgr.isAutoSaveEnabled(),
+            "TabManager disables disk auto-save by default so tests never touch ~/.local/state/ravel/session.json");
+    }
+
+    // 2. Environment opt-out RAVEL_NO_SESSION=1
+    {
+        bool const hadEnv = qEnvironmentVariableIsSet("RAVEL_NO_SESSION");
+        QByteArray const prevEnv = qgetenv("RAVEL_NO_SESSION");
+        qputenv("RAVEL_NO_SESSION", "1");
+        check(Ravel::SessionStore::isSessionDisabledByEnvironment(),
+            "SessionStore::isSessionDisabledByEnvironment honors RAVEL_NO_SESSION=1");
+        qputenv("RAVEL_NO_SESSION", "0");
+        check(!Ravel::SessionStore::isSessionDisabledByEnvironment(),
+            "SessionStore::isSessionDisabledByEnvironment allows RAVEL_NO_SESSION=0");
+        if (hadEnv)
+            qputenv("RAVEL_NO_SESSION", prevEnv);
+        else
+            qunsetenv("RAVEL_NO_SESSION");
+    }
+
+    // 3. Full round-trip save -> load preserving Workspaces (name, icon, purple accent),
+    //    Essentials + Essential Stack (name, order, MRU), Pinned Group (expanded/collapsed, color, name),
+    //    Pinned Stack, Today tabs, Archive entries, active tab, and sidebar state!
+    QString purpleWsId;
+    QString essStackId;
+    QString pinnedGrpId;
+    QString pinnedStackId;
+    int essSoloId = -1;
+    int essMruId = -1;
+    int essOtherId = -1;
+    int pinnedGrpTabId = -1;
+    int pinnedStackA = -1;
+    int pinnedStackB = -1;
+    int todayActiveId = -1;
+    int todayInactiveId = -1;
+
+    {
+        Ravel::RavelConfig cfg(/*autoLoadFromDisk=*/false);
+        cfg.setSidebarWidth(342);
+        cfg.setSidebarCollapsed(true);
+
+        Ravel::TabManager src;
+        src.setConfigForTesting(&cfg);
+        src.setSessionPathForTesting(sessionFile);
+        src.setPinnedCollapsed(true);
+
+        // Workspaces: default + Purple Workspace
+        int const defaultTab = src.createTab(QStringLiteral("https://default.example.com"), true);
+        src.setTabFaviconForTesting(defaultTab, QStringLiteral("data:image/png;base64,AAAA"), QColor(QStringLiteral("#336699")));
+
+        purpleWsId = src.createWorkspace(QStringLiteral("Work"), QStringLiteral("W"), QColor(QStringLiteral("#BB9AF7")));
+        src.switchWorkspace(purpleWsId);
+
+        // Essentials: solo Essential + Essential Stack (ordered with solo first, stack second)
+        essSoloId = src.createTab(QStringLiteral("https://mail.example.com"), false);
+        src.setTabEssential(essSoloId, true);
+        src.setTabFaviconForTesting(essSoloId, QStringLiteral("data:image/png;base64,BBBB"), QColor(QStringLiteral("#E0AF68")));
+
+        essMruId = src.createTab(QStringLiteral("https://chat.example.com"), false);
+        essOtherId = src.createTab(QStringLiteral("https://docs.example.com"), false);
+        src.setTabEssential(essMruId, true);
+        src.setTabEssential(essOtherId, true);
+        essStackId = src.stackTabs(essMruId, essOtherId);
+        src.renameStack(essStackId, QStringLiteral("Comms"));
+        src.activateTab(essMruId);
+
+        // Pinned Tab Group (collapsed, green accent, name)
+        pinnedGrpId = src.createGroup(QStringLiteral("Docs"), /*isPinned=*/true, QColor(QStringLiteral("#9ECE6A")));
+        pinnedGrpTabId = src.createTabInGroup(pinnedGrpId, QStringLiteral("https://wiki.example.com"), false);
+        src.setGroupExpanded(pinnedGrpId, false);
+
+        // Pinned Stack
+        pinnedStackA = src.createTab(QStringLiteral("https://git.example.com/a"), false);
+        pinnedStackB = src.createTab(QStringLiteral("https://git.example.com/b"), false);
+        src.setTabPinned(pinnedStackA, true);
+        src.setTabPinned(pinnedStackB, true);
+        pinnedStackId = src.stackTabs(pinnedStackA, pinnedStackB);
+        src.renameStack(pinnedStackId, QStringLiteral("Repos"));
+
+        // Today tabs (one active, one inactive, plus one archived)
+        todayInactiveId = src.createTab(QStringLiteral("https://news.example.com"), false);
+        todayActiveId = src.createTab(QStringLiteral("https://active.example.com"), true);
+        int const toArchive = src.createTab(QStringLiteral("https://old.example.com"), false);
+        qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+        src.setTabLastActiveMsForTesting(toArchive, nowMs - 20LL * 3600LL * 1000LL);
+        int const archivedCount = src.runAutoArchivePass(nowMs);
+        check(archivedCount == 1 && src.archivedCount() == 1,
+            "Session test: archived 1 expired Today tab before saving");
+
+        src.activateTab(todayActiveId);
+        check(src.saveSessionNow(), "SessionStore::saveJsonToFile writes session.json atomically");
+        check(QFileInfo::exists(sessionFile), "Session file exists on disk at temp path");
+    }
+
+    // Restore into a brand-new TabManager + RavelConfig
+    {
+        Ravel::RavelConfig dstCfg(/*autoLoadFromDisk=*/false);
+        Ravel::TabManager dst;
+        dst.setConfigForTesting(&dstCfg);
+        dst.setSessionPathForTesting(sessionFile);
+
+        check(dst.loadSession(), "TabManager::loadSession restores saved session cleanly");
+
+        // Sidebar state
+        check(dstCfg.sidebarWidth() == 342
+                && dstCfg.sidebarCollapsed()
+                && dst.pinnedCollapsed(),
+            "Session round-trip preserves sidebar width (342), collapsed (true), and pinnedCollapsed (true)");
+
+        // Workspaces
+        auto const* restoredWs = dst.workspaceById(purpleWsId);
+        check(dst.workspaceCount() == 2
+                && dst.activeWorkspaceId() == purpleWsId
+                && restoredWs != nullptr
+                && restoredWs->name == QStringLiteral("Work")
+                && restoredWs->icon == QStringLiteral("W")
+                && restoredWs->accent == QColor(QStringLiteral("#BB9AF7")),
+            "Session round-trip preserves Workspaces (name, icon, #BB9AF7 purple accent, activeWorkspaceId)");
+
+        // Essentials & Essential Stack
+        auto const* restoredEssStack = dst.stackById(essStackId);
+        check(restoredEssStack != nullptr
+                && restoredEssStack->isEssential
+                && restoredEssStack->name == QStringLiteral("Comms")
+                && restoredEssStack->mruTabId == essMruId
+                && restoredEssStack->memberTabIds.size() == 2
+                && dst.essentialSlots().size() == 2
+                && dst.essentialSlots().at(0) == QStringLiteral("tab:%1").arg(essSoloId)
+                && dst.essentialSlots().at(1) == QStringLiteral("stack:%1").arg(essStackId),
+            "Session round-trip preserves Essentials order, Essential Stack name, members, and MRU tab");
+
+        // Pinned Group & Pinned Stack
+        auto const* restoredGrp = dst.groupById(pinnedGrpId);
+        auto const* restoredPinnedStack = dst.stackById(pinnedStackId);
+        check(restoredGrp != nullptr
+                && restoredGrp->name == QStringLiteral("Docs")
+                && restoredGrp->isPinned
+                && !restoredGrp->isExpanded
+                && restoredGrp->color == QColor(QStringLiteral("#9ECE6A"))
+                && dst.tabById(pinnedGrpTabId) != nullptr
+                && dst.tabById(pinnedGrpTabId)->groupId == pinnedGrpId,
+            "Session round-trip preserves Pinned Tab Group (name, color, collapsed state, member)");
+        check(restoredPinnedStack != nullptr
+                && !restoredPinnedStack->isEssential
+                && restoredPinnedStack->name == QStringLiteral("Repos")
+                && restoredPinnedStack->memberTabIds.size() == 2,
+            "Session round-trip preserves Pinned Stack (name and members)");
+
+        // Archive
+        QVariantList const archived = dst.archivedTabs();
+        check(dst.archivedCount() == 1
+                && archived.size() == 1
+                && archived.first().toMap().value(QStringLiteral("url")).toString() == QStringLiteral("https://old.example.com"),
+            "Session round-trip preserves Archive entries");
+
+        // Active tab & LAZY BACKGROUND RESTORE!
+        auto const* activeTab = dst.tabById(todayActiveId);
+        auto const* inactiveTab = dst.tabById(todayInactiveId);
+        auto const* essSoloTab = dst.tabById(essSoloId);
+        check(dst.activeTabId() == todayActiveId
+                && activeTab != nullptr && activeTab->isActive && activeTab->isLoaded
+                && inactiveTab != nullptr && !inactiveTab->isActive && !inactiveTab->isLoaded
+                && essSoloTab != nullptr && !essSoloTab->isLoaded
+                && essSoloTab->faviconSource == QStringLiteral("data:image/png;base64,BBBB")
+                && essSoloTab->themeColor == QColor(QStringLiteral("#E0AF68")),
+            "Session lazy restore: active tab loads immediately (isLoaded==true), inactive tabs start deferred (isLoaded==false) with metadata intact");
+
+        // Verify RavelWebViewItem honors deferredLoad and attachWebView does NOT prematurely mark deferred tabs loaded!
+        Ravel::RavelWebViewItem deferredView;
+        deferredView.setDeferredLoad(true);
+        deferredView.setInitialUrl(inactiveTab->url);
+        dst.attachWebView(todayInactiveId, &deferredView);
+        check(!dst.tabById(todayInactiveId)->isLoaded
+                && deferredView.deferredLoad()
+                && deferredView.pageViewPtr() == nullptr,
+            "Session lazy restore: deferred RavelWebViewItem keeps isLoaded==false and spawns no WebContent pageView");
+
+        // Activating the deferred tab immediately flips isLoaded -> true and deferredLoad -> false!
+        dst.activateTab(todayInactiveId);
+        check(dst.activeTabId() == todayInactiveId
+                && dst.tabById(todayInactiveId)->isLoaded
+                && !deferredView.deferredLoad(),
+            "Session lazy restore: activateTab() flips deferred tab to isLoaded==true and deferredLoad==false");
+        dst.detachWebView(todayInactiveId, &deferredView);
+
+        // Creating new IDs after restore must never collide with restored IDs
+        int const freshTab = dst.createTab(QStringLiteral("https://fresh.example.com"), false);
+        check(freshTab > todayActiveId && dst.tabById(freshTab) != nullptr,
+            "Session restore advances ID counters past all restored IDs without collision");
+
+        // Debounced auto-save writes updated session to disk after mutation
+        QString const autoSavePath = tempDir.filePath(QStringLiteral("autosave/session.json"));
+        dst.setSessionPathForTesting(autoSavePath);
+        dst.setAutoSaveEnabled(true);
+        dst.createTab(QStringLiteral("https://debounced.example.com"), false);
+        QElapsedTimer waitSave;
+        waitSave.start();
+        while (!QFileInfo::exists(autoSavePath) && waitSave.elapsed() < 1200) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(15);
+        }
+        check(QFileInfo::exists(autoSavePath),
+            "Session auto-save debounce timer writes session.json automatically after tab mutation");
+    }
+
+    // 4. Corrupt / malformed / wrong-version / empty session files fall back cleanly without crashing!
+    {
+        QString const badPath = tempDir.filePath(QStringLiteral("corrupt/session.json"));
+        QDir().mkpath(QFileInfo(badPath).absolutePath());
+        auto writeRaw = [&](QByteArray const& bytes) {
+            QFile f(badPath);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                f.write(bytes);
+        };
+
+        Ravel::TabManager mgr;
+        mgr.setSessionPathForTesting(badPath);
+
+        writeRaw("{not valid json!!!");
+        check(!mgr.loadSession() && mgr.rowCount() == 0,
+            "Session fallback: malformed JSON returns false cleanly without crashing");
+
+        writeRaw("");
+        check(!mgr.loadSession() && mgr.rowCount() == 0,
+            "Session fallback: empty session.json returns false cleanly");
+
+        writeRaw("{\"version\": 99, \"tabs\": [{\"id\": 1, \"url\": \"https://x.test\"}]}");
+        check(!mgr.loadSession() && mgr.rowCount() == 0,
+            "Session fallback: unsupported schema version returns false cleanly");
+
+        writeRaw("{\"version\": 1, \"tabs\": []}");
+        check(!mgr.loadSession() && mgr.rowCount() == 0,
+            "Session fallback: empty tabs array returns false so caller opens default start tab");
+    }
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -1346,6 +1597,7 @@ int main(int argc, char* argv[])
     test_workspaces_and_isolation();
     test_auto_archive();
     test_chrome_resolver();
+    test_session_persistence_and_lazy_restore();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

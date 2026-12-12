@@ -1463,13 +1463,30 @@ void test_hover_overlay_and_qml_policy()
                                     "Must-Fix 1: left-side peek-dismiss leaves zero lingering sidebarXAnim.running or gutter sliver");
                             }
 
-                            // Pin from peek -> docked smoothly without landing flicker (Bug #2 regression)
+                            // Pin from peek -> docked smoothly without landing flicker (Bug #2 + in-place pin-from-peek regression)
                             QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
                             wait_until([&]() { return std::abs(sidebarContainer->x() - 6.0) < 1.0; }, 1500);
                             bool peekOpacityRebounded = false;
                             qreal minPeekOpacitySeen = 1.0;
                             bool peekHiddenWhileOpaque = false;
+                            bool sidebarXOutOfRange = false;
+                            bool sidebarOpacityDipped = false;
+                            bool sidebarClippedDuringPin = false;
+                            bool dockedAnimSetDuringPin = false;
+                            auto* chromeHostItem = qobject_cast<QQuickItem*>(root->property("chromeHost").value<QObject*>());
+                            auto samplePinInPlace = [&]() {
+                                qreal const sx = sidebarContainer->x();
+                                if (sx < -0.5 || sx > 6.5)
+                                    sidebarXOutOfRange = true;
+                                if (sidebarContainer->opacity() < 0.99)
+                                    sidebarOpacityDipped = true;
+                                if (sidebarClipHost->clip())
+                                    sidebarClippedDuringPin = true;
+                                if (chromeHostItem && chromeHostItem->property("dockedAnimating").toBool())
+                                    dockedAnimSetDuringPin = true;
+                            };
                             auto peekOpConn = QObject::connect(peekCard, &QQuickItem::opacityChanged, &app, [&]() {
+                                samplePinInPlace();
                                 qreal const op = peekCard->opacity();
                                 if (op < minPeekOpacitySeen)
                                     minPeekOpacitySeen = op;
@@ -1480,8 +1497,26 @@ void test_hover_overlay_and_qml_policy()
                                 if (!peekCard->isVisible() && peekCard->opacity() > 0.05)
                                     peekHiddenWhileOpaque = true;
                             });
-                            QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                            auto pinSideXConn = QObject::connect(sidebarContainer, &QQuickItem::xChanged, &app, samplePinInPlace);
+                            auto pinSideOpConn = QObject::connect(sidebarContainer, &QQuickItem::opacityChanged, &app, samplePinInPlace);
+                            auto pinClipConn = QObject::connect(sidebarClipHost, &QQuickItem::clipChanged, &app, samplePinInPlace);
+
+                            // Trigger pin-from-peek via the actual sidebar toggle button (▤) inside the floating peek card!
+                            auto* sidebarToggleBtn = root->findChild<QQuickItem*>(QStringLiteral("sidebarToggleButton"));
+                            if (sidebarToggleBtn) {
+                                QPointF const btnScene = sidebarToggleBtn->mapToScene(
+                                    QPointF(sidebarToggleBtn->width() * 0.5, sidebarToggleBtn->height() * 0.5));
+                                QPointF const btnGlobal = rootWindow->mapToGlobal(btnScene);
+                                QMouseEvent bPress(QEvent::MouseButtonPress, btnScene, btnGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QMouseEvent bRel(QEvent::MouseButtonRelease, btnScene, btnGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &bPress);
+                                QCoreApplication::sendEvent(rootWindow, &bRel);
+                            } else {
+                                QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                            }
+                            samplePinInPlace();
                             check(wait_until([&]() {
+                                      samplePinInPlace();
                                       return !root->property("sidebarCollapsed").toBool()
                                           && !root->property("sidebarPeeking").toBool()
                                           && !root->property("peekSurfaceVisible").toBool()
@@ -1492,12 +1527,106 @@ void test_hover_overlay_and_qml_policy()
                                 "RAV-28: pinning from peek -> docked glides seamlessly to x = 0 and clears peekSurfaceVisible");
                             QObject::disconnect(peekOpConn);
                             QObject::disconnect(peekVisConn);
+                            QObject::disconnect(pinSideXConn);
+                            QObject::disconnect(pinSideOpConn);
+                            QObject::disconnect(pinClipConn);
                             check(!peekOpacityRebounded && !peekHiddenWhileOpaque && peekCard->opacity() <= 0.01,
                                 "Bug #2: pin-from-peek fades FrostedBackdrop smoothly to 0.0 before hiding with zero opacity rebound flicker");
+                            check(!sidebarXOutOfRange && !sidebarOpacityDipped && !sidebarClippedDuringPin && !dockedAnimSetDuringPin,
+                                "RAV-4 pin-from-peek: sidebarContainer stays within [0, 6] with opacity 1.0, unclipped, and dockedAnimating=false throughout transition");
 
                             // Return to motion=off for deterministic drag-resize, live-test polish regressions & zero-chrome assertions
                             Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
                             QCoreApplication::processEvents();
+
+                            // ---- RAV-4 Outer-Edge Tiling WM Gap Hover-Peek Regressions (Behaviors A & B) ----
+                            {
+                                auto* peekCloseTimer = root->findChild<QObject*>(QStringLiteral("sidebarPeekCloseTimer"));
+                                auto* peekOpenTimer = root->findChild<QObject*>(QStringLiteral("sidebarPeekOpenTimer"));
+                                check(chromeHostItem != nullptr && peekCloseTimer != nullptr && peekOpenTimer != nullptr,
+                                    "RAV-4 outer-edge peek: ChromeHost, open timer, and close timer located");
+                                if (chromeHostItem && peekCloseTimer && peekOpenTimer) {
+                                    QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                                    chromeHostItem->setProperty("windowActiveOverride", true);
+                                    QCoreApplication::processEvents();
+
+                                    // Negative check: hovering hotZone then moving INWARD onto webCanvas cancels dwell and does NOT open peek
+                                    QPointF const inHotZone(10.0, 240.0);
+                                    QPointF const onCanvas(80.0, 240.0);
+                                    QMouseEvent hzEnter(QEvent::MouseMove, inHotZone, rootWindow->mapToGlobal(inHotZone), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &hzEnter);
+                                    QCoreApplication::processEvents();
+                                    QMouseEvent hzInward(QEvent::MouseMove, onCanvas, rootWindow->mapToGlobal(onCanvas), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &hzInward);
+                                    QCoreApplication::processEvents();
+                                    check(!peekOpenTimer->property("running").toBool() && !root->property("sidebarPeeking").toBool(),
+                                        "RAV-4 outer-edge peek: moving inward from peekHotZone onto canvas cancels open dwell without false-trigger");
+
+                                    // Behavior A: brushing peekHotZone and exiting out left outer edge (x = 0) while active opens peek immediately!
+                                    QPointF const outerEdge(0.0, 240.0);
+                                    QMouseEvent slam1(QEvent::MouseMove, inHotZone, rootWindow->mapToGlobal(inHotZone), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &slam1);
+                                    QCoreApplication::processEvents();
+                                    QMouseEvent slam2(QEvent::MouseMove, outerEdge, rootWindow->mapToGlobal(outerEdge), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &slam2);
+                                    QCoreApplication::processEvents();
+                                    QEvent leaveWindow(QEvent::Leave);
+                                    QCoreApplication::sendEvent(rootWindow, &leaveWindow);
+                                    QCoreApplication::processEvents();
+                                    check(root->property("sidebarPeeking").toBool(),
+                                        "RAV-4 outer-edge peek (Behavior A): slamming across peekHotZone out left outer edge opens peek immediately while active");
+
+                                    // Behavior B: while peeking, exiting out left outer edge into tiling WM gap keeps peek stably open!
+                                    QPointF const insidePeekLeft(10.0, 240.0);
+                                    QPointF const leftGutter(2.0, 240.0);
+                                    QMouseEvent pIn1(QEvent::MouseMove, insidePeekLeft, rootWindow->mapToGlobal(insidePeekLeft), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &pIn1);
+                                    QCoreApplication::processEvents();
+                                    QMouseEvent pIn2(QEvent::MouseMove, leftGutter, rootWindow->mapToGlobal(leftGutter), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &pIn2);
+                                    QCoreApplication::processEvents();
+                                    QEvent leaveIntoGap(QEvent::Leave);
+                                    QCoreApplication::sendEvent(rootWindow, &leaveIntoGap);
+                                    QCoreApplication::processEvents();
+                                    check(chromeHostItem->property("exitedSidebarOuterEdge").toBool()
+                                            && !peekCloseTimer->property("running").toBool()
+                                            && root->property("sidebarPeeking").toBool(),
+                                        "RAV-4 outer-edge peek (Behavior B): exiting peek card out left outer edge into WM gap does NOT start dismiss timer");
+
+                                    // Wait > 300ms (past 250ms dismiss delay) to confirm peek stays stably open in outer gap!
+                                    QElapsedTimer holdTimer;
+                                    holdTimer.start();
+                                    while (holdTimer.elapsed() < 310) {
+                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                        QThread::msleep(10);
+                                    }
+                                    check(root->property("sidebarPeeking").toBool(),
+                                        "RAV-4 outer-edge peek (Behavior B): floating peek stays open >300ms while cursor rests in outer WM gap");
+
+                                    // Losing window active focus (e.g., moving to another tiled window/monitor) dismisses peek cleanly!
+                                    chromeHostItem->setProperty("windowActiveOverride", false);
+                                    QCoreApplication::processEvents();
+                                    check(!root->property("sidebarPeeking").toBool(),
+                                        "RAV-4 outer-edge peek (Behavior B): losing window focus dismisses floating peek cleanly");
+
+                                    // Hovering inward onto webCanvas dismisses an open peek normally
+                                    chromeHostItem->setProperty("windowActiveOverride", true);
+                                    QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                                    QCoreApplication::processEvents();
+                                    QPointF const farCanvas(500.0, 240.0);
+                                    QMouseEvent canvasMove(QEvent::MouseMove, farCanvas, rootWindow->mapToGlobal(farCanvas), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &canvasMove);
+                                    QCoreApplication::processEvents();
+                                    check(peekCloseTimer->property("running").toBool(),
+                                        "RAV-4 outer-edge peek (Behavior B): hovering inward onto web canvas starts normal 250ms dismiss timer");
+                                    check(wait_until([&]() { return !root->property("sidebarPeeking").toBool(); }, 800),
+                                        "RAV-4 outer-edge peek (Behavior B): hovering inward onto web canvas dismisses peek after dwell");
+
+                                    chromeHostItem->setProperty("windowActiveOverride", QVariant());
+                                    QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                                    QCoreApplication::processEvents();
+                                }
+                            }
 
                             // ---- RAV-4 Live-Test Polish Regressions (Bugs #1, #3, #4, #5, #6 + SidebarTray) ----
                             {
@@ -1759,6 +1888,67 @@ void test_hover_overlay_and_qml_policy()
                                     if (todayMenu && todayMenu->property("visible").toBool())
                                         QMetaObject::invokeMethod(todayMenu, "close");
                                     QCoreApplication::processEvents();
+
+                                    // RAV-4 Active Workspace Accent Everywhere: purple (#BB9AF7) Workspace tints menu & submenu checkmarks!
+                                    {
+                                        QString const prevWsId = tabMgr->activeWorkspaceId();
+                                        QColor const purpleAccent(QStringLiteral("#BB9AF7"));
+                                        QColor const defaultBlue(QStringLiteral("#7AA2F7"));
+                                        QString const purpleWs = tabMgr->createWorkspace(QStringLiteral("Purple"), QStringLiteral("P"), purpleAccent);
+                                        tabMgr->switchWorkspace(purpleWs);
+                                        tabMgr->sortTodayTabs(QStringLiteral("manual"));
+                                        Ravel::RavelConfig::instance()->setArchiveAfter(QStringLiteral("12h"));
+                                        QCoreApplication::processEvents();
+
+                                        QMetaObject::invokeMethod(
+                                            sidebarList,
+                                            "openTodayMenu",
+                                            Q_ARG(QVariant, 20.0),
+                                            Q_ARG(QVariant, 40.0),
+                                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(sidebarList))));
+                                        QCoreApplication::processEvents();
+
+                                        QVariant sortManualVar;
+                                        QVariant archiveTriggerVar;
+                                        if (todayMenu) {
+                                            QMetaObject::invokeMethod(todayMenu, "findRowById", Q_RETURN_ARG(QVariant, sortManualVar), Q_ARG(QVariant, QStringLiteral("sort:manual")));
+                                            QMetaObject::invokeMethod(todayMenu, "findRowById", Q_RETURN_ARG(QVariant, archiveTriggerVar), Q_ARG(QVariant, QStringLiteral("archive-after")));
+                                        }
+                                        auto* sortManualRow = qobject_cast<QQuickItem*>(sortManualVar.value<QObject*>());
+                                        auto* archiveTriggerRow = qobject_cast<QQuickItem*>(archiveTriggerVar.value<QObject*>());
+                                        QColor const sortCheckColor = sortManualRow ? sortManualRow->property("checkColor").value<QColor>() : QColor();
+                                        check(sortManualRow != nullptr
+                                                && sortManualRow->property("isChecked").toBool()
+                                                && sortCheckColor == purpleAccent
+                                                && sortCheckColor != defaultBlue,
+                                            "RAV-4 workspaceAccent: checked Sort by checkmark follows active purple (#BB9AF7) Workspace accent");
+
+                                        if (todayMenu && archiveTriggerRow) {
+                                            QPointF const trigScene = archiveTriggerRow->mapToScene(
+                                                QPointF(archiveTriggerRow->width() * 0.5, archiveTriggerRow->height() * 0.5));
+                                            QMouseEvent tPress(QEvent::MouseButtonPress, trigScene, rootWindow->mapToGlobal(trigScene), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                            QMouseEvent tRel(QEvent::MouseButtonRelease, trigScene, rootWindow->mapToGlobal(trigScene), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                            QCoreApplication::sendEvent(rootWindow, &tPress);
+                                            QCoreApplication::sendEvent(rootWindow, &tRel);
+                                            QCoreApplication::processEvents();
+
+                                            QVariant opt12hVar;
+                                            QMetaObject::invokeMethod(todayMenu, "findSubmenuRowById", Q_RETURN_ARG(QVariant, opt12hVar), Q_ARG(QVariant, QStringLiteral("archive-after:12h")));
+                                            auto* opt12hRow = qobject_cast<QQuickItem*>(opt12hVar.value<QObject*>());
+                                            QColor const subCheckColor = opt12hRow ? opt12hRow->property("checkColor").value<QColor>() : QColor();
+                                            check(opt12hRow != nullptr
+                                                    && opt12hRow->property("isChecked").toBool()
+                                                    && subCheckColor == purpleAccent
+                                                    && subCheckColor != defaultBlue,
+                                                "RAV-4 workspaceAccent: checked Archive after submenu checkmark follows active purple (#BB9AF7) Workspace accent");
+                                        }
+
+                                        if (todayMenu && todayMenu->property("visible").toBool())
+                                            QMetaObject::invokeMethod(todayMenu, "close");
+                                        tabMgr->switchWorkspace(prevWsId);
+                                        tabMgr->deleteWorkspace(purpleWs);
+                                        QCoreApplication::processEvents();
+                                    }
 
                                     // Fix 2: Verify analytic SoftShadow components instantiate cleanly under software fallback with 0 warnings.
                                     auto* peekSoftShadow = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekSoftShadow"));
