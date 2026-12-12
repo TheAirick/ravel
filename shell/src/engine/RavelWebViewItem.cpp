@@ -17,6 +17,7 @@
 #include <LibGfx/VulkanContext.h>
 #include <LibGfx/VulkanImage.h>
 #include <LibWebCommon/Page/InputEvent.h>
+#include <LibWebCommon/Page/ViewportIsFullscreen.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
 #include <LibWebView/ViewImplementation.h>
@@ -885,6 +886,8 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     QObject::connect(this, &QQuickItem::visibleChanged, this, [this]() {
         bool const nowVisible = isVisible();
         if (!nowVisible) {
+            if (m_htmlFullscreen)
+                exitHtmlFullscreen();
             // Immediately unmap both page and hover-overlay Wayland subsurfaces so inactive
             // background tabs never paint over the active tab.
             hideWaylandPageSurface();
@@ -963,9 +966,22 @@ void RavelWebViewItem::shutdown()
     releaseAllRetiredBackingStores();
 
     if (m_pageView) {
+        m_pageView->on_fullscreen_window = nullptr;
+        m_pageView->on_exit_fullscreen_window = nullptr;
+        if (m_htmlFullscreen) {
+            m_htmlFullscreen = false;
+            if (m_pageView->has_traversable()) {
+                m_pageView->exit_fullscreen();
+                m_pageView->set_is_fullscreen(Web::ViewportIsFullscreen::No);
+            }
+            emit htmlFullscreenChanged();
+        }
         if (WebView::Application::is_initialized())
             RavelWebApplication::the().clear_active_view(m_pageView.ptr());
         m_pageView.clear();
+    } else if (m_htmlFullscreen) {
+        m_htmlFullscreen = false;
+        emit htmlFullscreenChanged();
     }
 }
 
@@ -1601,6 +1617,24 @@ void RavelWebViewItem::ensurePageView()
         emit isAudibleChanged();
     };
 
+    QPointer<RavelWebViewItem> safeThis(this);
+    m_pageView->on_fullscreen_window = [safeThis]() {
+        if (!safeThis || !safeThis->m_pageView)
+            return;
+        if (!safeThis->isVisible()) {
+            if (safeThis->m_pageView->has_traversable())
+                safeThis->m_pageView->deny_fullscreen_window();
+            return;
+        }
+        safeThis->handleEnterHtmlFullscreen();
+    };
+
+    m_pageView->on_exit_fullscreen_window = [safeThis]() {
+        if (!safeThis)
+            return;
+        safeThis->handleExitHtmlFullscreenFromWeb();
+    };
+
     if (m_isMuted)
         m_pageView->set_page_mute_state(Web::HTML::MuteState::Muted);
 
@@ -1726,6 +1760,113 @@ void RavelWebViewItem::setMuted(bool muted)
     if (m_pageView)
         m_pageView->set_page_mute_state(muted ? Web::HTML::MuteState::Muted : Web::HTML::MuteState::Unmuted);
     emit isMutedChanged();
+}
+
+void RavelWebViewItem::handleEnterHtmlFullscreen()
+{
+    if (m_pageView && m_pageView->has_traversable())
+        m_pageView->set_is_fullscreen(Web::ViewportIsFullscreen::Yes);
+    if (m_htmlFullscreen)
+        return;
+    m_htmlFullscreen = true;
+    emit htmlFullscreenChanged();
+}
+
+void RavelWebViewItem::handleExitHtmlFullscreenFromWeb()
+{
+    if (m_pageView && m_pageView->has_traversable())
+        m_pageView->set_is_fullscreen(Web::ViewportIsFullscreen::No);
+    if (!m_htmlFullscreen)
+        return;
+    m_htmlFullscreen = false;
+    emit htmlFullscreenChanged();
+}
+
+void RavelWebViewItem::exitHtmlFullscreen()
+{
+    bool const wasFullscreen = m_htmlFullscreen;
+    m_htmlFullscreen = false;
+    if (m_pageView && m_pageView->has_traversable()) {
+        if (wasFullscreen || m_pageView->is_fullscreen() == Web::ViewportIsFullscreen::Yes) {
+            m_pageView->exit_fullscreen();
+            m_pageView->set_is_fullscreen(Web::ViewportIsFullscreen::No);
+        }
+    }
+    if (wasFullscreen)
+        emit htmlFullscreenChanged();
+}
+
+void RavelWebViewItem::setHtmlFullscreenForTesting(bool fullscreen)
+{
+    if (fullscreen)
+        handleEnterHtmlFullscreen();
+    else
+        handleExitHtmlFullscreenFromWeb();
+}
+
+bool RavelWebViewItem::isViewportFullscreenForTesting() const
+{
+    return m_pageView && m_pageView->is_fullscreen() == Web::ViewportIsFullscreen::Yes;
+}
+
+void RavelWebViewItem::sendSyntheticClickForTesting(qreal logicalX, qreal logicalY)
+{
+    if (!m_pageView)
+        return;
+    m_pageView->set_has_system_focus(true);
+    double const dpr = m_pageView->device_pixel_ratio();
+    Web::DevicePixelPoint const pos {
+        static_cast<int>(std::lround(logicalX * dpr)),
+        static_cast<int>(std::lround(logicalY * dpr)),
+    };
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseMove,
+        pos,
+        pos,
+        Web::UIEvents::MouseButton::None,
+        Web::UIEvents::MouseButton::None,
+        Web::UIEvents::KeyModifier::Mod_None,
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        0,
+        nullptr,
+    });
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseDown,
+        pos,
+        pos,
+        Web::UIEvents::MouseButton::Primary,
+        Web::UIEvents::MouseButton::Primary,
+        Web::UIEvents::KeyModifier::Mod_None,
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        1,
+        nullptr,
+    });
+    m_pageView->enqueue_input_event(Web::MouseEvent {
+        Web::MouseEvent::Type::MouseUp,
+        pos,
+        pos,
+        Web::UIEvents::MouseButton::Primary,
+        Web::UIEvents::MouseButton::None,
+        Web::UIEvents::KeyModifier::Mod_None,
+        0,
+        0,
+        0,
+        0,
+        Web::WheelDeltaPrecision::Discrete,
+        Web::ScrollGesturePhase::None,
+        1,
+        nullptr,
+    });
 }
 
 void RavelWebViewItem::setCanGoBack(bool value)
@@ -2661,10 +2802,18 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
         return;
     }
 
-    if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier && m_isLoading) {
-        stopLoading();
-        event->accept();
-        return;
+    if (event->key() == Qt::Key_Escape && event->modifiers() == Qt::NoModifier) {
+        if (m_htmlFullscreen) {
+            m_swallowNextEscapeKeyUp = true;
+            exitHtmlFullscreen();
+            event->accept();
+            return;
+        }
+        if (m_isLoading) {
+            stopLoading();
+            event->accept();
+            return;
+        }
     }
 
     auto const keycode = to_web_keycode(*event);
@@ -2710,6 +2859,12 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 
 void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
 {
+    if (event->key() == Qt::Key_Escape && m_swallowNextEscapeKeyUp) {
+        m_swallowNextEscapeKeyUp = false;
+        event->accept();
+        return;
+    }
+
     if (!m_pageView) {
         event->ignore();
         return;

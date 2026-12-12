@@ -458,6 +458,12 @@ QString TabManager::activeFaviconSource() const
     return tab ? tab->faviconSource : QString();
 }
 
+bool TabManager::activeHtmlFullscreen() const
+{
+    auto const* tab = tabById(m_activeTabId);
+    return tab ? tab->htmlFullscreen : false;
+}
+
 RavelWebViewItem* TabManager::activeWebView() const
 {
     auto const* tab = tabById(m_activeTabId);
@@ -532,6 +538,8 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
         : opts.insertIndex;
 
     bool const shouldActivate = opts.activate || m_tabs.isEmpty();
+    if (shouldActivate && m_activeTabId >= 0)
+        exitTabHtmlFullscreen(m_activeTabId);
     int const prevActiveRow = shouldActivate ? findIndexById(m_activeTabId) : -1;
 
     TabEntry entry;
@@ -747,32 +755,39 @@ bool TabManager::activateTab(int tabId)
         return true;
     }
 
+    if (m_activeTabId >= 0)
+        exitTabHtmlFullscreen(m_activeTabId);
+
+    int const resolvedTargetRow = findIndexById(tabId);
+    if (resolvedTargetRow < 0)
+        return false;
+
     int const prevRow = findIndexById(m_activeTabId);
     if (prevRow >= 0) {
         m_tabs[prevRow].isActive = false;
         emitRowDataChanged(prevRow, { IsActiveRole });
     }
 
-    m_tabs[targetRow].isActive = true;
-    m_tabs[targetRow].isLoaded = true;
-    m_tabs[targetRow].lastActivatedMs = nextActivationTimestamp();
-    m_tabs[targetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
+    m_tabs[resolvedTargetRow].isActive = true;
+    m_tabs[resolvedTargetRow].isLoaded = true;
+    m_tabs[resolvedTargetRow].lastActivatedMs = nextActivationTimestamp();
+    m_tabs[resolvedTargetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     m_activeTabId = tabId;
 
-    if (!m_tabs[targetRow].stackId.isEmpty()) {
-        if (auto* st = mutableStackById(m_tabs[targetRow].stackId))
+    if (!m_tabs[resolvedTargetRow].stackId.isEmpty()) {
+        if (auto* st = mutableStackById(m_tabs[resolvedTargetRow].stackId))
             st->mruTabId = tabId;
     }
 
-    if (!m_tabs[targetRow].isEssential) {
-        if (auto* ws = mutableWorkspaceById(m_tabs[targetRow].workspaceId))
+    if (!m_tabs[resolvedTargetRow].isEssential) {
+        if (auto* ws = mutableWorkspaceById(m_tabs[resolvedTargetRow].workspaceId))
             ws->lastActiveTabId = tabId;
     }
 
-    emitRowDataChanged(targetRow, { IsActiveRole, IsLoadedRole });
+    emitRowDataChanged(resolvedTargetRow, { IsActiveRole, IsLoadedRole });
 
-    if (m_tabs[targetRow].webView && m_tabs[targetRow].webView->deferredLoad())
-        m_tabs[targetRow].webView->setDeferredLoad(false);
+    if (m_tabs[resolvedTargetRow].webView && m_tabs[resolvedTargetRow].webView->deferredLoad())
+        m_tabs[resolvedTargetRow].webView->setDeferredLoad(false);
 
     emit activeTabChanged();
     emit activeTabStateChanged();
@@ -928,7 +943,12 @@ bool TabManager::closeTab(int tabId)
     bool const wasEssential = m_tabs.at(row).isEssential;
     QString const tabWorkspace = m_tabs.at(row).workspaceId;
 
-    if (!m_tabs.at(row).stackId.isEmpty())
+    exitTabHtmlFullscreen(tabId);
+    int const refreshedRow = findIndexById(tabId);
+    if (refreshedRow < 0)
+        return false;
+
+    if (!m_tabs.at(refreshedRow).stackId.isEmpty())
         removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
     else if (wasEssential)
         removeEssentialSlotKey(essential_tab_slot_key(tabId));
@@ -1075,6 +1095,27 @@ void TabManager::stop()
         view->stopLoading();
 }
 
+void TabManager::exitTabHtmlFullscreen(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    bool const wasFullscreen = m_tabs[row].htmlFullscreen;
+    m_tabs[row].htmlFullscreen = false;
+    if (auto* view = m_tabs[row].webView.data()) {
+        if (view->htmlFullscreen())
+            view->exitHtmlFullscreen();
+    }
+    if (wasFullscreen && m_activeTabId == tabId)
+        emit activeTabStateChanged();
+}
+
+void TabManager::exitActiveHtmlFullscreen()
+{
+    if (m_activeTabId >= 0)
+        exitTabHtmlFullscreen(m_activeTabId);
+}
+
 void TabManager::setTabPinned(int tabId, bool pinned)
 {
     int const row = findIndexById(tabId);
@@ -1187,6 +1228,24 @@ void TabManager::setTabAudibleForTesting(int tabId, bool audible)
     m_tabs[row].isAudible = audible;
     emitRowDataChanged(row, { IsAudibleRole });
     emit structureChanged();
+}
+
+void TabManager::setTabHtmlFullscreenForTesting(int tabId, bool fullscreen)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    if (fullscreen && m_activeTabId != tabId)
+        return;
+    if (auto* view = m_tabs[row].webView.data()) {
+        view->setHtmlFullscreenForTesting(fullscreen);
+        return;
+    }
+    if (m_tabs[row].htmlFullscreen == fullscreen)
+        return;
+    m_tabs[row].htmlFullscreen = fullscreen;
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
 }
 
 void TabManager::setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor)
@@ -1923,6 +1982,9 @@ bool TabManager::switchWorkspace(QString const& id)
         return false;
     if (m_currentWorkspaceId == id)
         return true;
+
+    if (m_activeTabId >= 0)
+        exitTabHtmlFullscreen(m_activeTabId);
 
     // Save outgoing workspace's last active non-Essential tab.
     if (auto const* active = tabById(m_activeTabId); active && !active->isEssential && active->workspaceId == m_currentWorkspaceId) {
@@ -3176,6 +3238,22 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         }
     });
 
+    connectProp(&RavelWebViewItem::htmlFullscreenChanged, [this, tabId, view]() {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            return;
+        bool const fs = view->htmlFullscreen();
+        if (fs && m_activeTabId != tabId) {
+            view->exitHtmlFullscreen();
+            return;
+        }
+        if (m_tabs[row].htmlFullscreen != fs) {
+            m_tabs[row].htmlFullscreen = fs;
+            if (m_activeTabId == tabId)
+                emit activeTabStateChanged();
+        }
+    });
+
     connectProp(&RavelWebViewItem::activateRequested, [this, tabId]() {
         activateTab(tabId);
     });
@@ -3197,10 +3275,15 @@ void TabManager::detachWebView(int tabId, RavelWebViewItem* view)
     auto* entry = mutableTabById(tabId);
     if (!entry || entry->webView != view)
         return;
+    bool const wasFullscreen = entry->htmlFullscreen;
+    entry->htmlFullscreen = false;
     disconnectTabConnections(*entry);
     entry->webView = nullptr;
-    if (m_activeTabId == tabId)
+    if (m_activeTabId == tabId) {
+        if (wasFullscreen)
+            emit activeTabStateChanged();
         emit activeTabChanged();
+    }
 }
 
 void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
@@ -3226,6 +3309,7 @@ void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
     tab.isMuted = view->isMuted();
     tab.hoveredUrl = view->hoveredUrl();
     tab.presentationMode = view->presentationMode();
+    tab.htmlFullscreen = (m_activeTabId == tabId) && view->htmlFullscreen();
 
     emitRowDataChanged(row, {
         TitleRole,

@@ -78,6 +78,7 @@ struct TabEntry {
     bool isLoaded { true };
     bool isAudible { false };
     bool isMuted { false };
+    bool htmlFullscreen { false };
     bool recentlySpawned { false };
     // Monotonic activation stamp for strict recent-sort ordering.
     qint64 lastActivatedMs { 0 };
@@ -113,6 +114,7 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QString activeHoveredUrl READ activeHoveredUrl NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activePresentationMode READ activePresentationMode NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeFaviconSource READ activeFaviconSource NOTIFY activeTabStateChanged)
+    Q_PROPERTY(bool activeHtmlFullscreen READ activeHtmlFullscreen NOTIFY activeTabStateChanged)
     Q_PROPERTY(Ravel::RavelWebViewItem* activeWebView READ activeWebView NOTIFY activeTabChanged)
     Q_PROPERTY(bool pinnedCollapsed READ pinnedCollapsed WRITE setPinnedCollapsed NOTIFY pinnedCollapsedChanged)
     Q_PROPERTY(int pinnedCount READ pinnedCount NOTIFY structureChanged)
@@ -181,6 +183,7 @@ public:
     QString activeHoveredUrl() const;
     QString activePresentationMode() const;
     QString activeFaviconSource() const;
+    bool activeHtmlFullscreen() const;
     RavelWebViewItem* activeWebView() const;
 
     bool pinnedCollapsed() const { return m_pinnedCollapsed; }
@@ -229,12 +232,14 @@ public:
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stop();
+    Q_INVOKABLE void exitActiveHtmlFullscreen();
 
     Q_INVOKABLE void setTabPinned(int tabId, bool pinned);
     Q_INVOKABLE void setTabGroup(int tabId, QString const& groupId);
     Q_INVOKABLE void setTabLoaded(int tabId, bool loaded);
     Q_INVOKABLE bool toggleTabMuted(int tabId);
     Q_INVOKABLE void setTabAudibleForTesting(int tabId, bool audible);
+    Q_INVOKABLE void setTabHtmlFullscreenForTesting(int tabId, bool fullscreen);
     Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
     Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
     Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
@@ -383,6 +388,7 @@ private:
     WorkspaceEntry* mutableWorkspaceById(QString const& workspaceId);
     qint64 nextActivationTimestamp();
     void disconnectTabConnections(TabEntry& entry);
+    void exitTabHtmlFullscreen(int tabId);
     void syncTabFromWebView(int tabId, RavelWebViewItem* view);
     void emitRowDataChanged(int row, QList<int> const& roles);
     int computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QString& outWorkspaceId) const;

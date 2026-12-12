@@ -55,6 +55,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QColor themeColor READ themeColor NOTIFY themeColorChanged)
     Q_PROPERTY(bool isAudible READ isAudible NOTIFY isAudibleChanged)
     Q_PROPERTY(bool isMuted READ isMuted WRITE setMuted NOTIFY isMutedChanged)
+    Q_PROPERTY(bool htmlFullscreen READ htmlFullscreen NOTIFY htmlFullscreenChanged)
     Q_PROPERTY(QString initialUrl READ initialUrl WRITE setInitialUrl NOTIFY initialUrlChanged)
     Q_PROPERTY(int tabId READ tabId WRITE setTabId NOTIFY tabIdChanged)
     Q_PROPERTY(QString workspaceProfileKey READ workspaceProfileKey WRITE setWorkspaceProfileKey NOTIFY workspaceProfileKeyChanged)
@@ -97,6 +98,11 @@ public:
     bool isAudible() const { return m_isAudible; }
     bool isMuted() const { return m_isMuted; }
     Q_INVOKABLE void setMuted(bool muted);
+    bool htmlFullscreen() const { return m_htmlFullscreen; }
+    Q_INVOKABLE void exitHtmlFullscreen();
+    Q_INVOKABLE void setHtmlFullscreenForTesting(bool fullscreen);
+    bool isViewportFullscreenForTesting() const;
+    void sendSyntheticClickForTesting(qreal logicalX, qreal logicalY);
     int tabId() const { return m_tabId; }
     void setTabId(int tabId);
     // Per-Space storage/cookie partition key forwarded from TabManager's WorkspaceEntry.
@@ -155,6 +161,7 @@ signals:
     void themeColorChanged();
     void isAudibleChanged();
     void isMutedChanged();
+    void htmlFullscreenChanged();
     void initialUrlChanged();
     void tabIdChanged();
     void workspaceProfileKeyChanged();
@@ -212,6 +219,8 @@ private:
     void setLoadProgress(qreal value);
     void updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitmap);
     void updateCursorFromLadybird(int standardCursor);
+    void handleEnterHtmlFullscreen();
+    void handleExitHtmlFullscreenFromWeb();
 
     struct PendingBackingStoreRelease {
         u64 page_id { 0 };
@@ -292,6 +301,8 @@ private:
     bool m_isLoading { false };
     bool m_isAudible { false };
     bool m_isMuted { false };
+    bool m_htmlFullscreen { false };
+    bool m_swallowNextEscapeKeyUp { false };
     bool m_canGoBack { false };
     bool m_canGoForward { false };
     bool m_hasFrame { false };
