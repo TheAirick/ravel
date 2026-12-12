@@ -1,0 +1,15 @@
+{
+  "repo": "LadybirdBrowser/ladybird",
+  "url": "https://github.com/LadybirdBrowser/ladybird",
+  "strategy": "nixpkgs-cached",
+  "version": "0-unstable-2026-11-01",
+  "rev": "7ec8a4e31c2690dbede396ca5abee52c5050d895",
+  "commit_date": "2026-11-01T12:10:04Z",
+  "src_hash": "sha256-DMmHl2bV4aucB8BU9K3IHC/0ecF+JTyQpeqGj6aGWnw=",
+  "cargo_deps_hash": "sha256-o4MoxCSyhKp8jtkyTnTgue0JvVbBqGQshb9+UvppICg=",
+  "nixpkgs_rev": "aa994752b26810444f71141fd14eb427c0748824",
+  "latest_upstream_observed": {
+    "rev": "2509d71ddfa433c9352abdb22b65075132bb4e99",
+    "commit_date": "2026-12-12T07:31:22Z"
+  }
+}
