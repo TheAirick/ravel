@@ -26,14 +26,19 @@ public:
     static bool isWaylandPlatform();
     static bool isOffscreenPlatform();
 
-    // Probes Wayland blur availability:
-    // 1) ext_background_effect_manager_v1 (with blur capability)
-    // 2) org_kde_kwin_blur_manager
-    // 3) Hyprland native translucent window blur (HYPRLAND_INSTANCE_SIGNATURE)
-    // Otherwise returns false so Ravel falls back cleanly to opaque (alpha = 1.0).
+    // Probes Wayland blur availability. Only reports true when blur is genuinely active/requested:
+    // 1) ext_background_effect_manager_v1 is compiled in, bound, and advertises CAPABILITY_BLUR
+    // 2) Hyprland native translucent window blur (HYPRLAND_INSTANCE_SIGNATURE)
+    // Otherwise returns false so compositors without an active blur request (KWin without
+    // ext_background_effect_v1, Mutter, plain Sway, offscreen) fall back cleanly to opaque alpha = 1.0.
     static bool compositorSupportsBlur();
 
     // Pure resolution helpers (unit-tested directly).
+    static bool compositorBlurSupportedForCapabilities(
+        bool waylandPlatform,
+        bool offscreen,
+        bool hasActiveExtBackgroundEffectBlur,
+        bool hasHyprlandSignature);
     static bool resolveGlassAvailable(QString const& glassMode, bool compositorBlurSupported, bool offscreen);
     static bool isTilingDesktopForEnv(
         QString const& currentDesktop,

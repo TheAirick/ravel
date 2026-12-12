@@ -518,4 +518,44 @@ mod tests {
         .expect_err("must reject unknown chrome field");
         assert!(matches!(typo_chrome, ConfigError::Parse(_)));
     }
+
+    #[test]
+    fn shared_config_fixtures_match_shell_schema_and_bounds() {
+        let fixtures_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+
+        let valid = RavelConfig::load_from_path(&fixtures_dir.join("config-valid.toml"))
+            .expect("shared config-valid.toml must parse cleanly");
+        assert_eq!(valid.source, ConfigSource::File);
+        assert_eq!(valid.config.chrome.mode, ChromeMode::Sidebar);
+        assert_eq!(valid.config.sidebar.side, SidebarPosition::Right);
+        assert_eq!(valid.config.sidebar.width, 290);
+        assert!(valid.config.sidebar.collapsed);
+        assert_eq!(valid.config.sidebar.density, SidebarDensity::Compact);
+        assert_eq!(valid.config.sidebar.new_tab_position, NewTabPosition::Top);
+        assert_eq!(
+            valid.config.sidebar.stack_popover_trigger,
+            StackPopoverTrigger::Hover
+        );
+        assert_eq!(valid.config.window.controls, WindowControlsMode::Left);
+        assert_eq!(valid.config.window.glass, GlassMode::Off);
+        assert_eq!(valid.config.window.inset, 8);
+        assert_eq!(valid.config.window.radius, 12);
+        assert_eq!(
+            valid.config.tabs.collapsed_group_shows,
+            CollapsedGroupShows::Active
+        );
+        assert_eq!(valid.config.motion.mode, MotionMode::Reduced);
+        assert_eq!(valid.config.workspaces.default_workspace, "Work");
+        assert!(!valid.config.automation.enabled);
+
+        let invalid_top_chrome =
+            RavelConfig::load_from_path(&fixtures_dir.join("config-invalid.toml"))
+                .expect_err("shared config-invalid.toml must be rejected");
+        assert!(matches!(invalid_top_chrome, ConfigError::Parse(_)));
+
+        let invalid_bounds =
+            RavelConfig::load_from_path(&fixtures_dir.join("config-invalid-bounds.toml"))
+                .expect_err("shared config-invalid-bounds.toml must be rejected");
+        assert!(matches!(invalid_bounds, ConfigError::Validation(_)));
+    }
 }

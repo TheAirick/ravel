@@ -28,17 +28,6 @@ Item {
         && tabListContainer.height > 0
         && (sidebar.tabManager.count * (Theme.rowH + Theme.rowGap) + Theme.rowH) > tabListContainer.height
 
-    // Glass surface fill + workspace tint (§1.2)
-    Rectangle {
-        anchors.fill: parent
-        color: Theme.glass
-
-        Rectangle {
-            anchors.fill: parent
-            color: Theme.workspaceTint
-        }
-    }
-
     ColumnLayout {
         anchors.fill: parent
         anchors.leftMargin: Theme.sidebarPadX

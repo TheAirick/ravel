@@ -58,7 +58,11 @@ public:
     // Loads configuration from explicit files (or safe defaults if files do not exist).
     void loadFromPaths(QString const& configPath, QString const& themePath, bool watchFiles = false);
     // Parses configuration directly from TOML strings (primarily for unit tests).
-    void loadFromTomlStrings(QString const& configToml, QString const& themeToml = QString());
+    // Returns false and falls back to safe defaults if configToml fails validation.
+    bool loadFromTomlStrings(QString const& configToml, QString const& themeToml = QString());
+
+    bool lastConfigValid() const { return m_lastConfigValid; }
+    QString lastConfigError() const { return m_lastConfigError; }
 
     // Recomputes platform capabilities (Wayland blur availability & tiling WM detection)
     // once QGuiApplication is initialized.
@@ -108,7 +112,7 @@ signals:
 
 private:
     void resetToDefaults();
-    void applyConfigToml(QString const& content);
+    bool applyConfigToml(QString const& content, QString& errorOut);
     void applyThemeToml(QString const& content, QString const& baseDir, int includeDepth);
     void recomputeDerivedState();
     void updateFileWatchers();
@@ -117,6 +121,8 @@ private:
     QString m_themePath;
     bool m_watchFiles { false };
     QFileSystemWatcher m_watcher;
+    bool m_lastConfigValid { true };
+    QString m_lastConfigError;
 
     bool m_hasCapabilityOverride { false };
     bool m_compositorBlurSupported { false };

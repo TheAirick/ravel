@@ -106,7 +106,7 @@ Window {
     }
 
     Shortcut {
-        sequences: [StandardKey.Refresh, "F5"]
+        sequences: ["Ctrl+R", StandardKey.Refresh, "F5"]
         onActivated: tabManager.reload()
     }
 

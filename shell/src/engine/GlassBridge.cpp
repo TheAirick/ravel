@@ -28,20 +28,15 @@ bool env_non_empty(char const* name)
     return !value.trimmed().isEmpty();
 }
 
-#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+#if defined(RAVEL_HAS_WAYLAND_CLIENT) && defined(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 
 struct BlurProbeResult {
     bool probed { false };
-    bool hasExtBackgroundEffect { false };
     bool extBackgroundEffectBlurSupported { false };
-    bool hasKwinBlur { false };
     wl_compositor* compositor { nullptr };
-#    if defined(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     ext_background_effect_manager_v1* extManager { nullptr };
-#    endif
 };
 
-#    if defined(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 void handle_ext_bg_capabilities(void* data, ext_background_effect_manager_v1*, uint32_t flags)
 {
     auto& state = *static_cast<BlurProbeResult*>(data);
@@ -51,7 +46,6 @@ void handle_ext_bg_capabilities(void* data, ext_background_effect_manager_v1*, u
 ext_background_effect_manager_v1_listener const s_ext_bg_listener {
     .capabilities = handle_ext_bg_capabilities,
 };
-#    endif
 
 void handle_probe_global(void* data, wl_registry* registry, uint32_t name, char const* interface, uint32_t version)
 {
@@ -59,20 +53,11 @@ void handle_probe_global(void* data, wl_registry* registry, uint32_t name, char 
     if (std::strcmp(interface, "wl_compositor") == 0 && !state.compositor) {
         state.compositor = static_cast<wl_compositor*>(
             wl_registry_bind(registry, name, &wl_compositor_interface, version < 4 ? version : 4));
-    } else if (std::strcmp(interface, "ext_background_effect_manager_v1") == 0) {
-        state.hasExtBackgroundEffect = true;
-#    if defined(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
-        if (!state.extManager) {
-            state.extManager = static_cast<ext_background_effect_manager_v1*>(
-                wl_registry_bind(registry, name, &ext_background_effect_manager_v1_interface, 1));
-            if (state.extManager)
-                ext_background_effect_manager_v1_add_listener(state.extManager, &s_ext_bg_listener, &state);
-        }
-#    else
-        state.extBackgroundEffectBlurSupported = true;
-#    endif
-    } else if (std::strcmp(interface, "org_kde_kwin_blur_manager") == 0) {
-        state.hasKwinBlur = true;
+    } else if (std::strcmp(interface, "ext_background_effect_manager_v1") == 0 && !state.extManager) {
+        state.extManager = static_cast<ext_background_effect_manager_v1*>(
+            wl_registry_bind(registry, name, &ext_background_effect_manager_v1_interface, 1));
+        if (state.extManager)
+            ext_background_effect_manager_v1_add_listener(state.extManager, &s_ext_bg_listener, &state);
     }
 }
 
@@ -115,12 +100,10 @@ BlurProbeResult const& probe_wayland_blur_globals()
     if (registry) {
         wl_registry_add_listener(registry, &s_probe_registry_listener, &result);
         wl_display_roundtrip_queue(display, queue);
-#    if defined(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
         if (result.extManager) {
             wl_display_roundtrip_queue(display, queue);
             WaylandRegistry::move_to_qt_queue(result.extManager);
         }
-#    endif
         wl_registry_destroy(registry);
     }
 
@@ -177,24 +160,35 @@ void GlassBridge::configureAlphaBuffer(QString const& glassMode)
     QQuickWindow::setDefaultAlphaBuffer(true);
 }
 
+bool GlassBridge::compositorBlurSupportedForCapabilities(
+    bool waylandPlatform,
+    bool offscreen,
+    bool hasActiveExtBackgroundEffectBlur,
+    bool hasHyprlandSignature)
+{
+    if (!waylandPlatform || offscreen)
+        return false;
+    return hasActiveExtBackgroundEffectBlur || hasHyprlandSignature;
+}
+
 bool GlassBridge::compositorSupportsBlur()
 {
-    if (!isWaylandPlatform() || isOffscreenPlatform())
+    bool const wayland = isWaylandPlatform();
+    bool const offscreen = isOffscreenPlatform();
+    if (!wayland || offscreen)
         return false;
 
-#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+    bool hasActiveExtBlur = false;
+#if defined(RAVEL_HAS_WAYLAND_CLIENT) && defined(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     auto const& probe = probe_wayland_blur_globals();
-    if (probe.hasExtBackgroundEffect && probe.extBackgroundEffectBlurSupported)
-        return true;
-    if (probe.hasKwinBlur)
-        return true;
+    hasActiveExtBlur = probe.extManager != nullptr
+        && probe.compositor != nullptr
+        && probe.extBackgroundEffectBlurSupported;
 #endif
 
     // Hyprland blurs translucent Wayland surfaces natively without an explicit blur request.
-    if (env_non_empty("HYPRLAND_INSTANCE_SIGNATURE"))
-        return true;
-
-    return false;
+    bool const hasHyprland = env_non_empty("HYPRLAND_INSTANCE_SIGNATURE");
+    return compositorBlurSupportedForCapabilities(wayland, offscreen, hasActiveExtBlur, hasHyprland);
 }
 
 bool GlassBridge::resolveGlassAvailable(QString const& glassMode, bool compositorBlurSupported, bool offscreen)

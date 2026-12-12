@@ -375,6 +375,10 @@ target_include_directories(ravel-tabmodel-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
 
+target_compile_definitions(ravel-tabmodel-tests PRIVATE
+    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
+)
+
 target_compile_options(ravel-tabmodel-tests PRIVATE
     -Wall
     -Wextra

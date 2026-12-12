@@ -190,7 +190,8 @@ accent = "#3D6FE0"
 family = "Inter Variable"
 )TOML");
 
-    cfg.loadFromTomlStrings(configToml, themeToml);
+    check(cfg.loadFromTomlStrings(configToml, themeToml) && cfg.lastConfigValid(),
+        "valid TOML config parses cleanly");
     check(cfg.sidebarSide() == QStringLiteral("right"), "TOML parses sidebar.side");
     check(cfg.sidebarWidth() == 290, "TOML parses sidebar.width");
     check(cfg.sidebarCollapsed(), "TOML parses sidebar.collapsed");
@@ -237,6 +238,52 @@ family = "Inter Variable"
         check(cfg.accent() == QColor(QStringLiteral("#9ECE6A")),
             "theme.toml supports relative include = \"...\" files");
     }
+
+    // Verify shared config fixtures match Rust ravel-ipc schema and validation bounds 100%.
+    QString const fixturesDir = QStringLiteral(RAVEL_REPO_ROOT_DIR "/tests/fixtures");
+    cfg.loadFromPaths(fixturesDir + QStringLiteral("/config-valid.toml"), QString(), false);
+    check(cfg.lastConfigValid(), "shared config-valid.toml passes RavelConfig validation");
+    check(cfg.chromeMode() == QStringLiteral("sidebar"), "shared fixture parses [chrome] mode");
+    check(cfg.sidebarSide() == QStringLiteral("right"), "shared fixture parses [sidebar] side");
+    check(cfg.sidebarWidth() == 290, "shared fixture parses [sidebar] width");
+    check(cfg.sidebarCollapsed(), "shared fixture parses [sidebar] collapsed");
+    check(cfg.density() == QStringLiteral("compact"), "shared fixture parses [sidebar] density");
+    check(cfg.newTabPosition() == QStringLiteral("top"), "shared fixture parses [sidebar] new_tab_position");
+    check(cfg.stackPopoverTrigger() == QStringLiteral("hover"), "shared fixture parses [sidebar] stack_popover_trigger");
+    check(cfg.windowControls() == QStringLiteral("left"), "shared fixture parses [window] controls");
+    check(cfg.glassMode() == QStringLiteral("off") && !cfg.glassAvailable(), "shared fixture parses [window] glass = off");
+    check(cfg.windowInset() == 8 && cfg.windowRadius() == 12, "shared fixture parses [window] inset and radius");
+    check(cfg.collapsedGroupShows() == QStringLiteral("active"), "shared fixture parses [tabs] collapsed_group_shows");
+    check(cfg.motionMode() == QStringLiteral("reduced"), "shared fixture parses [motion] mode");
+
+    // Shared invalid fixture (top-level chrome key + out-of-range bounds) is rejected and falls back to safe defaults.
+    cfg.loadFromPaths(fixturesDir + QStringLiteral("/config-invalid.toml"), QString(), false);
+    check(!cfg.lastConfigValid() && !cfg.lastConfigError().isEmpty(),
+        "shared config-invalid.toml is rejected by RavelConfig");
+    check(cfg.sidebarWidth() == 308 && cfg.windowInset() == 6 && cfg.chromeMode() == QStringLiteral("sidebar"),
+        "rejected config-invalid.toml falls back cleanly to safe defaults");
+
+    // Shared invalid-bounds fixture (width=999, inset=64) is rejected and falls back to safe defaults.
+    cfg.loadFromPaths(fixturesDir + QStringLiteral("/config-invalid-bounds.toml"), QString(), false);
+    check(!cfg.lastConfigValid() && cfg.lastConfigError().contains(QStringLiteral("sidebar.width")),
+        "shared config-invalid-bounds.toml rejects out-of-range sidebar.width");
+    check(cfg.sidebarWidth() == 308 && cfg.windowInset() == 6,
+        "rejected config-invalid-bounds.toml falls back cleanly to safe defaults");
+
+    // Direct checks for top-level chrome key vs [chrome] mode and negative/excessive window.inset.
+    check(!cfg.loadFromTomlStrings(QStringLiteral("chrome = \"none\"\n")),
+        "RavelConfig rejects top-level chrome = \"none\" (matches ravel-ipc deny_unknown_fields)");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[chrome]\nmode = \"none\"\n"))
+            && cfg.chromeMode() == QStringLiteral("none"),
+        "RavelConfig accepts [chrome] mode = \"none\"");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[window]\ninset = 33\n")),
+        "RavelConfig rejects window.inset > 32");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[window]\ninset = -1\n")),
+        "RavelConfig rejects negative window.inset");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nwidth = 219\n")),
+        "RavelConfig rejects sidebar.width < 220");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nwidth = 421\n")),
+        "RavelConfig rejects sidebar.width > 420");
 }
 
 void test_glass_bridge_policies()
@@ -260,6 +307,17 @@ void test_glass_bridge_policies()
         "auto window controls resolve to right on floating desktops");
     check(Ravel::GlassBridge::resolveWindowControls(QStringLiteral("left"), true) == QStringLiteral("left"),
         "explicit left window controls override tiling auto");
+
+    check(Ravel::GlassBridge::compositorBlurSupportedForCapabilities(true, false, true, false),
+        "GlassBridge reports blur supported when ext_background_effect_v1 blur is active on Wayland");
+    check(Ravel::GlassBridge::compositorBlurSupportedForCapabilities(true, false, false, true),
+        "GlassBridge reports blur supported on Hyprland Wayland");
+    check(!Ravel::GlassBridge::compositorBlurSupportedForCapabilities(true, false, false, false),
+        "GlassBridge reports blur unsupported when neither active ext_background_effect_v1 nor Hyprland is present");
+    check(!Ravel::GlassBridge::compositorBlurSupportedForCapabilities(false, false, true, true),
+        "GlassBridge reports blur unsupported off Wayland");
+    check(!Ravel::GlassBridge::compositorBlurSupportedForCapabilities(true, true, true, true),
+        "GlassBridge reports blur unsupported on offscreen platform");
 
     check(!Ravel::GlassBridge::resolveGlassAvailable(QStringLiteral("auto"), true, true),
         "offscreen platform forces opaque fallback");

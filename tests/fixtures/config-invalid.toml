@@ -1,0 +1,10 @@
+# Invalid config fixture shared by Rust ravel-ipc and C++ RavelConfig tests:
+# top-level chrome key is disallowed (must use [chrome] mode = "..."),
+# and sidebar.width / window.inset are out of valid bounds.
+chrome = "sidebar"
+
+[sidebar]
+width = 100
+
+[window]
+inset = 64

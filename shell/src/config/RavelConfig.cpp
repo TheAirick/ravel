@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <iostream>
 
 namespace Ravel {
 
@@ -262,7 +263,7 @@ void RavelConfig::loadFromPaths(QString const& configPath, QString const& themeP
     reload();
 }
 
-void RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& themeToml)
+bool RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& themeToml)
 {
     m_configPath.clear();
     m_themePath.clear();
@@ -273,8 +274,17 @@ void RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& 
     bool const prevCollapsed = m_sidebarCollapsed;
 
     resetToDefaults();
-    if (!configToml.isEmpty())
-        applyConfigToml(configToml);
+    m_lastConfigValid = true;
+    m_lastConfigError.clear();
+
+    if (!configToml.isEmpty()) {
+        QString err;
+        if (!applyConfigToml(configToml, err)) {
+            resetToDefaults();
+            m_lastConfigValid = false;
+            m_lastConfigError = err;
+        }
+    }
     if (!themeToml.isEmpty())
         applyThemeToml(themeToml, QString(), 0);
     recomputeDerivedState();
@@ -284,6 +294,7 @@ void RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& 
         emit sidebarWidthChanged();
     if (m_sidebarCollapsed != prevCollapsed)
         emit sidebarCollapsedChanged();
+    return m_lastConfigValid;
 }
 
 void RavelConfig::reload()
@@ -292,11 +303,21 @@ void RavelConfig::reload()
     bool const prevCollapsed = m_sidebarCollapsed;
 
     resetToDefaults();
+    m_lastConfigValid = true;
+    m_lastConfigError.clear();
 
     if (!m_configPath.isEmpty()) {
         QString const configContent = read_file_utf8(m_configPath);
-        if (!configContent.isEmpty())
-            applyConfigToml(configContent);
+        if (!configContent.isEmpty()) {
+            QString err;
+            if (!applyConfigToml(configContent, err)) {
+                resetToDefaults();
+                m_lastConfigValid = false;
+                m_lastConfigError = err;
+                std::cerr << "ravel-shell: invalid config.toml (" << err.toStdString()
+                          << "); using safe defaults\n";
+            }
+        }
     }
 
     if (!m_themePath.isEmpty()) {
@@ -359,17 +380,24 @@ void RavelConfig::setSidebarCollapsed(bool collapsed)
     emit sidebarCollapsedChanged();
 }
 
-void RavelConfig::applyConfigToml(QString const& content)
+bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
 {
     bool sidebarSideExplicit = false;
+    bool valid = true;
+
+    auto fail = [&](QString const& msg) {
+        if (valid) {
+            valid = false;
+            errorOut = msg;
+        }
+    };
 
     parse_simple_toml(content, [&](QString const& section, QString const& key, QString const& rawValue) {
+        if (!valid)
+            return;
+
         if (section.isEmpty()) {
-            if (key == QStringLiteral("chrome")) {
-                QString const v = unquote_toml_string(rawValue).toLower();
-                if (v == QStringLiteral("sidebar") || v == QStringLiteral("none"))
-                    m_chromeMode = v;
-            }
+            fail(QStringLiteral("unknown top-level key '%1' (use section tables like [chrome] mode = \"sidebar\")").arg(key));
             return;
         }
 
@@ -379,11 +407,19 @@ void RavelConfig::applyConfigToml(QString const& content)
                 if (v == QStringLiteral("sidebar") || v == QStringLiteral("none")
                     || v == QStringLiteral("compact") || v == QStringLiteral("top-bar")) {
                     m_chromeMode = (v == QStringLiteral("none")) ? QStringLiteral("none") : QStringLiteral("sidebar");
+                } else {
+                    fail(QStringLiteral("invalid chrome.mode '%1'").arg(v));
                 }
-            } else if (key == QStringLiteral("sidebar_position") && !sidebarSideExplicit) {
+            } else if (key == QStringLiteral("sidebar_position")) {
                 QString const v = unquote_toml_string(rawValue).toLower();
-                if (v == QStringLiteral("left") || v == QStringLiteral("right"))
-                    m_sidebarSide = v;
+                if (v == QStringLiteral("left") || v == QStringLiteral("right")) {
+                    if (!sidebarSideExplicit)
+                        m_sidebarSide = v;
+                } else {
+                    fail(QStringLiteral("invalid chrome.sidebar_position '%1'").arg(v));
+                }
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [chrome]").arg(key));
             }
             return;
         }
@@ -394,29 +430,43 @@ void RavelConfig::applyConfigToml(QString const& content)
                 if (v == QStringLiteral("left") || v == QStringLiteral("right")) {
                     m_sidebarSide = v;
                     sidebarSideExplicit = true;
+                } else {
+                    fail(QStringLiteral("invalid sidebar.side '%1'").arg(v));
                 }
             } else if (key == QStringLiteral("width")) {
                 int w = 0;
-                if (parse_toml_int(rawValue, w)) {
-                    m_sidebarWidth = std::clamp(w, 220, 420);
+                if (!parse_toml_int(rawValue, w) || w < 220 || w > 420) {
+                    fail(QStringLiteral("sidebar.width must be between 220 and 420"));
+                } else {
+                    m_sidebarWidth = w;
                     m_sidebarWidthExplicit = true;
                 }
             } else if (key == QStringLiteral("collapsed")) {
                 bool collapsed = false;
-                if (parse_toml_bool(rawValue, collapsed))
+                if (!parse_toml_bool(rawValue, collapsed))
+                    fail(QStringLiteral("sidebar.collapsed must be a boolean"));
+                else
                     m_sidebarCollapsed = collapsed;
             } else if (key == QStringLiteral("density")) {
                 QString const v = unquote_toml_string(rawValue).toLower();
                 if (v == QStringLiteral("compact") || v == QStringLiteral("default") || v == QStringLiteral("comfortable"))
                     m_density = v;
+                else
+                    fail(QStringLiteral("invalid sidebar.density '%1'").arg(v));
             } else if (key == QStringLiteral("new_tab_position")) {
                 QString const v = unquote_toml_string(rawValue).toLower();
                 if (v == QStringLiteral("bottom") || v == QStringLiteral("top"))
                     m_newTabPosition = v;
+                else
+                    fail(QStringLiteral("invalid sidebar.new_tab_position '%1'").arg(v));
             } else if (key == QStringLiteral("stack_popover_trigger")) {
                 QString const v = unquote_toml_string(rawValue).toLower();
                 if (v == QStringLiteral("click") || v == QStringLiteral("hover"))
                     m_stackPopoverTrigger = v;
+                else
+                    fail(QStringLiteral("invalid sidebar.stack_popover_trigger '%1'").arg(v));
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [sidebar]").arg(key));
             }
             return;
         }
@@ -427,19 +477,29 @@ void RavelConfig::applyConfigToml(QString const& content)
                 if (v == QStringLiteral("auto") || v == QStringLiteral("none")
                     || v == QStringLiteral("left") || v == QStringLiteral("right")) {
                     m_windowControls = v;
+                } else {
+                    fail(QStringLiteral("invalid window.controls '%1'").arg(v));
                 }
             } else if (key == QStringLiteral("glass")) {
                 QString const v = unquote_toml_string(rawValue).toLower();
                 if (v == QStringLiteral("auto") || v == QStringLiteral("on") || v == QStringLiteral("off"))
                     m_glassMode = v;
+                else
+                    fail(QStringLiteral("invalid window.glass '%1'").arg(v));
             } else if (key == QStringLiteral("inset")) {
                 int inset = 0;
-                if (parse_toml_int(rawValue, inset))
-                    m_windowInset = std::clamp(inset, 0, 32);
+                if (!parse_toml_int(rawValue, inset) || inset < 0 || inset > 32)
+                    fail(QStringLiteral("window.inset must be between 0 and 32"));
+                else
+                    m_windowInset = inset;
             } else if (key == QStringLiteral("radius")) {
                 int radius = 0;
-                if (parse_toml_int(rawValue, radius))
-                    m_windowRadius = std::clamp(radius, 0, 32);
+                if (!parse_toml_int(rawValue, radius) || radius < 0 || radius > 32)
+                    fail(QStringLiteral("window.radius must be between 0 and 32"));
+                else
+                    m_windowRadius = radius;
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [window]").arg(key));
             }
             return;
         }
@@ -451,7 +511,13 @@ void RavelConfig::applyConfigToml(QString const& content)
                     || v == QStringLiteral("active")
                     || v == QStringLiteral("none")) {
                     m_collapsedGroupShows = v;
+                } else {
+                    fail(QStringLiteral("invalid tabs.collapsed_group_shows '%1'").arg(v));
                 }
+            } else if (key == QStringLiteral("archive_after") || key == QStringLiteral("middle_click")) {
+                // Validated/owned by tabs schema; stored in raveld.
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [tabs]").arg(key));
             }
             return;
         }
@@ -461,6 +527,10 @@ void RavelConfig::applyConfigToml(QString const& content)
                 QString const v = unquote_toml_string(rawValue).toLower();
                 if (v == QStringLiteral("full") || v == QStringLiteral("reduced") || v == QStringLiteral("off"))
                     m_motionMode = v;
+                else
+                    fail(QStringLiteral("invalid motion.mode '%1'").arg(v));
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [motion]").arg(key));
             }
             return;
         }
@@ -470,13 +540,50 @@ void RavelConfig::applyConfigToml(QString const& content)
                 QString const v = unquote_toml_string(rawValue).trimmed();
                 if (!v.isEmpty())
                     m_toggleSidebarKey = v;
+            } else if (key == QStringLiteral("workspace_prev")
+                || key == QStringLiteral("workspace_next")
+                || key == QStringLiteral("workspace_n")) {
+                // Accepted keys from shared [keys] schema.
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [keys]").arg(key));
             }
             return;
         }
+
+        if (section == QStringLiteral("workspaces")) {
+            if (key == QStringLiteral("default_workspace")) {
+                if (unquote_toml_string(rawValue).trimmed().isEmpty())
+                    fail(QStringLiteral("workspaces.default_workspace must not be empty"));
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [workspaces]").arg(key));
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("automation")) {
+            if (key == QStringLiteral("enabled") || key == QStringLiteral("allow_agent_auth")) {
+                bool b = false;
+                if (!parse_toml_bool(rawValue, b))
+                    fail(QStringLiteral("automation.%1 must be a boolean").arg(key));
+            } else if (key == QStringLiteral("default_trust")) {
+                QString const v = unquote_toml_string(rawValue).toLower();
+                if (v != QStringLiteral("off") && v != QStringLiteral("read-only") && v != QStringLiteral("full-control"))
+                    fail(QStringLiteral("invalid automation.default_trust '%1'").arg(v));
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [automation]").arg(key));
+            }
+            return;
+        }
+
+        fail(QStringLiteral("unknown section [%1]").arg(section));
     });
+
+    if (!valid)
+        return false;
 
     if (!m_sidebarWidthExplicit)
         m_sidebarWidth = defaultSidebarWidthForDensity();
+    return true;
 }
 
 void RavelConfig::applyThemeToml(QString const& content, QString const& baseDir, int includeDepth)

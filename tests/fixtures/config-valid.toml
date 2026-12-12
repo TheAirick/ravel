@@ -1,0 +1,39 @@
+[chrome]
+mode = "sidebar"
+sidebar_position = "left"
+
+[sidebar]
+side = "right"
+width = 290
+collapsed = true
+density = "compact"
+new_tab_position = "top"
+stack_popover_trigger = "hover"
+
+[window]
+controls = "left"
+glass = "off"
+inset = 8
+radius = 12
+
+[tabs]
+collapsed_group_shows = "active"
+archive_after = "24h"
+middle_click = "below-source"
+
+[motion]
+mode = "reduced"
+
+[keys]
+toggle_sidebar = "Ctrl+Shift+S"
+workspace_prev = "Ctrl+Alt+Left"
+workspace_next = "Ctrl+Alt+Right"
+workspace_n = "Alt+{n}"
+
+[workspaces]
+default_workspace = "Work"
+
+[automation]
+enabled = false
+default_trust = "off"
+allow_agent_auth = false

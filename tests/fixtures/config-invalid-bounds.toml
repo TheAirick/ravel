@@ -1,0 +1,9 @@
+# Out-of-bounds sidebar.width (valid range: 220..=420) and window.inset (0..=32)
+[chrome]
+mode = "sidebar"
+
+[sidebar]
+width = 999
+
+[window]
+inset = 64
