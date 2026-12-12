@@ -30,6 +30,25 @@ AnchoredUvSample compute_anchored_uv(
     float content_height,
     QRectF const& uv_rect = QRectF(0.0, 0.0, 1.0, 1.0));
 
+// Premultiplied Porter-Duff compositing helper matching shell/shaders/frosted_backdrop.frag.
+// Qt Quick 6 ShaderEffect uploads QColor uniforms premultiplied (rgb * a, a).
+struct PremulRgba {
+    float r { 0.0f };
+    float g { 0.0f };
+    float b { 0.0f };
+    float a { 0.0f };
+};
+
+PremulRgba premultiply_color(QColor const& color);
+PremulRgba compose_frosted_backdrop_premul(
+    PremulRgba blurred_backdrop,
+    PremulRgba tint_premul,
+    PremulRgba workspace_tint_premul,
+    PremulRgba border_premul,
+    float border_mask,
+    float outer_mask = 1.0f,
+    float opacity = 1.0f);
+
 class RoundedWebViewMaterial final : public QSGMaterial {
 public:
     RoundedWebViewMaterial();

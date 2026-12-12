@@ -73,13 +73,20 @@ void main()
     acc += sampleClamped(qt_TexCoord0, vec2( s11, -c11) * r3) * 0.020;
     acc += sampleClamped(qt_TexCoord0, vec2( s56, -c56) * r3) * 0.020;
 
-    // Unpremultiply captured strip cleanly over tintColor so off-canvas edges during
-    // slide-in/slide-out remain smoothly frosted without dark fringes.
-    vec3 backdropRgb = mix(tintColor.rgb, acc.rgb / max(acc.a, 0.001), clamp(acc.a, 0.0, 1.0));
+    // Qt Quick 6 ShaderEffect premultiplies QColor uniforms before uploading them to the UBO
+    // (rgb is already multiplied by a), and ShaderEffectSource textures are premultiplied.
+    // Composite every layer with standard premultiplied Porter-Duff srcOver so light mode,
+    // Space tint, and the hairline rim are never double-premultiplied.
+    float tintA = clamp(tintColor.a, 0.0, 1.0);
+    vec3 tintStraightRgb = (tintA > 0.001) ? (tintColor.rgb / tintA) : vec3(0.0);
 
-    // Apply frosted dark/light glass tint and subtle Space accent tint.
-    vec3 frosted = mix(backdropRgb, tintColor.rgb, clamp(tintColor.a, 0.0, 1.0));
-    frosted = mix(frosted, workspaceTint.rgb, clamp(workspaceTint.a, 0.0, 1.0));
+    // Composite premultiplied blurred strip over opaque tintStraightRgb so off-canvas edges
+    // during slide-in/slide-out remain smoothly frosted without dark fringes.
+    vec3 backdropRgb = acc.rgb + tintStraightRgb * (1.0 - clamp(acc.a, 0.0, 1.0));
+
+    // Composite premultiplied frosted glass tint and Space accent tint over opaque backdropRgb.
+    vec3 frosted = backdropRgb * (1.0 - tintA) + tintColor.rgb;
+    frosted = frosted * (1.0 - clamp(workspaceTint.a, 0.0, 1.0)) + workspaceTint.rgb;
 
     // Rounded-rect SDF clip + crisp 1 px hairline rim in the same draw call.
     vec2 halfSize = max(itemSize * 0.5, vec2(1.0));
@@ -94,6 +101,7 @@ void main()
     float innerMask = 1.0 - smoothstep(-bw - aa, -bw + aa, dist);
     float borderMask = clamp(outerMask - innerMask, 0.0, 1.0);
 
-    vec3 rimmed = mix(frosted, mix(frosted, borderColor.rgb, borderColor.a), borderMask);
+    vec3 borderOver = frosted * (1.0 - clamp(borderColor.a, 0.0, 1.0)) + borderColor.rgb;
+    vec3 rimmed = mix(frosted, borderOver, borderMask);
     fragColor = vec4(rimmed * outerMask, outerMask) * qt_Opacity;
 }

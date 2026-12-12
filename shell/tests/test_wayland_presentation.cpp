@@ -1292,6 +1292,20 @@ void test_hover_overlay_and_qml_policy()
                                     "RAV-28: double-clicking resize handle resets sidebarWidth to density default (308)");
 
                                 // Drag narrower than 180px triggers collapse snap cue and collapses on release while preserving 308px width!
+                                // M3 regression: sidebar.resizing MUST already be false when toggleCollapsed fires so ChromeHost's x Behavior animates!
+                                bool toggleFiredOnSnap = false;
+                                bool resizingAtSnapToggle = true;
+                                auto snapConn = QObject::connect(
+                                    Ravel::RavelConfig::instance(),
+                                    &Ravel::RavelConfig::sidebarCollapsedChanged,
+                                    &app,
+                                    [&]() {
+                                        if (Ravel::RavelConfig::instance()->sidebarCollapsed()) {
+                                            toggleFiredOnSnap = true;
+                                            resizingAtSnapToggle = sidebarItem->property("resizing").toBool();
+                                        }
+                                    });
+
                                 QPointF const resetCenter = resizeMouse->mapToScene(QPointF(resizeMouse->width() * 0.5, resizeMouse->height() * 0.5));
                                 QPointF const snapScene(resetCenter.x() - 160.0, resetCenter.y());
                                 QMouseEvent pSnap(QEvent::MouseButtonPress, resetCenter, rootWindow->mapToGlobal(resetCenter), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
@@ -1305,11 +1319,39 @@ void test_hover_overlay_and_qml_policy()
                                 QMouseEvent rSnap(QEvent::MouseButtonRelease, snapScene, rootWindow->mapToGlobal(snapScene), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                                 QCoreApplication::sendEvent(rootWindow, &rSnap);
                                 QCoreApplication::processEvents();
+                                QObject::disconnect(snapConn);
+                                check(toggleFiredOnSnap && !resizingAtSnapToggle,
+                                    "M3: sidebar.resizing is already false when toggleCollapsed fires during <180px snap-collapse");
                                 check(root->property("sidebarCollapsed").toBool()
                                         && root->property("sidebarWidth").toInt() == 308,
                                     "RAV-28: releasing below 180px collapses sidebar while preserving pre-drag width (308)");
 
-                                // Re-expand back to docked
+                                // Re-expand back to docked and verify animated snap-collapse plays smoothly with motion=reduced
+                                QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                                QCoreApplication::processEvents();
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
+                                QCoreApplication::processEvents();
+                                QPointF const animCenter = resizeMouse->mapToScene(QPointF(resizeMouse->width() * 0.5, resizeMouse->height() * 0.5));
+                                QPointF const animSnap(animCenter.x() - 160.0, animCenter.y());
+                                QMouseEvent pAnimSnap(QEvent::MouseButtonPress, animCenter, rootWindow->mapToGlobal(animCenter), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &pAnimSnap);
+                                QCoreApplication::processEvents();
+                                QMouseEvent mAnimSnap(QEvent::MouseMove, animSnap, rootWindow->mapToGlobal(animSnap), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &mAnimSnap);
+                                QCoreApplication::processEvents();
+                                QMouseEvent rAnimSnap(QEvent::MouseButtonRelease, animSnap, rootWindow->mapToGlobal(animSnap), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &rAnimSnap);
+                                QCoreApplication::processEvents();
+                                check(root->property("sidebarCollapsed").toBool() && root->property("canvasAnimating").toBool(),
+                                    "M3: animated <180px snap-collapse starts collapse slide animation smoothly");
+                                check(wait_until([&]() {
+                                          return !root->property("canvasAnimating").toBool()
+                                              && !sidebarContainer->isVisible();
+                                      },
+                                          1500),
+                                    "M3: animated <180px snap-collapse settles cleanly to hidden");
+
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
                                 QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
                                 QCoreApplication::processEvents();
                             }
@@ -1337,6 +1379,68 @@ void test_hover_overlay_and_qml_policy()
                                 QFile::remove(brokenSidebar);
                                 Ravel::ChromeResolver::instance()->reload();
                                 QCoreApplication::processEvents();
+                            }
+
+                            // 7d-M1: Hot-reloading ChromeHost.qml MUST preserve persistent WebCanvasFrame & live RavelWebViewItem pointers!
+                            {
+                                int const tab2Id = tabMgr->createTab(QStringLiteral("https://keep-alive.example.com"), false);
+                                QCoreApplication::processEvents();
+                                Ravel::RavelWebViewItem* const activeViewBefore = tabMgr->activeWebView();
+                                Ravel::RavelWebViewItem* const tab2ViewBefore = tabMgr->tabById(tab2Id) ? tabMgr->tabById(tab2Id)->webView : nullptr;
+                                QQuickItem* const canvasBefore = root->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                                check(activeViewBefore != nullptr && tab2ViewBefore != nullptr && canvasBefore != nullptr,
+                                    "M1: live active and background RavelWebViewItem pointers exist before ChromeHost hot-reload");
+
+                                QString const customHostPath = cleanChromeDir.filePath(QStringLiteral("ChromeHost.qml"));
+                                {
+                                    QFile f(customHostPath);
+                                    if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                                        f.write(
+                                            "import QtQuick\n"
+                                            "Item {\n"
+                                            "    property var tabManager: null\n"
+                                            "    property var targetWindow: null\n"
+                                            "    property Item webCanvas: null\n"
+                                            "    property bool externalCanvasAnimating: false\n"
+                                            "    readonly property bool isCustomHostMarker: true\n"
+                                            "    readonly property real canvasTargetX: 0\n"
+                                            "    readonly property real canvasTargetY: 0\n"
+                                            "    readonly property real canvasTargetWidth: width\n"
+                                            "    readonly property real canvasTargetHeight: height\n"
+                                            "    readonly property int effectiveInset: 0\n"
+                                            "    readonly property int effectiveRadius: 0\n"
+                                            "    readonly property bool canvasRimVisible: false\n"
+                                            "}\n");
+                                    }
+                                }
+                                Ravel::ChromeResolver::instance()->reload();
+                                QCoreApplication::processEvents();
+                                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+                                auto* reloadedHost = qobject_cast<QQuickItem*>(root->property("chromeHost").value<QObject*>());
+                                check(reloadedHost != nullptr && reloadedHost->property("isCustomHostMarker").toBool(),
+                                    "M1: ChromeHost hot-reload successfully loaded custom ChromeHost.qml override");
+                                check(tabMgr->activeWebView() == activeViewBefore
+                                        && tabMgr->tabById(tab2Id) != nullptr
+                                        && tabMgr->tabById(tab2Id)->webView == tab2ViewBefore
+                                        && root->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame")) == canvasBefore,
+                                    "M1: hot-reloading ChromeHost.qml preserves exact WebCanvasFrame and live RavelWebViewItem pointers");
+
+                                // Reload back to built-in ChromeHost.qml and verify pointers stay identical
+                                QFile::remove(customHostPath);
+                                Ravel::ChromeResolver::instance()->reload();
+                                QCoreApplication::processEvents();
+                                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                check(tabMgr->activeWebView() == activeViewBefore
+                                        && tabMgr->tabById(tab2Id) != nullptr
+                                        && tabMgr->tabById(tab2Id)->webView == tab2ViewBefore
+                                        && root->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame")) == canvasBefore,
+                                    "M1: reloading back to built-in ChromeHost.qml preserves exact live RavelWebViewItem pointers");
+
+                                tabMgr->closeTab(tab2Id);
+                                QCoreApplication::processEvents();
+                                // Refresh local pointers after built-in ChromeHost reload for subsequent Zero-Chrome assertions
+                                hotZone = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekHotZone"));
                             }
 
                             // 7e. Tier 3 Zero-Chrome (`[chrome] mode = "none"`) + Transient Command Bar (§6.3)
@@ -1440,6 +1544,25 @@ void test_resize_coalescer_and_uv_anchoring()
         check(!afterFinal.has_value() && !coalescer.isInFlight() && !coalescer.hasPending(),
             "ViewportResizeCoalescer settles idle after final frame returns");
 
+        // Polish 2: stale unrelated video/animation frame at old size must NOT flush premature IPC
+        {
+            Ravel::ViewportResizeCoalescer matchCoalescer;
+            matchCoalescer.setInitialViewport(QSize(1200, 800), 1.0);
+            auto first = matchCoalescer.requestResize(QSize(1281, 800), 1.0);
+            auto second = matchCoalescer.requestResize(QSize(1300, 800), 1.0);
+            check(first.has_value() && !second.has_value() && matchCoalescer.isInFlight() && matchCoalescer.hasPending(),
+                "Polish 2: coalescer tracks 1281x800 in-flight with 1300x800 pending");
+
+            auto stale = matchCoalescer.onFrameReady(QSize(1200, 800));
+            check(!stale.has_value() && matchCoalescer.isInFlight() && matchCoalescer.hasPending(),
+                "Polish 2: stale frame at old size 1200x800 does not clear in-flight or flush premature IPC");
+
+            auto matchedWithDprTolerance = matchCoalescer.onFrameReady(QSize(1282, 800));
+            check(matchedWithDprTolerance.has_value()
+                    && matchedWithDprTolerance->pixelSize == QSize(1300, 800),
+                "Polish 2: frame matching in-flight size within +/-2px DPR tolerance flushes pending resize immediately");
+        }
+
         // Watchdog timeout recovers cleanly if Ladybird coalesces/drops a frame
         auto reqA = coalescer.requestResize(QSize(1400, 900), 1.0);
         auto reqB = coalescer.requestResize(QSize(1450, 920), 1.0);
@@ -1493,6 +1616,41 @@ void test_resize_coalescer_and_uv_anchoring()
         auto const padEnd = Ravel::compute_anchored_uv(960.0f, 640.0f, 960.0f, 640.0f, paddedUv);
         check(padEnd.in_content && std::abs(padEnd.u - 0.75f) < 0.0001f && std::abs(padEnd.v - 0.8f) < 0.0001f,
             "compute_anchored_uv respects padded dma-buf uvRect bounds cleanly");
+    }
+
+    // 3. M2: Premultiplied Porter-Duff compositing math in frosted_backdrop.frag (zero double-premultiplication!)
+    {
+        auto const opaqueWhite = Ravel::PremulRgba { 1.0f, 1.0f, 1.0f, 1.0f };
+        auto const lightTint = Ravel::premultiply_color(QColor(255, 255, 255, 214)); // alpha ~0.839
+        auto const noTint = Ravel::premultiply_color(QColor(0, 0, 0, 0));
+        auto const lightOut = Ravel::compose_frosted_backdrop_premul(opaqueWhite, lightTint, noTint, noTint, 0.0f);
+        check(std::abs(lightOut.r - 1.0f) < 0.002f
+                && std::abs(lightOut.g - 1.0f) < 0.002f
+                && std::abs(lightOut.b - 1.0f) < 0.002f
+                && std::abs(lightOut.a - 1.0f) < 0.002f,
+            "M2: frosted_backdrop premultiplied light mode preserves pure white with zero 16% darkening");
+
+        // Off-canvas edge (acc.a == 0) resolves cleanly to straight lightTint RGB, not darkened premul RGB
+        auto const offCanvasLight = Ravel::compose_frosted_backdrop_premul(
+            Ravel::PremulRgba { 0.0f, 0.0f, 0.0f, 0.0f }, lightTint, noTint, noTint, 0.0f);
+        check(std::abs(offCanvasLight.r - 1.0f) < 0.002f && std::abs(offCanvasLight.a - 1.0f) < 0.002f,
+            "M2: frosted_backdrop off-canvas edge unpremultiplies tintColor without dark fringe");
+
+        // Dark mode Space tint (alpha 0.08) applies full 8% accent blend, not 0.08^2 = 0.64%
+        auto const opaqueBlack = Ravel::PremulRgba { 0.0f, 0.0f, 0.0f, 1.0f };
+        auto const darkTint = Ravel::premultiply_color(QColor(0x26, 0x26, 0x27, 214));
+        auto const wsBlue = Ravel::premultiply_color(QColor(0x7A, 0xA2, 0xF7, 20)); // alpha ~0.0784
+        auto const darkUntinted = Ravel::compose_frosted_backdrop_premul(opaqueBlack, darkTint, noTint, noTint, 0.0f);
+        auto const darkTinted = Ravel::compose_frosted_backdrop_premul(opaqueBlack, darkTint, wsBlue, noTint, 0.0f);
+        float const blueDelta = darkTinted.b - darkUntinted.b;
+        check(blueDelta > 0.055f && blueDelta < 0.085f,
+            "M2: frosted_backdrop applies full ~8% premultiplied Space tint without double-premultiplication");
+
+        // Light hairline rim (white alpha 0.12) brightens the rim edge instead of darkening it
+        auto const rimWhite = Ravel::premultiply_color(QColor(255, 255, 255, 31)); // alpha ~0.1216
+        auto const darkRim = Ravel::compose_frosted_backdrop_premul(opaqueBlack, darkTint, noTint, rimWhite, 1.0f);
+        check((darkRim.r - darkUntinted.r) > 0.09f && (darkRim.g - darkUntinted.g) > 0.09f,
+            "M2: frosted_backdrop light hairline rim composites brighter than dark card interior");
     }
 }
 

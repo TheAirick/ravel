@@ -1734,11 +1734,14 @@ void RavelWebViewItem::dispatchViewportResize(ViewportResizeCoalescer::DispatchR
     m_resizeWatchdogTimer.start();
 }
 
-void RavelWebViewItem::flushPendingViewportResizeAfterFrame()
+void RavelWebViewItem::flushPendingViewportResizeAfterFrame(QSize presentedPixelSize)
 {
-    m_resizeWatchdogTimer.stop();
-    if (auto req = m_resizeCoalescer.onFrameReady())
-        dispatchViewportResize(*req);
+    auto const next = m_resizeCoalescer.onFrameReady(presentedPixelSize);
+    if (next.has_value()) {
+        dispatchViewportResize(*next);
+    } else if (!m_resizeCoalescer.isInFlight()) {
+        m_resizeWatchdogTimer.stop();
+    }
 }
 
 void RavelWebViewItem::syncViewportGeometry()
@@ -1898,25 +1901,26 @@ void RavelWebViewItem::handleFrameReady()
 {
     if (m_pageView)
         m_pageView->clear_readback_cache();
-    presentCurrentFrame(true);
-    flushPendingViewportResizeAfterFrame();
+    QSize const presentedSize = presentCurrentFrame(true);
+    if (presentedSize.isValid())
+        flushPendingViewportResizeAfterFrame(presentedSize);
 }
 
-void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
+QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
 {
     if (!m_pageView)
-        return;
+        return {};
 
     // Inactive background tabs must never keep a Wayland subsurface mapped or present
     // frames over the active tab.
     if (!isVisible()) {
         hideWaylandPageSurface();
-        return;
+        return {};
     }
 
     auto const displayed = m_pageView->backing_stores().displayed_frame();
     if (!displayed.has_value() || !displayed->shared_image_buffer)
-        return;
+        return {};
 
     auto const* dmabuf = displayed->shared_image_buffer->linux_dmabuf_handle();
 
@@ -1925,11 +1929,11 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
     if (dmabuf && m_qtDmaBufEnabled && !m_qtDmaBufFailed) {
         auto* win = window();
         if (!win || !win->isVisible() || width() < 2.0 || height() < 2.0)
-            return;
+            return {};
 
         if (dmabuf->objects.is_empty() || dmabuf->planes.is_empty() || dmabuf->planes.size() > 4) {
             fallbackFromQtDmaBuf(QStringLiteral("invalid dma-buf object or plane layout"));
-            return;
+            return {};
         }
         bool planesValid = true;
         for (auto const& plane : dmabuf->planes) {
@@ -1940,13 +1944,13 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         }
         if (!planesValid) {
             fallbackFromQtDmaBuf(QStringLiteral("dma-buf plane object_index out of range"));
-            return;
+            return {};
         }
 
         struct stat object_stat {};
         if (fstat(dmabuf->objects[0].fd(), &object_stat) < 0) {
             fallbackFromQtDmaBuf(QStringLiteral("fstat failed on dma-buf fd"));
-            return;
+            return {};
         }
 
         double const dpr = displayed->device_pixel_ratio > 0.0
@@ -2003,7 +2007,7 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
 
         update();
         releaseRetiredBackingStoresNoLongerPainted();
-        return;
+        return QSize(frameW, frameH);
     }
 
     // Tier 2 (Fallback when EGL dma-buf import is unavailable or subsurface is forced):
@@ -2012,14 +2016,14 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         auto* win = window();
         if (!isVisible() || !win || !win->isVisible() || width() < 2.0 || height() < 2.0) {
             hideWaylandPageSurface();
-            return;
+            return {};
         }
 
         auto const importableModifiers = presentation_drm_format_modifiers();
         auto const modifier = wayland_modifier_for_layout(dmabuf->modifier, importableModifiers.span());
         if (!modifier.has_value()) {
             fallbackFromWaylandSurface("incompatible DRM format modifier");
-            return;
+            return {};
         }
 
         double const dpr = displayed->device_pixel_ratio > 0.0
@@ -2033,7 +2037,7 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         int const srcH = std::min({ frameH, dmabuf->size.height(), viewPxH });
         if (srcW <= 0 || srcH <= 0) {
             hideWaylandPageSurface();
-            return;
+            return {};
         }
 
         QPointF const sceneOrigin = mapToScene(QPointF(0.0, 0.0));
@@ -2069,11 +2073,11 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         auto const result = m_pageSurface->present(*win, frame);
         if (result == WaylandPageSurface::PresentResult::Failed) {
             fallbackFromWaylandSurface("zwp_linux_dmabuf_v1 import failed");
-            return;
+            return {};
         }
         if (result == WaylandPageSurface::PresentResult::Pending) {
             m_waylandPendingNewContent = m_waylandPendingNewContent || hasNewContent;
-            return;
+            return {};
         }
 
         bool const switchedMode = m_presentationMode != QStringLiteral("wayland-dmabuf");
@@ -2097,7 +2101,7 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
             win->update();
         }
         releaseRetiredBackingStoresNoLongerPainted();
-        return;
+        return QSize(frameW, frameH);
     }
 
     // Seamless fallback to Qt Quick QSGSimpleTextureNode path (offscreen, X11, CPU frames,
@@ -2108,7 +2112,7 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         ? m_pageView->capture_frame_for_cpu_paint()
         : m_pageView->capture_cpu_frame();
     if (!snapshot.has_value() || snapshot->image.isNull())
-        return;
+        return {};
 
     m_frameImage = snapshot->image;
     m_frameDevicePixelRatio = snapshot->device_pixel_ratio;
@@ -2124,6 +2128,7 @@ void RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
     emit framePainted(m_frameImage.width(), m_frameImage.height());
     update();
     releaseRetiredBackingStoresNoLongerPainted();
+    return m_frameImage.size();
 }
 
 QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*)

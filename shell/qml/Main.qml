@@ -9,14 +9,26 @@ Window {
 
     readonly property bool isZeroChrome: RavelConfig.chromeMode === "none"
     readonly property var chromeHost: chromeHostLoader.item
-    readonly property bool sidebarCollapsed: chromeHost ? Boolean(chromeHost.sidebarCollapsed) : RavelConfig.sidebarCollapsed
-    readonly property bool sidebarPeeking: chromeHost ? Boolean(chromeHost.sidebarPeeking) : false
-    readonly property bool peekSurfaceVisible: chromeHost ? Boolean(chromeHost.peekSurfaceVisible) : false
-    readonly property int sidebarWidth: chromeHost ? Number(chromeHost.sidebarWidth) : RavelConfig.sidebarWidth
-    readonly property bool canvasAnimating: chromeHost ? Boolean(chromeHost.canvasAnimating) : false
+    readonly property bool sidebarCollapsed: chromeHost && chromeHost.sidebarCollapsed !== undefined
+        ? Boolean(chromeHost.sidebarCollapsed)
+        : RavelConfig.sidebarCollapsed
+    readonly property bool sidebarPeeking: chromeHost && chromeHost.sidebarPeeking !== undefined
+        ? Boolean(chromeHost.sidebarPeeking)
+        : false
+    readonly property bool peekSurfaceVisible: chromeHost && chromeHost.peekSurfaceVisible !== undefined
+        ? Boolean(chromeHost.peekSurfaceVisible)
+        : false
+    readonly property int sidebarWidth: chromeHost && chromeHost.sidebarWidth !== undefined
+        ? Number(chromeHost.sidebarWidth)
+        : RavelConfig.sidebarWidth
+    readonly property bool canvasAnimating: chromeHost && chromeHost.canvasAnimating !== undefined
+        ? Boolean(chromeHost.canvasAnimating)
+        : false
     readonly property bool isRightSidebar: RavelConfig.sidebarSide === "right"
     readonly property bool isFullscreen: visibility === Window.FullScreen
     readonly property bool isMaximized: visibility === Window.Maximized
+    readonly property int fallbackInset: (isZeroChrome || isFullscreen) ? 0 : Theme.canvasInset
+    readonly property int fallbackRadius: (isZeroChrome || isFullscreen) ? 0 : Theme.canvasRadius
 
     width: Theme.windowDefaultWidth
     height: Theme.windowDefaultHeight
@@ -131,14 +143,89 @@ Window {
         tabManager: tabManager
     }
 
-    // Tier-2 overridable ChromeHost (reloads ChromeHost ONLY when ChromeHost.qml override changes,
-    // keeping TabManager intact across hot reloads).
+    // Window backdrop sits beneath the persistent WebCanvasFrame (z: 0).
+    // Opaque canvasBackdrop in Zero-Chrome (§6.3), glass + Space tint in sidebar mode (§1.2).
+    Rectangle {
+        id: windowBackdrop
+        objectName: "windowBackdrop"
+        anchors.fill: parent
+        z: 0
+        color: root.isZeroChrome ? Theme.canvasBackdrop : Theme.glass
+
+        Rectangle {
+            anchors.fill: parent
+            visible: !root.isZeroChrome
+            color: Theme.workspaceTint
+        }
+    }
+
+    // Single persistent WebCanvasFrame owned directly by Main.qml (outside chromeHostLoader, z: 10).
+    // Hot-reloading ChromeHost.qml never destroys WebCanvasFrame or live RavelWebViewItem tabs (M1).
+    WebCanvasFrame {
+        id: webCanvas
+        objectName: "webCanvasFrame"
+        z: 10
+        tabManager: tabManager
+        inset: chromeHost && chromeHost.effectiveInset !== undefined ? Number(chromeHost.effectiveInset) : root.fallbackInset
+        cornerRadius: chromeHost && chromeHost.effectiveRadius !== undefined ? Number(chromeHost.effectiveRadius) : root.fallbackRadius
+        rimVisible: chromeHost && chromeHost.canvasRimVisible !== undefined ? Boolean(chromeHost.canvasRimVisible) : (!root.isZeroChrome && !root.isFullscreen)
+        viewportLocked: root.canvasAnimating
+        resizeThrottleActive: chromeHost && chromeHost.sidebarResizing !== undefined ? Boolean(chromeHost.sidebarResizing) : false
+        sidebarPeeking: root.sidebarPeeking
+        sidebarHasOpenOverlay: chromeHost && chromeHost.canvasHasOpenOverlay !== undefined ? Boolean(chromeHost.canvasHasOpenOverlay) : false
+
+        x: chromeHost && chromeHost.canvasTargetX !== undefined
+            ? Number(chromeHost.canvasTargetX)
+            : (root.isZeroChrome ? 0 : (root.isRightSidebar ? root.fallbackInset : (root.sidebarCollapsed ? root.fallbackInset : root.sidebarWidth)))
+        y: chromeHost && chromeHost.canvasTargetY !== undefined
+            ? Number(chromeHost.canvasTargetY)
+            : root.fallbackInset
+        width: chromeHost && chromeHost.canvasTargetWidth !== undefined
+            ? Number(chromeHost.canvasTargetWidth)
+            : (root.isZeroChrome ? Math.max(2, root.width) : Math.max(2, root.width - (root.sidebarCollapsed ? (2 * root.fallbackInset) : (root.sidebarWidth + root.fallbackInset))))
+        height: chromeHost && chromeHost.canvasTargetHeight !== undefined
+            ? Number(chromeHost.canvasTargetHeight)
+            : Math.max(2, root.height - 2 * root.fallbackInset)
+
+        Behavior on x {
+            enabled: root.canvasAnimating && !root.isZeroChrome && Motion.scale > 0
+            NumberAnimation {
+                id: webCanvasXAnim
+                duration: root.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: root.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve
+                onRunningChanged: {
+                    if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
+                        chromeHost.notifyCanvasAnimationSettled()
+                }
+            }
+        }
+
+        Behavior on width {
+            enabled: root.canvasAnimating && !root.isZeroChrome && Motion.scale > 0
+            NumberAnimation {
+                id: webCanvasWidthAnim
+                duration: root.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: root.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve
+                onRunningChanged: {
+                    if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
+                        chromeHost.notifyCanvasAnimationSettled()
+                }
+            }
+        }
+    }
+
+    // Tier-2 overridable ChromeHost layered above webCanvas (z: 20) so floating peek,
+    // FrostedBackdrop, popovers, and ZeroChromeCommandBar composite cleanly over the live page.
+    // Reloads ChromeHost ONLY when ChromeHost.qml override changes, preserving WebCanvasFrame & live tabs!
     property int trackedChromeHostGen: Chrome.slotGeneration("ChromeHost")
 
     Loader {
         id: chromeHostLoader
         objectName: "chromeHostLoader"
         anchors.fill: parent
+        z: 20
         asynchronous: false
         source: Chrome.resolveComponent("ChromeHost")
 
@@ -158,6 +245,18 @@ Window {
             target: chromeHostLoader.item
             property: "targetWindow"
             value: root
+            when: chromeHostLoader.item !== null
+        }
+        Binding {
+            target: chromeHostLoader.item
+            property: "webCanvas"
+            value: webCanvas
+            when: chromeHostLoader.item !== null
+        }
+        Binding {
+            target: chromeHostLoader.item
+            property: "externalCanvasAnimating"
+            value: webCanvasXAnim.running || webCanvasWidthAnim.running
             when: chromeHostLoader.item !== null
         }
     }

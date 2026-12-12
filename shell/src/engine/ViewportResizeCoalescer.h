@@ -80,8 +80,16 @@ public:
         return dispatchNow(pixelSize, safeDpr);
     }
 
-    std::optional<DispatchRequest> onFrameReady()
+    // Called when a painted frame arrives from Ladybird.
+    // If `presentedPixelSize` is valid while a resize is in flight, only accepts the frame
+    // when its pixel dimensions match `m_inFlightSize` within +/-2 px (DPR rounding tolerance),
+    // preventing unrelated video/animation frames at the old size from flushing premature IPC.
+    // The 150 ms watchdog (`onWatchdogTimeout()`) remains the safety net if a frame is dropped.
+    std::optional<DispatchRequest> onFrameReady(QSize presentedPixelSize = {})
     {
+        if (m_inFlight && presentedPixelSize.isValid() && !matchesWithinTolerance(presentedPixelSize, m_inFlightSize, 2))
+            return std::nullopt;
+
         m_inFlight = false;
         m_inFlightSize = {};
         if (m_locked || !m_hasPending)
@@ -97,7 +105,7 @@ public:
 
     std::optional<DispatchRequest> onWatchdogTimeout()
     {
-        return onFrameReady();
+        return onFrameReady({});
     }
 
     std::optional<DispatchRequest> setLocked(bool locked)
@@ -127,6 +135,12 @@ private:
     static bool matches(QSize aSize, double aDpr, QSize bSize, double bDpr)
     {
         return aSize == bSize && std::abs(aDpr - bDpr) < 0.001;
+    }
+
+    static bool matchesWithinTolerance(QSize a, QSize b, int tolerancePx)
+    {
+        return std::abs(a.width() - b.width()) <= tolerancePx
+            && std::abs(a.height() - b.height()) <= tolerancePx;
     }
 
     DispatchRequest dispatchNow(QSize pixelSize, double dpr)

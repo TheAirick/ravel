@@ -151,6 +151,66 @@ AnchoredUvSample compute_anchored_uv(
     };
 }
 
+PremulRgba premultiply_color(QColor const& color)
+{
+    float const a = std::clamp(static_cast<float>(color.alphaF()), 0.0f, 1.0f);
+    return PremulRgba {
+        .r = static_cast<float>(color.redF()) * a,
+        .g = static_cast<float>(color.greenF()) * a,
+        .b = static_cast<float>(color.blueF()) * a,
+        .a = a,
+    };
+}
+
+PremulRgba compose_frosted_backdrop_premul(
+    PremulRgba blurred_backdrop,
+    PremulRgba tint_premul,
+    PremulRgba workspace_tint_premul,
+    PremulRgba border_premul,
+    float border_mask,
+    float outer_mask,
+    float opacity)
+{
+    float const tint_a = std::clamp(tint_premul.a, 0.0f, 1.0f);
+    float const inv_tint_a = 1.0f - tint_a;
+    float const tint_sr = (tint_a > 0.001f) ? (tint_premul.r / tint_a) : 0.0f;
+    float const tint_sg = (tint_a > 0.001f) ? (tint_premul.g / tint_a) : 0.0f;
+    float const tint_sb = (tint_a > 0.001f) ? (tint_premul.b / tint_a) : 0.0f;
+
+    float const inv_acc_a = 1.0f - std::clamp(blurred_backdrop.a, 0.0f, 1.0f);
+    float const bg_r = blurred_backdrop.r + tint_sr * inv_acc_a;
+    float const bg_g = blurred_backdrop.g + tint_sg * inv_acc_a;
+    float const bg_b = blurred_backdrop.b + tint_sb * inv_acc_a;
+
+    float frosted_r = bg_r * inv_tint_a + tint_premul.r;
+    float frosted_g = bg_g * inv_tint_a + tint_premul.g;
+    float frosted_b = bg_b * inv_tint_a + tint_premul.b;
+
+    float const inv_ws_a = 1.0f - std::clamp(workspace_tint_premul.a, 0.0f, 1.0f);
+    frosted_r = frosted_r * inv_ws_a + workspace_tint_premul.r;
+    frosted_g = frosted_g * inv_ws_a + workspace_tint_premul.g;
+    frosted_b = frosted_b * inv_ws_a + workspace_tint_premul.b;
+
+    float const inv_b_a = 1.0f - std::clamp(border_premul.a, 0.0f, 1.0f);
+    float const bo_r = frosted_r * inv_b_a + border_premul.r;
+    float const bo_g = frosted_g * inv_b_a + border_premul.g;
+    float const bo_b = frosted_b * inv_b_a + border_premul.b;
+
+    float const bm = std::clamp(border_mask, 0.0f, 1.0f);
+    float const rim_r = frosted_r + (bo_r - frosted_r) * bm;
+    float const rim_g = frosted_g + (bo_g - frosted_g) * bm;
+    float const rim_b = frosted_b + (bo_b - frosted_b) * bm;
+
+    float const om = std::clamp(outer_mask, 0.0f, 1.0f);
+    float const op = std::clamp(opacity, 0.0f, 1.0f);
+    return PremulRgba {
+        .r = rim_r * om * op,
+        .g = rim_g * om * op,
+        .b = rim_b * om * op,
+        .a = om * op,
+    };
+}
+
 RoundedWebViewMaterial::RoundedWebViewMaterial()
 {
     setFlag(QSGMaterial::RequiresFullMatrix, true);

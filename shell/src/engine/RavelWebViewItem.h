@@ -193,11 +193,11 @@ private:
     void releaseCompletedQtDmaBufStores(Vector<BackingStoreId> const& completed);
     void releaseRetiredBackingStoresNoLongerPainted();
     void releaseAllRetiredBackingStores();
-    void presentCurrentFrame(bool hasNewContent);
+    QSize presentCurrentFrame(bool hasNewContent);
     void setPresentationMode(QString const& mode);
     void syncViewportGeometry();
     void dispatchViewportResize(ViewportResizeCoalescer::DispatchRequest const& request);
-    void flushPendingViewportResizeAfterFrame();
+    void flushPendingViewportResizeAfterFrame(QSize presentedPixelSize);
     QColor effectiveBackgroundColor() const;
     void syncWindowConnections(QQuickWindow* window);
     void handleFrameReady();

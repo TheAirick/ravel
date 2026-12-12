@@ -6,11 +6,17 @@ import Ravel.Shell
 // Zero-Chrome (`chrome = "none"`), resolves per-slot custom QML overrides via `Chrome`,
 // and coordinates silky 120 fps sidebar collapse/expand, floating frosted-glass peek,
 // and resize-once viewport locking.
+//
+// The single persistent `WebCanvasFrame` is owned by `Main.qml` (outside the hot-reloaded
+// `ChromeHost` Loader) so hot-reloading `ChromeHost.qml` never destroys or reloads live
+// `RavelWebViewItem` tabs; `ChromeHost` drives the canvas slot geometry and flags cleanly.
 Item {
     id: host
 
     property var tabManager: null
     property var targetWindow: null
+    property Item webCanvas: null
+    property bool externalCanvasAnimating: false
 
     property bool sidebarCollapsed: RavelConfig.sidebarCollapsed
     property bool sidebarPeeking: false
@@ -35,6 +41,20 @@ Item {
     readonly property int effectiveRadius: (isZeroChrome || isFullscreen) ? 0 : Theme.canvasRadius
     readonly property int effectiveSidebarWidth: (isZeroChrome || sidebarCollapsed) ? 0 : sidebarWidth
 
+    // Canvas slot geometry & presentation contract consumed by persistent WebCanvasFrame in Main.qml
+    readonly property real canvasTargetX: isZeroChrome
+        ? 0
+        : (isRightSidebar
+            ? effectiveInset
+            : (sidebarCollapsed ? effectiveInset : effectiveSidebarWidth))
+    readonly property real canvasTargetY: effectiveInset
+    readonly property real canvasTargetWidth: isZeroChrome
+        ? Math.max(2, host.width)
+        : Math.max(2, host.width - (sidebarCollapsed ? (2 * effectiveInset) : (effectiveSidebarWidth + effectiveInset)))
+    readonly property real canvasTargetHeight: Math.max(2, host.height - 2 * effectiveInset)
+    readonly property bool canvasRimVisible: !isZeroChrome && !isFullscreen
+    readonly property bool canvasHasOpenOverlay: sidebarHasOpenOverlay || zeroChromeBarOpen
+
     readonly property Item sidebarItem: sidebarLoader.item
     readonly property bool sidebarUrlBarFocused: sidebarItem ? Boolean(sidebarItem.urlBarFocused) : false
     readonly property bool sidebarResizing: sidebarItem ? Boolean(sidebarItem.resizing) : false
@@ -47,20 +67,24 @@ Item {
     function settleAnimationsIfIdle() {
         if (host._transitionGuard)
             return
-        if (!sidebarXAnim.running) {
+        if (!sidebarXAnim.running && !peekCardFadeAnim.running) {
             host.dockedAnimating = false
             host.peekAnimating = false
             host.pinFromPeekAnimating = false
             if (!host.sidebarPeeking)
                 host.peekSurfaceVisible = false
         }
-        if (!webCanvasXAnim.running && !webCanvasWidthAnim.running) {
+        if (!host.externalCanvasAnimating) {
             host.canvasAnimating = false
-            if (!host.sidebarPeeking && !sidebarXAnim.running) {
+            if (!host.sidebarPeeking && !sidebarXAnim.running && !peekCardFadeAnim.running) {
                 host.pinFromPeekAnimating = false
                 host.peekSurfaceVisible = false
             }
         }
+    }
+
+    function notifyCanvasAnimationSettled() {
+        Qt.callLater(host.settleAnimationsIfIdle)
     }
 
     function setSidebarCollapsedAnimated(nextCollapsed) {
@@ -112,8 +136,8 @@ Item {
             host.sidebarCollapsed = true
             RavelConfig.sidebarCollapsed = true
         } else if (wasPeeking) {
-            // Pinning from Peek -> Docked (260 ms, easeOut): glides seamlessly from x=6 -> x=0
-            // while webCanvas slides right over the locked viewport without any blink.
+            // Pinning from Peek -> Docked (260 ms, easeOut): glides seamlessly from (6, 6) -> (0, 0)
+            // while cross-fading the frosted peek surface & shadow smoothly into the docked glass.
             host.lastSidebarTransition = 5
             host.peekAnimating = false
             host.canvasAnimating = true
@@ -330,81 +354,14 @@ Item {
         }
     }
 
-    // Window backdrop: opaque canvasBackdrop in Zero-Chrome (§6.3), glass + workspace tint in sidebar mode (§1.2)
-    Rectangle {
-        id: windowBackdrop
-        objectName: "windowBackdrop"
-        anchors.fill: parent
-        color: host.isZeroChrome ? Theme.canvasBackdrop : Theme.glass
-
-        Rectangle {
-            anchors.fill: parent
-            visible: !host.isZeroChrome
-            color: Theme.workspaceTint
-        }
-    }
-
-    // Web canvas frame: inset 6 px top/right/bottom in sidebar mode; inset 0, radius 0, no rim in Zero-Chrome!
-    // Geometry animations run ONLY during sidebar collapse/expand (`host.canvasAnimating`), NEVER during
-    // window-edge resize or sidebar drag-resize so window dragging tracks 1:1 with zero rubber-banding!
-    WebCanvasFrame {
-        id: webCanvas
-        objectName: "webCanvasFrame"
-        z: 10
-        tabManager: host.tabManager
-        inset: host.effectiveInset
-        cornerRadius: host.effectiveRadius
-        rimVisible: !host.isZeroChrome && !host.isFullscreen
-        viewportLocked: host.canvasAnimating
-        resizeThrottleActive: host.sidebarResizing
-        sidebarPeeking: host.sidebarPeeking
-        sidebarHasOpenOverlay: host.sidebarHasOpenOverlay || host.zeroChromeBarOpen
-
-        x: host.isZeroChrome
-            ? 0
-            : (host.isRightSidebar
-                ? host.effectiveInset
-                : (host.sidebarCollapsed ? host.effectiveInset : host.effectiveSidebarWidth))
-        y: host.effectiveInset
-        width: host.isZeroChrome
-            ? Math.max(2, host.width)
-            : Math.max(2, host.width - (host.sidebarCollapsed ? (2 * host.effectiveInset) : (host.effectiveSidebarWidth + host.effectiveInset)))
-        height: Math.max(2, host.height - 2 * host.effectiveInset)
-
-        Behavior on x {
-            enabled: host.canvasAnimating && !host.isZeroChrome && Motion.scale > 0
-            NumberAnimation {
-                id: webCanvasXAnim
-                duration: host.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: host.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve
-                onRunningChanged: {
-                    if (!running)
-                        Qt.callLater(host.settleAnimationsIfIdle)
-                }
-            }
-        }
-
-        Behavior on width {
-            enabled: host.canvasAnimating && !host.isZeroChrome && Motion.scale > 0
-            NumberAnimation {
-                id: webCanvasWidthAnim
-                duration: host.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: host.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve
-                onRunningChanged: {
-                    if (!running)
-                        Qt.callLater(host.settleAnimationsIfIdle)
-                }
-            }
-        }
-    }
-
     // Click anywhere on the web canvas outside the floating peek card to dismiss peek immediately (§1.5).
     MouseArea {
         id: peekDismissBackdrop
         objectName: "peekDismissBackdrop"
-        anchors.fill: webCanvas
+        x: host.canvasTargetX
+        y: host.canvasTargetY
+        width: host.canvasTargetWidth
+        height: host.canvasTargetHeight
         z: 20
         visible: !host.isZeroChrome && host.sidebarCollapsed && host.sidebarPeeking
         acceptedButtons: Qt.AllButtons
@@ -504,11 +461,23 @@ Item {
             }
         }
 
-        // Subtle layered drop shadow for floating peek card (§1.5, 0 12 32 black α0.45 feel, zero FBO)
+        // Subtle layered drop shadow for floating peek card (§1.5, 0 12 32 black α0.45 feel, zero FBO).
+        // Cross-fades out smoothly during pin-from-peek instead of popping off on frame 0.
         Item {
+            id: peekShadow
             anchors.fill: parent
-            visible: sidebarContainer.isFloatingPeek && !host.pinFromPeekAnimating
+            visible: sidebarContainer.isFloatingPeek
+            opacity: host.pinFromPeekAnimating ? 0.0 : 1.0
             z: -2
+
+            Behavior on opacity {
+                enabled: host.pinFromPeekAnimating && Motion.scale > 0
+                OpacityAnimator {
+                    duration: Motion.fast
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
 
             Rectangle {
                 x: -10
@@ -536,24 +505,41 @@ Item {
             }
         }
 
-        // Floating GPU frosted-glass peek card surface + 1 px hairline rim (§1.5, §2.11)
+        // Floating GPU frosted-glass peek card surface + 1 px hairline rim (§1.5, §2.11).
+        // Smoothly cross-fades out over Motion.sidebarExpand during pin-from-peek so the
+        // floating glass card blends seamlessly into the docked window glass with zero pop.
         Item {
             id: sidebarPeekCard
             objectName: "sidebarPeekCard"
             anchors.fill: parent
             visible: sidebarContainer.isFloatingPeek
+            opacity: host.pinFromPeekAnimating ? 0.0 : 1.0
             z: -1
+
+            Behavior on opacity {
+                enabled: host.pinFromPeekAnimating && Motion.scale > 0
+                NumberAnimation {
+                    id: peekCardFadeAnim
+                    duration: Motion.sidebarExpand
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                    onRunningChanged: {
+                        if (!running)
+                            Qt.callLater(host.settleAnimationsIfIdle)
+                    }
+                }
+            }
 
             FrostedBackdrop {
                 id: frostedBackdrop
                 objectName: "frostedBackdrop"
                 anchors.fill: parent
-                sourceItem: webCanvas
+                sourceItem: host.webCanvas
                 active: sidebarContainer.isFloatingPeek
-                sourceOffsetX: sidebarContainer.x - webCanvas.x
-                sourceOffsetY: sidebarContainer.y - webCanvas.y
-                radius: host.pinFromPeekAnimating ? 0 : Theme.radiusControl
-                borderWidth: host.pinFromPeekAnimating ? 0 : Theme.borderWidth
+                sourceOffsetX: host.webCanvas ? (sidebarContainer.x - host.webCanvas.x) : 0
+                sourceOffsetY: host.webCanvas ? (sidebarContainer.y - host.webCanvas.y) : 0
+                radius: Theme.radiusControl
+                borderWidth: Theme.borderWidth
             }
         }
 

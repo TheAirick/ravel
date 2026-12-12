@@ -15,7 +15,7 @@ Item {
     property int maxAllowedWidth: Theme.sidebarMaxWidth
 
     readonly property bool urlBarFocused: urlPill.editing
-    readonly property bool resizing: resizeMouse.pressed
+    readonly property bool resizing: resizeMouse.resizeDragging
     readonly property bool collapseSnapPending: resizeMouse.collapseSnapActive
     readonly property bool dragActive: dragState.active
     readonly property bool hasOpenOverlay: sidebarList.hasOpenOverlay
@@ -597,7 +597,7 @@ Item {
             height: Theme.resizeGripHeight
             radius: 1
             color: resizeMouse.collapseSnapActive ? Theme.accent : Theme.resizeGrip
-            opacity: (resizeMouse.containsMouse || resizeMouse.pressed) ? 1.0 : 0.0
+            opacity: (resizeMouse.containsMouse || resizeMouse.resizeDragging) ? 1.0 : 0.0
 
             Behavior on opacity {
                 OpacityAnimator {
@@ -624,11 +624,13 @@ Item {
             cursorShape: Qt.SplitHCursor
             property real startGlobalX: 0
             property int startWidth: Theme.sidebarDefaultWidth
+            property bool resizeDragging: false
             property bool collapseSnapActive: false
 
             onPressed: function(mouse) {
                 startGlobalX = mapToGlobal(mouse.x, mouse.y).x
                 startWidth = Math.round(sidebar.width)
+                resizeDragging = true
                 collapseSnapActive = false
             }
 
@@ -652,6 +654,9 @@ Item {
                 var currentGlobalX = mapToGlobal(mouse.x, mouse.y).x
                 var delta = sidebar.isRightSide ? (startGlobalX - currentGlobalX) : (currentGlobalX - startGlobalX)
                 var shouldCollapse = collapseSnapActive || (startWidth + delta < Theme.sidebarCollapseSnap)
+                // Clear resizeDragging BEFORE firing toggleCollapsed() so ChromeHost re-enables
+                // the sidebar x Behavior and plays the full 220 ms collapse slide smoothly (M3).
+                resizeDragging = false
                 collapseSnapActive = false
                 if (shouldCollapse) {
                     // Restore last valid pre-drag width so re-expanding returns to a good width (§1.4).
@@ -663,10 +668,12 @@ Item {
             }
 
             onCanceled: {
+                resizeDragging = false
                 collapseSnapActive = false
             }
 
             onDoubleClicked: {
+                resizeDragging = false
                 collapseSnapActive = false
                 sidebar.resetWidthRequested()
             }
