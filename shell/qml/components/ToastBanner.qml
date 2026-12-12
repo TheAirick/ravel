@@ -9,6 +9,7 @@ Item {
 
     property string message: ""
     property bool showing: false
+    property bool suppressVisual: false
 
     function showMessage(text) {
         if (!text || text.length === 0)
@@ -30,7 +31,7 @@ Item {
 
     width: Math.min(540, parent ? Math.max(240, parent.width - 32) : 540)
     height: cardRow.implicitHeight + 18
-    visible: showing || toastOpacityAnim.running
+    visible: !suppressVisual && (showing || toastOpacityAnim.running)
     opacity: showing ? 1.0 : 0.0
 
     Behavior on opacity {
@@ -59,12 +60,18 @@ Item {
         color: Qt.rgba(0, 0, 0, 0.22)
     }
 
-    Rectangle {
+    FrostedBackdrop {
         anchors.fill: parent
+        sourceItem: Window.window ? Window.window.popoverBackdropSource : null
+        active: toastRoot.visible && toastRoot.opacity > 0.01
+        sourceOffsetX: toastRoot.x
+        sourceOffsetY: toastRoot.y
         radius: Theme.radiusControl
-        color: Theme.popover
-        border.width: Theme.borderWidth
-        border.color: Theme.popoverStroke
+        borderWidth: Theme.borderWidth
+    }
+
+    Item {
+        anchors.fill: parent
 
         RowLayout {
             id: cardRow

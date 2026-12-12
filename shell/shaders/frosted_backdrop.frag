@@ -9,7 +9,7 @@ layout(std140, binding = 0) uniform buf {
     vec2 itemSize;
     vec2 texelSize;
     float radius;
-    float blurRadius;
+    float blurScale;
     float borderWidth;
     vec4 tintColor;
     vec4 workspaceTint;
@@ -27,51 +27,19 @@ vec4 sampleClamped(vec2 uv, vec2 offset)
 
 void main()
 {
-    // 25-tap interleaved 3-ring circular blur over the 2x-downsampled live canvas strip.
-    // Effective visual blur radius is ~2x blurRadius logical pixels (~30 px), dissolving
-    // underlying web page text into smooth frosted glass while staying single-pass at 120 fps.
-    vec2 r1 = texelSize * (blurRadius * 0.35);
-    vec2 r2 = texelSize * (blurRadius * 0.70);
-    vec2 r3 = texelSize * blurRadius;
+    // Stage 2 of 2-pass separable Gaussian blur: 13 bilinear-interpolated vertical taps
+    // over the horizontally blurred intermediate texture (effective 25x25 = 625-tap smooth
+    // Gaussian kernel with zero grain or ghosting on sharp web text).
+    vec2 axis = vec2(0.0, texelSize.y * blurScale);
 
-    vec4 acc = sampleClamped(qt_TexCoord0, vec2(0.0, 0.0)) * 0.12;
+    vec4 acc = sampleClamped(qt_TexCoord0, vec2(0.0)) * 0.08729172;
 
-    // Ring 1 (8 taps at 0, 45, 90, ... degrees; weight 0.055 each = 0.44)
-    const float c45 = 0.70710678;
-    acc += sampleClamped(qt_TexCoord0, vec2( 1.0,  0.0) * r1) * 0.055;
-    acc += sampleClamped(qt_TexCoord0, vec2( c45,  c45) * r1) * 0.055;
-    acc += sampleClamped(qt_TexCoord0, vec2( 0.0,  1.0) * r1) * 0.055;
-    acc += sampleClamped(qt_TexCoord0, vec2(-c45,  c45) * r1) * 0.055;
-    acc += sampleClamped(qt_TexCoord0, vec2(-1.0,  0.0) * r1) * 0.055;
-    acc += sampleClamped(qt_TexCoord0, vec2(-c45, -c45) * r1) * 0.055;
-    acc += sampleClamped(qt_TexCoord0, vec2( 0.0, -1.0) * r1) * 0.055;
-    acc += sampleClamped(qt_TexCoord0, vec2( c45, -c45) * r1) * 0.055;
-
-    // Ring 2 (8 taps rotated by 22.5 degrees; weight 0.035 each = 0.28)
-    const float c22 = 0.92387953;
-    const float s22 = 0.38268343;
-    acc += sampleClamped(qt_TexCoord0, vec2( c22,  s22) * r2) * 0.035;
-    acc += sampleClamped(qt_TexCoord0, vec2( s22,  c22) * r2) * 0.035;
-    acc += sampleClamped(qt_TexCoord0, vec2(-s22,  c22) * r2) * 0.035;
-    acc += sampleClamped(qt_TexCoord0, vec2(-c22,  s22) * r2) * 0.035;
-    acc += sampleClamped(qt_TexCoord0, vec2(-c22, -s22) * r2) * 0.035;
-    acc += sampleClamped(qt_TexCoord0, vec2(-s22, -c22) * r2) * 0.035;
-    acc += sampleClamped(qt_TexCoord0, vec2( s22, -c22) * r2) * 0.035;
-    acc += sampleClamped(qt_TexCoord0, vec2( c22, -s22) * r2) * 0.035;
-
-    // Ring 3 (8 taps rotated by 11.25 degrees; weight 0.020 each = 0.16)
-    const float c11 = 0.98078528;
-    const float s11 = 0.19509032;
-    const float c56 = 0.55557023;
-    const float s56 = 0.83146961;
-    acc += sampleClamped(qt_TexCoord0, vec2( c11,  s11) * r3) * 0.020;
-    acc += sampleClamped(qt_TexCoord0, vec2( c56,  s56) * r3) * 0.020;
-    acc += sampleClamped(qt_TexCoord0, vec2(-s11,  c11) * r3) * 0.020;
-    acc += sampleClamped(qt_TexCoord0, vec2(-s56,  c56) * r3) * 0.020;
-    acc += sampleClamped(qt_TexCoord0, vec2(-c11, -s11) * r3) * 0.020;
-    acc += sampleClamped(qt_TexCoord0, vec2(-c56, -s56) * r3) * 0.020;
-    acc += sampleClamped(qt_TexCoord0, vec2( s11, -c11) * r3) * 0.020;
-    acc += sampleClamped(qt_TexCoord0, vec2( s56, -c56) * r3) * 0.020;
+    acc += (sampleClamped(qt_TexCoord0,  axis *  1.48228530) + sampleClamped(qt_TexCoord0, -axis *  1.48228530)) * 0.16467224;
+    acc += (sampleClamped(qt_TexCoord0,  axis *  3.45874242) + sampleClamped(qt_TexCoord0, -axis *  3.45874242)) * 0.13037960;
+    acc += (sampleClamped(qt_TexCoord0,  axis *  5.43538230) + sampleClamped(qt_TexCoord0, -axis *  5.43538230)) * 0.08563763;
+    acc += (sampleClamped(qt_TexCoord0,  axis *  7.41230558) + sampleClamped(qt_TexCoord0, -axis *  7.41230558)) * 0.04666334;
+    acc += (sampleClamped(qt_TexCoord0,  axis *  9.38960799) + sampleClamped(qt_TexCoord0, -axis *  9.38960799)) * 0.02109257;
+    acc += (sampleClamped(qt_TexCoord0,  axis * 11.36737882) + sampleClamped(qt_TexCoord0, -axis * 11.36737882)) * 0.00790876;
 
     // Qt Quick 6 ShaderEffect premultiplies QColor uniforms before uploading them to the UBO
     // (rgb is already multiplied by a), and ShaderEffectSource textures are premultiplied.

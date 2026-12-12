@@ -11,6 +11,8 @@ Item {
     property bool pointerOverPopover: false
     property int draggingSlotIndex: -1
     property int dropTargetSlotIndex: -1
+    property int reorderTargetSlotIndex: -1
+    property string reorderTargetZone: "" // "" | "left" | "right"
 
     readonly property int count: essentialsModel.count
     readonly property int columns: 3
@@ -34,19 +36,19 @@ Item {
         return tileRepeater.itemAt(idx)
     }
 
-    // Locate slot index and horizontal zone ("left" | "center" | "right") for a point in grid coordinates.
+    // Locate slot index and horizontal zone ("left" | "center" | "right" | "empty") for a point in grid coordinates.
     function hitTestLocal(localX, localY) {
         if (count <= 0 || localX < 0 || localY < 0 || localX > width || localY > height)
-            return { slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false }
+            return { inGrid: false, slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false }
 
         var col = Math.floor(localX / (tileW + tileGap))
         var row = Math.floor(localY / (tileH + tileGap))
         if (col < 0 || col >= columns || row < 0 || row >= rows)
-            return { slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false }
+            return { inGrid: true, slotIndex: -1, zone: "empty", tabId: -1, stackId: "", isStack: false }
 
         var idx = row * columns + col
         if (idx < 0 || idx >= count)
-            return { slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false }
+            return { inGrid: true, slotIndex: -1, zone: "empty", tabId: -1, stackId: "", isStack: false }
 
         var cellX = col * (tileW + tileGap)
         var relX = (localX - cellX) / Math.max(1, tileW)
@@ -58,6 +60,7 @@ Item {
 
         var modelIdx = essentialsModel.index(idx, 0)
         return {
+            inGrid: true,
             slotIndex: idx,
             zone: zone,
             tabId: Number(essentialsModel.data(modelIdx, EssentialsModel.TabIdRole)),
@@ -128,6 +131,7 @@ Item {
 
             stackOpen: isStack && stackId.length > 0 && gridRoot.openStackId === stackId
             dropTargetActive: gridRoot.dropTargetSlotIndex === index
+            reorderEdge: gridRoot.reorderTargetSlotIndex === index ? gridRoot.reorderTargetZone : ""
             isBeingDragged: gridRoot.draggingSlotIndex === index
             pointerOverPopover: stackOpen && gridRoot.pointerOverPopover
 

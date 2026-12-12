@@ -16,8 +16,11 @@ Item {
     property string dropTargetRowKey: ""
 
     readonly property bool hasOpenOverlay: tabContextMenu.visible
+        || tabContextMenu.hasOpenSubmenu
         || groupContextMenu.visible
+        || groupContextMenu.hasOpenSubmenu
         || todayMenu.visible
+        || todayMenu.hasOpenSubmenu
         || renamingGroupId.length > 0
     readonly property int estimatedContentHeight: listModel.count * (Theme.rowH + Theme.rowGap)
     readonly property bool listOverflows: height > 0
@@ -35,6 +38,20 @@ Item {
     function rowItemForTab(tabId) {
         var idx = listModel.rowIndexForTab(tabId)
         return idx >= 0 ? listView.itemAtIndex(idx) : null
+    }
+
+    function rowItemForGroup(groupId) {
+        var idx = listModel.rowIndexForGroup(groupId)
+        return idx >= 0 ? listView.itemAtIndex(idx) : null
+    }
+
+    function dividerRowItem() {
+        for (var i = 0; i < listModel.count; ++i) {
+            var mi = listModel.index(i, 0)
+            if (String(listModel.data(mi, SidebarListModel.KindRole)) === "divider")
+                return listView.itemAtIndex(i)
+        }
+        return null
     }
 
     function renameFocusedGroup() {
@@ -237,6 +254,18 @@ Item {
         groupContextMenu.openAt(anchorItem, localX, localY)
     }
 
+    function archiveAfterDisplayLabel(code) {
+        if (code === "12h")
+            return qsTr("12h")
+        if (code === "24h")
+            return qsTr("24h")
+        if (code === "7d")
+            return qsTr("7d")
+        if (code === "30d")
+            return qsTr("30d")
+        return qsTr("Never")
+    }
+
     function openTodayMenu(localX, localY, anchorItem) {
         if (!sidebarList.tabManager)
             return
@@ -248,7 +277,17 @@ Item {
             { id: "clear", label: qsTr("Clear unpinned tabs"), destructive: true },
             { separator: true },
             { id: "archived-tabs", label: qsTr("Archived tabs…") },
-            { id: "cycle-archive-after", label: qsTr("Archive after: %1").arg(archiveSetting), shortcut: "\u25B8" },
+            {
+                id: "archive-after",
+                label: qsTr("Archive after: %1").arg(archiveAfterDisplayLabel(archiveSetting)),
+                submenu: [
+                    { id: "archive-after:12h", label: qsTr("12 hours"), checked: archiveSetting === "12h" },
+                    { id: "archive-after:24h", label: qsTr("24 hours"), checked: archiveSetting === "24h" },
+                    { id: "archive-after:7d", label: qsTr("7 days"), checked: archiveSetting === "7d" },
+                    { id: "archive-after:30d", label: qsTr("30 days"), checked: archiveSetting === "30d" },
+                    { id: "archive-after:never", label: qsTr("Never"), checked: archiveSetting === "never" }
+                ]
+            },
             { separator: true },
             { header: qsTr("Sort by") },
             { id: "sort:manual", label: qsTr("Manual"), checked: sortMode === "manual" },
@@ -400,6 +439,7 @@ Item {
                 roleValue: "group"
                 TabGroupSection {
                     id: groupDelegate
+                    objectName: "tabGroupRow_" + groupId
                     required property string rowKey
                     required groupId
                     required title
@@ -471,20 +511,6 @@ Item {
                     onClearToday: {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.clearTodayTabs()
-                    }
-                }
-            }
-
-            DelegateChoice {
-                roleValue: "archiveNotice"
-                ArchiveNoticeRow {
-                    objectName: "archiveNoticeRow"
-                    required property int childCount
-                    width: listView.width
-                    archivedCount: childCount
-                    onUndoRequested: {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.undoLastArchive()
                     }
                 }
             }
@@ -624,12 +650,17 @@ Item {
             if (!sidebarList.tabManager)
                 return
             if (actionId === "new-group") {
+                var gid = ""
                 if (sidebarList.tabManager.activeTabId >= 0) {
-                    var gid = sidebarList.tabManager.addTabToNewGroup(sidebarList.tabManager.activeTabId)
-                    if (gid.length > 0)
-                        sidebarList.lastFocusedGroupId = gid
+                    gid = sidebarList.tabManager.addTabToNewGroup(sidebarList.tabManager.activeTabId)
                 } else {
-                    sidebarList.tabManager.createGroup(qsTr("New Group"), false)
+                    gid = sidebarList.tabManager.createGroup(qsTr("New Group"), true)
+                    if (sidebarList.tabManager.pinnedCollapsed)
+                        sidebarList.tabManager.pinnedCollapsed = false
+                }
+                if (gid.length > 0) {
+                    sidebarList.lastFocusedGroupId = gid
+                    sidebarList.renamingGroupId = gid
                 }
             } else if (actionId === "tidy") {
                 sidebarList.tabManager.tidyTodayTabs()
@@ -637,10 +668,8 @@ Item {
                 sidebarList.tabManager.clearTodayTabs()
             } else if (actionId === "archived-tabs") {
                 sidebarList.openArchiveDrawerRequested()
-            } else if (actionId === "cycle-archive-after") {
-                var options = ["12h", "24h", "7d", "30d", "never"]
-                var curIdx = options.indexOf(RavelConfig.archiveAfter)
-                RavelConfig.archiveAfter = options[(curIdx + 1) % options.length]
+            } else if (actionId.startsWith("archive-after:")) {
+                RavelConfig.archiveAfter = actionId.slice("archive-after:".length)
             } else if (actionId.startsWith("sort:")) {
                 sidebarList.tabManager.sortTodayTabs(actionId.slice(5))
             }

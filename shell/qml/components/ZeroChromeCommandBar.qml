@@ -11,6 +11,7 @@ Item {
     id: cmdRoot
 
     property var tabManager: null
+    property Item backdropSourceItem: null
     property bool open: false
 
     signal dismissed()
@@ -87,12 +88,22 @@ Item {
             color: Qt.rgba(0, 0, 0, 0.24)
         }
 
-        Rectangle {
+        FrostedBackdrop {
+            id: cmdFrostedBackdrop
+            objectName: "zeroChromeFrostedBackdrop"
             anchors.fill: parent
+            sourceItem: cmdRoot.backdropSourceItem
+                ? cmdRoot.backdropSourceItem
+                : (Window.window && Window.window.canvasBackdropSource ? Window.window.canvasBackdropSource : null)
+            active: cmdRoot.visible && cardContainer.opacity > 0.01
+            sourceOffsetX: cardContainer.x
+            sourceOffsetY: cardContainer.y
             radius: Theme.radiusControl
-            color: Theme.popover
-            border.width: Theme.borderWidth
-            border.color: Theme.popoverStroke
+            borderWidth: Theme.borderWidth
+        }
+
+        Item {
+            anchors.fill: parent
 
             // Prevent clicks inside card padding from falling through to backdropMouse
             MouseArea {

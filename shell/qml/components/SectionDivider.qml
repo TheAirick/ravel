@@ -17,7 +17,10 @@ Item {
     signal clearToday()
 
     readonly property bool isHovered: dividerHover.hovered
-    readonly property bool showLeftControl: isHovered || (pinnedCollapsed && pinnedCount > 0)
+        || pinnedMouse.containsMouse
+        || tidyMouse.containsMouse
+        || clearMouse.containsMouse
+    readonly property bool showLeftControl: isHovered || pinnedCollapsed
     readonly property bool showRightControls: isHovered
 
     readonly property real dashLeftX: showLeftControl
@@ -43,10 +46,10 @@ Item {
         width: pinnedRowLayout.implicitWidth
         height: parent.height
         opacity: dividerRow.showLeftControl ? (dividerRow.isHovered ? 1.0 : 0.78) : 0.0
-        visible: opacity > 0.001
+        visible: dividerRow.showLeftControl || opacity > 0.001
 
         Behavior on opacity {
-            OpacityAnimator {
+            NumberAnimation {
                 duration: Motion.fast
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeOutCurve
@@ -105,7 +108,9 @@ Item {
 
         MouseArea {
             id: pinnedMouse
+            objectName: "dividerPinnedMouse"
             anchors.fill: parent
+            enabled: dividerRow.showLeftControl
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
             onClicked: dividerRow.togglePinnedCollapsed()
@@ -144,10 +149,10 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         spacing: 6
         opacity: dividerRow.showRightControls ? 1.0 : 0.0
-        visible: opacity > 0.001
+        visible: dividerRow.showRightControls || opacity > 0.001
 
         Behavior on opacity {
-            OpacityAnimator {
+            NumberAnimation {
                 duration: Motion.fast
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeOutCurve
@@ -203,6 +208,7 @@ Item {
             MouseArea {
                 id: tidyMouse
                 anchors.fill: parent
+                enabled: dividerRow.showRightControls
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: dividerRow.tidyToday()
@@ -268,6 +274,7 @@ Item {
             MouseArea {
                 id: clearMouse
                 anchors.fill: parent
+                enabled: dividerRow.showRightControls
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: dividerRow.clearToday()

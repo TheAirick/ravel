@@ -172,7 +172,7 @@ private:
     QString m_sidebarSide { QStringLiteral("left") };
     QString m_newTabPosition { QStringLiteral("bottom") };
     QString m_stackPopoverTrigger { QStringLiteral("click") };
-    QString m_collapsedGroupShows { QStringLiteral("active-and-loaded") };
+    QString m_collapsedGroupShows { QStringLiteral("active") };
     QString m_archiveAfter { QStringLiteral("12h") };
 
     QString m_windowControls { QStringLiteral("auto") };

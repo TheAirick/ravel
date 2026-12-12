@@ -102,6 +102,8 @@ Item {
         property string dwellTargetGroupId: ""
         property string dwellTargetRowKey: ""
         property bool dwellReady: false
+        property int essentialReorderSlot: -1
+        property string essentialReorderZone: ""
 
         function reset() {
             active = false
@@ -113,6 +115,8 @@ Item {
             isStack = false
             title = ""
             faviconSource = ""
+            essentialReorderSlot = -1
+            essentialReorderZone = ""
             clearDwell()
         }
 
@@ -123,6 +127,8 @@ Item {
             dwellTargetGroupId = ""
             dwellTargetRowKey = ""
             dwellReady = false
+            essentialReorderSlot = -1
+            essentialReorderZone = ""
             stackDwellTimer.stop()
             folderExpandTimer.stop()
         }
@@ -185,21 +191,33 @@ Item {
         dragGhost.pointerX = pLocal.x
         dragGhost.pointerY = pLocal.y
 
-        // 1. Check Essentials grid hit
+        // 1. Check Essentials grid hit (accepts Essential, popoverUnstack, and any single Today/Pinned tab!)
         if (essentialsGrid.visible) {
             var egLocal = essentialsGrid.mapFromGlobal(gx, gy)
             var eHit = essentialsGrid.hitTestLocal(egLocal.x, egLocal.y)
-            if (eHit.slotIndex >= 0) {
-                var sameEssential = (dragState.sourceKind === "essential" && eHit.slotIndex === dragState.sourceSlotIndex)
-                    || (dragState.sourceKind === "popoverUnstack" && eHit.stackId.length > 0 && eHit.stackId === dragState.stackId)
-                if (!sameEssential && eHit.zone === "center"
-                    && (dragState.sourceKind === "essential" || dragState.sourceKind === "popoverUnstack")) {
-                    if (dragState.dwellKind !== "essentialStack" || dragState.dwellTargetSlotIndex !== eHit.slotIndex) {
+            if (eHit.inGrid) {
+                var canTargetEssential = (dragState.sourceKind === "essential")
+                    || (dragState.sourceKind === "popoverUnstack")
+                    || (dragState.sourceKind === "row" && !dragState.isStack && dragState.tabId >= 0)
+                if (eHit.slotIndex >= 0 && canTargetEssential) {
+                    var sameEssential = (dragState.sourceKind === "essential" && eHit.slotIndex === dragState.sourceSlotIndex)
+                        || (dragState.sourceKind === "popoverUnstack" && eHit.stackId.length > 0 && eHit.stackId === dragState.stackId)
+                    if (!sameEssential && eHit.zone === "center") {
+                        dragState.essentialReorderSlot = -1
+                        dragState.essentialReorderZone = ""
+                        if (dragState.dwellKind !== "essentialStack" || dragState.dwellTargetSlotIndex !== eHit.slotIndex) {
+                            dragState.clearDwell()
+                            dragState.dwellKind = "essentialStack"
+                            dragState.dwellTargetSlotIndex = eHit.slotIndex
+                            dragState.dwellTargetTabId = eHit.tabId
+                            stackDwellTimer.restart()
+                        }
+                    } else if (!sameEssential && (eHit.zone === "left" || eHit.zone === "right")) {
                         dragState.clearDwell()
-                        dragState.dwellKind = "essentialStack"
-                        dragState.dwellTargetSlotIndex = eHit.slotIndex
-                        dragState.dwellTargetTabId = eHit.tabId
-                        stackDwellTimer.restart()
+                        dragState.essentialReorderSlot = eHit.slotIndex
+                        dragState.essentialReorderZone = eHit.zone
+                    } else {
+                        dragState.clearDwell()
                     }
                 } else {
                     dragState.clearDwell()
@@ -256,7 +274,10 @@ Item {
             if (dragState.dwellKind === "essentialStack" && dragState.dwellTargetTabId >= 0) {
                 if (dragState.sourceKind === "popoverUnstack") {
                     sidebar.tabManager.unstackTab(dragState.tabId)
-                    // Polish 3: promote member from Pinned stack popover to Essential before stacking.
+                    // Promote member from Pinned stack popover to Essential before stacking.
+                    sidebar.tabManager.setTabEssential(dragState.tabId, true)
+                } else if (dragState.sourceKind === "row" && !dragState.isStack) {
+                    // Auto-promote regular Today or Pinned tab to Essential and stack cleanly!
                     sidebar.tabManager.setTabEssential(dragState.tabId, true)
                 }
                 sidebar.tabManager.stackTabs(dragState.dwellTargetTabId, dragState.tabId)
@@ -281,21 +302,33 @@ Item {
             return
         }
 
-        // 2. Drop inside Essentials grid (reorder, promote, or popover unstack)
+        // 2. Drop inside Essentials grid (reorder, promote-at-slot, or popover unstack)
         if (essentialsGrid.visible) {
             var egLocal = essentialsGrid.mapFromGlobal(gx, gy)
             var eHit = essentialsGrid.hitTestLocal(egLocal.x, egLocal.y)
-            if (eHit.slotIndex >= 0) {
-                if (dragState.sourceKind === "essential" && eHit.slotIndex !== dragState.sourceSlotIndex) {
-                    sidebar.tabManager.reorderEssentialSlot(dragState.sourceSlotIndex, eHit.slotIndex)
-                } else if (dragState.sourceKind === "popoverUnstack") {
-                    // Dropping back on own stack tile cancels (§3.6); dropping elsewhere unstacks!
-                    if (eHit.stackId !== dragState.stackId) {
+            if (eHit.inGrid) {
+                if (eHit.slotIndex >= 0) {
+                    var insertSlot = eHit.zone === "right" ? (eHit.slotIndex + 1) : eHit.slotIndex
+                    if (dragState.sourceKind === "essential" && eHit.slotIndex !== dragState.sourceSlotIndex) {
+                        sidebar.tabManager.reorderEssentialSlot(dragState.sourceSlotIndex, eHit.slotIndex)
+                    } else if (dragState.sourceKind === "popoverUnstack") {
+                        // Dropping back on own stack tile cancels (§3.6); dropping elsewhere unstacks!
+                        if (eHit.stackId !== dragState.stackId) {
+                            sidebar.tabManager.unstackTab(dragState.tabId)
+                            sidebar.tabManager.promoteTabToEssentialAt(dragState.tabId, insertSlot)
+                        }
+                    } else if (dragState.sourceKind === "row" && !dragState.isStack && dragState.tabId >= 0) {
+                        sidebar.tabManager.promoteTabToEssentialAt(dragState.tabId, insertSlot)
+                    }
+                } else if (eHit.zone === "empty") {
+                    if (dragState.sourceKind === "essential" && essentialsGrid.count > 0) {
+                        sidebar.tabManager.reorderEssentialSlot(dragState.sourceSlotIndex, essentialsGrid.count - 1)
+                    } else if (dragState.sourceKind === "popoverUnstack") {
                         sidebar.tabManager.unstackTab(dragState.tabId)
                         sidebar.tabManager.setTabEssential(dragState.tabId, true)
+                    } else if (dragState.sourceKind === "row" && !dragState.isStack && dragState.tabId >= 0) {
+                        sidebar.tabManager.setTabEssential(dragState.tabId, true)
                     }
-                } else if (dragState.sourceKind === "row" && !dragState.isStack && dragState.tabId >= 0) {
-                    sidebar.tabManager.setTabEssential(dragState.tabId, true)
                 }
                 dragState.reset()
                 return
@@ -463,6 +496,8 @@ Item {
             dropTargetSlotIndex: (dragState.active && dragState.dwellReady && dragState.dwellKind === "essentialStack")
                 ? dragState.dwellTargetSlotIndex
                 : -1
+            reorderTargetSlotIndex: dragState.active ? dragState.essentialReorderSlot : -1
+            reorderTargetZone: dragState.active ? dragState.essentialReorderZone : ""
 
             onOpenStackPopoverRequested: function(sid, anchorTile) {
                 var sname = anchorTile && anchorTile.stackName ? anchorTile.stackName : qsTr("Stack")
@@ -535,8 +570,18 @@ Item {
                 objectName: "archiveDrawer"
                 anchors.fill: parent
                 tabManager: sidebar.tabManager
+                backdropSourceItem: sidebarList
                 onTabRestored: sidebar.focusWebViewRequested()
             }
+        }
+
+        // Bottom-of-sidebar Notification & Media Tray (Clear/Archive/Tidy Undo banners & future RAV-5 mini player)
+        SidebarTray {
+            id: sidebarTray
+            objectName: "sidebarTray"
+            Layout.fillWidth: true
+            Layout.preferredHeight: implicitHeight
+            tabManager: sidebar.tabManager
         }
 
         // Bottom Strip: Downloads · SpaceSwitcher · New Workspace (§2.10 & §4.3)

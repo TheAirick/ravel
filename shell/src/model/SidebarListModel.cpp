@@ -63,7 +63,9 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
     case RecentlySpawnedRole:
         return row.recentlySpawned;
     case GroupColorRole:
-        return row.groupColor;
+        return (row.groupColor.isValid() && row.groupColor.alpha() > 0)
+            ? row.groupColor
+            : QColor(0, 0, 0, 0);
     case ChildCountRole:
         return row.childCount;
     case ActiveInGroupRole:
@@ -247,7 +249,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
     QString const workspaceId = m_tabManager->currentWorkspaceId();
     QString const collapsedMode = m_config
         ? m_config->collapsedGroupShows()
-        : QStringLiteral("active-and-loaded");
+        : QStringLiteral("active");
     QString const newTabPos = m_config
         ? m_config->newTabPosition()
         : QStringLiteral("bottom");
@@ -536,16 +538,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         rows.append(newTab);
     }
 
-    // 4. Optional auto-archive undo notice row at top of Today (§4.4)
-    if (m_tabManager->lastArchivedCount() > 0) {
-        SidebarRow notice;
-        notice.kind = QStringLiteral("archiveNotice");
-        notice.rowKey = QStringLiteral("archiveNotice");
-        notice.childCount = m_tabManager->lastArchivedCount();
-        rows.append(notice);
-    }
-
-    // 5. Today section
+    // 4. Today section (archive/clear/tidy undo notices now live in bottom SidebarTray)
     emitSection(/*pinnedSection=*/false);
 
     return rows;

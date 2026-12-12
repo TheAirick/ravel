@@ -20,6 +20,8 @@ Popup {
     property int sidebarContentWidth: 292
     property Item sidebarContentRef: null
     property Item lastAnchorItem: null
+    property Item backdropSourceItem: null
+    property Item _resolvedBackdropSource: null
 
     readonly property bool pointerHovered: cardHover.hovered
     readonly property bool hasSubmenuOpen: headerMenu.visible || rowContextMenu.visible
@@ -113,6 +115,11 @@ Popup {
                 break
             }
         }
+
+        var anchorWin = anchorItem.Window ? anchorItem.Window.window : null
+        stackPopover._resolvedBackdropSource = stackPopover.backdropSourceItem
+            ? stackPopover.backdropSourceItem
+            : (anchorWin && anchorWin.popoverBackdropSource ? anchorWin.popoverBackdropSource : null)
 
         var targetParent = Overlay.overlay
         if (!targetParent) {
@@ -264,12 +271,20 @@ Popup {
             radius: Theme.radiusControl + 3
             color: Qt.rgba(0, 0, 0, 0.22)
         }
-        Rectangle {
+        FrostedBackdrop {
+            id: stackFrostedBackdrop
+            objectName: "stackPopoverFrostedBackdrop"
             anchors.fill: parent
+            sourceItem: stackPopover.backdropSourceItem
+                ? stackPopover.backdropSourceItem
+                : (stackPopover._resolvedBackdropSource
+                    ? stackPopover._resolvedBackdropSource
+                    : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
+            active: stackPopover.visible && !stackPopover.dragOutActive && stackPopover.opacity > 0.01
+            sourceOffsetX: stackPopover.x
+            sourceOffsetY: stackPopover.y
             radius: Theme.radiusControl
-            color: Theme.popover
-            border.width: Theme.borderWidth
-            border.color: Theme.popoverStroke
+            borderWidth: Theme.borderWidth
         }
     }
 

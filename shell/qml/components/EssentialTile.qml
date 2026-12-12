@@ -28,6 +28,7 @@ Item {
     // Popover / drag state driven by EssentialsGrid & Sidebar
     property bool stackOpen: false
     property bool dropTargetActive: false
+    property string reorderEdge: "" // "" | "left" | "right"
     property bool isBeingDragged: false
     property bool pointerOverPopover: false
 
@@ -136,6 +137,20 @@ Item {
             tile.activateRequested(tile.tabId, tile.stackId, tile.isStack)
             event.accepted = true
         }
+    }
+
+    // Vertical accent insertion indicator when dragging onto outer 25% left/right edge
+    Rectangle {
+        id: reorderIndicator
+        objectName: "essentialReorderIndicator"
+        visible: tile.reorderEdge === "left" || tile.reorderEdge === "right"
+        x: tile.reorderEdge === "right" ? (parent.width + 2) : -4
+        y: 3
+        width: 2
+        height: Math.max(8, parent.height - 6)
+        radius: 1
+        color: Theme.workspaceAccent
+        z: 10
     }
 
     // Outer 2px accent drop ring sitting in the 6px gap (§2.5 & §3.6)

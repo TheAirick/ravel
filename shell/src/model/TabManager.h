@@ -125,9 +125,12 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int workspaceCount READ workspaceCount NOTIFY workspacesChanged)
     Q_PROPERTY(int activeWorkspaceIndex READ activeWorkspaceIndex NOTIFY activeWorkspaceChanged)
 
-    // Auto-Archive (§4.4)
+    // Auto-Archive & Clear/Tidy Undo Notices (§4.4 & SidebarTray)
     Q_PROPERTY(int lastArchivedCount READ lastArchivedCount NOTIFY archiveNoticeChanged)
+    Q_PROPERTY(QString lastArchiveReason READ lastArchiveReason NOTIFY archiveNoticeChanged)
     Q_PROPERTY(int archivedCount READ archivedCount NOTIFY archiveChanged)
+    Q_PROPERTY(QString tidyNoticeText READ tidyNoticeText NOTIFY tidyNoticeChanged)
+    Q_PROPERTY(bool hasTidyUndo READ hasTidyUndo NOTIFY tidyNoticeChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
@@ -193,7 +196,10 @@ public:
     int workspaceCount() const { return static_cast<int>(m_workspaces.size()); }
     int activeWorkspaceIndex() const;
     int lastArchivedCount() const { return static_cast<int>(m_lastArchivedIds.size()); }
+    QString lastArchiveReason() const { return m_lastArchiveReason; }
     int archivedCount() const { return static_cast<int>(m_archivedTabs.size()); }
+    QString tidyNoticeText() const { return m_tidyUndoState.summaryText; }
+    bool hasTidyUndo() const { return !m_tidyUndoState.summaryText.isEmpty() && m_tidyUndoState.affectedCount > 0; }
 
     Q_INVOKABLE int createTab(
         QString const& url = QString(),
@@ -234,6 +240,7 @@ public:
 
     // Essentials & Stacks (§2.5, §3.1–§3.6)
     Q_INVOKABLE void setTabEssential(int tabId, bool essential);
+    Q_INVOKABLE bool promoteTabToEssentialAt(int tabId, int targetSlotIndex);
     Q_INVOKABLE QString stackTabs(int targetTabId, int draggedTabId);
     Q_INVOKABLE bool unstackTab(int tabId);
     Q_INVOKABLE bool unstackAll(QString const& stackId);
@@ -297,6 +304,8 @@ public:
     Q_INVOKABLE int clearTodayTabs();
     Q_INVOKABLE void sortTodayTabs(QString const& mode);
     Q_INVOKABLE int tidyTodayTabs();
+    Q_INVOKABLE int undoLastTidy();
+    Q_INVOKABLE void dismissTidyNotice();
 
     Q_INVOKABLE int indexOfTab(int tabId) const;
     Q_INVOKABLE void attachWebView(int tabId, Ravel::RavelWebViewItem* view);
@@ -331,6 +340,7 @@ signals:
     void workspacesChanged();
     void archiveNoticeChanged();
     void archiveChanged();
+    void tidyNoticeChanged();
     void tabCreated(int tabId, bool activated);
     void tabClosed(int tabId);
     void tabSpawnedInBackground(int tabId);
@@ -372,6 +382,22 @@ private:
     void connectConfigSignals();
     static QString tidyGroupNameForHost(QString const& normalizedHost);
 
+    struct TidyTabBackup {
+        int tabId { -1 };
+        bool wasPinned { false };
+        QString prevGroupId;
+        int prevIndex { -1 };
+    };
+
+    struct TidyUndoState {
+        QString workspaceId;
+        QVector<TidyTabBackup> tabBackups;
+        QStringList createdGroupIds;
+        QString prevSortMode;
+        QString summaryText;
+        int affectedCount { 0 };
+    };
+
     QVector<TabEntry> m_tabs;
     QVector<TabGroupEntry> m_groups;
     QVector<TabStackEntry> m_stacks;
@@ -379,6 +405,8 @@ private:
     QVector<WorkspaceEntry> m_workspaces;
     QVector<ArchivedTabEntry> m_archivedTabs;
     QStringList m_lastArchivedIds;
+    QString m_lastArchiveReason { QStringLiteral("archived") };
+    TidyUndoState m_tidyUndoState;
     int m_nextTabId { 1 };
     int m_nextGroupId { 1 };
     int m_nextStackId { 1 };
@@ -394,6 +422,7 @@ private:
     QMetaObject::Connection m_configChangedConn;
     QTimer m_autoArchiveTimer;
     QTimer m_archiveNoticeTimer;
+    QTimer m_tidyNoticeTimer;
 };
 
 }

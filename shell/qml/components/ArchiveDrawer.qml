@@ -8,6 +8,7 @@ Item {
     id: drawer
 
     property var tabManager: null
+    property Item backdropSourceItem: null
     property bool open: false
     property string searchQuery: ""
     property var displayRows: []
@@ -135,13 +136,17 @@ Item {
             }
         }
 
-        // PopoverCard dark glass surface (§2.11 & §4.4)
-        Rectangle {
+        // Frosted dark glass surface matching sidebar & popovers (§2.11 & §4.4)
+        FrostedBackdrop {
+            id: archiveFrostedBackdrop
+            objectName: "archiveDrawerFrostedBackdrop"
             anchors.fill: parent
+            sourceItem: drawer.backdropSourceItem
+            active: drawer.visible && cardContainer.opacity > 0.01
+            sourceOffsetX: cardContainer.x
+            sourceOffsetY: cardContainer.y
             radius: Theme.radiusControl
-            color: Theme.popover
-            border.width: Theme.borderWidth
-            border.color: Theme.popoverStroke
+            borderWidth: Theme.borderWidth
         }
 
         FocusScope {

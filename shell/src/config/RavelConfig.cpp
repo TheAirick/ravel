@@ -247,7 +247,7 @@ void RavelConfig::resetToDefaults()
     m_sidebarSide = QStringLiteral("left");
     m_newTabPosition = QStringLiteral("bottom");
     m_stackPopoverTrigger = QStringLiteral("click");
-    m_collapsedGroupShows = QStringLiteral("active-and-loaded");
+    m_collapsedGroupShows = QStringLiteral("active");
     m_archiveAfter = QStringLiteral("12h");
 
     m_windowControls = QStringLiteral("auto");

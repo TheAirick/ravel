@@ -23,7 +23,9 @@ Item {
     signal contextMenuRequested(string groupId, real localX, real localY, Item anchorItem)
     signal focusedGroupChanged(string groupId)
 
-    readonly property bool hasGroupColor: groupColor.a > 0.01
+    readonly property bool hasGroupColor: groupColor !== undefined
+        && groupColor.a > 0.01
+        && !Qt.colorEqual(groupColor, "#000000")
     readonly property color iconColor: hasGroupColor ? groupColor : Theme.iconPrimary
     readonly property int iconX: Math.round(Theme.rowPadL + depth * Theme.indentStep)
     readonly property int nameX: iconX + Theme.favicon + Theme.iconTextGap

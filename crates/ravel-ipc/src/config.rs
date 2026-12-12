@@ -241,7 +241,7 @@ pub struct TabsConfig {
 impl Default for TabsConfig {
     fn default() -> Self {
         Self {
-            collapsed_group_shows: CollapsedGroupShows::ActiveAndLoaded,
+            collapsed_group_shows: CollapsedGroupShows::Active,
             archive_after: "12h".to_owned(),
             middle_click: "below-source".to_owned(),
         }
@@ -252,8 +252,8 @@ impl Default for TabsConfig {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CollapsedGroupShows {
-    #[default]
     ActiveAndLoaded,
+    #[default]
     Active,
     None,
 }
@@ -382,10 +382,7 @@ mod tests {
             cfg.sidebar.stack_popover_trigger,
             StackPopoverTrigger::Click
         );
-        assert_eq!(
-            cfg.tabs.collapsed_group_shows,
-            CollapsedGroupShows::ActiveAndLoaded
-        );
+        assert_eq!(cfg.tabs.collapsed_group_shows, CollapsedGroupShows::Active);
         assert_eq!(cfg.window.controls, WindowControlsMode::Auto);
         assert_eq!(cfg.window.glass, GlassMode::Auto);
         assert_eq!(cfg.window.inset, 6);

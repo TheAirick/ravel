@@ -11,7 +11,11 @@ Item {
     id: bottomStrip
 
     property var tabManager: null
+    property Item backdropSourceItem: null
 
+    readonly property Item effectiveBackdropSource: backdropSourceItem
+        ? backdropSourceItem
+        : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
     readonly property bool hasOpenOverlay: downloadsPopup.visible || workspaceEditorPopup.visible
 
     implicitHeight: Theme.bottomStripH
@@ -217,12 +221,16 @@ Item {
                 radius: Theme.radiusControl + 4
                 color: Qt.rgba(0, 0, 0, 0.22)
             }
-            Rectangle {
+            FrostedBackdrop {
+                id: downloadsFrostedBackdrop
+                objectName: "downloadsFrostedBackdrop"
                 anchors.fill: parent
+                sourceItem: bottomStrip.effectiveBackdropSource
+                active: downloadsPopup.visible && downloadsPopup.opacity > 0.01
+                sourceOffsetX: downloadsPopup.x
+                sourceOffsetY: downloadsPopup.y
                 radius: Theme.radiusControl
-                color: Theme.popover
-                border.width: Theme.borderWidth
-                border.color: Theme.popoverStroke
+                borderWidth: Theme.borderWidth
             }
         }
 
@@ -290,12 +298,16 @@ Item {
                 radius: Theme.radiusControl + 4
                 color: Qt.rgba(0, 0, 0, 0.24)
             }
-            Rectangle {
+            FrostedBackdrop {
+                id: workspaceEditorFrostedBackdrop
+                objectName: "workspaceEditorFrostedBackdrop"
                 anchors.fill: parent
+                sourceItem: bottomStrip.effectiveBackdropSource
+                active: workspaceEditorPopup.visible && workspaceEditorPopup.opacity > 0.01
+                sourceOffsetX: workspaceEditorPopup.x
+                sourceOffsetY: workspaceEditorPopup.y
                 radius: Theme.radiusControl
-                color: Theme.popover
-                border.width: Theme.borderWidth
-                border.color: Theme.popoverStroke
+                borderWidth: Theme.borderWidth
             }
         }
 

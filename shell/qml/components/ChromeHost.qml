@@ -67,18 +67,21 @@ Item {
     function settleAnimationsIfIdle() {
         if (host._transitionGuard)
             return
-        if (!sidebarXAnim.running && !peekCardFadeAnim.running) {
+        var sidebarAnimsRunning = sidebarXAnim.running || sidebarYAnim.running
+            || sidebarHAnim.running || peekCardFadeAnim.running || peekShadowFadeAnim.running
+        if (!sidebarAnimsRunning) {
+            if (!host.sidebarPeeking && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01))
+                host.peekSurfaceVisible = false
             host.dockedAnimating = false
             host.peekAnimating = false
             host.pinFromPeekAnimating = false
-            if (!host.sidebarPeeking)
-                host.peekSurfaceVisible = false
         }
         if (!host.externalCanvasAnimating) {
             host.canvasAnimating = false
-            if (!host.sidebarPeeking && !sidebarXAnim.running && !peekCardFadeAnim.running) {
-                host.pinFromPeekAnimating = false
+            if (!host.sidebarPeeking && !sidebarAnimsRunning
+                && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01)) {
                 host.peekSurfaceVisible = false
+                host.pinFromPeekAnimating = false
             }
         }
     }
@@ -380,6 +383,7 @@ Item {
         z: 25
 
         readonly property bool isFloatingPeek: !host.isZeroChrome && host.peekSurfaceVisible
+        readonly property bool usePeekGeometry: !host.isZeroChrome && host.sidebarCollapsed && host.peekSurfaceVisible
         readonly property int peekInset: Theme.canvasInset
         readonly property int activeAnimDuration: {
             if (host.lastSidebarTransition === 1)
@@ -399,8 +403,8 @@ Item {
         }
 
         width: host.sidebarWidth
-        y: (isFloatingPeek && !host.pinFromPeekAnimating) ? peekInset : 0
-        height: (isFloatingPeek && !host.pinFromPeekAnimating)
+        y: usePeekGeometry ? peekInset : 0
+        height: usePeekGeometry
             ? Math.max(2, host.height - 2 * peekInset)
             : host.height
         x: {
@@ -437,18 +441,28 @@ Item {
         Behavior on y {
             enabled: host.pinFromPeekAnimating && Motion.scale > 0
             NumberAnimation {
+                id: sidebarYAnim
                 duration: Motion.sidebarExpand
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeOutCurve
+                onRunningChanged: {
+                    if (!running)
+                        Qt.callLater(host.settleAnimationsIfIdle)
+                }
             }
         }
 
         Behavior on height {
             enabled: host.pinFromPeekAnimating && Motion.scale > 0
             NumberAnimation {
+                id: sidebarHAnim
                 duration: Motion.sidebarExpand
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.easeOutCurve
+                onRunningChanged: {
+                    if (!running)
+                        Qt.callLater(host.settleAnimationsIfIdle)
+                }
             }
         }
 
@@ -462,20 +476,27 @@ Item {
         }
 
         // Subtle layered drop shadow for floating peek card (§1.5, 0 12 32 black α0.45 feel, zero FBO).
-        // Cross-fades out smoothly during pin-from-peek instead of popping off on frame 0.
+        // Cross-fades out smoothly during pin-from-peek; bound to sidebarCollapsed so clearing
+        // pinFromPeekAnimating on landing never snaps opacity back to 1.0.
         Item {
             id: peekShadow
+            objectName: "sidebarPeekShadow"
             anchors.fill: parent
             visible: sidebarContainer.isFloatingPeek
-            opacity: host.pinFromPeekAnimating ? 0.0 : 1.0
+            opacity: host.sidebarCollapsed ? 1.0 : 0.0
             z: -2
 
             Behavior on opacity {
                 enabled: host.pinFromPeekAnimating && Motion.scale > 0
-                OpacityAnimator {
-                    duration: Motion.fast
+                NumberAnimation {
+                    id: peekShadowFadeAnim
+                    duration: Motion.sidebarExpand
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.easeOutCurve
+                    onRunningChanged: {
+                        if (!running)
+                            Qt.callLater(host.settleAnimationsIfIdle)
+                    }
                 }
             }
 
@@ -506,14 +527,14 @@ Item {
         }
 
         // Floating GPU frosted-glass peek card surface + 1 px hairline rim (§1.5, §2.11).
-        // Smoothly cross-fades out over Motion.sidebarExpand during pin-from-peek so the
-        // floating glass card blends seamlessly into the docked window glass with zero pop.
+        // Bound to sidebarCollapsed so cross-fading 1.0 -> 0.0 over Motion.sidebarExpand during
+        // pin-from-peek lands cleanly at 0.0 before peekSurfaceVisible turns off (zero flicker).
         Item {
             id: sidebarPeekCard
             objectName: "sidebarPeekCard"
             anchors.fill: parent
             visible: sidebarContainer.isFloatingPeek
-            opacity: host.pinFromPeekAnimating ? 0.0 : 1.0
+            opacity: host.sidebarCollapsed ? 1.0 : 0.0
             z: -1
 
             Behavior on opacity {
@@ -534,10 +555,16 @@ Item {
                 id: frostedBackdrop
                 objectName: "frostedBackdrop"
                 anchors.fill: parent
-                sourceItem: host.webCanvas
+                sourceItem: (host.targetWindow && host.targetWindow.canvasBackdropSource)
+                    ? host.targetWindow.canvasBackdropSource
+                    : host.webCanvas
                 active: sidebarContainer.isFloatingPeek
-                sourceOffsetX: host.webCanvas ? (sidebarContainer.x - host.webCanvas.x) : 0
-                sourceOffsetY: host.webCanvas ? (sidebarContainer.y - host.webCanvas.y) : 0
+                sourceOffsetX: (host.targetWindow && host.targetWindow.canvasBackdropSource)
+                    ? sidebarContainer.x
+                    : (host.webCanvas ? (sidebarContainer.x - host.webCanvas.x) : 0)
+                sourceOffsetY: (host.targetWindow && host.targetWindow.canvasBackdropSource)
+                    ? sidebarContainer.y
+                    : (host.webCanvas ? (sidebarContainer.y - host.webCanvas.y) : 0)
                 radius: Theme.radiusControl
                 borderWidth: Theme.borderWidth
             }
@@ -709,6 +736,9 @@ Item {
         id: zeroChromeCommandBar
         objectName: "zeroChromeCommandBar"
         tabManager: host.tabManager
+        backdropSourceItem: (host.targetWindow && host.targetWindow.canvasBackdropSource)
+            ? host.targetWindow.canvasBackdropSource
+            : host.webCanvas
         onDismissed: {
             if (host.tabManager)
                 host.tabManager.focusActiveWebView()

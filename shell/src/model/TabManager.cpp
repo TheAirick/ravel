@@ -25,9 +25,20 @@ namespace {
 
 constexpr qint64 kHourMs = 3600LL * 1000LL;
 constexpr qint64 kDayMs = 24LL * kHourMs;
-constexpr qint64 kArchiveRetentionMs = 30LL * kDayMs;
 constexpr int kAutoArchivePollIntervalMs = 5 * 60 * 1000;
 constexpr int kArchiveNoticeDurationMs = 10 * 1000;
+
+QString normalized_http_host(QString const& rawUrl)
+{
+    QUrl const parsed(rawUrl.trimmed());
+    QString const scheme = parsed.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+    QString host = parsed.host().toLower();
+    if (host.startsWith(QStringLiteral("www.")) && host.size() > 4)
+        host = host.mid(4);
+    return host;
+}
 
 QString essential_tab_slot_key(int tabId)
 {
@@ -57,6 +68,10 @@ TabManager::TabManager(QObject* parent)
     m_archiveNoticeTimer.setSingleShot(true);
     m_archiveNoticeTimer.setInterval(kArchiveNoticeDurationMs);
     connect(&m_archiveNoticeTimer, &QTimer::timeout, this, &TabManager::dismissArchiveNotice);
+
+    m_tidyNoticeTimer.setSingleShot(true);
+    m_tidyNoticeTimer.setInterval(kArchiveNoticeDurationMs);
+    connect(&m_tidyNoticeTimer, &QTimer::timeout, this, &TabManager::dismissTidyNotice);
 
     m_autoArchiveTimer.setInterval(kAutoArchivePollIntervalMs);
     connect(&m_autoArchiveTimer, &QTimer::timeout, this, [this]() {
@@ -88,6 +103,7 @@ TabManager::~TabManager()
 {
     m_autoArchiveTimer.stop();
     m_archiveNoticeTimer.stop();
+    m_tidyNoticeTimer.stop();
     if (m_boundToWebApp) {
         RavelWebViewItem::setNewWebViewCallback({});
         if (WebView::Application::is_initialized())
@@ -655,10 +671,6 @@ bool TabManager::activateTab(int tabId)
     if (targetRow < 0)
         return false;
 
-    // §4.4: Auto-archive notice disappears on next tab activation.
-    if (!m_lastArchivedIds.isEmpty())
-        dismissArchiveNotice();
-
     if (m_activeTabId == tabId) {
         m_tabs[targetRow].lastActivatedMs = nextActivationTimestamp();
         m_tabs[targetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
@@ -1165,6 +1177,26 @@ void TabManager::setTabEssential(int tabId, bool essential)
     emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
     emit workspacesChanged();
     emit structureChanged();
+}
+
+bool TabManager::promoteTabToEssentialAt(int tabId, int targetSlotIndex)
+{
+    if (findIndexById(tabId) < 0)
+        return false;
+
+    setTabEssential(tabId, true);
+
+    QString const slotKey = essential_tab_slot_key(tabId);
+    int const curIdx = m_essentialSlots.indexOf(slotKey);
+    if (curIdx < 0)
+        return false;
+
+    if (targetSlotIndex >= 0 && !m_essentialSlots.isEmpty()) {
+        int const clamped = std::clamp(targetSlotIndex, 0, static_cast<int>(m_essentialSlots.size()) - 1);
+        if (clamped != curIdx)
+            reorderEssentialSlot(curIdx, clamped);
+    }
+    return true;
 }
 
 QString TabManager::stackTabs(int targetTabId, int draggedTabId)
@@ -1930,16 +1962,6 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
 {
     qint64 const now = (nowMs >= 0) ? nowMs : QDateTime::currentMSecsSinceEpoch();
 
-    // Prune archive entries older than 30 days (§4.4).
-    qsizetype const archivedBeforePrune = m_archivedTabs.size();
-    m_archivedTabs.erase(
-        std::remove_if(m_archivedTabs.begin(), m_archivedTabs.end(), [&](ArchivedTabEntry const& e) {
-            return (now - e.archivedAtMs) > kArchiveRetentionMs;
-        }),
-        m_archivedTabs.end());
-    if (m_archivedTabs.size() != archivedBeforePrune)
-        emit archiveChanged();
-
     auto* cfg = effectiveConfig();
     QString const setting = cfg ? cfg->archiveAfter() : QStringLiteral("12h");
     qint64 const thresholdMs = archiveThresholdMsForSetting(setting);
@@ -1991,6 +2013,7 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
     }
 
     m_lastArchivedIds.clear();
+    m_lastArchiveReason = QStringLiteral("archived");
     for (auto const& entry : newEntries) {
         m_archivedTabs.append(entry);
         m_lastArchivedIds.append(entry.archiveId);
@@ -2403,13 +2426,27 @@ QString TabManager::addTabToNewGroup(int tabId, QString const& name)
     if (updatedRow < 0)
         return {};
 
-    bool const pinned = m_tabs.at(updatedRow).isPinned;
-    QString const groupId = createGroup(name, pinned);
+    if (!m_tabs.at(updatedRow).stackId.isEmpty())
+        removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+
+    // Tab Groups live above the dashed divider as Pinned folders (Ardia / Zen layout).
+    QString const groupId = createGroup(name, /*isPinned=*/true);
     if (groupId.isEmpty())
         return {};
 
-    m_tabs[updatedRow].groupId = groupId;
-    emitRowDataChanged(updatedRow, { GroupIdRole });
+    int const finalRow = findIndexById(tabId);
+    if (finalRow < 0)
+        return {};
+
+    m_tabs[finalRow].isPinned = true;
+    m_tabs[finalRow].groupId = groupId;
+    emitRowDataChanged(finalRow, { IsPinnedRole, GroupIdRole });
+
+    if (m_pinnedCollapsed) {
+        m_pinnedCollapsed = false;
+        emit pinnedCollapsedChanged();
+    }
+
     emit structureChanged();
     return groupId;
 }
@@ -2423,7 +2460,7 @@ QVariantList TabManager::groupsForPicker() const
         QVariantMap item;
         item.insert(QStringLiteral("groupId"), g.id);
         item.insert(QStringLiteral("name"), g.name);
-        item.insert(QStringLiteral("color"), g.color);
+        item.insert(QStringLiteral("color"), (g.color.isValid() && g.color.alpha() > 0) ? g.color : QColor(0, 0, 0, 0));
         item.insert(QStringLiteral("isPinned"), g.isPinned);
         item.insert(QStringLiteral("parentGroupId"), g.parentGroupId);
         result.append(item);
@@ -2433,20 +2470,39 @@ QVariantList TabManager::groupsForPicker() const
 
 int TabManager::clearTodayTabs()
 {
-    QVector<int> rowsToRemove;
-    bool clearedActive = false;
+    qint64 const now = QDateTime::currentMSecsSinceEpoch();
+    QVector<int> rowsToArchive;
+    QVector<ArchivedTabEntry> newEntries;
+    int orderInWorkspace = 0;
+
     for (int i = 0; i < m_tabs.size(); ++i) {
         TabEntry const& tab = m_tabs.at(i);
-        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned) {
-            rowsToRemove.append(i);
-            if (tab.id == m_activeTabId)
-                clearedActive = true;
-        }
+        if (tab.isEssential || tab.workspaceId != m_currentWorkspaceId || tab.isPinned)
+            continue;
+        int const curOrder = orderInWorkspace++;
+        // Safe Clear: never wipe the currently active tab or an audible tab!
+        if (tab.id == m_activeTabId || tab.isAudible)
+            continue;
+
+        ArchivedTabEntry archived;
+        archived.archiveId = QStringLiteral("archive-%1").arg(m_nextArchiveId++);
+        archived.title = tab.title;
+        archived.url = tab.url;
+        archived.faviconSource = tab.faviconSource;
+        archived.groupId = tab.groupId;
+        archived.workspaceId = tab.workspaceId;
+        archived.archivedAtMs = now;
+        archived.originalTodayOrder = curOrder;
+        rowsToArchive.append(i);
+        newEntries.append(archived);
     }
 
-    int const clearedCount = static_cast<int>(rowsToRemove.size());
+    int const clearedCount = static_cast<int>(rowsToArchive.size());
+    if (clearedCount == 0)
+        return 0;
+
     for (int idx = clearedCount - 1; idx >= 0; --idx) {
-        int const row = rowsToRemove.at(idx);
+        int const row = rowsToArchive.at(idx);
         int const tabId = m_tabs.at(row).id;
         disconnectTabConnections(m_tabs[row]);
         if (m_tabs[row].webView)
@@ -2458,7 +2514,7 @@ int TabManager::clearTodayTabs()
         emit tabClosed(tabId);
     }
 
-    qsizetype const groupsBefore = m_groups.size();
+    // Prune now-empty unpinned Today groups (pinned folders above divider stay intact).
     m_groups.erase(
         std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
             if (g.workspaceId != m_currentWorkspaceId || g.isPinned)
@@ -2470,30 +2526,21 @@ int TabManager::clearTodayTabs()
             return true;
         }),
         m_groups.end());
-    bool const groupsChanged = (m_groups.size() != groupsBefore);
 
-    if (clearedCount > 0)
-        emit countChanged();
-    emit workspacesChanged();
-
-    if (clearedActive) {
-        int fallbackTabId = -1;
-        for (auto const& tab : m_tabs) {
-            if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && tab.isPinned) {
-                fallbackTabId = tab.id;
-                break;
-            }
-        }
-        m_activeTabId = -1;
-        if (fallbackTabId >= 0) {
-            activateTab(fallbackTabId);
-        } else {
-            createTab(QString(), true);
-        }
-    } else if (clearedCount > 0 || groupsChanged) {
-        emit structureChanged();
+    m_lastArchivedIds.clear();
+    m_lastArchiveReason = QStringLiteral("cleared");
+    for (auto const& entry : newEntries) {
+        m_archivedTabs.append(entry);
+        m_lastArchivedIds.append(entry.archiveId);
     }
 
+    m_archiveNoticeTimer.start();
+
+    emit countChanged();
+    emit workspacesChanged();
+    emit archiveChanged();
+    emit archiveNoticeChanged();
+    emit structureChanged();
     return clearedCount;
 }
 
@@ -2587,66 +2634,164 @@ QString TabManager::tidyGroupNameForHost(QString const& normalizedHost)
         return QStringLiteral("Stack Overflow");
     if (normalizedHost == QStringLiteral("reddit.com"))
         return QStringLiteral("Reddit");
+    if (normalizedHost == QStringLiteral("kagi.com"))
+        return QStringLiteral("Kagi");
+    if (normalizedHost == QStringLiteral("amazon.com"))
+        return QStringLiteral("Amazon");
+    if (normalizedHost == QStringLiteral("nullbee.com"))
+        return QStringLiteral("NullBee");
+    if (normalizedHost == QStringLiteral("linear.app"))
+        return QStringLiteral("Linear");
+    if (normalizedHost == QStringLiteral("twitch.tv"))
+        return QStringLiteral("Twitch");
+    if (normalizedHost == QStringLiteral("news.ycombinator.com"))
+        return QStringLiteral("Hacker News");
     if (normalizedHost == QStringLiteral("wikipedia.org") || normalizedHost.endsWith(QStringLiteral(".wikipedia.org")))
         return QStringLiteral("Wikipedia");
-    return normalizedHost;
+
+    QStringList const parts = normalizedHost.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+    QString label = (parts.size() >= 2) ? parts.at(parts.size() - 2) : normalizedHost;
+    if (!label.isEmpty())
+        label[0] = label.at(0).toUpper();
+    return label;
 }
 
 int TabManager::tidyTodayTabs()
 {
-    QVector<int> ungroupedIds;
-    QHash<QString, QVector<int>> hostBuckets;
-    QStringList hostOrder;
+    // Snapshot current Today tabs before mutating so 1-click Undo reverts everything cleanly.
+    TidyUndoState snapshot;
+    snapshot.workspaceId = m_currentWorkspaceId;
+    snapshot.prevSortMode = m_todaySortMode;
 
-    for (auto const& tab : m_tabs) {
+    QVector<int> ungroupedIds;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        TabEntry const& tab = m_tabs.at(i);
         if (tab.isEssential || tab.workspaceId != m_currentWorkspaceId || tab.isPinned)
             continue;
+        snapshot.tabBackups.append(TidyTabBackup { tab.id, tab.isPinned, tab.groupId, i });
         bool const hasValidGroup = !tab.groupId.isEmpty() && groupById(tab.groupId) != nullptr;
-        if (hasValidGroup)
-            continue;
-        ungroupedIds.append(tab.id);
-        QUrl const parsed(tab.url.trimmed());
-        QString host = parsed.host().toLower();
-        if (host.startsWith(QStringLiteral("www.")) && host.size() > 4)
-            host = host.mid(4);
-        if (!host.isEmpty()) {
-            if (!hostBuckets.contains(host))
-                hostOrder.append(host);
-            hostBuckets[host].append(tab.id);
-        }
+        if (!hasValidGroup)
+            ungroupedIds.append(tab.id);
     }
 
     if (ungroupedIds.isEmpty())
         return 0;
 
-    QSet<int> groupedTabIds;
-    for (QString const& host : hostOrder) {
-        auto const& ids = hostBuckets[host];
+    // 1. Build domain -> existing folder affinity map across ALL folders in current Space
+    //    (including Pinned folders above the divider such as "Media").
+    QHash<QString, QHash<QString, int>> domainGroupCounts;
+    for (auto const& tab : m_tabs) {
+        if (tab.isEssential || tab.workspaceId != m_currentWorkspaceId || tab.groupId.isEmpty())
+            continue;
+        auto const* grp = groupById(tab.groupId);
+        if (!grp || grp->workspaceId != m_currentWorkspaceId)
+            continue;
+        QString const host = normalized_http_host(tab.url);
+        if (!host.isEmpty())
+            domainGroupCounts[host][grp->id] += 1;
+    }
+
+    QHash<QString, QString> affinityGroupForHost;
+    for (auto it = domainGroupCounts.constBegin(); it != domainGroupCounts.constEnd(); ++it) {
+        QString bestGroupId;
+        int bestCount = -1;
+        bool bestPinned = false;
+        int bestOrder = 0x7fffffff;
+        for (auto gIt = it.value().constBegin(); gIt != it.value().constEnd(); ++gIt) {
+            int const gIdx = findGroupIndexById(gIt.key());
+            if (gIdx < 0)
+                continue;
+            bool const gPinned = m_groups.at(gIdx).isPinned;
+            int const cnt = gIt.value();
+            if (cnt > bestCount
+                || (cnt == bestCount && gPinned && !bestPinned)
+                || (cnt == bestCount && gPinned == bestPinned && gIdx < bestOrder)) {
+                bestCount = cnt;
+                bestPinned = gPinned;
+                bestOrder = gIdx;
+                bestGroupId = gIt.key();
+            }
+        }
+        if (!bestGroupId.isEmpty())
+            affinityGroupForHost.insert(it.key(), bestGroupId);
+    }
+
+    // 2. Move stray Today tabs matching an existing folder's domain directly into that folder!
+    QSet<int> movedTabIds;
+    QHash<QString, int> movedToExistingByFolderName;
+    int movedToExistingCount = 0;
+    bool movedIntoPinned = false;
+
+    QHash<QString, QVector<int>> remainingHostBuckets;
+    QStringList remainingHostOrder;
+
+    for (int tabId : ungroupedIds) {
+        int const row = findIndexById(tabId);
+        if (row < 0)
+            continue;
+        QString const host = normalized_http_host(m_tabs.at(row).url);
+        if (host.isEmpty())
+            continue;
+
+        auto affIt = affinityGroupForHost.constFind(host);
+        if (affIt != affinityGroupForHost.constEnd()) {
+            auto const* folder = groupById(affIt.value());
+            if (folder) {
+                m_tabs[row].isPinned = folder->isPinned;
+                m_tabs[row].groupId = folder->id;
+                emitRowDataChanged(row, { IsPinnedRole, GroupIdRole });
+                movedTabIds.insert(tabId);
+                ++movedToExistingCount;
+                movedToExistingByFolderName[folder->name] += 1;
+                if (folder->isPinned)
+                    movedIntoPinned = true;
+                continue;
+            }
+        }
+
+        if (!remainingHostBuckets.contains(host))
+            remainingHostOrder.append(host);
+        remainingHostBuckets[host].append(tabId);
+    }
+
+    // 3. Group remaining 2+ same-domain Today tabs into clean Pinned folders above the divider.
+    for (QString const& host : remainingHostOrder) {
+        auto const& ids = remainingHostBuckets[host];
         if (ids.size() < 2)
             continue;
 
         QString const groupName = tidyGroupNameForHost(host);
         QString targetGroupId;
         for (auto const& g : m_groups) {
-            if (g.workspaceId == m_currentWorkspaceId && !g.isPinned && g.parentGroupId.isEmpty()
+            if (g.workspaceId == m_currentWorkspaceId && g.parentGroupId.isEmpty()
                 && g.name.compare(groupName, Qt::CaseInsensitive) == 0) {
                 targetGroupId = g.id;
                 break;
             }
         }
-        if (targetGroupId.isEmpty())
-            targetGroupId = createGroup(groupName, /*isPinned=*/false);
+        if (targetGroupId.isEmpty()) {
+            targetGroupId = createGroup(groupName, /*isPinned=*/true);
+            if (!targetGroupId.isEmpty())
+                snapshot.createdGroupIds.append(targetGroupId);
+        }
+
+        auto const* folder = groupById(targetGroupId);
+        bool const folderPinned = folder ? folder->isPinned : true;
+        if (folderPinned)
+            movedIntoPinned = true;
 
         for (int tabId : ids) {
             int const row = findIndexById(tabId);
             if (row >= 0) {
+                m_tabs[row].isPinned = folderPinned;
                 m_tabs[row].groupId = targetGroupId;
-                emitRowDataChanged(row, { GroupIdRole });
-                groupedTabIds.insert(tabId);
+                emitRowDataChanged(row, { IsPinnedRole, GroupIdRole });
+                movedTabIds.insert(tabId);
             }
         }
     }
 
+    // 4. Sort remaining singleton Today tabs alphabetically by domain.
     QVector<int> remainingBefore;
     for (auto const& tab : m_tabs) {
         if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned
@@ -2669,8 +2814,123 @@ int TabManager::tidyTodayTabs()
     if (remainingBefore != remainingAfter)
         sortedMovedCount = static_cast<int>(remainingAfter.size());
 
+    int const totalAffected = static_cast<int>(movedTabIds.size()) + sortedMovedCount;
+    if (totalAffected > 0) {
+        snapshot.affectedCount = totalAffected;
+        if (movedToExistingCount == totalAffected && movedToExistingByFolderName.size() == 1) {
+            QString const folderName = movedToExistingByFolderName.constBegin().key();
+            snapshot.summaryText = (movedToExistingCount == 1)
+                ? QStringLiteral("Moved 1 tab to %1").arg(folderName)
+                : QStringLiteral("Moved %1 tabs to %2").arg(movedToExistingCount).arg(folderName);
+        } else {
+            snapshot.summaryText = (totalAffected == 1)
+                ? QStringLiteral("Tidied 1 tab")
+                : QStringLiteral("Tidied %1 tabs").arg(totalAffected);
+        }
+
+        m_tidyUndoState = snapshot;
+        m_tidyNoticeTimer.start();
+
+        if (movedIntoPinned && m_pinnedCollapsed) {
+            m_pinnedCollapsed = false;
+            emit pinnedCollapsedChanged();
+        }
+        emit tidyNoticeChanged();
+    }
+
     emit structureChanged();
-    return static_cast<int>(groupedTabIds.size()) + sortedMovedCount;
+    return totalAffected;
+}
+
+int TabManager::undoLastTidy()
+{
+    m_tidyNoticeTimer.stop();
+    if (!hasTidyUndo())
+        return 0;
+
+    TidyUndoState const snapshot = m_tidyUndoState;
+    m_tidyUndoState = TidyUndoState {};
+
+    int restored = 0;
+    for (auto const& backup : snapshot.tabBackups) {
+        int const row = findIndexById(backup.tabId);
+        if (row < 0)
+            continue;
+        QString const restoredGroup = (!backup.prevGroupId.isEmpty() && groupById(backup.prevGroupId) != nullptr)
+            ? backup.prevGroupId
+            : QString();
+        if (m_tabs[row].isPinned != backup.wasPinned || m_tabs[row].groupId != restoredGroup) {
+            if (!backup.wasPinned && !m_tabs[row].stackId.isEmpty())
+                removeTabFromStackInternal(backup.tabId, /*insertBesideInEssentials=*/false);
+            int const curRow = findIndexById(backup.tabId);
+            if (curRow >= 0) {
+                m_tabs[curRow].isPinned = backup.wasPinned;
+                m_tabs[curRow].groupId = restoredGroup;
+                emitRowDataChanged(curRow, { IsPinnedRole, GroupIdRole });
+            }
+        }
+        ++restored;
+    }
+
+    // Restore original relative Today tab order cleanly via beginMoveRows.
+    QVector<int> liveIdsInOrigOrder;
+    for (auto const& backup : snapshot.tabBackups) {
+        if (findIndexById(backup.tabId) >= 0)
+            liveIdsInOrigOrder.append(backup.tabId);
+    }
+    for (int targetPos = 0; targetPos < liveIdsInOrigOrder.size(); ++targetPos) {
+        int const desiredId = liveIdsInOrigOrder.at(targetPos);
+        int slotIndex = -1;
+        int seen = 0;
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            if (!m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == snapshot.workspaceId && !m_tabs.at(i).isPinned) {
+                if (seen == targetPos) {
+                    slotIndex = i;
+                    break;
+                }
+                ++seen;
+            }
+        }
+        int const curIdx = findIndexById(desiredId);
+        if (slotIndex < 0 || curIdx < 0 || curIdx == slotIndex)
+            continue;
+        int const destRow = (curIdx < slotIndex) ? (slotIndex + 1) : slotIndex;
+        beginMoveRows(QModelIndex(), curIdx, curIdx, QModelIndex(), destRow);
+        m_tabs.move(curIdx, slotIndex);
+        endMoveRows();
+    }
+
+    // Remove newly created Tidy folders that are now empty.
+    if (!snapshot.createdGroupIds.isEmpty()) {
+        QSet<QString> const createdSet(snapshot.createdGroupIds.begin(), snapshot.createdGroupIds.end());
+        m_groups.erase(
+            std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
+                if (!createdSet.contains(g.id))
+                    return false;
+                for (auto const& tab : m_tabs) {
+                    if (tab.groupId == g.id)
+                        return false;
+                }
+                return true;
+            }),
+            m_groups.end());
+    }
+
+    if (!snapshot.prevSortMode.isEmpty())
+        m_todaySortMode = snapshot.prevSortMode;
+
+    emit tidyNoticeChanged();
+    emit structureChanged();
+    return restored;
+}
+
+void TabManager::dismissTidyNotice()
+{
+    m_tidyNoticeTimer.stop();
+    if (!hasTidyUndo())
+        return;
+    m_tidyUndoState = TidyUndoState {};
+    emit tidyNoticeChanged();
 }
 
 void TabManager::disconnectTabConnections(TabEntry& entry)
