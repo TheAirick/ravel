@@ -641,7 +641,7 @@ Item {
             width: Theme.resizeGripWidth
             height: Theme.resizeGripHeight
             radius: 1
-            color: resizeMouse.collapseSnapActive ? Theme.accent : Theme.resizeGrip
+            color: resizeMouse.collapseSnapActive ? Theme.workspaceAccent : Theme.resizeGrip
             opacity: (resizeMouse.containsMouse || resizeMouse.resizeDragging) ? 1.0 : 0.0
 
             Behavior on opacity {

@@ -360,6 +360,7 @@ Item {
                         verticalAlignment: TextInput.AlignVCenter
                         maximumLength: 2
                         color: Theme.textPrimary
+                        selectionColor: Theme.withA(Theme.workspaceAccent, 0.35)
                         font.family: Theme.fontFamily
                         font.pixelSize: 13
                         font.hintingPreference: Font.PreferNoHinting
@@ -395,6 +396,7 @@ Item {
                         anchors.rightMargin: 8
                         verticalAlignment: TextInput.AlignVCenter
                         color: Theme.textPrimary
+                        selectionColor: Theme.withA(Theme.workspaceAccent, 0.35)
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall + 1
                         font.hintingPreference: Font.PreferNoHinting

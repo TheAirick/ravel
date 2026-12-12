@@ -331,6 +331,7 @@ Popup {
                     readonly property bool isSubmenuOpen: hasSubmenu && card.hasOpenSubmenu && card.activeSubmenuId === String(modelData.id || "")
                     readonly property bool isEnabled: modelData.enabled === undefined ? true : Boolean(modelData.enabled)
                     readonly property string labelText: actionLabel.text
+                    readonly property color checkColor: checkMark.color
 
                     width: menuColumn.width
                     height: isSeparator ? 9 : (isHeader ? 22 : (isSwatches ? 30 : 28))
@@ -485,12 +486,13 @@ Popup {
 
                         Text {
                             id: checkMark
+                            objectName: "menuCheckMark"
                             visible: menuEntry.isChecked && !shortcutLabel.visible
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             text: "\u2713"
-                            color: Theme.accent
+                            color: Theme.workspaceAccent
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontBody - 1
                             font.weight: Theme.fontWeightSemiBold
@@ -650,6 +652,7 @@ Popup {
                         readonly property bool isChecked: Boolean(modelData.checked)
                         readonly property bool isEnabled: modelData.enabled === undefined ? true : Boolean(modelData.enabled)
                         readonly property string labelText: subLabel.text
+                        readonly property color checkColor: subCheckMark.color
                         objectName: modelData.id ? ("submenuRow_" + String(modelData.id)) : ""
 
                         width: submenuColumn.width
@@ -672,13 +675,14 @@ Popup {
                         }
 
                         Text {
+                            id: subCheckMark
                             objectName: "submenuCheckMark"
                             visible: subRow.isChecked
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             text: "\u2713"
-                            color: Theme.accent
+                            color: Theme.workspaceAccent
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontBody - 1
                             font.weight: Theme.fontWeightSemiBold

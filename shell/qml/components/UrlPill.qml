@@ -53,7 +53,7 @@ Rectangle {
         : (hovered ? Theme.fillUrlHover : Theme.fillMuted)
     border.width: Theme.borderWidth
     border.color: editing
-        ? Theme.withA(Theme.accent, 0.55)
+        ? Theme.withA(Theme.workspaceAccent, 0.55)
         : (hovered ? Theme.strokeHover : Theme.stroke)
 
     Behavior on color {
@@ -133,7 +133,7 @@ Rectangle {
         anchors.rightMargin: Theme.urlPadX
         verticalAlignment: TextInput.AlignVCenter
         color: Theme.textPrimary
-        selectionColor: Theme.accent
+        selectionColor: Theme.workspaceAccent
         selectedTextColor: Theme.accentText
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontBody

@@ -389,7 +389,7 @@ Popup {
                     anchors.rightMargin: 5
                     verticalAlignment: TextInput.AlignVCenter
                     color: Theme.textPrimary
-                    selectionColor: Theme.withA(Theme.accent, 0.35)
+                    selectionColor: Theme.withA(Theme.workspaceAccent, 0.35)
                     selectedTextColor: Theme.textPrimary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall
