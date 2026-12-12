@@ -35,8 +35,8 @@ The canonical pin metadata lives in [`pins/ladybird.json`](../pins/ladybird.json
    ```
 2. Read the new `ladybird` revision, version, and hashes from `nixpkgs`:
    ```sh
-   nix eval --raw nixpkgs#ladybird.src.rev
-   nix eval --raw nixpkgs#ladybird.version
+   nix eval --raw --inputs-from . nixpkgs#ladybird.src.rev
+   nix eval --raw --inputs-from . nixpkgs#ladybird.version
    ```
 3. Update `rev`, `version`, `commit_date`, `src_hash`, `cargo_deps_hash`, and `nixpkgs_rev` in `pins/ladybird.json` (keeping `"strategy": "nixpkgs-cached"`).
 4. Verify in one step:
