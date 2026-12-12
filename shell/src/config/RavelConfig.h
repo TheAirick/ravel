@@ -36,6 +36,7 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString newTabPosition READ newTabPosition NOTIFY configChanged)
     Q_PROPERTY(QString stackPopoverTrigger READ stackPopoverTrigger NOTIFY configChanged)
     Q_PROPERTY(QString collapsedGroupShows READ collapsedGroupShows NOTIFY configChanged)
+    Q_PROPERTY(QString archiveAfter READ archiveAfter WRITE setArchiveAfter NOTIFY configChanged)
 
     Q_PROPERTY(QString windowControls READ windowControls NOTIFY configChanged)
     Q_PROPERTY(QString effectiveWindowControls READ effectiveWindowControls NOTIFY configChanged)
@@ -44,6 +45,8 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString motionMode READ motionMode NOTIFY configChanged)
 
     Q_PROPERTY(QString toggleSidebarKey READ toggleSidebarKey NOTIFY configChanged)
+    Q_PROPERTY(QString workspacePrevKey READ workspacePrevKey NOTIFY configChanged)
+    Q_PROPERTY(QString workspaceNextKey READ workspaceNextKey NOTIFY configChanged)
 
 public:
     explicit RavelConfig(bool autoLoadFromDisk = true, QObject* parent = nullptr);
@@ -94,6 +97,8 @@ public:
     QString newTabPosition() const { return m_newTabPosition; }
     QString stackPopoverTrigger() const { return m_stackPopoverTrigger; }
     QString collapsedGroupShows() const { return m_collapsedGroupShows; }
+    QString archiveAfter() const { return m_archiveAfter; }
+    void setArchiveAfter(QString const& value);
 
     QString windowControls() const { return m_windowControls; }
     QString effectiveWindowControls() const { return m_effectiveWindowControls; }
@@ -101,6 +106,8 @@ public:
     int windowRadius() const { return m_windowRadius; }
     QString motionMode() const { return m_motionMode; }
     QString toggleSidebarKey() const { return m_toggleSidebarKey; }
+    QString workspacePrevKey() const { return m_workspacePrevKey; }
+    QString workspaceNextKey() const { return m_workspaceNextKey; }
 
     Q_INVOKABLE void reload();
     Q_INVOKABLE int defaultSidebarWidthForDensity() const;
@@ -163,6 +170,7 @@ private:
     QString m_newTabPosition { QStringLiteral("bottom") };
     QString m_stackPopoverTrigger { QStringLiteral("click") };
     QString m_collapsedGroupShows { QStringLiteral("active-and-loaded") };
+    QString m_archiveAfter { QStringLiteral("12h") };
 
     QString m_windowControls { QStringLiteral("auto") };
     QString m_effectiveWindowControls { QStringLiteral("none") };
@@ -170,6 +178,8 @@ private:
     int m_windowRadius { 10 };
     QString m_motionMode { QStringLiteral("full") };
     QString m_toggleSidebarKey { QStringLiteral("Ctrl+Shift+S") };
+    QString m_workspacePrevKey { QStringLiteral("Ctrl+Alt+Left") };
+    QString m_workspaceNextKey { QStringLiteral("Ctrl+Alt+Right") };
 };
 
 }

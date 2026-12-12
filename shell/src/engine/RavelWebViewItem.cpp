@@ -724,6 +724,15 @@ void RavelWebViewItem::setTabId(int tabId)
     emit tabIdChanged();
 }
 
+void RavelWebViewItem::setWorkspaceProfileKey(QString const& key)
+{
+    QString const normalized = key.trimmed().isEmpty() ? QStringLiteral("space-default") : key.trimmed();
+    if (m_workspaceProfileKey == normalized)
+        return;
+    m_workspaceProfileKey = normalized;
+    emit workspaceProfileKeyChanged();
+}
+
 void RavelWebViewItem::setSkipInitialStartPage(bool skip)
 {
     if (m_skipInitialStartPage == skip)

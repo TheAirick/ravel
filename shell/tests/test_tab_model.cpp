@@ -1,12 +1,18 @@
 #include "config/RavelConfig.h"
+#include "engine/FaviconPalette.h"
 #include "engine/GlassBridge.h"
 #include "engine/HoverOverlayRenderer.h"
+#include "model/EssentialsModel.h"
 #include "model/SidebarListModel.h"
 #include "model/TabManager.h"
+#include "model/WorkspacesModel.h"
 
+#include <QBuffer>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
+#include <QImage>
 #include <QTemporaryDir>
 #include <QVector>
 
@@ -580,7 +586,11 @@ family = "Inter Variable"
     check(cfg.glassMode() == QStringLiteral("off") && !cfg.glassAvailable(), "shared fixture parses [window] glass = off");
     check(cfg.windowInset() == 8 && cfg.windowRadius() == 12, "shared fixture parses [window] inset and radius");
     check(cfg.collapsedGroupShows() == QStringLiteral("active"), "shared fixture parses [tabs] collapsed_group_shows");
+    check(cfg.archiveAfter() == QStringLiteral("24h"), "shared fixture parses [tabs] archive_after");
     check(cfg.motionMode() == QStringLiteral("reduced"), "shared fixture parses [motion] mode");
+    check(cfg.workspacePrevKey() == QStringLiteral("Ctrl+Alt+Left")
+            && cfg.workspaceNextKey() == QStringLiteral("Ctrl+Alt+Right"),
+        "shared fixture parses [keys] workspace_prev and workspace_next");
 
     // Shared invalid fixture (top-level chrome key + out-of-range bounds) is rejected and falls back to safe defaults.
     cfg.loadFromPaths(fixturesDir + QStringLiteral("/config-invalid.toml"), QString(), false);
@@ -622,6 +632,8 @@ family = "Inter Variable"
         "RavelConfig rejects uppercase boolean TRUE");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[window]\nglass = \"Off\"\n")),
         "RavelConfig rejects uppercase window.glass enum Off");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"2h\"\n")),
+        "RavelConfig rejects unsupported tabs.archive_after value");
 }
 
 void test_glass_bridge_policies()
@@ -677,6 +689,362 @@ void test_huge_url_hover_pretruncation()
         "hover pill renderer safely pre-truncates huge >512-char URLs");
 }
 
+QString encode_test_png_data_url(QImage const& img)
+{
+    QByteArray bytes;
+    QBuffer buf(&bytes);
+    buf.open(QIODevice::WriteOnly);
+    img.save(&buf, "PNG");
+    return QStringLiteral("data:image/png;base64,") + QString::fromLatin1(bytes.toBase64());
+}
+
+void test_favicon_palette()
+{
+    // 1. Solid single-hue (NullBee gold style) + low-contrast lightSilhouette check (§2.5)
+    QImage goldImg(16, 16, QImage::Format_ARGB32);
+    goldImg.fill(QColor(QStringLiteral("#E0A81E")));
+    auto const goldRes = Ravel::FaviconPalette::sampleImage(goldImg);
+    check(goldRes.mode == Ravel::FaviconPalette::Mode::Solid
+            && goldRes.modeString() == QStringLiteral("solid"),
+        "FaviconPalette detects solid single-hue favicon (NullBee gold)");
+    check(goldRes.fillA == goldRes.fillB && goldRes.fillA.alpha() == 255
+            && goldRes.fillA.hslSaturationF() <= 0.66f
+            && goldRes.fillA.lightnessF() >= 0.44f && goldRes.fillA.lightnessF() <= 0.71f,
+        "FaviconPalette clamps solid fill saturation <= 0.65 and lightness in [0.45, 0.70]");
+    check(goldRes.ringA == goldRes.ringB
+            && goldRes.ringA.lightnessF() > goldRes.fillA.lightnessF() + 0.08f,
+        "FaviconPalette derives solid ring at lightness +0.12");
+    check(goldRes.lightSilhouette,
+        "FaviconPalette sets lightSilhouette when favicon-to-fill WCAG contrast is < 3.0");
+
+    // 2. Dual-hue >= 60° gradient (Gmail red -> green ring + α0.22 glass tint, §2.5)
+    QImage gmailImg(16, 16, QImage::Format_ARGB32);
+    for (int y = 0; y < 16; ++y) {
+        for (int x = 0; x < 16; ++x) {
+            gmailImg.setPixelColor(x, y, x < 8 ? QColor(QStringLiteral("#EA4335")) : QColor(QStringLiteral("#34A853")));
+        }
+    }
+    auto const gmailRes = Ravel::FaviconPalette::sampleImage(gmailImg);
+    check(gmailRes.mode == Ravel::FaviconPalette::Mode::Gradient
+            && gmailRes.modeString() == QStringLiteral("gradient"),
+        "FaviconPalette detects dual-hue >= 60° gradient (Gmail red->green)");
+    check(std::abs(gmailRes.fillA.alphaF() - 0.22f) < 0.02f
+            && std::abs(gmailRes.fillB.alphaF() - 0.22f) < 0.02f
+            && gmailRes.fillA != gmailRes.fillB,
+        "FaviconPalette gradient fill uses c1 α0.22 -> c2 α0.22");
+    check(gmailRes.ringA.alpha() == 255 && gmailRes.ringB.alpha() == 255
+            && std::abs(gmailRes.ringA.lightnessF() - 0.30f) < 0.03f
+            && std::abs(gmailRes.ringB.lightnessF() - 0.30f) < 0.03f
+            && !gmailRes.lightSilhouette,
+        "FaviconPalette gradient ring uses L=0.30 α1.0 without silhouette override");
+
+    // 3. <meta name="theme-color"> beats favicon pixels (§2.5)
+    auto const themeRes = Ravel::FaviconPalette::sampleImage(gmailImg, QColor(QStringLiteral("#4C6EF5")));
+    check(themeRes.mode == Ravel::FaviconPalette::Mode::Solid
+            && themeRes.fillA.hslHue() >= 200 && themeRes.fillA.hslHue() <= 250,
+        "FaviconPalette prefers valid chromatic theme-color over favicon histogram");
+
+    // 4. Low-saturation / near-black / near-white fallback -> None mode
+    QImage monoImg(16, 16, QImage::Format_ARGB32);
+    monoImg.fill(QColor(QStringLiteral("#121212")));
+    QColor const fallbackAccent(QStringLiteral("#9ECE6A"));
+    auto const noneRes = Ravel::FaviconPalette::sampleImage(monoImg, QColor(QStringLiteral("#050505")), fallbackAccent);
+    check(noneRes.mode == Ravel::FaviconPalette::Mode::None
+            && noneRes.modeString() == QStringLiteral("none")
+            && std::abs(noneRes.fillA.alphaF() - 0.85f) < 0.02f
+            && noneRes.fillA.red() == fallbackAccent.red(),
+        "FaviconPalette falls back to None mode (workspaceAccent α0.85) for monochrome/near-black inputs");
+
+    // 5. Data-URL decoding & per-origin cache
+    QString const encodedGold = encode_test_png_data_url(goldImg);
+    QImage const decoded = Ravel::FaviconPalette::decodeFaviconDataUrl(encodedGold);
+    check(!decoded.isNull() && decoded.width() == 16 && decoded.height() == 16,
+        "FaviconPalette decodes base64 PNG data URLs cleanly");
+
+    Ravel::FaviconPalette cache;
+    QString const origin = Ravel::FaviconPalette::originKeyForUrl(QStringLiteral("https://nullbee.com/f/RAV-27"));
+    check(origin == QStringLiteral("https://nullbee.com"), "originKeyForUrl normalizes scheme+host");
+    auto const r1 = cache.sampleForOrigin(origin, encodedGold, QColor(), fallbackAccent);
+    auto const r2 = cache.sampleForOrigin(origin, encodedGold, QColor(), fallbackAccent);
+    check(r1 == r2 && cache.cacheSize() == 1 && cache.cacheMissCount() == 1 && cache.cacheHitCount() == 1,
+        "FaviconPalette caches per-origin palette results with zero steady-state resampling");
+}
+
+void test_essentials_and_stacks()
+{
+    Ravel::TabManager manager;
+    Ravel::EssentialsModel essModel;
+    essModel.setTabManager(&manager);
+    Ravel::SidebarListModel listModel;
+    listModel.setTabManager(&manager);
+
+    int const t1 = manager.createTab(QStringLiteral("https://mail.google.com"), true);
+    int const t2 = manager.createTab(QStringLiteral("https://nullbee.com"), false);
+    int const t3 = manager.createTab(QStringLiteral("https://linear.app"), false);
+    int const tToday = manager.createTab(QStringLiteral("https://nixos.org"), false);
+
+    // Promote to Essentials -> appears in EssentialsModel, excluded from SidebarListModel
+    manager.setTabEssential(t1, true);
+    manager.setTabEssential(t2, true);
+    manager.setTabEssential(t3, true);
+    check(essModel.rowCount() == 3 && listModel.rowIndexForTab(t1) == -1 && listModel.rowIndexForTab(tToday) >= 0,
+        "Essentials appear in EssentialsModel and are excluded from SidebarListModel");
+
+    // Reorder Essential slots
+    check(manager.reorderEssentialSlot(0, 2) && essModel.slotAt(2)->tabId == t1,
+        "reorderEssentialSlot moves Essential tile to new slot");
+    check(manager.reorderEssentialSlot(2, 0) && essModel.slotAt(0)->tabId == t1,
+        "reorderEssentialSlot restores slot order");
+
+    // Stack two Essentials -> collapses into 1 stack slot in EssentialsModel
+    check(manager.stackTabs(t1, t1).isEmpty(), "stackTabs rejects stacking a tab onto itself");
+    check(manager.stackTabs(t1, tToday).isEmpty(), "stackTabs rejects stacking Today tab onto Essential");
+    QString const essStack = manager.stackTabs(t1, t2);
+    check(!essStack.isEmpty() && essModel.rowCount() == 2 && essModel.slotAt(0)->isStack
+            && essModel.slotAt(0)->memberCount == 2 && essModel.slotAt(0)->stackName == QStringLiteral("Stack"),
+        "stackTabs creates Essential stack with default name 'Stack' and 2 members");
+
+    // Add 3rd Essential into stack + test MRU tracking
+    check(manager.stackTabs(t1, t3) == essStack && essModel.slotAt(0)->memberCount == 3,
+        "stackTabs appends 3rd Essential to existing stack");
+    check(manager.renameStack(essStack, QStringLiteral("Inbox"))
+            && !manager.renameStack(essStack, QStringLiteral("   "))
+            && essModel.slotAt(0)->stackName == QStringLiteral("Inbox"),
+        "renameStack updates stack name and rejects blank names");
+
+    manager.activateTab(t3);
+    manager.activateTab(tToday);
+    check(!essModel.slotAt(0)->isActive, "Essential stack becomes inactive (S2) when Today tab activates");
+    check(manager.activateStack(essStack) && manager.activeTabId() == t3 && essModel.slotAt(0)->isActive,
+        "activateStack activates most recently used (MRU) member tab");
+
+    // Test 12-member stack cap (§3.6)
+    QVector<int> extraEss;
+    for (int i = 0; i < 9; ++i) {
+        int const id = manager.createTab(QStringLiteral("https://ess%1.example.com").arg(i), false);
+        manager.setTabEssential(id, true);
+        extraEss.append(id);
+        check(manager.stackTabs(t1, id) == essStack, "stackTabs accepts members up to 12-member cap");
+    }
+    int const overCap = manager.createTab(QStringLiteral("https://overcap.example.com"), false);
+    manager.setTabEssential(overCap, true);
+    check(manager.stackTabs(t1, overCap).isEmpty() && manager.stackMembers(essStack).size() == 12,
+        "stackTabs enforces hard 12-member cap");
+    manager.closeTab(overCap);
+    for (int id : extraEss)
+        manager.closeTab(id);
+    check(manager.stackMembers(essStack).size() == 3, "closing stack members updates stack count cleanly");
+
+    // Unstack one -> 2 remain; unstack another -> auto-dissolves at 1 remaining member (§3.1)!
+    check(manager.unstackTab(t3) && manager.stackById(essStack) != nullptr
+            && manager.stackMembers(essStack).size() == 2 && essModel.rowCount() == 2,
+        "unstackTab removes one member and places it beside stack");
+    check(manager.unstackTab(t2) && manager.stackById(essStack) == nullptr
+            && manager.tabById(t1)->stackId.isEmpty() && essModel.rowCount() == 3,
+        "unstackTab auto-dissolves stack when dropping to 1 remaining member");
+
+    // Stack again and test unstackAll & closeStack
+    QString const s2 = manager.stackTabs(t1, t2);
+    check(manager.unstackAll(s2) && manager.stackById(s2) == nullptr && essModel.rowCount() == 3,
+        "unstackAll dissolves stack into standalone Essentials");
+
+    QString const s3 = manager.stackTabs(t1, t2);
+    check(manager.closeStack(s3) && manager.tabById(t1) == nullptr && manager.tabById(t2) == nullptr
+            && manager.stackById(s3) == nullptr && manager.rowCount() >= 1,
+        "closeStack closes all members and preserves active tab invariant");
+
+    // Stacked Pinned Tabs in SidebarListModel (§3.5)
+    int const p1 = manager.createTab(QStringLiteral("https://docs.rs"), false);
+    int const p2 = manager.createTab(QStringLiteral("https://crates.io"), false);
+    int const p3 = manager.createTab(QStringLiteral("https://rust-lang.org"), false);
+    manager.setTabPinned(p1, true);
+    manager.setTabPinned(p2, true);
+    manager.setTabPinned(p3, true);
+    QString const pinnedStack = manager.stackTabs(p1, p2);
+    manager.stackTabs(p1, p3);
+    int const stackRowIdx = listModel.rowIndexForStack(pinnedStack);
+    check(stackRowIdx >= 0 && listModel.rowAt(stackRowIdx)->isStack
+            && listModel.rowAt(stackRowIdx)->stackCount == 3
+            && listModel.rowAt(stackRowIdx)->stackFavicons.size() == 3,
+        "SidebarListModel collapses Pinned Stack into a single row with 3 favicons and stackCount=3");
+
+    // Drag helpers: moveTabToToday unstacks a pinned stack member cleanly
+    check(manager.moveTabToToday(p3) && !manager.tabById(p3)->isPinned && manager.tabById(p3)->stackId.isEmpty()
+            && manager.stackMembers(pinnedStack).size() == 2,
+        "moveTabToToday demotes pinned tab to Today and removes it from its stack");
+
+    // Closing the last stack when it holds all remaining tabs preserves last-tab invariant
+    manager.closeTab(t3);
+    manager.closeTab(tToday);
+    manager.closeTab(p3);
+    check(manager.closeStack(pinnedStack) && manager.rowCount() == 1 && manager.activeTabId() > 0,
+        "closeStack preserves last-tab invariant when closing all remaining tabs");
+}
+
+void test_workspaces_and_isolation()
+{
+    Ravel::TabManager manager;
+    Ravel::WorkspacesModel wsModel;
+    wsModel.setTabManager(&manager);
+    Ravel::EssentialsModel essModel;
+    essModel.setTabManager(&manager);
+    Ravel::SidebarListModel listModel;
+    listModel.setTabManager(&manager);
+
+    check(wsModel.rowCount() == 1 && manager.activeWorkspaceId() == QStringLiteral("default"),
+        "TabManager starts with default Personal workspace");
+    check(!manager.deleteWorkspace(QStringLiteral("default")),
+        "deleteWorkspace refuses to delete the last remaining workspace");
+
+    int const essTab = manager.createTab(QStringLiteral("https://mail.example.com"), false);
+    manager.setTabEssential(essTab, true);
+    int const pTab1 = manager.createTab(QStringLiteral("https://personal1.example.com"), true);
+    int const pTab2 = manager.createTab(QStringLiteral("https://personal2.example.com"), true);
+
+    QString const workId = manager.createWorkspace(QStringLiteral("Work"), QStringLiteral("W"), QColor(QStringLiteral("#9ECE6A")));
+    check(!workId.isEmpty() && wsModel.rowCount() == 2, "createWorkspace adds a new Space");
+    check(manager.profileKeyForWorkspace(workId) != manager.profileKeyForWorkspace(QStringLiteral("default")),
+        "each Workspace receives a distinct profileKey");
+
+    // Switch to Work -> remembers Personal's lastActiveTabId (pTab2), creates fresh tab in empty Work Space,
+    // updates activeWorkspaceAccent, hides Personal tabs from SidebarListModel while keeping Essentials global!
+    check(manager.switchWorkspace(workId) && manager.activeWorkspaceId() == workId,
+        "switchWorkspace switches active workspace to Work");
+    check(manager.activeWorkspaceAccent() == QColor(QStringLiteral("#9ECE6A")),
+        "activeWorkspaceAccent updates to incoming Workspace accent");
+    check(listModel.rowIndexForTab(pTab1) == -1 && listModel.rowIndexForTab(pTab2) == -1
+            && essModel.rowCount() == 1 && essModel.slotAt(0)->tabId == essTab,
+        "SidebarListModel filters by active Workspace while Essentials stay global");
+
+    int const workTab = manager.activeTabId();
+    check(workTab > 0 && manager.tabById(workTab)->workspaceId == workId,
+        "switching to empty Workspace creates and activates a fresh start-page tab");
+
+    // Update Work space metadata
+    check(manager.updateWorkspace(workId, QStringLiteral("Engineering"), QStringLiteral("E"), QColor(QStringLiteral("#E0AF68")))
+            && manager.activeWorkspaceName() == QStringLiteral("Engineering")
+            && manager.activeWorkspaceAccent() == QColor(QStringLiteral("#E0AF68")),
+        "updateWorkspace updates Space name, icon, and accent");
+
+    // Switch back to Personal -> restores pTab2 as active tab!
+    check(manager.switchWorkspaceByIndex(0) && manager.activeWorkspaceId() == QStringLiteral("default")
+            && manager.activeTabId() == pTab2 && listModel.rowIndexForTab(pTab2) >= 0,
+        "switching back restores outgoing Space's lastActiveTabId and tabs");
+
+    // nextWorkspace / previousWorkspace wrap cleanly
+    manager.nextWorkspace();
+    check(manager.activeWorkspaceId() == workId && manager.activeTabId() == workTab,
+        "nextWorkspace switches to Work and restores workTab");
+    manager.previousWorkspace();
+    check(manager.activeWorkspaceId() == QStringLiteral("default") && manager.activeTabId() == pTab2,
+        "previousWorkspace switches back to Personal");
+
+    // Deleting Work removes its tabs cleanly while keeping Personal intact
+    check(manager.deleteWorkspace(workId) && wsModel.rowCount() == 1 && manager.tabById(workTab) == nullptr,
+        "deleteWorkspace removes Space and its tabs cleanly");
+}
+
+void test_auto_archive()
+{
+    Ravel::RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"12h\"\n"));
+
+    Ravel::TabManager manager;
+    manager.setConfigForTesting(&cfg);
+    Ravel::SidebarListModel listModel;
+    listModel.setConfig(&cfg);
+    listModel.setTabManager(&manager);
+
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    qint64 const hourMs = 3600LL * 1000LL;
+
+    int const activeTab = manager.createTab(QStringLiteral("https://active.example.com"), true);
+    int const pinnedTab = manager.createTab(QStringLiteral("https://pinned.example.com"), false);
+    manager.setTabPinned(pinnedTab, true);
+    int const essTab = manager.createTab(QStringLiteral("https://essential.example.com"), false);
+    manager.setTabEssential(essTab, true);
+    int const audibleTab = manager.createTab(QStringLiteral("https://music.example.com"), false);
+    manager.setTabAudibleForTesting(audibleTab, true);
+
+    int const expired1 = manager.createTab(QStringLiteral("https://old1.example.com"), false);
+    int const expired2 = manager.createTab(QStringLiteral("https://old2.example.com"), false);
+    int const soonTab = manager.createTab(QStringLiteral("https://soon.example.com"), false);
+
+    // Age tabs deterministically:
+    // activeTab, pinnedTab, essTab, audibleTab are all >13h old but MUST NEVER be archived!
+    manager.setTabLastActiveMsForTesting(activeTab, nowMs - 14 * hourMs);
+    manager.setTabLastActiveMsForTesting(pinnedTab, nowMs - 14 * hourMs);
+    manager.setTabLastActiveMsForTesting(essTab, nowMs - 14 * hourMs);
+    manager.setTabLastActiveMsForTesting(audibleTab, nowMs - 14 * hourMs);
+    manager.setTabLastActiveMsForTesting(expired1, nowMs - 13 * hourMs);
+    manager.setTabLastActiveMsForTesting(expired2, nowMs - 15 * hourMs);
+    // soonTab has 20 minutes remaining before 12h threshold -> archiveSoonFraction > 0!
+    manager.setTabLastActiveMsForTesting(soonTab, nowMs - (12 * hourMs - 20 * 60 * 1000LL));
+
+    listModel.setArchiveClockOverrideForTesting(nowMs);
+    int const soonRow = listModel.rowIndexForTab(soonTab);
+    check(soonRow >= 0 && listModel.rowAt(soonRow)->archiveSoonFraction > 0.5
+            && listModel.rowAt(soonRow)->archiveMinutesRemaining == 20,
+        "SidebarListModel computes final-hour archiveSoonFraction and archiveMinutesRemaining");
+
+    int const archivedCount = manager.runAutoArchivePass(nowMs);
+    check(archivedCount == 2 && manager.lastArchivedCount() == 2 && manager.archivedCount() == 2,
+        "runAutoArchivePass archives only expired Today tabs");
+    check(manager.tabById(activeTab) != nullptr && manager.tabById(pinnedTab) != nullptr
+            && manager.tabById(essTab) != nullptr && manager.tabById(audibleTab) != nullptr
+            && manager.tabById(soonTab) != nullptr,
+        "runAutoArchivePass never archives active, Pinned, Essential, audible, or unexpired tabs");
+    check(manager.tabById(expired1) == nullptr && manager.tabById(expired2) == nullptr,
+        "runAutoArchivePass removes expired Today tabs from live tab list");
+
+    // Verify archiveNotice row appears in SidebarListModel
+    bool hasNoticeRow = false;
+    for (int i = 0; i < listModel.rowCount(); ++i) {
+        if (listModel.rowAt(i)->kind == QStringLiteral("archiveNotice") && listModel.rowAt(i)->childCount == 2)
+            hasNoticeRow = true;
+    }
+    check(hasNoticeRow, "SidebarListModel emits archiveNotice row with archived batch count");
+
+    // Search filtering & dayGroup formatting
+    QVariantList const allArchived = manager.archivedTabs();
+    QVariantList const filtered = manager.archivedTabs(QStringLiteral("old2"));
+    check(allArchived.size() == 2 && filtered.size() == 1
+            && filtered.first().toMap().value(QStringLiteral("url")).toString().contains(QStringLiteral("old2"))
+            && filtered.first().toMap().value(QStringLiteral("dayGroup")).toString() == QStringLiteral("Today"),
+        "archivedTabs supports live case-insensitive filtering and Today dayGroup label");
+
+    // Undo restores both tabs cleanly and clears notice!
+    int const restoredByUndo = manager.undoLastArchive();
+    check(restoredByUndo == 2 && manager.lastArchivedCount() == 0 && manager.archivedCount() == 0,
+        "undoLastArchive restores archived batch and clears archive notice");
+
+    // Re-archive one tab, then test restoreArchivedTab & forgetArchivedTab
+    int const oldTarget = manager.createTab(QStringLiteral("https://restore-me.example.com"), false);
+    int const forgetTarget = manager.createTab(QStringLiteral("https://forget-me.example.com"), false);
+    manager.setTabLastActiveMsForTesting(oldTarget, nowMs - 14 * hourMs);
+    manager.setTabLastActiveMsForTesting(forgetTarget, nowMs - 14 * hourMs);
+    check(manager.runAutoArchivePass(nowMs) == 2, "second archive pass archives 2 expired tabs");
+
+    QVariantList const afterSecond = manager.archivedTabs(QStringLiteral("restore-me"));
+    QString const restoreArchiveId = afterSecond.first().toMap().value(QStringLiteral("archiveId")).toString();
+    int const restoredId = manager.restoreArchivedTab(restoreArchiveId);
+    check(restoredId > 0 && manager.activeTabId() == restoredId
+            && manager.tabById(restoredId)->url == QStringLiteral("https://restore-me.example.com"),
+        "restoreArchivedTab restores tab to Today and activates it");
+
+    QVariantList const forgetList = manager.archivedTabs(QStringLiteral("forget-me"));
+    QString const forgetArchiveId = forgetList.first().toMap().value(QStringLiteral("archiveId")).toString();
+    check(manager.forgetArchivedTab(forgetArchiveId) && manager.archivedCount() == 0,
+        "forgetArchivedTab removes archived entry permanently");
+
+    // archive_after = "never" disables auto-archive completely
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"never\"\n"));
+    int const neverTab = manager.createTab(QStringLiteral("https://keep-forever.example.com"), false);
+    manager.setTabLastActiveMsForTesting(neverTab, nowMs - 999 * hourMs);
+    check(manager.runAutoArchivePass(nowMs) == 0 && manager.tabById(neverTab) != nullptr,
+        "archive_after = 'never' disables auto-archiving completely");
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -693,6 +1061,10 @@ int main(int argc, char* argv[])
     test_ravel_config_defaults_and_toml_loading();
     test_glass_bridge_policies();
     test_huge_url_hover_pretruncation();
+    test_favicon_palette();
+    test_essentials_and_stacks();
+    test_workspaces_and_isolation();
+    test_auto_archive();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

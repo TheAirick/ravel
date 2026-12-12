@@ -53,6 +53,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool isMuted READ isMuted WRITE setMuted NOTIFY isMutedChanged)
     Q_PROPERTY(QString initialUrl READ initialUrl WRITE setInitialUrl NOTIFY initialUrlChanged)
     Q_PROPERTY(int tabId READ tabId WRITE setTabId NOTIFY tabIdChanged)
+    Q_PROPERTY(QString workspaceProfileKey READ workspaceProfileKey WRITE setWorkspaceProfileKey NOTIFY workspaceProfileKeyChanged)
     Q_PROPERTY(bool skipInitialStartPage READ skipInitialStartPage WRITE setSkipInitialStartPage NOTIFY skipInitialStartPageChanged)
 
 public:
@@ -89,6 +90,13 @@ public:
     Q_INVOKABLE void setMuted(bool muted);
     int tabId() const { return m_tabId; }
     void setTabId(int tabId);
+    // Per-Space storage/cookie partition key forwarded from TabManager's WorkspaceEntry.
+    // Upstream Ladybird (pin 518646bc) currently binds WebView::Application to a single
+    // process-level Profile / m_default_session (ViewImplementation only accepts IsPrivate),
+    // so this property cleanly threads the Space partition key through the shell boundary
+    // ready for upstream multi-session support without forking LibWebView.
+    QString workspaceProfileKey() const { return m_workspaceProfileKey; }
+    void setWorkspaceProfileKey(QString const& key);
     bool skipInitialStartPage() const { return m_skipInitialStartPage; }
     void setSkipInitialStartPage(bool skip);
     WebView::ViewImplementation const* pageViewPtr() const;
@@ -136,6 +144,7 @@ signals:
     void isMutedChanged();
     void initialUrlChanged();
     void tabIdChanged();
+    void workspaceProfileKeyChanged();
     void skipInitialStartPageChanged();
     void activateRequested();
     void closeRequested();
@@ -261,6 +270,7 @@ private:
     QString m_pendingHtml;
     QString m_presentationMode { QStringLiteral("none") };
     int m_tabId { -1 };
+    QString m_workspaceProfileKey { QStringLiteral("space-default") };
     qreal m_loadProgress { 0.0 };
     bool m_isLoading { false };
     bool m_isAudible { false };

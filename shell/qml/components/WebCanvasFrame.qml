@@ -37,6 +37,7 @@ Item {
                 required property string initialUrl
                 required property bool skipStartPage
                 required property bool isActive
+                required property string workspaceProfileKey
 
                 anchors.fill: parent
                 visible: tabSlot.isActive
@@ -46,6 +47,7 @@ Item {
                     objectName: tabSlot.isActive ? "webView" : ("webView_" + tabSlot.tabId)
                     anchors.fill: parent
                     tabId: tabSlot.tabId
+                    workspaceProfileKey: tabSlot.workspaceProfileKey
                     initialUrl: tabSlot.initialUrl
                     skipInitialStartPage: tabSlot.skipStartPage
                     visible: tabSlot.isActive

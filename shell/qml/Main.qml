@@ -112,6 +112,14 @@ Window {
         objectName: "tabManager"
     }
 
+    // Bind Theme.workspaceAccent dynamically so switching Spaces smoothly cross-fades glass tint,
+    // loading line, focus ring, and active tile rings (§4.3).
+    Binding {
+        target: Theme
+        property: "workspaceAccent"
+        value: tabManager.activeWorkspaceAccent
+    }
+
     Component.onCompleted: {
         tabManager.bindToWebApplication()
         tabManager.createTab(root.initialUrl, true)
@@ -217,6 +225,31 @@ Window {
     Shortcut {
         sequence: RavelConfig.toggleSidebarKey
         onActivated: root.setSidebarCollapsedAnimated(!root.sidebarCollapsed)
+    }
+
+    // Workspace / Space switching shortcuts (§4.3)
+    Shortcut {
+        sequence: RavelConfig.workspacePrevKey
+        onActivated: tabManager.previousWorkspace()
+    }
+    Shortcut {
+        sequence: RavelConfig.workspaceNextKey
+        onActivated: tabManager.nextWorkspace()
+    }
+    Shortcut { sequence: "Alt+1"; onActivated: tabManager.switchWorkspaceByIndex(0) }
+    Shortcut { sequence: "Alt+2"; onActivated: tabManager.switchWorkspaceByIndex(1) }
+    Shortcut { sequence: "Alt+3"; onActivated: tabManager.switchWorkspaceByIndex(2) }
+    Shortcut { sequence: "Alt+4"; onActivated: tabManager.switchWorkspaceByIndex(3) }
+    Shortcut { sequence: "Alt+5"; onActivated: tabManager.switchWorkspaceByIndex(4) }
+    Shortcut { sequence: "Alt+6"; onActivated: tabManager.switchWorkspaceByIndex(5) }
+    Shortcut { sequence: "Alt+7"; onActivated: tabManager.switchWorkspaceByIndex(6) }
+    Shortcut { sequence: "Alt+8"; onActivated: tabManager.switchWorkspaceByIndex(7) }
+    Shortcut { sequence: "Alt+9"; onActivated: tabManager.switchWorkspaceByIndex(8) }
+
+    Shortcut {
+        sequence: "Escape"
+        enabled: sidebar.dragActive
+        onActivated: sidebar.cancelActiveDrag()
     }
 
     Shortcut {

@@ -15,6 +15,7 @@ Item {
     property int childCount: 0
     property bool activeInGroup: false
     property bool renaming: false
+    property bool dropTargetActive: false
 
     signal toggleRequested(string groupId)
     signal renameCommitted(string groupId, string newName)
@@ -67,6 +68,19 @@ Item {
         }
     }
 
+    // Outer 2px accent drop ring during drag-into-folder dwell (§3.6)
+    Rectangle {
+        visible: groupRow.dropTargetActive
+        x: -2
+        y: -2
+        width: parent.width + 4
+        height: parent.height + 4
+        radius: Theme.radiusRow + 2
+        color: Theme.withA(Theme.workspaceAccent, 0.14)
+        border.width: 2
+        border.color: Theme.workspaceAccent
+    }
+
     // Hover pill
     Rectangle {
         anchors.fill: parent
@@ -92,6 +106,7 @@ Item {
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: Qt.PointingHandCursor
         onClicked: function(mouse) {
+            groupRow.forceActiveFocus()
             groupRow.focusedGroupChanged(groupRow.groupId)
             if (mouse.button === Qt.RightButton)
                 groupRow.contextMenuRequested(groupRow.groupId, mouse.x, mouse.y, groupRow)

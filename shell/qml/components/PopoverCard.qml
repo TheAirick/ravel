@@ -42,12 +42,26 @@ Popup {
             return
 
         var mapped = anchorItem.mapToItem(targetParent, localX, localY)
-        var cardW = Math.max(card.implicitWidth, menuColumn.implicitWidth + card.leftPadding + card.rightPadding, card.cardMinWidth)
-        var cardH = Math.max(card.implicitHeight, menuColumn.implicitHeight + card.topPadding + card.bottomPadding, 40)
         var margin = card.margins
+        var itemsH = 0
+        if (card.menuItems && card.menuItems.length > 0) {
+            for (var i = 0; i < card.menuItems.length; ++i) {
+                var m = card.menuItems[i]
+                if (i > 0)
+                    itemsH += 2
+                itemsH += m.separator ? 9 : (m.header ? 22 : (m.swatches ? 30 : 28))
+            }
+        }
+        var maxAllowedH = Math.max(40, targetParent.height - 2 * margin)
+        var naturalW = Math.max(menuColumn.implicitWidth + card.leftPadding + card.rightPadding, card.cardMinWidth)
+        var naturalH = Math.max(Math.max(menuColumn.implicitHeight, itemsH) + card.topPadding + card.bottomPadding, 40)
+        var cardW = Math.min(naturalW, Math.max(card.cardMinWidth, targetParent.width - 2 * margin))
+        var cardH = Math.min(naturalH, maxAllowedH)
         var maxX = Math.max(margin, targetParent.width - cardW - margin)
         var maxY = Math.max(margin, targetParent.height - cardH - margin)
 
+        card.width = Math.round(cardW)
+        card.height = Math.round(cardH)
         card.x = Math.round(Math.max(margin, Math.min(mapped.x, maxX)))
         card.y = Math.round(Math.max(margin, Math.min(mapped.y, maxY)))
         card.open()
@@ -118,9 +132,19 @@ Popup {
         }
     }
 
-    contentItem: ColumnLayout {
-        id: menuColumn
-        spacing: 2
+    contentItem: Flickable {
+        id: menuScroll
+        implicitWidth: menuColumn.implicitWidth
+        implicitHeight: menuColumn.implicitHeight
+        clip: true
+        contentWidth: width
+        contentHeight: menuColumn.implicitHeight
+        boundsBehavior: Flickable.StopAtBounds
+
+        ColumnLayout {
+            id: menuColumn
+            width: Math.max(card.cardMinWidth, menuScroll.width)
+            spacing: 2
 
         Repeater {
             model: card.menuItems
@@ -313,6 +337,7 @@ Popup {
                     }
                 }
             }
+        }
         }
     }
 }

@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Ravel.Shell
 
-// Mac-Ardia sidebar chrome (§1.1, §1.4, §2.1–2.4, §2.6–§2.9).
+// Mac-Ardia sidebar chrome (§1.1, §1.4, §2.1–2.10, §3.1–§3.6, §4.1–§4.4).
 Item {
     id: sidebar
 
@@ -16,7 +16,14 @@ Item {
 
     readonly property bool urlBarFocused: urlPill.editing
     readonly property bool resizing: resizeMouse.pressed
+    readonly property bool dragActive: dragState.active
     readonly property bool hasOpenOverlay: sidebarList.hasOpenOverlay
+        || essentialsGrid.hasOpenMenu
+        || stackPopover.visible
+        || stackPopover.hasSubmenuOpen
+        || archiveDrawer.open
+        || bottomStrip.hasOpenOverlay
+        || dragState.active
 
     signal toggleCollapsed()
     signal resizeWidthRequested(int newWidth)
@@ -32,9 +39,336 @@ Item {
         sidebarList.renameFocusedGroup()
     }
 
+    function openArchiveDrawer() {
+        stackPopover.close()
+        archiveDrawer.openDrawer()
+    }
+
+    function closeTransientPopovers() {
+        stackPopover.close()
+        if (archiveDrawer.open)
+            archiveDrawer.closeDrawer()
+        cancelActiveDrag()
+    }
+
+    function cancelActiveDrag() {
+        if (!dragState.active)
+            return
+        stackDwellTimer.stop()
+        folderExpandTimer.stop()
+        dragAutoScrollTimer.stop()
+        dragState.reset()
+    }
+
+    onCollapsedChanged: {
+        if (collapsed)
+            stackPopover.close()
+    }
+
+    Connections {
+        target: sidebar.tabManager
+        function onActiveWorkspaceChanged() {
+            stackPopover.close()
+        }
+    }
+
     readonly property bool isRightSide: side === "right"
 
+    // ---- Shared Drag-and-Drop Coordinator (§3.6) ----
+    QtObject {
+        id: dragState
+        property bool active: false
+        property string sourceKind: "" // "essential" | "row" | "popoverUnstack"
+        property int sourceSlotIndex: -1
+        property int tabId: -1
+        property string stackId: ""
+        property bool isPinned: false
+        property bool isStack: false
+        property string title: ""
+        property string faviconSource: ""
+        property real lastGlobalX: 0
+        property real lastGlobalY: 0
+
+        // Pending 220ms dwell target
+        property string dwellKind: "" // "" | "essentialStack" | "pinnedStack" | "folder"
+        property int dwellTargetTabId: -1
+        property int dwellTargetSlotIndex: -1
+        property string dwellTargetGroupId: ""
+        property string dwellTargetRowKey: ""
+        property bool dwellReady: false
+
+        function reset() {
+            active = false
+            sourceKind = ""
+            sourceSlotIndex = -1
+            tabId = -1
+            stackId = ""
+            isPinned = false
+            isStack = false
+            title = ""
+            faviconSource = ""
+            clearDwell()
+        }
+
+        function clearDwell() {
+            dwellKind = ""
+            dwellTargetTabId = -1
+            dwellTargetSlotIndex = -1
+            dwellTargetGroupId = ""
+            dwellTargetRowKey = ""
+            dwellReady = false
+            stackDwellTimer.stop()
+            folderExpandTimer.stop()
+        }
+    }
+
+    Timer {
+        id: stackDwellTimer
+        interval: 220
+        repeat: false
+        onTriggered: {
+            if (dragState.active && dragState.dwellKind.length > 0)
+                dragState.dwellReady = true
+        }
+    }
+
+    Timer {
+        id: folderExpandTimer
+        interval: 600
+        repeat: false
+        onTriggered: {
+            if (dragState.active && dragState.dwellKind === "folder"
+                && dragState.dwellTargetGroupId.length > 0 && sidebar.tabManager) {
+                sidebar.tabManager.setGroupExpanded(dragState.dwellTargetGroupId, true)
+            }
+        }
+    }
+
+    Timer {
+        id: dragAutoScrollTimer
+        interval: 16
+        repeat: true
+        running: dragState.active
+        onTriggered: {
+            var localList = sidebarList.mapFromGlobal(dragState.lastGlobalX, dragState.lastGlobalY)
+            sidebarList.applyDragAutoScroll(localList.y, 0.016)
+        }
+    }
+
+    function beginDrag(sourceKind, slotIdx, tabId, isPinned, isStack, stackId, title, fav, gx, gy) {
+        dragState.reset()
+        dragState.active = true
+        dragState.sourceKind = sourceKind
+        dragState.sourceSlotIndex = slotIdx
+        dragState.tabId = tabId
+        dragState.isPinned = isPinned
+        dragState.isStack = isStack
+        dragState.stackId = stackId
+        dragState.title = title
+        dragState.faviconSource = fav
+        updateDragPosition(gx, gy)
+    }
+
+    function updateDragPosition(gx, gy) {
+        if (!dragState.active)
+            return
+        dragState.lastGlobalX = gx
+        dragState.lastGlobalY = gy
+
+        var pLocal = sidebar.mapFromGlobal(gx, gy)
+        dragGhost.pointerX = pLocal.x
+        dragGhost.pointerY = pLocal.y
+
+        // 1. Check Essentials grid hit
+        if (essentialsGrid.visible) {
+            var egLocal = essentialsGrid.mapFromGlobal(gx, gy)
+            var eHit = essentialsGrid.hitTestLocal(egLocal.x, egLocal.y)
+            if (eHit.slotIndex >= 0) {
+                var sameEssential = (dragState.sourceKind === "essential" && eHit.slotIndex === dragState.sourceSlotIndex)
+                    || (dragState.sourceKind === "popoverUnstack" && eHit.stackId.length > 0 && eHit.stackId === dragState.stackId)
+                if (!sameEssential && eHit.zone === "center"
+                    && (dragState.sourceKind === "essential" || dragState.sourceKind === "popoverUnstack")) {
+                    if (dragState.dwellKind !== "essentialStack" || dragState.dwellTargetSlotIndex !== eHit.slotIndex) {
+                        dragState.clearDwell()
+                        dragState.dwellKind = "essentialStack"
+                        dragState.dwellTargetSlotIndex = eHit.slotIndex
+                        dragState.dwellTargetTabId = eHit.tabId
+                        stackDwellTimer.restart()
+                    }
+                } else {
+                    dragState.clearDwell()
+                }
+                return
+            }
+        }
+
+        // 2. Check SidebarList hit
+        var listLocal = sidebarList.mapFromGlobal(gx, gy)
+        var lHit = sidebarList.hitTestLocal(listLocal.x, listLocal.y)
+        if (lHit.kind === "group" && lHit.zone === "center" && lHit.groupId.length > 0) {
+            if (dragState.dwellKind !== "folder" || dragState.dwellTargetGroupId !== lHit.groupId) {
+                dragState.clearDwell()
+                dragState.dwellKind = "folder"
+                dragState.dwellTargetGroupId = lHit.groupId
+                dragState.dwellTargetRowKey = lHit.rowKey
+                stackDwellTimer.restart()
+                if (!lHit.isExpanded)
+                    folderExpandTimer.restart()
+            }
+            return
+        }
+
+        if (lHit.kind === "tab" && lHit.isPinned && lHit.zone === "center"
+            && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
+            && (dragState.isPinned || dragState.sourceKind === "popoverUnstack")) {
+            if (dragState.dwellKind !== "pinnedStack" || dragState.dwellTargetTabId !== lHit.tabId) {
+                dragState.clearDwell()
+                dragState.dwellKind = "pinnedStack"
+                dragState.dwellTargetTabId = lHit.tabId
+                dragState.dwellTargetRowKey = lHit.rowKey
+                stackDwellTimer.restart()
+            }
+            return
+        }
+
+        dragState.clearDwell()
+    }
+
+    function finishDrag(gx, gy) {
+        if (!dragState.active)
+            return
+        stackDwellTimer.stop()
+        folderExpandTimer.stop()
+
+        if (!sidebar.tabManager || (gx < 0 && gy < 0)) {
+            dragState.reset()
+            return
+        }
+
+        // 1. Committed 220ms dwell target (stacking or dropping into folder)
+        if (dragState.dwellReady) {
+            if (dragState.dwellKind === "essentialStack" && dragState.dwellTargetTabId >= 0) {
+                if (dragState.sourceKind === "popoverUnstack")
+                    sidebar.tabManager.unstackTab(dragState.tabId)
+                sidebar.tabManager.stackTabs(dragState.dwellTargetTabId, dragState.tabId)
+            } else if (dragState.dwellKind === "pinnedStack" && dragState.dwellTargetTabId >= 0) {
+                if (dragState.sourceKind === "popoverUnstack") {
+                    sidebar.tabManager.unstackTab(dragState.tabId)
+                    sidebar.tabManager.moveTabToPinned(dragState.tabId)
+                }
+                sidebar.tabManager.stackTabs(dragState.dwellTargetTabId, dragState.tabId)
+            } else if (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId.length > 0) {
+                if (dragState.sourceKind === "popoverUnstack")
+                    sidebar.tabManager.unstackTab(dragState.tabId)
+                sidebar.tabManager.moveTabIntoGroup(dragState.tabId, dragState.dwellTargetGroupId)
+            }
+            dragState.reset()
+            return
+        }
+
+        // 2. Drop inside Essentials grid (reorder, promote, or popover unstack)
+        if (essentialsGrid.visible) {
+            var egLocal = essentialsGrid.mapFromGlobal(gx, gy)
+            var eHit = essentialsGrid.hitTestLocal(egLocal.x, egLocal.y)
+            if (eHit.slotIndex >= 0) {
+                if (dragState.sourceKind === "essential" && eHit.slotIndex !== dragState.sourceSlotIndex) {
+                    sidebar.tabManager.reorderEssentialSlot(dragState.sourceSlotIndex, eHit.slotIndex)
+                } else if (dragState.sourceKind === "popoverUnstack") {
+                    // Dropping back on own stack tile cancels (§3.6); dropping elsewhere unstacks!
+                    if (eHit.stackId !== dragState.stackId)
+                        sidebar.tabManager.unstackTab(dragState.tabId)
+                } else if (dragState.sourceKind === "row" && dragState.tabId >= 0) {
+                    sidebar.tabManager.setTabEssential(dragState.tabId, true)
+                }
+                dragState.reset()
+                return
+            }
+        }
+
+        // 3. Drop inside SidebarList (reorder, pin above divider, unpin below divider, unstack)
+        var listLocal = sidebarList.mapFromGlobal(gx, gy)
+        var lHit = sidebarList.hitTestLocal(listLocal.x, listLocal.y)
+        if (lHit.kind !== "none") {
+            if (dragState.sourceKind === "popoverUnstack") {
+                sidebar.tabManager.unstackTab(dragState.tabId)
+                if (lHit.aboveDivider)
+                    sidebar.tabManager.moveTabToPinned(dragState.tabId)
+                else
+                    sidebar.tabManager.moveTabToToday(dragState.tabId)
+            } else if (lHit.kind === "tab" && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId) {
+                sidebar.tabManager.reorderTabRelative(dragState.tabId, lHit.tabId, lHit.zone === "bottom")
+            } else if (lHit.kind === "divider" || lHit.aboveDivider) {
+                sidebar.tabManager.moveTabToPinned(dragState.tabId)
+            } else {
+                sidebar.tabManager.moveTabToToday(dragState.tabId)
+            }
+        } else if (dragState.sourceKind === "popoverUnstack") {
+            // Dropped anywhere else inside sidebar unstacks into standalone tile/row (§3.6)
+            var sbLocal = sidebar.mapFromGlobal(gx, gy)
+            if (sbLocal.x >= 0 && sbLocal.x <= sidebar.width && sbLocal.y >= 0 && sbLocal.y <= sidebar.height)
+                sidebar.tabManager.unstackTab(dragState.tabId)
+        }
+
+        dragState.reset()
+    }
+
+    // ---- Two-finger horizontal trackpad swipe over sidebar for Workspace switching (§4.3) ----
+    property real swipeOffsetX: 0
+    property bool swipeActive: false
+
+    Timer {
+        id: swipeSettleTimer
+        interval: 160
+        repeat: false
+        onTriggered: {
+            sidebar.swipeActive = false
+            sidebar.swipeOffsetX = 0
+        }
+    }
+
+    WheelHandler {
+        id: spaceSwipeHandler
+        orientation: Qt.Horizontal
+        enabled: sidebar.tabManager !== null && sidebar.tabManager.workspaceCount > 1 && !dragState.active
+        onWheel: function(event) {
+            var dx = event.pixelDelta.x
+            if (Math.abs(dx) < 0.5 && Math.abs(event.angleDelta.x) >= 15)
+                dx = event.angleDelta.x * 0.4
+            if (Math.abs(dx) < 0.5)
+                return
+
+            var wsIdx = sidebar.tabManager.activeWorkspaceIndex
+            var wsCount = sidebar.tabManager.workspaceCount
+            var atStart = (wsIdx <= 0 && (sidebar.swipeOffsetX + dx) > 0)
+            var atEnd = (wsIdx >= wsCount - 1 && (sidebar.swipeOffsetX + dx) < 0)
+
+            sidebar.swipeActive = true
+            var next = sidebar.swipeOffsetX + ((atStart || atEnd) ? (dx * 0.3) : dx)
+            if (atStart)
+                next = Math.min(40, next)
+            else if (atEnd)
+                next = Math.max(-40, next)
+
+            var commitThreshold = Math.max(48, sidebar.width * 0.30)
+            if (!atStart && next >= commitThreshold) {
+                sidebar.tabManager.previousWorkspace()
+                sidebar.swipeActive = false
+                sidebar.swipeOffsetX = 0
+                swipeSettleTimer.stop()
+            } else if (!atEnd && next <= -commitThreshold) {
+                sidebar.tabManager.nextWorkspace()
+                sidebar.swipeActive = false
+                sidebar.swipeOffsetX = 0
+                swipeSettleTimer.stop()
+            } else {
+                sidebar.swipeOffsetX = next
+                swipeSettleTimer.restart()
+            }
+        }
+    }
+
     ColumnLayout {
+        id: sidebarColumn
         anchors.fill: parent
         anchors.leftMargin: Theme.sidebarPadX
         anchors.rightMargin: Theme.sidebarPadX
@@ -83,17 +417,131 @@ Item {
             onCancelEdit: sidebar.focusWebViewRequested()
         }
 
-        // Unified Pinned -> Divider -> Today -> New Tab scrolling list (§2.6–§2.9, §4.1)
-        SidebarList {
-            id: sidebarList
-            objectName: "sidebarList"
+        // Global 3-column Essentials grid (§2.5 & §3.1–§3.4); collapses cleanly to 0 height when empty.
+        EssentialsGrid {
+            id: essentialsGrid
+            objectName: "essentialsGrid"
+            Layout.fillWidth: true
+            Layout.preferredHeight: implicitHeight
+            tabManager: sidebar.tabManager
+            openStackId: stackPopover.visible ? stackPopover.stackId : ""
+            pointerOverPopover: stackPopover.visible && stackPopover.pointerHovered
+            draggingSlotIndex: (dragState.active && dragState.sourceKind === "essential") ? dragState.sourceSlotIndex : -1
+            dropTargetSlotIndex: (dragState.active && dragState.dwellReady && dragState.dwellKind === "essentialStack")
+                ? dragState.dwellTargetSlotIndex
+                : -1
+
+            onOpenStackPopoverRequested: function(sid, anchorTile) {
+                var sname = anchorTile && anchorTile.stackName ? anchorTile.stackName : qsTr("Stack")
+                stackPopover.openForStack(sid, sname, anchorTile, false)
+            }
+            onCloseStackPopoverRequested: stackPopover.close()
+            onFocusWebViewRequested: sidebar.focusWebViewRequested()
+            onEssentialDragStarted: function(slotIdx, tid, sid, stacked, ttl, fav, gx, gy) {
+                sidebar.beginDrag("essential", slotIdx, tid, false, stacked, sid, ttl, fav, gx, gy)
+            }
+            onEssentialDragMoved: function(gx, gy) {
+                sidebar.updateDragPosition(gx, gy)
+            }
+            onEssentialDragEnded: function(gx, gy) {
+                sidebar.finishDrag(gx, gy)
+            }
+        }
+
+        // Workspace-scoped scrolling list container + Archived Tabs slide-up drawer (§2.6–§2.9, §4.4)
+        Item {
+            id: listHost
             Layout.fillWidth: true
             Layout.fillHeight: true
-            tabManager: sidebar.tabManager
-            newTabPosition: sidebar.newTabPosition
-            onNewTabRequested: sidebar.newTabRequested()
-            onFocusWebViewRequested: sidebar.focusWebViewRequested()
+
+            SidebarList {
+                id: sidebarList
+                objectName: "sidebarList"
+                x: Math.round(sidebar.swipeOffsetX)
+                y: 0
+                width: parent.width
+                height: parent.height
+                tabManager: sidebar.tabManager
+                newTabPosition: sidebar.newTabPosition
+                draggingTabId: (dragState.active && dragState.sourceKind === "row") ? dragState.tabId : -1
+                dropTargetRowKey: (dragState.active && dragState.dwellReady
+                    && (dragState.dwellKind === "pinnedStack" || dragState.dwellKind === "folder"))
+                    ? dragState.dwellTargetRowKey
+                    : ""
+
+                Behavior on x {
+                    enabled: !sidebar.swipeActive
+                    NumberAnimation {
+                        duration: Motion.ms(220)
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.easeOutCurve
+                    }
+                }
+
+                onNewTabRequested: sidebar.newTabRequested()
+                onFocusWebViewRequested: sidebar.focusWebViewRequested()
+                onOpenStackPopoverRequested: function(sid, sname, anchorItem) {
+                    stackPopover.openForStack(sid, sname, anchorItem, false)
+                }
+                onOpenArchiveDrawerRequested: sidebar.openArchiveDrawer()
+                onRowDragStarted: function(tid, pinned, stacked, sid, ttl, fav, gx, gy) {
+                    sidebar.beginDrag("row", -1, tid, pinned, stacked, sid, ttl, fav, gx, gy)
+                }
+                onRowDragMoved: function(gx, gy) {
+                    sidebar.updateDragPosition(gx, gy)
+                }
+                onRowDragEnded: function(gx, gy) {
+                    sidebar.finishDrag(gx, gy)
+                }
+            }
+
+            // Dark-glass Archive Drawer sliding up over the list region (§4.4)
+            ArchiveDrawer {
+                id: archiveDrawer
+                objectName: "archiveDrawer"
+                anchors.fill: parent
+                tabManager: sidebar.tabManager
+                onTabRestored: sidebar.focusWebViewRequested()
+            }
         }
+
+        // Bottom Strip: Downloads · SpaceSwitcher · New Workspace (§2.10 & §4.3)
+        BottomStrip {
+            id: bottomStrip
+            objectName: "bottomStrip"
+            Layout.fillWidth: true
+            tabManager: sidebar.tabManager
+        }
+    }
+
+    // Shared S3 Stack Picker Popover for both Stacked Essentials and Stacked Pinned rows (§3.4 & §3.5)
+    StackPopover {
+        id: stackPopover
+        objectName: "stackPopover"
+        tabManager: sidebar.tabManager
+        sidebarContentWidth: Math.max(200, Math.round(sidebar.width - 2 * Theme.sidebarPadX))
+        sidebarContentRef: sidebarColumn
+
+        onMemberActivated: sidebar.focusWebViewRequested()
+        onMemberDragOutStarted: function(tid, sid, ttl, fav, gx, gy) {
+            sidebar.beginDrag("popoverUnstack", -1, tid, false, false, sid, ttl, fav, gx, gy)
+        }
+        onMemberDragOutMoved: function(gx, gy) {
+            sidebar.updateDragPosition(gx, gy)
+        }
+        onMemberDragOutEnded: function(gx, gy) {
+            sidebar.finishDrag(gx, gy)
+        }
+    }
+
+    // Floating drag proxy visual (§3.6)
+    DragGhost {
+        id: dragGhost
+        objectName: "dragGhost"
+        active: dragState.active
+        title: dragState.title
+        faviconSource: dragState.faviconSource
+        tileMode: dragState.sourceKind === "essential"
     }
 
     // Sidebar resize handle on the canvas-facing edge (§1.4; hidden while floating in peek mode)

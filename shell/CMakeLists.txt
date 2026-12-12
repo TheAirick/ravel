@@ -157,9 +157,10 @@ qt6_add_shaders(ravel-shaders "ravel_shaders"
 )
 qt6_add_shaders(ravel-shaders "ravel_effect_shaders"
     PREFIX "/ravel"
-    GLSL "300es,150,120"
+    GLSL "100es,300es,150,120"
     FILES
         shaders/fade_right.frag
+        shaders/tile.frag
 )
 target_link_libraries(ravel-shaders PRIVATE Qt6::Core Qt6::Gui Qt6::Quick)
 
@@ -181,6 +182,12 @@ set_source_files_properties(qml/Main.qml
 )
 
 foreach(_comp
+    ArchiveDrawer.qml
+    ArchiveNoticeRow.qml
+    BottomStrip.qml
+    DragGhost.qml
+    EssentialTile.qml
+    EssentialsGrid.qml
     FadeText.qml
     IconButton.qml
     LoadingLine.qml
@@ -189,8 +196,11 @@ foreach(_comp
     SectionDivider.qml
     Sidebar.qml
     SidebarList.qml
+    SpaceSwitcher.qml
+    StackPopover.qml
     TabGroupSection.qml
     TabRow.qml
+    TileSurface.qml
     TopUtilityRow.qml
     UrlPill.qml
     WebCanvasFrame.qml
@@ -209,6 +219,8 @@ qt_add_executable(ravel-shell
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
+    src/engine/FaviconPalette.h
+    src/engine/FaviconPalette.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
     src/engine/HeadlessRunner.h
@@ -234,14 +246,24 @@ qt_add_qml_module(ravel-shell
         src/config/RavelConfig.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
+        src/model/EssentialsModel.h
+        src/model/EssentialsModel.cpp
         src/model/SidebarListModel.h
         src/model/SidebarListModel.cpp
         src/model/TabManager.h
         src/model/TabManager.cpp
+        src/model/WorkspacesModel.h
+        src/model/WorkspacesModel.cpp
     QML_FILES
         qml/Theme.qml
         qml/Motion.qml
         qml/Main.qml
+        qml/components/ArchiveDrawer.qml
+        qml/components/ArchiveNoticeRow.qml
+        qml/components/BottomStrip.qml
+        qml/components/DragGhost.qml
+        qml/components/EssentialTile.qml
+        qml/components/EssentialsGrid.qml
         qml/components/FadeText.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
@@ -250,8 +272,11 @@ qt_add_qml_module(ravel-shell
         qml/components/SectionDivider.qml
         qml/components/Sidebar.qml
         qml/components/SidebarList.qml
+        qml/components/SpaceSwitcher.qml
+        qml/components/StackPopover.qml
         qml/components/TabGroupSection.qml
         qml/components/TabRow.qml
+        qml/components/TileSurface.qml
         qml/components/TopUtilityRow.qml
         qml/components/UrlPill.qml
         qml/components/WebCanvasFrame.qml
@@ -338,6 +363,8 @@ add_executable(ravel-presentation-tests
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
+    src/engine/FaviconPalette.h
+    src/engine/FaviconPalette.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
     src/engine/HoverOverlayRenderer.h
@@ -352,10 +379,14 @@ add_executable(ravel-presentation-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/model/EssentialsModel.h
+    src/model/EssentialsModel.cpp
     src/model/SidebarListModel.h
     src/model/SidebarListModel.cpp
     src/model/TabManager.h
     src/model/TabManager.cpp
+    src/model/WorkspacesModel.h
+    src/model/WorkspacesModel.cpp
 )
 
 set_target_properties(ravel-presentation-tests PROPERTIES
@@ -421,6 +452,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/DmaBufTextureImporter.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
+    src/engine/FaviconPalette.h
+    src/engine/FaviconPalette.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
     src/engine/HoverOverlayRenderer.h
@@ -435,10 +468,14 @@ add_executable(ravel-tabmodel-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/model/EssentialsModel.h
+    src/model/EssentialsModel.cpp
     src/model/SidebarListModel.h
     src/model/SidebarListModel.cpp
     src/model/TabManager.h
     src/model/TabManager.cpp
+    src/model/WorkspacesModel.h
+    src/model/WorkspacesModel.cpp
 )
 
 set_target_properties(ravel-tabmodel-tests PROPERTIES

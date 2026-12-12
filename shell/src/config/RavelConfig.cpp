@@ -247,12 +247,15 @@ void RavelConfig::resetToDefaults()
     m_newTabPosition = QStringLiteral("bottom");
     m_stackPopoverTrigger = QStringLiteral("click");
     m_collapsedGroupShows = QStringLiteral("active-and-loaded");
+    m_archiveAfter = QStringLiteral("12h");
 
     m_windowControls = QStringLiteral("auto");
     m_windowInset = 6;
     m_windowRadius = 10;
     m_motionMode = QStringLiteral("full");
     m_toggleSidebarKey = QStringLiteral("Ctrl+Shift+S");
+    m_workspacePrevKey = QStringLiteral("Ctrl+Alt+Left");
+    m_workspaceNextKey = QStringLiteral("Ctrl+Alt+Right");
 }
 
 void RavelConfig::loadFromPaths(QString const& configPath, QString const& themePath, bool watchFiles)
@@ -378,6 +381,21 @@ void RavelConfig::setSidebarCollapsed(bool collapsed)
         return;
     m_sidebarCollapsed = collapsed;
     emit sidebarCollapsedChanged();
+}
+
+void RavelConfig::setArchiveAfter(QString const& value)
+{
+    if (value != QStringLiteral("12h")
+        && value != QStringLiteral("24h")
+        && value != QStringLiteral("7d")
+        && value != QStringLiteral("30d")
+        && value != QStringLiteral("never")) {
+        return;
+    }
+    if (m_archiveAfter == value)
+        return;
+    m_archiveAfter = value;
+    emit configChanged();
 }
 
 bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
@@ -514,7 +532,18 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                 } else {
                     fail(QStringLiteral("invalid tabs.collapsed_group_shows '%1'").arg(v));
                 }
-            } else if (key == QStringLiteral("archive_after") || key == QStringLiteral("middle_click")) {
+            } else if (key == QStringLiteral("archive_after")) {
+                QString const v = unquote_toml_string(rawValue);
+                if (v == QStringLiteral("12h")
+                    || v == QStringLiteral("24h")
+                    || v == QStringLiteral("7d")
+                    || v == QStringLiteral("30d")
+                    || v == QStringLiteral("never")) {
+                    m_archiveAfter = v;
+                } else {
+                    fail(QStringLiteral("invalid tabs.archive_after '%1'").arg(v));
+                }
+            } else if (key == QStringLiteral("middle_click")) {
                 // Validated/owned by tabs schema; stored in raveld.
             } else {
                 fail(QStringLiteral("unknown field '%1' in [tabs]").arg(key));
@@ -540,9 +569,15 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                 QString const v = unquote_toml_string(rawValue).trimmed();
                 if (!v.isEmpty())
                     m_toggleSidebarKey = v;
-            } else if (key == QStringLiteral("workspace_prev")
-                || key == QStringLiteral("workspace_next")
-                || key == QStringLiteral("workspace_n")) {
+            } else if (key == QStringLiteral("workspace_prev")) {
+                QString const v = unquote_toml_string(rawValue).trimmed();
+                if (!v.isEmpty())
+                    m_workspacePrevKey = v;
+            } else if (key == QStringLiteral("workspace_next")) {
+                QString const v = unquote_toml_string(rawValue).trimmed();
+                if (!v.isEmpty())
+                    m_workspaceNextKey = v;
+            } else if (key == QStringLiteral("workspace_n")) {
                 // Accepted keys from shared [keys] schema.
             } else {
                 fail(QStringLiteral("unknown field '%1' in [keys]").arg(key));

@@ -3,6 +3,7 @@
 #include "config/RavelConfig.h"
 #include "model/TabManager.h"
 
+#include <QDateTime>
 #include <QSet>
 
 namespace Ravel {
@@ -67,6 +68,20 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.childCount;
     case ActiveInGroupRole:
         return row.activeInGroup;
+    case IsStackRole:
+        return row.isStack;
+    case StackIdRole:
+        return row.stackId;
+    case StackNameRole:
+        return row.stackName;
+    case StackCountRole:
+        return row.stackCount;
+    case StackFaviconsRole:
+        return row.stackFavicons;
+    case ArchiveSoonFractionRole:
+        return row.archiveSoonFraction;
+    case ArchiveMinutesRemainingRole:
+        return row.archiveMinutesRemaining;
     default:
         return {};
     }
@@ -95,6 +110,13 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { GroupColorRole, QByteArrayLiteral("groupColor") },
         { ChildCountRole, QByteArrayLiteral("childCount") },
         { ActiveInGroupRole, QByteArrayLiteral("activeInGroup") },
+        { IsStackRole, QByteArrayLiteral("isStack") },
+        { StackIdRole, QByteArrayLiteral("stackId") },
+        { StackNameRole, QByteArrayLiteral("stackName") },
+        { StackCountRole, QByteArrayLiteral("stackCount") },
+        { StackFaviconsRole, QByteArrayLiteral("stackFavicons") },
+        { ArchiveSoonFractionRole, QByteArrayLiteral("archiveSoonFraction") },
+        { ArchiveMinutesRemainingRole, QByteArrayLiteral("archiveMinutesRemaining") },
     };
 }
 
@@ -107,12 +129,30 @@ void SidebarListModel::setTabManager(TabManager* manager)
         QObject::disconnect(m_tabStructureConn);
         m_tabStructureConn = {};
     }
+    if (m_workspaceConn) {
+        QObject::disconnect(m_workspaceConn);
+        m_workspaceConn = {};
+    }
+    if (m_archiveNoticeConn) {
+        QObject::disconnect(m_archiveNoticeConn);
+        m_archiveNoticeConn = {};
+    }
 
     m_tabManager = manager;
     if (m_tabManager) {
         m_tabStructureConn = QObject::connect(
             m_tabManager,
             &TabManager::structureChanged,
+            this,
+            &SidebarListModel::rebuildRows);
+        m_workspaceConn = QObject::connect(
+            m_tabManager,
+            &TabManager::activeWorkspaceChanged,
+            this,
+            &SidebarListModel::rebuildRows);
+        m_archiveNoticeConn = QObject::connect(
+            m_tabManager,
+            &TabManager::archiveNoticeChanged,
             this,
             &SidebarListModel::rebuildRows);
     }
@@ -144,13 +184,27 @@ void SidebarListModel::setConfig(RavelConfig* cfg)
     rebuildRows();
 }
 
+void SidebarListModel::setArchiveClockOverrideForTesting(qint64 nowMs)
+{
+    m_archiveClockOverrideMs = nowMs;
+    rebuildRows();
+}
+
 int SidebarListModel::rowIndexForTab(int tabId) const
 {
     if (tabId < 0)
         return -1;
     for (int i = 0; i < m_rows.size(); ++i) {
-        if (m_rows.at(i).kind == QStringLiteral("tab") && m_rows.at(i).tabId == tabId)
+        if (m_rows.at(i).kind != QStringLiteral("tab"))
+            continue;
+        if (m_rows.at(i).tabId == tabId)
             return i;
+        if (m_rows.at(i).isStack && m_tabManager) {
+            if (auto const* st = m_tabManager->stackById(m_rows.at(i).stackId)) {
+                if (st->memberTabIds.contains(tabId))
+                    return i;
+            }
+        }
     }
     return -1;
 }
@@ -161,6 +215,17 @@ int SidebarListModel::rowIndexForGroup(QString const& groupId) const
         return -1;
     for (int i = 0; i < m_rows.size(); ++i) {
         if (m_rows.at(i).kind == QStringLiteral("group") && m_rows.at(i).groupId == groupId)
+            return i;
+    }
+    return -1;
+}
+
+int SidebarListModel::rowIndexForStack(QString const& stackId) const
+{
+    if (stackId.isEmpty())
+        return -1;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        if (m_rows.at(i).kind == QStringLiteral("tab") && m_rows.at(i).isStack && m_rows.at(i).stackId == stackId)
             return i;
     }
     return -1;
@@ -186,6 +251,9 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
     QString const newTabPos = m_config
         ? m_config->newTabPosition()
         : QStringLiteral("bottom");
+    qint64 const nowMs = (m_archiveClockOverrideMs >= 0)
+        ? m_archiveClockOverrideMs
+        : QDateTime::currentMSecsSinceEpoch();
 
     auto const& allTabs = m_tabManager->tabs();
     auto const& allGroups = m_tabManager->groups();
@@ -201,16 +269,16 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             childGroupsByParent[grp.parentGroupId].append(&grp);
     }
 
-    // Index tabs by their valid groupId.
+    // Index non-Essential tabs in this workspace by their valid groupId.
     QHash<QString, QVector<TabEntry const*>> tabsByGroup;
     for (auto const& tab : allTabs) {
-        if (tab.workspaceId != workspaceId)
+        if (tab.isEssential || tab.workspaceId != workspaceId)
             continue;
         if (!tab.groupId.isEmpty() && groupMap.contains(tab.groupId))
             tabsByGroup[tab.groupId].append(&tab);
     }
 
-    auto makeTabRow = [](TabEntry const& tab, int depth, bool isPeek) -> SidebarRow {
+    auto makeTabRow = [&](TabEntry const& tab, int depth, bool isPeek) -> SidebarRow {
         SidebarRow row;
         row.kind = QStringLiteral("tab");
         row.rowKey = QStringLiteral("tab:%1").arg(tab.id);
@@ -228,6 +296,70 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isPinned = tab.isPinned;
         row.isPeek = isPeek;
         row.recentlySpawned = tab.recentlySpawned;
+        if (!tab.isPinned) {
+            m_tabManager->computeArchiveWarning(tab, nowMs, row.archiveSoonFraction, row.archiveMinutesRemaining);
+        }
+        return row;
+    };
+
+    // Collapse a Pinned stack into a single row showing up to 3 overlapping favicons,
+    // MRU member title, and stackCount chip (§3.5).
+    auto makePinnedStackRow = [&](TabStackEntry const& stack, int depth, bool isPeek, QString const& groupId) -> SidebarRow {
+        TabEntry const* rep = nullptr;
+        TabEntry const* activeMember = nullptr;
+        bool anyLoaded = false;
+        bool anyLoading = false;
+        bool anyAudible = false;
+        bool allMuted = true;
+        QStringList favicons;
+        int validCount = 0;
+
+        for (int memberId : stack.memberTabIds) {
+            auto const* m = m_tabManager->tabById(memberId);
+            if (!m)
+                continue;
+            ++validCount;
+            if (favicons.size() < 3)
+                favicons.append(m->faviconSource);
+            if (!rep)
+                rep = m;
+            if (m->id == stack.mruTabId)
+                rep = m;
+            if (m->isActive)
+                activeMember = m;
+            if (m->isLoaded)
+                anyLoaded = true;
+            if (m->isLoading)
+                anyLoading = true;
+            if (m->isAudible)
+                anyAudible = true;
+            if (!m->isMuted)
+                allMuted = false;
+        }
+        if (activeMember)
+            rep = activeMember;
+
+        SidebarRow row;
+        row.kind = QStringLiteral("tab");
+        row.rowKey = QStringLiteral("stack:%1").arg(stack.id);
+        row.tabId = rep ? rep->id : -1;
+        row.groupId = groupId;
+        row.title = rep ? rep->title : stack.name;
+        row.url = rep ? rep->url : QString();
+        row.faviconSource = rep ? rep->faviconSource : QString();
+        row.depth = depth;
+        row.isActive = (activeMember != nullptr);
+        row.isLoaded = anyLoaded;
+        row.isLoading = anyLoading;
+        row.isAudible = anyAudible;
+        row.isMuted = anyAudible && allMuted;
+        row.isPinned = true;
+        row.isPeek = isPeek;
+        row.isStack = true;
+        row.stackId = stack.id;
+        row.stackName = stack.name;
+        row.stackCount = validCount;
+        row.stackFavicons = favicons;
         return row;
     };
 
@@ -236,8 +368,20 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             return false;
         if (collapsedMode == QStringLiteral("active"))
             return tab.isActive;
-        // Default: "active-and-loaded" (Mac Ardia parity, §4.1)
         return tab.isActive || tab.isLoaded;
+    };
+
+    auto appendTabOrStack = [&](TabEntry const& tab, int depth, bool isPeek, QSet<QString>& emittedStacks) {
+        if (tab.isPinned && !tab.stackId.isEmpty()) {
+            if (auto const* st = m_tabManager->stackById(tab.stackId); st && !st->isEssential) {
+                if (emittedStacks.contains(st->id))
+                    return;
+                emittedStacks.insert(st->id);
+                rows.append(makePinnedStackRow(*st, depth, isPeek, tab.groupId));
+                return;
+            }
+        }
+        rows.append(makeTabRow(tab, depth, isPeek));
     };
 
     auto computeGroupStats = [&](TabGroupEntry const& grp, int& outCount, bool& outActive) {
@@ -260,6 +404,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         }
     };
 
+    QSet<QString> emittedStacks;
+
     auto emitGroupTree = [&](TabGroupEntry const& grp, int depth) {
         int childCount = 0;
         bool activeInGroup = false;
@@ -279,11 +425,9 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         rows.append(gRow);
 
         if (grp.isExpanded) {
-            // Direct child tabs at depth + 1.
             for (auto const* tab : tabsByGroup.value(grp.id))
-                rows.append(makeTabRow(*tab, depth + 1, /*isPeek=*/false));
+                appendTabOrStack(*tab, depth + 1, /*isPeek=*/false, emittedStacks);
 
-            // Nested depth-2 subgroups (max depth 2 per §2.6).
             if (depth == 0) {
                 for (auto const* sub : childGroupsByParent.value(grp.id)) {
                     int subCount = 0;
@@ -305,27 +449,25 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
 
                     if (sub->isExpanded) {
                         for (auto const* tab : tabsByGroup.value(sub->id))
-                            rows.append(makeTabRow(*tab, depth + 2, /*isPeek=*/false));
+                            appendTabOrStack(*tab, depth + 2, /*isPeek=*/false, emittedStacks);
                     } else {
                         for (auto const* tab : tabsByGroup.value(sub->id)) {
                             if (passesCollapsedVisibility(*tab))
-                                rows.append(makeTabRow(*tab, depth + 2, /*isPeek=*/true));
+                                appendTabOrStack(*tab, depth + 2, /*isPeek=*/true, emittedStacks);
                         }
                     }
                 }
             }
         } else {
-            // Collapsed group: emit qualifying peek children (including from nested depth-2 subgroups)
-            // in tree order at depth + 1 with isPeek = true (§4.1).
             for (auto const* tab : tabsByGroup.value(grp.id)) {
                 if (passesCollapsedVisibility(*tab))
-                    rows.append(makeTabRow(*tab, depth + 1, /*isPeek=*/true));
+                    appendTabOrStack(*tab, depth + 1, /*isPeek=*/true, emittedStacks);
             }
             if (depth == 0) {
                 for (auto const* sub : childGroupsByParent.value(grp.id)) {
                     for (auto const* tab : tabsByGroup.value(sub->id)) {
                         if (passesCollapsedVisibility(*tab))
-                            rows.append(makeTabRow(*tab, depth + 1, /*isPeek=*/true));
+                            appendTabOrStack(*tab, depth + 1, /*isPeek=*/true, emittedStacks);
                     }
                 }
             }
@@ -344,7 +486,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
     auto emitSection = [&](bool pinnedSection) {
         QSet<QString> emittedTopGroups;
         for (auto const& tab : allTabs) {
-            if (tab.workspaceId != workspaceId || tab.isPinned != pinnedSection)
+            if (tab.isEssential || tab.workspaceId != workspaceId || tab.isPinned != pinnedSection)
                 continue;
 
             QString const topGroupId = resolveTopGroupId(tab.groupId);
@@ -359,11 +501,9 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 }
             }
 
-            // Ungrouped tab (or orphan groupId not registered in TabManager)
-            rows.append(makeTabRow(tab, 0, /*isPeek=*/false));
+            appendTabOrStack(tab, 0, /*isPeek=*/false, emittedStacks);
         }
 
-        // Emit any empty top-level groups in this section so newly created groups appear cleanly.
         for (auto const& grp : allGroups) {
             if (grp.workspaceId != workspaceId
                 || grp.isPinned != pinnedSection
@@ -396,7 +536,16 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         rows.append(newTab);
     }
 
-    // 4. Today section
+    // 4. Optional auto-archive undo notice row at top of Today (§4.4)
+    if (m_tabManager->lastArchivedCount() > 0) {
+        SidebarRow notice;
+        notice.kind = QStringLiteral("archiveNotice");
+        notice.rowKey = QStringLiteral("archiveNotice");
+        notice.childCount = m_tabManager->lastArchivedCount();
+        rows.append(notice);
+    }
+
+    // 5. Today section
     emitSection(/*pinnedSection=*/false);
 
     return rows;
@@ -443,6 +592,20 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(ChildCountRole);
     if (a.activeInGroup != b.activeInGroup)
         roles.append(ActiveInGroupRole);
+    if (a.isStack != b.isStack)
+        roles.append(IsStackRole);
+    if (a.stackId != b.stackId)
+        roles.append(StackIdRole);
+    if (a.stackName != b.stackName)
+        roles.append(StackNameRole);
+    if (a.stackCount != b.stackCount)
+        roles.append(StackCountRole);
+    if (a.stackFavicons != b.stackFavicons)
+        roles.append(StackFaviconsRole);
+    if (a.archiveSoonFraction != b.archiveSoonFraction)
+        roles.append(ArchiveSoonFractionRole);
+    if (a.archiveMinutesRemaining != b.archiveMinutesRemaining)
+        roles.append(ArchiveMinutesRemainingRole);
     return roles;
 }
 
@@ -456,7 +619,6 @@ void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows)
     int const oldCount = static_cast<int>(m_rows.size());
     int const newCount = static_cast<int>(nextRows.size());
 
-    // Fast path 1: identical key sequence -> emit only per-row dataChanged.
     if (oldCount == newCount) {
         bool sameKeys = true;
         for (int i = 0; i < oldCount; ++i) {
@@ -480,8 +642,6 @@ void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows)
         }
     }
 
-    // Check if surviving keys preserve relative order (covers expand/collapse, add/remove tab,
-    // pinnedCollapsed toggle, collapsedGroupShows switch, newTabPosition switch).
     QHash<QString, int> nextIndexByKey;
     nextIndexByKey.reserve(newCount);
     for (int i = 0; i < newCount; ++i)
@@ -501,7 +661,6 @@ void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows)
     }
 
     if (!orderPreserved) {
-        // Reordering (e.g. sortTodayTabs or pinning/unpinning across sections): clean model reset.
         beginResetModel();
         m_rows = nextRows;
         endResetModel();
@@ -510,7 +669,6 @@ void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows)
         return;
     }
 
-    // Step 1: Remove absent rows in contiguous backward runs.
     int i = oldCount - 1;
     while (i >= 0) {
         if (nextIndexByKey.contains(m_rows.at(i).rowKey)) {
@@ -527,7 +685,6 @@ void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows)
         --i;
     }
 
-    // Step 2: Insert new rows in contiguous forward runs and update surviving rows' changed fields.
     int cur = 0;
     while (cur < newCount) {
         if (cur < m_rows.size() && m_rows.at(cur).rowKey == nextRows.at(cur).rowKey) {

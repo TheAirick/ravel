@@ -73,6 +73,15 @@ impl RavelConfig {
                 "window.radius must be <= 32".to_owned(),
             ));
         }
+        if !matches!(
+            self.tabs.archive_after.as_str(),
+            "12h" | "24h" | "7d" | "30d" | "never"
+        ) {
+            return Err(ConfigError::Validation(format!(
+                "invalid tabs.archive_after '{}' (expected 12h, 24h, 7d, 30d, or never)",
+                self.tabs.archive_after
+            )));
+        }
         Ok(())
     }
 
@@ -572,5 +581,9 @@ mod tests {
                 .expect_err(&format!("must reject {label} strictly"));
             assert!(matches!(err, ConfigError::Parse(_)));
         }
+
+        let bad_archive = RavelConfig::from_toml_str("[tabs]\narchive_after = \"2h\"\n")
+            .expect_err("must reject unsupported tabs.archive_after value");
+        assert!(matches!(bad_archive, ConfigError::Validation(_)));
     }
 }

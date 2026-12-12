@@ -2,7 +2,7 @@ import QtQuick
 import Qt.labs.qmlmodels
 import Ravel.Shell
 
-// Unified scrolling sidebar list (Pinned -> Divider -> Today -> New Tab, §2.2, §2.6–§2.9, §4.1, §5.3).
+// Unified scrolling sidebar list (Pinned -> Divider -> Today -> New Tab, §2.2, §2.6–§2.9, §3.5, §4.1, §4.4, §5.3).
 // Holds the single clipping ListView in the sidebar and shared unclipped PopoverCard context menus.
 Item {
     id: sidebarList
@@ -11,6 +11,8 @@ Item {
     property string newTabPosition: RavelConfig.newTabPosition
     property string renamingGroupId: ""
     property string lastFocusedGroupId: ""
+    property int draggingTabId: -1
+    property string dropTargetRowKey: ""
 
     readonly property bool hasOpenOverlay: tabContextMenu.visible
         || groupContextMenu.visible
@@ -23,6 +25,11 @@ Item {
 
     signal newTabRequested()
     signal focusWebViewRequested()
+    signal openStackPopoverRequested(string stackId, string stackName, Item anchorItem)
+    signal openArchiveDrawerRequested()
+    signal rowDragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
+    signal rowDragMoved(real globalX, real globalY)
+    signal rowDragEnded(real globalX, real globalY)
 
     function renameFocusedGroup() {
         if (lastFocusedGroupId.length > 0 && listModel.rowIndexForGroup(lastFocusedGroupId) >= 0)
@@ -34,9 +41,100 @@ Item {
             renamingGroupId = ""
     }
 
-    function openTabContextMenu(tabId, localX, localY, anchorItem) {
+    // Hit-test a point in sidebarList local coordinates for drag-and-drop (§3.6).
+    function hitTestLocal(localX, localY) {
+        if (localX < 0 || localY < 0 || localX > width || localY > height)
+            return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", isPinned: false, isExpanded: true, isStack: false, stackId: "", zone: "none", aboveDivider: false }
+
+        var contentY = localY + listView.contentY
+        var idx = listView.indexAt(Math.max(4, Math.min(localX, listView.width - 4)), contentY)
+        var dividerIdx = -1
+        for (var i = 0; i < listModel.count; ++i) {
+            var mi = listModel.index(i, 0)
+            if (String(listModel.data(mi, SidebarListModel.KindRole)) === "divider") {
+                dividerIdx = i
+                break
+            }
+        }
+
+        if (idx < 0) {
+            var dividerItem = dividerIdx >= 0 ? listView.itemAtIndex(dividerIdx) : null
+            var aboveDiv = dividerItem ? (contentY < dividerItem.y) : false
+            return { kind: "empty", index: -1, rowKey: "", tabId: -1, groupId: "", isPinned: aboveDiv, isExpanded: true, isStack: false, stackId: "", zone: "none", aboveDivider: aboveDiv }
+        }
+
+        var modelIdx = listModel.index(idx, 0)
+        var kind = String(listModel.data(modelIdx, SidebarListModel.KindRole) || "")
+        var rowKey = String(listModel.data(modelIdx, SidebarListModel.RowKeyRole) || "")
+        var tid = Number(listModel.data(modelIdx, SidebarListModel.TabIdRole))
+        var gid = String(listModel.data(modelIdx, SidebarListModel.GroupIdRole) || "")
+        var pinned = Boolean(listModel.data(modelIdx, SidebarListModel.IsPinnedRole))
+        var expanded = Boolean(listModel.data(modelIdx, SidebarListModel.IsExpandedRole))
+        var stacked = Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
+        var sid = String(listModel.data(modelIdx, SidebarListModel.StackIdRole) || "")
+
+        var zone = "center"
+        var item = listView.itemAtIndex(idx)
+        if (item && item.height > 1) {
+            var relY = (contentY - item.y) / item.height
+            if (relY < 0.30)
+                zone = "top"
+            else if (relY > 0.70)
+                zone = "bottom"
+        }
+
+        return {
+            kind: kind,
+            index: idx,
+            rowKey: rowKey,
+            tabId: tid,
+            groupId: gid,
+            isPinned: pinned,
+            isExpanded: expanded,
+            isStack: stacked,
+            stackId: sid,
+            zone: zone,
+            aboveDivider: dividerIdx >= 0 ? (idx < dividerIdx) : pinned
+        }
+    }
+
+    // Auto-scroll when pointer approaches within 32px of list top/bottom edges (§3.6).
+    function applyDragAutoScroll(localY, dtSec) {
+        if (listView.contentHeight <= listView.height)
+            return
+        var edge = 32
+        var speed = 0
+        if (localY >= 0 && localY < edge) {
+            speed = -900 * ((edge - localY) / edge)
+        } else if (localY > listView.height - edge && localY <= listView.height) {
+            speed = 900 * ((localY - (listView.height - edge)) / edge)
+        }
+        if (speed !== 0) {
+            var maxY = Math.max(0, listView.contentHeight - listView.height)
+            listView.contentY = Math.max(0, Math.min(maxY, listView.contentY + speed * dtSec))
+        }
+    }
+
+    function openTabContextMenu(tabId, isStack, stackId, localX, localY, anchorItem) {
         if (!sidebarList.tabManager)
             return
+
+        if (isStack && stackId.length > 0) {
+            tabContextMenu.targetTabId = tabId
+            tabContextMenu.targetPinned = true
+            tabContextMenu.targetStackId = stackId
+            tabContextMenu.targetAnchor = anchorItem
+            tabContextMenu.menuItems = [
+                { id: "open-stack", label: qsTr("Show stacked tabs") },
+                { id: "rename-stack", label: qsTr("Rename stack…"), shortcut: "F2" },
+                { id: "unstack-all", label: qsTr("Unstack all") },
+                { separator: true },
+                { id: "close-stack", label: qsTr("Close all tabs in stack"), destructive: true }
+            ]
+            tabContextMenu.openAt(anchorItem, localX, localY)
+            return
+        }
+
         var idx = listModel.rowIndexForTab(tabId)
         var isPinned = false
         var isMuted = false
@@ -49,6 +147,7 @@ Item {
         }
 
         var items = []
+        items.push({ id: "essential", label: qsTr("Add to Essentials") })
         items.push({ id: "pin", label: isPinned ? qsTr("Unpin tab") : qsTr("Pin tab") })
         items.push({ id: "new-group", label: qsTr("Add to new group"), shortcut: "Ctrl+G" })
 
@@ -83,6 +182,8 @@ Item {
 
         tabContextMenu.targetTabId = tabId
         tabContextMenu.targetPinned = isPinned
+        tabContextMenu.targetStackId = ""
+        tabContextMenu.targetAnchor = anchorItem
         tabContextMenu.menuItems = items
         tabContextMenu.openAt(anchorItem, localX, localY)
     }
@@ -134,10 +235,14 @@ Item {
         if (!sidebarList.tabManager)
             return
         var sortMode = sidebarList.tabManager.todaySortMode
+        var archiveSetting = RavelConfig.archiveAfter
         todayMenu.menuItems = [
             { id: "new-group", label: qsTr("New Tab Group"), shortcut: "Ctrl+G" },
             { id: "tidy", label: qsTr("Tidy Today tabs") },
             { id: "clear", label: qsTr("Clear unpinned tabs"), destructive: true },
+            { separator: true },
+            { id: "archived-tabs", label: qsTr("Archived tabs…") },
+            { id: "cycle-archive-after", label: qsTr("Archive after: %1").arg(archiveSetting), shortcut: "\u25B8" },
             { separator: true },
             { header: qsTr("Sort by") },
             { id: "sort:manual", label: qsTr("Manual"), checked: sortMode === "manual" },
@@ -220,23 +325,33 @@ Item {
                 roleValue: "tab"
                 TabRow {
                     id: tabDelegate
-                    required property int tabId
-                    required property string title
-                    required property string url
-                    required property string faviconSource
-                    required property int depth
-                    required property bool isActive
-                    required property bool isLoaded
-                    required property bool isLoading
-                    required property bool isAudible
-                    required property bool isMuted
-                    required property bool isPinned
-                    required property bool isPeek
-                    required property bool recentlySpawned
-                    required property string groupId
+                    required property string rowKey
+                    required tabId
+                    required title
+                    required url
+                    required faviconSource
+                    required depth
+                    required isActive
+                    required isLoaded
+                    required isLoading
+                    required isAudible
+                    required isMuted
+                    required isPinned
+                    required isPeek
+                    required recentlySpawned
+                    required groupId
+                    required isStack
+                    required stackId
+                    required stackName
+                    required stackCount
+                    required stackFavicons
+                    required archiveSoonFraction
+                    required archiveMinutesRemaining
 
                     width: listView.width
                     tabManager: sidebarList.tabManager
+                    dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey
+                    isBeingDragged: sidebarList.draggingTabId >= 0 && sidebarList.draggingTabId === tabId
 
                     onActivateRequested: function(id) {
                         if (sidebarList.tabManager)
@@ -247,12 +362,28 @@ Item {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.closeTab(id)
                     }
+                    onCloseStackRequested: function(sid) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.closeStack(sid)
+                    }
+                    onOpenStackRequested: function(sid, sname, anchor) {
+                        sidebarList.openStackPopoverRequested(sid, sname, anchor)
+                    }
                     onToggleMuteRequested: function(id) {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.toggleTabMuted(id)
                     }
-                    onContextMenuRequested: function(id, lx, ly, anchor) {
-                        sidebarList.openTabContextMenu(id, lx, ly, anchor)
+                    onContextMenuRequested: function(id, stacked, sid, lx, ly, anchor) {
+                        sidebarList.openTabContextMenu(id, stacked, sid, lx, ly, anchor)
+                    }
+                    onDragStarted: function(id, pinned, stacked, sid, ttl, fav, gx, gy) {
+                        sidebarList.rowDragStarted(id, pinned, stacked, sid, ttl, fav, gx, gy)
+                    }
+                    onDragMoved: function(gx, gy) {
+                        sidebarList.rowDragMoved(gx, gy)
+                    }
+                    onDragEnded: function(gx, gy) {
+                        sidebarList.rowDragEnded(gx, gy)
                     }
                 }
             }
@@ -261,16 +392,18 @@ Item {
                 roleValue: "group"
                 TabGroupSection {
                     id: groupDelegate
-                    required property string groupId
-                    required property string title
-                    required property int depth
-                    required property bool isPinned
-                    required property bool isExpanded
-                    required property color groupColor
-                    required property int childCount
-                    required property bool activeInGroup
+                    required property string rowKey
+                    required groupId
+                    required title
+                    required depth
+                    required isPinned
+                    required isExpanded
+                    required groupColor
+                    required childCount
+                    required activeInGroup
 
                     width: listView.width
+                    dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey
 
                     Connections {
                         target: sidebarList
@@ -335,6 +468,20 @@ Item {
             }
 
             DelegateChoice {
+                roleValue: "archiveNotice"
+                ArchiveNoticeRow {
+                    objectName: "archiveNoticeRow"
+                    required property int childCount
+                    width: listView.width
+                    archivedCount: childCount
+                    onUndoRequested: {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.undoLastArchive()
+                    }
+                }
+            }
+
+            DelegateChoice {
                 roleValue: "newTab"
                 NewTabRow {
                     objectName: "newTabRowTop"
@@ -387,11 +534,33 @@ Item {
         objectName: "tabContextMenu"
         property int targetTabId: -1
         property bool targetPinned: false
+        property string targetStackId: ""
+        property Item targetAnchor: null
 
         onMenuItemTriggered: function(actionId) {
-            if (!sidebarList.tabManager || targetTabId < 0)
+            if (!sidebarList.tabManager)
                 return
-            if (actionId === "pin") {
+            if (actionId === "open-stack" && targetStackId.length > 0) {
+                sidebarList.openStackPopoverRequested(targetStackId, qsTr("Stack"), targetAnchor)
+                return
+            }
+            if (actionId === "rename-stack" && targetStackId.length > 0) {
+                sidebarList.openStackPopoverRequested(targetStackId, qsTr("Stack"), targetAnchor)
+                return
+            }
+            if (actionId === "unstack-all" && targetStackId.length > 0) {
+                sidebarList.tabManager.unstackAll(targetStackId)
+                return
+            }
+            if (actionId === "close-stack" && targetStackId.length > 0) {
+                sidebarList.tabManager.closeStack(targetStackId)
+                return
+            }
+            if (targetTabId < 0)
+                return
+            if (actionId === "essential") {
+                sidebarList.tabManager.setTabEssential(targetTabId, true)
+            } else if (actionId === "pin") {
                 sidebarList.tabManager.setTabPinned(targetTabId, !targetPinned)
             } else if (actionId === "new-group") {
                 var gid = sidebarList.tabManager.addTabToNewGroup(targetTabId)
@@ -438,7 +607,7 @@ Item {
         }
     }
 
-    // Shared in-window PopoverCard for "+ New Tab" Today Menu (§2.9)
+    // Shared in-window PopoverCard for "+ New Tab" Today Menu (§2.9 & §4.4)
     PopoverCard {
         id: todayMenu
         objectName: "todayMenu"
@@ -458,6 +627,12 @@ Item {
                 sidebarList.tabManager.tidyTodayTabs()
             } else if (actionId === "clear") {
                 sidebarList.tabManager.clearTodayTabs()
+            } else if (actionId === "archived-tabs") {
+                sidebarList.openArchiveDrawerRequested()
+            } else if (actionId === "cycle-archive-after") {
+                var options = ["12h", "24h", "7d", "30d", "never"]
+                var curIdx = options.indexOf(RavelConfig.archiveAfter)
+                RavelConfig.archiveAfter = options[(curIdx + 1) % options.length]
             } else if (actionId.startsWith("sort:")) {
                 sidebarList.tabManager.sortTodayTabs(actionId.slice(5))
             }

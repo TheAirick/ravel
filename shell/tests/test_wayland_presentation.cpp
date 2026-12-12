@@ -6,8 +6,12 @@
 #include "engine/RavelWebViewItem.h"
 #include "engine/RoundedWebViewNode.h"
 #include "engine/WaylandGpu.h"
+#include "model/EssentialsModel.h"
 #include "model/SidebarListModel.h"
 #include "model/TabManager.h"
+#include "model/WorkspacesModel.h"
+
+#include <QDateTime>
 
 #include <AK/Array.h>
 #include <AK/NonnullRefPtr.h>
@@ -506,6 +510,8 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::RavelWebViewItem>("Ravel.Shell", 1, 0, "RavelWebViewItem");
         qmlRegisterType<Ravel::TabManager>("Ravel.Shell", 1, 0, "TabManager");
         qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
+        qmlRegisterType<Ravel::EssentialsModel>("Ravel.Shell", 1, 0, "EssentialsModel");
+        qmlRegisterType<Ravel::WorkspacesModel>("Ravel.Shell", 1, 0, "WorkspacesModel");
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RavelConfig", Ravel::RavelConfig::instance());
         qmlRegisterSingletonType(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Theme.qml")),
@@ -520,6 +526,12 @@ void test_hover_overlay_and_qml_policy()
             0,
             "Motion");
         for (char const* comp : {
+                 "ArchiveDrawer",
+                 "ArchiveNoticeRow",
+                 "BottomStrip",
+                 "DragGhost",
+                 "EssentialTile",
+                 "EssentialsGrid",
                  "FadeText",
                  "IconButton",
                  "LoadingLine",
@@ -528,8 +540,11 @@ void test_hover_overlay_and_qml_policy()
                  "SectionDivider",
                  "Sidebar",
                  "SidebarList",
+                 "SpaceSwitcher",
+                 "StackPopover",
                  "TabGroupSection",
                  "TabRow",
+                 "TileSurface",
                  "TopUtilityRow",
                  "UrlPill",
                  "WebCanvasFrame",
@@ -809,6 +824,134 @@ void test_hover_overlay_and_qml_policy()
                         // Verify 0 QML warnings after full RAV-26 sidebar exercise (including FadeText software fallback).
                         check(warnings.isEmpty(),
                             "RAV-26 SidebarList + TabGroups + Divider + Peek + FadeText + PopoverCard emit 0 QML warnings");
+
+                        // 6. RAV-27: Exercise EssentialsGrid, TileSurface (Software fallback), 3-state Stacked Essentials
+                        //    (S1/S2/S3), StackPopover (open/keyboard/clamp/dissolve), BottomStrip, SpaceSwitcher,
+                        //    ArchiveDrawer, and TabGroupSection click -> F2 rename with 0 QML warnings!
+                        auto* essentialsGrid = root->findChild<QQuickItem*>(QStringLiteral("essentialsGrid"));
+                        auto* stackPopover = root->findChild<QObject*>(QStringLiteral("stackPopover"));
+                        auto* bottomStrip = root->findChild<QQuickItem*>(QStringLiteral("bottomStrip"));
+                        auto* spaceSwitcher = root->findChild<QQuickItem*>(QStringLiteral("spaceSwitcher"));
+                        auto* archiveDrawer = root->findChild<QQuickItem*>(QStringLiteral("archiveDrawer"));
+                        check(essentialsGrid && stackPopover && bottomStrip && spaceSwitcher && archiveDrawer,
+                            "Main.qml instantiates EssentialsGrid, StackPopover, BottomStrip, SpaceSwitcher, and ArchiveDrawer");
+
+                        if (essentialsGrid && stackPopover && bottomStrip && spaceSwitcher && archiveDrawer) {
+                            // Essentials start hidden (zero height) when empty.
+                            check(!essentialsGrid->isVisible() && essentialsGrid->height() < 1.0,
+                                "EssentialsGrid collapses cleanly to 0 height when empty");
+
+                            int const e1 = tabMgr->createTab(QStringLiteral("https://mail.google.com"), false);
+                            int const e2 = tabMgr->createTab(QStringLiteral("https://nullbee.com"), false);
+                            int const e3 = tabMgr->createTab(QStringLiteral("https://github.com"), false);
+                            tabMgr->setTabEssential(e1, true);
+                            tabMgr->setTabEssential(e2, true);
+                            tabMgr->setTabEssential(e3, true);
+                            QCoreApplication::processEvents();
+                            check(essentialsGrid->isVisible() && essentialsGrid->property("count").toInt() == 3,
+                                "EssentialsGrid becomes visible with 3 Essential tiles");
+
+                            QString const essStackId = tabMgr->stackTabs(e1, e2);
+                            tabMgr->stackTabs(e1, e3);
+                            QCoreApplication::processEvents();
+                            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                            QVariant tileVar;
+                            QMetaObject::invokeMethod(essentialsGrid, "tileAt", Q_RETURN_ARG(QVariant, tileVar), Q_ARG(QVariant, 0));
+                            auto* tile0 = qobject_cast<QQuickItem*>(tileVar.value<QObject*>());
+                            check(tile0 != nullptr && tile0->property("isStack").toBool()
+                                    && tile0->property("stackVisualState").toString() == QStringLiteral("S2"),
+                                "Stacked Essential tile starts in S2 (inactive stack) showing side-by-side favicons");
+
+                            // S2 -> S1 on stack activation
+                            tabMgr->activateStack(essStackId);
+                            QCoreApplication::processEvents();
+                            check(tile0 != nullptr && tile0->property("stackVisualState").toString() == QStringLiteral("S1")
+                                    && tile0->property("showStackBadge").toBool(),
+                                "Activating Stacked Essential transitions S2 -> S1 and reveals stack badge");
+
+                            // S1 -> S3 on opening StackPopover; verify hasOpenOverlay == true and clamping
+                            QMetaObject::invokeMethod(
+                                stackPopover,
+                                "openForStack",
+                                Q_ARG(QVariant, essStackId),
+                                Q_ARG(QVariant, QStringLiteral("Mail")),
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                Q_ARG(QVariant, false));
+                            QCoreApplication::processEvents();
+                            check(stackPopover->property("visible").toBool()
+                                    && tile0->property("stackVisualState").toString() == QStringLiteral("S3")
+                                    && sidebarItem->property("hasOpenOverlay").toBool(),
+                                "Opening StackPopover transitions tile to S3 and keeps sidebar.hasOpenOverlay == true");
+
+                            // Verify StackPopover rename + dissolve closes popover cleanly
+                            tabMgr->renameStack(essStackId, QStringLiteral("Work Mail"));
+                            QCoreApplication::processEvents();
+                            tabMgr->unstackAll(essStackId);
+                            QCoreApplication::processEvents();
+                            check(!stackPopover->property("visible").toBool()
+                                    && !sidebarItem->property("hasOpenOverlay").toBool(),
+                                "Dissolving stack auto-closes StackPopover and clears hasOpenOverlay");
+
+                            // BottomStrip: create Workspace & verify SpaceSwitcher + workspaceProfileKey wiring
+                            QString const ws2 = tabMgr->createWorkspace(QStringLiteral("Research"), QStringLiteral("R"), QColor(QStringLiteral("#9ECE6A")));
+                            tabMgr->switchWorkspace(ws2);
+                            QCoreApplication::processEvents();
+                            check(spaceSwitcher->property("count").toInt() == 2
+                                    && tabMgr->activeWorkspaceId() == ws2
+                                    && tabMgr->activeWebView() != nullptr
+                                    && tabMgr->activeWebView()->workspaceProfileKey() == tabMgr->profileKeyForWorkspace(ws2),
+                                "SpaceSwitcher reflects new Space and RavelWebViewItem receives workspaceProfileKey");
+
+                            // BottomStrip workspace editor popover keeps hasOpenOverlay == true
+                            QMetaObject::invokeMethod(bottomStrip, "openCreateWorkspacePopover");
+                            QCoreApplication::processEvents();
+                            check(sidebarItem->property("hasOpenOverlay").toBool(),
+                                "Opening Workspace editor popover sets sidebar.hasOpenOverlay == true");
+                            auto* wsEditor = root->findChild<QObject*>(QStringLiteral("workspaceEditorPopover"));
+                            if (wsEditor)
+                                QMetaObject::invokeMethod(wsEditor, "close");
+                            QCoreApplication::processEvents();
+                            check(!sidebarItem->property("hasOpenOverlay").toBool(),
+                                "Closing Workspace editor popover clears sidebar.hasOpenOverlay");
+
+                            // Auto-Archive & ArchiveDrawer behavioral test
+                            int const expTab = tabMgr->createTab(QStringLiteral("https://expired-qml.example.com"), false);
+                            qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+                            tabMgr->setTabLastActiveMsForTesting(expTab, nowMs - 14LL * 3600LL * 1000LL);
+                            int const archivedNow = tabMgr->runAutoArchivePass(nowMs);
+                            QCoreApplication::processEvents();
+                            check(archivedNow == 1 && tabMgr->lastArchivedCount() == 1,
+                                "Auto-archive archives expired Today tab inside live QML session");
+
+                            QMetaObject::invokeMethod(sidebarItem, "openArchiveDrawer");
+                            QCoreApplication::processEvents();
+                            check(archiveDrawer->property("open").toBool()
+                                    && sidebarItem->property("hasOpenOverlay").toBool(),
+                                "Opening ArchiveDrawer sets open == true and sidebar.hasOpenOverlay == true");
+                            QMetaObject::invokeMethod(archiveDrawer, "closeDrawer");
+                            QCoreApplication::processEvents();
+                            check(!archiveDrawer->property("open").toBool()
+                                    && !sidebarItem->property("hasOpenOverlay").toBool(),
+                                "Closing ArchiveDrawer clears open and hasOpenOverlay");
+
+                            // Folded RAV-26 nit check: TabGroupSection rename trigger sets renamingGroupId cleanly
+                            QString const gFocus = tabMgr->createGroup(QStringLiteral("FocusGroup"), false);
+                            tabMgr->createTabInGroup(gFocus, QStringLiteral("https://focus.example.com"), false);
+                            QCoreApplication::processEvents();
+                            sidebarList->setProperty("lastFocusedGroupId", gFocus);
+                            QMetaObject::invokeMethod(sidebarItem, "renameFocusedGroup");
+                            QCoreApplication::processEvents();
+                            check(sidebarList->property("renamingGroupId").toString() == gFocus,
+                                "TabGroupSection renameFocusedGroup activates inline rename cleanly");
+                            sidebarList->setProperty("renamingGroupId", QString());
+                            QCoreApplication::processEvents();
+
+                            // Switch back to default space and verify ZERO QML warnings across full RAV-27 exercise!
+                            tabMgr->switchWorkspace(QStringLiteral("default"));
+                            QCoreApplication::processEvents();
+                            check(warnings.isEmpty(),
+                                "RAV-27 EssentialsGrid + TileSurface + StackPopover + BottomStrip + SpaceSwitcher + ArchiveDrawer emit 0 QML warnings");
+                        }
 
                         // Clean up back to docked state.
                         QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));

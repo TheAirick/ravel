@@ -10,6 +10,7 @@
 #include <QPointer>
 #include <QQmlEngine>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 namespace Ravel {
@@ -35,11 +36,20 @@ struct SidebarRow {
     QColor groupColor;
     int childCount { 0 };
     bool activeInGroup { false };
+    // Stacked Pinned Tab roles (§3.5)
+    bool isStack { false };
+    QString stackId;
+    QString stackName;
+    int stackCount { 0 };
+    QStringList stackFavicons;
+    // Today Tab Auto-Archive warning roles (§4.4)
+    qreal archiveSoonFraction { 0.0 };
+    int archiveMinutesRemaining { -1 };
 
     bool operator==(SidebarRow const& other) const = default;
 };
 
-// Flat, filtered sidebar row projection built from TabManager + RavelConfig (§4.1).
+// Flat, filtered sidebar row projection built from TabManager + RavelConfig (§4.1, §3.5, §4.4).
 // Uses minimal row diffing (beginInsertRows/beginRemoveRows/dataChanged) whenever
 // relative row order is preserved so Qt Quick ListView animations run smoothly at 120fps.
 class SidebarListModel : public QAbstractListModel {
@@ -72,6 +82,13 @@ public:
         GroupColorRole,
         ChildCountRole,
         ActiveInGroupRole,
+        IsStackRole,
+        StackIdRole,
+        StackNameRole,
+        StackCountRole,
+        StackFaviconsRole,
+        ArchiveSoonFractionRole,
+        ArchiveMinutesRemainingRole,
     };
     Q_ENUM(Roles)
 
@@ -88,8 +105,11 @@ public:
     RavelConfig* config() const { return m_config.data(); }
     void setConfig(RavelConfig* cfg);
 
+    void setArchiveClockOverrideForTesting(qint64 nowMs);
+
     Q_INVOKABLE int rowIndexForTab(int tabId) const;
     Q_INVOKABLE int rowIndexForGroup(QString const& groupId) const;
+    Q_INVOKABLE int rowIndexForStack(QString const& stackId) const;
 
     SidebarRow const* rowAt(int index) const;
 
@@ -107,7 +127,10 @@ private:
     QPointer<TabManager> m_tabManager;
     QPointer<RavelConfig> m_config;
     QMetaObject::Connection m_tabStructureConn;
+    QMetaObject::Connection m_workspaceConn;
+    QMetaObject::Connection m_archiveNoticeConn;
     QMetaObject::Connection m_configConn;
+    qint64 m_archiveClockOverrideMs { -1 };
     QVector<SidebarRow> m_rows;
 };
 

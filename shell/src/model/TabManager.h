@@ -7,6 +7,7 @@
 #include <QPointer>
 #include <QQmlEngine>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 #include <QVector>
 
@@ -16,7 +17,36 @@ class ViewImplementation;
 
 namespace Ravel {
 
+class RavelConfig;
 class RavelWebViewItem;
+
+struct WorkspaceEntry {
+    QString id;
+    QString name;
+    QString icon;
+    QColor accent;
+    int lastActiveTabId { -1 };
+    QString profileKey;
+};
+
+struct TabStackEntry {
+    QString id;
+    QString name { QStringLiteral("Stack") };
+    bool isEssential { false };
+    QString workspaceId;
+    int mruTabId { -1 };
+    QVector<int> memberTabIds;
+};
+
+struct ArchivedTabEntry {
+    QString archiveId;
+    QString title;
+    QString url;
+    QString faviconSource;
+    QString workspaceId;
+    qint64 archivedAtMs { 0 };
+    int originalTodayOrder { 0 };
+};
 
 struct TabGroupEntry {
     QString id;
@@ -47,8 +77,13 @@ struct TabEntry {
     bool isAudible { false };
     bool isMuted { false };
     bool recentlySpawned { false };
+    // Monotonic activation stamp for strict recent-sort ordering.
     qint64 lastActivatedMs { 0 };
+    // Wall-clock timestamp (ms since epoch) updated on create/activate for Today auto-archive (§4.4).
+    qint64 lastActiveMs { 0 };
+    bool isEssential { false };
     bool isPinned { false };
+    QString stackId;
     QString groupId;
     QString workspaceId { QStringLiteral("default") };
     // Tracks smart middle-click spawn chains (Opus spec §4.2).
@@ -58,7 +93,8 @@ struct TabEntry {
 };
 
 // Multi-tab model and controller exposed to QML.
-// Holds live tab state, Tab Groups, and coordinates one RavelWebViewItem per open tab.
+// Holds live tab state, Essentials, Stacks, Tab Groups, Workspaces, Auto-Archive,
+// and coordinates one RavelWebViewItem per open tab.
 class TabManager : public QAbstractListModel {
     Q_OBJECT
     QML_ELEMENT
@@ -81,7 +117,20 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int todayCount READ todayCount NOTIFY structureChanged)
     Q_PROPERTY(QString todaySortMode READ todaySortMode NOTIFY structureChanged)
 
+    // Workspaces / Spaces (§4.3)
+    Q_PROPERTY(QString activeWorkspaceId READ activeWorkspaceId NOTIFY activeWorkspaceChanged)
+    Q_PROPERTY(QString activeWorkspaceName READ activeWorkspaceName NOTIFY activeWorkspaceChanged)
+    Q_PROPERTY(QColor activeWorkspaceAccent READ activeWorkspaceAccent NOTIFY activeWorkspaceChanged)
+    Q_PROPERTY(int workspaceCount READ workspaceCount NOTIFY workspacesChanged)
+    Q_PROPERTY(int activeWorkspaceIndex READ activeWorkspaceIndex NOTIFY activeWorkspaceChanged)
+
+    // Auto-Archive (§4.4)
+    Q_PROPERTY(int lastArchivedCount READ lastArchivedCount NOTIFY archiveNoticeChanged)
+    Q_PROPERTY(int archivedCount READ archivedCount NOTIFY archiveChanged)
+
 public:
+    static constexpr int kMaxStackMembers = 12;
+
     enum Roles {
         TabIdRole = Qt::UserRole + 1,
         TitleRole,
@@ -100,9 +149,12 @@ public:
         IsAudibleRole,
         IsMutedRole,
         RecentlySpawnedRole,
+        IsEssentialRole,
         IsPinnedRole,
+        StackIdRole,
         GroupIdRole,
         WorkspaceIdRole,
+        WorkspaceProfileKeyRole,
     };
     Q_ENUM(Roles)
 
@@ -134,6 +186,13 @@ public:
     int todayCount() const;
     QString todaySortMode() const { return m_todaySortMode; }
     QString currentWorkspaceId() const { return m_currentWorkspaceId; }
+    QString activeWorkspaceId() const { return m_currentWorkspaceId; }
+    QString activeWorkspaceName() const;
+    QColor activeWorkspaceAccent() const;
+    int workspaceCount() const { return static_cast<int>(m_workspaces.size()); }
+    int activeWorkspaceIndex() const;
+    int lastArchivedCount() const { return static_cast<int>(m_lastArchivedIds.size()); }
+    int archivedCount() const { return static_cast<int>(m_archivedTabs.size()); }
 
     Q_INVOKABLE int createTab(
         QString const& url = QString(),
@@ -168,6 +227,53 @@ public:
     Q_INVOKABLE void setTabLoaded(int tabId, bool loaded);
     Q_INVOKABLE bool toggleTabMuted(int tabId);
     Q_INVOKABLE void setTabAudibleForTesting(int tabId, bool audible);
+    Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
+    Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
+    Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
+
+    // Essentials & Stacks (§2.5, §3.1–§3.6)
+    Q_INVOKABLE void setTabEssential(int tabId, bool essential);
+    Q_INVOKABLE QString stackTabs(int targetTabId, int draggedTabId);
+    Q_INVOKABLE bool unstackTab(int tabId);
+    Q_INVOKABLE bool unstackAll(QString const& stackId);
+    Q_INVOKABLE bool renameStack(QString const& stackId, QString const& newName);
+    Q_INVOKABLE bool closeStack(QString const& stackId);
+    Q_INVOKABLE bool activateStack(QString const& stackId);
+    Q_INVOKABLE QVariantList stackMembers(QString const& stackId) const;
+    Q_INVOKABLE bool reorderEssentialSlot(int fromSlotIndex, int toSlotIndex);
+
+    // Drag-and-drop moves & reordering (§3.6)
+    Q_INVOKABLE bool moveTabToPinned(int tabId, int targetIndex = -1);
+    Q_INVOKABLE bool moveTabToToday(int tabId, int targetIndex = -1);
+    Q_INVOKABLE bool moveTabIntoGroup(int tabId, QString const& groupId);
+    Q_INVOKABLE bool reorderTabRelative(int draggedTabId, int targetTabId, bool insertAfter);
+
+    // Workspaces / Spaces (§4.3)
+    Q_INVOKABLE QString createWorkspace(
+        QString const& name,
+        QString const& icon = QString(),
+        QColor const& accent = QColor());
+    Q_INVOKABLE bool updateWorkspace(
+        QString const& id,
+        QString const& name,
+        QString const& icon,
+        QColor const& accent);
+    Q_INVOKABLE bool deleteWorkspace(QString const& id);
+    Q_INVOKABLE bool switchWorkspace(QString const& id);
+    Q_INVOKABLE bool switchWorkspaceByIndex(int index);
+    Q_INVOKABLE void nextWorkspace();
+    Q_INVOKABLE void previousWorkspace();
+    Q_INVOKABLE QString profileKeyForWorkspace(QString const& workspaceId) const;
+
+    // Today Tab Auto-Archive (§4.4)
+    Q_INVOKABLE int runAutoArchivePass(qint64 nowMs = -1);
+    Q_INVOKABLE int undoLastArchive();
+    Q_INVOKABLE int restoreArchivedTab(QString const& archiveId);
+    Q_INVOKABLE bool forgetArchivedTab(QString const& archiveId);
+    Q_INVOKABLE void dismissArchiveNotice();
+    Q_INVOKABLE QVariantList archivedTabs(QString const& filterQuery = QString()) const;
+    Q_INVOKABLE static qint64 archiveThresholdMsForSetting(QString const& archiveAfter);
+    void computeArchiveWarning(TabEntry const& tab, qint64 nowMs, qreal& outFraction, int& outMinutesRemaining) const;
 
     // Tab Group registry (§2.6 & §4.1)
     Q_INVOKABLE QString createGroup(
@@ -204,6 +310,13 @@ public:
     QVector<TabEntry> const& tabs() const { return m_tabs; }
     QVector<TabGroupEntry> const& groups() const { return m_groups; }
     TabGroupEntry const* groupById(QString const& groupId) const;
+    QVector<TabStackEntry> const& stacks() const { return m_stacks; }
+    TabStackEntry const* stackById(QString const& stackId) const;
+    QStringList const& essentialSlots() const { return m_essentialSlots; }
+    QVector<WorkspaceEntry> const& workspaces() const { return m_workspaces; }
+    WorkspaceEntry const* workspaceById(QString const& workspaceId) const;
+    int workspaceTabCount(QString const& workspaceId) const;
+    RavelConfig* effectiveConfig() const;
 
 signals:
     void countChanged();
@@ -211,6 +324,10 @@ signals:
     void activeTabStateChanged();
     void pinnedCollapsedChanged();
     void structureChanged();
+    void activeWorkspaceChanged();
+    void workspacesChanged();
+    void archiveNoticeChanged();
+    void archiveChanged();
     void tabCreated(int tabId, bool activated);
     void tabClosed(int tabId);
     void tabSpawnedInBackground(int tabId);
@@ -222,11 +339,13 @@ private:
         int insertIndex { -1 };
         bool skipStartPage { false };
         bool isPinned { false };
+        bool isEssential { false };
         QString groupId;
         QString workspaceId { QStringLiteral("default") };
         int spawnedFromTabId { -1 };
         bool recentlySpawned { false };
         QString titleOverride;
+        QString faviconOverride;
     };
 
     int createTabInternal(CreateTabOptions const& opts);
@@ -234,23 +353,41 @@ private:
     TabEntry* mutableTabById(int tabId);
     int findGroupIndexById(QString const& groupId) const;
     TabGroupEntry* mutableGroupById(QString const& groupId);
+    int findStackIndexById(QString const& stackId) const;
+    TabStackEntry* mutableStackById(QString const& stackId);
+    int findWorkspaceIndexById(QString const& workspaceId) const;
+    WorkspaceEntry* mutableWorkspaceById(QString const& workspaceId);
     qint64 nextActivationTimestamp();
     void disconnectTabConnections(TabEntry& entry);
     void syncTabFromWebView(int tabId, RavelWebViewItem* view);
     void emitRowDataChanged(int row, QList<int> const& roles);
     int computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QString& outWorkspaceId) const;
+    void removeTabFromStackInternal(int tabId, bool insertBesideInEssentials);
+    void removeEssentialSlotKey(QString const& slotKey);
+    int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
     static QString tidyGroupNameForHost(QString const& normalizedHost);
 
     QVector<TabEntry> m_tabs;
     QVector<TabGroupEntry> m_groups;
+    QVector<TabStackEntry> m_stacks;
+    QStringList m_essentialSlots;
+    QVector<WorkspaceEntry> m_workspaces;
+    QVector<ArchivedTabEntry> m_archivedTabs;
+    QStringList m_lastArchivedIds;
     int m_nextTabId { 1 };
     int m_nextGroupId { 1 };
+    int m_nextStackId { 1 };
+    int m_nextWorkspaceId { 1 };
+    int m_nextArchiveId { 1 };
     int m_activeTabId { -1 };
     qint64 m_lastActivationStamp { 0 };
     bool m_pinnedCollapsed { false };
     QString m_currentWorkspaceId { QStringLiteral("default") };
     QString m_todaySortMode { QStringLiteral("manual") };
     bool m_boundToWebApp { false };
+    QPointer<RavelConfig> m_configOverride;
+    QTimer m_autoArchiveTimer;
+    QTimer m_archiveNoticeTimer;
 };
 
 }

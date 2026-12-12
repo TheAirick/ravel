@@ -1,0 +1,219 @@
+import QtQuick
+import Ravel.Shell
+
+// 3-column global Essentials tile grid (§2.5, §3.1–§3.4, §3.6).
+// Zero height when empty so clean initial sidebar stays unchanged.
+Item {
+    id: gridRoot
+
+    property var tabManager: null
+    property string openStackId: ""
+    property bool pointerOverPopover: false
+    property int draggingSlotIndex: -1
+    property int dropTargetSlotIndex: -1
+
+    readonly property int count: essentialsModel.count
+    readonly property int columns: 3
+    readonly property int rows: count > 0 ? Math.ceil(count / columns) : 0
+    readonly property int tileGap: Theme.tileGap
+    readonly property int tileH: Theme.tileH
+    readonly property int tileW: Math.max(24, Math.floor((width - (columns - 1) * tileGap) / columns))
+    readonly property bool hasOpenMenu: tileContextMenu.visible
+
+    signal openStackPopoverRequested(string stackId, Item anchorTile)
+    signal closeStackPopoverRequested()
+    signal focusWebViewRequested()
+    signal essentialDragStarted(int slotIndex, int tabId, string stackId, bool isStack, string title, string faviconSource, real globalX, real globalY)
+    signal essentialDragMoved(real globalX, real globalY)
+    signal essentialDragEnded(real globalX, real globalY)
+
+    visible: count > 0
+    implicitHeight: count > 0 ? (rows * tileH + Math.max(0, rows - 1) * tileGap) : 0
+
+    function tileAt(idx) {
+        return tileRepeater.itemAt(idx)
+    }
+
+    // Locate slot index and horizontal zone ("left" | "center" | "right") for a point in grid coordinates.
+    function hitTestLocal(localX, localY) {
+        if (count <= 0 || localX < 0 || localY < 0 || localX > width || localY > height)
+            return { slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false }
+
+        var col = Math.floor(localX / (tileW + tileGap))
+        var row = Math.floor(localY / (tileH + tileGap))
+        if (col < 0 || col >= columns || row < 0 || row >= rows)
+            return { slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false }
+
+        var idx = row * columns + col
+        if (idx < 0 || idx >= count)
+            return { slotIndex: -1, zone: "none", tabId: -1, stackId: "", isStack: false }
+
+        var cellX = col * (tileW + tileGap)
+        var relX = (localX - cellX) / Math.max(1, tileW)
+        var zone = "center"
+        if (relX < 0.25)
+            zone = "left"
+        else if (relX > 0.75)
+            zone = "right"
+
+        var modelIdx = essentialsModel.index(idx, 0)
+        return {
+            slotIndex: idx,
+            zone: zone,
+            tabId: Number(essentialsModel.data(modelIdx, EssentialsModel.TabIdRole)),
+            stackId: String(essentialsModel.data(modelIdx, EssentialsModel.StackIdRole) || ""),
+            isStack: Boolean(essentialsModel.data(modelIdx, EssentialsModel.IsStackRole))
+        }
+    }
+
+    function openTileContextMenu(slotTabId, slotStackId, slotIsStack, localX, localY, anchorTile) {
+        var items = []
+        if (slotIsStack) {
+            items.push({ id: "open-stack", label: qsTr("Show stacked tabs") })
+            items.push({ id: "rename-stack", label: qsTr("Rename stack…"), shortcut: "F2" })
+            items.push({ id: "unstack-all", label: qsTr("Unstack all") })
+            items.push({ separator: true })
+            items.push({ id: "close-stack", label: qsTr("Close all tabs in stack"), destructive: true })
+        } else {
+            items.push({ id: "remove-essential", label: qsTr("Remove from Essentials") })
+            items.push({ separator: true })
+            items.push({ id: "close-tab", label: qsTr("Close tab"), destructive: true })
+        }
+        tileContextMenu.targetTabId = slotTabId
+        tileContextMenu.targetStackId = slotStackId
+        tileContextMenu.targetIsStack = slotIsStack
+        tileContextMenu.targetAnchorTile = anchorTile
+        tileContextMenu.menuItems = items
+        tileContextMenu.openAt(anchorTile, localX, localY)
+    }
+
+    EssentialsModel {
+        id: essentialsModel
+        objectName: "essentialsModel"
+        tabManager: gridRoot.tabManager
+    }
+
+    Repeater {
+        id: tileRepeater
+        model: essentialsModel
+
+        delegate: EssentialTile {
+            id: tileDelegate
+            objectName: "essentialTile_" + index
+
+            required property int index
+            required slotId
+            required isStack
+            required stackId
+            required stackName
+            required tabId
+            required title
+            required url
+            required memberCount
+            required favicons
+            required activeFavicon
+            required isActive
+            required paletteMode
+            required fillA
+            required fillB
+            required ringA
+            required ringB
+            required lightSilhouette
+
+            slotIndex: index
+            width: gridRoot.tileW
+            height: gridRoot.tileH
+            x: Math.round((index % gridRoot.columns) * (gridRoot.tileW + gridRoot.tileGap))
+            y: Math.round(Math.floor(index / gridRoot.columns) * (gridRoot.tileH + gridRoot.tileGap))
+
+            stackOpen: isStack && stackId.length > 0 && gridRoot.openStackId === stackId
+            dropTargetActive: gridRoot.dropTargetSlotIndex === index
+            isBeingDragged: gridRoot.draggingSlotIndex === index
+            pointerOverPopover: stackOpen && gridRoot.pointerOverPopover
+
+            Behavior on x {
+                NumberAnimation {
+                    duration: Motion.quick
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+            Behavior on y {
+                NumberAnimation {
+                    duration: Motion.quick
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+
+            onActivateRequested: function(tid, sid, stacked) {
+                if (!gridRoot.tabManager)
+                    return
+                if (stacked && sid.length > 0)
+                    gridRoot.tabManager.activateStack(sid)
+                else
+                    gridRoot.tabManager.activateTab(tid)
+                gridRoot.focusWebViewRequested()
+            }
+
+            onOpenStackRequested: function(sid, anchor) {
+                gridRoot.openStackPopoverRequested(sid, anchor)
+            }
+
+            onCloseStackRequested: gridRoot.closeStackPopoverRequested()
+
+            onContextMenuRequested: function(lx, ly, anchor) {
+                gridRoot.openTileContextMenu(tileDelegate.tabId, tileDelegate.stackId, tileDelegate.isStack, lx, ly, anchor)
+            }
+
+            onDragStarted: function(src, gx, gy) {
+                gridRoot.essentialDragStarted(
+                    tileDelegate.index,
+                    tileDelegate.tabId,
+                    tileDelegate.stackId,
+                    tileDelegate.isStack,
+                    tileDelegate.isStack ? tileDelegate.stackName : tileDelegate.title,
+                    tileDelegate.activeFavicon,
+                    gx,
+                    gy)
+            }
+            onDragMoved: function(gx, gy) {
+                gridRoot.essentialDragMoved(gx, gy)
+            }
+            onDragEnded: function(gx, gy) {
+                gridRoot.essentialDragEnded(gx, gy)
+            }
+        }
+    }
+
+    PopoverCard {
+        id: tileContextMenu
+        objectName: "essentialTileContextMenu"
+        property int targetTabId: -1
+        property string targetStackId: ""
+        property bool targetIsStack: false
+        property Item targetAnchorTile: null
+
+        onMenuItemTriggered: function(actionId) {
+            if (!gridRoot.tabManager)
+                return
+            if (actionId === "open-stack" && targetStackId.length > 0) {
+                gridRoot.openStackPopoverRequested(targetStackId, targetAnchorTile)
+            } else if (actionId === "rename-stack" && targetStackId.length > 0) {
+                gridRoot.openStackPopoverRequested(targetStackId, targetAnchorTile)
+            } else if (actionId === "unstack-all" && targetStackId.length > 0) {
+                if (gridRoot.openStackId === targetStackId)
+                    gridRoot.closeStackPopoverRequested()
+                gridRoot.tabManager.unstackAll(targetStackId)
+            } else if (actionId === "close-stack" && targetStackId.length > 0) {
+                if (gridRoot.openStackId === targetStackId)
+                    gridRoot.closeStackPopoverRequested()
+                gridRoot.tabManager.closeStack(targetStackId)
+            } else if (actionId === "remove-essential" && targetTabId >= 0) {
+                gridRoot.tabManager.setTabEssential(targetTabId, false)
+            } else if (actionId === "close-tab" && targetTabId >= 0) {
+                gridRoot.tabManager.closeTab(targetTabId)
+            }
+        }
+    }
+}

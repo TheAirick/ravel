@@ -54,9 +54,16 @@ QtObject {
     readonly property color accentText: RavelConfig.accentText
     readonly property color danger: RavelConfig.danger
     readonly property color dangerHover: withA(danger, 0.85)
-    readonly property color workspaceAccent: accent
+    property color workspaceAccent: accent
+    Behavior on workspaceAccent {
+        ColorAnimation {
+            duration: Motion.base
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeInOutCurve
+        }
+    }
     readonly property color workspaceTint: withA(workspaceAccent, glassOn ? RavelConfig.workspaceTintAlpha : (RavelConfig.workspaceTintAlpha * 0.75))
-    readonly property color focusRing: withA(accent, 0.65)
+    readonly property color focusRing: withA(workspaceAccent, 0.65)
     readonly property color resizeGrip: inkA(0.25)
 
     // ---- typography (§0.2 & §2.12) ----

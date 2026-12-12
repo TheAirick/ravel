@@ -1,11 +1,13 @@
 #include "model/TabManager.h"
 
+#include "config/RavelConfig.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
 
 #include <LibWebView/Application.h>
 
+#include <QDate>
 #include <QDateTime>
 #include <QHash>
 #include <QMetaObject>
@@ -15,16 +17,58 @@
 #include <QVariantMap>
 
 #include <algorithm>
+#include <cmath>
 
 namespace Ravel {
+
+namespace {
+
+constexpr qint64 kHourMs = 3600LL * 1000LL;
+constexpr qint64 kDayMs = 24LL * kHourMs;
+constexpr qint64 kArchiveRetentionMs = 30LL * kDayMs;
+constexpr int kAutoArchivePollIntervalMs = 5 * 60 * 1000;
+constexpr int kArchiveNoticeDurationMs = 10 * 1000;
+
+QString essential_tab_slot_key(int tabId)
+{
+    return QStringLiteral("tab:%1").arg(tabId);
+}
+
+QString essential_stack_slot_key(QString const& stackId)
+{
+    return QStringLiteral("stack:%1").arg(stackId);
+}
+
+}
 
 TabManager::TabManager(QObject* parent)
     : QAbstractListModel(parent)
 {
+    WorkspaceEntry defaultSpace;
+    defaultSpace.id = QStringLiteral("default");
+    defaultSpace.name = QStringLiteral("Personal");
+    defaultSpace.icon.clear();
+    defaultSpace.accent = QColor();
+    defaultSpace.lastActiveTabId = -1;
+    defaultSpace.profileKey = QStringLiteral("space-default");
+    m_workspaces.append(defaultSpace);
+    m_currentWorkspaceId = defaultSpace.id;
+
+    m_archiveNoticeTimer.setSingleShot(true);
+    m_archiveNoticeTimer.setInterval(kArchiveNoticeDurationMs);
+    connect(&m_archiveNoticeTimer, &QTimer::timeout, this, &TabManager::dismissArchiveNotice);
+
+    m_autoArchiveTimer.setInterval(kAutoArchivePollIntervalMs);
+    connect(&m_autoArchiveTimer, &QTimer::timeout, this, [this]() {
+        runAutoArchivePass();
+        emit structureChanged();
+    });
 }
 
 TabManager::~TabManager()
 {
+    m_autoArchiveTimer.stop();
+    m_archiveNoticeTimer.stop();
     if (m_boundToWebApp) {
         RavelWebViewItem::setNewWebViewCallback({});
         if (WebView::Application::is_initialized())
@@ -32,6 +76,18 @@ TabManager::~TabManager()
     }
     for (auto& tab : m_tabs)
         disconnectTabConnections(tab);
+}
+
+RavelConfig* TabManager::effectiveConfig() const
+{
+    return m_configOverride ? m_configOverride.data() : RavelConfig::instance();
+}
+
+void TabManager::setConfigForTesting(RavelConfig* cfg)
+{
+    m_configOverride = cfg;
+    emit activeWorkspaceChanged();
+    emit structureChanged();
 }
 
 int TabManager::rowCount(QModelIndex const& parent) const
@@ -82,12 +138,18 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.isMuted;
     case RecentlySpawnedRole:
         return tab.recentlySpawned;
+    case IsEssentialRole:
+        return tab.isEssential;
     case IsPinnedRole:
         return tab.isPinned;
+    case StackIdRole:
+        return tab.stackId;
     case GroupIdRole:
         return tab.groupId;
     case WorkspaceIdRole:
         return tab.workspaceId;
+    case WorkspaceProfileKeyRole:
+        return profileKeyForWorkspace(tab.workspaceId);
     default:
         return {};
     }
@@ -113,9 +175,12 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { IsAudibleRole, QByteArrayLiteral("isAudible") },
         { IsMutedRole, QByteArrayLiteral("isMuted") },
         { RecentlySpawnedRole, QByteArrayLiteral("recentlySpawned") },
+        { IsEssentialRole, QByteArrayLiteral("isEssential") },
         { IsPinnedRole, QByteArrayLiteral("isPinned") },
+        { StackIdRole, QByteArrayLiteral("stackId") },
         { GroupIdRole, QByteArrayLiteral("groupId") },
         { WorkspaceIdRole, QByteArrayLiteral("workspaceId") },
+        { WorkspaceProfileKeyRole, QByteArrayLiteral("workspaceProfileKey") },
     };
 }
 
@@ -155,6 +220,62 @@ TabGroupEntry const* TabManager::groupById(QString const& groupId) const
 {
     int const idx = findGroupIndexById(groupId);
     return idx >= 0 ? &m_groups.at(idx) : nullptr;
+}
+
+int TabManager::findStackIndexById(QString const& stackId) const
+{
+    if (stackId.isEmpty())
+        return -1;
+    for (int i = 0; i < m_stacks.size(); ++i) {
+        if (m_stacks.at(i).id == stackId)
+            return i;
+    }
+    return -1;
+}
+
+TabStackEntry* TabManager::mutableStackById(QString const& stackId)
+{
+    int const idx = findStackIndexById(stackId);
+    return idx >= 0 ? &m_stacks[idx] : nullptr;
+}
+
+TabStackEntry const* TabManager::stackById(QString const& stackId) const
+{
+    int const idx = findStackIndexById(stackId);
+    return idx >= 0 ? &m_stacks.at(idx) : nullptr;
+}
+
+int TabManager::findWorkspaceIndexById(QString const& workspaceId) const
+{
+    if (workspaceId.isEmpty())
+        return -1;
+    for (int i = 0; i < m_workspaces.size(); ++i) {
+        if (m_workspaces.at(i).id == workspaceId)
+            return i;
+    }
+    return -1;
+}
+
+WorkspaceEntry* TabManager::mutableWorkspaceById(QString const& workspaceId)
+{
+    int const idx = findWorkspaceIndexById(workspaceId);
+    return idx >= 0 ? &m_workspaces[idx] : nullptr;
+}
+
+WorkspaceEntry const* TabManager::workspaceById(QString const& workspaceId) const
+{
+    int const idx = findWorkspaceIndexById(workspaceId);
+    return idx >= 0 ? &m_workspaces.at(idx) : nullptr;
+}
+
+int TabManager::workspaceTabCount(QString const& workspaceId) const
+{
+    int count = 0;
+    for (auto const& tab : m_tabs) {
+        if (!tab.isEssential && tab.workspaceId == workspaceId)
+            ++count;
+    }
+    return count;
 }
 
 qint64 TabManager::nextActivationTimestamp()
@@ -247,6 +368,33 @@ RavelWebViewItem* TabManager::activeWebView() const
     return tab ? tab->webView.data() : nullptr;
 }
 
+QString TabManager::activeWorkspaceName() const
+{
+    auto const* ws = workspaceById(m_currentWorkspaceId);
+    return ws ? ws->name : QStringLiteral("Personal");
+}
+
+QColor TabManager::activeWorkspaceAccent() const
+{
+    auto const* ws = workspaceById(m_currentWorkspaceId);
+    if (ws && ws->accent.isValid() && ws->accent.alpha() > 0)
+        return ws->accent;
+    auto* cfg = effectiveConfig();
+    return cfg ? cfg->accent() : QColor(QStringLiteral("#7AA2F7"));
+}
+
+int TabManager::activeWorkspaceIndex() const
+{
+    return findWorkspaceIndexById(m_currentWorkspaceId);
+}
+
+QString TabManager::profileKeyForWorkspace(QString const& workspaceId) const
+{
+    if (auto const* ws = workspaceById(workspaceId); ws && !ws->profileKey.isEmpty())
+        return ws->profileKey;
+    return QStringLiteral("space-default");
+}
+
 void TabManager::setPinnedCollapsed(bool collapsed)
 {
     if (m_pinnedCollapsed == collapsed)
@@ -265,7 +413,7 @@ int TabManager::pinnedCount() const
 {
     int count = 0;
     for (auto const& tab : m_tabs) {
-        if (tab.workspaceId == m_currentWorkspaceId && tab.isPinned)
+        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && tab.isPinned)
             ++count;
     }
     return count;
@@ -275,7 +423,7 @@ int TabManager::todayCount() const
 {
     int count = 0;
     for (auto const& tab : m_tabs) {
-        if (tab.workspaceId == m_currentWorkspaceId && !tab.isPinned)
+        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned)
             ++count;
     }
     return count;
@@ -301,15 +449,19 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
         if (entry.title.isEmpty())
             entry.title = QStringLiteral("New Tab");
     }
+    if (!opts.faviconOverride.isEmpty())
+        entry.faviconSource = opts.faviconOverride;
     entry.skipStartPage = opts.skipStartPage;
     entry.isActive = shouldActivate;
     entry.isLoaded = true;
-    entry.isPinned = opts.isPinned;
-    entry.groupId = opts.groupId;
+    entry.isEssential = opts.isEssential;
+    entry.isPinned = opts.isEssential ? false : opts.isPinned;
+    entry.groupId = opts.isEssential ? QString() : opts.groupId;
     entry.workspaceId = opts.workspaceId.isEmpty() ? m_currentWorkspaceId : opts.workspaceId;
     entry.spawnedFromTabId = opts.spawnedFromTabId;
     entry.recentlySpawned = opts.recentlySpawned && !shouldActivate;
     entry.lastActivatedMs = nextActivationTimestamp();
+    entry.lastActiveMs = QDateTime::currentMSecsSinceEpoch();
 
     if (shouldActivate && prevActiveRow >= 0) {
         m_tabs[prevActiveRow].isActive = false;
@@ -320,14 +472,22 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     m_tabs.insert(row, entry);
     endInsertRows();
 
+    if (entry.isEssential)
+        m_essentialSlots.append(essential_tab_slot_key(entry.id));
+
     emit countChanged();
 
     if (shouldActivate) {
         m_activeTabId = entry.id;
+        if (!entry.isEssential) {
+            if (auto* ws = mutableWorkspaceById(entry.workspaceId))
+                ws->lastActiveTabId = entry.id;
+        }
         emit activeTabChanged();
         emit activeTabStateChanged();
     }
 
+    emit workspacesChanged();
     emit structureChanged();
     emit tabCreated(entry.id, shouldActivate);
 
@@ -371,17 +531,17 @@ int TabManager::computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QS
         return static_cast<int>(m_tabs.size());
 
     TabEntry const& source = m_tabs.at(sourceIdx);
-    outWorkspaceId = source.workspaceId;
+    outWorkspaceId = source.isEssential ? m_currentWorkspaceId : source.workspaceId;
 
-    // Spec §4.2: if the source is Pinned, new tabs go to the top of Today (after pinned tabs)
-    // and do NOT inherit the pinned folder. Preserve Firefox reading order (A, B, C) when
-    // middle-clicking multiple links in a row from the same Pinned tab.
-    if (source.isPinned) {
+    // Spec §4.2: if the source is Pinned or Essential, new tabs go to the top of Today
+    // and do NOT inherit a pinned folder. Preserve Firefox reading order (A, B, C).
+    if (source.isPinned || source.isEssential) {
         int insertAt = 0;
-        while (insertAt < m_tabs.size() && m_tabs.at(insertAt).isPinned)
+        while (insertAt < m_tabs.size() && (m_tabs.at(insertAt).isPinned || m_tabs.at(insertAt).isEssential))
             ++insertAt;
         while (insertAt < m_tabs.size()
                && !m_tabs.at(insertAt).isPinned
+               && !m_tabs.at(insertAt).isEssential
                && m_tabs.at(insertAt).groupId.isEmpty()
                && m_tabs.at(insertAt).spawnedFromTabId == sourceTabId) {
             ++insertAt;
@@ -396,6 +556,7 @@ int TabManager::computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QS
     while (insertAt < m_tabs.size()
            && m_tabs.at(insertAt).spawnedFromTabId == sourceTabId
            && !m_tabs.at(insertAt).isPinned
+           && !m_tabs.at(insertAt).isEssential
            && m_tabs.at(insertAt).groupId == source.groupId) {
         ++insertAt;
     }
@@ -418,6 +579,7 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     opts.insertIndex = insertIdx;
     opts.skipStartPage = skipStartPage;
     opts.isPinned = false;
+    opts.isEssential = false;
     opts.groupId = groupId;
     opts.workspaceId = workspaceId;
     opts.spawnedFromTabId = spawnedFrom;
@@ -431,7 +593,6 @@ int TabManager::createTabInGroup(QString const& groupId, QString const& url, boo
     if (!group)
         return createTab(url, activate);
 
-    // Insert after the last existing member of this group (if any), else at end.
     int insertIdx = -1;
     for (int i = 0; i < m_tabs.size(); ++i) {
         if (m_tabs.at(i).groupId == groupId)
@@ -460,9 +621,11 @@ int TabManager::duplicateTab(int tabId)
     opts.activate = true;
     opts.insertIndex = sourceIdx + 1;
     opts.isPinned = source.isPinned;
+    opts.isEssential = false;
     opts.groupId = source.groupId;
-    opts.workspaceId = source.workspaceId;
+    opts.workspaceId = source.isEssential ? m_currentWorkspaceId : source.workspaceId;
     opts.titleOverride = source.title;
+    opts.faviconOverride = source.faviconSource;
     return createTabInternal(opts);
 }
 
@@ -471,8 +634,18 @@ bool TabManager::activateTab(int tabId)
     int const targetRow = findIndexById(tabId);
     if (targetRow < 0)
         return false;
+
+    // §4.4: Auto-archive notice disappears on next tab activation.
+    if (!m_lastArchivedIds.isEmpty())
+        dismissArchiveNotice();
+
     if (m_activeTabId == tabId) {
         m_tabs[targetRow].lastActivatedMs = nextActivationTimestamp();
+        m_tabs[targetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
+        if (!m_tabs[targetRow].stackId.isEmpty()) {
+            if (auto* st = mutableStackById(m_tabs[targetRow].stackId))
+                st->mruTabId = tabId;
+        }
         return true;
     }
 
@@ -485,7 +658,19 @@ bool TabManager::activateTab(int tabId)
     m_tabs[targetRow].isActive = true;
     m_tabs[targetRow].isLoaded = true;
     m_tabs[targetRow].lastActivatedMs = nextActivationTimestamp();
+    m_tabs[targetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     m_activeTabId = tabId;
+
+    if (!m_tabs[targetRow].stackId.isEmpty()) {
+        if (auto* st = mutableStackById(m_tabs[targetRow].stackId))
+            st->mruTabId = tabId;
+    }
+
+    if (!m_tabs[targetRow].isEssential) {
+        if (auto* ws = mutableWorkspaceById(m_tabs[targetRow].workspaceId))
+            ws->lastActiveTabId = tabId;
+    }
+
     emitRowDataChanged(targetRow, { IsActiveRole, IsLoadedRole });
 
     emit activeTabChanged();
@@ -501,6 +686,90 @@ bool TabManager::activateTabAt(int index)
     return activateTab(m_tabs.at(index).id);
 }
 
+void TabManager::removeEssentialSlotKey(QString const& slotKey)
+{
+    m_essentialSlots.removeAll(slotKey);
+}
+
+void TabManager::removeTabFromStackInternal(int tabId, bool insertBesideInEssentials)
+{
+    int const tabRow = findIndexById(tabId);
+    if (tabRow < 0)
+        return;
+
+    QString const stackId = m_tabs.at(tabRow).stackId;
+    if (stackId.isEmpty())
+        return;
+
+    int const stackIdx = findStackIndexById(stackId);
+    m_tabs[tabRow].stackId.clear();
+    emitRowDataChanged(tabRow, { StackIdRole });
+
+    if (stackIdx < 0)
+        return;
+
+    TabStackEntry& stack = m_stacks[stackIdx];
+    bool const isEssentialStack = stack.isEssential;
+    stack.memberTabIds.removeAll(tabId);
+
+    QString const stackSlotKey = essential_stack_slot_key(stackId);
+    int const slotIdx = isEssentialStack ? m_essentialSlots.indexOf(stackSlotKey) : -1;
+
+    if (isEssentialStack && insertBesideInEssentials) {
+        QString const tabSlotKey = essential_tab_slot_key(tabId);
+        m_essentialSlots.removeAll(tabSlotKey);
+        if (slotIdx >= 0)
+            m_essentialSlots.insert(slotIdx + 1, tabSlotKey);
+        else
+            m_essentialSlots.append(tabSlotKey);
+    }
+
+    if (stack.memberTabIds.size() <= 1) {
+        int const remainingId = stack.memberTabIds.isEmpty() ? -1 : stack.memberTabIds.first();
+        if (remainingId >= 0) {
+            int const remRow = findIndexById(remainingId);
+            if (remRow >= 0) {
+                m_tabs[remRow].stackId.clear();
+                emitRowDataChanged(remRow, { StackIdRole });
+            }
+            if (isEssentialStack) {
+                QString const remKey = essential_tab_slot_key(remainingId);
+                int const curStackSlot = m_essentialSlots.indexOf(stackSlotKey);
+                if (curStackSlot >= 0)
+                    m_essentialSlots[curStackSlot] = remKey;
+                else if (!m_essentialSlots.contains(remKey))
+                    m_essentialSlots.append(remKey);
+            }
+        } else if (isEssentialStack) {
+            m_essentialSlots.removeAll(stackSlotKey);
+        }
+        m_stacks.remove(stackIdx);
+        return;
+    }
+
+    if (stack.mruTabId == tabId)
+        stack.mruTabId = stack.memberTabIds.first();
+}
+
+int TabManager::pickFallbackTabIdForWorkspace(QString const& workspaceId) const
+{
+    if (auto const* ws = workspaceById(workspaceId)) {
+        if (ws->lastActiveTabId >= 0) {
+            if (auto const* t = tabById(ws->lastActiveTabId); t && !t->isEssential && t->workspaceId == workspaceId)
+                return t->id;
+        }
+    }
+    for (auto const& tab : m_tabs) {
+        if (!tab.isEssential && tab.workspaceId == workspaceId)
+            return tab.id;
+    }
+    for (auto const& tab : m_tabs) {
+        if (tab.isEssential)
+            return tab.id;
+    }
+    return m_tabs.isEmpty() ? -1 : m_tabs.first().id;
+}
+
 bool TabManager::closeTab(int tabId)
 {
     int const row = findIndexById(tabId);
@@ -508,16 +777,35 @@ bool TabManager::closeTab(int tabId)
         return false;
 
     bool const wasActive = (m_activeTabId == tabId);
-    disconnectTabConnections(m_tabs[row]);
-    if (m_tabs[row].webView)
-        m_tabs[row].webView->shutdown();
+    bool const wasEssential = m_tabs.at(row).isEssential;
+    QString const tabWorkspace = m_tabs.at(row).workspaceId;
 
-    beginRemoveRows(QModelIndex(), row, row);
-    m_tabs.remove(row);
+    if (!m_tabs.at(row).stackId.isEmpty())
+        removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+    else if (wasEssential)
+        removeEssentialSlotKey(essential_tab_slot_key(tabId));
+
+    // Re-fetch row after stack cleanup (indices haven't changed, but stay defensive).
+    int const removeRow = findIndexById(tabId);
+    if (removeRow < 0)
+        return false;
+
+    disconnectTabConnections(m_tabs[removeRow]);
+    if (m_tabs[removeRow].webView)
+        m_tabs[removeRow].webView->shutdown();
+
+    beginRemoveRows(QModelIndex(), removeRow, removeRow);
+    m_tabs.remove(removeRow);
     endRemoveRows();
+
+    for (auto& ws : m_workspaces) {
+        if (ws.lastActiveTabId == tabId)
+            ws.lastActiveTabId = -1;
+    }
 
     emit countChanged();
     emit tabClosed(tabId);
+    emit workspacesChanged();
 
     if (m_tabs.isEmpty()) {
         m_activeTabId = -1;
@@ -527,9 +815,30 @@ bool TabManager::closeTab(int tabId)
     }
 
     if (wasActive) {
-        int const nextRow = std::min(row, static_cast<int>(m_tabs.size()) - 1);
+        // Prefer an adjacent tab in the same workspace; fallback to any remaining tab.
+        int nextTabId = -1;
+        if (!wasEssential) {
+            for (int i = removeRow; i < m_tabs.size(); ++i) {
+                if (!m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == tabWorkspace) {
+                    nextTabId = m_tabs.at(i).id;
+                    break;
+                }
+            }
+            if (nextTabId < 0) {
+                for (int i = std::min(removeRow - 1, static_cast<int>(m_tabs.size()) - 1); i >= 0; --i) {
+                    if (!m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == tabWorkspace) {
+                        nextTabId = m_tabs.at(i).id;
+                        break;
+                    }
+                }
+            }
+        }
+        if (nextTabId < 0) {
+            int const nextRow = std::min(removeRow, static_cast<int>(m_tabs.size()) - 1);
+            nextTabId = m_tabs.at(nextRow).id;
+        }
         m_activeTabId = -1;
-        activateTab(m_tabs.at(nextRow).id);
+        activateTab(nextTabId);
     } else {
         emit structureChanged();
     }
@@ -569,7 +878,6 @@ void TabManager::navigateActive(QString const& rawUrl)
         view->loadUrl(trimmed);
         return;
     }
-    // Headless/model-only fallback when no QML RavelWebViewItem is attached yet.
     int const row = activeIndex();
     if (row >= 0) {
         m_tabs[row].url = trimmed;
@@ -616,12 +924,35 @@ void TabManager::stop()
 void TabManager::setTabPinned(int tabId, bool pinned)
 {
     int const row = findIndexById(tabId);
-    if (row < 0 || m_tabs[row].isPinned == pinned)
+    if (row < 0)
         return;
+
+    if (m_tabs.at(row).isEssential) {
+        // Demote from Essential to Pinned or Today in current workspace.
+        if (!m_tabs.at(row).stackId.isEmpty())
+            removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+        else
+            removeEssentialSlotKey(essential_tab_slot_key(tabId));
+        m_tabs[row].isEssential = false;
+        m_tabs[row].workspaceId = m_currentWorkspaceId;
+        m_tabs[row].isPinned = pinned;
+        m_tabs[row].groupId.clear();
+        emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, WorkspaceIdRole, WorkspaceProfileKeyRole, GroupIdRole, StackIdRole });
+        emit workspacesChanged();
+        emit structureChanged();
+        return;
+    }
+
+    if (m_tabs[row].isPinned == pinned)
+        return;
+
+    // Unstack if unpinning a member of a Pinned stack (Today tabs never stack).
+    if (!pinned && !m_tabs[row].stackId.isEmpty())
+        removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+
     m_tabs[row].isPinned = pinned;
 
     QList<int> changedRoles { IsPinnedRole };
-    // Clear group assignment if the tab's current registered group belongs to the opposite section.
     if (!m_tabs[row].groupId.isEmpty()) {
         if (auto const* grp = groupById(m_tabs[row].groupId); grp && grp->isPinned != pinned) {
             m_tabs[row].groupId.clear();
@@ -638,16 +969,35 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
     if (row < 0)
         return;
 
-    bool nextPinned = m_tabs[row].isPinned;
-    if (auto const* grp = groupById(groupId))
-        nextPinned = grp->isPinned;
+    if (m_tabs.at(row).isEssential && !groupId.isEmpty()) {
+        if (!m_tabs.at(row).stackId.isEmpty())
+            removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+        else
+            removeEssentialSlotKey(essential_tab_slot_key(tabId));
+        m_tabs[row].isEssential = false;
+    }
 
-    if (m_tabs[row].groupId == groupId && m_tabs[row].isPinned == nextPinned)
+    bool nextPinned = m_tabs[row].isPinned;
+    QString nextWorkspace = m_tabs[row].workspaceId;
+    if (auto const* grp = groupById(groupId)) {
+        nextPinned = grp->isPinned;
+        nextWorkspace = grp->workspaceId;
+    }
+
+    if (!nextPinned && !m_tabs[row].stackId.isEmpty())
+        removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+
+    if (m_tabs[row].groupId == groupId
+        && m_tabs[row].isPinned == nextPinned
+        && m_tabs[row].workspaceId == nextWorkspace) {
         return;
+    }
 
     m_tabs[row].groupId = groupId;
     m_tabs[row].isPinned = nextPinned;
-    emitRowDataChanged(row, { GroupIdRole, IsPinnedRole });
+    m_tabs[row].workspaceId = nextWorkspace;
+    emitRowDataChanged(row, { GroupIdRole, IsPinnedRole, IsEssentialRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+    emit workspacesChanged();
     emit structureChanged();
 }
 
@@ -684,6 +1034,1003 @@ void TabManager::setTabAudibleForTesting(int tabId, bool audible)
     emitRowDataChanged(row, { IsAudibleRole });
     emit structureChanged();
 }
+
+void TabManager::setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    m_tabs[row].faviconSource = faviconSource;
+    m_tabs[row].themeColor = themeColor;
+    emitRowDataChanged(row, { FaviconSourceRole, ThemeColorRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+}
+
+void TabManager::setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    m_tabs[row].lastActiveMs = lastActiveMs;
+    emit structureChanged();
+}
+
+// ============================================================================
+// Essentials & Stacks (§2.5, §3.1–§3.6)
+// ============================================================================
+
+void TabManager::setTabEssential(int tabId, bool essential)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs.at(row).isEssential == essential)
+        return;
+
+    if (essential) {
+        if (!m_tabs.at(row).stackId.isEmpty())
+            removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+        m_tabs[row].isEssential = true;
+        m_tabs[row].isPinned = false;
+        m_tabs[row].groupId.clear();
+        m_tabs[row].stackId.clear();
+        QString const slotKey = essential_tab_slot_key(tabId);
+        if (!m_essentialSlots.contains(slotKey))
+            m_essentialSlots.append(slotKey);
+    } else {
+        if (!m_tabs.at(row).stackId.isEmpty())
+            removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+        else
+            removeEssentialSlotKey(essential_tab_slot_key(tabId));
+        m_tabs[row].isEssential = false;
+        m_tabs[row].isPinned = false;
+        m_tabs[row].groupId.clear();
+        m_tabs[row].stackId.clear();
+        m_tabs[row].workspaceId = m_currentWorkspaceId;
+    }
+
+    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+    emit workspacesChanged();
+    emit structureChanged();
+}
+
+QString TabManager::stackTabs(int targetTabId, int draggedTabId)
+{
+    if (targetTabId == draggedTabId)
+        return {};
+
+    int const targetRow = findIndexById(targetTabId);
+    int const draggedRow = findIndexById(draggedTabId);
+    if (targetRow < 0 || draggedRow < 0)
+        return {};
+
+    TabEntry const& target = m_tabs.at(targetRow);
+    TabEntry const& dragged = m_tabs.at(draggedRow);
+
+    bool const bothEssential = target.isEssential && dragged.isEssential;
+    bool const bothPinnedSameSpace = !target.isEssential && !dragged.isEssential
+        && target.isPinned && dragged.isPinned
+        && target.workspaceId == dragged.workspaceId;
+
+    if (!bothEssential && !bothPinnedSameSpace)
+        return {};
+
+    if (!target.stackId.isEmpty() && target.stackId == dragged.stackId)
+        return target.stackId;
+
+    // Collect members being dragged (stacks never nest: merging stacks flattens into one).
+    QVector<int> incomingIds;
+    QString const oldDraggedStackId = dragged.stackId;
+    if (!oldDraggedStackId.isEmpty()) {
+        if (auto const* dragStack = stackById(oldDraggedStackId))
+            incomingIds = dragStack->memberTabIds;
+    }
+    if (incomingIds.isEmpty())
+        incomingIds.append(draggedTabId);
+
+    QString const existingTargetStackId = target.stackId;
+    int existingCount = 1;
+    if (!existingTargetStackId.isEmpty()) {
+        if (auto const* targetStack = stackById(existingTargetStackId))
+            existingCount = static_cast<int>(targetStack->memberTabIds.size());
+    }
+
+    if (existingCount + static_cast<int>(incomingIds.size()) > kMaxStackMembers)
+        return {};
+
+    // Detach dragged stack (if any) and clean its slot entry.
+    if (!oldDraggedStackId.isEmpty()) {
+        if (bothEssential)
+            removeEssentialSlotKey(essential_stack_slot_key(oldDraggedStackId));
+        int const oldIdx = findStackIndexById(oldDraggedStackId);
+        if (oldIdx >= 0)
+            m_stacks.remove(oldIdx);
+    } else if (bothEssential) {
+        removeEssentialSlotKey(essential_tab_slot_key(draggedTabId));
+    }
+
+    QString resultStackId;
+    QString const targetGroupId = bothPinnedSameSpace ? target.groupId : QString();
+
+    if (!existingTargetStackId.isEmpty()) {
+        auto* targetStack = mutableStackById(existingTargetStackId);
+        if (!targetStack)
+            return {};
+        resultStackId = targetStack->id;
+        for (int memberId : incomingIds) {
+            if (!targetStack->memberTabIds.contains(memberId))
+                targetStack->memberTabIds.append(memberId);
+            if (int const mRow = findIndexById(memberId); mRow >= 0) {
+                m_tabs[mRow].stackId = resultStackId;
+                if (bothPinnedSameSpace)
+                    m_tabs[mRow].groupId = targetGroupId;
+                emitRowDataChanged(mRow, { StackIdRole, GroupIdRole });
+            }
+            if (memberId == m_activeTabId)
+                targetStack->mruTabId = m_activeTabId;
+        }
+    } else {
+        TabStackEntry newStack;
+        newStack.id = QStringLiteral("stack-%1").arg(m_nextStackId++);
+        newStack.name = QStringLiteral("Stack");
+        newStack.isEssential = bothEssential;
+        newStack.workspaceId = bothEssential ? QString() : target.workspaceId;
+        newStack.memberTabIds.append(targetTabId);
+        for (int memberId : incomingIds) {
+            if (!newStack.memberTabIds.contains(memberId))
+                newStack.memberTabIds.append(memberId);
+        }
+        newStack.mruTabId = newStack.memberTabIds.contains(m_activeTabId) ? m_activeTabId : targetTabId;
+        resultStackId = newStack.id;
+        m_stacks.append(newStack);
+
+        if (bothEssential) {
+            QString const oldTargetSlot = essential_tab_slot_key(targetTabId);
+            QString const newStackSlot = essential_stack_slot_key(resultStackId);
+            int const slotIdx = m_essentialSlots.indexOf(oldTargetSlot);
+            if (slotIdx >= 0)
+                m_essentialSlots[slotIdx] = newStackSlot;
+            else
+                m_essentialSlots.append(newStackSlot);
+        }
+
+        for (int memberId : newStack.memberTabIds) {
+            if (int const mRow = findIndexById(memberId); mRow >= 0) {
+                m_tabs[mRow].stackId = resultStackId;
+                if (bothPinnedSameSpace)
+                    m_tabs[mRow].groupId = targetGroupId;
+                emitRowDataChanged(mRow, { StackIdRole, GroupIdRole });
+            }
+        }
+    }
+
+    emit structureChanged();
+    return resultStackId;
+}
+
+bool TabManager::unstackTab(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs.at(row).stackId.isEmpty())
+        return false;
+
+    bool const isPinned = m_tabs.at(row).isPinned && !m_tabs.at(row).isEssential;
+    QString const stackId = m_tabs.at(row).stackId;
+
+    // For Pinned stacks, note the position after the last member so the unstacked tab sits beside the stack.
+    int lastStackMemberRow = -1;
+    if (isPinned) {
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            if (m_tabs.at(i).stackId == stackId && m_tabs.at(i).id != tabId)
+                lastStackMemberRow = i;
+        }
+    }
+
+    removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/true);
+
+    if (isPinned && lastStackMemberRow >= 0) {
+        int const curRow = findIndexById(tabId);
+        int targetRow = lastStackMemberRow;
+        if (curRow >= 0 && curRow > lastStackMemberRow)
+            targetRow = lastStackMemberRow + 1;
+        if (curRow >= 0 && curRow != targetRow && targetRow >= 0 && targetRow < m_tabs.size()) {
+            int const destRow = (curRow < targetRow) ? (targetRow + 1) : targetRow;
+            beginMoveRows(QModelIndex(), curRow, curRow, QModelIndex(), destRow);
+            m_tabs.move(curRow, targetRow);
+            endMoveRows();
+        }
+    }
+
+    emit structureChanged();
+    return true;
+}
+
+bool TabManager::unstackAll(QString const& stackId)
+{
+    int const stackIdx = findStackIndexById(stackId);
+    if (stackIdx < 0)
+        return false;
+
+    TabStackEntry const stack = m_stacks.at(stackIdx);
+    m_stacks.remove(stackIdx);
+
+    if (stack.isEssential) {
+        QString const stackSlotKey = essential_stack_slot_key(stackId);
+        int const slotIdx = m_essentialSlots.indexOf(stackSlotKey);
+        if (slotIdx >= 0) {
+            m_essentialSlots.removeAt(slotIdx);
+            int insertAt = slotIdx;
+            for (int memberId : stack.memberTabIds) {
+                QString const tabKey = essential_tab_slot_key(memberId);
+                m_essentialSlots.removeAll(tabKey);
+                m_essentialSlots.insert(insertAt++, tabKey);
+            }
+        } else {
+            for (int memberId : stack.memberTabIds) {
+                QString const tabKey = essential_tab_slot_key(memberId);
+                if (!m_essentialSlots.contains(tabKey))
+                    m_essentialSlots.append(tabKey);
+            }
+        }
+    }
+
+    for (int memberId : stack.memberTabIds) {
+        if (int const mRow = findIndexById(memberId); mRow >= 0) {
+            m_tabs[mRow].stackId.clear();
+            emitRowDataChanged(mRow, { StackIdRole });
+        }
+    }
+
+    emit structureChanged();
+    return true;
+}
+
+bool TabManager::renameStack(QString const& stackId, QString const& newName)
+{
+    QString const trimmed = newName.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    auto* st = mutableStackById(stackId);
+    if (!st)
+        return false;
+    if (st->name == trimmed)
+        return true;
+    st->name = trimmed;
+    emit structureChanged();
+    return true;
+}
+
+bool TabManager::closeStack(QString const& stackId)
+{
+    int const stackIdx = findStackIndexById(stackId);
+    if (stackIdx < 0)
+        return false;
+
+    TabStackEntry const stack = m_stacks.at(stackIdx);
+    m_stacks.remove(stackIdx);
+    if (stack.isEssential)
+        removeEssentialSlotKey(essential_stack_slot_key(stackId));
+
+    QSet<int> memberSet(stack.memberTabIds.begin(), stack.memberTabIds.end());
+    QVector<int> memberRows;
+    bool closedActive = false;
+    int firstClosedRow = -1;
+
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        if (memberSet.contains(m_tabs.at(i).id)) {
+            if (firstClosedRow < 0)
+                firstClosedRow = i;
+            if (m_tabs.at(i).id == m_activeTabId)
+                closedActive = true;
+            memberRows.append(i);
+        }
+    }
+
+    for (int idx = static_cast<int>(memberRows.size()) - 1; idx >= 0; --idx) {
+        int const row = memberRows.at(idx);
+        int const tabId = m_tabs.at(row).id;
+        disconnectTabConnections(m_tabs[row]);
+        if (m_tabs[row].webView)
+            m_tabs[row].webView->shutdown();
+
+        beginRemoveRows(QModelIndex(), row, row);
+        m_tabs.remove(row);
+        endRemoveRows();
+        emit tabClosed(tabId);
+    }
+
+    for (auto& ws : m_workspaces) {
+        if (memberSet.contains(ws.lastActiveTabId))
+            ws.lastActiveTabId = -1;
+    }
+
+    if (!memberRows.isEmpty())
+        emit countChanged();
+    emit workspacesChanged();
+
+    if (m_tabs.isEmpty()) {
+        m_activeTabId = -1;
+        createTab(QString(), true);
+        return true;
+    }
+
+    if (closedActive) {
+        int const fallbackId = pickFallbackTabIdForWorkspace(m_currentWorkspaceId);
+        m_activeTabId = -1;
+        if (fallbackId >= 0) {
+            activateTab(fallbackId);
+        } else {
+            int const nextRow = std::clamp(firstClosedRow, 0, static_cast<int>(m_tabs.size()) - 1);
+            activateTab(m_tabs.at(nextRow).id);
+        }
+    } else {
+        emit structureChanged();
+    }
+
+    return true;
+}
+
+bool TabManager::activateStack(QString const& stackId)
+{
+    auto const* st = stackById(stackId);
+    if (!st || st->memberTabIds.isEmpty())
+        return false;
+    int targetId = st->mruTabId;
+    if (targetId < 0 || !st->memberTabIds.contains(targetId) || tabById(targetId) == nullptr)
+        targetId = st->memberTabIds.first();
+    return activateTab(targetId);
+}
+
+QVariantList TabManager::stackMembers(QString const& stackId) const
+{
+    QVariantList out;
+    auto const* st = stackById(stackId);
+    if (!st)
+        return out;
+    for (int memberId : st->memberTabIds) {
+        auto const* tab = tabById(memberId);
+        if (!tab)
+            continue;
+        QVariantMap m;
+        m.insert(QStringLiteral("tabId"), tab->id);
+        m.insert(QStringLiteral("title"), tab->title);
+        m.insert(QStringLiteral("url"), tab->url);
+        m.insert(QStringLiteral("faviconSource"), tab->faviconSource);
+        m.insert(QStringLiteral("isActive"), tab->isActive);
+        m.insert(QStringLiteral("isLoaded"), tab->isLoaded);
+        out.append(m);
+    }
+    return out;
+}
+
+bool TabManager::reorderEssentialSlot(int fromSlotIndex, int toSlotIndex)
+{
+    if (fromSlotIndex < 0 || fromSlotIndex >= m_essentialSlots.size()
+        || toSlotIndex < 0 || toSlotIndex >= m_essentialSlots.size()) {
+        return false;
+    }
+    if (fromSlotIndex == toSlotIndex)
+        return true;
+    m_essentialSlots.move(fromSlotIndex, toSlotIndex);
+    emit structureChanged();
+    return true;
+}
+
+// ============================================================================
+// Drag-and-Drop Moves & Reordering (§3.6)
+// ============================================================================
+
+bool TabManager::moveTabToPinned(int tabId, int targetIndex)
+{
+    int row = findIndexById(tabId);
+    if (row < 0)
+        return false;
+
+    if (m_tabs.at(row).isEssential) {
+        if (!m_tabs.at(row).stackId.isEmpty())
+            removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+        else
+            removeEssentialSlotKey(essential_tab_slot_key(tabId));
+        m_tabs[row].isEssential = false;
+        m_tabs[row].workspaceId = m_currentWorkspaceId;
+    }
+
+    m_tabs[row].isPinned = true;
+    if (!m_tabs[row].groupId.isEmpty()) {
+        if (auto const* grp = groupById(m_tabs[row].groupId); grp && !grp->isPinned)
+            m_tabs[row].groupId.clear();
+    }
+    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+
+    if (targetIndex >= 0 && targetIndex < m_tabs.size()) {
+        row = findIndexById(tabId);
+        if (row >= 0 && row != targetIndex) {
+            int const destRow = (row < targetIndex) ? (targetIndex + 1) : targetIndex;
+            beginMoveRows(QModelIndex(), row, row, QModelIndex(), destRow);
+            m_tabs.move(row, targetIndex);
+            endMoveRows();
+        }
+    }
+
+    emit workspacesChanged();
+    emit structureChanged();
+    return true;
+}
+
+bool TabManager::moveTabToToday(int tabId, int targetIndex)
+{
+    int row = findIndexById(tabId);
+    if (row < 0)
+        return false;
+
+    if (!m_tabs.at(row).stackId.isEmpty())
+        removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
+    else if (m_tabs.at(row).isEssential)
+        removeEssentialSlotKey(essential_tab_slot_key(tabId));
+
+    row = findIndexById(tabId);
+    if (row < 0)
+        return false;
+
+    m_tabs[row].isEssential = false;
+    m_tabs[row].isPinned = false;
+    m_tabs[row].workspaceId = m_currentWorkspaceId;
+    if (!m_tabs[row].groupId.isEmpty()) {
+        if (auto const* grp = groupById(m_tabs[row].groupId); grp && grp->isPinned)
+            m_tabs[row].groupId.clear();
+    }
+    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+
+    if (targetIndex >= 0 && targetIndex < m_tabs.size()) {
+        if (row != targetIndex) {
+            int const destRow = (row < targetIndex) ? (targetIndex + 1) : targetIndex;
+            beginMoveRows(QModelIndex(), row, row, QModelIndex(), destRow);
+            m_tabs.move(row, targetIndex);
+            endMoveRows();
+        }
+    }
+
+    emit workspacesChanged();
+    emit structureChanged();
+    return true;
+}
+
+bool TabManager::moveTabIntoGroup(int tabId, QString const& groupId)
+{
+    auto const* grp = groupById(groupId);
+    if (!grp)
+        return false;
+    if (findIndexById(tabId) < 0)
+        return false;
+    setTabGroup(tabId, groupId);
+    return true;
+}
+
+bool TabManager::reorderTabRelative(int draggedTabId, int targetTabId, bool insertAfter)
+{
+    if (draggedTabId == targetTabId)
+        return false;
+    int fromRow = findIndexById(draggedTabId);
+    int targetRow = findIndexById(targetTabId);
+    if (fromRow < 0 || targetRow < 0)
+        return false;
+
+    TabEntry const targetCopy = m_tabs.at(targetRow);
+    if (targetCopy.isEssential)
+        return false;
+
+    if (m_tabs.at(fromRow).isEssential) {
+        if (!m_tabs.at(fromRow).stackId.isEmpty())
+            removeTabFromStackInternal(draggedTabId, /*insertBesideInEssentials=*/false);
+        else
+            removeEssentialSlotKey(essential_tab_slot_key(draggedTabId));
+        m_tabs[fromRow].isEssential = false;
+    } else if (!m_tabs.at(fromRow).stackId.isEmpty() && m_tabs.at(fromRow).stackId != targetCopy.stackId) {
+        removeTabFromStackInternal(draggedTabId, /*insertBesideInEssentials=*/false);
+    }
+
+    fromRow = findIndexById(draggedTabId);
+    targetRow = findIndexById(targetTabId);
+    if (fromRow < 0 || targetRow < 0)
+        return false;
+
+    m_tabs[fromRow].isPinned = targetCopy.isPinned;
+    m_tabs[fromRow].groupId = targetCopy.groupId;
+    m_tabs[fromRow].workspaceId = targetCopy.workspaceId;
+    emitRowDataChanged(fromRow, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+
+    int desiredRow = insertAfter ? (targetRow + 1) : targetRow;
+    if (fromRow < desiredRow)
+        --desiredRow;
+    desiredRow = std::clamp(desiredRow, 0, static_cast<int>(m_tabs.size()) - 1);
+
+    if (fromRow != desiredRow) {
+        int const destRow = (fromRow < desiredRow) ? (desiredRow + 1) : desiredRow;
+        beginMoveRows(QModelIndex(), fromRow, fromRow, QModelIndex(), destRow);
+        m_tabs.move(fromRow, desiredRow);
+        endMoveRows();
+    }
+
+    emit workspacesChanged();
+    emit structureChanged();
+    return true;
+}
+
+// ============================================================================
+// Workspaces / Spaces (§4.3)
+// ============================================================================
+
+QString TabManager::createWorkspace(QString const& name, QString const& icon, QColor const& accent)
+{
+    QString const trimmedName = name.trimmed();
+    WorkspaceEntry ws;
+    ws.id = QStringLiteral("space-%1").arg(m_nextWorkspaceId++);
+    ws.name = trimmedName.isEmpty() ? QStringLiteral("Space %1").arg(m_workspaces.size() + 1) : trimmedName;
+    ws.icon = icon.trimmed();
+    ws.accent = (accent.isValid() && accent.alpha() > 0) ? accent : QColor();
+    ws.lastActiveTabId = -1;
+    ws.profileKey = QStringLiteral("space-%1").arg(ws.id);
+
+    m_workspaces.append(ws);
+    emit workspacesChanged();
+    return ws.id;
+}
+
+bool TabManager::updateWorkspace(QString const& id, QString const& name, QString const& icon, QColor const& accent)
+{
+    auto* ws = mutableWorkspaceById(id);
+    if (!ws)
+        return false;
+
+    QString const trimmedName = name.trimmed();
+    if (!trimmedName.isEmpty())
+        ws->name = trimmedName;
+    ws->icon = icon.trimmed();
+    ws->accent = (accent.isValid() && accent.alpha() > 0) ? accent : QColor();
+
+    emit workspacesChanged();
+    if (id == m_currentWorkspaceId)
+        emit activeWorkspaceChanged();
+    emit structureChanged();
+    return true;
+}
+
+bool TabManager::deleteWorkspace(QString const& id)
+{
+    if (m_workspaces.size() <= 1)
+        return false;
+    int const wsIdx = findWorkspaceIndexById(id);
+    if (wsIdx < 0)
+        return false;
+
+    if (id == m_currentWorkspaceId) {
+        int const nextIdx = (wsIdx > 0) ? (wsIdx - 1) : 1;
+        switchWorkspace(m_workspaces.at(nextIdx).id);
+    }
+
+    // Remove Pinned stacks and groups scoped to the deleted workspace.
+    m_stacks.erase(
+        std::remove_if(m_stacks.begin(), m_stacks.end(), [&](TabStackEntry const& st) {
+            return !st.isEssential && st.workspaceId == id;
+        }),
+        m_stacks.end());
+    m_groups.erase(
+        std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
+            return g.workspaceId == id;
+        }),
+        m_groups.end());
+
+    // Close non-Essential tabs belonging to the deleted workspace.
+    QVector<int> rowsToRemove;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        if (!m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == id)
+            rowsToRemove.append(i);
+    }
+    for (int idx = static_cast<int>(rowsToRemove.size()) - 1; idx >= 0; --idx) {
+        int const row = rowsToRemove.at(idx);
+        int const tabId = m_tabs.at(row).id;
+        disconnectTabConnections(m_tabs[row]);
+        if (m_tabs[row].webView)
+            m_tabs[row].webView->shutdown();
+        beginRemoveRows(QModelIndex(), row, row);
+        m_tabs.remove(row);
+        endRemoveRows();
+        emit tabClosed(tabId);
+    }
+    if (!rowsToRemove.isEmpty())
+        emit countChanged();
+
+    // Remove archived entries belonging to deleted workspace.
+    qsizetype const archivedBefore = m_archivedTabs.size();
+    m_archivedTabs.erase(
+        std::remove_if(m_archivedTabs.begin(), m_archivedTabs.end(), [&](ArchivedTabEntry const& entry) {
+            return entry.workspaceId == id;
+        }),
+        m_archivedTabs.end());
+    if (m_archivedTabs.size() != archivedBefore)
+        emit archiveChanged();
+
+    int const removeWsIdx = findWorkspaceIndexById(id);
+    if (removeWsIdx >= 0)
+        m_workspaces.remove(removeWsIdx);
+
+    emit workspacesChanged();
+    emit activeWorkspaceChanged();
+    emit structureChanged();
+    return true;
+}
+
+bool TabManager::switchWorkspace(QString const& id)
+{
+    if (id.isEmpty() || findWorkspaceIndexById(id) < 0)
+        return false;
+    if (m_currentWorkspaceId == id)
+        return true;
+
+    // Save outgoing workspace's last active non-Essential tab.
+    if (auto const* active = tabById(m_activeTabId); active && !active->isEssential && active->workspaceId == m_currentWorkspaceId) {
+        if (auto* prevWs = mutableWorkspaceById(m_currentWorkspaceId))
+            prevWs->lastActiveTabId = active->id;
+    }
+
+    m_currentWorkspaceId = id;
+    emit activeWorkspaceChanged();
+    emit workspacesChanged();
+
+    // Activate incoming workspace's lastActiveTabId, else its first non-Essential tab, else create one.
+    int targetTabId = -1;
+    if (auto const* nextWs = workspaceById(id); nextWs && nextWs->lastActiveTabId >= 0) {
+        if (auto const* t = tabById(nextWs->lastActiveTabId); t && !t->isEssential && t->workspaceId == id)
+            targetTabId = t->id;
+    }
+    if (targetTabId < 0) {
+        for (auto const& tab : m_tabs) {
+            if (!tab.isEssential && tab.workspaceId == id) {
+                targetTabId = tab.id;
+                break;
+            }
+        }
+    }
+
+    if (targetTabId >= 0) {
+        activateTab(targetTabId);
+    } else {
+        createTab(QString(), true);
+    }
+    return true;
+}
+
+bool TabManager::switchWorkspaceByIndex(int index)
+{
+    if (index < 0 || index >= m_workspaces.size())
+        return false;
+    return switchWorkspace(m_workspaces.at(index).id);
+}
+
+void TabManager::nextWorkspace()
+{
+    if (m_workspaces.size() <= 1)
+        return;
+    int const idx = activeWorkspaceIndex();
+    if (idx < 0)
+        return;
+    switchWorkspaceByIndex((idx + 1) % static_cast<int>(m_workspaces.size()));
+}
+
+void TabManager::previousWorkspace()
+{
+    if (m_workspaces.size() <= 1)
+        return;
+    int const idx = activeWorkspaceIndex();
+    if (idx < 0)
+        return;
+    int const n = static_cast<int>(m_workspaces.size());
+    switchWorkspaceByIndex((idx - 1 + n) % n);
+}
+
+// ============================================================================
+// Today Tab Auto-Archive (§4.4)
+// ============================================================================
+
+qint64 TabManager::archiveThresholdMsForSetting(QString const& archiveAfter)
+{
+    if (archiveAfter == QStringLiteral("12h"))
+        return 12LL * kHourMs;
+    if (archiveAfter == QStringLiteral("24h"))
+        return 24LL * kHourMs;
+    if (archiveAfter == QStringLiteral("7d"))
+        return 7LL * kDayMs;
+    if (archiveAfter == QStringLiteral("30d"))
+        return 30LL * kDayMs;
+    return -1;
+}
+
+void TabManager::computeArchiveWarning(
+    TabEntry const& tab,
+    qint64 nowMs,
+    qreal& outFraction,
+    int& outMinutesRemaining) const
+{
+    outFraction = 0.0;
+    outMinutesRemaining = -1;
+
+    if (tab.isEssential || tab.isPinned || tab.isActive || tab.isAudible)
+        return;
+
+    auto* cfg = effectiveConfig();
+    qint64 const thresholdMs = archiveThresholdMsForSetting(cfg ? cfg->archiveAfter() : QStringLiteral("12h"));
+    if (thresholdMs <= 0)
+        return;
+
+    qint64 const elapsed = std::max<qint64>(0, nowMs - tab.lastActiveMs);
+    qint64 const remaining = thresholdMs - elapsed;
+    if (remaining > 0 && remaining <= kHourMs) {
+        outMinutesRemaining = std::clamp(static_cast<int>(std::ceil(static_cast<double>(remaining) / 60000.0)), 1, 60);
+        outFraction = std::clamp(1.0 - (static_cast<double>(remaining) / static_cast<double>(kHourMs)), 0.01, 1.0);
+    }
+}
+
+int TabManager::runAutoArchivePass(qint64 nowMs)
+{
+    qint64 const now = (nowMs >= 0) ? nowMs : QDateTime::currentMSecsSinceEpoch();
+
+    // Prune archive entries older than 30 days (§4.4).
+    qsizetype const archivedBeforePrune = m_archivedTabs.size();
+    m_archivedTabs.erase(
+        std::remove_if(m_archivedTabs.begin(), m_archivedTabs.end(), [&](ArchivedTabEntry const& e) {
+            return (now - e.archivedAtMs) > kArchiveRetentionMs;
+        }),
+        m_archivedTabs.end());
+    if (m_archivedTabs.size() != archivedBeforePrune)
+        emit archiveChanged();
+
+    auto* cfg = effectiveConfig();
+    QString const setting = cfg ? cfg->archiveAfter() : QStringLiteral("12h");
+    qint64 const thresholdMs = archiveThresholdMsForSetting(setting);
+    if (thresholdMs <= 0)
+        return 0;
+
+    // Track per-workspace Today order so Undo restores exact relative order.
+    QHash<QString, int> todayOrderCounter;
+    QVector<int> rowsToArchive;
+    QVector<ArchivedTabEntry> newEntries;
+
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        TabEntry const& tab = m_tabs.at(i);
+        if (tab.isEssential || tab.isPinned)
+            continue;
+        int const orderInWorkspace = todayOrderCounter[tab.workspaceId]++;
+        if (tab.id == m_activeTabId || tab.isAudible)
+            continue;
+        if ((now - tab.lastActiveMs) < thresholdMs)
+            continue;
+
+        ArchivedTabEntry archived;
+        archived.archiveId = QStringLiteral("archive-%1").arg(m_nextArchiveId++);
+        archived.title = tab.title;
+        archived.url = tab.url;
+        archived.faviconSource = tab.faviconSource;
+        archived.workspaceId = tab.workspaceId;
+        archived.archivedAtMs = now;
+        archived.originalTodayOrder = orderInWorkspace;
+        rowsToArchive.append(i);
+        newEntries.append(archived);
+    }
+
+    if (rowsToArchive.isEmpty())
+        return 0;
+
+    for (int idx = static_cast<int>(rowsToArchive.size()) - 1; idx >= 0; --idx) {
+        int const row = rowsToArchive.at(idx);
+        int const tabId = m_tabs.at(row).id;
+        disconnectTabConnections(m_tabs[row]);
+        if (m_tabs[row].webView)
+            m_tabs[row].webView->shutdown();
+
+        beginRemoveRows(QModelIndex(), row, row);
+        m_tabs.remove(row);
+        endRemoveRows();
+        emit tabClosed(tabId);
+    }
+
+    m_lastArchivedIds.clear();
+    for (auto const& entry : newEntries) {
+        m_archivedTabs.append(entry);
+        m_lastArchivedIds.append(entry.archiveId);
+    }
+
+    m_archiveNoticeTimer.start();
+
+    emit countChanged();
+    emit workspacesChanged();
+    emit archiveChanged();
+    emit archiveNoticeChanged();
+    emit structureChanged();
+    return static_cast<int>(newEntries.size());
+}
+
+int TabManager::undoLastArchive()
+{
+    if (m_lastArchivedIds.isEmpty())
+        return 0;
+
+    m_archiveNoticeTimer.stop();
+    QStringList const idsToRestore = m_lastArchivedIds;
+    m_lastArchivedIds.clear();
+
+    QVector<ArchivedTabEntry> batch;
+    for (QString const& id : idsToRestore) {
+        for (int i = 0; i < m_archivedTabs.size(); ++i) {
+            if (m_archivedTabs.at(i).archiveId == id) {
+                batch.append(m_archivedTabs.at(i));
+                m_archivedTabs.remove(i);
+                break;
+            }
+        }
+    }
+
+    // Sort by originalTodayOrder ascending so inserting in sequence reproduces original order.
+    std::stable_sort(batch.begin(), batch.end(), [](ArchivedTabEntry const& a, ArchivedTabEntry const& b) {
+        if (a.workspaceId != b.workspaceId)
+            return a.workspaceId < b.workspaceId;
+        return a.originalTodayOrder < b.originalTodayOrder;
+    });
+
+    int restored = 0;
+    for (auto const& entry : batch) {
+        // Compute target index in m_tabs corresponding to originalTodayOrder among Today tabs of entry.workspaceId.
+        int insertAt = static_cast<int>(m_tabs.size());
+        int seenTodayInWs = 0;
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            TabEntry const& t = m_tabs.at(i);
+            if (!t.isEssential && !t.isPinned && t.workspaceId == entry.workspaceId) {
+                if (seenTodayInWs == entry.originalTodayOrder) {
+                    insertAt = i;
+                    break;
+                }
+                ++seenTodayInWs;
+            }
+        }
+
+        CreateTabOptions opts;
+        opts.url = entry.url;
+        opts.activate = false;
+        opts.insertIndex = insertAt;
+        opts.isPinned = false;
+        opts.isEssential = false;
+        opts.workspaceId = workspaceById(entry.workspaceId) ? entry.workspaceId : m_currentWorkspaceId;
+        opts.titleOverride = entry.title;
+        opts.faviconOverride = entry.faviconSource;
+        createTabInternal(opts);
+        ++restored;
+    }
+
+    emit archiveChanged();
+    emit archiveNoticeChanged();
+    emit structureChanged();
+    return restored;
+}
+
+int TabManager::restoreArchivedTab(QString const& archiveId)
+{
+    int foundIdx = -1;
+    for (int i = 0; i < m_archivedTabs.size(); ++i) {
+        if (m_archivedTabs.at(i).archiveId == archiveId) {
+            foundIdx = i;
+            break;
+        }
+    }
+    if (foundIdx < 0)
+        return -1;
+
+    ArchivedTabEntry const entry = m_archivedTabs.at(foundIdx);
+    m_archivedTabs.remove(foundIdx);
+    bool const noticeAffected = m_lastArchivedIds.removeAll(archiveId) > 0;
+
+    QString const targetWorkspace = workspaceById(entry.workspaceId) ? entry.workspaceId : m_currentWorkspaceId;
+    if (targetWorkspace != m_currentWorkspaceId)
+        switchWorkspace(targetWorkspace);
+
+    // Top of Today in the target workspace (right after Pinned/Essential tabs).
+    int insertAt = 0;
+    while (insertAt < m_tabs.size() && (m_tabs.at(insertAt).isEssential || m_tabs.at(insertAt).isPinned))
+        ++insertAt;
+
+    CreateTabOptions opts;
+    opts.url = entry.url;
+    opts.activate = true;
+    opts.insertIndex = insertAt;
+    opts.isPinned = false;
+    opts.isEssential = false;
+    opts.workspaceId = targetWorkspace;
+    opts.titleOverride = entry.title;
+    opts.faviconOverride = entry.faviconSource;
+    int const restoredId = createTabInternal(opts);
+
+    emit archiveChanged();
+    if (noticeAffected)
+        emit archiveNoticeChanged();
+    emit structureChanged();
+    return restoredId;
+}
+
+bool TabManager::forgetArchivedTab(QString const& archiveId)
+{
+    for (int i = 0; i < m_archivedTabs.size(); ++i) {
+        if (m_archivedTabs.at(i).archiveId == archiveId) {
+            m_archivedTabs.remove(i);
+            bool const noticeAffected = m_lastArchivedIds.removeAll(archiveId) > 0;
+            emit archiveChanged();
+            if (noticeAffected)
+                emit archiveNoticeChanged();
+            emit structureChanged();
+            return true;
+        }
+    }
+    return false;
+}
+
+void TabManager::dismissArchiveNotice()
+{
+    m_archiveNoticeTimer.stop();
+    if (m_lastArchivedIds.isEmpty())
+        return;
+    m_lastArchivedIds.clear();
+    emit archiveNoticeChanged();
+    emit structureChanged();
+}
+
+QVariantList TabManager::archivedTabs(QString const& filterQuery) const
+{
+    QString const needle = filterQuery.trimmed().toLower();
+
+    QVector<ArchivedTabEntry const*> matching;
+    matching.reserve(m_archivedTabs.size());
+    for (auto const& entry : m_archivedTabs) {
+        if (!needle.isEmpty()) {
+            if (!entry.title.toLower().contains(needle) && !entry.url.toLower().contains(needle))
+                continue;
+        }
+        matching.append(&entry);
+    }
+
+    std::stable_sort(matching.begin(), matching.end(), [](ArchivedTabEntry const* a, ArchivedTabEntry const* b) {
+        return a->archivedAtMs > b->archivedAtMs;
+    });
+
+    QDate const todayDate = QDate::currentDate();
+    QDate const yesterdayDate = todayDate.addDays(-1);
+
+    QVariantList result;
+    result.reserve(matching.size());
+    for (auto const* entry : matching) {
+        QDateTime const dt = QDateTime::fromMSecsSinceEpoch(entry->archivedAtMs);
+        QDate const d = dt.date();
+        QString dayGroup;
+        if (d == todayDate)
+            dayGroup = QStringLiteral("Today");
+        else if (d == yesterdayDate)
+            dayGroup = QStringLiteral("Yesterday");
+        else
+            dayGroup = dt.toString(QStringLiteral("ddd MMM d"));
+
+        QVariantMap item;
+        item.insert(QStringLiteral("archiveId"), entry->archiveId);
+        item.insert(QStringLiteral("title"), entry->title);
+        item.insert(QStringLiteral("url"), entry->url);
+        item.insert(QStringLiteral("faviconSource"), entry->faviconSource);
+        item.insert(QStringLiteral("workspaceId"), entry->workspaceId);
+        item.insert(QStringLiteral("archivedAtMs"), entry->archivedAtMs);
+        item.insert(QStringLiteral("dayGroup"), dayGroup);
+        item.insert(QStringLiteral("timeLabel"), dt.toString(QStringLiteral("HH:mm")));
+        result.append(item);
+    }
+    return result;
+}
+
+// ============================================================================
+// Tab Groups (§2.6 & §4.1)
+// ============================================================================
 
 QString TabManager::createGroup(
     QString const& name,
@@ -774,7 +2121,6 @@ bool TabManager::setGroupPinned(QString const& groupId, bool pinned)
     if (!grp)
         return false;
 
-    // Collect this group and any direct child subgroups.
     QSet<QString> affectedGroupIds;
     affectedGroupIds.insert(groupId);
     for (auto const& candidate : m_groups) {
@@ -782,7 +2128,6 @@ bool TabManager::setGroupPinned(QString const& groupId, bool pinned)
             affectedGroupIds.insert(candidate.id);
     }
 
-    // If this was a child subgroup whose parent stays in the opposite section, detach it to top-level.
     if (!grp->parentGroupId.isEmpty()) {
         if (auto const* parent = groupById(grp->parentGroupId); parent && parent->isPinned != pinned)
             grp->parentGroupId.clear();
@@ -795,6 +2140,8 @@ bool TabManager::setGroupPinned(QString const& groupId, bool pinned)
 
     for (int i = 0; i < m_tabs.size(); ++i) {
         if (affectedGroupIds.contains(m_tabs[i].groupId) && m_tabs[i].isPinned != pinned) {
+            if (!pinned && !m_tabs[i].stackId.isEmpty())
+                removeTabFromStackInternal(m_tabs[i].id, /*insertBesideInEssentials=*/false);
             m_tabs[i].isPinned = pinned;
             emitRowDataChanged(i, { IsPinnedRole });
         }
@@ -816,14 +2163,12 @@ bool TabManager::closeGroup(QString const& groupId)
             closingGroups.insert(g.id);
     }
 
-    // Remove the groups first so no surviving or freshly created tab references them.
     m_groups.erase(
         std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
             return closingGroups.contains(g.id);
         }),
         m_groups.end());
 
-    // Collect indices of member tabs to close.
     QVector<int> memberRows;
     bool closedActive = false;
     int firstClosedRow = -1;
@@ -840,6 +2185,8 @@ bool TabManager::closeGroup(QString const& groupId)
     for (int idx = static_cast<int>(memberRows.size()) - 1; idx >= 0; --idx) {
         int const row = memberRows.at(idx);
         int const tabId = m_tabs.at(row).id;
+        if (!m_tabs.at(row).stackId.isEmpty())
+            removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
         disconnectTabConnections(m_tabs[row]);
         if (m_tabs[row].webView)
             m_tabs[row].webView->shutdown();
@@ -852,6 +2199,7 @@ bool TabManager::closeGroup(QString const& groupId)
 
     if (!memberRows.isEmpty())
         emit countChanged();
+    emit workspacesChanged();
 
     if (m_tabs.isEmpty()) {
         m_activeTabId = -1;
@@ -876,13 +2224,20 @@ QString TabManager::addTabToNewGroup(int tabId, QString const& name)
     if (row < 0)
         return {};
 
-    bool const pinned = m_tabs.at(row).isPinned;
+    if (m_tabs.at(row).isEssential)
+        setTabEssential(tabId, false);
+
+    int const updatedRow = findIndexById(tabId);
+    if (updatedRow < 0)
+        return {};
+
+    bool const pinned = m_tabs.at(updatedRow).isPinned;
     QString const groupId = createGroup(name, pinned);
     if (groupId.isEmpty())
         return {};
 
-    m_tabs[row].groupId = groupId;
-    emitRowDataChanged(row, { GroupIdRole });
+    m_tabs[updatedRow].groupId = groupId;
+    emitRowDataChanged(updatedRow, { GroupIdRole });
     emit structureChanged();
     return groupId;
 }
@@ -910,7 +2265,7 @@ int TabManager::clearTodayTabs()
     bool clearedActive = false;
     for (int i = 0; i < m_tabs.size(); ++i) {
         TabEntry const& tab = m_tabs.at(i);
-        if (tab.workspaceId == m_currentWorkspaceId && !tab.isPinned) {
+        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned) {
             rowsToRemove.append(i);
             if (tab.id == m_activeTabId)
                 clearedActive = true;
@@ -931,7 +2286,6 @@ int TabManager::clearTodayTabs()
         emit tabClosed(tabId);
     }
 
-    // Remove empty Today groups in the current workspace.
     qsizetype const groupsBefore = m_groups.size();
     m_groups.erase(
         std::remove_if(m_groups.begin(), m_groups.end(), [&](TabGroupEntry const& g) {
@@ -948,12 +2302,12 @@ int TabManager::clearTodayTabs()
 
     if (clearedCount > 0)
         emit countChanged();
+    emit workspacesChanged();
 
     if (clearedActive) {
-        // Activate an existing Pinned tab in this workspace if one exists; otherwise open one fresh start-page tab.
         int fallbackTabId = -1;
         for (auto const& tab : m_tabs) {
-            if (tab.workspaceId == m_currentWorkspaceId && tab.isPinned) {
+            if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && tab.isPinned) {
                 fallbackTabId = tab.id;
                 break;
             }
@@ -985,10 +2339,9 @@ void TabManager::sortTodayTabs(QString const& mode)
         return;
     }
 
-    // Collect Today tabs in current workspace.
     QVector<int> todayTabIds;
     for (auto const& tab : m_tabs) {
-        if (tab.workspaceId == m_currentWorkspaceId && !tab.isPinned)
+        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned)
             todayTabIds.append(tab.id);
     }
 
@@ -1021,16 +2374,13 @@ void TabManager::sortTodayTabs(QString const& mode)
         });
     }
 
-    // Permute in-place using beginMoveRows/endMoveRows so WebCanvasFrame's Repeater
-    // preserves all live RavelWebViewItem instances without reloading pages.
     for (int targetPos = 0; targetPos < todayTabIds.size(); ++targetPos) {
         int const desiredId = todayTabIds.at(targetPos);
 
-        // Find the targetPos-th Today slot in m_tabs.
         int slotIndex = -1;
         int seenToday = 0;
         for (int i = 0; i < m_tabs.size(); ++i) {
-            if (m_tabs.at(i).workspaceId == m_currentWorkspaceId && !m_tabs.at(i).isPinned) {
+            if (!m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == m_currentWorkspaceId && !m_tabs.at(i).isPinned) {
                 if (seenToday == targetPos) {
                     slotIndex = i;
                     break;
@@ -1072,13 +2422,12 @@ QString TabManager::tidyGroupNameForHost(QString const& normalizedHost)
 
 int TabManager::tidyTodayTabs()
 {
-    // Identify ungrouped Today tabs in the current workspace.
     QVector<int> ungroupedIds;
     QHash<QString, QVector<int>> hostBuckets;
     QStringList hostOrder;
 
     for (auto const& tab : m_tabs) {
-        if (tab.workspaceId != m_currentWorkspaceId || tab.isPinned)
+        if (tab.isEssential || tab.workspaceId != m_currentWorkspaceId || tab.isPinned)
             continue;
         bool const hasValidGroup = !tab.groupId.isEmpty() && groupById(tab.groupId) != nullptr;
         if (hasValidGroup)
@@ -1098,7 +2447,6 @@ int TabManager::tidyTodayTabs()
     if (ungroupedIds.isEmpty())
         return 0;
 
-    // Group any domain with 2+ ungrouped Today tabs into a Today Tab Group.
     QSet<int> groupedTabIds;
     for (QString const& host : hostOrder) {
         auto const& ids = hostBuckets[host];
@@ -1127,21 +2475,19 @@ int TabManager::tidyTodayTabs()
         }
     }
 
-    // Snapshot remaining ungrouped Today tab order before domain-sorting.
     QVector<int> remainingBefore;
     for (auto const& tab : m_tabs) {
-        if (tab.workspaceId == m_currentWorkspaceId && !tab.isPinned
+        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned
             && (tab.groupId.isEmpty() || groupById(tab.groupId) == nullptr)) {
             remainingBefore.append(tab.id);
         }
     }
 
-    // Sort all Today tabs by domain (moves live rows in-place via beginMoveRows).
     sortTodayTabs(QStringLiteral("domain"));
 
     QVector<int> remainingAfter;
     for (auto const& tab : m_tabs) {
-        if (tab.workspaceId == m_currentWorkspaceId && !tab.isPinned
+        if (!tab.isEssential && tab.workspaceId == m_currentWorkspaceId && !tab.isPinned
             && (tab.groupId.isEmpty() || groupById(tab.groupId) == nullptr)) {
             remainingAfter.append(tab.id);
         }
@@ -1175,6 +2521,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     disconnectTabConnections(*entry);
     entry->webView = view;
     entry->isLoaded = true;
+    view->setWorkspaceProfileKey(profileKeyForWorkspace(entry->workspaceId));
     if (entry->isMuted)
         view->setMuted(true);
 
@@ -1278,6 +2625,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         if (m_tabs[row].themeColor != view->themeColor()) {
             m_tabs[row].themeColor = view->themeColor();
             emitRowDataChanged(row, { ThemeColorRole });
+            emit structureChanged();
         }
     });
 
@@ -1368,7 +2716,8 @@ void TabManager::syncTabFromWebView(int tabId, RavelWebViewItem* view)
     tab.loadProgress = view->loadProgress();
     tab.canGoBack = view->canGoBack();
     tab.canGoForward = view->canGoForward();
-    tab.faviconSource = view->faviconSource();
+    if (!view->faviconSource().isEmpty())
+        tab.faviconSource = view->faviconSource();
     tab.themeColor = view->themeColor();
     tab.isAudible = view->isAudible();
     tab.isMuted = view->isMuted();
@@ -1409,6 +2758,9 @@ void TabManager::bindToWebApplication()
     if (m_boundToWebApp)
         return;
     m_boundToWebApp = true;
+
+    // Gentle 5-minute periodic Today auto-archive sweep in live browser sessions (§4.4).
+    m_autoArchiveTimer.start();
 
     RavelWebViewItem::setNewWebViewCallback(
         [this](int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
