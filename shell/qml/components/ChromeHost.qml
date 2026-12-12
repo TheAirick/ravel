@@ -48,27 +48,29 @@ Item {
 
     readonly property bool isZeroChrome: RavelConfig.chromeMode === "none"
     readonly property bool isRightSidebar: RavelConfig.sidebarSide === "right"
+    readonly property bool isHtmlFullscreen: tabManager ? Boolean(tabManager.activeHtmlFullscreen) : false
     readonly property bool isFullscreen: targetWindow ? (targetWindow.visibility === Window.FullScreen) : false
+    readonly property bool isAnyFullscreen: isFullscreen || isHtmlFullscreen
     readonly property bool isMaximized: targetWindow ? (targetWindow.visibility === Window.Maximized) : false
     readonly property bool floatingResizeEnabled: !isZeroChrome
         && RavelConfig.effectiveWindowControls !== "none"
-        && !isFullscreen && !isMaximized
-    readonly property int effectiveInset: (isZeroChrome || isFullscreen) ? 0 : Theme.canvasInset
-    readonly property int effectiveRadius: (isZeroChrome || isFullscreen) ? 0 : Theme.canvasRadius
-    readonly property int effectiveSidebarWidth: (isZeroChrome || sidebarCollapsed) ? 0 : sidebarWidth
+        && !isAnyFullscreen && !isMaximized
+    readonly property int effectiveInset: (isZeroChrome || isAnyFullscreen) ? 0 : Theme.canvasInset
+    readonly property int effectiveRadius: (isZeroChrome || isAnyFullscreen) ? 0 : Theme.canvasRadius
+    readonly property int effectiveSidebarWidth: (isZeroChrome || isHtmlFullscreen || sidebarCollapsed) ? 0 : sidebarWidth
 
     // Canvas slot geometry & presentation contract consumed by persistent WebCanvasFrame in Main.qml
-    readonly property real canvasTargetX: isZeroChrome
+    readonly property real canvasTargetX: (isZeroChrome || isHtmlFullscreen)
         ? 0
         : (isRightSidebar
             ? effectiveInset
             : (sidebarCollapsed ? effectiveInset : effectiveSidebarWidth))
     readonly property real canvasTargetY: effectiveInset
-    readonly property real canvasTargetWidth: isZeroChrome
+    readonly property real canvasTargetWidth: (isZeroChrome || isHtmlFullscreen)
         ? Math.max(2, host.width)
         : Math.max(2, host.width - (sidebarCollapsed ? (2 * effectiveInset) : (effectiveSidebarWidth + effectiveInset)))
     readonly property real canvasTargetHeight: Math.max(2, host.height - 2 * effectiveInset)
-    readonly property bool canvasRimVisible: !isZeroChrome && !isFullscreen
+    readonly property bool canvasRimVisible: !isZeroChrome && !isAnyFullscreen
     readonly property bool canvasHasOpenOverlay: sidebarHasOpenOverlay || zeroChromeBarOpen
     readonly property int canvasAnimDuration: lastSidebarTransition === 1 ? Motion.sidebarCollapse : Motion.sidebarExpand
     readonly property var canvasAnimCurve: lastSidebarTransition === 1 ? Motion.easeInOutCurve : Motion.easeOutCurve
@@ -113,8 +115,26 @@ Item {
         Qt.callLater(host.settleAnimationsIfIdle)
     }
 
-    function setSidebarCollapsedAnimated(nextCollapsed) {
+    function setSidebarCollapsedTransient(nextCollapsed) {
         if (host.isZeroChrome)
+            return
+        sidebarPeekOpenTimer.stop()
+        sidebarPeekCloseTimer.stop()
+        host._hotZoneArmedForOuterSlam = false
+        host._transitionGuard = true
+        host.lastSidebarTransition = 0
+        host.canvasAnimating = false
+        host.dockedAnimating = false
+        host.peekAnimating = false
+        host.pinFromPeekAnimating = false
+        host.sidebarPeeking = false
+        host.peekSurfaceVisible = false
+        host.sidebarCollapsed = nextCollapsed
+        host._transitionGuard = false
+    }
+
+    function setSidebarCollapsedAnimated(nextCollapsed) {
+        if (host.isZeroChrome || host.isHtmlFullscreen)
             return
         sidebarPeekOpenTimer.stop()
         sidebarPeekCloseTimer.stop()
@@ -194,6 +214,8 @@ Item {
     }
 
     function openSidebarPeek(focusUrl) {
+        if (host.isHtmlFullscreen)
+            return
         if (host.isZeroChrome) {
             if (focusUrl)
                 zeroChromeCommandBar.openBar()
@@ -288,7 +310,7 @@ Item {
     function handleWindowPointerLeft() {
         var wasHotZoneArmed = host._hotZoneArmedForOuterSlam
         host._hotZoneArmedForOuterSlam = false
-        if (host.isZeroChrome)
+        if (host.isZeroChrome || host.isHtmlFullscreen)
             return
 
         // Behavior A — Slam-to-Edge Open: cursor flicked/crossed out the sidebar-side outer
@@ -365,6 +387,21 @@ Item {
         }
     }
 
+    onIsHtmlFullscreenChanged: {
+        sidebarPeekOpenTimer.stop()
+        sidebarPeekCloseTimer.stop()
+        host._hotZoneArmedForOuterSlam = false
+        if (isHtmlFullscreen) {
+            host.sidebarPeeking = false
+            host.peekSurfaceVisible = false
+            host.canvasAnimating = false
+            host.dockedAnimating = false
+            host.peekAnimating = false
+            host.pinFromPeekAnimating = false
+            zeroChromeCommandBar.open = false
+        }
+    }
+
     onIsZeroChromeChanged: {
         sidebarPeekOpenTimer.stop()
         sidebarPeekCloseTimer.stop()
@@ -419,7 +456,7 @@ Item {
     HoverHandler {
         id: windowHover
         objectName: "chromeWindowHover"
-        enabled: !host.isZeroChrome
+        enabled: !host.isZeroChrome && !host.isHtmlFullscreen
         onHoveredChanged: {
             if (hovered) {
                 host.lastWindowPointerX = point.position.x
@@ -460,7 +497,7 @@ Item {
         interval: Motion.peekOpenDelay
         repeat: false
         onTriggered: {
-            if (!host.isZeroChrome && host.sidebarCollapsed && !host.sidebarPeeking)
+            if (!host.isZeroChrome && !host.isHtmlFullscreen && host.sidebarCollapsed && !host.sidebarPeeking)
                 host.openSidebarPeek(false)
         }
     }
@@ -489,7 +526,7 @@ Item {
         width: host.canvasTargetWidth
         height: host.canvasTargetHeight
         z: 20
-        visible: !host.isZeroChrome && host.sidebarCollapsed && host.sidebarPeeking
+        visible: !host.isZeroChrome && !host.isHtmlFullscreen && host.sidebarCollapsed && host.sidebarPeeking
         acceptedButtons: Qt.AllButtons
         onPressed: {
             host.dismissSidebarPeek()
@@ -570,7 +607,7 @@ Item {
                     return 1.0
                 return host.peekSurfaceVisible ? 0.0 : 0.6
             }
-            visible: !host.isZeroChrome
+            visible: !host.isZeroChrome && !host.isHtmlFullscreen
                 && (!host.sidebarCollapsed || host.sidebarPeeking || host.dockedAnimating || host.peekAnimating || sidebarXAnim.running)
 
             Behavior on x {
@@ -821,7 +858,7 @@ Item {
     Item {
         id: sidebarPeekHotZone
         objectName: "sidebarPeekHotZone"
-        visible: !host.isZeroChrome && host.sidebarCollapsed
+        visible: !host.isZeroChrome && !host.isHtmlFullscreen && host.sidebarCollapsed
         x: host.isRightSidebar ? (host.width - width) : 0
         y: 0
         width: Theme.sidebarPeekHotZoneWidth
@@ -832,7 +869,7 @@ Item {
             id: collapsedEdgePill
             objectName: "collapsedEdgePill"
             readonly property bool pillHovered: sidebarPeekHotZoneMouse.containsMouse
-            visible: !host.isZeroChrome && host.sidebarCollapsed
+            visible: !host.isZeroChrome && !host.isHtmlFullscreen && host.sidebarCollapsed
                 && !host.sidebarPeeking && !host.peekSurfaceVisible && !host.dockedAnimating
             width: pillHovered ? 4 : 3
             height: pillHovered ? 56 : 44

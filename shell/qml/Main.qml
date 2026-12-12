@@ -29,10 +29,21 @@ Window {
         ? Boolean(chromeHost.canvasAnimating)
         : false
     readonly property bool isRightSidebar: RavelConfig.sidebarSide === "right"
+    property bool browserFullscreen: false
+    readonly property bool isHtmlFullscreen: tabManager.activeHtmlFullscreen
     readonly property bool isFullscreen: visibility === Window.FullScreen
+    readonly property bool isAnyFullscreen: isFullscreen || isHtmlFullscreen
     readonly property bool isMaximized: visibility === Window.Maximized
-    readonly property int fallbackInset: (isZeroChrome || isFullscreen) ? 0 : Theme.canvasInset
-    readonly property int fallbackRadius: (isZeroChrome || isFullscreen) ? 0 : Theme.canvasRadius
+    readonly property int fallbackInset: (isZeroChrome || isAnyFullscreen) ? 0 : Theme.canvasInset
+    readonly property int fallbackRadius: (isZeroChrome || isAnyFullscreen) ? 0 : Theme.canvasRadius
+
+    property int _preBrowserFullscreenVisibility: Window.Windowed
+    property bool _preBrowserFullscreenSidebarCollapsed: false
+    property bool _sawWindowFullScreenDuringBrowserFs: false
+    property int _preHtmlFullscreenVisibility: Window.Windowed
+    property bool _preHtmlFullscreenSidebarCollapsed: false
+    property bool _htmlFullscreenWindowManaged: false
+    property bool _sawWindowFullScreenDuringHtmlFs: false
 
     width: Theme.windowDefaultWidth
     height: Theme.windowDefaultHeight
@@ -64,8 +75,133 @@ Window {
     }
 
     function focusUrlBarAndReveal() {
+        if (root.isHtmlFullscreen)
+            tabManager.exitActiveHtmlFullscreen()
         if (chromeHost && chromeHost.focusUrlBarAndReveal)
             chromeHost.focusUrlBarAndReveal()
+    }
+
+    function restoreWindowVisibility(targetVis) {
+        if (targetVis === Window.FullScreen) {
+            if (root.visibility !== Window.FullScreen)
+                root.showFullScreen()
+        } else if (targetVis === Window.Maximized) {
+            root.showMaximized()
+        } else {
+            root.showNormal()
+        }
+    }
+
+    function enterHtmlFullscreenUi() {
+        if (root._htmlFullscreenWindowManaged)
+            return
+        root._preHtmlFullscreenVisibility = root.visibility
+        root._preHtmlFullscreenSidebarCollapsed = root.sidebarCollapsed
+        root._htmlFullscreenWindowManaged = true
+        root._sawWindowFullScreenDuringHtmlFs = (root.visibility === Window.FullScreen)
+        if (chromeHost) {
+            if (chromeHost.zeroChromeBarOpen && chromeHost.closeZeroChromeCommandBar)
+                chromeHost.closeZeroChromeCommandBar()
+            if (chromeHost.sidebarDragActive && chromeHost.cancelActiveSidebarDrag)
+                chromeHost.cancelActiveSidebarDrag()
+            if (chromeHost.dismissSidebarPeek)
+                chromeHost.dismissSidebarPeek()
+        }
+        fullscreenExitToast.showToast()
+        if (root.visibility !== Window.FullScreen)
+            root.showFullScreen()
+        tabManager.focusActiveWebView()
+    }
+
+    function exitHtmlFullscreenUi(restoreWindow) {
+        fullscreenExitToast.dismiss()
+        if (!root._htmlFullscreenWindowManaged)
+            return
+        var targetVis = root._preHtmlFullscreenVisibility
+        var restoreCollapsed = root._preHtmlFullscreenSidebarCollapsed
+        root._htmlFullscreenWindowManaged = false
+        root._sawWindowFullScreenDuringHtmlFs = false
+        if (restoreWindow) {
+            if (root.browserFullscreen)
+                targetVis = Window.FullScreen
+            root.restoreWindowVisibility(targetVis)
+        }
+        if (chromeHost && chromeHost.setSidebarCollapsedTransient)
+            chromeHost.setSidebarCollapsedTransient(restoreCollapsed)
+    }
+
+    function toggleBrowserFullscreen() {
+        if (root.isHtmlFullscreen) {
+            if (root.browserFullscreen) {
+                root.browserFullscreen = false
+                root._sawWindowFullScreenDuringBrowserFs = false
+                root._preHtmlFullscreenVisibility = root._preBrowserFullscreenVisibility
+                root._preHtmlFullscreenSidebarCollapsed = root._preBrowserFullscreenSidebarCollapsed
+            }
+            tabManager.exitActiveHtmlFullscreen()
+            return
+        }
+
+        if (root.browserFullscreen) {
+            var targetVis = root._preBrowserFullscreenVisibility
+            var restoreCollapsed = root._preBrowserFullscreenSidebarCollapsed
+            root.browserFullscreen = false
+            root._sawWindowFullScreenDuringBrowserFs = false
+            root.restoreWindowVisibility(targetVis)
+            if (chromeHost && chromeHost.setSidebarCollapsedTransient)
+                chromeHost.setSidebarCollapsedTransient(restoreCollapsed)
+            return
+        }
+
+        if (root.visibility === Window.FullScreen) {
+            root.showNormal()
+            return
+        }
+
+        root._preBrowserFullscreenVisibility = root.visibility
+        root._preBrowserFullscreenSidebarCollapsed = root.sidebarCollapsed
+        root.browserFullscreen = true
+        root._sawWindowFullScreenDuringBrowserFs = false
+        if (chromeHost && chromeHost.setSidebarCollapsedTransient)
+            chromeHost.setSidebarCollapsedTransient(true)
+        root.showFullScreen()
+    }
+
+    onIsHtmlFullscreenChanged: {
+        if (root.isHtmlFullscreen)
+            root.enterHtmlFullscreenUi()
+        else
+            root.exitHtmlFullscreenUi(true)
+    }
+
+    onVisibilityChanged: {
+        if (root.visibility === Window.FullScreen) {
+            if (root.isHtmlFullscreen)
+                root._sawWindowFullScreenDuringHtmlFs = true
+            if (root.browserFullscreen)
+                root._sawWindowFullScreenDuringBrowserFs = true
+            return
+        }
+        if (root.isHtmlFullscreen && root._sawWindowFullScreenDuringHtmlFs) {
+            root._sawWindowFullScreenDuringHtmlFs = false
+            var restoreCollapsed = root.browserFullscreen
+                ? root._preBrowserFullscreenSidebarCollapsed
+                : root._preHtmlFullscreenSidebarCollapsed
+            root._htmlFullscreenWindowManaged = false
+            root.browserFullscreen = false
+            root._sawWindowFullScreenDuringBrowserFs = false
+            fullscreenExitToast.dismiss()
+            if (chromeHost && chromeHost.setSidebarCollapsedTransient)
+                chromeHost.setSidebarCollapsedTransient(restoreCollapsed)
+            tabManager.exitActiveHtmlFullscreen()
+            return
+        }
+        if (root.browserFullscreen && root._sawWindowFullScreenDuringBrowserFs) {
+            root._sawWindowFullScreenDuringBrowserFs = false
+            root.browserFullscreen = false
+            if (chromeHost && chromeHost.setSidebarCollapsedTransient)
+                chromeHost.setSidebarCollapsedTransient(root._preBrowserFullscreenSidebarCollapsed)
+        }
     }
 
     function isItemInside(item, ancestor) {
@@ -92,6 +228,8 @@ Window {
     }
 
     function hasEscapeAction() {
+        if (tabManager.activeHtmlFullscreen)
+            return true
         if (!chromeHost)
             return false
         if (chromeHost.zeroChromeBarOpen)
@@ -103,6 +241,10 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (tabManager.activeHtmlFullscreen) {
+            tabManager.exitActiveHtmlFullscreen()
+            return
+        }
         if (!chromeHost)
             return
         if (chromeHost.zeroChromeBarOpen) {
@@ -202,7 +344,7 @@ Window {
                 tabManager: tabManager
                 inset: chromeHost && chromeHost.effectiveInset !== undefined ? Number(chromeHost.effectiveInset) : root.fallbackInset
                 cornerRadius: chromeHost && chromeHost.effectiveRadius !== undefined ? Number(chromeHost.effectiveRadius) : root.fallbackRadius
-                rimVisible: chromeHost && chromeHost.canvasRimVisible !== undefined ? Boolean(chromeHost.canvasRimVisible) : (!root.isZeroChrome && !root.isFullscreen)
+                rimVisible: chromeHost && chromeHost.canvasRimVisible !== undefined ? Boolean(chromeHost.canvasRimVisible) : (!root.isZeroChrome && !root.isAnyFullscreen)
                 viewportLocked: root.canvasAnimating
                 resizeThrottleActive: chromeHost && chromeHost.sidebarResizing !== undefined ? Boolean(chromeHost.sidebarResizing) : false
                 sidebarPeeking: root.sidebarPeeking
@@ -210,13 +352,13 @@ Window {
 
                 x: chromeHost && chromeHost.canvasTargetX !== undefined
                     ? Number(chromeHost.canvasTargetX)
-                    : (root.isZeroChrome ? 0 : (root.isRightSidebar ? root.fallbackInset : (root.sidebarCollapsed ? root.fallbackInset : root.sidebarWidth)))
+                    : ((root.isZeroChrome || root.isHtmlFullscreen) ? 0 : (root.isRightSidebar ? root.fallbackInset : (root.sidebarCollapsed ? root.fallbackInset : root.sidebarWidth)))
                 y: chromeHost && chromeHost.canvasTargetY !== undefined
                     ? Number(chromeHost.canvasTargetY)
                     : root.fallbackInset
                 width: chromeHost && chromeHost.canvasTargetWidth !== undefined
                     ? Number(chromeHost.canvasTargetWidth)
-                    : (root.isZeroChrome ? Math.max(2, root.width) : Math.max(2, root.width - (root.sidebarCollapsed ? (2 * root.fallbackInset) : (root.sidebarWidth + root.fallbackInset))))
+                    : ((root.isZeroChrome || root.isHtmlFullscreen) ? Math.max(2, root.width) : Math.max(2, root.width - (root.sidebarCollapsed ? (2 * root.fallbackInset) : (root.sidebarWidth + root.fallbackInset))))
                 height: chromeHost && chromeHost.canvasTargetHeight !== undefined
                     ? Number(chromeHost.canvasTargetHeight)
                     : Math.max(2, root.height - 2 * root.fallbackInset)
@@ -274,6 +416,8 @@ Window {
                 if (!item)
                     return
                 item.objectName = "chromeHost"
+                if (root.browserFullscreen && !root.isHtmlFullscreen && item.setSidebarCollapsedTransient)
+                    item.setSidebarCollapsedTransient(true)
             }
 
             Binding {
@@ -327,5 +471,11 @@ Window {
         id: chromeToast
         objectName: "chromeToastBanner"
         suppressVisual: !root.isZeroChrome && !root.sidebarCollapsed
+    }
+
+    // Brief top-center frosted dark-glass pill for HTML5 fullscreen exit hint (RAV-24).
+    FullscreenToast {
+        id: fullscreenExitToast
+        objectName: "fullscreenExitToast"
     }
 }

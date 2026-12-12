@@ -66,19 +66,14 @@ Item {
 
     Shortcut {
         sequence: RavelConfig.toggleSidebarKey
-        enabled: !shortcutsRoot.targetRoot.isZeroChrome
+        enabled: !shortcutsRoot.targetRoot.isZeroChrome && !shortcutsRoot.targetRoot.isHtmlFullscreen
         onActivated: shortcutsRoot.targetRoot.setSidebarCollapsedAnimated(!shortcutsRoot.targetRoot.sidebarCollapsed)
     }
 
-    // Fullscreen toggle (§1.3)
+    // Fullscreen toggle (§1.3, RAV-24)
     Shortcut {
         sequence: "F11"
-        onActivated: {
-            if (shortcutsRoot.targetRoot.visibility === Window.FullScreen)
-                shortcutsRoot.targetRoot.showNormal()
-            else
-                shortcutsRoot.targetRoot.showFullScreen()
-        }
+        onActivated: shortcutsRoot.targetRoot.toggleBrowserFullscreen()
     }
 
     // Workspace / Space switching shortcuts (§4.3)

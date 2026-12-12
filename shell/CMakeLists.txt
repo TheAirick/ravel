@@ -199,6 +199,7 @@ foreach(_comp
     EssentialsGrid.qml
     FadeText.qml
     FrostedBackdrop.qml
+    FullscreenToast.qml
     IconButton.qml
     LoadingLine.qml
     NewTabRow.qml
@@ -287,6 +288,7 @@ qt_add_qml_module(ravel-shell
         qml/components/EssentialsGrid.qml
         qml/components/FadeText.qml
         qml/components/FrostedBackdrop.qml
+        qml/components/FullscreenToast.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
         qml/components/NewTabRow.qml
