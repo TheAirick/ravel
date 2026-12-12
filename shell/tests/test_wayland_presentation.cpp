@@ -1,8 +1,10 @@
 #include "config/RavelConfig.h"
 #include "engine/BackingStoreRelease.h"
+#include "engine/DmaBufTextureImporter.h"
 #include "engine/HoverOverlayRenderer.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
+#include "engine/RoundedWebViewNode.h"
 #include "engine/WaylandGpu.h"
 #include "model/TabManager.h"
 
@@ -12,11 +14,14 @@
 #include <LibMain/Main.h>
 
 #include <QColor>
+#include <QCoreApplication>
 #include <QGuiApplication>
 #include <QImage>
+#include <QMetaObject>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
+#include <QQuickWindow>
 #include <QUrl>
 #include <QtQml>
 
@@ -262,6 +267,109 @@ void test_backing_store_release_lease()
     }
 }
 
+void test_rounded_rect_sdf_and_dmabuf_importer_helpers()
+{
+    // 1. Corner radius clamping
+    check(Ravel::clamp_corner_radius(-5.0f, 100.0f, 100.0f) == 0.0f,
+        "clamp_corner_radius clamps negative radius to 0");
+    check(std::abs(Ravel::clamp_corner_radius(10.0f, 1200.0f, 800.0f) - 10.0f) < 0.001f,
+        "clamp_corner_radius preserves valid 10px radius");
+    check(std::abs(Ravel::clamp_corner_radius(100.0f, 40.0f, 80.0f) - 20.0f) < 0.001f,
+        "clamp_corner_radius clamps excessive radius to half min dimension");
+
+    // 2. Signed distance field geometry
+    float const centerDist = Ravel::rounded_rect_sdf(500.0f, 400.0f, 1000.0f, 800.0f, 10.0f);
+    check(centerDist < -300.0f, "rounded_rect_sdf is deeply negative at interior center");
+    float const topEdgeMid = Ravel::rounded_rect_sdf(500.0f, 0.0f, 1000.0f, 800.0f, 10.0f);
+    check(std::abs(topEdgeMid) < 0.001f, "rounded_rect_sdf is 0 at top edge midpoint");
+    float const outerCorner = Ravel::rounded_rect_sdf(0.0f, 0.0f, 1000.0f, 800.0f, 10.0f);
+    float const expectedOuterCorner = (std::sqrt(2.0f) - 1.0f) * 10.0f;
+    check(std::abs(outerCorner - expectedOuterCorner) < 0.01f,
+        "rounded_rect_sdf at outer corner (0,0) equals (sqrt(2)-1)*r");
+
+    // 3. Anti-aliased coverage across 1x, 1.5x, and 2x DPR
+    for (float dpr : { 1.0f, 1.5f, 2.0f }) {
+        float const covCenter = Ravel::rounded_rect_coverage(500.0f, 400.0f, 1000.0f, 800.0f, 10.0f, dpr);
+        float const covCorner = Ravel::rounded_rect_coverage(0.0f, 0.0f, 1000.0f, 800.0f, 10.0f, dpr);
+        float const arcCoord = 10.0f - 10.0f / std::sqrt(2.0f);
+        float const covArc = Ravel::rounded_rect_coverage(arcCoord, arcCoord, 1000.0f, 800.0f, 10.0f, dpr);
+        check(covCenter > 0.999f && covCorner < 0.001f && std::abs(covArc - 0.5f) < 0.02f,
+            "rounded_rect_coverage produces opaque interior, clipped corner, and 0.5 boundary");
+    }
+    check(Ravel::rounded_rect_coverage(0.0f, 0.0f, 1000.0f, 800.0f, 0.0f, 1.0f) == 1.0f,
+        "rounded_rect_coverage leaves sharp corner opaque when radius == 0");
+
+    // 4. EGL dma-buf attribute list builder (1-plane with modifier, implicit modifier, and 2-plane)
+    {
+        constexpr u64 nvModifier = 0x0300000000606014ULL;
+        Array<Ravel::DmaBufPlaneSpec, 1> const singlePlane { Ravel::DmaBufPlaneSpec { 17, 0, 5120 } };
+        auto attrs = Ravel::build_egl_dmabuf_attributes(1280, 720, DRM_FORMAT_XRGB8888, nvModifier, true, singlePlane.span());
+        check(attrs.size() == 17 && attrs.last() == 0x3038 /* EGL_NONE */,
+            "build_egl_dmabuf_attributes emits 1-plane attributes with 64-bit modifier and EGL_NONE");
+        check(attrs[1] == 1280 && attrs[3] == 720 && attrs[5] == static_cast<int>(DRM_FORMAT_XRGB8888)
+                && attrs[7] == 17 && attrs[9] == 0 && attrs[11] == 5120
+                && attrs[13] == static_cast<int>(nvModifier & 0xffffffffULL)
+                && attrs[15] == static_cast<int>(nvModifier >> 32),
+            "build_egl_dmabuf_attributes encodes width, height, fourcc, fd, offset, pitch, and hi/lo modifier");
+
+        auto implicitAttrs = Ravel::build_egl_dmabuf_attributes(1280, 720, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_INVALID, true, singlePlane.span());
+        check(implicitAttrs.size() == 13 && implicitAttrs.last() == 0x3038 /* EGL_NONE */,
+            "build_egl_dmabuf_attributes omits modifier attributes for DRM_FORMAT_MOD_INVALID");
+
+        Array<Ravel::DmaBufPlaneSpec, 2> const twoPlanes {
+            Ravel::DmaBufPlaneSpec { 17, 0, 1280 },
+            Ravel::DmaBufPlaneSpec { 18, 921600, 1280 },
+        };
+        auto multiAttrs = Ravel::build_egl_dmabuf_attributes(1280, 720, DRM_FORMAT_NV12, DRM_FORMAT_MOD_LINEAR, true, twoPlanes.span());
+        check(multiAttrs.size() == 27 && multiAttrs.last() == 0x3038 /* EGL_NONE */,
+            "build_egl_dmabuf_attributes emits all plane attributes for multi-plane dma-bufs");
+    }
+
+    // 5. QtDmaBufLeaseTracker thread-safe lease discipline
+    {
+        Ravel::QtDmaBufLeaseTracker tracker;
+        check(!tracker.holds(1, 0), "QtDmaBufLeaseTracker starts with no held stores");
+
+        tracker.set_pending_store({ 1, 10 });
+        check(tracker.holds(1, 10), "QtDmaBufLeaseTracker holds pending backing store");
+
+        tracker.mark_bound_store({ 1, 10 });
+        tracker.set_pending_store({ 1, 11 });
+        check(tracker.holds(1, 10) && tracker.holds(1, 11),
+            "QtDmaBufLeaseTracker holds both currently bound and next pending store");
+
+        // Switch bound to 11, move 10 to in-flight until GPU fence signals.
+        tracker.add_in_flight_store({ 1, 10 });
+        tracker.mark_bound_store({ 1, 11 });
+        check(tracker.holds(1, 10) && tracker.holds(1, 11),
+            "QtDmaBufLeaseTracker keeps retired store held while GPU fence is in-flight");
+
+        Array<Ravel::BackingStoreId, 1> const done { Ravel::BackingStoreId { 1, 10 } };
+        tracker.remove_in_flight_stores(done.span());
+        check(!tracker.holds(1, 10) && tracker.holds(1, 11),
+            "QtDmaBufLeaseTracker releases store once GPU fence completes");
+
+        tracker.clear_pending_store();
+        tracker.clear_all_render_thread_stores();
+        check(!tracker.holds(1, 11) && tracker.all_held_stores().is_empty(),
+            "QtDmaBufLeaseTracker clears all leases cleanly on teardown");
+    }
+
+    // 6. DmaBufCacheKey identity comparisons
+    {
+        int dummyA = 0;
+        int dummyB = 0;
+        Ravel::DmaBufCacheKey a { &dummyA, 10, 200, 1280, 720, DRM_FORMAT_XRGB8888, DRM_FORMAT_MOD_LINEAR };
+        Ravel::DmaBufCacheKey aSame = a;
+        Ravel::DmaBufCacheKey diffInode = a;
+        diffInode.inode = 201;
+        Ravel::DmaBufCacheKey diffPtr = a;
+        diffPtr.shared_image_buffer = &dummyB;
+        check(a == aSame && !(a == diffInode) && !(a == diffPtr),
+            "DmaBufCacheKey differentiates pointer, device, inode, size, format, and modifier");
+    }
+}
+
 void test_hover_overlay_and_qml_policy()
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -411,6 +519,15 @@ void test_hover_overlay_and_qml_policy()
                 check(!webView->overlayCovered() && overlayCoveredTransitions == 0,
                     "wayland-dmabuf rapid link hover/unhover never toggles overlayCovered");
 
+                // In qt-dmabuf primary mode, the QML hoverPreviewPill displays natively while overlayCovered stays false.
+                webView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
+                webView->setHoveredUrl(QStringLiteral("https://www.youtube.com/watch?v=qt-dmabuf-test"));
+                check(hoverPill->isVisible() && !webView->overlayCovered() && overlayCoveredTransitions == 0,
+                    "qt-dmabuf shows native QML hoverPreviewPill with overlayCovered == false");
+                webView->setHoveredUrl(QString());
+                check(!hoverPill->isVisible(),
+                    "qt-dmabuf hides QML hoverPreviewPill on unhover");
+
                 // In qsg-texture fallback mode, the QML hoverPreviewPill displays normally while overlayCovered remains false.
                 webView->setPresentationModeForTesting(QStringLiteral("qsg-texture"));
                 webView->setHoveredUrl(QStringLiteral("https://example.com"));
@@ -419,6 +536,101 @@ void test_hover_overlay_and_qml_policy()
                 webView->setHoveredUrl(QString());
                 check(!hoverPill->isVisible(),
                     "qsg-texture fallback hides QML hoverPreviewPill on unhover");
+
+                // Verify RavelWebViewItem inherits 10px cornerRadius from WebCanvasFrame.
+                check(std::abs(webView->cornerRadius() - 10.0) < 0.01,
+                    "WebCanvasFrame binds cornerRadius == 10 to RavelWebViewItem");
+
+                // Old broken floating collapsedExpandButton must be removed in favor of hover-peek.
+                check(root->findChild<QQuickItem*>(QStringLiteral("collapsedExpandButton")) == nullptr,
+                    "legacy collapsedExpandButton is removed from Main.qml");
+
+                // ---- Collapsed Sidebar Hover-Peek & Mouse Restore (§1.5) ----
+                // Disable motion so collapse/peek geometry settles deterministically without sleeping.
+                Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
+                auto* rootWindow = qobject_cast<QQuickWindow*>(root);
+                auto* webCanvas = root->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                auto* hotZone = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekHotZone"));
+                auto* sidebarContainer = root->findChild<QQuickItem*>(QStringLiteral("sidebarContainer"));
+                auto* peekCard = root->findChild<QQuickItem*>(QStringLiteral("sidebarPeekCard"));
+                auto* sidebarItem = root->findChild<QQuickItem*>(QStringLiteral("sidebar"));
+                auto* urlInput = root->findChild<QQuickItem*>(QStringLiteral("urlInput"));
+
+                check(rootWindow && webCanvas && hotZone && sidebarContainer && peekCard && sidebarItem && urlInput,
+                    "Main.qml exposes webCanvasFrame, sidebarPeekHotZone, sidebarContainer, sidebarPeekCard, sidebar, and urlInput");
+
+                if (rootWindow && webCanvas && hotZone && sidebarContainer && peekCard && sidebarItem && urlInput) {
+                    webView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
+
+                    // 1. Collapse sidebar -> docked sidebar hides, edge hot-zone activates, canvas expands to full collapsed width.
+                    QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                    QCoreApplication::processEvents();
+                    int const expectedCollapsedWidth = rootWindow->width() - 2 * Ravel::RavelConfig::instance()->windowInset();
+                    check(root->property("sidebarCollapsed").toBool()
+                            && !root->property("sidebarPeeking").toBool()
+                            && hotZone->isVisible()
+                            && std::abs(hotZone->width() - 8.0) < 0.5
+                            && std::abs(hotZone->x() - 0.0) < 0.5,
+                        "collapsing sidebar activates 8px edge hot-zone and hides peek card");
+                    check(std::abs(webCanvas->x() - 6.0) < 0.5
+                            && std::abs(webCanvas->width() - static_cast<qreal>(expectedCollapsedWidth)) < 0.5,
+                        "collapsing sidebar expands webCanvas to full collapsed width");
+
+                    // 2. Trigger peek -> floating card shows ABOVE webCanvas with ZERO canvas reflow and overlayCovered == false in qt-dmabuf.
+                    qreal const canvasXBeforePeek = webCanvas->x();
+                    qreal const canvasWidthBeforePeek = webCanvas->width();
+                    QMetaObject::invokeMethod(root, "openSidebarPeek", Q_ARG(QVariant, false));
+                    QCoreApplication::processEvents();
+                    check(root->property("sidebarPeeking").toBool()
+                            && sidebarContainer->isVisible()
+                            && peekCard->isVisible()
+                            && std::abs(sidebarContainer->x() - 6.0) < 0.5
+                            && std::abs(sidebarContainer->y() - 6.0) < 0.5
+                            && sidebarContainer->z() > webCanvas->z(),
+                        "triggering peek shows floating glass card above webCanvas at (6, 6)");
+                    check(std::abs(webCanvas->x() - canvasXBeforePeek) < 0.5
+                            && std::abs(webCanvas->width() - canvasWidthBeforePeek) < 0.5,
+                        "triggering peek causes zero webCanvas reflow (width and x unchanged)");
+                    check(!webView->overlayCovered(),
+                        "triggering peek keeps overlayCovered == false in qt-dmabuf mode");
+
+                    // Verify wayland-dmabuf fallback sets overlayCovered == true while peeking, and false when dismissed.
+                    webView->setPresentationModeForTesting(QStringLiteral("wayland-dmabuf"));
+                    QCoreApplication::processEvents();
+                    check(webView->overlayCovered(),
+                        "wayland-dmabuf fallback sets overlayCovered == true while sidebar peek card is open");
+                    webView->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
+                    QCoreApplication::processEvents();
+                    check(!webView->overlayCovered(),
+                        "switching back to qt-dmabuf restores overlayCovered == false during peek");
+
+                    // 3. Clicking sidebar toggle inside peek pins/uncollapses sidebar back to docked mode.
+                    QMetaObject::invokeMethod(sidebarItem, "toggleCollapsed");
+                    QCoreApplication::processEvents();
+                    check(!root->property("sidebarCollapsed").toBool()
+                            && !root->property("sidebarPeeking").toBool()
+                            && !hotZone->isVisible()
+                            && !peekCard->isVisible(),
+                        "clicking sidebar toggle inside peek pins sidebar back to docked mode");
+
+                    // 4. Ctrl+L while collapsed peeks with URL bar focused; Esc dismisses peek cleanly.
+                    QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                    QCoreApplication::processEvents();
+                    QMetaObject::invokeMethod(root, "focusUrlBarAndReveal");
+                    QCoreApplication::processEvents();
+                    check(root->property("sidebarCollapsed").toBool()
+                            && root->property("sidebarPeeking").toBool()
+                            && sidebarItem->property("urlBarFocused").toBool()
+                            && urlInput->hasActiveFocus(),
+                        "Ctrl+L while collapsed opens peek card with URL bar focused without uncollapsing");
+
+                    // Esc / focusWebViewRequested dismisses peek immediately.
+                    QMetaObject::invokeMethod(sidebarItem, "focusWebViewRequested");
+                    QCoreApplication::processEvents();
+                    check(root->property("sidebarCollapsed").toBool()
+                            && !root->property("sidebarPeeking").toBool(),
+                        "Esc / focusWebViewRequested dismisses peek card immediately");
+                }
 
                 // Future modal overlays can still drive overlayCovered explicitly.
                 webView->setOverlayCovered(true);
@@ -439,6 +651,7 @@ int main()
     test_modifier_selection();
     test_opaque_drm_formats();
     test_backing_store_release_lease();
+    test_rounded_rect_sdf_and_dmabuf_importer_helpers();
     test_off_wayland_and_zero_telemetry();
     test_hover_overlay_and_qml_policy();
 

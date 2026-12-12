@@ -31,6 +31,10 @@ QtObject {
     readonly property int loadingFinish: ms(120)
     readonly property int loadingFade: ms(240)
 
+    // Interaction dwell / dismiss timers (not motion-scaled, §1.5)
+    readonly property int peekOpenDelay: 100
+    readonly property int peekCloseDelay: 250
+
     // Easing curves (§5.1)
     readonly property var easeOutCurve: [0.22, 1.0, 0.36, 1.0, 1.0, 1.0]
     readonly property var easeInOutCurve: [0.4, 0.0, 0.2, 1.0, 1.0, 1.0]

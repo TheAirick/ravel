@@ -42,7 +42,7 @@ Item {
             objectName: "sidebarToggleButton"
             Layout.alignment: Qt.AlignVCenter
             glyph: "\u25EB"
-            tooltipText: qsTr("Toggle Sidebar")
+            tooltipText: utilityRow.sidebarCollapsed ? qsTr("Pin Sidebar") : qsTr("Hide Sidebar")
             onClicked: utilityRow.toggleSidebar()
         }
 

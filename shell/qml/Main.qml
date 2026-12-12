@@ -7,6 +7,7 @@ Window {
 
     property string initialUrl: ""
     property bool sidebarCollapsed: RavelConfig.sidebarCollapsed
+    property bool sidebarPeeking: false
     property int sidebarWidth: RavelConfig.sidebarWidth
     property bool canvasAnimating: false
 
@@ -29,6 +30,9 @@ Window {
     title: tabManager.activeTitle.length > 0 ? (tabManager.activeTitle + " — Ravel") : qsTr("Ravel")
 
     function setSidebarCollapsedAnimated(nextCollapsed) {
+        sidebarPeekOpenTimer.stop()
+        sidebarPeekCloseTimer.stop()
+        root.sidebarPeeking = false
         if (root.sidebarCollapsed === nextCollapsed)
             return
         var activeView = tabManager.activeWebView
@@ -45,17 +49,47 @@ Window {
             root.canvasAnimating = false
     }
 
+    function openSidebarPeek(focusUrl) {
+        sidebarPeekOpenTimer.stop()
+        sidebarPeekCloseTimer.stop()
+        if (!root.sidebarCollapsed) {
+            if (focusUrl)
+                sidebar.focusUrlBar()
+            return
+        }
+        root.sidebarPeeking = true
+        if (focusUrl)
+            sidebar.focusUrlBar()
+    }
+
+    function dismissSidebarPeek() {
+        sidebarPeekOpenTimer.stop()
+        sidebarPeekCloseTimer.stop()
+        root.sidebarPeeking = false
+    }
+
+    function scheduleSidebarPeekDismiss() {
+        if (!root.sidebarPeeking || sidebar.urlBarFocused || sidebar.resizing
+            || sidebarPeekHotZoneMouse.containsMouse || sidebarPeekHover.hovered) {
+            sidebarPeekCloseTimer.stop()
+            return
+        }
+        sidebarPeekCloseTimer.restart()
+    }
+
     function openNewTabAndFocusUrl() {
         tabManager.createTab("", true)
         if (root.sidebarCollapsed)
-            setSidebarCollapsedAnimated(false)
-        sidebar.focusUrlBar()
+            openSidebarPeek(true)
+        else
+            sidebar.focusUrlBar()
     }
 
     function focusUrlBarAndReveal() {
         if (root.sidebarCollapsed)
-            setSidebarCollapsedAnimated(false)
-        sidebar.focusUrlBar()
+            openSidebarPeek(true)
+        else
+            sidebar.focusUrlBar()
     }
 
     TabManager {
@@ -74,8 +108,37 @@ Window {
             root.sidebarWidth = RavelConfig.sidebarWidth
         }
         function onSidebarCollapsedChanged() {
-            if (root.sidebarCollapsed !== RavelConfig.sidebarCollapsed)
+            if (root.sidebarCollapsed !== RavelConfig.sidebarCollapsed) {
                 root.sidebarCollapsed = RavelConfig.sidebarCollapsed
+                if (!root.sidebarCollapsed)
+                    root.dismissSidebarPeek()
+            }
+        }
+    }
+
+    // §1.5 Hover-peek dwell (100 ms) and dismiss (250 ms) timers
+    Timer {
+        id: sidebarPeekOpenTimer
+        objectName: "sidebarPeekOpenTimer"
+        interval: Motion.peekOpenDelay
+        repeat: false
+        onTriggered: {
+            if (root.sidebarCollapsed && !root.sidebarPeeking)
+                root.openSidebarPeek(false)
+        }
+    }
+
+    Timer {
+        id: sidebarPeekCloseTimer
+        objectName: "sidebarPeekCloseTimer"
+        interval: Motion.peekCloseDelay
+        repeat: false
+        onTriggered: {
+            if (root.sidebarCollapsed && root.sidebarPeeking
+                && !sidebar.urlBarFocused && !sidebar.resizing
+                && !sidebarPeekHotZoneMouse.containsMouse && !sidebarPeekHover.hovered) {
+                root.dismissSidebarPeek()
+            }
         }
     }
 
@@ -125,6 +188,15 @@ Window {
         onActivated: root.setSidebarCollapsedAnimated(!root.sidebarCollapsed)
     }
 
+    Shortcut {
+        sequence: "Escape"
+        enabled: root.sidebarCollapsed && root.sidebarPeeking && !sidebar.urlBarFocused
+        onActivated: {
+            root.dismissSidebarPeek()
+            tabManager.focusActiveWebView()
+        }
+    }
+
     // Window glass backdrop (translucent on blur-capable Wayland compositors, opaque fallback otherwise)
     Rectangle {
         id: windowBackdrop
@@ -137,74 +209,18 @@ Window {
         }
     }
 
-    // Mac-Ardia collapsible sidebar
-    Sidebar {
-        id: sidebar
-        objectName: "sidebar"
-        tabManager: tabManager
-        targetWindow: root
-        collapsed: root.sidebarCollapsed
-        width: root.sidebarWidth
-        height: root.height
-        x: root.isRightSidebar
-            ? (root.sidebarCollapsed ? root.width : (root.width - width))
-            : (root.sidebarCollapsed ? -width : 0)
-        opacity: root.sidebarCollapsed ? 0.6 : 1.0
-        visible: !root.sidebarCollapsed || root.canvasAnimating
-        maxAllowedWidth: Math.min(Theme.sidebarMaxWidth, Math.floor(root.width * 0.4))
-
-        Behavior on x {
-            NumberAnimation {
-                duration: root.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: root.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve
-            }
-        }
-
-        Behavior on opacity {
-            OpacityAnimator {
-                duration: root.sidebarCollapsed ? Motion.sidebarCollapse : Motion.sidebarExpand
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: root.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve
-            }
-        }
-
-        onToggleCollapsed: root.setSidebarCollapsedAnimated(!root.sidebarCollapsed)
-        onResizeWidthRequested: function(newWidth) {
-            root.sidebarWidth = newWidth
-            RavelConfig.sidebarWidth = newWidth
-        }
-        onResetWidthRequested: {
-            var defW = RavelConfig.defaultSidebarWidthForDensity()
-            root.sidebarWidth = defW
-            RavelConfig.sidebarWidth = defW
-        }
-        onNewTabRequested: root.openNewTabAndFocusUrl()
-        onFocusWebViewRequested: tabManager.focusActiveWebView()
-    }
-
-    // Floating button to re-open the sidebar when collapsed
-    IconButton {
-        id: collapsedExpandBtn
-        objectName: "collapsedExpandButton"
-        visible: root.sidebarCollapsed && !root.canvasAnimating
-        x: root.isRightSidebar ? (root.width - width - Theme.sidebarPadX) : Theme.sidebarPadX
-        y: Theme.sidebarPadTop + Math.round((Theme.utilityRowH - height) / 2)
-        z: 20
-        glyph: "\u25EB"
-        tooltipText: qsTr("Show Sidebar")
-        onClicked: root.setSidebarCollapsedAnimated(false)
-    }
-
-    // Web canvas frame: inset 6 px top/right/bottom, flush against sidebar (zero top toolbar!)
+    // Web canvas frame: inset 6 px top/right/bottom, flush against sidebar (zero top toolbar!).
+    // Geometry never changes while sidebarPeeking toggles (floating peek card never reflows canvas).
     WebCanvasFrame {
         id: webCanvas
         objectName: "webCanvasFrame"
+        z: 10
         tabManager: tabManager
         inset: root.effectiveInset
         cornerRadius: root.effectiveRadius
         rimVisible: !root.isFullscreen
         viewportLocked: root.canvasAnimating
+        peekOverlayActive: root.sidebarPeeking
 
         x: root.isRightSidebar
             ? root.effectiveInset
@@ -238,9 +254,219 @@ Window {
         }
     }
 
+    // Click anywhere on the web canvas outside the floating peek card to dismiss peek immediately (§1.5).
+    MouseArea {
+        id: peekDismissBackdrop
+        objectName: "peekDismissBackdrop"
+        anchors.fill: webCanvas
+        z: 20
+        visible: root.sidebarCollapsed && root.sidebarPeeking
+        acceptedButtons: Qt.AllButtons
+        onPressed: {
+            root.dismissSidebarPeek()
+            tabManager.focusActiveWebView()
+        }
+    }
+
+    // Single Mac-Ardia sidebar instance transitioning cleanly between docked mode and
+    // floating hover-peek overlay card (§1.5). Always stacked above webCanvas (z: 25).
+    Item {
+        id: sidebarContainer
+        objectName: "sidebarContainer"
+        z: 25
+
+        readonly property bool isFloatingPeek: root.sidebarCollapsed
+        readonly property int peekInset: Theme.canvasInset
+
+        width: root.sidebarWidth
+        y: isFloatingPeek ? peekInset : 0
+        height: isFloatingPeek ? Math.max(2, root.height - 2 * peekInset) : root.height
+        x: {
+            if (!root.sidebarCollapsed)
+                return root.isRightSidebar ? (root.width - width) : 0
+            if (root.sidebarPeeking)
+                return root.isRightSidebar ? (root.width - width - peekInset) : peekInset
+            return root.isRightSidebar ? (root.width + 12) : (-width - 12)
+        }
+        opacity: (!root.sidebarCollapsed || root.sidebarPeeking) ? 1.0 : 0.0
+        visible: !root.sidebarCollapsed || root.sidebarPeeking || root.canvasAnimating || sidebarXAnim.running
+
+        Behavior on x {
+            NumberAnimation {
+                id: sidebarXAnim
+                duration: (!root.sidebarCollapsed || root.sidebarPeeking) ? Motion.sidebarExpand : Motion.sidebarCollapse
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: (!root.sidebarCollapsed || root.sidebarPeeking) ? Motion.easeOutCurve : Motion.easeInOutCurve
+            }
+        }
+
+        Behavior on opacity {
+            OpacityAnimator {
+                duration: (!root.sidebarCollapsed || root.sidebarPeeking) ? Motion.sidebarExpand : Motion.sidebarCollapse
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: (!root.sidebarCollapsed || root.sidebarPeeking) ? Motion.easeOutCurve : Motion.easeInOutCurve
+            }
+        }
+
+        // Subtle layered drop shadow for floating peek card (§1.5, 0 12 32 black α0.45 feel, zero FBO)
+        Item {
+            anchors.fill: parent
+            visible: sidebarContainer.isFloatingPeek
+            z: -2
+
+            Rectangle {
+                x: -10
+                y: 4
+                width: parent.width + 20
+                height: parent.height + 20
+                radius: Theme.radiusControl + 8
+                color: Qt.rgba(0, 0, 0, 0.14)
+            }
+            Rectangle {
+                x: -5
+                y: 3
+                width: parent.width + 10
+                height: parent.height + 10
+                radius: Theme.radiusControl + 4
+                color: Qt.rgba(0, 0, 0, 0.20)
+            }
+            Rectangle {
+                x: -1
+                y: 1
+                width: parent.width + 2
+                height: parent.height + 3
+                radius: Theme.radiusControl + 1
+                color: Qt.rgba(0, 0, 0, 0.25)
+            }
+        }
+
+        // Floating glass peek card surface + 1 px hairline rim (§1.5, §2.11)
+        Rectangle {
+            id: sidebarPeekCard
+            objectName: "sidebarPeekCard"
+            anchors.fill: parent
+            visible: sidebarContainer.isFloatingPeek
+            z: -1
+            radius: Theme.radiusControl
+            color: Theme.popover
+            border.width: Theme.borderWidth
+            border.color: Theme.popoverStroke
+        }
+
+        // Passive pointer hover tracker over the floating peek card (never steals child input)
+        HoverHandler {
+            id: sidebarPeekHover
+            enabled: root.sidebarCollapsed && root.sidebarPeeking
+            onHoveredChanged: {
+                if (hovered)
+                    sidebarPeekCloseTimer.stop()
+                else
+                    root.scheduleSidebarPeekDismiss()
+            }
+        }
+
+        Sidebar {
+            id: sidebar
+            objectName: "sidebar"
+            anchors.fill: parent
+            tabManager: tabManager
+            targetWindow: root
+            collapsed: root.sidebarCollapsed
+            peekMode: sidebarContainer.isFloatingPeek
+            maxAllowedWidth: Math.min(Theme.sidebarMaxWidth, Math.floor(root.width * 0.4))
+
+            onUrlBarFocusedChanged: {
+                if (urlBarFocused)
+                    sidebarPeekCloseTimer.stop()
+                else if (root.sidebarPeeking)
+                    root.scheduleSidebarPeekDismiss()
+            }
+            onToggleCollapsed: root.setSidebarCollapsedAnimated(!root.sidebarCollapsed)
+            onResizeWidthRequested: function(newWidth) {
+                root.sidebarWidth = newWidth
+                RavelConfig.sidebarWidth = newWidth
+            }
+            onResetWidthRequested: {
+                var defW = RavelConfig.defaultSidebarWidthForDensity()
+                root.sidebarWidth = defW
+                RavelConfig.sidebarWidth = defW
+            }
+            onNewTabRequested: root.openNewTabAndFocusUrl()
+            onFocusWebViewRequested: {
+                if (root.sidebarPeeking)
+                    root.dismissSidebarPeek()
+                tabManager.focusActiveWebView()
+            }
+        }
+    }
+
+    // Collapsed sidebar edge hot-zone (8 px along sidebar-side window edge, §1.5).
+    // Hovering for 100 ms or clicking immediately opens the floating peek card.
+    // On floating WMs, press-dragging the outer 6 px edge still triggers startSystemResize.
+    Item {
+        id: sidebarPeekHotZone
+        objectName: "sidebarPeekHotZone"
+        visible: root.sidebarCollapsed
+        x: root.isRightSidebar ? (root.width - width) : 0
+        y: 0
+        width: Theme.sidebarPeekHotZoneWidth
+        height: root.height
+        z: root.sidebarPeeking ? 22 : 32
+
+        MouseArea {
+            id: sidebarPeekHotZoneMouse
+            objectName: "sidebarPeekHotZoneMouse"
+            anchors.fill: parent
+            hoverEnabled: true
+            acceptedButtons: Qt.LeftButton
+            cursorShape: root.floatingResizeEnabled ? Qt.SizeHorCursor : Qt.PointingHandCursor
+            property real pressX: 0
+            property real pressY: 0
+            property bool startedSystemResize: false
+
+            onContainsMouseChanged: {
+                if (containsMouse) {
+                    sidebarPeekCloseTimer.stop()
+                    if (!root.sidebarPeeking && !pressed)
+                        sidebarPeekOpenTimer.restart()
+                } else {
+                    sidebarPeekOpenTimer.stop()
+                    if (root.sidebarPeeking)
+                        root.scheduleSidebarPeekDismiss()
+                }
+            }
+
+            onPressed: function(mouse) {
+                pressX = mouse.x
+                pressY = mouse.y
+                startedSystemResize = false
+                sidebarPeekOpenTimer.stop()
+            }
+
+            onPositionChanged: function(mouse) {
+                if (!pressed || startedSystemResize || !root.floatingResizeEnabled)
+                    return
+                var dx = Math.abs(mouse.x - pressX)
+                var dy = Math.abs(mouse.y - pressY)
+                var onOuterResizeStrip = root.isRightSidebar
+                    ? (pressX >= width - Theme.windowResizeEdge)
+                    : (pressX <= Theme.windowResizeEdge)
+                if (onOuterResizeStrip && (dx >= 4 || dy >= 4)) {
+                    startedSystemResize = true
+                    root.startSystemResize(root.isRightSidebar ? Qt.RightEdge : Qt.LeftEdge)
+                }
+            }
+
+            onClicked: {
+                if (!startedSystemResize)
+                    root.openSidebarPeek(false)
+            }
+        }
+    }
+
     // Floating desktop window resize edges (disabled on tiling WMs, maximized, or fullscreen, per §1.3)
     MouseArea {
-        visible: root.floatingResizeEnabled
+        visible: root.floatingResizeEnabled && !(root.sidebarCollapsed && !root.isRightSidebar)
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.bottom: parent.bottom
@@ -253,7 +479,7 @@ Window {
     }
 
     MouseArea {
-        visible: root.floatingResizeEnabled
+        visible: root.floatingResizeEnabled && !(root.sidebarCollapsed && root.isRightSidebar)
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.bottom: parent.bottom

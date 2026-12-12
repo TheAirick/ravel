@@ -109,6 +109,7 @@ QtObject {
     readonly property int resizeHandleWidth: 8
     readonly property int resizeGripWidth: 2
     readonly property int resizeGripHeight: 40
+    readonly property int sidebarPeekHotZoneWidth: 8
     readonly property int windowResizeEdge: 6
     readonly property int windowResizeCorner: 12
 

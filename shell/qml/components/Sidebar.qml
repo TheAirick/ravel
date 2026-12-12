@@ -9,9 +9,13 @@ Item {
     property var tabManager: null
     property var targetWindow: null
     property bool collapsed: false
+    property bool peekMode: false
     property string side: RavelConfig.sidebarSide
     property string newTabPosition: RavelConfig.newTabPosition
     property int maxAllowedWidth: Theme.sidebarMaxWidth
+
+    readonly property bool urlBarFocused: urlPill.editing
+    readonly property bool resizing: resizeMouse.pressed
 
     signal toggleCollapsed()
     signal resizeWidthRequested(int newWidth)
@@ -439,9 +443,10 @@ Item {
         }
     }
 
-    // Sidebar resize handle on the canvas-facing edge (§1.4)
+    // Sidebar resize handle on the canvas-facing edge (§1.4; hidden while floating in peek mode)
     Item {
         id: resizeZone
+        visible: !sidebar.peekMode
         width: Theme.resizeHandleWidth
         anchors.top: parent.top
         anchors.bottom: parent.bottom
