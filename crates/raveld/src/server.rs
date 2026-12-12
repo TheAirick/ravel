@@ -1,7 +1,7 @@
 use crate::engine::{EngineBridge, EngineError, VisibleProcess};
 use ravel_ipc::{
     ensure_socket_dir, read_bounded_line, validate_url, verify_socket_file, write_ndjson_frame,
-    Command, ErrorCode, FrameError, OpenRequest, PathError, RavelConfig, ReadRequest,
+    Command, ErrorCode, FrameError, OpenRequest, PathError, RavelConfig, ReadFormat, ReadRequest,
     RequestEnvelope, ResponseEnvelope, ResponsePayload, SnapshotRequest, TabInfo, TabMode,
     MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
 };
@@ -337,26 +337,37 @@ impl DaemonState {
                 Err((code, msg)) => return ResponseEnvelope::error(id, code, msg),
             };
 
-        match self.engine.headless_read(&target_url) {
-            Ok(output) => {
+        let extracted = match req.format {
+            ReadFormat::Markdown => self
+                .engine
+                .headless_read(&target_url)
+                .map(|o| (o.url, o.title, o.markdown)),
+            ReadFormat::Text => self
+                .engine
+                .headless_check(&target_url)
+                .map(|o| (o.url, o.title, o.text)),
+        };
+
+        match extracted {
+            Ok((url, title, content)) => {
                 if let Some(ref tid) = resolved_tab_id {
                     self.tabs
                         .lock()
                         .expect("tab registry lock poisoned")
-                        .update_metadata(tid, &output.url, &output.title);
+                        .update_metadata(tid, &url, &title);
                 }
 
                 let (markdown, truncated) = match req.max_chars {
-                    Some(limit) => truncate_chars(&output.markdown, limit),
-                    None => (output.markdown, false),
+                    Some(limit) => truncate_chars(&content, limit),
+                    None => (content, false),
                 };
 
                 ResponseEnvelope::ok(
                     id,
                     ResponsePayload::Read {
                         tab_id: resolved_tab_id,
-                        url: output.url,
-                        title: output.title,
+                        url,
+                        title,
                         markdown,
                         truncated,
                     },
@@ -509,8 +520,8 @@ pub struct DaemonServer {
     bound: BoundSocket,
     state: Arc<DaemonState>,
     shutdown_read_fd: OwnedFd,
+    signal_guard: Option<SignalGuard>,
     shutdown_handle: ShutdownHandle,
-    install_signals: bool,
 }
 
 impl DaemonServer {
@@ -523,16 +534,25 @@ impl DaemonServer {
         engine: Arc<dyn EngineBridge>,
         install_signals: bool,
     ) -> Result<Self, ServerError> {
-        let parent_dir = ensure_socket_dir(&socket_path)?;
-        cleanup_stale_socket_if_dead(&socket_path)?;
-        let bound = bind_socket_0600(&parent_dir, &socket_path)?;
-        bound.listener.set_nonblocking(true)?;
-
         let (read_fd, write_fd) = create_nonblocking_pipe()?;
+        let write_raw = write_fd.as_raw_fd();
         let shutdown_handle = ShutdownHandle {
             triggered: Arc::new(AtomicBool::new(false)),
             write_fd: Arc::new(Mutex::new(Some(write_fd))),
         };
+
+        // Install signal handlers before binding the socket so a signal arriving
+        // during startup cannot leave behind an orphaned socket file.
+        let signal_guard = if install_signals {
+            Some(SignalGuard::install(write_raw)?)
+        } else {
+            None
+        };
+
+        let parent_dir = ensure_socket_dir(&socket_path)?;
+        cleanup_stale_socket_if_dead(&socket_path)?;
+        let bound = bind_socket_0600(&parent_dir, &socket_path)?;
+        bound.listener.set_nonblocking(true)?;
 
         let state = Arc::new(DaemonState {
             config,
@@ -546,8 +566,8 @@ impl DaemonServer {
             bound,
             state,
             shutdown_read_fd: read_fd,
+            signal_guard,
             shutdown_handle,
-            install_signals,
         })
     }
 
@@ -564,27 +584,22 @@ impl DaemonServer {
     }
 
     /// Runs the accept loop until `SIGINT`, `SIGTERM`, or [`ShutdownHandle::trigger`].
-    /// Removes the Unix socket and cleans up all tracked visible child processes on exit.
+    /// Immediately terminates all in-flight headless process groups and visible
+    /// child processes, reaps worker threads, and removes the Unix socket on exit.
     pub fn run(self) -> Result<(), ServerError> {
-        let _signal_guard = if self.install_signals {
-            let write_raw = self
-                .shutdown_handle
-                .write_fd
-                .lock()
-                .expect("shutdown pipe lock")
-                .as_ref()
-                .map(AsRawFd::as_raw_fd)
-                .unwrap_or(-1);
-            Some(SignalGuard::install(write_raw)?)
-        } else {
-            None
-        };
+        let Self {
+            bound,
+            state,
+            shutdown_read_fd,
+            signal_guard,
+            shutdown_handle,
+        } = self;
 
         let active_clients = Arc::new(AtomicUsize::new(0));
-        let listener_fd = self.bound.listener.as_raw_fd();
-        let shutdown_fd = self.shutdown_read_fd.as_raw_fd();
+        let listener_fd = bound.listener.as_raw_fd();
+        let shutdown_fd = shutdown_read_fd.as_raw_fd();
 
-        while !self.shutdown_handle.is_triggered() {
+        while !shutdown_handle.is_triggered() {
             let mut fds = [
                 libc::pollfd {
                     fd: listener_fd,
@@ -610,15 +625,13 @@ impl DaemonServer {
 
             if (fds[1].revents & libc::POLLIN) != 0 {
                 drain_pipe(shutdown_fd);
-                self.shutdown_handle
-                    .triggered
-                    .store(true, Ordering::Release);
+                shutdown_handle.triggered.store(true, Ordering::Release);
                 break;
             }
 
             if (fds[0].revents & libc::POLLIN) != 0 {
                 loop {
-                    match self.bound.listener.accept() {
+                    match bound.listener.accept() {
                         Ok((stream, _addr)) => {
                             let current = active_clients.fetch_add(1, Ordering::AcqRel);
                             if current >= MAX_CONCURRENT_CLIENTS {
@@ -626,7 +639,7 @@ impl DaemonServer {
                                 let _ = send_overloaded_error(stream);
                                 continue;
                             }
-                            let state = Arc::clone(&self.state);
+                            let state = Arc::clone(&state);
                             let counter = Arc::clone(&active_clients);
                             thread::spawn(move || {
                                 handle_client(stream, &state);
@@ -641,7 +654,11 @@ impl DaemonServer {
             }
         }
 
-        // Wait briefly for in-flight request threads to finish cleanly.
+        // Immediately terminate all in-flight headless `ravel-shell` + `ladybird-*`
+        // process groups (SIGTERM -> up to 1s grace -> SIGKILL), then wait for worker
+        // threads to finish reaping them cleanly.
+        state.engine.shutdown_in_flight();
+
         let wait_deadline = std::time::Instant::now() + Duration::from_secs(2);
         while active_clients.load(Ordering::Acquire) > 0
             && std::time::Instant::now() < wait_deadline
@@ -649,15 +666,17 @@ impl DaemonServer {
             thread::sleep(Duration::from_millis(15));
         }
 
-        self.state
+        state
             .tabs
             .lock()
             .expect("tab registry lock poisoned")
             .terminate_all_visible();
 
-        // Explicit drop order: remove signal handler before closing pipe, then remove socket.
-        drop(_signal_guard);
-        drop(self.bound);
+        // Explicit drop order: restore signal disposition before closing pipe,
+        // and remove the socket file cleanly.
+        drop(signal_guard);
+        drop(shutdown_handle);
+        drop(bound);
         Ok(())
     }
 }
@@ -797,19 +816,11 @@ fn bind_socket_0600(parent_dir: &Path, socket_path: &Path) -> Result<BoundSocket
             return Err(ServerError::AlreadyRunning(socket_path.to_path_buf()));
         }
         Err(err) => {
-            // Fallback for filesystems that disallow hard-linking Unix sockets
-            // (parent_dir is already 0700 and tmp_path is already 0600).
-            if let Err(rename_err) = fs::rename(&tmp_path, socket_path) {
-                let _ = fs::remove_file(&tmp_path);
-                return Err(ServerError::Bind {
-                    path: socket_path.to_path_buf(),
-                    source: if err.kind() == ErrorKind::Unsupported {
-                        rename_err
-                    } else {
-                        err
-                    },
-                });
-            }
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ServerError::Bind {
+                path: socket_path.to_path_buf(),
+                source: err,
+            });
         }
     }
 

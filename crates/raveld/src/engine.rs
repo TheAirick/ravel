@@ -1,16 +1,21 @@
 use ravel_ipc::{SnapshotElement, MAX_FRAME_BYTES};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::env;
 use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
 /// Default timeout for a single headless `ravel-shell` invocation.
 pub const DEFAULT_ENGINE_TIMEOUT: Duration = Duration::from_secs(25);
+
+const SHUTDOWN_GRACE_PERIOD: Duration = Duration::from_millis(1000);
 
 /// Result of a headless check (`--headless-check`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,10 +54,143 @@ pub enum EngineError {
     },
     #[error("ravel-shell timed out after {0:?}")]
     Timeout(Duration),
+    #[error("ravel-shell aborted due to daemon shutdown")]
+    ShuttingDown,
     #[error("ravel-shell failed: {0}")]
     Execution(String),
     #[error("ravel-shell returned invalid JSON output: {0}")]
     InvalidOutput(String),
+}
+
+/// Thread-safe registry of active in-flight headless process group IDs (`pgid`).
+///
+/// Serializes process-group reaping (`try_wait`) against shutdown signaling so
+/// `kill(-pgid, ...)` can never race with PID reuse and every in-flight
+/// `ravel-shell` + `ladybird-*` process tree is terminated promptly on daemon
+/// shutdown.
+#[derive(Debug, Default)]
+pub struct ActiveProcessGroups {
+    shutting_down: AtomicBool,
+    pgids: Mutex<BTreeSet<libc::pid_t>>,
+}
+
+impl ActiveProcessGroups {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    /// Registers a newly spawned process group. Returns `false` if daemon
+    /// shutdown has already started (in which case the caller must immediately
+    /// terminate the process group).
+    pub fn register(&self, pgid: libc::pid_t) -> bool {
+        let mut guard = self.pgids.lock().expect("active pgids lock poisoned");
+        if self.shutting_down.load(Ordering::Acquire) {
+            return false;
+        }
+        guard.insert(pgid);
+        true
+    }
+
+    /// Non-blocking `try_wait` synchronized with the registry so a reaped PID
+    /// is removed from the registry before any shutdown signal can target it.
+    pub fn try_wait_and_unregister(
+        &self,
+        child: &mut Child,
+        pgid: libc::pid_t,
+    ) -> io::Result<Option<ExitStatus>> {
+        let mut guard = self.pgids.lock().expect("active pgids lock poisoned");
+        let res = child.try_wait()?;
+        if res.is_some() {
+            guard.remove(&pgid);
+        }
+        Ok(res)
+    }
+
+    /// Terminates a single child process group cleanly (`SIGTERM` -> grace ->
+    /// `SIGKILL`), unregistering it before final `wait()`.
+    pub fn terminate_child_and_unregister(&self, child: &mut Child, pgid: libc::pid_t) {
+        if matches!(self.try_wait_and_unregister(child, pgid), Ok(Some(_))) {
+            return;
+        }
+
+        if pgid > 0 {
+            let guard = self.pgids.lock().expect("active pgids lock poisoned");
+            if guard.contains(&pgid) {
+                // SAFETY: `pgid` is still an unreaped child process group owned by us.
+                unsafe {
+                    libc::kill(-pgid, libc::SIGTERM);
+                }
+            }
+        }
+
+        let grace_deadline = Instant::now() + Duration::from_millis(500);
+        while Instant::now() < grace_deadline {
+            if matches!(self.try_wait_and_unregister(child, pgid), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        {
+            let mut guard = self.pgids.lock().expect("active pgids lock poisoned");
+            if pgid > 0 {
+                // SAFETY: `pgid` has not yet been reaped so PID reuse is impossible.
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+            guard.remove(&pgid);
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    /// Marks the daemon as shutting down and terminates all active in-flight
+    /// process groups (`SIGTERM`, wait up to 1s, then `SIGKILL` any survivors).
+    pub fn terminate_all(&self) {
+        {
+            let guard = self.pgids.lock().expect("active pgids lock poisoned");
+            self.shutting_down.store(true, Ordering::Release);
+            for &pgid in guard.iter() {
+                if pgid > 0 {
+                    // SAFETY: every `pgid` in the locked set is unreaped.
+                    unsafe {
+                        libc::kill(-pgid, libc::SIGTERM);
+                    }
+                }
+            }
+        }
+
+        let deadline = Instant::now() + SHUTDOWN_GRACE_PERIOD;
+        while Instant::now() < deadline {
+            let empty = self
+                .pgids
+                .lock()
+                .expect("active pgids lock poisoned")
+                .is_empty();
+            if empty {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+
+        let guard = self.pgids.lock().expect("active pgids lock poisoned");
+        for &pgid in guard.iter() {
+            if pgid > 0 {
+                // SAFETY: every `pgid` remaining in the locked set is unreaped.
+                unsafe {
+                    libc::kill(-pgid, libc::SIGKILL);
+                }
+            }
+        }
+    }
 }
 
 /// Trait abstracting Ladybird engine execution so unit tests can mock it
@@ -62,6 +200,10 @@ pub trait EngineBridge: Send + Sync {
     fn headless_read(&self, url: &str) -> Result<HeadlessReadOutput, EngineError>;
     fn headless_snapshot(&self, url: &str) -> Result<HeadlessSnapshotOutput, EngineError>;
     fn spawn_visible(&self, url: &str) -> Result<VisibleProcess, EngineError>;
+
+    /// Immediately signals and tears down all in-flight headless process groups
+    /// during daemon shutdown (`SIGINT` / `SIGTERM`).
+    fn shutdown_in_flight(&self) {}
 }
 
 /// Tracked visible `ravel-shell` child process with process-group cleanup.
@@ -102,6 +244,7 @@ impl Drop for VisibleProcess {
 pub struct ShellEngineBridge {
     shell_bin_override: Option<PathBuf>,
     timeout: Duration,
+    active_pgids: Arc<ActiveProcessGroups>,
 }
 
 impl Default for ShellEngineBridge {
@@ -116,6 +259,7 @@ impl ShellEngineBridge {
         Self {
             shell_bin_override,
             timeout,
+            active_pgids: Arc::new(ActiveProcessGroups::new()),
         }
     }
 
@@ -135,7 +279,12 @@ impl ShellEngineBridge {
     }
 
     fn run_headless_json(&self, flag: &str, url: &str) -> Result<serde_json::Value, EngineError> {
+        if self.active_pgids.is_shutting_down() {
+            return Err(EngineError::ShuttingDown);
+        }
+
         let shell_bin = self.resolve_shell_binary()?;
+        let parent_pid = std::process::id() as libc::pid_t;
         let mut cmd = Command::new(&shell_bin);
         cmd.arg(flag)
             .arg(url)
@@ -143,13 +292,24 @@ impl ShellEngineBridge {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the spawned
-        // `ravel-shell` and its `ladybird-*` helpers into a dedicated process group
-        // so timeouts or drops never orphan helper processes.
+        // SAFETY: `setpgid`, `prctl(PR_SET_PDEATHSIG, ...)`, `getppid`, and `_exit`
+        // are async-signal-safe. Isolates `ravel-shell` + its `ladybird-*` helpers
+        // into a dedicated process group and ensures even `SIGKILL` of `raveld`
+        // tears down `ravel-shell`.
         unsafe {
-            cmd.pre_exec(|| {
+            cmd.pre_exec(move || {
                 if libc::setpgid(0, 0) != 0 {
                     return Err(io::Error::last_os_error());
+                }
+                if libc::getppid() != parent_pid {
+                    libc::_exit(128 + libc::SIGKILL);
+                }
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                // Re-check after `prctl` to close the parent-death race window.
+                if libc::getppid() != parent_pid {
+                    libc::_exit(128 + libc::SIGKILL);
                 }
                 Ok(())
             });
@@ -161,6 +321,11 @@ impl ShellEngineBridge {
         })?;
         let pgid = child.id() as libc::pid_t;
 
+        if !self.active_pgids.register(pgid) {
+            terminate_process_group(&mut child, pgid);
+            return Err(EngineError::ShuttingDown);
+        }
+
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
 
@@ -171,17 +336,28 @@ impl ShellEngineBridge {
         let mut guard = ChildGroupGuard {
             child: Some(child),
             pgid,
+            registry: Arc::clone(&self.active_pgids),
         };
 
         let deadline = Instant::now() + self.timeout;
         let status = loop {
-            match guard.child.as_mut().expect("child present").try_wait() {
+            let try_res = {
+                let child_ref = guard.child.as_mut().expect("child present");
+                self.active_pgids.try_wait_and_unregister(child_ref, pgid)
+            };
+            match try_res {
                 Ok(Some(exit_status)) => {
-                    // Child already exited; clear guard so Drop does not signal a reused PID.
+                    // Already reaped and unregistered; clear guard so Drop is a no-op.
                     guard.child = None;
                     break exit_status;
                 }
                 Ok(None) => {
+                    if self.active_pgids.is_shutting_down() {
+                        drop(guard);
+                        let _ = stdout_handle.join();
+                        let _ = stderr_handle.join();
+                        return Err(EngineError::ShuttingDown);
+                    }
                     if Instant::now() >= deadline {
                         // Drop guard triggers graceful SIGTERM -> SIGKILL + reap on process group.
                         drop(guard);
@@ -306,7 +482,11 @@ impl EngineBridge for ShellEngineBridge {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
 
-        // SAFETY: `setpgid(0, 0)` is async-signal-safe and ensures clean teardown on close.
+        // SAFETY: `setpgid(0, 0)` is async-signal-safe and isolates the visible
+        // window process group for clean teardown on `close_tab` / daemon shutdown.
+        // Note: Do NOT set `PR_SET_PDEATHSIG` here because Linux triggers it when
+        // the spawning client-handler thread exits, whereas a visible window is
+        // intentionally owned by `TabRegistry` beyond that request thread's lifetime.
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setpgid(0, 0) != 0 {
@@ -322,6 +502,10 @@ impl EngineBridge for ShellEngineBridge {
         })?;
         let pgid = child.id() as libc::pid_t;
         Ok(VisibleProcess { child, pgid })
+    }
+
+    fn shutdown_in_flight(&self) {
+        self.active_pgids.terminate_all();
     }
 }
 
@@ -434,12 +618,14 @@ fn parse_json_from_stdout(stdout: &str) -> Option<serde_json::Value> {
 struct ChildGroupGuard {
     child: Option<Child>,
     pgid: libc::pid_t,
+    registry: Arc<ActiveProcessGroups>,
 }
 
 impl Drop for ChildGroupGuard {
     fn drop(&mut self) {
         if let Some(ref mut child) = self.child {
-            terminate_process_group(child, self.pgid);
+            self.registry
+                .terminate_child_and_unregister(child, self.pgid);
         }
     }
 }

@@ -5,9 +5,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+static REAL_SHELL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 struct ChildCleanup(Option<Child>);
 
@@ -275,8 +277,190 @@ fn timeout_kills_stuck_shell_process_group_cleanly() {
     assert!(!socket_path.exists(), "socket removed on SIGTERM");
 }
 
+fn count_running_ravel_shells() -> usize {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return 0;
+    };
+    let my_uid = unsafe { libc::geteuid() };
+    let mut count = 0;
+
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid_str) = name.to_str() else {
+            continue;
+        };
+        if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let proc_dir = entry.path();
+        if let Ok(meta) = fs::metadata(&proc_dir) {
+            use std::os::unix::fs::MetadataExt;
+            if meta.uid() != my_uid {
+                continue;
+            }
+        }
+        if let Ok(comm) = fs::read_to_string(proc_dir.join("comm")) {
+            if comm.trim() == "ravel-shell" {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn start_hanging_http_server() -> (
+    String,
+    Arc<AtomicBool>,
+    Arc<AtomicBool>,
+    thread::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind hanging HTTP server");
+    listener
+        .set_nonblocking(true)
+        .expect("set nonblocking hanging listener");
+    let addr = listener.local_addr().expect("local addr");
+    let accepted = Arc::new(AtomicBool::new(false));
+    let stop = Arc::new(AtomicBool::new(false));
+    let accepted_flag = Arc::clone(&accepted);
+    let stop_flag = Arc::clone(&stop);
+
+    let handle = thread::spawn(move || {
+        let mut held_streams = Vec::new();
+        while !stop_flag.load(Ordering::Acquire) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
+                    let mut req_buf = [0u8; 1024];
+                    let _ = stream.read(&mut req_buf);
+                    // Send partial HTTP headers and hold connection open so
+                    // Ladybird stays actively mid-load until SIGTERM arrives.
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    );
+                    let _ = stream.flush();
+                    accepted_flag.store(true, Ordering::Release);
+                    held_streams.push(stream);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(_) => break,
+            }
+        }
+        drop(held_streams);
+    });
+
+    (
+        format!("http://127.0.0.1:{}/slow", addr.port()),
+        accepted,
+        stop,
+        handle,
+    )
+}
+
+#[test]
+fn sigterm_mid_request_terminates_inflight_shell_and_ladybird_helpers() {
+    let _serial = REAL_SHELL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(shell_bin) = locate_real_shell_bin() else {
+        eprintln!(
+            "skipping mid-request SIGTERM orphan test: build/shell/ravel-shell not built yet"
+        );
+        return;
+    };
+    let ravel = ravel_bin();
+
+    let helpers_before = count_running_ladybird_helpers();
+    let shells_before = count_running_ravel_shells();
+    let (slow_url, request_accepted, stop_http, http_thread) = start_hanging_http_server();
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let runtime_dir = dir.path().join("runtime");
+    fs::create_dir(&runtime_dir).expect("mkdir runtime");
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, "[automation]\nenabled = true\n").expect("write config");
+
+    let child = Command::new(raveld_bin())
+        .env("XDG_RUNTIME_DIR", &runtime_dir)
+        .env("RAVEL_SHELL_BIN", &shell_bin)
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--engine-timeout-secs")
+        .arg("25")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn raveld");
+    let mut daemon = ChildCleanup::new(child);
+
+    let socket_path = runtime_dir.join("ravel").join("socket");
+    wait_for_socket(&socket_path, Duration::from_secs(5));
+
+    // Fire a live `ravel read` against the hanging local HTTP server in a worker thread.
+    let cli_runtime = runtime_dir.clone();
+    let cli_config = config_path.clone();
+    let cli_url = slow_url.clone();
+    let client_handle =
+        thread::spawn(move || run_ravel(&ravel, &cli_runtime, &cli_config, &["read", &cli_url]));
+
+    // Wait until Ladybird has actually connected to our hanging server (proving
+    // `ravel-shell` + `ladybird-*` helpers are live and in-flight).
+    let accept_deadline = Instant::now() + Duration::from_secs(10);
+    while !request_accepted.load(Ordering::Acquire) && Instant::now() < accept_deadline {
+        thread::sleep(Duration::from_millis(25));
+    }
+    assert!(
+        request_accepted.load(Ordering::Acquire),
+        "timed out waiting for in-flight ravel-shell request to reach hanging local HTTP server"
+    );
+
+    // Send SIGTERM to `raveld` while the request is mid-flight!
+    let mut proc = daemon.take();
+    let sigterm_sent = Instant::now();
+    unsafe {
+        libc::kill(proc.id() as libc::pid_t, libc::SIGTERM);
+    }
+    let exit_status = proc.wait().expect("wait for raveld SIGTERM exit");
+    let shutdown_elapsed = sigterm_sent.elapsed();
+
+    assert!(
+        exit_status.success(),
+        "raveld must exit 0 on mid-request SIGTERM, got {exit_status}"
+    );
+    assert!(
+        shutdown_elapsed < Duration::from_secs(5),
+        "raveld took too long ({shutdown_elapsed:?}) to terminate in-flight headless helpers"
+    );
+    assert!(
+        !socket_path.exists(),
+        "socket file must be removed after mid-request SIGTERM"
+    );
+
+    stop_http.store(true, Ordering::Release);
+    let _ = client_handle.join();
+    let _ = http_thread.join();
+
+    // Give the kernel a short moment to finalize reaping before inspecting /proc.
+    thread::sleep(Duration::from_millis(150));
+    let helpers_after = count_running_ladybird_helpers();
+    let shells_after = count_running_ravel_shells();
+    assert!(
+        shells_after <= shells_before,
+        "orphaned ravel-shell process survived mid-request SIGTERM (before={shells_before}, after={shells_after})"
+    );
+    assert!(
+        helpers_after <= helpers_before,
+        "orphaned ladybird-* helper survived mid-request SIGTERM (before={helpers_before}, after={helpers_after})"
+    );
+}
+
 #[test]
 fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
+    let _serial = REAL_SHELL_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let Some(shell_bin) = locate_real_shell_bin() else {
         eprintln!(
             "skipping real Ladybird E2E test: build/shell/ravel-shell not built yet (set RAVEL_SHELL_BIN or run cmake --build build/shell)"

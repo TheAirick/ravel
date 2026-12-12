@@ -487,6 +487,27 @@ mod tests {
             }
         ));
 
+        let read_text = send_ipc(
+            &socket_path,
+            &RequestEnvelope::new(
+                7,
+                Command::Read(ReadRequest {
+                    tab_id: Some(tab_id.clone()),
+                    url: None,
+                    max_chars: None,
+                    format: ravel_ipc::ReadFormat::Text,
+                }),
+            ),
+        );
+        match read_text.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Read { markdown, .. },
+            } => {
+                assert_eq!(markdown, "Hello");
+            }
+            other => panic!("unexpected text read response: {other:?}"),
+        }
+
         let closed = send_ipc(
             &socket_path,
             &RequestEnvelope::new(
