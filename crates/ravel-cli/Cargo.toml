@@ -1,0 +1,20 @@
+[package]
+name = "ravel-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Command-line client for Ravel"
+
+[[bin]]
+name = "ravel"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+ravel-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile = "3.14"
