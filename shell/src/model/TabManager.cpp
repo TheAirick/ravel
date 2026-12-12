@@ -374,11 +374,18 @@ int TabManager::computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QS
     outWorkspaceId = source.workspaceId;
 
     // Spec §4.2: if the source is Pinned, new tabs go to the top of Today (after pinned tabs)
-    // and do NOT inherit the pinned folder.
+    // and do NOT inherit the pinned folder. Preserve Firefox reading order (A, B, C) when
+    // middle-clicking multiple links in a row from the same Pinned tab.
     if (source.isPinned) {
         int insertAt = 0;
         while (insertAt < m_tabs.size() && m_tabs.at(insertAt).isPinned)
             ++insertAt;
+        while (insertAt < m_tabs.size()
+               && !m_tabs.at(insertAt).isPinned
+               && m_tabs.at(insertAt).groupId.isEmpty()
+               && m_tabs.at(insertAt).spawnedFromTabId == sourceTabId) {
+            ++insertAt;
+        }
         return insertAt;
     }
 
@@ -402,11 +409,8 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     int const insertIdx = computeSpawnInsertIndex(sourceTabId, groupId, workspaceId);
 
     int spawnedFrom = -1;
-    if (sourceTabId > 0) {
-        auto const* source = tabById(sourceTabId);
-        if (source && !source->isPinned)
-            spawnedFrom = sourceTabId;
-    }
+    if (sourceTabId > 0 && tabById(sourceTabId) != nullptr)
+        spawnedFrom = sourceTabId;
 
     CreateTabOptions opts;
     opts.url = url;
@@ -1080,7 +1084,10 @@ int TabManager::tidyTodayTabs()
         if (hasValidGroup)
             continue;
         ungroupedIds.append(tab.id);
-        QString const host = displayHostForUrl(tab.url).toLower();
+        QUrl const parsed(tab.url.trimmed());
+        QString host = parsed.host().toLower();
+        if (host.startsWith(QStringLiteral("www.")) && host.size() > 4)
+            host = host.mid(4);
         if (!host.isEmpty()) {
             if (!hostBuckets.contains(host))
                 hostOrder.append(host);

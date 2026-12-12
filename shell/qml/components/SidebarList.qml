@@ -29,6 +29,11 @@ Item {
             renamingGroupId = lastFocusedGroupId
     }
 
+    function clearStaleRenamingGroup() {
+        if (renamingGroupId.length > 0 && listModel.rowIndexForGroup(renamingGroupId) < 0)
+            renamingGroupId = ""
+    }
+
     function openTabContextMenu(tabId, localX, localY, anchorItem) {
         if (!sidebarList.tabManager)
             return
@@ -146,6 +151,16 @@ Item {
         id: listModel
         objectName: "sidebarListModel"
         tabManager: sidebarList.tabManager
+    }
+
+    Connections {
+        target: listModel
+        function onRowsRemoved() {
+            sidebarList.clearStaleRenamingGroup()
+        }
+        function onModelReset() {
+            sidebarList.clearStaleRenamingGroup()
+        }
     }
 
     // Single clipping container in the sidebar (§5.3)

@@ -102,12 +102,20 @@ void test_middle_click_smart_placement()
         "middle-click spawned tabs inherit source Today group");
 
     // Middle-click from a Pinned tab goes to top of Today (right after pinned tabs),
-    // and does NOT inherit the pinned folder.
-    int const fromPinned = manager.openUrlFromSource(QStringLiteral("https://doc.example.com"), false, pinned);
-    check(manager.indexOfTab(fromPinned) == 1,
-        "middle-click from pinned tab inserts at top of Today (after pinned tabs)");
-    auto const* tabFromPinned = manager.tabById(fromPinned);
-    check(tabFromPinned && tabFromPinned->groupId.isEmpty() && !tabFromPinned->isPinned,
+    // does NOT inherit the pinned folder, and preserves Firefox reading order (A, B, C)
+    // across consecutive spawns from the same Pinned tab.
+    int const fromPinned1 = manager.openUrlFromSource(QStringLiteral("https://doc1.example.com"), false, pinned);
+    int const fromPinned2 = manager.openUrlFromSource(QStringLiteral("https://doc2.example.com"), false, pinned);
+    int const fromPinned3 = manager.openUrlFromSource(QStringLiteral("https://doc3.example.com"), false, pinned);
+    check(manager.indexOfTab(fromPinned1) == 1
+            && manager.indexOfTab(fromPinned2) == 2
+            && manager.indexOfTab(fromPinned3) == 3
+            && manager.indexOfTab(a) == 4,
+        "middle-click chain from pinned tab inserts at top of Today in A, B, C reading order");
+    auto const* tabFromPinned1 = manager.tabById(fromPinned1);
+    auto const* tabFromPinned3 = manager.tabById(fromPinned3);
+    check(tabFromPinned1 && tabFromPinned1->groupId.isEmpty() && !tabFromPinned1->isPinned
+            && tabFromPinned3 && tabFromPinned3->groupId.isEmpty() && !tabFromPinned3->isPinned,
         "middle-click from pinned tab does not inherit pinned group or pinned flag");
 
     // Verify background spawn signal fires for activate=false and NOT for activate=true.
@@ -247,11 +255,18 @@ void test_today_clear_sort_and_tidy()
             && manager.indexOfTab(mTab) < manager.indexOfTab(zTab),
         "sortTodayTabs(domain) orders Today tabs alphabetically by normalized host");
 
-    // Tidy without duplicates sorts cleanly; tidy with duplicate domains groups 2+ matching hosts.
+    // Tidy without duplicates sorts cleanly; tidy with duplicate domains groups 2+ matching hosts,
+    // while ignoring non-host schemes (data:, file:, about:).
     int const gh1 = manager.createTab(QStringLiteral("https://github.com/org/repo1"), false);
     int const gh2 = manager.createTab(QStringLiteral("https://www.github.com/org/repo2"), false);
     int const yt1 = manager.createTab(QStringLiteral("https://youtube.com/watch?v=1"), false);
     int const yt2 = manager.createTab(QStringLiteral("https://youtube.com/watch?v=2"), false);
+    int const data1 = manager.createTab(QStringLiteral("data:text/html,<h1>one</h1>"), false);
+    int const data2 = manager.createTab(QStringLiteral("data:text/html,<h1>two</h1>"), false);
+    int const file1 = manager.createTab(QStringLiteral("file:///tmp/notes.html"), false);
+    int const file2 = manager.createTab(QStringLiteral("file:///tmp/notes.html"), false);
+    int const about1 = manager.createTab(QStringLiteral("about:blank"), false);
+    int const about2 = manager.createTab(QStringLiteral("about:blank"), false);
 
     int const organized = manager.tidyTodayTabs();
     check(organized >= 4, "tidyTodayTabs reports count of organized tabs");
@@ -266,11 +281,16 @@ void test_today_clear_sort_and_tidy()
         "tidyTodayTabs groups 2+ ungrouped youtube.com tabs together");
     check(manager.tabById(aTab)->groupId.isEmpty(),
         "tidyTodayTabs leaves singleton-domain tabs ungrouped");
+    check(manager.tabById(data1)->groupId.isEmpty() && manager.tabById(data2)->groupId.isEmpty()
+            && manager.tabById(file1)->groupId.isEmpty() && manager.tabById(file2)->groupId.isEmpty()
+            && manager.tabById(about1)->groupId.isEmpty() && manager.tabById(about2)->groupId.isEmpty()
+            && manager.groups().size() == 2,
+        "tidyTodayTabs never groups data:, file:, or about: tabs into bogus host groups");
 
     // clearTodayTabs closes all unpinned Today tabs & empty Today groups, activating Pinned tab.
     manager.activateTab(gh1);
     int const cleared = manager.clearTodayTabs();
-    check(cleared == 7, "clearTodayTabs returns exact count of cleared Today tabs");
+    check(cleared == 13, "clearTodayTabs returns exact count of cleared Today tabs");
     check(manager.todayCount() == 0 && manager.pinnedCount() == 1
             && manager.activeTabId() == pinned && manager.groups().isEmpty(),
         "clearTodayTabs clears Today tabs and empty Today groups and activates remaining Pinned tab");

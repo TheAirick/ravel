@@ -97,6 +97,16 @@ Window {
             sidebar.focusUrlBar()
     }
 
+    function isItemInside(item, ancestor) {
+        var cur = item
+        while (cur) {
+            if (cur === ancestor)
+                return true
+            cur = cur.parent
+        }
+        return false
+    }
+
     TabManager {
         id: tabManager
         objectName: "tabManager"
@@ -198,6 +208,9 @@ Window {
 
     Shortcut {
         sequence: "F2"
+        enabled: (!root.sidebarCollapsed || root.sidebarPeeking)
+            && !sidebar.urlBarFocused
+            && root.isItemInside(root.activeFocusItem, sidebar)
         onActivated: sidebar.renameFocusedGroup()
     }
 
@@ -239,6 +252,7 @@ Window {
         rimVisible: !root.isFullscreen
         viewportLocked: root.canvasAnimating
         sidebarPeeking: root.sidebarPeeking
+        sidebarHasOpenOverlay: sidebar.hasOpenOverlay
 
         x: root.isRightSidebar
             ? root.effectiveInset

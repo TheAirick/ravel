@@ -754,15 +754,57 @@ void test_hover_overlay_and_qml_policy()
                         check(!sidebarItem->property("hasOpenOverlay").toBool(),
                             "closing Today PopoverCard clears sidebar.hasOpenOverlay");
 
-                        // Verify inline group rename also keeps sidebar.hasOpenOverlay == true.
+                        // M1: Opening Today PopoverCard near the bottom of a short 400px window clamps cleanly inside [6, 394].
+                        QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                        int const origMinHeight = rootWindow->minimumHeight();
+                        int const origHeight = rootWindow->height();
+                        rootWindow->setMinimumHeight(300);
+                        rootWindow->resize(rootWindow->width(), 400);
+                        QCoreApplication::processEvents();
+                        QMetaObject::invokeMethod(
+                            sidebarList,
+                            "openTodayMenu",
+                            Q_ARG(QVariant, 20.0),
+                            Q_ARG(QVariant, sidebarList->height() - 4.0),
+                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(sidebarList))));
+                        QCoreApplication::processEvents();
+                        qreal const menuY = todayMenu ? todayMenu->property("y").toReal() : -1.0;
+                        qreal const menuH = todayMenu ? todayMenu->property("height").toReal() : 0.0;
+                        check(todayMenu && todayMenu->property("visible").toBool()
+                                && menuH > 40.0
+                                && menuY >= 6.0 - 0.5
+                                && (menuY + menuH) <= (400.0 - 6.0 + 0.5),
+                            "PopoverCard opened near bottom of 400px window clamps strictly inside [6, windowHeight - 6]");
+
+                        // Polish 4: PopoverCard sets overlayCovered == true in wayland-dmabuf fallback and false in qt-dmabuf.
+                        auto* activeView = tabMgr->activeWebView();
+                        check(activeView != nullptr, "activeWebView is available for overlayCovered popover check");
+                        if (activeView) {
+                            activeView->setUsesWaylandSubsurfaceForTesting(true);
+                            QCoreApplication::processEvents();
+                            check(activeView->overlayCovered(),
+                                "wayland-dmabuf fallback sets overlayCovered == true while PopoverCard is open");
+                            activeView->setUsesWaylandSubsurfaceForTesting(false);
+                            QCoreApplication::processEvents();
+                            check(!activeView->overlayCovered(),
+                                "qt-dmabuf keeps overlayCovered == false while PopoverCard is open");
+                        }
+                        if (todayMenu)
+                            QMetaObject::invokeMethod(todayMenu, "close");
+                        rootWindow->resize(rootWindow->width(), origHeight);
+                        rootWindow->setMinimumHeight(origMinHeight);
+                        QCoreApplication::processEvents();
+
+                        // Polish 5: Inline group rename keeps hasOpenOverlay == true and defensively clears if group is closed.
                         sidebarList->setProperty("renamingGroupId", gToday);
                         QCoreApplication::processEvents();
                         check(sidebarItem->property("hasOpenOverlay").toBool(),
                             "inline group rename sets sidebar.hasOpenOverlay == true (keeps hover-peek open)");
-                        sidebarList->setProperty("renamingGroupId", QString());
+                        tabMgr->closeGroup(gToday);
                         QCoreApplication::processEvents();
-                        check(!sidebarItem->property("hasOpenOverlay").toBool(),
-                            "ending inline group rename clears sidebar.hasOpenOverlay");
+                        check(sidebarList->property("renamingGroupId").toString().isEmpty()
+                                && !sidebarItem->property("hasOpenOverlay").toBool(),
+                            "removing a group being renamed clears renamingGroupId and hasOpenOverlay defensively");
 
                         // Verify 0 QML warnings after full RAV-26 sidebar exercise (including FadeText software fallback).
                         check(warnings.isEmpty(),

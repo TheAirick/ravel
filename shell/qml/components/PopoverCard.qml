@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 import Ravel.Shell
 
 // Shared in-window dark-glass popup card (§2.11).
@@ -18,6 +19,7 @@ Popup {
     modal: false
     focus: true
     padding: 4
+    margins: 6
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     z: 100
@@ -26,8 +28,12 @@ Popup {
         if (!anchorItem)
             return
         var targetParent = Overlay.overlay
-        if (!targetParent && Window.window && Window.window.contentItem)
-            targetParent = Window.window.contentItem
+        if (!targetParent) {
+            var cur = anchorItem
+            while (cur && cur.parent)
+                cur = cur.parent
+            targetParent = cur
+        }
         if (targetParent)
             card.parent = targetParent
         else
@@ -38,7 +44,7 @@ Popup {
         var mapped = anchorItem.mapToItem(targetParent, localX, localY)
         var cardW = Math.max(card.implicitWidth, menuColumn.implicitWidth + card.leftPadding + card.rightPadding, card.cardMinWidth)
         var cardH = Math.max(card.implicitHeight, menuColumn.implicitHeight + card.topPadding + card.bottomPadding, 40)
-        var margin = 6
+        var margin = card.margins
         var maxX = Math.max(margin, targetParent.width - cardW - margin)
         var maxY = Math.max(margin, targetParent.height - cardH - margin)
 
@@ -112,9 +118,8 @@ Popup {
         }
     }
 
-    contentItem: Column {
+    contentItem: ColumnLayout {
         id: menuColumn
-        width: Math.max(card.cardMinWidth, Math.min(card.cardMaxWidth, implicitWidth))
         spacing: 2
 
         Repeater {
@@ -131,8 +136,10 @@ Popup {
                 readonly property bool isChecked: Boolean(modelData.checked)
                 readonly property bool isEnabled: modelData.enabled === undefined ? true : Boolean(modelData.enabled)
 
-                width: menuColumn.width
-                height: isSeparator ? 9 : (isHeader ? 22 : (isSwatches ? 30 : 28))
+                Layout.fillWidth: true
+                Layout.minimumWidth: card.cardMinWidth
+                Layout.maximumWidth: card.cardMaxWidth
+                Layout.preferredHeight: isSeparator ? 9 : (isHeader ? 22 : (isSwatches ? 30 : 28))
 
                 // Separator line
                 Rectangle {
