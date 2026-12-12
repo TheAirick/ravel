@@ -29,6 +29,20 @@ Item {
     property bool _transitionGuard: false
     // 0 = idle, 1 = dockedCollapse, 2 = dockedExpand, 3 = peekIn, 4 = peekOut, 5 = pinFromPeek
     property int lastSidebarTransition: 0
+    property real lastWindowPointerX: -1
+    property real lastWindowPointerY: -1
+    property bool _hotZoneArmedForOuterSlam: false
+    property var windowActiveOverride: undefined
+
+    readonly property bool windowActive: windowActiveOverride !== undefined
+        ? Boolean(windowActiveOverride)
+        : (targetWindow ? Boolean(targetWindow.active) : true)
+    readonly property bool windowPointerInside: windowHover.hovered
+    readonly property bool exitedSidebarOuterEdge: !windowHover.hovered
+        && lastWindowPointerX >= 0
+        && (isRightSidebar
+            ? (lastWindowPointerX >= host.width - (Theme.peekEdgeWidth + 6))
+            : (lastWindowPointerX <= (Theme.peekEdgeWidth + 6)))
 
     readonly property bool isZeroChrome: RavelConfig.chromeMode === "none"
     readonly property bool isRightSidebar: RavelConfig.sidebarSide === "right"
@@ -146,15 +160,19 @@ Item {
             host.sidebarCollapsed = true
             RavelConfig.sidebarCollapsed = true
         } else if (wasPeeking) {
-            // Pinning from Peek -> Docked (260 ms, easeOut): glides seamlessly from (6, 6) -> (0, 0)
-            // while cross-fading the frosted peek surface & shadow smoothly into the docked glass.
+            // Pinning from Peek -> Docked (260 ms, easeOut): keep sidebar stationary in place while
+            // gliding the tiny 6 px inset delta (6, 6) -> (0, 0) and cross-fading the frosted peek
+            // card & shadow smoothly into the docked glass as webCanvas glides out from behind it.
+            // Keep dockedAnimating = false (no docked clip, no opacity dip) and flip
+            // sidebarCollapsed = false BEFORE sidebarPeeking = false so sidebarContainer.x and
+            // opacity NEVER observe the transient (collapsed=true, peeking=false) state.
             host.lastSidebarTransition = 5
             host.peekAnimating = false
+            host.dockedAnimating = false
             host.canvasAnimating = true
-            host.dockedAnimating = true
             host.pinFromPeekAnimating = true
-            host.sidebarPeeking = false
             host.sidebarCollapsed = false
+            host.sidebarPeeking = false
             RavelConfig.sidebarCollapsed = false
         } else {
             // Collapsed -> Docked (260 ms, easeOut, opacity 0.6 -> 1.0)
@@ -249,9 +267,52 @@ Item {
         Qt.callLater(host.settleAnimationsIfIdle)
     }
 
+    function isOuterEdgeSlamExit(px, py) {
+        if (px < 0 || host.width <= 0)
+            return false
+        var nearOuter = host.isRightSidebar
+            ? (px >= host.width - 8)
+            : (px <= 8)
+        if (nearOuter)
+            return true
+        var inHotZoneX = host.isRightSidebar
+            ? (px >= host.width - Theme.peekEdgeWidth)
+            : (px <= Theme.peekEdgeWidth)
+        var awayFromTopBottom = py > 8 && py < (host.height - 8)
+        return inHotZoneX && awayFromTopBottom
+    }
+
+    function handleWindowPointerLeft() {
+        var wasHotZoneArmed = host._hotZoneArmedForOuterSlam
+        host._hotZoneArmedForOuterSlam = false
+        if (host.isZeroChrome)
+            return
+
+        // Behavior A — Slam-to-Edge Open: pointer crossed peekHotZone and exited the window
+        // across the sidebar-side outer border into tiling WM padding while Ravel stays active.
+        if (host.sidebarCollapsed && !host.sidebarPeeking && host.windowActive
+            && wasHotZoneArmed
+            && !sidebarPeekHotZoneMouse.pressed && !sidebarPeekHotZoneMouse.startedSystemResize
+            && host.isOuterEdgeSlamExit(host.lastWindowPointerX, host.lastWindowPointerY)) {
+            sidebarPeekOpenTimer.stop()
+            host.openSidebarPeek(false)
+            return
+        }
+
+        // Behavior B — Hold Open in Outer Gap: keep an already-open floating peek sidebar
+        // open while the cursor rests in the tiling WM outer gap and Ravel remains active.
+        if (host.sidebarPeeking) {
+            if (host.exitedSidebarOuterEdge && host.windowActive)
+                sidebarPeekCloseTimer.stop()
+            else
+                host.scheduleSidebarPeekDismiss()
+        }
+    }
+
     function scheduleSidebarPeekDismiss() {
         if (!host.sidebarPeeking || host.sidebarUrlBarFocused || host.sidebarResizing || host.sidebarHasOpenOverlay
-            || sidebarPeekHotZoneMouse.containsMouse || sidebarPeekHover.hovered) {
+            || sidebarPeekHotZoneMouse.containsMouse || sidebarPeekHover.hovered
+            || (host.exitedSidebarOuterEdge && host.windowActive)) {
             sidebarPeekCloseTimer.stop()
             return
         }
@@ -287,6 +348,19 @@ Item {
     function renameFocusedSidebarGroup() {
         if (host.sidebarItem)
             host.sidebarItem.renameFocusedGroup()
+    }
+
+    onWindowActiveChanged: {
+        if (!windowActive) {
+            sidebarPeekOpenTimer.stop()
+            host._hotZoneArmedForOuterSlam = false
+            if (host.sidebarPeeking) {
+                if (host.sidebarUrlBarFocused || host.sidebarResizing || host.sidebarHasOpenOverlay)
+                    host.scheduleSidebarPeekDismiss()
+                else
+                    host.dismissSidebarPeek()
+            }
+        }
     }
 
     onIsZeroChromeChanged: {
@@ -338,6 +412,43 @@ Item {
         }
     }
 
+    // Passive window-level pointer tracker for Fitts's-law outer-edge peek handling across
+    // tiling WM window gaps (never consumes or blocks pointer/hover events for webCanvas).
+    HoverHandler {
+        id: windowHover
+        objectName: "chromeWindowHover"
+        enabled: !host.isZeroChrome
+        onHoveredChanged: {
+            if (hovered) {
+                host.lastWindowPointerX = point.position.x
+                host.lastWindowPointerY = point.position.y
+                var movedInwardPastHotZone = host.isRightSidebar
+                    ? (point.position.x < host.width - Theme.peekEdgeWidth)
+                    : (point.position.x > Theme.peekEdgeWidth)
+                if (movedInwardPastHotZone)
+                    host._hotZoneArmedForOuterSlam = false
+                if (host.sidebarPeeking && !sidebarPeekHover.hovered && !sidebarPeekHotZoneMouse.containsMouse)
+                    host.scheduleSidebarPeekDismiss()
+            } else {
+                host.handleWindowPointerLeft()
+            }
+        }
+        onPointChanged: {
+            if (hovered) {
+                host.lastWindowPointerX = point.position.x
+                host.lastWindowPointerY = point.position.y
+                var movedInwardPastHotZone = host.isRightSidebar
+                    ? (point.position.x < host.width - Theme.peekEdgeWidth)
+                    : (point.position.x > Theme.peekEdgeWidth)
+                if (movedInwardPastHotZone) {
+                    host._hotZoneArmedForOuterSlam = false
+                    if (host.sidebarPeeking && !sidebarPeekHover.hovered && !sidebarPeekHotZoneMouse.containsMouse)
+                        host.scheduleSidebarPeekDismiss()
+                }
+            }
+        }
+    }
+
     // §1.5 Hover-peek dwell (100 ms) and dismiss (250 ms) timers
     Timer {
         id: sidebarPeekOpenTimer
@@ -358,7 +469,8 @@ Item {
         onTriggered: {
             if (!host.isZeroChrome && host.sidebarCollapsed && host.sidebarPeeking
                 && !host.sidebarUrlBarFocused && !host.sidebarResizing && !host.sidebarHasOpenOverlay
-                && !sidebarPeekHotZoneMouse.containsMouse && !sidebarPeekHover.hovered) {
+                && !sidebarPeekHotZoneMouse.containsMouse && !sidebarPeekHover.hovered
+                && !(host.exitedSidebarOuterEdge && host.windowActive)) {
                 host.dismissSidebarPeek()
             }
         }
@@ -595,10 +707,19 @@ Item {
                 id: sidebarPeekHover
                 enabled: !host.isZeroChrome && host.sidebarCollapsed && host.sidebarPeeking
                 onHoveredChanged: {
-                    if (hovered)
+                    if (hovered) {
+                        host.lastWindowPointerX = sidebarClipHost.x + sidebarContainer.x + point.position.x
+                        host.lastWindowPointerY = sidebarClipHost.y + sidebarContainer.y + point.position.y
                         sidebarPeekCloseTimer.stop()
-                    else
+                    } else {
                         host.scheduleSidebarPeekDismiss()
+                    }
+                }
+                onPointChanged: {
+                    if (hovered) {
+                        host.lastWindowPointerX = sidebarClipHost.x + sidebarContainer.x + point.position.x
+                        host.lastWindowPointerY = sidebarClipHost.y + sidebarContainer.y + point.position.y
+                    }
                 }
             }
 
@@ -766,6 +887,11 @@ Item {
 
             onContainsMouseChanged: {
                 if (containsMouse) {
+                    host._hotZoneArmedForOuterSlam = true
+                    if (mouseX >= 0) {
+                        host.lastWindowPointerX = sidebarPeekHotZone.x + mouseX
+                        host.lastWindowPointerY = sidebarPeekHotZone.y + mouseY
+                    }
                     sidebarPeekCloseTimer.stop()
                     if (!host.sidebarPeeking && !pressed)
                         sidebarPeekOpenTimer.restart()
@@ -787,6 +913,9 @@ Item {
 
             onPositionChanged: function(mouse) {
                 hoverX = mouse.x
+                host._hotZoneArmedForOuterSlam = true
+                host.lastWindowPointerX = sidebarPeekHotZone.x + mouse.x
+                host.lastWindowPointerY = sidebarPeekHotZone.y + mouse.y
                 if (!pressed || startedSystemResize || !host.floatingResizeEnabled || !host.targetWindow)
                     return
                 var dx = Math.abs(mouse.x - pressX)
