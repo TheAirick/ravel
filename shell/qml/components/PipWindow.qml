@@ -5,8 +5,13 @@ import Ravel.Shell
 
 // Frameless floating Picture-in-Picture window on Wayland (RAV-30).
 // Hosts the live RavelWebViewItem cleanly (zero cross-context GL sharing hazards because
-// each QQuickWindow imports the Linux dma-buf into its own EGL/GL context), remembers
-// user-dragged size & position via PipGeometryStore, and presents a hover-only glass overlay.
+// each QQuickWindow imports the Linux dma-buf into its own EGL/GL context), uses a passive
+// C++ WindowPointerTracker eventFilter so hovering anywhere over the live video reliably
+// reveals translucent frosted glass controls (never blocked by RavelWebViewItem!), and
+// faithfully remembers resized size (up to 1600x900 / 75% screen) across reopens.
+// Note on Wayland xdg-shell: compositors do not expose global top-level window coordinates
+// to clients, so x/y cannot be queried after startSystemMove(); on X11 or compositors that
+// report non-zero x/y, PipGeometryStore also persists and restores exact position.
 Window {
     id: pipWin
     objectName: "pipWindow"
@@ -21,76 +26,182 @@ Window {
     readonly property bool isMuted: mediaController !== null && mediaController.pipIsMuted
     readonly property bool isLiveStream: mediaController !== null && mediaController.pipIsLiveStream
     readonly property bool canSeek: mediaController !== null && mediaController.pipCanSeek
+    readonly property real durationSec: mediaController !== null ? Math.max(0, Number(mediaController.pipDurationSec)) : 0
+    readonly property real positionSec: mediaController !== null ? Math.max(0, Number(mediaController.pipPositionSec)) : 0
     readonly property bool autoPipEnabled: mediaController !== null && mediaController.autoPipEnabled
-    readonly property bool controlsVisible: pipHover.hovered || forceControlsVisibleForTesting
+    readonly property bool controlsVisible: pipHovered || scrubDragging || forceControlsVisibleForTesting
 
+    property bool pipHovered: false
+    property bool scrubDragging: false
+    property real scrubDragFraction: 0.0
     property bool forceControlsVisibleForTesting: false
     property bool _geometryInitialized: false
     property bool _userInteracted: false
 
+    readonly property real effectivePositionSec: scrubDragging && durationSec > 0
+        ? (scrubDragFraction * durationSec)
+        : positionSec
+    readonly property real progressFraction: {
+        if (scrubDragging)
+            return Math.max(0, Math.min(1, scrubDragFraction))
+        if (isLiveStream)
+            return 1.0
+        if (durationSec <= 0.01)
+            return 0.0
+        return Math.max(0, Math.min(1, positionSec / durationSec))
+    }
+
     title: qsTr("Ravel \u2014 Picture-in-Picture")
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
     color: "transparent"
-    visible: mediaController !== null && mediaController.pipActive
+    visible: false
 
-    minimumWidth: 260
-    minimumHeight: 146
-    maximumWidth: 960
-    maximumHeight: 540
-    width: geometryStore ? geometryStore.width : 420
-    height: geometryStore ? geometryStore.height : 236
+    minimumWidth: 280
+    minimumHeight: 158
+    maximumWidth: (screen && screen.width >= 1280) ? Math.max(1280, Math.min(1600, Math.round(screen.width * 0.85))) : 1600
+    maximumHeight: (screen && screen.height >= 720) ? Math.max(720, Math.min(900, Math.round(screen.height * 0.85))) : 900
+    width: 420
+    height: 236
+
+    function formatTime(sec) {
+        if (!isFinite(sec) || sec < 0)
+            sec = 0
+        var total = Math.floor(sec + 0.0001)
+        var hrs = Math.floor(total / 3600)
+        var mins = Math.floor((total % 3600) / 60)
+        var secs = total % 60
+        var pad2 = function(n) { return n < 10 ? ("0" + n) : String(n) }
+        if (hrs > 0)
+            return hrs + ":" + pad2(mins) + ":" + pad2(secs)
+        return mins + ":" + pad2(secs)
+    }
 
     function applyInitialGeometry() {
-        var targetW = geometryStore ? geometryStore.width : 420
-        var targetH = geometryStore ? geometryStore.height : 236
+        var rawW = geometryStore ? geometryStore.width : 420
+        var rawH = geometryStore ? geometryStore.height : 236
+        var targetW = Math.max(minimumWidth, Math.min(maximumWidth, rawW))
+        var targetH = Math.max(minimumHeight, Math.min(maximumHeight, rawH))
         pipWin.width = targetW
         pipWin.height = targetH
-        if (geometryStore && geometryStore.userPositioned) {
+        if (geometryStore && geometryStore.userPositioned && (geometryStore.x !== 0 || geometryStore.y !== 0)) {
             pipWin.x = geometryStore.x
             pipWin.y = geometryStore.y
         } else if (mainWindow) {
             pipWin.x = Math.round(mainWindow.x + Math.max(24, mainWindow.width - targetW - 24))
             pipWin.y = Math.round(mainWindow.y + Math.max(24, mainWindow.height - targetH - 24))
         }
-        _geometryInitialized = true
+    }
+
+    function persistCurrentGeometry(saveImmediately) {
+        if (!_geometryInitialized || !geometryStore)
+            return
+        if (pipWin.width < minimumWidth || pipWin.height < minimumHeight)
+            return
+        geometryStore.recordGeometry(
+            pipWin.x,
+            pipWin.y,
+            pipWin.width,
+            pipWin.height,
+            pipWin._userInteracted)
+        if (saveImmediately && geometryStore.persistenceEnabled)
+            geometryStore.saveNow()
+    }
+
+    function syncPipVisibility() {
+        var wantVisible = (mediaController !== null && mediaController.pipActive)
+        if (wantVisible && !pipWin.visible) {
+            _geometryInitialized = false
+            _userInteracted = false
+            applyInitialGeometry()
+            pipWin.visible = true
+            _geometryInitialized = true
+        } else if (!wantVisible && pipWin.visible) {
+            geometrySaveDebounce.stop()
+            persistCurrentGeometry(true)
+            hoverHideTimer.stop()
+            pipHovered = false
+            scrubDragging = false
+            _geometryInitialized = false
+            pipWin.visible = false
+        }
+    }
+
+    Component.onCompleted: syncPipVisibility()
+
+    Connections {
+        target: pipWin.mediaController
+        function onPipStateChanged() {
+            pipWin.syncPipVisibility()
+        }
+    }
+
+    // Passive window-level C++ eventFilter so hovering anywhere over the live RavelWebViewItem
+    // immediately reveals PiP controls without ever stealing or blocking input events.
+    WindowPointerTracker {
+        id: pipPointerTracker
+        objectName: "pipPointerTracker"
+        targetWindow: pipWin
+        enabled: pipWin.visible
+        onHoveredChanged: {
+            if (hovered) {
+                hoverHideTimer.stop()
+                pipWin.pipHovered = true
+            } else if (!pipWin.scrubDragging) {
+                hoverHideTimer.restart()
+            }
+        }
+        onPointerMoved: {
+            hoverHideTimer.stop()
+            pipWin.pipHovered = true
+        }
+    }
+
+    Timer {
+        id: hoverHideTimer
+        objectName: "pipHoverHideTimer"
+        interval: 400
+        repeat: false
+        onTriggered: {
+            if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
+                pipWin.pipHovered = false
+        }
     }
 
     Timer {
         id: geometrySaveDebounce
-        interval: 220
+        interval: 150
         repeat: false
         onTriggered: {
-            if (pipWin.visible && pipWin._geometryInitialized && pipWin.geometryStore) {
-                pipWin.geometryStore.recordGeometry(
-                    pipWin.x,
-                    pipWin.y,
-                    pipWin.width,
-                    pipWin.height,
-                    pipWin._userInteracted)
-            }
+            if (pipWin.visible && pipWin._geometryInitialized)
+                pipWin.persistCurrentGeometry(false)
         }
     }
 
     onVisibleChanged: {
-        if (visible) {
-            _geometryInitialized = false
-            _userInteracted = false
-            applyInitialGeometry()
-        } else {
+        if (!visible) {
             geometrySaveDebounce.stop()
+            if (_geometryInitialized) {
+                persistCurrentGeometry(true)
+                _geometryInitialized = false
+            }
+            hoverHideTimer.stop()
+            pipHovered = false
+            scrubDragging = false
         }
     }
 
     onXChanged: {
         if (visible && _geometryInitialized) {
-            _userInteracted = true
+            if (x !== 0 || y !== 0)
+                _userInteracted = true
             geometrySaveDebounce.restart()
         }
     }
 
     onYChanged: {
         if (visible && _geometryInitialized) {
-            _userInteracted = true
+            if (x !== 0 || y !== 0)
+                _userInteracted = true
             geometrySaveDebounce.restart()
         }
     }
@@ -106,6 +217,10 @@ Window {
     }
 
     onClosing: function(close) {
+        // Persist latest geometry before closing or dismissing PiP.
+        geometrySaveDebounce.stop()
+        persistCurrentGeometry(true)
+
         // Only intercept WM-initiated close of the floating PiP window while PiP is actively open
         // and the main browser window is still open/visible. When the main window is closing/hidden
         // or PiP is inactive, accept close so Qt 6 exits cleanly with zero lingering processes.
@@ -129,10 +244,6 @@ Window {
         color: "#0A0B0E"
         clip: true
 
-        HoverHandler {
-            id: pipHover
-        }
-
         // Live RavelWebViewItem host (reparented here while in PiP, returned cleanly on exit)
         Item {
             id: pipVideoHost
@@ -141,13 +252,13 @@ Window {
             z: 1
         }
 
-        // Surface drag-to-move & double-click back-to-tab layer (sits below overlay buttons)
+        // Surface drag-to-move & double-click back-to-tab layer (sits below hover control bars)
         MouseArea {
             id: surfaceMoveMouse
             objectName: "pipSurfaceMoveArea"
             anchors.fill: parent
             anchors.margins: 8
-            z: 6
+            z: 50
             acceptedButtons: Qt.LeftButton
             cursorShape: Qt.OpenHandCursor
             onPressed: {
@@ -160,27 +271,45 @@ Window {
             }
         }
 
-        // ---- Hover-Revealed Top Glass Scrim (Back to Tab · Auto-PiP · Close x) ----
+        // ---- Hover-Revealed Top Translucent Glass Bar (Back to Tab · Drag Area · Auto-PiP · Close x) ----
         Rectangle {
             id: topScrim
             objectName: "pipTopOverlay"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: 44
-            z: 12
+            height: 46
+            z: 100
             opacity: pipWin.controlsVisible ? 1.0 : 0.0
             visible: opacity > 0.005
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.72) }
-                GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.0) }
+                GradientStop { position: 0.0; color: Qt.rgba(0.05, 0.06, 0.09, 0.80) }
+                GradientStop { position: 1.0; color: Qt.rgba(0.05, 0.06, 0.09, 0.0) }
             }
 
             Behavior on opacity {
+                enabled: Motion.scale > 0.0
                 OpacityAnimator {
-                    duration: Motion.ms(160)
+                    duration: Motion.ms(150)
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+
+            // Top bar drag handle underneath the buttons so dragging the empty header moves PiP
+            MouseArea {
+                objectName: "pipTopDragHandle"
+                anchors.fill: parent
+                z: 101
+                acceptedButtons: Qt.LeftButton
+                cursorShape: Qt.OpenHandCursor
+                onPressed: {
+                    pipWin._userInteracted = true
+                    pipWin.startSystemMove()
+                }
+                onDoubleClicked: {
+                    if (pipWin.mediaController)
+                        pipWin.mediaController.returnToPipTab()
                 }
             }
 
@@ -188,9 +317,10 @@ Window {
                 anchors.fill: parent
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
-                anchors.topMargin: 6
+                anchors.topMargin: 8
                 anchors.bottomMargin: 8
                 spacing: 6
+                z: 110
 
                 // Back to Tab button
                 Rectangle {
@@ -200,10 +330,10 @@ Window {
                     Layout.preferredWidth: backToTabLabel.implicitWidth + 18
                     radius: 7
                     color: backMouse.pressed
-                        ? Qt.rgba(1, 1, 1, 0.24)
-                        : (backMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0.08, 0.09, 0.12, 0.72))
+                        ? Qt.rgba(1, 1, 1, 0.28)
+                        : (backMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0.10, 0.11, 0.15, 0.78))
                     border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.16)
+                    border.color: Qt.rgba(1, 1, 1, 0.20)
 
                     Text {
                         id: backToTabLabel
@@ -238,18 +368,18 @@ Window {
                     Layout.preferredWidth: autoPipLabel.implicitWidth + 16
                     radius: 7
                     color: pipWin.autoPipEnabled
-                        ? Theme.withA(Theme.workspaceAccent, autoPipToggleMouse.containsMouse ? 0.38 : 0.28)
-                        : (autoPipToggleMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0.08, 0.09, 0.12, 0.72))
+                        ? Theme.withA(Theme.workspaceAccent, autoPipToggleMouse.containsMouse ? 0.42 : 0.30)
+                        : (autoPipToggleMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0.10, 0.11, 0.15, 0.78))
                     border.width: 1
                     border.color: pipWin.autoPipEnabled
-                        ? Theme.withA(Theme.workspaceAccent, 0.65)
-                        : Qt.rgba(1, 1, 1, 0.16)
+                        ? Theme.withA(Theme.workspaceAccent, 0.68)
+                        : Qt.rgba(1, 1, 1, 0.20)
 
                     Text {
                         id: autoPipLabel
                         anchors.centerIn: parent
                         text: qsTr("Auto-PiP")
-                        color: pipWin.autoPipEnabled ? "#FFFFFF" : Qt.rgba(1, 1, 1, 0.72)
+                        color: pipWin.autoPipEnabled ? "#FFFFFF" : Qt.rgba(1, 1, 1, 0.76)
                         font.family: Theme.fontFamily
                         font.pixelSize: 10
                         font.weight: Theme.fontWeightSemiBold
@@ -276,10 +406,10 @@ Window {
                     Layout.preferredHeight: 26
                     radius: 7
                     color: closePipMouse.pressed
-                        ? Qt.rgba(0.95, 0.35, 0.35, 0.45)
-                        : (closePipMouse.containsMouse ? Qt.rgba(0.95, 0.35, 0.35, 0.30) : Qt.rgba(0.08, 0.09, 0.12, 0.72))
+                        ? Qt.rgba(0.95, 0.35, 0.35, 0.48)
+                        : (closePipMouse.containsMouse ? Qt.rgba(0.95, 0.35, 0.35, 0.32) : Qt.rgba(0.10, 0.11, 0.15, 0.78))
                     border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.16)
+                    border.color: Qt.rgba(1, 1, 1, 0.20)
 
                     Text {
                         anchors.centerIn: parent
@@ -305,30 +435,188 @@ Window {
             }
         }
 
-        // ---- Hover-Revealed Bottom Glass Scrim (-15s · Play/Pause · +15s · Mute) ----
+        // ---- Hover-Revealed Bottom Translucent Glass Bar (Scrub Bar + -15s · Play/Pause · +15s · Mute) ----
         Rectangle {
             id: bottomScrim
             objectName: "pipBottomOverlay"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: 52
-            z: 12
+            height: 70
+            z: 100
             opacity: pipWin.controlsVisible ? 1.0 : 0.0
             visible: opacity > 0.005
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.0) }
-                GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.78) }
+                GradientStop { position: 0.0; color: Qt.rgba(0.05, 0.06, 0.09, 0.0) }
+                GradientStop { position: 0.45; color: Qt.rgba(0.05, 0.06, 0.09, 0.62) }
+                GradientStop { position: 1.0; color: Qt.rgba(0.05, 0.06, 0.09, 0.86) }
             }
 
             Behavior on opacity {
+                enabled: Motion.scale > 0.0
                 OpacityAnimator {
-                    duration: Motion.ms(160)
+                    duration: Motion.ms(150)
                     easing.type: Easing.BezierSpline
                     easing.bezierCurve: Motion.easeOutCurve
                 }
             }
 
+            // Sub-row 1: Interactive progress / scrub bar with elapsed & remaining timestamps
+            RowLayout {
+                id: pipScrubRow
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                anchors.topMargin: 8
+                height: 18
+                spacing: 6
+                z: 110
+
+                // Elapsed time OR LIVE badge
+                Item {
+                    Layout.preferredWidth: pipWin.isLiveStream ? 36 : Math.max(28, pipElapsedLabel.implicitWidth)
+                    Layout.fillHeight: true
+
+                    Row {
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: 4
+                        visible: pipWin.isLiveStream
+
+                        Rectangle {
+                            width: 6
+                            height: 6
+                            radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#F25C54"
+                        }
+
+                        Text {
+                            text: qsTr("LIVE")
+                            color: "#F25C54"
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 9
+                            font.weight: Theme.fontWeightSemiBold
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+                    }
+
+                    Text {
+                        id: pipElapsedLabel
+                        objectName: "pipElapsedLabel"
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !pipWin.isLiveStream
+                        text: pipWin.formatTime(pipWin.effectivePositionSec)
+                        color: Qt.rgba(1, 1, 1, 0.86)
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 10
+                        font.weight: Theme.fontWeightMedium
+                        font.features: ({ "tnum": 1 })
+                        font.hintingPreference: Font.PreferNoHinting
+                    }
+                }
+
+                // Scrub track
+                Item {
+                    id: pipScrubBar
+                    objectName: "pipScrubBar"
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+
+                    readonly property bool interactive: pipWin.canSeek && !pipWin.isLiveStream && pipWin.durationSec > 0
+
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        height: (pipScrubMouse.containsMouse || pipWin.scrubDragging) ? 5 : 3.5
+                        radius: height / 2
+                        color: Qt.rgba(1, 1, 1, 0.24)
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+                            width: Math.max(0, Math.min(parent.width, parent.width * pipWin.progressFraction))
+                            radius: parent.radius
+                            color: pipWin.isLiveStream ? "#F25C54" : "#FFFFFF"
+                        }
+                    }
+
+                    Rectangle {
+                        visible: pipScrubBar.interactive
+                        width: (pipScrubMouse.containsMouse || pipWin.scrubDragging) ? 10 : 7
+                        height: width
+                        radius: width / 2
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: Math.max(0, Math.min(parent.width - width, parent.width * pipWin.progressFraction - width / 2))
+                        color: "#FFFFFF"
+                    }
+
+                    MouseArea {
+                        id: pipScrubMouse
+                        objectName: "pipScrubMouse"
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: pipScrubBar.interactive
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+
+                        function fracForX(mx) {
+                            return Math.max(0.0, Math.min(1.0, width > 0 ? (mx / width) : 0.0))
+                        }
+
+                        onPressed: function(mouse) {
+                            hoverHideTimer.stop()
+                            pipWin.scrubDragging = true
+                            pipWin.scrubDragFraction = fracForX(mouse.x)
+                        }
+
+                        onPositionChanged: function(mouse) {
+                            if (pressed && pipWin.scrubDragging)
+                                pipWin.scrubDragFraction = fracForX(mouse.x)
+                        }
+
+                        onReleased: function(mouse) {
+                            if (!pipWin.scrubDragging)
+                                return
+                            var frac = fracForX(mouse.x)
+                            pipWin.scrubDragFraction = frac
+                            pipWin.scrubDragging = false
+                            if (pipWin.mediaController && pipWin.durationSec > 0)
+                                pipWin.mediaController.pipSeekTo(frac * pipWin.durationSec)
+                            if (!pipPointerTracker.hovered)
+                                hoverHideTimer.restart()
+                        }
+
+                        onCanceled: {
+                            pipWin.scrubDragging = false
+                            if (!pipPointerTracker.hovered)
+                                hoverHideTimer.restart()
+                        }
+                    }
+                }
+
+                // Remaining time label
+                Text {
+                    id: pipRemainingLabel
+                    objectName: "pipRemainingLabel"
+                    Layout.preferredWidth: pipWin.isLiveStream ? 0 : Math.max(32, implicitWidth)
+                    visible: !pipWin.isLiveStream
+                    horizontalAlignment: Text.AlignRight
+                    text: pipWin.durationSec > 0
+                        ? ("-" + pipWin.formatTime(Math.max(0, pipWin.durationSec - pipWin.effectivePositionSec)))
+                        : "0:00"
+                    color: Qt.rgba(1, 1, 1, 0.80)
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 10
+                    font.weight: Theme.fontWeightMedium
+                    font.features: ({ "tnum": 1 })
+                    font.hintingPreference: Font.PreferNoHinting
+                }
+            }
+
+            // Sub-row 2: Transport controls (-15s · Play/Pause · +15s · Mute)
             Item {
                 anchors.left: parent.left
                 anchors.right: parent.right
@@ -336,7 +624,8 @@ Window {
                 anchors.leftMargin: 12
                 anchors.rightMargin: 12
                 anchors.bottomMargin: 8
-                height: 32
+                height: 34
+                z: 110
 
                 // Centered transport pills: -15s · Play/Pause · +15s
                 Row {
@@ -347,11 +636,12 @@ Window {
                         objectName: "pipSeekBackButton"
                         width: 30
                         height: 28
+                        anchors.verticalCenter: parent.verticalCenter
                         radius: 8
                         opacity: pipWin.canSeek && !pipWin.isLiveStream ? 1.0 : 0.38
-                        color: pipSeekBackMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0.08, 0.09, 0.12, 0.70)
+                        color: pipSeekBackMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(0.10, 0.11, 0.15, 0.76)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.14)
+                        border.color: Qt.rgba(1, 1, 1, 0.18)
 
                         Text {
                             anchors.centerIn: parent
@@ -384,10 +674,10 @@ Window {
                         radius: 17
                         anchors.verticalCenter: parent.verticalCenter
                         color: pipPlayMouse.pressed
-                            ? Qt.rgba(1, 1, 1, 0.34)
-                            : (pipPlayMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.26) : Qt.rgba(1, 1, 1, 0.18))
+                            ? Qt.rgba(1, 1, 1, 0.36)
+                            : (pipPlayMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.28) : Qt.rgba(1, 1, 1, 0.20))
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.22)
+                        border.color: Qt.rgba(1, 1, 1, 0.26)
 
                         Shape {
                             anchors.centerIn: parent
@@ -429,11 +719,12 @@ Window {
                         objectName: "pipSeekForwardButton"
                         width: 30
                         height: 28
+                        anchors.verticalCenter: parent.verticalCenter
                         radius: 8
                         opacity: pipWin.canSeek && !pipWin.isLiveStream ? 1.0 : 0.38
-                        color: pipSeekFwdMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0.08, 0.09, 0.12, 0.70)
+                        color: pipSeekFwdMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(0.10, 0.11, 0.15, 0.76)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.14)
+                        border.color: Qt.rgba(1, 1, 1, 0.18)
 
                         Text {
                             anchors.centerIn: parent
@@ -468,9 +759,9 @@ Window {
                     width: 28
                     height: 28
                     radius: 8
-                    color: pipMuteMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0.08, 0.09, 0.12, 0.70)
+                    color: pipMuteMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(0.10, 0.11, 0.15, 0.76)
                     border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.14)
+                    border.color: Qt.rgba(1, 1, 1, 0.18)
 
                     Shape {
                         anchors.centerIn: parent
@@ -532,56 +823,56 @@ Window {
         // Subtle glass framing rim drawn over the video (non-interactive)
         Rectangle {
             anchors.fill: parent
-            z: 20
+            z: 120
             radius: 12
             color: "transparent"
             border.width: 1
-            border.color: Qt.rgba(1, 1, 1, 0.18)
+            border.color: Qt.rgba(1, 1, 1, 0.20)
             enabled: false
         }
 
         // ---- Frameless Wayland edge & corner resize handles ----
         MouseArea {
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-            anchors.leftMargin: 12; anchors.rightMargin: 12; height: 6; z: 30
+            anchors.leftMargin: 12; anchors.rightMargin: 12; height: 6; z: 130
             cursorShape: Qt.SizeVerCursor
             onPressed: { pipWin._userInteracted = true; pipWin.startSystemResize(Qt.TopEdge) }
         }
         MouseArea {
             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-            anchors.leftMargin: 12; anchors.rightMargin: 12; height: 6; z: 30
+            anchors.leftMargin: 12; anchors.rightMargin: 12; height: 6; z: 130
             cursorShape: Qt.SizeVerCursor
             onPressed: { pipWin._userInteracted = true; pipWin.startSystemResize(Qt.BottomEdge) }
         }
         MouseArea {
             anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left
-            anchors.topMargin: 12; anchors.bottomMargin: 12; width: 6; z: 30
+            anchors.topMargin: 12; anchors.bottomMargin: 12; width: 6; z: 130
             cursorShape: Qt.SizeHorCursor
             onPressed: { pipWin._userInteracted = true; pipWin.startSystemResize(Qt.LeftEdge) }
         }
         MouseArea {
             anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right
-            anchors.topMargin: 12; anchors.bottomMargin: 12; width: 6; z: 30
+            anchors.topMargin: 12; anchors.bottomMargin: 12; width: 6; z: 130
             cursorShape: Qt.SizeHorCursor
             onPressed: { pipWin._userInteracted = true; pipWin.startSystemResize(Qt.RightEdge) }
         }
         MouseArea {
-            anchors.left: parent.left; anchors.top: parent.top; width: 14; height: 14; z: 31
+            anchors.left: parent.left; anchors.top: parent.top; width: 14; height: 14; z: 131
             cursorShape: Qt.SizeFDiagCursor
             onPressed: { pipWin._userInteracted = true; pipWin.startSystemResize(Qt.TopEdge | Qt.LeftEdge) }
         }
         MouseArea {
-            anchors.right: parent.right; anchors.top: parent.top; width: 14; height: 14; z: 31
+            anchors.right: parent.right; anchors.top: parent.top; width: 14; height: 14; z: 131
             cursorShape: Qt.SizeBDiagCursor
             onPressed: { pipWin._userInteracted = true; pipWin.startSystemResize(Qt.TopEdge | Qt.RightEdge) }
         }
         MouseArea {
-            anchors.left: parent.left; anchors.bottom: parent.bottom; width: 14; height: 14; z: 31
+            anchors.left: parent.left; anchors.bottom: parent.bottom; width: 14; height: 14; z: 131
             cursorShape: Qt.SizeBDiagCursor
             onPressed: { pipWin._userInteracted = true; pipWin.startSystemResize(Qt.BottomEdge | Qt.LeftEdge) }
         }
         MouseArea {
-            anchors.right: parent.right; anchors.bottom: parent.bottom; width: 14; height: 14; z: 31
+            anchors.right: parent.right; anchors.bottom: parent.bottom; width: 14; height: 14; z: 131
             cursorShape: Qt.SizeFDiagCursor
             onPressed: { pipWin._userInteracted = true; pipWin.startSystemResize(Qt.BottomEdge | Qt.RightEdge) }
         }

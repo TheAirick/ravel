@@ -26,10 +26,10 @@ public:
     static constexpr int kSchemaVersion = 1;
     static constexpr int kDefaultWidth = 420;
     static constexpr int kDefaultHeight = 236;
-    static constexpr int kMinWidth = 260;
-    static constexpr int kMaxWidth = 960;
-    static constexpr int kMinHeight = 146;
-    static constexpr int kMaxHeight = 540;
+    static constexpr int kMinWidth = 280;
+    static constexpr int kMaxWidth = 1600;
+    static constexpr int kMinHeight = 158;
+    static constexpr int kMaxHeight = 900;
 
     explicit PipGeometryStore(QObject* parent = nullptr);
     ~PipGeometryStore() override;

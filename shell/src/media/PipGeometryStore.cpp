@@ -122,9 +122,14 @@ void PipGeometryStore::recordGeometry(int x, int y, int width, int height, bool 
 {
     int const nextW = clampWidth(width);
     int const nextH = clampHeight(height);
-    bool const nextUserPos = m_userPositioned || markUserPositioned;
-    int const nextX = nextUserPos ? x : m_x;
-    int const nextY = nextUserPos ? y : m_y;
+    // On Wayland xdg-shell, compositors intentionally hide global top-level window coordinates
+    // from clients, so Qt reports (0, 0) even after startSystemMove(). Only persist x/y when
+    // the platform actually reports non-zero coordinates (e.g. X11 or coordinate-aware compositors),
+    // while ALWAYS persisting width and height faithfully across reopens.
+    bool const hasRealCoords = (x != 0 || y != 0);
+    bool const nextUserPos = m_userPositioned || (markUserPositioned && hasRealCoords);
+    int const nextX = (markUserPositioned && hasRealCoords) ? x : m_x;
+    int const nextY = (markUserPositioned && hasRealCoords) ? y : m_y;
 
     bool const changed = (nextW != m_width || nextH != m_height || nextX != m_x || nextY != m_y || nextUserPos != m_userPositioned);
     m_width = nextW;

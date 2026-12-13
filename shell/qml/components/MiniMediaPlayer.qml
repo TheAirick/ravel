@@ -4,10 +4,11 @@ import QtQuick.Layouts
 import QtQuick.Shapes
 import Ravel.Shell
 
-// Ardia-style Bottom-Tray Mini Media Player card hosted inside SidebarTray directly above BottomStrip.
-// Compact resting height: 40 px; smoothly expands on hover (220 ms expand, 180 ms collapse with
-// 160 ms anti-flicker collapse delay, 0 ms under Motion.reducedMotion) to reveal interactive seek bar,
-// transport controls (-15s / Play-Pause / +15s), mute + compact volume slider, and PiP / Auto-PiP toggle.
+// Mac Ardia-style Bottom-Tray Mini Media Player hosted inside SidebarTray directly above BottomStrip.
+// Compact resting height (40 px): 28x28 video thumbnail + single-line bold FadeText title + right-aligned
+// tabular remaining time (-38:43 / LIVE / Paused), with zero unclickable decoy buttons.
+// Hover-expanded height (124 px): 4 crisp rows (header + dismiss x, scrub bar with elapsed/total,
+// transport row with mute / -15s / play-pause / +15s / PiP, and sleek permanent bottom volume slider).
 Item {
     id: playerRoot
     objectName: "miniMediaPlayer"
@@ -28,10 +29,8 @@ Item {
     readonly property bool hasOpenOverlay: autoPipPopup.visible
 
     readonly property int compactHeight: 40
-    readonly property int baseExpandedHeight: 94
-    readonly property int volumeRowExtraHeight: 22
+    readonly property int expandedHeight: 124
     property bool expanded: false
-    property bool volumeSliderOpen: false
     property bool scrubDragging: false
     property real scrubDragFraction: 0.0
     property bool volumeDragging: false
@@ -51,7 +50,7 @@ Item {
 
     readonly property int targetCardHeight: !showing
         ? 0
-        : (expanded ? (baseExpandedHeight + (volumeSliderOpen ? volumeRowExtraHeight : 0)) : compactHeight)
+        : (expanded ? expandedHeight : compactHeight)
 
     visible: showing
     implicitHeight: showing ? card.height : 0
@@ -72,8 +71,6 @@ Item {
     function setExpandedForTesting(expand) {
         collapseDelayTimer.stop()
         playerRoot.expanded = Boolean(expand)
-        if (!playerRoot.expanded)
-            playerRoot.volumeSliderOpen = false
     }
 
     function openAutoPipMenu() {
@@ -106,10 +103,8 @@ Item {
         interval: 160
         repeat: false
         onTriggered: {
-            if (!cardHover.hovered && !playerRoot.scrubDragging && !playerRoot.volumeDragging && !autoPipPopup.visible) {
+            if (!cardHover.hovered && !playerRoot.scrubDragging && !playerRoot.volumeDragging && !autoPipPopup.visible)
                 playerRoot.expanded = false
-                playerRoot.volumeSliderOpen = false
-            }
         }
     }
 
@@ -117,7 +112,6 @@ Item {
         if (!showing) {
             collapseDelayTimer.stop()
             expanded = false
-            volumeSliderOpen = false
             autoPipPopup.close()
         }
     }
@@ -140,13 +134,14 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         height: playerRoot.targetCardHeight
-        radius: Theme.radiusControl
+        radius: 12
         clip: true
-        color: Theme.dark ? Qt.rgba(1, 1, 1, 0.085) : Qt.rgba(0, 0, 0, 0.06)
+        color: Theme.dark ? Qt.rgba(1, 1, 1, 0.095) : Qt.rgba(0, 0, 0, 0.065)
         border.width: Theme.borderWidth
         border.color: playerRoot.expanded ? Theme.strokeHover : Theme.stroke
 
         Behavior on height {
+            enabled: Motion.scale > 0.0
             NumberAnimation {
                 duration: playerRoot.expanded ? Motion.ms(220) : Motion.ms(180)
                 easing.type: Easing.BezierSpline
@@ -155,6 +150,7 @@ Item {
         }
 
         Behavior on border.color {
+            enabled: Motion.scale > 0.0
             ColorAnimation {
                 duration: Motion.fast
                 easing.type: Easing.BezierSpline
@@ -162,29 +158,21 @@ Item {
             }
         }
 
-        // Subtle workspace accent aura along the top rim while playing
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
-            height: 1
-            visible: playerRoot.isPlaying
-            color: Theme.withA(Theme.workspaceAccent, 0.28)
-        }
-
-        // ---- Row 1: Compact 40 px Header (Artwork · Title/Artist · Trailing Controls) ----
+        // ---- Row 1: Header (40 px compact / 42 px expanded) ----
+        // Compact: 28x28 video thumbnail + single-line bold FadeText title + right-aligned tabular remaining time.
+        // Expanded: 28x28 video thumbnail + 2-line title & channel + top-right dismiss x.
         Item {
             id: headerRow
             objectName: "miniPlayerHeaderRow"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: playerRoot.compactHeight
+            height: playerRoot.expanded ? 42 : playerRoot.compactHeight
 
             RowLayout {
                 anchors.fill: parent
                 anchors.leftMargin: 6
-                anchors.rightMargin: 6
+                anchors.rightMargin: 8
                 spacing: 8
 
                 // Clickable Artwork + Title/Artist jumps straight to the playing tab
@@ -198,7 +186,7 @@ Item {
                         anchors.fill: parent
                         spacing: 8
 
-                        // 28x28 rounded artwork thumbnail with favicon / note fallback + live eq badge
+                        // 28x28 rounded artwork thumbnail with favicon / music-note fallback
                         Rectangle {
                             id: artworkFrame
                             objectName: "miniPlayerArtwork"
@@ -213,17 +201,20 @@ Item {
 
                             Image {
                                 id: primaryArtwork
+                                objectName: "miniPlayerPrimaryArtwork"
                                 anchors.fill: parent
                                 source: playerRoot.hasController ? playerRoot.mediaController.artworkUrl : ""
                                 fillMode: Image.PreserveAspectCrop
                                 asynchronous: true
                                 cache: true
-                                sourceSize: Qt.size(56, 56)
+                                smooth: true
+                                sourceSize: Qt.size(96, 96)
                                 visible: status === Image.Ready
                             }
 
                             Image {
                                 id: faviconFallback
+                                objectName: "miniPlayerFaviconFallback"
                                 anchors.centerIn: parent
                                 width: 16
                                 height: 16
@@ -233,6 +224,7 @@ Item {
                                 fillMode: Image.PreserveAspectFit
                                 asynchronous: true
                                 cache: true
+                                smooth: true
                                 visible: primaryArtwork.status !== Image.Ready && status === Image.Ready
                             }
 
@@ -247,53 +239,23 @@ Item {
                                 font.hintingPreference: Font.PreferNoHinting
                             }
 
-                            // Tiny bottom-right playing equalizer / live dot indicator
+                            // Crisp hairline framing rim above the thumbnail
                             Rectangle {
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                anchors.rightMargin: 2
-                                anchors.bottomMargin: 2
-                                width: playerRoot.isLiveStream ? 7 : 12
-                                height: playerRoot.isLiveStream ? 7 : 9
-                                radius: playerRoot.isLiveStream ? 3.5 : 3
-                                visible: playerRoot.isPlaying
-                                color: playerRoot.isLiveStream ? "#F25C54" : Qt.rgba(0, 0, 0, 0.65)
-
-                                Row {
-                                    anchors.centerIn: parent
-                                    spacing: 1
-                                    visible: !playerRoot.isLiveStream
-
-                                    Repeater {
-                                        model: 3
-                                        delegate: Rectangle {
-                                            required property int index
-                                            width: 2
-                                            height: Motion.reducedMotion
-                                                ? (index === 1 ? 6 : 4)
-                                                : eqBarHeight
-                                            radius: 1
-                                            anchors.bottom: parent.bottom
-                                            color: Theme.workspaceAccent
-
-                                            property real eqBarHeight: index === 1 ? 6 : 3
-                                            SequentialAnimation on eqBarHeight {
-                                                running: playerRoot.showing && playerRoot.isPlaying && !Motion.reducedMotion
-                                                loops: Animation.Infinite
-                                                NumberAnimation { to: index === 1 ? 3 : 6; duration: 320 + index * 90 }
-                                                NumberAnimation { to: index === 1 ? 6 : 3; duration: 320 + index * 90 }
-                                            }
-                                        }
-                                    }
-                                }
+                                anchors.fill: parent
+                                z: 2
+                                radius: 6
+                                color: "transparent"
+                                border.width: 1
+                                border.color: Theme.inkA(0.14)
+                                enabled: false
                             }
                         }
 
-                        // Two-line FadeText title + artist/channel subtitle (zero ugly "...")
+                        // Compact: single-line centered bold title; Expanded: 2-line title + artist/channel
                         Column {
                             Layout.fillWidth: true
                             Layout.alignment: Qt.AlignVCenter
-                            spacing: 0
+                            spacing: playerRoot.expanded ? 1 : 0
 
                             FadeText {
                                 id: titleLabel
@@ -304,14 +266,15 @@ Item {
                                 color: Theme.textActive
                                 fontPixelSize: 12
                                 fontWeight: Theme.fontWeightSemiBold
-                                fadeWidth: 18
+                                fadeWidth: 20
                             }
 
                             FadeText {
                                 id: artistLabel
                                 objectName: "miniPlayerArtist"
                                 width: parent.width
-                                height: 14
+                                height: visible ? 14 : 0
+                                visible: playerRoot.expanded
                                 text: playerRoot.hasController ? playerRoot.mediaController.artist : ""
                                 color: Theme.textSecondary
                                 fontPixelSize: 11
@@ -333,193 +296,66 @@ Item {
                     }
                 }
 
-                // Compact trailing controls (visible while resting at 40 px)
-                Row {
-                    id: compactTrailingRow
-                    Layout.alignment: Qt.AlignVCenter
-                    spacing: 2
+                // Compact resting trailing readout (NO decoy buttons! Remaining time, LIVE badge, or Paused)
+                Item {
+                    id: compactReadout
+                    objectName: "miniPlayerCompactReadout"
                     visible: !playerRoot.expanded
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: playerRoot.isLiveStream
+                        ? compactLiveRow.implicitWidth
+                        : compactTimeLabel.implicitWidth
+                    Layout.preferredHeight: 18
 
-                    // Compact Play/Pause 24x24
-                    Rectangle {
-                        objectName: "miniPlayerCompactPlayPause"
-                        width: 24
-                        height: 24
-                        radius: 6
-                        color: compactPlayMouse.pressed
-                            ? Theme.fillPressed
-                            : (compactPlayMouse.containsMouse ? Theme.fillButtonHover : "transparent")
-
-                        Shape {
-                            anchors.centerIn: parent
-                            width: 12
-                            height: 12
-                            visible: !playerRoot.isPlaying
-                            ShapePath {
-                                strokeWidth: 0
-                                strokeColor: "transparent"
-                                fillColor: Theme.textActive
-                                startX: 3.0; startY: 1.8
-                                PathLine { x: 10.5; y: 6.0 }
-                                PathLine { x: 3.0; y: 10.2 }
-                                PathLine { x: 3.0; y: 1.8 }
-                            }
-                        }
-
-                        Row {
-                            anchors.centerIn: parent
-                            spacing: 2.5
-                            visible: playerRoot.isPlaying
-                            Rectangle { width: 2.5; height: 9; radius: 1; color: Theme.textActive }
-                            Rectangle { width: 2.5; height: 9; radius: 1; color: Theme.textActive }
-                        }
-
-                        MouseArea {
-                            id: compactPlayMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (playerRoot.mediaController)
-                                    playerRoot.mediaController.togglePlayPause()
-                            }
-                        }
-                    }
-
-                    // Compact PiP (when video) or Mute button 24x24
-                    Rectangle {
-                        objectName: "miniPlayerCompactSecondary"
-                        width: 24
-                        height: 24
-                        radius: 6
-                        color: {
-                            if ((playerRoot.hasVideo || playerRoot.pipActive) && playerRoot.pipActive)
-                                return Theme.withA(Theme.workspaceAccent, 0.22)
-                            if (compactSecMouse.pressed)
-                                return Theme.fillPressed
-                            return compactSecMouse.containsMouse ? Theme.fillButtonHover : "transparent"
-                        }
-
-                        // PiP nested rectangle icon
-                        Item {
-                            anchors.centerIn: parent
-                            width: 13
-                            height: 11
-                            visible: playerRoot.hasVideo || playerRoot.pipActive
-
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: 2
-                                color: "transparent"
-                                border.width: 1.3
-                                border.color: playerRoot.pipActive ? Theme.workspaceAccent : Theme.iconPrimary
-                            }
-                            Rectangle {
-                                width: 6
-                                height: 4.5
-                                radius: 1
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                anchors.rightMargin: 2
-                                anchors.bottomMargin: 2
-                                color: playerRoot.pipActive ? Theme.workspaceAccent : Theme.iconPrimary
-                            }
-                        }
-
-                        // Speaker icon when audio-only
-                        Shape {
-                            anchors.centerIn: parent
-                            width: 14
-                            height: 14
-                            visible: !playerRoot.hasVideo && !playerRoot.pipActive
-                            ShapePath {
-                                strokeWidth: 1.3
-                                strokeColor: playerRoot.isMuted ? Theme.iconMuted : Theme.iconPrimary
-                                fillColor: playerRoot.isMuted ? "transparent" : Theme.iconPrimary
-                                joinStyle: ShapePath.RoundJoin
-                                startX: 2.2; startY: 5.2
-                                PathLine { x: 4.6; y: 5.2 }
-                                PathLine { x: 7.6; y: 2.8 }
-                                PathLine { x: 7.6; y: 11.2 }
-                                PathLine { x: 4.6; y: 8.8 }
-                                PathLine { x: 2.2; y: 8.8 }
-                                PathLine { x: 2.2; y: 5.2 }
-                            }
-                            ShapePath {
-                                strokeWidth: 1.3
-                                strokeColor: playerRoot.isMuted ? Theme.danger : Theme.iconPrimary
-                                fillColor: "transparent"
-                                capStyle: ShapePath.RoundCap
-                                startX: playerRoot.isMuted ? 9.5 : 9.8
-                                startY: playerRoot.isMuted ? 5.0 : 4.8
-                                PathLine {
-                                    x: playerRoot.isMuted ? 12.6 : 11.4
-                                    y: playerRoot.isMuted ? 9.0 : 7.0
-                                }
-                            }
-                            ShapePath {
-                                strokeWidth: 1.3
-                                strokeColor: playerRoot.isMuted ? Theme.danger : Theme.iconPrimary
-                                fillColor: "transparent"
-                                capStyle: ShapePath.RoundCap
-                                startX: playerRoot.isMuted ? 12.6 : 11.4
-                                startY: playerRoot.isMuted ? 5.0 : 7.0
-                                PathLine {
-                                    x: playerRoot.isMuted ? 9.5 : 9.8
-                                    y: playerRoot.isMuted ? 9.0 : 9.2
-                                }
-                            }
-                        }
-
-                        MouseArea {
-                            id: compactSecMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (!playerRoot.mediaController)
-                                    return
-                                if (playerRoot.hasVideo || playerRoot.pipActive)
-                                    playerRoot.mediaController.togglePip()
-                                else
-                                    playerRoot.mediaController.toggleMute()
-                            }
-                        }
-                    }
-
-                    // Subtle dismiss x while paused in compact mode
-                    Rectangle {
-                        objectName: "miniPlayerCompactDismiss"
-                        visible: !playerRoot.isPlaying
-                        width: 20
-                        height: 20
+                    Row {
+                        id: compactLiveRow
+                        anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
-                        radius: Theme.radiusClose
-                        color: compactDismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
+                        spacing: 4
+                        visible: playerRoot.isLiveStream
+
+                        Rectangle {
+                            width: 6
+                            height: 6
+                            radius: 3
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: "#F25C54"
+                        }
 
                         Text {
-                            anchors.centerIn: parent
-                            text: "\u00D7"
-                            color: compactDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconMuted
+                            objectName: "miniPlayerCompactLiveBadge"
+                            text: qsTr("LIVE")
+                            color: "#F25C54"
                             font.family: Theme.fontFamily
-                            font.pixelSize: 12
+                            font.pixelSize: 10
+                            font.weight: Theme.fontWeightSemiBold
                             font.hintingPreference: Font.PreferNoHinting
                         }
+                    }
 
-                        MouseArea {
-                            id: compactDismissMouse
-                            anchors.fill: parent
-                            hoverEnabled: true
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: {
-                                if (playerRoot.mediaController)
-                                    playerRoot.mediaController.dismissMiniPlayer()
-                            }
+                    Text {
+                        id: compactTimeLabel
+                        objectName: "miniPlayerCompactTimeLabel"
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        visible: !playerRoot.isLiveStream
+                        text: {
+                            if (playerRoot.durationSec > 0)
+                                return "-" + playerRoot.formatTime(Math.max(0, playerRoot.durationSec - playerRoot.effectivePositionSec))
+                            if (!playerRoot.isPlaying)
+                                return qsTr("Paused")
+                            return playerRoot.formatTime(playerRoot.effectivePositionSec)
                         }
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 11
+                        font.weight: Theme.fontWeightMedium
+                        font.features: ({ "tnum": 1 })
+                        font.hintingPreference: Font.PreferNoHinting
                     }
                 }
 
-                // Dismiss button in header while expanded (Ardia layout)
+                // Dismiss button in header while expanded (Mac Ardia layout)
                 Rectangle {
                     id: expandedDismissBtn
                     objectName: "miniPlayerDismissButton"
@@ -535,8 +371,8 @@ Item {
                         text: "\u00D7"
                         color: expDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconMuted
                         font.family: Theme.fontFamily
-                        font.pixelSize: 13
-                        font.weight: Theme.fontWeightMedium
+                        font.pixelSize: 14
+                        font.weight: Theme.fontWeightRegular
                         font.hintingPreference: Font.PreferNoHinting
                     }
 
@@ -554,7 +390,7 @@ Item {
             }
         }
 
-        // ---- Row 2: Seek / Scrub Row (18 px) ----
+        // ---- Row 2: Seek / Scrub Row (20 px) ----
         Item {
             id: seekRow
             objectName: "miniPlayerSeekRow"
@@ -563,10 +399,11 @@ Item {
             anchors.top: headerRow.bottom
             anchors.leftMargin: 8
             anchors.rightMargin: 8
-            height: 18
+            height: 20
             opacity: playerRoot.expanded ? 1.0 : 0.0
 
             Behavior on opacity {
+                enabled: Motion.scale > 0.0
                 OpacityAnimator {
                     duration: Motion.ms(150)
                     easing.type: Easing.BezierSpline
@@ -580,7 +417,7 @@ Item {
 
                 // Elapsed time OR red LIVE dot badge
                 Item {
-                    Layout.preferredWidth: playerRoot.isLiveStream ? 38 : 34
+                    Layout.preferredWidth: playerRoot.isLiveStream ? 38 : Math.max(28, elapsedLabel.implicitWidth)
                     Layout.fillHeight: true
 
                     Row {
@@ -622,7 +459,7 @@ Item {
                     }
                 }
 
-                // Interactive scrubber bar (3 px track -> 5 px on hover/drag)
+                // Interactive scrubber bar (4 px track -> 5 px on hover/drag)
                 Item {
                     id: scrubBar
                     objectName: "miniPlayerScrubBar"
@@ -630,7 +467,7 @@ Item {
                     Layout.fillHeight: true
 
                     readonly property bool interactive: playerRoot.canSeek && !playerRoot.isLiveStream && playerRoot.durationSec > 0
-                    readonly property real trackHeight: (scrubMouse.containsMouse || playerRoot.scrubDragging) ? 5 : 3
+                    readonly property real trackHeight: (scrubMouse.containsMouse || playerRoot.scrubDragging) ? 5 : 4
 
                     Rectangle {
                         id: scrubTrack
@@ -639,7 +476,7 @@ Item {
                         anchors.right: parent.right
                         height: scrubBar.trackHeight
                         radius: height / 2
-                        color: Theme.inkA(0.16)
+                        color: Theme.inkA(0.18)
 
                         Behavior on height {
                             NumberAnimation {
@@ -655,15 +492,15 @@ Item {
                             anchors.bottom: parent.bottom
                             width: Math.max(0, Math.min(parent.width, parent.width * playerRoot.progressFraction))
                             radius: parent.radius
-                            color: playerRoot.isLiveStream ? "#F25C54" : Theme.workspaceAccent
+                            color: playerRoot.isLiveStream ? "#F25C54" : Theme.inkA(0.78)
                         }
                     }
 
                     Rectangle {
-                        visible: scrubBar.interactive && (scrubMouse.containsMouse || playerRoot.scrubDragging)
-                        width: 9
-                        height: 9
-                        radius: 4.5
+                        visible: scrubBar.interactive
+                        width: (scrubMouse.containsMouse || playerRoot.scrubDragging) ? 9 : 6
+                        height: width
+                        radius: width / 2
                         anchors.verticalCenter: parent.verticalCenter
                         x: Math.max(0, Math.min(parent.width - width, parent.width * playerRoot.progressFraction - width / 2))
                         color: Theme.textActive
@@ -710,16 +547,14 @@ Item {
                     }
                 }
 
-                // Tabular remaining time label ("-4:12")
+                // Tabular total duration label (matches Mac Ardia Image #11: "38:55")
                 Text {
-                    id: remainingLabel
-                    objectName: "miniPlayerRemainingLabel"
-                    Layout.preferredWidth: playerRoot.isLiveStream ? 0 : 38
+                    id: durationLabel
+                    objectName: "miniPlayerDurationLabel"
+                    Layout.preferredWidth: playerRoot.isLiveStream ? 0 : Math.max(28, implicitWidth)
                     visible: !playerRoot.isLiveStream
                     horizontalAlignment: Text.AlignRight
-                    text: playerRoot.durationSec > 0
-                        ? ("-" + playerRoot.formatTime(Math.max(0, playerRoot.durationSec - playerRoot.effectivePositionSec)))
-                        : "0:00"
+                    text: playerRoot.formatTime(playerRoot.durationSec)
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
                     font.pixelSize: 10
@@ -730,7 +565,7 @@ Item {
             }
         }
 
-        // ---- Row 3: Transport + Volume + PiP Controls Row (32 px) ----
+        // ---- Row 3: Transport Controls Row (32 px): Mute · [-15s / Play-Pause / +15s] · PiP ----
         Item {
             id: controlsRow
             objectName: "miniPlayerControlsRow"
@@ -743,6 +578,7 @@ Item {
             opacity: playerRoot.expanded ? 1.0 : 0.0
 
             Behavior on opacity {
+                enabled: Motion.scale > 0.0
                 OpacityAnimator {
                     duration: Motion.ms(150)
                     easing.type: Easing.BezierSpline
@@ -750,7 +586,7 @@ Item {
                 }
             }
 
-            // Left: Mute button (click toggles mute, right-click or hover toggles inline volume slider)
+            // Left: Mute toggle button
             Rectangle {
                 id: muteBtn
                 objectName: "miniPlayerMuteButton"
@@ -761,7 +597,7 @@ Item {
                 radius: 6
                 color: muteMouse.pressed
                     ? Theme.fillPressed
-                    : ((muteMouse.containsMouse || playerRoot.volumeSliderOpen) ? Theme.fillButtonHover : "transparent")
+                    : (muteMouse.containsMouse ? Theme.fillButtonHover : "transparent")
 
                 Shape {
                     anchors.centerIn: parent
@@ -810,18 +646,9 @@ Item {
                     id: muteMouse
                     anchors.fill: parent
                     hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
                     cursorShape: Qt.PointingHandCursor
-                    onEntered: {
-                        if (playerRoot.expanded)
-                            playerRoot.volumeSliderOpen = true
-                    }
-                    onClicked: function(mouse) {
-                        if (!playerRoot.mediaController)
-                            return
-                        if (mouse.button === Qt.RightButton)
-                            playerRoot.volumeSliderOpen = !playerRoot.volumeSliderOpen
-                        else
+                    onClicked: {
+                        if (playerRoot.mediaController)
                             playerRoot.mediaController.toggleMute()
                     }
                 }
@@ -830,7 +657,7 @@ Item {
             // Center: [-15s] [Play / Pause] [+15s]
             Row {
                 anchors.centerIn: parent
-                spacing: 8
+                spacing: 10
 
                 // -15s button
                 Rectangle {
@@ -877,20 +704,20 @@ Item {
                     radius: 14
                     color: playPauseMouse.pressed
                         ? Theme.fillStrong
-                        : (playPauseMouse.containsMouse ? Theme.inkA(0.16) : Theme.inkA(0.11))
+                        : (playPauseMouse.containsMouse ? Theme.inkA(0.16) : "transparent")
 
                     Shape {
                         anchors.centerIn: parent
-                        width: 12
-                        height: 12
+                        width: 13
+                        height: 13
                         visible: !playerRoot.isPlaying
                         ShapePath {
                             strokeWidth: 0
                             strokeColor: "transparent"
                             fillColor: Theme.textActive
                             startX: 3.2; startY: 1.6
-                            PathLine { x: 10.8; y: 6.0 }
-                            PathLine { x: 3.2; y: 10.4 }
+                            PathLine { x: 11.2; y: 6.5 }
+                            PathLine { x: 3.2; y: 11.4 }
                             PathLine { x: 3.2; y: 1.6 }
                         }
                     }
@@ -899,8 +726,8 @@ Item {
                         anchors.centerIn: parent
                         spacing: 3
                         visible: playerRoot.isPlaying
-                        Rectangle { width: 2.5; height: 10; radius: 1; color: Theme.textActive }
-                        Rectangle { width: 2.5; height: 10; radius: 1; color: Theme.textActive }
+                        Rectangle { width: 3; height: 11; radius: 1; color: Theme.textActive }
+                        Rectangle { width: 3; height: 11; radius: 1; color: Theme.textActive }
                     }
 
                     MouseArea {
@@ -952,7 +779,7 @@ Item {
                 }
             }
 
-            // Right: PiP toggle button (left-click toggles PiP, right-click toggles Auto-PiP menu)
+            // Right: PiP toggle button (left-click toggles PiP, right-click opens Auto-PiP menu)
             Rectangle {
                 id: pipBtn
                 objectName: "miniPlayerPipButton"
@@ -970,6 +797,10 @@ Item {
                 }
                 border.width: playerRoot.pipActive ? 1 : 0
                 border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+
+                ToolTip.visible: pipMouse.containsMouse
+                ToolTip.delay: 500
+                ToolTip.text: qsTr("Picture-in-Picture (right-click for Auto-PiP)")
 
                 Item {
                     anchors.centerIn: parent
@@ -1014,7 +845,7 @@ Item {
             }
         }
 
-        // ---- Row 4 (optional compact inline volume slider revealed on volume hover/right-click) ----
+        // ---- Row 4: Sleek Bottom Volume Slider (24 px, ALWAYS visible when expanded — Mac Ardia Image #11) ----
         Item {
             id: volumeRow
             objectName: "miniPlayerVolumeRow"
@@ -1023,21 +854,43 @@ Item {
             anchors.top: controlsRow.bottom
             anchors.leftMargin: 10
             anchors.rightMargin: 10
-            height: playerRoot.volumeRowExtraHeight
-            visible: playerRoot.expanded && playerRoot.volumeSliderOpen
+            height: 24
+            opacity: playerRoot.expanded ? 1.0 : 0.0
+
+            Behavior on opacity {
+                enabled: Motion.scale > 0.0
+                OpacityAnimator {
+                    duration: Motion.ms(150)
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
 
             RowLayout {
                 anchors.fill: parent
                 spacing: 8
 
-                Text {
-                    text: "\u2212"
-                    color: Theme.iconMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 11
-                    font.hintingPreference: Font.PreferNoHinting
+                // Small speaker-low icon
+                Shape {
+                    Layout.preferredWidth: 12
+                    Layout.preferredHeight: 12
+                    Layout.alignment: Qt.AlignVCenter
+                    ShapePath {
+                        strokeWidth: 1.1
+                        strokeColor: Theme.iconMuted
+                        fillColor: Theme.iconMuted
+                        joinStyle: ShapePath.RoundJoin
+                        startX: 2.0; startY: 4.4
+                        PathLine { x: 4.4; y: 4.4 }
+                        PathLine { x: 7.2; y: 2.2 }
+                        PathLine { x: 7.2; y: 9.8 }
+                        PathLine { x: 4.4; y: 7.6 }
+                        PathLine { x: 2.0; y: 7.6 }
+                        PathLine { x: 2.0; y: 4.4 }
+                    }
                 }
 
+                // Sleek pill 0-100% interactive volume slider bar
                 Item {
                     id: volTrackHost
                     objectName: "miniPlayerVolumeSlider"
@@ -1050,22 +903,32 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        height: (volMouse.containsMouse || playerRoot.volumeDragging) ? 5 : 3
+                        height: (volMouse.containsMouse || playerRoot.volumeDragging) ? 6 : 5
                         radius: height / 2
-                        color: Theme.inkA(0.16)
+                        color: Theme.inkA(0.18)
+
+                        Behavior on height {
+                            NumberAnimation {
+                                duration: Motion.fast
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.easeOutCurve
+                            }
+                        }
 
                         Rectangle {
+                            objectName: "miniPlayerVolumeFill"
                             anchors.left: parent.left
                             anchors.top: parent.top
                             anchors.bottom: parent.bottom
                             width: Math.max(0, Math.min(parent.width, parent.width * volTrackHost.displayedVol))
                             radius: parent.radius
-                            color: Theme.inkA(0.75)
+                            color: Theme.inkA(0.76)
                         }
                     }
 
                     MouseArea {
                         id: volMouse
+                        objectName: "miniPlayerVolumeMouse"
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
@@ -1104,12 +967,40 @@ Item {
                     }
                 }
 
-                Text {
-                    text: "+"
-                    color: Theme.iconMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 11
-                    font.hintingPreference: Font.PreferNoHinting
+                // Small speaker-high icon
+                Shape {
+                    Layout.preferredWidth: 14
+                    Layout.preferredHeight: 12
+                    Layout.alignment: Qt.AlignVCenter
+                    ShapePath {
+                        strokeWidth: 1.1
+                        strokeColor: Theme.iconMuted
+                        fillColor: Theme.iconMuted
+                        joinStyle: ShapePath.RoundJoin
+                        startX: 1.5; startY: 4.4
+                        PathLine { x: 3.9; y: 4.4 }
+                        PathLine { x: 6.7; y: 2.2 }
+                        PathLine { x: 6.7; y: 9.8 }
+                        PathLine { x: 3.9; y: 7.6 }
+                        PathLine { x: 1.5; y: 7.6 }
+                        PathLine { x: 1.5; y: 4.4 }
+                    }
+                    ShapePath {
+                        strokeWidth: 1.1
+                        strokeColor: Theme.iconMuted
+                        fillColor: "transparent"
+                        capStyle: ShapePath.RoundCap
+                        startX: 8.8; startY: 4.0
+                        PathQuad { x: 8.8; y: 8.0; controlX: 10.2; controlY: 6.0 }
+                    }
+                    ShapePath {
+                        strokeWidth: 1.1
+                        strokeColor: Theme.iconMuted
+                        fillColor: "transparent"
+                        capStyle: ShapePath.RoundCap
+                        startX: 10.6; startY: 2.6
+                        PathQuad { x: 10.6; y: 9.4; controlX: 12.8; controlY: 6.0 }
+                    }
                 }
             }
         }

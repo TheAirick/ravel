@@ -130,6 +130,7 @@ public:
     Q_INVOKABLE void returnToPipTab();
     Q_INVOKABLE void pipTogglePlayPause();
     Q_INVOKABLE void pipSeekBy(double deltaSec);
+    Q_INVOKABLE void pipSeekTo(double positionSec);
     Q_INVOKABLE void pipToggleMute();
 
     // Explicit probe & test hooks
@@ -137,8 +138,11 @@ public:
     Q_INVOKABLE void setMediaStateForTesting(int tabId, QVariantMap const& state);
     Q_INVOKABLE void clearMediaStateForTesting();
 
-    // Pure formatting helper for MiniMediaPlayer & tests
+    // Pure helpers for MiniMediaPlayer, thumbnail resolution & tests
     Q_INVOKABLE static QString formatDuration(double seconds);
+    Q_INVOKABLE static QString youtubeVideoIdForUrl(QString const& url);
+    Q_INVOKABLE static QString youtubeThumbnailUrlForUrl(QString const& url);
+    Q_INVOKABLE static QString normalizeArtworkUrl(QString const& artworkUrl, QString const& pageUrl);
 
 signals:
     void tabManagerChanged();

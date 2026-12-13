@@ -6,7 +6,9 @@
 
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include <algorithm>
 #include <cmath>
@@ -72,27 +74,54 @@ QString build_media_probe_script(quint64 seq)
         let artist = (meta && typeof meta.artist === 'string') ? meta.artist.trim() : '';
         if (!artist && meta && typeof meta.album === 'string') artist = meta.album.trim();
         let artworkUrl = '';
+        const resolveArtUrl = (raw) => {
+            if (typeof raw !== 'string' || !raw.trim()) return '';
+            try {
+                const u = new URL(raw.trim(), document.baseURI);
+                if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'data:')
+                    return u.href;
+            } catch (_) {}
+            return '';
+        };
+        const isWebpArt = (url, typeStr) => {
+            const lowerU = (url || '').toLowerCase();
+            const lowerT = (typeStr || '').toLowerCase();
+            return lowerT.includes('webp') || lowerU.includes('.webp') || lowerU.includes('/vi_webp/');
+        };
         if (meta && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
-            let bestArt = null;
-            let bestArtSize = -1;
+            let bestArt = '';
+            let bestArtScore = -1;
             for (const a of meta.artwork) {
                 if (!a || typeof a.src !== 'string' || !a.src.trim()) continue;
-                let s = 0;
+                const resolved = resolveArtUrl(a.src);
+                if (!resolved) continue;
+                let area = 0;
                 if (typeof a.sizes === 'string') {
                     const m = a.sizes.match(/(\d+)\s*x\s*(\d+)/i);
-                    if (m) s = Number(m[1]) * Number(m[2]);
+                    if (m) area = Number(m[1]) * Number(m[2]);
                 }
-                if (s >= bestArtSize) {
-                    bestArtSize = s;
-                    bestArt = a.src.trim();
+                // Strongly prefer Qt-native JPEG/PNG (~128..480px sweet spot) over WebP
+                const webp = isWebpArt(resolved, a.type);
+                let score = webp ? 0 : 1000000;
+                if (area >= 120 * 90 && area <= 640 * 480)
+                    score += 500000 + area;
+                else
+                    score += Math.min(400000, area);
+                if (score > bestArtScore) {
+                    bestArtScore = score;
+                    bestArt = resolved;
                 }
             }
-            if (bestArt) {
-                try {
-                    const u = new URL(bestArt, document.baseURI);
-                    if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'data:')
-                        artworkUrl = u.href;
-                } catch (_) {}
+            artworkUrl = bestArt;
+        }
+        if (!artworkUrl && best && best.tagName === 'VIDEO' && typeof best.poster === 'string' && best.poster.trim()) {
+            artworkUrl = resolveArtUrl(best.poster);
+        }
+        if (!artworkUrl) {
+            const metaImg = document.querySelector('meta[property="og:image"], meta[name="twitter:image"], link[rel="image_src"]');
+            if (metaImg) {
+                const attr = metaImg.getAttribute('content') || metaImg.getAttribute('href') || '';
+                artworkUrl = resolveArtUrl(attr);
             }
         }
 
@@ -712,10 +741,94 @@ QString MediaController::resolvedArtistForState(TabMediaState const& st) const
     return {};
 }
 
+QString MediaController::youtubeVideoIdForUrl(QString const& rawUrl)
+{
+    QUrl const url(rawUrl.trimmed());
+    if (!url.isValid())
+        return {};
+    QString const host = url.host().toLower();
+    static QRegularExpression const kValidIdRe(QStringLiteral("^[A-Za-z0-9_-]{11}$"));
+
+    auto validate = [](QString const& candidate) -> QString {
+        QString const trimmed = candidate.trimmed();
+        return kValidIdRe.match(trimmed).hasMatch() ? trimmed : QString();
+    };
+
+    if (host == QStringLiteral("youtu.be") || host == QStringLiteral("www.youtu.be")) {
+        QStringList const segs = url.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+        if (!segs.isEmpty())
+            return validate(segs.first());
+        return {};
+    }
+
+    bool const isYoutubeHost = host == QStringLiteral("youtube.com")
+        || host == QStringLiteral("www.youtube.com")
+        || host == QStringLiteral("m.youtube.com")
+        || host == QStringLiteral("music.youtube.com")
+        || host == QStringLiteral("youtube-nocookie.com")
+        || host == QStringLiteral("www.youtube-nocookie.com");
+    if (!isYoutubeHost)
+        return {};
+
+    QUrlQuery const query(url);
+    if (query.hasQueryItem(QStringLiteral("v"))) {
+        if (QString const id = validate(query.queryItemValue(QStringLiteral("v"))); !id.isEmpty())
+            return id;
+    }
+
+    QStringList const segs = url.path().split(QLatin1Char('/'), Qt::SkipEmptyParts);
+    if (segs.size() >= 2
+        && (segs.at(0) == QStringLiteral("shorts")
+            || segs.at(0) == QStringLiteral("embed")
+            || segs.at(0) == QStringLiteral("live")
+            || segs.at(0) == QStringLiteral("v"))) {
+        return validate(segs.at(1));
+    }
+    return {};
+}
+
+QString MediaController::youtubeThumbnailUrlForUrl(QString const& rawUrl)
+{
+    QString const videoId = youtubeVideoIdForUrl(rawUrl);
+    if (videoId.isEmpty())
+        return {};
+    return QStringLiteral("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(videoId);
+}
+
+QString MediaController::normalizeArtworkUrl(QString const& artworkUrl, QString const& pageUrl)
+{
+    QString const trimmed = artworkUrl.trimmed();
+    QString const ytFallback = youtubeThumbnailUrlForUrl(pageUrl);
+
+    if (!trimmed.isEmpty()) {
+        // Rewrite YouTube WebP thumbnails (which qtbase without qtimageformats cannot decode)
+        // directly to their guaranteed JPEG equivalent on i.ytimg.com.
+        static QRegularExpression const kYtWebpRe(
+            QStringLiteral("^https?://i\\d*\\.ytimg\\.com/vi_webp/([A-Za-z0-9_-]{11})/"),
+            QRegularExpression::CaseInsensitiveOption);
+        if (auto const m = kYtWebpRe.match(trimmed); m.hasMatch())
+            return QStringLiteral("https://i.ytimg.com/vi/%1/mqdefault.jpg").arg(m.captured(1));
+
+        // If the page is YouTube and MediaSession gave an unsupported .webp URL, use the JPEG thumbnail.
+        QString const lower = trimmed.toLower();
+        if ((lower.contains(QStringLiteral(".webp")) || lower.contains(QStringLiteral("image/webp")))
+            && !ytFallback.isEmpty()) {
+            return ytFallback;
+        }
+        return trimmed;
+    }
+
+    return ytFallback;
+}
+
 QString MediaController::resolvedArtworkForState(TabMediaState const& st) const
 {
-    if (!st.mediaArtworkUrl.isEmpty())
-        return st.mediaArtworkUrl;
+    QString pageUrl;
+    if (auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr)
+        pageUrl = tab->url;
+    QString const normalized = normalizeArtworkUrl(st.mediaArtworkUrl, pageUrl);
+    if (!normalized.isEmpty())
+        return normalized;
     return resolvedFaviconForTab(st.tabId);
 }
 
@@ -1065,6 +1178,8 @@ void MediaController::setVolume(double vol)
         QStringLiteral("const el = __ravelPickMedia(); if (el) { el.volume = %1; if (%1 > 0 && el.muted) el.muted = false; }")
             .arg(clamped, 0, 'f', 3));
     recomputePrimaryMedia();
+    if (m_pipActive && m_pipTabId == m_mediaTabId)
+        emit pipStateChanged();
 }
 
 void MediaController::previousTrack()
@@ -1227,6 +1342,12 @@ void MediaController::pipSeekBy(double deltaSec)
 {
     if (m_pipActive && m_pipTabId >= 0)
         seekByOnTab(m_pipTabId, deltaSec);
+}
+
+void MediaController::pipSeekTo(double positionSec)
+{
+    if (m_pipActive && m_pipTabId >= 0)
+        seekToOnTab(m_pipTabId, positionSec);
 }
 
 void MediaController::pipToggleMute()
