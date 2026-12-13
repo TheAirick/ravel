@@ -3,6 +3,7 @@
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialMatcher.h"
 #include "credentials/CredentialTypes.h"
+#include "credentials/SecretServiceClient.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -93,11 +94,53 @@ public:
     }
 };
 
+class MockSecretServiceClient final : public Ravel::SecretServiceClient {
+public:
+    bool registered { true };
+    QVector<Ravel::SecretServiceItemMeta> items;
+    QMap<QString, QByteArray> secrets;
+    QSet<QString> lockedPaths;
+    std::atomic<int> searchCalls { 0 };
+    std::atomic<int> getSecretCalls { 0 };
+    QString lastFetchedPath;
+
+    bool isServiceRegistered() override { return registered; }
+
+    bool searchAllItemMetadata(QVector<Ravel::SecretServiceItemMeta>& out, QString& errorOut) override
+    {
+        Q_UNUSED(errorOut);
+        ++searchCalls;
+        out = items;
+        return true;
+    }
+
+    bool fetchSingleItemSecret(
+        QString const& objectPath,
+        QByteArray& secretOut,
+        bool& wasLockedOut,
+        QString& errorOut) override
+    {
+        ++getSecretCalls;
+        lastFetchedPath = objectPath;
+        wasLockedOut = false;
+        if (lockedPaths.contains(objectPath)) {
+            wasLockedOut = true;
+            errorOut = QStringLiteral("Your Linux Secret Store is locked \u2014 unlock GNOME Keyring or KWallet and try again.");
+            return false;
+        }
+        if (!secrets.contains(objectPath)) {
+            errorOut = QStringLiteral("Secret not found.");
+            return false;
+        }
+        secretOut = secrets.value(objectPath);
+        return true;
+    }
+};
+
 void testOriginAndTransportBoundaries()
 {
     using Ravel::CredentialMatcher;
 
-    // Allowed origins
     auto const gh = CredentialMatcher::parseEligibleOrigin(QStringLiteral("https://github.com/login"));
     expect(gh.eligible && gh.scheme == QStringLiteral("https") && gh.host == QStringLiteral("github.com")
             && gh.origin == QStringLiteral("https://github.com"),
@@ -119,7 +162,6 @@ void testOriginAndTransportBoundaries()
     expect(localIp.eligible && localIp.origin == QStringLiteral("http://127.0.0.1:8080"),
         QStringLiteral("http://127.0.0.1 is eligible for local dev"));
 
-    // Strictly refused origins
     for (QString const& refused : {
              QStringLiteral("http://github.com/login"),
              QStringLiteral("http://example.com/"),
@@ -139,7 +181,6 @@ void testOriginAndTransportBoundaries()
             QStringLiteral("origin strictly refused: ") + refused);
     }
 
-    // Navigation race exact origin equality
     expect(CredentialMatcher::originsMatchExactly(
                QStringLiteral("https://github.com/login"),
                QStringLiteral("https://github.com/sessions/two-factor")),
@@ -158,58 +199,74 @@ void testOriginAndTransportBoundaries()
         QStringLiteral("ineligible http internet origins never match"));
 }
 
-void testStrictHostAndEtldMatching()
+void testFailClosedHostMatching()
 {
     using Ravel::CredentialMatcher;
 
-    // Valid domain & subdomain matches
+    // Positive matches: (a) exact, (b) subdomain of stored entry, (c) www. -> apex ONLY
     expect(CredentialMatcher::hostsMatch(QStringLiteral("github.com"), QStringLiteral("github.com")),
-        QStringLiteral("exact domain match"));
-    expect(CredentialMatcher::hostsMatch(QStringLiteral("app.github.com"), QStringLiteral("github.com")),
-        QStringLiteral("subdomain matches apex"));
-    expect(CredentialMatcher::hostsMatch(QStringLiteral("github.com"), QStringLiteral("login.github.com")),
-        QStringLiteral("apex matches subdomain"));
-    expect(CredentialMatcher::hostsMatch(QStringLiteral("login.example.co.uk"), QStringLiteral("example.co.uk")),
-        QStringLiteral("multi-part ccTLD eTLD+1 matches"));
+        QStringLiteral("M2 exact domain match"));
+    expect(CredentialMatcher::hostsMatch(QStringLiteral("login.github.com"), QStringLiteral("github.com")),
+        QStringLiteral("M2 page subdomain matches stored apex github.com"));
+    expect(CredentialMatcher::hostsMatch(QStringLiteral("login.bank.co.at"), QStringLiteral("bank.co.at")),
+        QStringLiteral("M2 page subdomain matches stored bank.co.at"));
+    expect(CredentialMatcher::hostsMatch(QStringLiteral("bank.co.at"), QStringLiteral("www.bank.co.at")),
+        QStringLiteral("M2 stored www.bank.co.at matches apex bank.co.at"));
+    expect(CredentialMatcher::hostsMatch(QStringLiteral("github.com"), QStringLiteral("www.github.com")),
+        QStringLiteral("M2 stored www.github.com matches apex github.com"));
+    expect(CredentialMatcher::hostsMatch(QStringLiteral("127.0.0.1"), QStringLiteral("127.0.0.1")),
+        QStringLiteral("M2 exact IP match"));
+    expect(CredentialMatcher::hostsMatch(QStringLiteral("localhost"), QStringLiteral("localhost")),
+        QStringLiteral("M2 exact localhost match"));
 
-    // Attack / boundary rejections
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("evil-github.com"), QStringLiteral("github.com")),
-        QStringLiteral("reject evil-github.com vs github.com"));
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("github.com.evil.org"), QStringLiteral("github.com")),
-        QStringLiteral("reject github.com.evil.org vs github.com"));
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("example.co.uk"), QStringLiteral("co.uk")),
-        QStringLiteral("reject bare public suffix co.uk"));
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("github.com"), QStringLiteral("com")),
-        QStringLiteral("reject bare TLD com"));
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("alice.github.io"), QStringLiteral("bob.github.io")),
-        QStringLiteral("reject cross-tenant github.io sites"));
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("alice.github.io"), QStringLiteral("github.io")),
-        QStringLiteral("reject bare github.io suffix"));
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("127.0.0.1"), QStringLiteral("example.com")),
-        QStringLiteral("reject IP vs domain"));
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("127.0.0.1"), QStringLiteral("127.0.0.2")),
-        QStringLiteral("reject different IPs"));
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("localhost.evil.com"), QStringLiteral("localhost")),
-        QStringLiteral("reject localhost.evil.com vs localhost"));
-    expect(!CredentialMatcher::hostsMatch(QStringLiteral("github.com"), QStringLiteral("*.github.com")),
-        QStringLiteral("reject wildcard host entry"));
+    // Fail-closed Opus probe pairs: ALL MUST RETURN FALSE (no eTLD+1 sibling widening!)
+    for (auto const& pair : QVector<QPair<QString, QString>> {
+             { QStringLiteral("evil.co.at"), QStringLiteral("bank.co.at") },
+             { QStringLiteral("evil.com.es"), QStringLiteral("bank.com.es") },
+             { QStringLiteral("attacker.blogspot.com"), QStringLiteral("victim.blogspot.com") },
+             { QStringLiteral("evil.ngrok.io"), QStringLiteral("victim.ngrok.io") },
+             { QStringLiteral("evil.azurestaticapps.net"), QStringLiteral("victim.azurestaticapps.net") },
+             { QStringLiteral("evil.co.ke"), QStringLiteral("bank.co.ke") },
+             { QStringLiteral("evil.com.pk"), QStringLiteral("bank.com.pk") },
+             { QStringLiteral("evil.github.io"), QStringLiteral("victim.github.io") },
+             { QStringLiteral("evil.co.zz"), QStringLiteral("bank.co.zz") },
+             { QStringLiteral("evil.co.at"), QStringLiteral("www.bank.co.at") },
+             { QStringLiteral("evil-github.com"), QStringLiteral("github.com") },
+             { QStringLiteral("github.com.evil.org"), QStringLiteral("github.com") },
+             { QStringLiteral("github.com"), QStringLiteral("login.github.com") },
+             { QStringLiteral("app.github.com"), QStringLiteral("login.github.com") },
+             { QStringLiteral("example.co.uk"), QStringLiteral("co.uk") },
+             { QStringLiteral("bank.co.at"), QStringLiteral("co.at") },
+             { QStringLiteral("github.com"), QStringLiteral("com") },
+             { QStringLiteral("alice.github.io"), QStringLiteral("github.io") },
+             { QStringLiteral("victim.blogspot.com"), QStringLiteral("blogspot.com") },
+             { QStringLiteral("127.0.0.1"), QStringLiteral("example.com") },
+             { QStringLiteral("127.0.0.1"), QStringLiteral("127.0.0.2") },
+             { QStringLiteral("localhost.evil.com"), QStringLiteral("localhost") },
+             { QStringLiteral("github.com"), QStringLiteral("*.github.com") },
+         }) {
+        expect(!CredentialMatcher::hostsMatch(pair.first, pair.second),
+            QStringLiteral("M2 fail-closed rejects page='%1' vs entry='%2'").arg(pair.first, pair.second));
+    }
 
-    // Exact host ranked before subdomain match
-    Ravel::CredentialEntry subEntry;
-    subEntry.itemId = QStringLiteral("sub");
-    subEntry.title = QStringLiteral("AAA Subdomain");
-    subEntry.hosts = { QStringLiteral("auth.github.com") };
+    // Exact host ranked before apex->subdomain match
+    Ravel::CredentialEntry apexEntry;
+    apexEntry.itemId = QStringLiteral("apex");
+    apexEntry.title = QStringLiteral("AAA Apex");
+    apexEntry.hosts = { QStringLiteral("github.com") };
     Ravel::CredentialEntry exactEntry;
     exactEntry.itemId = QStringLiteral("exact");
     exactEntry.title = QStringLiteral("ZZZ Exact");
-    exactEntry.hosts = { QStringLiteral("github.com") };
-    auto const ghOrigin = CredentialMatcher::parseEligibleOrigin(QStringLiteral("https://github.com/login"));
-    auto const filtered = CredentialMatcher::filterEntriesForOrigin({ subEntry, exactEntry }, ghOrigin);
+    exactEntry.hosts = { QStringLiteral("login.github.com") };
+    auto const loginOrigin = CredentialMatcher::parseEligibleOrigin(QStringLiteral("https://login.github.com/auth"));
+    auto const filtered = CredentialMatcher::filterEntriesForOrigin({ apexEntry, exactEntry }, loginOrigin);
     expect(filtered.size() == 2 && filtered.at(0).itemId == QStringLiteral("exact"),
-        QStringLiteral("exact host match is ranked before sibling subdomain match"));
+        QStringLiteral("exact host match is ranked before apex parent match"));
 
     // Item ID sanitization (leading dash & control chars rejected)
     expect(CredentialMatcher::isValidItemId(QStringLiteral("abc123_def/login")), QStringLiteral("normal itemId accepted"));
+    expect(CredentialMatcher::isValidItemId(QStringLiteral("/org/freedesktop/secrets/collection/login/1")),
+        QStringLiteral("Secret Service object path itemId accepted"));
     expect(!CredentialMatcher::isValidItemId(QStringLiteral("")), QStringLiteral("empty itemId rejected"));
     expect(!CredentialMatcher::isValidItemId(QStringLiteral("-v")), QStringLiteral("leading dash -v rejected"));
     expect(!CredentialMatcher::isValidItemId(QStringLiteral("--all")), QStringLiteral("leading --all rejected"));
@@ -231,11 +288,25 @@ void testMemoryWipe()
     expect(raw.isEmpty(), QStringLiteral("secureWipeByteArray clears buffer"));
 }
 
-void testBackendParsers()
+void testTotpSanitizationAndBackendParsers()
 {
     using Ravel::CredentialBackends;
 
-    // 1. 1Password list & item JSON
+    // M3: Strict TOTP digit sanitization — NEVER pass through Base32 seeds or URIs!
+    expect(CredentialBackends::extractCleanTotpDigits(QStringLiteral("JBSWY3DPEHPK3PXP")).isEmpty(),
+        QStringLiteral("M3: Base32 seed JBSWY3DPEHPK3PXP returns empty string"));
+    expect(CredentialBackends::extractCleanTotpDigits(QStringLiteral("otpauth://totp/GitHub:alice?secret=JBSWY3DPEHPK3PXP")).isEmpty(),
+        QStringLiteral("M3: otpauth URI returns empty string"));
+    expect(CredentialBackends::extractCleanTotpDigits(QStringLiteral("123")).isEmpty(),
+        QStringLiteral("M3: 3-digit string rejected"));
+    expect(CredentialBackends::extractCleanTotpDigits(QStringLiteral("12345678901")).isEmpty(),
+        QStringLiteral("M3: 11-digit string rejected"));
+    expect(CredentialBackends::extractCleanTotpDigits(QStringLiteral("654 321")) == QStringLiteral("654321"),
+        QStringLiteral("M3: spaced 6-digit TOTP normalized cleanly"));
+    expect(CredentialBackends::extractCleanTotpDigits(QStringLiteral("1234-5678")) == QStringLiteral("12345678"),
+        QStringLiteral("M3: hyphenated 8-digit TOTP normalized cleanly"));
+
+    // 1. 1Password list & item JSON (includeTotp=false omits TOTP; includeTotp=true extracts numeric only)
     {
         QByteArray const listJson = R"([
             {
@@ -269,16 +340,21 @@ void testBackendParsers()
                 {"id": "otp", "type": "OTP", "totp": "654 321"}
             ]
         })";
-        Ravel::CredentialSecret secret;
-        expect(CredentialBackends::parseOnePasswordItemJson(itemJson, secret),
-            QStringLiteral("parseOnePasswordItemJson succeeds"));
-        expect(secret.username == QStringLiteral("alice@example.com")
-                && secret.password == QStringLiteral("P@ss\"'\\$;123")
-                && secret.totp == QStringLiteral("654321"),
-            QStringLiteral("1Password item parser extracts exact password & clean TOTP"));
+        Ravel::CredentialSecret loginOnlySecret;
+        expect(CredentialBackends::parseOnePasswordItemJson(itemJson, loginOnlySecret, false),
+            QStringLiteral("parseOnePasswordItemJson(includeTotp=false) succeeds"));
+        expect(loginOnlySecret.username == QStringLiteral("alice@example.com")
+                && loginOnlySecret.password == QStringLiteral("P@ss\"'\\$;123")
+                && loginOnlySecret.totp.isEmpty(),
+            QStringLiteral("M3: normal 1Password login parse does not populate totp"));
+
+        Ravel::CredentialSecret withTotpSecret;
+        expect(CredentialBackends::parseOnePasswordItemJson(itemJson, withTotpSecret, true)
+                && withTotpSecret.totp == QStringLiteral("654321"),
+            QStringLiteral("1Password item parser extracts clean numeric TOTP when requested"));
     }
 
-    // 2. Bitwarden (rbw) JSON + tab-separated + get JSON
+    // 2. Bitwarden (rbw): parseBitwardenGetOutput MUST NEVER populate totp from Base32 seed!
     {
         QByteArray const rbwJson = R"([
             {"id":"bw-42","name":"GitLab","user":"dev@example.org","uris":["https://gitlab.com/users/sign_in"],"totp":true}
@@ -296,39 +372,39 @@ void testBackendParsers()
                 && entries.size() == 1 && entries.at(0).hosts == QStringList({ QStringLiteral("codeberg.org") }),
             QStringLiteral("Bitwarden rbw TSV fallback parser works"));
 
-        QByteArray const rbwGet = R"({"data":{"username":"dev@example.org","password":"bw-secret-value","totp":"otpauth://totp/..."}})";
+        QByteArray const rbwGetSeed = R"({"data":{"username":"dev@example.org","password":"bw-secret-value","totp":"JBSWY3DPEHPK3PXP"}})";
         Ravel::CredentialSecret secret;
-        expect(CredentialBackends::parseBitwardenGetOutput(rbwGet, secret)
+        expect(CredentialBackends::parseBitwardenGetOutput(rbwGetSeed, secret)
                 && secret.username == QStringLiteral("dev@example.org")
                 && secret.password == QStringLiteral("bw-secret-value")
                 && secret.totp.isEmpty(),
-            QStringLiteral("Bitwarden rbw get JSON parser extracts login and does not treat otpauth URI as code"));
+            QStringLiteral("M3: Bitwarden rbw get JSON with Base32 seed leaves secret.totp strictly empty"));
     }
 
-    // 3. Linux Secret Service (secret-tool search output)
+    // 3. Linux Secret Service metadata-only conversion & path validation (M4)
     {
-        QByteArray const stOut =
-            "[/org/freedesktop/secrets/collection/login/1]\n"
-            "label = GitHub Login\n"
-            "secret = NEVER_KEEP_THIS_IN_INDEX\n"
-            "attribute.xdg:schema = org.freedesktop.Secret.Generic\n"
-            "attribute.domain = github.com\n"
-            "attribute.username = erik\n";
-        QVector<Ravel::CredentialEntry> entries;
-        expect(CredentialBackends::parseSecretToolSearchOutput(stOut, entries) && entries.size() == 1,
-            QStringLiteral("secret-tool search parser produces 1 metadata entry"));
-        expect(!entries.at(0).itemId.contains(QStringLiteral("NEVER_KEEP_THIS_IN_INDEX"))
-                && !entries.at(0).title.contains(QStringLiteral("NEVER_KEEP_THIS_IN_INDEX"))
-                && entries.at(0).username == QStringLiteral("erik")
-                && entries.at(0).hosts == QStringList({ QStringLiteral("github.com") }),
-            QStringLiteral("secret-tool metadata entry never retains secret value"));
+        expect(Ravel::SecretServiceClient::isValidSecretServiceObjectPath(
+                   QStringLiteral("/org/freedesktop/secrets/collection/login/1")),
+            QStringLiteral("M4 valid Secret Service object path accepted"));
+        expect(!Ravel::SecretServiceClient::isValidSecretServiceObjectPath(QStringLiteral("/etc/passwd")),
+            QStringLiteral("M4 non-secrets path rejected"));
+        expect(!Ravel::SecretServiceClient::isValidSecretServiceObjectPath(
+                   QStringLiteral("/org/freedesktop/secrets/collection/login/1\n")),
+            QStringLiteral("M4 control char in object path rejected"));
 
-        QStringList lookupArgs;
-        expect(CredentialBackends::parseSecretToolLookupItemId(entries.at(0).itemId, lookupArgs)
-                && lookupArgs == QStringList({ QStringLiteral("domain"), QStringLiteral("github.com"), QStringLiteral("username"), QStringLiteral("erik") }),
-            QStringLiteral("secret-tool lookup itemId round-trips safely"));
-        expect(!CredentialBackends::parseSecretToolLookupItemId(QStringLiteral("st:-bad=val"), lookupArgs),
-            QStringLiteral("secret-tool lookup rejects leading-dash attribute keys"));
+        Ravel::SecretServiceItemMeta meta;
+        meta.objectPath = QStringLiteral("/org/freedesktop/secrets/collection/login/42");
+        meta.label = QStringLiteral("GitHub Login");
+        meta.attributes.insert(QStringLiteral("origin_url"), QStringLiteral("https://github.com/login"));
+        meta.attributes.insert(QStringLiteral("username_value"), QStringLiteral("erik"));
+
+        QVector<Ravel::CredentialEntry> ssEntries;
+        expect(CredentialBackends::entriesFromSecretServiceMetadata({ meta }, ssEntries)
+                && ssEntries.size() == 1
+                && ssEntries.at(0).itemId == meta.objectPath
+                && ssEntries.at(0).username == QStringLiteral("erik")
+                && ssEntries.at(0).hosts == QStringList({ QStringLiteral("github.com") }),
+            QStringLiteral("M4 Secret Service metadata builder produces clean non-secret CredentialEntry"));
     }
 
     // 4. KeePassXC & pass parsers
@@ -342,11 +418,11 @@ void testBackendParsers()
 
         QByteArray const kpShow = "Title: alice\nUserName: alice@work.org\nPassword:  leading-space-pw\nTOTP: 112233\n";
         Ravel::CredentialSecret kpSecret;
-        expect(CredentialBackends::parseKeepassxcShowOutput(kpShow, kpSecret)
+        expect(CredentialBackends::parseKeepassxcShowOutput(kpShow, kpSecret, false)
                 && kpSecret.username == QStringLiteral("alice@work.org")
                 && kpSecret.password == QStringLiteral(" leading-space-pw")
-                && kpSecret.totp == QStringLiteral("112233"),
-            QStringLiteral("KeePassXC show parser preserves password & TOTP"));
+                && kpSecret.totp.isEmpty(),
+            QStringLiteral("M3: KeePassXC normal login parse omits TOTP"));
 
         QTemporaryDir passDir;
         QDir().mkpath(passDir.filePath(QStringLiteral("github.com")));
@@ -387,7 +463,6 @@ void testSubprocessSecurityHardening()
     expect(!QFileInfo::exists(marker) && QString::fromUtf8(out).contains(hostileArg),
         QStringLiteral("zero shell injection when passing metacharacters in argv"));
 
-    // Timeout enforcement
     QString const sleepScript = tmp.filePath(QStringLiteral("slow-cmd"));
     writeExecutable(sleepScript, "#!/bin/sh\nsleep 5\n");
     expect(!CredentialBackends::runSubprocess(sleepScript, {}, out, err, 200),
@@ -395,12 +470,97 @@ void testSubprocessSecurityHardening()
     expect(out.isEmpty() && err.contains(QStringLiteral("timed out")),
         QStringLiteral("timed out subprocess wipes stdout and reports timeout"));
 
-    // 1 MiB stdout cap enforcement (tested with small cap for speed)
     QString const bigScript = tmp.filePath(QStringLiteral("big-cmd"));
     writeExecutable(bigScript, "#!/bin/sh\nhead -c 65536 /dev/zero | tr '\\0' 'A'\n");
     expect(!CredentialBackends::runSubprocess(bigScript, {}, out, err, 2000, 1024),
         QStringLiteral("oversized subprocess output is rejected cleanly"));
     expect(out.isEmpty(), QStringLiteral("oversized subprocess wipes partial stdout"));
+}
+
+void testSecretServiceMetadataOnlyIndexingAndSingleFetch()
+{
+    auto* cfg = Ravel::RavelConfig::instance();
+    cfg->setCredentialsEnabled(true);
+    cfg->setCredentialsProvider(QStringLiteral("secret-service"));
+
+    auto mockSs = std::make_shared<MockSecretServiceClient>();
+    Ravel::SecretServiceItemMeta ghItem;
+    ghItem.objectPath = QStringLiteral("/org/freedesktop/secrets/collection/login/1");
+    ghItem.label = QStringLiteral("GitHub");
+    ghItem.attributes.insert(QStringLiteral("domain"), QStringLiteral("github.com"));
+    ghItem.attributes.insert(QStringLiteral("username"), QStringLiteral("erik@example.com"));
+
+    Ravel::SecretServiceItemMeta lockedItem;
+    lockedItem.objectPath = QStringLiteral("/org/freedesktop/secrets/collection/login/2");
+    lockedItem.label = QStringLiteral("Locked Vault Item");
+    lockedItem.attributes.insert(QStringLiteral("domain"), QStringLiteral("github.com"));
+    lockedItem.attributes.insert(QStringLiteral("username"), QStringLiteral("locked@example.com"));
+    lockedItem.locked = true;
+
+    mockSs->items = { ghItem, lockedItem };
+    mockSs->secrets.insert(ghItem.objectPath, QByteArrayLiteral("KeyringSecret!99"));
+    mockSs->lockedPaths.insert(lockedItem.objectPath);
+
+    Ravel::CredentialManager mgr(false);
+    mgr.setSearchPathsForTesting({});
+    mgr.setSecretServiceClientForTesting(mockSs);
+    expect(waitUntil([&]() {
+        return mgr.activeProviderId() == QStringLiteral("secret-service")
+            && mgr.providerStatusText().contains(QStringLiteral("ready"));
+    }),
+        QStringLiteral("M4: direct D-Bus Secret Service becomes active without secret-tool binary"));
+
+    int gotTab = -1;
+    QVariantList gotEntries;
+    QObject::connect(&mgr, &Ravel::CredentialManager::originQueryReady,
+        [&](int tid, QString const&, QVariantList const& entries, QString const&) {
+            gotTab = tid;
+            gotEntries = entries;
+        });
+
+    // Indexing MUST call SearchItems+GetAll ONLY and call GetSecret 0 times!
+    mgr.queryForOrigin(QStringLiteral("https://github.com/login"), 50);
+    expect(waitUntil([&]() { return gotTab == 50; }), QStringLiteral("M4: Secret Service origin query completes"));
+    expect(gotEntries.size() == 2
+            && mockSs->searchCalls.load() == 1
+            && mockSs->getSecretCalls.load() == 0,
+        QStringLiteral("M4: Secret Service indexing called SearchItems+GetAll ONLY and GetSecret 0 times"));
+
+    // Explicit fill fetches ONLY the single selected object path!
+    QString filledUser;
+    QString filledPw;
+    mgr.setFillTabCallback([&](int, QString const&, Ravel::CredentialSecret const& s, bool, QString const&, QString&) {
+        filledUser = s.username;
+        filledPw = s.password;
+        return Ravel::CredentialManager::FillOutcome::Succeeded;
+    });
+    bool ssSucceeded = false;
+    QObject::connect(&mgr, &Ravel::CredentialManager::autofillSucceeded,
+        [&](int tid, QString const&, bool) {
+            if (tid == 50)
+                ssSucceeded = true;
+        });
+    mgr.fillCredential(50, QStringLiteral("https://github.com"), QStringLiteral("secret-service"), ghItem.objectPath, false, QStringLiteral("username"));
+    expect(waitUntil([&]() { return ssSucceeded; }), QStringLiteral("M4: explicit Secret Service fill succeeds"));
+    expect(mockSs->getSecretCalls.load() == 1
+            && mockSs->lastFetchedPath == ghItem.objectPath
+            && filledUser == QStringLiteral("erik@example.com")
+            && filledPw == QStringLiteral("KeyringSecret!99"),
+        QStringLiteral("M4: explicit fill called GetSecret exactly 1 time for selected object path only"));
+
+    // Locked item fails gracefully with plain-English unlock message
+    QString lockedErr;
+    QObject::connect(&mgr, &Ravel::CredentialManager::autofillFailed,
+        [&](int tid, QString const& err) {
+            if (tid == 50)
+                lockedErr = err;
+        });
+    mgr.fillCredential(50, QStringLiteral("https://github.com"), QStringLiteral("secret-service"), lockedItem.objectPath, false, QStringLiteral("username"));
+    expect(waitUntil([&]() { return !lockedErr.isEmpty(); }), QStringLiteral("M4: locked item emits clean failure"));
+    expect(lockedErr.contains(QStringLiteral("locked"), Qt::CaseInsensitive),
+        QStringLiteral("M4: locked item error explains unlocking keyring cleanly"));
+
+    cfg->setCredentialsProvider(QStringLiteral("auto"));
 }
 
 void testCredentialManagerDetectionAndSecurityFlow()
@@ -413,6 +573,7 @@ void testCredentialManagerDetectionAndSecurityFlow()
     cfg->loadFromPaths(cfgPath, themePath, false);
     cfg->setPersistenceEnabled(true);
     cfg->setCredentialsEnabled(true);
+    cfg->setCredentialsFillTotp(true);
     cfg->setCredentialsProvider(QStringLiteral("auto"));
     cfg->flushPendingWrites();
 
@@ -420,7 +581,6 @@ void testCredentialManagerDetectionAndSecurityFlow()
     {
         QTemporaryDir fakeBin;
         writeExecutable(fakeBin.filePath(QStringLiteral("pass")), "#!/bin/sh\nexit 0\n");
-        writeExecutable(fakeBin.filePath(QStringLiteral("secret-tool")), "#!/bin/sh\nexit 0\n");
 
         Ravel::CredentialManager mgr(false);
         mgr.setSecretServiceAvailableForTesting(true);
@@ -437,10 +597,20 @@ void testCredentialManagerDetectionAndSecurityFlow()
         mgr.refreshProviders();
         expect(waitUntil([&]() { return mgr.activeProviderId() == QStringLiteral("1password"); }),
             QStringLiteral("auto prefers 1password highest when op is installed"));
+
+        // S3: Unrelated config changes must NOT emit spurious duplicate providersChanged signals
+        int providerChangeSignals = 0;
+        QObject::connect(&mgr, &Ravel::CredentialManager::providersChanged, [&]() {
+            ++providerChangeSignals;
+        });
+        cfg->setWindowRadius(12);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        expect(providerChangeSignals == 0,
+            QStringLiteral("S3: unrelated RavelConfig change emits 0 spurious providersChanged signals"));
     }
 
-    // 2. Injectable test backend: indexing, TTL caching, on-demand secret fetch,
-    //    navigation-race abort, leading-dash itemId guard, HTTP refusal, and zero disk secrets!
+    // 2. Injectable test backend: indexing, TTL cache, on-demand secret fetch, M3 fill_totp gating,
+    //    S1 spoofed/mismatched itemId rejection, navigation-race abort, leading-dash guard, zero disk secrets!
     {
         auto mock = std::make_shared<MockCredentialBackend>();
         Ravel::CredentialEntry ghEntry;
@@ -451,12 +621,24 @@ void testCredentialManagerDetectionAndSecurityFlow()
         ghEntry.username = QStringLiteral("alice@example.com");
         ghEntry.hosts = { QStringLiteral("github.com") };
         ghEntry.hasTotp = true;
-        mock->entries = { ghEntry };
+
+        Ravel::CredentialEntry bankEntry;
+        bankEntry.providerId = QStringLiteral("1password");
+        bankEntry.providerName = QStringLiteral("1Password");
+        bankEntry.itemId = QStringLiteral("bank-99");
+        bankEntry.title = QStringLiteral("Other Bank");
+        bankEntry.username = QStringLiteral("bank@example.com");
+        bankEntry.hosts = { QStringLiteral("otherbank.com") };
+        bankEntry.hasTotp = true;
+
+        mock->entries = { ghEntry, bankEntry };
         QString const secretPw = QStringLiteral("TopSecret_NEVER_ON_DISK_\"'\\$;");
         QString const secretTotp = QStringLiteral("987654");
         mock->usernames.insert(QStringLiteral("gh-1"), QStringLiteral("alice@example.com"));
         mock->passwords.insert(QStringLiteral("gh-1"), secretPw);
         mock->totps.insert(QStringLiteral("gh-1"), secretTotp);
+        mock->usernames.insert(QStringLiteral("bank-99"), QStringLiteral("bank@example.com"));
+        mock->passwords.insert(QStringLiteral("bank-99"), QStringLiteral("BankSecret"));
 
         Ravel::CredentialManager mgr(false);
         mgr.setTestProviderForTesting(mock);
@@ -492,18 +674,19 @@ void testCredentialManagerDetectionAndSecurityFlow()
         expect(gotTab == 12 && gotEntries.size() == 1 && mock->listCalls.load() == 1,
             QStringLiteral("second origin query serves from warm in-memory TTL cache"));
 
-        // On-demand fill succeeds on matching origin and delivers exact secret
+        // On-demand normal login fill succeeds, delivers exact password, and NEVER transmits totp (M3)!
         QString currentTabUrl = QStringLiteral("https://github.com/login");
         QString filledPw;
         QString filledTotp;
-        mgr.setFillTabCallback([&](int, QString const& expectedOrigin, Ravel::CredentialSecret const& s, bool totpOnly, QString& detail) {
+        QString receivedFieldKind;
+        mgr.setFillTabCallback([&](int, QString const& expectedOrigin, Ravel::CredentialSecret const& s, bool totpOnly, QString const& fieldKind, QString& detail) {
             if (!Ravel::CredentialMatcher::originsMatchExactly(currentTabUrl, expectedOrigin)) {
                 detail = QStringLiteral("Origin navigated away");
                 return Ravel::CredentialManager::FillOutcome::AbortedOriginMismatch;
             }
-            if (totpOnly)
-                filledTotp = s.totp;
-            else
+            receivedFieldKind = fieldKind;
+            filledTotp = s.totp;
+            if (!totpOnly)
                 filledPw = s.password;
             return Ravel::CredentialManager::FillOutcome::Succeeded;
         });
@@ -515,28 +698,55 @@ void testCredentialManagerDetectionAndSecurityFlow()
                 succeeded = true;
                 succeededHost = host;
             });
-        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("gh-1"), false);
+        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("gh-1"), false, QStringLiteral("password"));
         expect(waitUntil([&]() { return succeeded; }), QStringLiteral("explicit fillCredential succeeds"));
-        expect(filledPw == secretPw && succeededHost == QStringLiteral("github.com") && mock->fetchCalls.load() == 1,
-            QStringLiteral("exact password delivered to C++ callback and non-sensitive host emitted"));
+        expect(filledPw == secretPw
+                && filledTotp.isEmpty()
+                && receivedFieldKind == QStringLiteral("password")
+                && succeededHost == QStringLiteral("github.com")
+                && mock->fetchCalls.load() == 1,
+            QStringLiteral("M3/M1: normal login fill passes explicit fieldKind and never transmits totp"));
+
+        // M3: credentials.fill_totp == false refuses TOTP fill without calling backend
+        cfg->setCredentialsFillTotp(false);
+        int const callsBeforeTotpOff = mock->fetchCalls.load();
+        bool totpDenied = false;
+        QObject::connect(&mgr, &Ravel::CredentialManager::autofillFailed,
+            [&](int, QString const& err) {
+                if (err.contains(QStringLiteral("turned off"), Qt::CaseInsensitive))
+                    totpDenied = true;
+            });
+        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("gh-1"), true, QStringLiteral("otp"));
+        expect(totpDenied && mock->fetchCalls.load() == callsBeforeTotpOff,
+            QStringLiteral("M3: fill_totp == false refuses TOTP fill without invoking backend"));
+        cfg->setCredentialsFillTotp(true);
+
+        // S1: Spoofed non-existent itemId and cross-domain cached itemId are both rejected in C++ without fetchSecret
+        int const callsBeforeSpoof = mock->fetchCalls.load();
+        int spoofAborts = 0;
+        QObject::connect(&mgr, &Ravel::CredentialManager::autofillAborted,
+            [&](int, QString const&) { ++spoofAborts; });
+        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("spoofed-id"), false, QStringLiteral("username"));
+        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("bank-99"), false, QStringLiteral("username"));
+        expect(spoofAborts == 2 && mock->fetchCalls.load() == callsBeforeSpoof,
+            QStringLiteral("S1: spoofed & cross-origin itemIds rejected in C++ before calling backend"));
 
         // Navigation-race abort: tab navigates to attacker origin before fill
         currentTabUrl = QStringLiteral("https://evil.example.com/phish");
         filledPw.clear();
-        bool aborted = false;
-        QObject::connect(&mgr, &Ravel::CredentialManager::autofillAborted,
-            [&](int, QString const&) { aborted = true; });
-        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("gh-1"), false);
-        expect(waitUntil([&]() { return aborted; }), QStringLiteral("navigation-race origin change aborts fill"));
+        int const abortsBeforeNav = spoofAborts;
+        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("gh-1"), false, QStringLiteral("username"));
+        expect(waitUntil([&]() { return spoofAborts > abortsBeforeNav; }),
+            QStringLiteral("navigation-race origin change aborts fill"));
         expect(filledPw.isEmpty(), QStringLiteral("aborted fill never delivers secret"));
 
         // Leading-dash itemId rejected before calling backend
-        int const callsBefore = mock->fetchCalls.load();
+        int const callsBeforeBadId = mock->fetchCalls.load();
         bool failedBadId = false;
         QObject::connect(&mgr, &Ravel::CredentialManager::autofillFailed,
             [&](int, QString const&) { failedBadId = true; });
-        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("--evil-flag"), false);
-        expect(failedBadId && mock->fetchCalls.load() == callsBefore,
+        mgr.fillCredential(12, QStringLiteral("https://github.com"), QStringLiteral("1password"), QStringLiteral("--evil-flag"), false, QStringLiteral("username"));
+        expect(failedBadId && mock->fetchCalls.load() == callsBeforeBadId,
             QStringLiteral("leading-dash itemId rejected without invoking backend"));
 
         // Verify ZERO secrets exist anywhere on disk in sandbox
@@ -604,10 +814,11 @@ int main(int argc, char** argv)
     app.setApplicationName(QStringLiteral("ravel-credentials-tests"));
 
     testOriginAndTransportBoundaries();
-    testStrictHostAndEtldMatching();
+    testFailClosedHostMatching();
     testMemoryWipe();
-    testBackendParsers();
+    testTotpSanitizationAndBackendParsers();
     testSubprocessSecurityHardening();
+    testSecretServiceMetadataOnlyIndexingAndSingleFetch();
     testCredentialManagerDetectionAndSecurityFlow();
     testCredentialsConfigRoundTripAndReset();
 
@@ -615,6 +826,6 @@ int main(int argc, char** argv)
         std::cerr << g_failures << " credentials test(s) failed\n";
         return 1;
     }
-    std::cout << "OK: all credentials matcher, backend parser, and security tests passed\n";
+    std::cout << "OK: all credentials matcher, backend parser, Secret Service, and security tests passed\n";
     return 0;
 }

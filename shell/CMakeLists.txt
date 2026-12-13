@@ -377,6 +377,8 @@ qt_add_qml_module(ravel-shell
         src/credentials/CredentialMatcher.h
         src/credentials/CredentialMatcher.cpp
         src/credentials/CredentialTypes.h
+        src/credentials/SecretServiceClient.h
+        src/credentials/SecretServiceClient.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
         src/engine/WindowPointerTracker.h
@@ -644,6 +646,8 @@ add_executable(ravel-presentation-tests
     src/credentials/CredentialMatcher.h
     src/credentials/CredentialMatcher.cpp
     src/credentials/CredentialTypes.h
+    src/credentials/SecretServiceClient.h
+    src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -811,6 +815,8 @@ add_executable(ravel-tabmodel-tests
     src/credentials/CredentialMatcher.h
     src/credentials/CredentialMatcher.cpp
     src/credentials/CredentialTypes.h
+    src/credentials/SecretServiceClient.h
+    src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -1072,6 +1078,8 @@ add_executable(ravel-lifecycle-tests
     src/credentials/CredentialMatcher.h
     src/credentials/CredentialMatcher.cpp
     src/credentials/CredentialTypes.h
+    src/credentials/SecretServiceClient.h
+    src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -1188,6 +1196,8 @@ add_executable(ravel-palette-tests
     src/credentials/CredentialMatcher.h
     src/credentials/CredentialMatcher.cpp
     src/credentials/CredentialTypes.h
+    src/credentials/SecretServiceClient.h
+    src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -1374,6 +1384,8 @@ add_executable(ravel-credentials-tests
     src/credentials/CredentialMatcher.h
     src/credentials/CredentialMatcher.cpp
     src/credentials/CredentialTypes.h
+    src/credentials/SecretServiceClient.h
+    src/credentials/SecretServiceClient.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
     src/engine/WaylandGpu.h

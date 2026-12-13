@@ -1,17 +1,20 @@
 #pragma once
 
 #include "credentials/CredentialTypes.h"
+#include "credentials/SecretServiceClient.h"
 
 #include <QByteArray>
 #include <QString>
 #include <QStringList>
 #include <QVector>
 
+#include <memory>
+
 namespace Ravel {
 
-// Hardened subprocess runner + pure output parsers for native Linux password
-// manager backends (1Password op, Linux Secret Service secret-tool, Bitwarden rbw,
-// KeePassXC keepassxc-cli, and pass).
+// Hardened subprocess runner + pure output parsers + direct QtDBus Secret Service
+// client for native Linux password manager backends (1Password op, Linux Secret
+// Service org.freedesktop.secrets, Bitwarden rbw, KeePassXC keepassxc-cli, pass).
 class CredentialBackends {
 public:
     static constexpr int kDefaultTimeoutMs = 10000;
@@ -32,18 +35,23 @@ public:
     static QStringList systemPathDirs();
     static QString findExecutableInPathDirs(QString const& binaryName, QStringList const& pathDirs);
 
+    // Strictly sanitizes a TOTP code: strips spaces/hyphens and returns "" unless
+    // the result is strictly 4..10 ASCII digits (NEVER returns raw seeds or URIs).
+    static QString extractCleanTotpDigits(QString const& raw);
+
     // ---- Pure parsers (unit-tested without touching real vaults/keyrings) ----
     static bool parseOnePasswordListJson(QByteArray const& jsonBytes, QVector<CredentialEntry>& out);
-    static bool parseOnePasswordItemJson(QByteArray const& jsonBytes, CredentialSecret& out);
+    static bool parseOnePasswordItemJson(QByteArray const& jsonBytes, CredentialSecret& out, bool includeTotp = false);
 
-    static bool parseSecretToolSearchOutput(QByteArray const& rawBytes, QVector<CredentialEntry>& out);
-    static bool parseSecretToolLookupItemId(QString const& itemId, QStringList& attrArgsOut);
+    static bool entriesFromSecretServiceMetadata(
+        QVector<SecretServiceItemMeta> const& items,
+        QVector<CredentialEntry>& out);
 
     static bool parseBitwardenListOutput(QByteArray const& rawBytes, QVector<CredentialEntry>& out);
     static bool parseBitwardenGetOutput(QByteArray const& rawBytes, CredentialSecret& out);
 
     static bool parseKeepassxcListOutput(QByteArray const& rawBytes, QVector<CredentialEntry>& out);
-    static bool parseKeepassxcShowOutput(QByteArray const& rawBytes, CredentialSecret& out);
+    static bool parseKeepassxcShowOutput(QByteArray const& rawBytes, CredentialSecret& out, bool includeTotp = false);
 
     static bool listPassStoreDirectory(QString const& storeDir, QVector<CredentialEntry>& out);
     static bool parsePassShowOutput(QByteArray const& rawBytes, CredentialSecret& out);
@@ -53,15 +61,18 @@ public:
         QString const& providerId,
         QString const& programPath,
         QVector<CredentialEntry>& out,
-        QString& errorOut);
+        QString& errorOut,
+        std::shared_ptr<SecretServiceClient> const& secretServiceClient = {});
 
     static bool fetchSecretForBackend(
         QString const& providerId,
         QString const& programPath,
         QString const& itemId,
         bool totpOnly,
+        QString const& cachedUsername,
         CredentialSecret& out,
-        QString& errorOut);
+        QString& errorOut,
+        std::shared_ptr<SecretServiceClient> const& secretServiceClient = {});
 
     static QString keepassxcDatabasePath();
     static QString passStoreDirectory();

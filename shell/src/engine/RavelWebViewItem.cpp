@@ -832,7 +832,6 @@ void RavelWebViewItem::unloadPageView()
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
-    m_lastAutofillFieldKind.clear();
     m_resizeCoalescer.reset();
     m_viewportSyncDeferred = false;
     m_pointerHovered = false;
@@ -1114,7 +1113,6 @@ void RavelWebViewItem::shutdown()
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
-    m_lastAutofillFieldKind.clear();
     m_resizeCoalescer.reset();
     if (m_screenChangedConnection) {
         QObject::disconnect(m_screenChangedConnection);
@@ -1758,7 +1756,6 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_load_start = [this]() {
         m_autofillFocusProbeTimer.stop();
-        m_lastAutofillFieldKind.clear();
         cancelPendingJsEvaluations();
         resetHiddenCursor();
         setLoadProgress(0.0);
@@ -2064,8 +2061,6 @@ void RavelWebViewItem::probeAutofillField(bool manualTrigger)
         [self](QVariantMap const& ctx) {
             if (!self)
                 return;
-            if (ctx.value(QStringLiteral("eligible")).toBool())
-                self->m_lastAutofillFieldKind = ctx.value(QStringLiteral("fieldKind")).toString();
             emit self->autofillFieldDetected(ctx);
         },
         200);
@@ -2181,13 +2176,14 @@ void RavelWebViewItem::probeAutofillField(
         "      else if (firstP) { target = firstP; fieldKind = 'password'; }"
         "      else if (firstO) { target = firstO; fieldKind = 'otp'; }"
         "    }"
+        "    const docOrigin = (typeof location === 'object' && location && typeof location.origin === 'string') ? location.origin : '';"
         "    if (!target) {"
-        "      return JSON.stringify({ eligible: false, fieldKind: '', x: 0, y: 0, width: 0, height: 0, hasUsernameField: hasU, hasPasswordField: hasP, hasOtpField: hasO });"
+        "      return JSON.stringify({ eligible: false, docOrigin, fieldKind: '', x: 0, y: 0, width: 0, height: 0, hasUsernameField: hasU, hasPasswordField: hasP, hasOtpField: hasO });"
         "    }"
         "    const r = target.getBoundingClientRect();"
-        "    return JSON.stringify({ eligible: true, fieldKind, x: r.left, y: r.top, width: r.width, height: r.height, hasUsernameField: hasU, hasPasswordField: hasP, hasOtpField: hasO });"
+        "    return JSON.stringify({ eligible: true, docOrigin, fieldKind, x: r.left, y: r.top, width: r.width, height: r.height, hasUsernameField: hasU, hasPasswordField: hasP, hasOtpField: hasO });"
         "  } catch (_) {"
-        "    return JSON.stringify({ eligible: false, fieldKind: '', x: 0, y: 0, width: 0, height: 0, hasUsernameField: false, hasPasswordField: false, hasOtpField: false });"
+        "    return JSON.stringify({ eligible: false, docOrigin: '', fieldKind: '', x: 0, y: 0, width: 0, height: 0, hasUsernameField: false, hasPasswordField: false, hasOtpField: false });"
         "  }"
         "})()")
                                .arg(manualTrigger ? QStringLiteral("true") : QStringLiteral("false"));
@@ -2206,6 +2202,17 @@ void RavelWebViewItem::probeAutofillField(
         QJsonDocument const doc = QJsonDocument::fromJson(rawResult.toUtf8(), &err);
         if (err.error == QJsonParseError::NoError && doc.isObject()) {
             QJsonObject const obj = doc.object();
+            // SECURITY (M1): Verify live document location.origin rather than trusting pending m_url.
+            QString const docOriginRaw = obj.value(QStringLiteral("docOrigin")).toString().trimmed();
+            ParsedAutofillOrigin const verifiedDoc = CredentialMatcher::parseEligibleOrigin(docOriginRaw);
+            if (docOriginRaw.isEmpty()
+                || docOriginRaw == QStringLiteral("null")
+                || !verifiedDoc.eligible
+                || !CredentialMatcher::originsMatchExactly(verifiedDoc.origin, capturedOrigin)
+                || !CredentialMatcher::originsMatchExactly(self->m_url, verifiedDoc.origin)) {
+                settle(fallback);
+                return;
+            }
             bool const eligible = obj.value(QStringLiteral("eligible")).toBool(false);
             double const zoom = (self->m_pageView && self->m_pageView->zoom_level() > 0.0)
                 ? self->m_pageView->zoom_level()
@@ -2216,6 +2223,7 @@ void RavelWebViewItem::probeAutofillField(
                 obj.value(QStringLiteral("width")).toDouble(0.0),
                 obj.value(QStringLiteral("height")).toDouble(0.0));
             QRectF const logicalRect = mapCssRectToLogicalItem(cssRect, zoom, self->width(), self->height());
+            out.insert(QStringLiteral("origin"), verifiedDoc.origin);
             out.insert(QStringLiteral("eligible"), eligible);
             out.insert(QStringLiteral("fieldKind"), obj.value(QStringLiteral("fieldKind")).toString());
             out.insert(QStringLiteral("x"), logicalRect.x());
@@ -2231,6 +2239,7 @@ void RavelWebViewItem::probeAutofillField(
 }
 
 QString RavelWebViewItem::buildSafeFillScript(
+    QString const& expectedOrigin,
     QString const& username,
     QString const& password,
     QString const& totp,
@@ -2238,9 +2247,11 @@ QString RavelWebViewItem::buildSafeFillScript(
     QString const& targetFieldKind)
 {
     QJsonObject payload;
+    payload.insert(QStringLiteral("origin"), expectedOrigin);
     payload.insert(QStringLiteral("username"), totpOnly ? QString() : username);
     payload.insert(QStringLiteral("password"), totpOnly ? QString() : password);
-    payload.insert(QStringLiteral("totp"), totp);
+    // SECURITY (M3): Only transmit TOTP when totpOnly is explicitly true.
+    payload.insert(QStringLiteral("totp"), totpOnly ? totp : QString());
     payload.insert(QStringLiteral("totpOnly"), totpOnly);
     payload.insert(QStringLiteral("fieldKind"), targetFieldKind);
 
@@ -2258,6 +2269,9 @@ QString RavelWebViewItem::buildSafeFillScript(
         + jsonStr
         + QStringLiteral(
             ";"
+            "    if (typeof location !== 'object' || !location || location.origin !== p.origin) {"
+            "      return JSON.stringify({ filled: false, reason: 'origin_mismatch' });"
+            "    }"
             "    const SKIP_TYPES = new Set(['hidden','checkbox','radio','button','submit','reset','file','image','range','color','date','datetime-local','month','week','time']);"
             "    const isVisible = (el) => {"
             "      if (!el || el.disabled || el.readOnly) return false;"
@@ -2305,22 +2319,42 @@ QString RavelWebViewItem::buildSafeFillScript(
             "      else if (k === 'password' && !passEl) passEl = inp;"
             "      else if (k === 'otp' && !otpEl) otpEl = inp;"
             "    }"
-            "    if (p.totpOnly || p.fieldKind === 'otp') {"
-            "      if (!otpEl) {"
-            "        for (const inp of Array.from(document.querySelectorAll('input'))) {"
-            "          if (classify(inp, scopeHasPw) === 'otp') { otpEl = inp; break; }"
+            "    let didFill = false;"
+            "    if (p.totpOnly === true) {"
+            "      if (typeof p.totp === 'string' && p.totp.length >= 4) {"
+            "        if (!otpEl) {"
+            "          for (const inp of Array.from(document.querySelectorAll('input'))) {"
+            "            if (classify(inp, scopeHasPw) === 'otp') { otpEl = inp; break; }"
+            "          }"
             "        }"
+            "        if (otpEl) didFill = setNative(otpEl, p.totp);"
             "      }"
-            "      if (otpEl && p.totp) setNative(otpEl, p.totp);"
             "    } else {"
-            "      if (userEl && p.username) setNative(userEl, p.username);"
-            "      if (passEl && p.password) setNative(passEl, p.password);"
+            "      if (userEl && p.username) didFill = setNative(userEl, p.username) || didFill;"
+            "      if (passEl && p.password) didFill = setNative(passEl, p.password) || didFill;"
             "    }"
-            "  } catch (_) {}"
+            "    return JSON.stringify({ filled: didFill });"
+            "  } catch (_) {"
+            "    return JSON.stringify({ filled: false, reason: 'exception' });"
+            "  }"
             "})();");
 
     secureWipeQString(jsonStr);
     return script;
+}
+
+void RavelWebViewItem::runSensitiveJavaScript(QString& script)
+{
+    if (!m_pageView || script.isEmpty()) {
+        secureWipeQString(script);
+        return;
+    }
+    QByteArray utf8Bytes = script.toUtf8();
+    secureWipeQString(script);
+    auto akScript = AK::String::from_utf8(StringView { utf8Bytes.constData(), static_cast<size_t>(utf8Bytes.size()) });
+    secureWipeByteArray(utf8Bytes);
+    if (!akScript.is_error())
+        m_pageView->run_javascript(akScript.release_value());
 }
 
 bool RavelWebViewItem::fillCredentials(
@@ -2333,15 +2367,24 @@ bool RavelWebViewItem::fillCredentials(
 {
     if (!m_pageView || m_showingStartPage)
         return false;
-    // Strict navigation-race origin re-verification right before injecting into page.
-    if (!CredentialMatcher::originsMatchExactly(m_url, expectedOrigin))
+    ParsedAutofillOrigin const canonicalExpected = CredentialMatcher::parseEligibleOrigin(expectedOrigin);
+    if (!canonicalExpected.eligible || !CredentialMatcher::originsMatchExactly(m_url, canonicalExpected.origin))
         return false;
 
-    QString const effectiveKind = !targetFieldKind.isEmpty() ? targetFieldKind : m_lastAutofillFieldKind;
-    QString script = buildSafeFillScript(username, password, totp, totpOnly, effectiveKind);
-    runJavaScript(script);
-    secureWipeQString(script);
+    QString script = buildSafeFillScript(
+        canonicalExpected.origin,
+        username,
+        password,
+        totp,
+        totpOnly,
+        targetFieldKind);
+    runSensitiveJavaScript(script);
     return true;
+}
+
+void RavelWebViewItem::setPendingUrlForNavigationRaceTesting(QString const& pendingUrl)
+{
+    m_url = pendingUrl;
 }
 
 void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest const& request)

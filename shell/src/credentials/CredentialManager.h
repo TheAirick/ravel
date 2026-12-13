@@ -2,6 +2,7 @@
 
 #include "credentials/CredentialMatcher.h"
 #include "credentials/CredentialTypes.h"
+#include "credentials/SecretServiceClient.h"
 
 #include <QElapsedTimer>
 #include <QObject>
@@ -25,8 +26,11 @@ namespace Ravel {
 // Security guarantees:
 // - NEVER writes passwords, TOTP seeds, or tokens to disk.
 // - In-memory origin index stores ONLY non-secret metadata (5-minute TTL).
+// - Linux Secret Service indexing uses direct QtDBus metadata-only SearchItems +
+//   Properties.GetAll and NEVER invokes GetSecret / GetSecrets during indexing.
 // - Actual secrets are fetched strictly on demand off the GUI thread after explicit
-//   user selection, delivered directly to the C++ web view fill callback, and wiped
+//   user selection, verified against the cached entry's hosts and active tab origin
+//   in C++, delivered directly to the C++ web view fill callback, and wiped
 //   immediately from memory.
 // - NEVER logs usernames, passwords, TOTP codes, or raw CLI secret stdout.
 class CredentialManager : public QObject {
@@ -44,9 +48,6 @@ class CredentialManager : public QObject {
 public:
     static constexpr qint64 kDefaultIndexTtlMs = 5 * 60 * 1000; // 5 minutes
 
-    // Callback invoked on the GUI thread right after an on-demand secret fetch completes.
-    // Must re-verify tab active/loaded state and exact origin match before injecting,
-    // returning true on successful fill, or setting abortReason/errorOut and returning false.
     enum class FillOutcome {
         Succeeded,
         AbortedOriginMismatch,
@@ -57,6 +58,7 @@ public:
         QString const& expectedOrigin,
         CredentialSecret const& secret,
         bool totpOnly,
+        QString const& fieldKind,
         QString& detailOut)>;
 
     explicit CredentialManager(bool autoRefreshProviders, QObject* parent = nullptr);
@@ -80,18 +82,20 @@ public:
         QString const& origin,
         QString const& providerId,
         QString const& itemId,
-        bool totpOnly = false);
+        bool totpOnly = false,
+        QString const& fieldKind = QString());
 
     Q_INVOKABLE static bool isOriginEligible(QString const& url);
     Q_INVOKABLE static QString eligibleOriginForUrl(QString const& url);
     Q_INVOKABLE static QString displayHostForUrl(QString const& url);
     Q_INVOKABLE static QString displayNameForProvider(QString const& providerId);
 
-    // Wired by main.cpp / TabManager so secrets flow strictly in C++ and never enter QML.
+    // Wired by TabManager so secrets flow strictly in C++ and never enter QML.
     void setFillTabCallback(FillTabCallback callback);
 
     // Test & --verify-autofill isolation hooks (never touch real vaults or keyrings).
     void setTestProviderForTesting(std::shared_ptr<CredentialBackendInterface> provider);
+    void setSecretServiceClientForTesting(std::shared_ptr<SecretServiceClient> client);
     void setSearchPathsForTesting(QStringList const& pathDirs);
     void setSecretServiceAvailableForTesting(std::optional<bool> available);
     void setIndexTtlMsForTesting(qint64 ttlMs);
@@ -117,14 +121,17 @@ private:
         QStringList const& pathDirs,
         bool secretServiceBusRegistered,
         QString const& keepassxcDbPath);
-    static bool probeSecretServiceDbus();
 
     void applyDetectedProviders(QVector<DetectedCredentialProvider> providers);
-    void recomputeActiveProvider();
+    void recomputeActiveProvider(bool forceEmit = false);
     bool isCacheFreshForActiveProvider() const;
     void answerOriginQueryFromCache(PendingOriginQuery const& query);
     void flushPendingOriginQueries(QString const& errorStatus);
     QString programPathForProvider(QString const& providerId) const;
+    std::optional<CredentialEntry> findVerifiedCachedEntry(
+        QString const& providerId,
+        QString const& itemId,
+        ParsedAutofillOrigin const& origin) const;
     void spawnBackgroundWorker(std::function<void()> task);
 
     QVector<DetectedCredentialProvider> m_providers;
@@ -134,6 +141,7 @@ private:
     QString m_autoDetectedProviderName;
     QString m_providerStatusText { QStringLiteral("Checking installed password managers...") };
 
+    bool m_providersRefreshing { false };
     bool m_indexing { false };
     bool m_hasIndex { false };
     QString m_indexedProviderId;
@@ -148,6 +156,7 @@ private:
 
     FillTabCallback m_fillTabCallback;
     std::shared_ptr<CredentialBackendInterface> m_testProvider;
+    std::shared_ptr<SecretServiceClient> m_secretServiceClientOverride;
     std::optional<QStringList> m_searchPathsOverride;
     std::optional<bool> m_secretServiceAvailableOverride;
 

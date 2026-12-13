@@ -2,6 +2,9 @@
 
 #include "lifecycle/DiscardSnapshot.h"
 
+#include "credentials/CredentialManager.h"
+#include "credentials/CredentialTypes.h"
+
 #include <QAbstractListModel>
 #include <QColor>
 #include <QHash>
@@ -421,6 +424,13 @@ public:
     Q_INVOKABLE void detachWebView(int tabId, Ravel::RavelWebViewItem* view);
     Q_INVOKABLE void bindToWebApplication();
     Q_INVOKABLE void focusActiveWebView();
+    CredentialManager::FillOutcome fillAutofillCredential(
+        int tabId,
+        QString const& expectedOrigin,
+        CredentialSecret const& secret,
+        bool totpOnly,
+        QString const& fieldKind,
+        QString& detailOut);
 
     // Automatic XDG session persistence with lazy background restore (§RAV-4)
     QJsonObject serializeSessionToJson() const;

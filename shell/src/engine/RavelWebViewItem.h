@@ -188,6 +188,9 @@ public:
         QString const& totp,
         bool totpOnly = false,
         QString const& targetFieldKind = QString());
+    // Simulates the pre-commit window after loadUrl() where m_url names a new origin
+    // while the previous document is still active in WebContent (M1 navigation-race test).
+    void setPendingUrlForNavigationRaceTesting(QString const& pendingUrl);
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
     Q_INVOKABLE void runJavaScript(QString const& script);
     void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
@@ -210,6 +213,7 @@ public:
         qreal itemWidth,
         qreal itemHeight);
     static QString buildSafeFillScript(
+        QString const& expectedOrigin,
         QString const& username,
         QString const& password,
         QString const& totp,
@@ -306,6 +310,7 @@ private:
     void handleExitHtmlFullscreenFromWeb();
     void handleContextMenuRequest(WebView::ContextMenuRequest const& request);
     void scheduleAutofillFocusProbe();
+    void runSensitiveJavaScript(QString& script);
     void dispatchNextJsEvaluation();
     void cancelPendingJsEvaluations();
     void updateWebContentPid();
@@ -414,7 +419,6 @@ private:
     QTimer m_resizeWatchdogTimer;
     QTimer m_dragResizeThrottleTimer;
     QTimer m_autofillFocusProbeTimer;
-    QString m_lastAutofillFieldKind;
     QTimer m_jsEvalTimeoutTimer;
     std::deque<PendingJsEvaluation> m_jsEvalQueue;
     bool m_jsEvalInFlight { false };

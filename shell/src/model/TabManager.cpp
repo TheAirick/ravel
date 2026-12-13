@@ -4917,7 +4917,7 @@ void TabManager::bindToWebApplication()
     m_autoArchiveTimer.start();
 
     // Wire native CredentialManager fill callback directly in C++ so secrets never enter QML
-    // and navigation-race origin checks happen immediately before injection (RAV-9).
+    // and navigation-race origin checks + explicit fieldKind flow end-to-end (RAV-9).
     QPointer<TabManager> selfForCreds(this);
     CredentialManager::instance()->setFillTabCallback(
         [selfForCreds](
@@ -4925,40 +4925,13 @@ void TabManager::bindToWebApplication()
             QString const& expectedOrigin,
             CredentialSecret const& secret,
             bool totpOnly,
+            QString const& fieldKind,
             QString& detailOut) -> CredentialManager::FillOutcome {
             if (!selfForCreds) {
                 detailOut = QStringLiteral("Browser window closed before autofill completed.");
                 return CredentialManager::FillOutcome::Failed;
             }
-            auto const* entry = selfForCreds->tabById(tabId);
-            if (!entry || !entry->isLoaded || !entry->internalPage.isEmpty()) {
-                detailOut = QStringLiteral("Tab is no longer active for autofill.");
-                return CredentialManager::FillOutcome::Failed;
-            }
-            if (selfForCreds->activeTabId() != tabId) {
-                detailOut = QStringLiteral("Switched away from tab before autofill completed.");
-                return CredentialManager::FillOutcome::AbortedOriginMismatch;
-            }
-            RavelWebViewItem* view = selfForCreds->webViewForTab(tabId);
-            if (!view || !view->hasLivePageView()) {
-                detailOut = QStringLiteral("Page is not ready for autofill.");
-                return CredentialManager::FillOutcome::Failed;
-            }
-            if (!CredentialMatcher::originsMatchExactly(view->url(), expectedOrigin)) {
-                detailOut = QStringLiteral("Page navigated to a different origin before autofill completed.");
-                return CredentialManager::FillOutcome::AbortedOriginMismatch;
-            }
-            bool const ok = view->fillCredentials(
-                expectedOrigin,
-                secret.username,
-                secret.password,
-                secret.totp,
-                totpOnly);
-            if (!ok) {
-                detailOut = QStringLiteral("Page origin changed before autofill completed.");
-                return CredentialManager::FillOutcome::AbortedOriginMismatch;
-            }
-            return CredentialManager::FillOutcome::Succeeded;
+            return selfForCreds->fillAutofillCredential(tabId, expectedOrigin, secret, totpOnly, fieldKind, detailOut);
         });
 
     RavelWebViewItem::setNewWebViewCallback(
@@ -4999,6 +4972,46 @@ void TabManager::focusActiveWebView()
     }
     if (auto* view = activeWebView())
         view->forceActiveFocus();
+}
+
+CredentialManager::FillOutcome TabManager::fillAutofillCredential(
+    int tabId,
+    QString const& expectedOrigin,
+    CredentialSecret const& secret,
+    bool totpOnly,
+    QString const& fieldKind,
+    QString& detailOut)
+{
+    auto const* entry = tabById(tabId);
+    if (!entry || !entry->isLoaded || !entry->internalPage.isEmpty()) {
+        detailOut = QStringLiteral("Tab is no longer active for autofill.");
+        return CredentialManager::FillOutcome::Failed;
+    }
+    if (m_activeTabId != tabId) {
+        detailOut = QStringLiteral("Switched away from tab before autofill completed.");
+        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+    }
+    RavelWebViewItem* view = webViewForTab(tabId);
+    if (!view || !view->hasLivePageView()) {
+        detailOut = QStringLiteral("Page is not ready for autofill.");
+        return CredentialManager::FillOutcome::Failed;
+    }
+    if (!CredentialMatcher::originsMatchExactly(view->url(), expectedOrigin)) {
+        detailOut = QStringLiteral("Page navigated to a different origin before autofill completed.");
+        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+    }
+    bool const ok = view->fillCredentials(
+        expectedOrigin,
+        secret.username,
+        secret.password,
+        secret.totp,
+        totpOnly,
+        fieldKind);
+    if (!ok) {
+        detailOut = QStringLiteral("Page origin changed before autofill completed.");
+        return CredentialManager::FillOutcome::AbortedOriginMismatch;
+    }
+    return CredentialManager::FillOutcome::Succeeded;
 }
 
 void TabManager::emitRowDataChanged(int row, QList<int> const& roles)

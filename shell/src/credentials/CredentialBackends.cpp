@@ -9,7 +9,6 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
-#include <QRegularExpression>
 #include <QUrl>
 
 #include <algorithm>
@@ -58,62 +57,29 @@ QString sanitizeErrorText(QString const& raw, qsizetype maxLen = 160)
     return out.trimmed();
 }
 
-bool isValidSecretAttrKey(QString const& key)
-{
-    if (key.isEmpty() || key.size() > 128 || key.startsWith(QLatin1Char('-')))
-        return false;
-    for (QChar const ch : key) {
-        ushort const u = ch.unicode();
-        bool const ok = (u >= 'a' && u <= 'z')
-            || (u >= 'A' && u <= 'Z')
-            || (u >= '0' && u <= '9')
-            || u == '_' || u == '-' || u == '.' || u == ':';
-        if (!ok)
-            return false;
-    }
-    return true;
 }
 
-bool isValidSecretAttrValue(QString const& value)
+QString CredentialBackends::extractCleanTotpDigits(QString const& raw)
 {
-    if (value.isEmpty() || value.size() > 256 || value.startsWith(QLatin1Char('-')))
-        return false;
-    for (QChar const ch : value) {
-        ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7f)
-            return false;
-    }
-    return true;
-}
-
-QString encodeSecretToolLookupId(QVector<QPair<QString, QString>> const& attrs)
-{
-    QStringList parts;
-    parts.reserve(attrs.size());
-    for (auto const& pair : attrs) {
-        if (!isValidSecretAttrKey(pair.first) || !isValidSecretAttrValue(pair.second))
-            continue;
-        QByteArray const kEnc = pair.first.toUtf8().toPercentEncoding();
-        QByteArray const vEnc = pair.second.toUtf8().toPercentEncoding();
-        parts.append(QString::fromLatin1(kEnc) + QLatin1Char('=') + QString::fromLatin1(vEnc));
-    }
-    if (parts.isEmpty())
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
         return {};
-    return QStringLiteral("st:") + parts.join(QLatin1Char('&'));
-}
 
-QString extractCleanTotpDigits(QString const& raw)
-{
     QString digits;
-    for (QChar const ch : raw.trimmed()) {
-        if (ch.isDigit())
-            digits.append(ch);
+    digits.reserve(10);
+    for (QChar const ch : trimmed) {
+        if (ch == QLatin1Char(' ') || ch == QLatin1Char('-'))
+            continue;
+        ushort const u = ch.unicode();
+        if (u < '0' || u > '9')
+            return {}; // Strictly reject Base32 seeds, otpauth URIs, or any non-digit input!
+        digits.append(ch);
+        if (digits.size() > 10)
+            return {};
     }
-    if (digits.size() >= 4 && digits.size() <= 10)
-        return digits;
-    return raw.trimmed();
-}
-
+    if (digits.size() < 4 || digits.size() > 10)
+        return {};
+    return digits;
 }
 
 QStringList CredentialBackends::systemPathDirs()
@@ -419,14 +385,12 @@ bool CredentialBackends::parseOnePasswordListJson(QByteArray const& jsonBytes, Q
 
         QJsonArray const urls = obj.value(QStringLiteral("urls")).toArray();
         for (QJsonValue const& uVal : urls) {
-            if (uVal.isObject()) {
+            if (uVal.isObject())
                 appendNormalizedHost(entry.hosts, uVal.toObject().value(QStringLiteral("href")).toString());
-            } else if (uVal.isString()) {
+            else if (uVal.isString())
                 appendNormalizedHost(entry.hosts, uVal.toString());
-            }
         }
 
-        // Check tags or explicit fields if present for TOTP indicator.
         if (obj.value(QStringLiteral("has_totp")).toBool(false))
             entry.hasTotp = true;
         QJsonArray const tags = obj.value(QStringLiteral("tags")).toArray();
@@ -454,7 +418,7 @@ bool CredentialBackends::parseOnePasswordListJson(QByteArray const& jsonBytes, Q
     return true;
 }
 
-bool CredentialBackends::parseOnePasswordItemJson(QByteArray const& jsonBytes, CredentialSecret& out)
+bool CredentialBackends::parseOnePasswordItemJson(QByteArray const& jsonBytes, CredentialSecret& out, bool includeTotp)
 {
     out.wipe();
     QJsonParseError err {};
@@ -480,125 +444,71 @@ bool CredentialBackends::parseOnePasswordItemJson(QByteArray const& jsonBytes, C
         } else if (out.password.isEmpty()
             && (purpose == QStringLiteral("PASSWORD") || id == QStringLiteral("password") || label == QStringLiteral("password"))) {
             out.password = val;
-        } else if (out.totp.isEmpty() && type == QStringLiteral("OTP")) {
-            QString const totp = fObj.value(QStringLiteral("totp")).toString();
+        } else if (includeTotp && out.totp.isEmpty() && type == QStringLiteral("OTP")) {
+            // Only extract strictly numeric live TOTP code (never the otpauth:// value!).
+            QString const totp = extractCleanTotpDigits(fObj.value(QStringLiteral("totp")).toString());
             if (!totp.isEmpty())
-                out.totp = extractCleanTotpDigits(totp);
+                out.totp = totp;
         }
     }
-    return out.hasLoginSecret() || out.hasTotpSecret();
+    return out.hasLoginSecret() || (includeTotp && out.hasTotpSecret());
 }
 
-bool CredentialBackends::parseSecretToolSearchOutput(QByteArray const& rawBytes, QVector<CredentialEntry>& out)
+bool CredentialBackends::entriesFromSecretServiceMetadata(
+    QVector<SecretServiceItemMeta> const& items,
+    QVector<CredentialEntry>& out)
 {
     out.clear();
-    QString text = QString::fromUtf8(rawBytes);
-    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
-    QStringList const lines = text.split(QLatin1Char('\n'));
+    out.reserve(items.size());
 
-    QString label;
-    QString username;
-    QStringList hosts;
-    QVector<QPair<QString, QString>> lookupAttrs;
+    for (SecretServiceItemMeta const& meta : items) {
+        if (!SecretServiceClient::isValidSecretServiceObjectPath(meta.objectPath))
+            continue;
+        if (!CredentialMatcher::isValidItemId(meta.objectPath))
+            continue;
 
-    auto flushBlock = [&]() {
-        if (hosts.isEmpty() || lookupAttrs.isEmpty())
-            return;
-        QString const itemId = encodeSecretToolLookupId(lookupAttrs);
-        if (!CredentialMatcher::isValidItemId(itemId))
-            return;
-        CredentialEntry entry;
-        entry.providerId = QStringLiteral("secret-service");
-        entry.providerName = QStringLiteral("Linux Secret Store");
-        entry.itemId = itemId;
-        entry.title = !label.isEmpty() ? label : hosts.first();
-        entry.username = username;
-        entry.hosts = hosts;
-        entry.hasTotp = false;
-        out.append(std::move(entry));
-    };
+        QStringList hosts;
+        QString username;
 
-    auto resetBlock = [&]() {
-        label.clear();
-        username.clear();
-        hosts.clear();
-        lookupAttrs.clear();
-    };
-
-    for (QString const& rawLine : lines) {
-        QString const line = rawLine.trimmed();
-        if (line.isEmpty())
-            continue;
-        if (line.startsWith(QLatin1Char('[')) && line.endsWith(QLatin1Char(']'))) {
-            flushBlock();
-            resetBlock();
-            continue;
-        }
-        qsizetype const eq = line.indexOf(QLatin1Char('='));
-        if (eq <= 0)
-            continue;
-        QString const key = line.left(eq).trimmed();
-        QString const val = line.mid(eq + 1).trimmed();
-
-        // Explicitly skip "secret = ..." lines — NEVER retain secrets in the metadata index.
-        if (key == QStringLiteral("secret"))
-            continue;
-        if (key == QStringLiteral("label")) {
-            label = val;
-            continue;
-        }
-        if (key.startsWith(QStringLiteral("attribute."))) {
-            QString const attrName = key.mid(QStringLiteral("attribute.").size());
-            if (attrName == QStringLiteral("xdg:schema"))
+        for (auto it = meta.attributes.constBegin(); it != meta.attributes.constEnd(); ++it) {
+            QString const lowerKey = it.key().trimmed().toLower();
+            QString const val = it.value().trimmed();
+            if (val.isEmpty())
                 continue;
-            if (isValidSecretAttrKey(attrName) && isValidSecretAttrValue(val))
-                lookupAttrs.append({ attrName, val });
 
-            QString const lowerAttr = attrName.toLower();
-            if (lowerAttr == QStringLiteral("domain")
-                || lowerAttr == QStringLiteral("host")
-                || lowerAttr == QStringLiteral("server")
-                || lowerAttr == QStringLiteral("service")
-                || lowerAttr == QStringLiteral("url")
-                || lowerAttr == QStringLiteral("origin")) {
+            if (lowerKey == QStringLiteral("origin_url")
+                || lowerKey == QStringLiteral("url")
+                || lowerKey == QStringLiteral("origin")
+                || lowerKey == QStringLiteral("server")
+                || lowerKey == QStringLiteral("host")
+                || lowerKey == QStringLiteral("domain")
+                || lowerKey == QStringLiteral("service")) {
                 appendNormalizedHost(hosts, val);
             } else if (username.isEmpty()
-                && (lowerAttr == QStringLiteral("username")
-                    || lowerAttr == QStringLiteral("user")
-                    || lowerAttr == QStringLiteral("account")
-                    || lowerAttr == QStringLiteral("login"))) {
+                && (lowerKey == QStringLiteral("username_value")
+                    || lowerKey == QStringLiteral("username")
+                    || lowerKey == QStringLiteral("user")
+                    || lowerKey == QStringLiteral("account")
+                    || lowerKey == QStringLiteral("login"))) {
                 username = val;
             }
         }
+
+        if (hosts.isEmpty())
+            continue;
+
+        CredentialEntry entry;
+        entry.providerId = QStringLiteral("secret-service");
+        entry.providerName = QStringLiteral("Linux Secret Store");
+        entry.itemId = meta.objectPath;
+        entry.title = !meta.label.isEmpty() ? meta.label : hosts.first();
+        entry.username = username;
+        entry.hosts = std::move(hosts);
+        entry.hasTotp = false;
+        out.append(std::move(entry));
     }
-    flushBlock();
-    secureWipeQString(text);
+
     return true;
-}
-
-bool CredentialBackends::parseSecretToolLookupItemId(QString const& itemId, QStringList& attrArgsOut)
-{
-    attrArgsOut.clear();
-    if (!CredentialMatcher::isValidItemId(itemId) || !itemId.startsWith(QStringLiteral("st:")))
-        return false;
-
-    QString const encoded = itemId.mid(3);
-    QStringList const pairs = encoded.split(QLatin1Char('&'), Qt::SkipEmptyParts);
-    if (pairs.isEmpty() || pairs.size() > 16)
-        return false;
-
-    for (QString const& p : pairs) {
-        qsizetype const eq = p.indexOf(QLatin1Char('='));
-        if (eq <= 0)
-            return false;
-        QString const k = QString::fromUtf8(QByteArray::fromPercentEncoding(p.left(eq).toLatin1()));
-        QString const v = QString::fromUtf8(QByteArray::fromPercentEncoding(p.mid(eq + 1).toLatin1()));
-        if (!isValidSecretAttrKey(k) || !isValidSecretAttrValue(v))
-            return false;
-        attrArgsOut.append(k);
-        attrArgsOut.append(v);
-    }
-    return !attrArgsOut.isEmpty();
 }
 
 bool CredentialBackends::parseBitwardenListOutput(QByteArray const& rawBytes, QVector<CredentialEntry>& out)
@@ -693,13 +603,12 @@ bool CredentialBackends::parseBitwardenGetOutput(QByteArray const& rawBytes, Cre
             : root;
         out.username = data.value(QStringLiteral("username")).toString();
         out.password = data.value(QStringLiteral("password")).toString();
-        QString const totp = data.value(QStringLiteral("totp")).toString();
-        if (!totp.isEmpty() && !totp.startsWith(QStringLiteral("otpauth://"), Qt::CaseInsensitive))
-            out.totp = extractCleanTotpDigits(totp);
-        return out.hasLoginSecret() || out.hasTotpSecret();
+        // SECURITY (M3): NEVER populate out.totp from `rbw get --raw` data.totp,
+        // which holds the Base32 secret seed rather than a 6-digit TOTP code.
+        // Bitwarden TOTP codes come strictly from `rbw code -- <itemId>` on totpOnly.
+        return out.hasLoginSecret();
     }
 
-    // Plain single-line password from `rbw get -- <id>`
     QString text = QString::fromUtf8(rawBytes);
     while (text.endsWith(QLatin1Char('\n')) || text.endsWith(QLatin1Char('\r')))
         text.chop(1);
@@ -739,7 +648,7 @@ bool CredentialBackends::parseKeepassxcListOutput(QByteArray const& rawBytes, QV
     return true;
 }
 
-bool CredentialBackends::parseKeepassxcShowOutput(QByteArray const& rawBytes, CredentialSecret& out)
+bool CredentialBackends::parseKeepassxcShowOutput(QByteArray const& rawBytes, CredentialSecret& out, bool includeTotp)
 {
     out.wipe();
     QString text = QString::fromUtf8(rawBytes);
@@ -748,18 +657,17 @@ bool CredentialBackends::parseKeepassxcShowOutput(QByteArray const& rawBytes, Cr
         if (line.startsWith(QStringLiteral("UserName:"))) {
             out.username = line.mid(QStringLiteral("UserName:").size()).trimmed();
         } else if (line.startsWith(QStringLiteral("Password:"))) {
-            // Preserve exact password (only strip single leading space after colon if present).
             QString val = line.mid(QStringLiteral("Password:").size());
             if (val.startsWith(QLatin1Char(' ')))
                 val.remove(0, 1);
             out.password = val;
             secureWipeQString(val);
-        } else if (line.startsWith(QStringLiteral("TOTP:"))) {
+        } else if (includeTotp && line.startsWith(QStringLiteral("TOTP:"))) {
             out.totp = extractCleanTotpDigits(line.mid(QStringLiteral("TOTP:").size()));
         }
     }
     secureWipeQString(text);
-    return out.hasLoginSecret() || out.hasTotpSecret();
+    return out.hasLoginSecret() || (includeTotp && out.hasTotpSecret());
 }
 
 bool CredentialBackends::listPassStoreDirectory(QString const& storeDir, QVector<CredentialEntry>& out)
@@ -858,7 +766,8 @@ bool CredentialBackends::listEntriesForBackend(
     QString const& providerId,
     QString const& programPath,
     QVector<CredentialEntry>& out,
-    QString& errorOut)
+    QString& errorOut,
+    std::shared_ptr<SecretServiceClient> const& secretServiceClient)
 {
     out.clear();
     errorOut.clear();
@@ -880,23 +789,11 @@ bool CredentialBackends::listEntriesForBackend(
     }
 
     if (providerId == QStringLiteral("secret-service")) {
-        QByteArray stdoutBuf;
-        bool const ok = runSubprocess(
-            programPath,
-            { QStringLiteral("search"), QStringLiteral("--all"), QStringLiteral("xdg:schema"), QStringLiteral("org.freedesktop.Secret.Generic") },
-            stdoutBuf,
-            errorOut);
-        if (!ok) {
-            // Empty search result on secret-tool exits 1 with empty stderr on some setups; treat cleanly.
-            if (errorOut.contains(QStringLiteral("exited with code 1"))) {
-                errorOut.clear();
-                return true;
-            }
+        auto client = secretServiceClient ? secretServiceClient : SecretServiceClient::createDefault();
+        QVector<SecretServiceItemMeta> metaItems;
+        if (!client->searchAllItemMetadata(metaItems, errorOut))
             return false;
-        }
-        bool const parsed = parseSecretToolSearchOutput(stdoutBuf, out);
-        secureWipeByteArray(stdoutBuf);
-        return parsed;
+        return entriesFromSecretServiceMetadata(metaItems, out);
     }
 
     if (providerId == QStringLiteral("bitwarden")) {
@@ -934,9 +831,8 @@ bool CredentialBackends::listEntriesForBackend(
         return parsed;
     }
 
-    if (providerId == QStringLiteral("pass")) {
+    if (providerId == QStringLiteral("pass"))
         return listPassStoreDirectory(passStoreDirectory(), out);
-    }
 
     errorOut = QStringLiteral("Unsupported password manager.");
     return false;
@@ -947,8 +843,10 @@ bool CredentialBackends::fetchSecretForBackend(
     QString const& programPath,
     QString const& itemId,
     bool totpOnly,
+    QString const& cachedUsername,
     CredentialSecret& out,
-    QString& errorOut)
+    QString& errorOut,
+    std::shared_ptr<SecretServiceClient> const& secretServiceClient)
 {
     out.wipe();
     errorOut.clear();
@@ -983,7 +881,7 @@ bool CredentialBackends::fetchSecretForBackend(
             errorOut);
         if (!ok)
             return false;
-        bool const parsed = parseOnePasswordItemJson(stdoutBuf, out);
+        bool const parsed = parseOnePasswordItemJson(stdoutBuf, out, /*includeTotp=*/false);
         secureWipeByteArray(stdoutBuf);
         if (!parsed)
             errorOut = QStringLiteral("Could not read login secret from 1Password.");
@@ -995,33 +893,19 @@ bool CredentialBackends::fetchSecretForBackend(
             errorOut = QStringLiteral("Linux Secret Store does not provide one-time codes for this item.");
             return false;
         }
-        QStringList attrArgs;
-        if (!parseSecretToolLookupItemId(itemId, attrArgs)) {
-            errorOut = QStringLiteral("Invalid Linux Secret Store lookup key.");
+        auto client = secretServiceClient ? secretServiceClient : SecretServiceClient::createDefault();
+        QByteArray secretBytes;
+        bool wasLocked = false;
+        bool const ok = client->fetchSingleItemSecret(itemId, secretBytes, wasLocked, errorOut);
+        if (!ok) {
+            secureWipeByteArray(secretBytes);
             return false;
         }
-        QStringList args;
-        args.reserve(attrArgs.size() + 1);
-        args.append(QStringLiteral("lookup"));
-        args.append(attrArgs);
-        QByteArray stdoutBuf;
-        bool const ok = runSubprocess(programPath, args, stdoutBuf, errorOut);
-        if (!ok)
-            return false;
-        QString pw = QString::fromUtf8(stdoutBuf);
-        secureWipeByteArray(stdoutBuf);
-        while (pw.endsWith(QLatin1Char('\n')) || pw.endsWith(QLatin1Char('\r')))
-            pw.chop(1);
+        QString pw = QString::fromUtf8(secretBytes);
+        secureWipeByteArray(secretBytes);
+        out.username = cachedUsername;
         out.password = pw;
         secureWipeQString(pw);
-        // Extract username from lookup attributes if available.
-        for (qsizetype i = 0; i + 1 < attrArgs.size(); i += 2) {
-            QString const k = attrArgs.at(i).toLower();
-            if (k == QStringLiteral("username") || k == QStringLiteral("user") || k == QStringLiteral("account")) {
-                out.username = attrArgs.at(i + 1);
-                break;
-            }
-        }
         return !out.password.isEmpty();
     }
 
@@ -1037,7 +921,11 @@ bool CredentialBackends::fetchSecretForBackend(
                 return false;
             out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
             secureWipeByteArray(stdoutBuf);
-            return !out.totp.isEmpty();
+            if (out.totp.isEmpty()) {
+                errorOut = QStringLiteral("No one-time code available for this login.");
+                return false;
+            }
+            return true;
         }
         bool const ok = runSubprocess(
             programPath,
@@ -1067,9 +955,13 @@ bool CredentialBackends::fetchSecretForBackend(
         if (totpOnly) {
             out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
             secureWipeByteArray(stdoutBuf);
-            return !out.totp.isEmpty();
+            if (out.totp.isEmpty()) {
+                errorOut = QStringLiteral("No one-time code available for this login.");
+                return false;
+            }
+            return true;
         }
-        bool const parsed = parseKeepassxcShowOutput(stdoutBuf, out);
+        bool const parsed = parseKeepassxcShowOutput(stdoutBuf, out, /*includeTotp=*/false);
         secureWipeByteArray(stdoutBuf);
         return parsed;
     }
@@ -1086,7 +978,11 @@ bool CredentialBackends::fetchSecretForBackend(
                 return false;
             out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
             secureWipeByteArray(stdoutBuf);
-            return !out.totp.isEmpty();
+            if (out.totp.isEmpty()) {
+                errorOut = QStringLiteral("No one-time code available for this login.");
+                return false;
+            }
+            return true;
         }
         bool const ok = runSubprocess(
             programPath,

@@ -141,7 +141,8 @@ Item {
         }
         _activeAutofillView = webView
         _activeAutofillContext = ctx
-        CredentialManager.queryForOrigin(String(ctx.url || webView.url || ""), Number(ctx.tabId !== undefined ? ctx.tabId : -1))
+        // Use the live document-verified origin from the probe rather than pending webView.url (M1).
+        CredentialManager.queryForOrigin(origin, Number(ctx.tabId !== undefined ? ctx.tabId : -1))
     }
 
     function triggerManualAutofill() {
@@ -951,7 +952,8 @@ Item {
                 return
             var tid = Number(ctx.tabId !== undefined ? ctx.tabId : -1)
             var origin = String(ctx.origin || "")
-            CredentialManager.fillCredential(tid, origin, providerId, itemId, Boolean(totpOnly))
+            var kind = String(ctx.fieldKind || "")
+            CredentialManager.fillCredential(tid, origin, providerId, itemId, Boolean(totpOnly), kind)
             if (canvasFrame.tabManager)
                 canvasFrame.tabManager.focusActiveWebView()
         }
@@ -959,7 +961,7 @@ Item {
             CredentialManager.refreshIndex()
             var ctx = canvasFrame._activeAutofillContext
             if (ctx)
-                CredentialManager.queryForOrigin(String(ctx.url || ""), Number(ctx.tabId !== undefined ? ctx.tabId : -1))
+                CredentialManager.queryForOrigin(String(ctx.origin || ""), Number(ctx.tabId !== undefined ? ctx.tabId : -1))
         }
         onClosed: {
             if (!closedInternally && !closedBySelection && canvasFrame.tabManager)

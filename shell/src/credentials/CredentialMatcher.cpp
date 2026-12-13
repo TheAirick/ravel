@@ -62,7 +62,7 @@ bool isIpv6Literal(QString const& host)
 QSet<QString> const& multiPartPublicSuffixes()
 {
     static QSet<QString> const kSuffixes = {
-        // Common ccTLD 2nd-level public suffixes
+        // Common ccTLD multi-label public suffixes
         QStringLiteral("co.uk"),
         QStringLiteral("org.uk"),
         QStringLiteral("ac.uk"),
@@ -71,6 +71,25 @@ QSet<QString> const& multiPartPublicSuffixes()
         QStringLiteral("net.uk"),
         QStringLiteral("ltd.uk"),
         QStringLiteral("plc.uk"),
+        QStringLiteral("co.at"),
+        QStringLiteral("or.at"),
+        QStringLiteral("gv.at"),
+        QStringLiteral("ac.at"),
+        QStringLiteral("com.es"),
+        QStringLiteral("nom.es"),
+        QStringLiteral("org.es"),
+        QStringLiteral("gob.es"),
+        QStringLiteral("edu.es"),
+        QStringLiteral("co.ke"),
+        QStringLiteral("or.ke"),
+        QStringLiteral("ne.ke"),
+        QStringLiteral("go.ke"),
+        QStringLiteral("ac.ke"),
+        QStringLiteral("com.pk"),
+        QStringLiteral("net.pk"),
+        QStringLiteral("org.pk"),
+        QStringLiteral("edu.pk"),
+        QStringLiteral("gov.pk"),
         QStringLiteral("com.au"),
         QStringLiteral("net.au"),
         QStringLiteral("org.au"),
@@ -135,6 +154,11 @@ QSet<QString> const& multiPartPublicSuffixes()
         // High-risk multi-tenant hosting suffixes (PSL private section)
         QStringLiteral("github.io"),
         QStringLiteral("gitlab.io"),
+        QStringLiteral("blogspot.com"),
+        QStringLiteral("ngrok.io"),
+        QStringLiteral("ngrok-free.app"),
+        QStringLiteral("azurestaticapps.net"),
+        QStringLiteral("azurewebsites.net"),
         QStringLiteral("pages.dev"),
         QStringLiteral("workers.dev"),
         QStringLiteral("netlify.app"),
@@ -145,11 +169,19 @@ QSet<QString> const& multiPartPublicSuffixes()
         QStringLiteral("firebaseapp.com"),
         QStringLiteral("cloudfront.net"),
         QStringLiteral("amazonaws.com"),
-        QStringLiteral("azurewebsites.net"),
+        QStringLiteral("s3.amazonaws.com"),
         QStringLiteral("fly.dev"),
         QStringLiteral("onrender.com"),
         QStringLiteral("railway.app"),
-        QStringLiteral("s3.amazonaws.com"),
+        QStringLiteral("wordpress.com"),
+        QStringLiteral("tumblr.com"),
+        QStringLiteral("myshopify.com"),
+        QStringLiteral("squarespace.com"),
+        QStringLiteral("wixsite.com"),
+        QStringLiteral("webflow.io"),
+        QStringLiteral("duckdns.org"),
+        QStringLiteral("ddns.net"),
+        QStringLiteral("no-ip.org"),
     };
     return kSuffixes;
 }
@@ -181,6 +213,11 @@ bool isValidHostnameSyntax(QString const& host)
     return true;
 }
 
+bool hasAtLeastTwoLabels(QString const& host)
+{
+    return host.contains(QLatin1Char('.'));
+}
+
 }
 
 bool CredentialMatcher::isIpAddress(QString const& host)
@@ -189,6 +226,17 @@ bool CredentialMatcher::isIpAddress(QString const& host)
     if (lowered.isEmpty())
         return false;
     return isIpv4Literal(lowered) || isIpv6Literal(lowered);
+}
+
+bool CredentialMatcher::isKnownPublicSuffix(QString const& normalizedHost)
+{
+    if (normalizedHost.isEmpty())
+        return true;
+    if (isIpAddress(normalizedHost) || normalizedHost == QStringLiteral("localhost"))
+        return false;
+    if (!hasAtLeastTwoLabels(normalizedHost))
+        return true; // Bare TLD / single label (e.g. "com", "org", "at")
+    return multiPartPublicSuffixes().contains(normalizedHost);
 }
 
 QString CredentialMatcher::normalizeHost(QString const& rawHostOrUrl)
@@ -211,7 +259,6 @@ QString CredentialMatcher::normalizeHost(QString const& rawHostOrUrl)
             return {};
         host = parsed.host(QUrl::FullyEncoded).toLower();
     } else {
-        // Handle bare host or host:port or host/path.
         qsizetype const slashIdx = trimmed.indexOf(QLatin1Char('/'));
         if (slashIdx >= 0)
             trimmed = trimmed.left(slashIdx);
@@ -221,7 +268,6 @@ QString CredentialMatcher::normalizeHost(QString const& rawHostOrUrl)
         if (trimmed.contains(QLatin1Char('@')))
             return {};
 
-        // Strip trailing :port for non-IPv6 inputs.
         if (trimmed.startsWith(QLatin1Char('['))) {
             qsizetype const closeBracket = trimmed.indexOf(QLatin1Char(']'));
             if (closeBracket > 1)
@@ -311,31 +357,6 @@ bool CredentialMatcher::originsMatchExactly(QString const& urlA, QString const& 
     return a.eligible && b.eligible && a.origin == b.origin;
 }
 
-QString CredentialMatcher::effectiveDomain(QString const& normalizedHost)
-{
-    if (normalizedHost.isEmpty())
-        return {};
-    if (isIpAddress(normalizedHost))
-        return normalizedHost;
-    if (normalizedHost == QStringLiteral("localhost"))
-        return normalizedHost;
-
-    QStringList const labels = normalizedHost.split(QLatin1Char('.'), Qt::SkipEmptyParts);
-    // Reject bare TLDs / single-label domains (e.g. "com", "org", "internal").
-    if (labels.size() < 2)
-        return {};
-
-    QString const lastTwo = labels.at(labels.size() - 2) + QLatin1Char('.') + labels.at(labels.size() - 1);
-    if (multiPartPublicSuffixes().contains(lastTwo)) {
-        // Reject bare multi-part public suffixes (e.g. "co.uk", "github.io").
-        if (labels.size() < 3)
-            return {};
-        return labels.at(labels.size() - 3) + QLatin1Char('.') + lastTwo;
-    }
-
-    return lastTwo;
-}
-
 bool CredentialMatcher::hostsMatch(QString const& pageHostRaw, QString const& entryHostRaw)
 {
     QString const pageHost = normalizeHost(pageHostRaw);
@@ -343,6 +364,11 @@ bool CredentialMatcher::hostsMatch(QString const& pageHostRaw, QString const& en
     if (pageHost.isEmpty() || entryHost.isEmpty())
         return false;
 
+    // Never match bare public suffixes or single-label TLDs.
+    if (isKnownPublicSuffix(pageHost) || isKnownPublicSuffix(entryHost))
+        return false;
+
+    // IP addresses and localhost require strict exact equality.
     bool const pageIsIp = isIpAddress(pageHost);
     bool const entryIsIp = isIpAddress(entryHost);
     if (pageIsIp || entryIsIp)
@@ -351,12 +377,26 @@ bool CredentialMatcher::hostsMatch(QString const& pageHostRaw, QString const& en
     if (pageHost == QStringLiteral("localhost") || entryHost == QStringLiteral("localhost"))
         return pageHost == entryHost;
 
-    QString const pageEtld1 = effectiveDomain(pageHost);
-    QString const entryEtld1 = effectiveDomain(entryHost);
-    if (pageEtld1.isEmpty() || entryEtld1.isEmpty())
-        return false;
+    // (a) Exact host match.
+    if (pageHost == entryHost)
+        return true;
 
-    return pageEtld1 == entryEtld1;
+    // (b) Strict label-boundary subdomain of the stored entry host
+    //     (e.g. stored "github.com" -> "login.github.com"; stored "bank.co.at" -> "login.bank.co.at").
+    //     NEVER widens a stored subdomain to a sibling subdomain.
+    if (hasAtLeastTwoLabels(entryHost) && !isKnownPublicSuffix(entryHost)) {
+        if (pageHost.endsWith(QLatin1Char('.') + entryHost))
+            return true;
+    }
+
+    // (c) Exact "www." -> apex match ONLY (e.g. stored "www.bank.co.at" -> "bank.co.at",
+    //     NEVER "evil.co.at").
+    if (hasAtLeastTwoLabels(pageHost) && !isKnownPublicSuffix(pageHost)) {
+        if (entryHost == QStringLiteral("www.") + pageHost)
+            return true;
+    }
+
+    return false;
 }
 
 bool CredentialMatcher::entryMatchesOrigin(CredentialEntry const& entry, ParsedAutofillOrigin const& origin)
@@ -375,7 +415,7 @@ QVector<CredentialEntry> CredentialMatcher::filterEntriesForOrigin(
     ParsedAutofillOrigin const& origin)
 {
     QVector<CredentialEntry> exactMatches;
-    QVector<CredentialEntry> domainMatches;
+    QVector<CredentialEntry> subdomainMatches;
     if (!origin.eligible)
         return exactMatches;
 
@@ -388,7 +428,7 @@ QVector<CredentialEntry> CredentialMatcher::filterEntriesForOrigin(
             QString const norm = normalizeHost(rawHost);
             if (norm.isEmpty())
                 continue;
-            if (norm == origin.host) {
+            if (norm == origin.host && !isKnownPublicSuffix(norm)) {
                 isExact = true;
                 isMatch = true;
                 break;
@@ -399,7 +439,7 @@ QVector<CredentialEntry> CredentialMatcher::filterEntriesForOrigin(
         if (isExact)
             exactMatches.append(entry);
         else if (isMatch)
-            domainMatches.append(entry);
+            subdomainMatches.append(entry);
     }
 
     auto byTitleThenUser = [](CredentialEntry const& a, CredentialEntry const& b) {
@@ -409,10 +449,10 @@ QVector<CredentialEntry> CredentialMatcher::filterEntriesForOrigin(
         return a.username.compare(b.username, Qt::CaseInsensitive) < 0;
     };
     std::stable_sort(exactMatches.begin(), exactMatches.end(), byTitleThenUser);
-    std::stable_sort(domainMatches.begin(), domainMatches.end(), byTitleThenUser);
+    std::stable_sort(subdomainMatches.begin(), subdomainMatches.end(), byTitleThenUser);
 
-    exactMatches.reserve(exactMatches.size() + domainMatches.size());
-    for (CredentialEntry const& e : domainMatches)
+    exactMatches.reserve(exactMatches.size() + subdomainMatches.size());
+    for (CredentialEntry const& e : subdomainMatches)
         exactMatches.append(e);
     return exactMatches;
 }

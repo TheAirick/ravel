@@ -7,6 +7,10 @@
 #include <QVariantMap>
 #include <QVector>
 
+#if defined(__linux__) || defined(__GLIBC__)
+#include <strings.h>
+#endif
+
 namespace Ravel {
 
 // Overwrites sensitive QString storage using volatile writes before clearing so
@@ -28,10 +32,14 @@ inline void secureWipeByteArray(QByteArray& value)
 {
     if (!value.isEmpty()) {
         value.detach();
+#if defined(__linux__) || defined(__GLIBC__)
+        ::explicit_bzero(value.data(), static_cast<size_t>(value.size()));
+#else
         volatile char* ptr = reinterpret_cast<volatile char*>(value.data());
         qsizetype const len = value.size();
         for (qsizetype i = 0; i < len; ++i)
             ptr[i] = 0;
+#endif
     }
     value.clear();
     value.squeeze();

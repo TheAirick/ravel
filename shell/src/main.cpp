@@ -5283,7 +5283,7 @@ Window {
                         .arg(afterTotp.value(QStringLiteral("o")).toString() == testTotp ? "true" : "false")
                         .arg(toastAfterTotp));
 
-                // Step 4: Navigation-race abort after navigating to another origin + plain non-localhost HTTP refusal
+                // Step 4: Navigation-race abort (post-commit AND M1 pre-commit pending-navigation race) + plain HTTP refusal
                 bool loadedOther = false;
                 if (webView) {
                     webView->setUsesWaylandSubsurfaceForTesting(false);
@@ -5300,8 +5300,35 @@ Window {
                         if (tid == tabId)
                             raceAborted = true;
                     });
-                credMgr->fillCredential(tabId, loginOrigin, QStringLiteral("1password"), QStringLiteral("verify-login-1"), false);
+                credMgr->fillCredential(tabId, loginOrigin, QStringLiteral("1password"), QStringLiteral("verify-login-1"), false, QStringLiteral("username"));
                 waitUntil([&]() { return raceAborted; }, 3000);
+
+                // M1 pre-commit pending-navigation race: simulate loadUrl(loginUrl) updating m_url
+                // BEFORE the old otherOrigin document is replaced in WebContent!
+                bool pendingRaceBlockedInDom = false;
+                bool pendingProbeRefused = false;
+                if (webView && loadedOther) {
+                    webView->setPendingUrlForNavigationRaceTesting(loginUrl);
+                    bool probeDone = false;
+                    webView->probeAutofillField(true, [&](QVariantMap const& pctx) {
+                        pendingProbeRefused = !pctx.value(QStringLiteral("eligible")).toBool();
+                        probeDone = true;
+                    }, 200);
+                    waitUntil([&]() { return probeDone; }, 1000);
+
+                    // Even if fillCredential reaches WebContent while m_url == loginUrl, atomic
+                    // location.origin !== p.origin inside buildSafeFillScript MUST refuse DOM writes!
+                    credMgr->fillCredential(tabId, loginOrigin, QStringLiteral("1password"), QStringLiteral("verify-login-1"), false, QStringLiteral("username"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 120);
+                    QThread::msleep(60);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                    QJsonObject const afterPendingRace = evalJson(QStringLiteral(
+                        "JSON.stringify({ u: document.getElementById('other-user').value, p: document.getElementById('other-pass').value })"));
+                    pendingRaceBlockedInDom = afterPendingRace.value(QStringLiteral("u")).toString().isEmpty()
+                        && afterPendingRace.value(QStringLiteral("p")).toString().isEmpty();
+                    webView->setPendingUrlForNavigationRaceTesting(otherUrl);
+                }
+
                 QJsonObject const otherFields = evalJson(QStringLiteral(
                     "JSON.stringify({ u: document.getElementById('other-user').value, p: document.getElementById('other-pass').value })"));
                 bool const otherStillEmpty = otherFields.value(QStringLiteral("u")).toString().isEmpty()
@@ -5320,11 +5347,12 @@ Window {
 
                 reportStep(
                     QStringLiteral("4.navigation-race-and-http-refusal"),
-                    loadedOther && raceAborted && otherStillEmpty && plainHttpRefused && httpQueryEmpty,
-                    QStringLiteral("loadedOther=%1 aborted=%2 otherEmpty=%3 httpRefused=%4")
+                    loadedOther && raceAborted && pendingProbeRefused && pendingRaceBlockedInDom && otherStillEmpty && plainHttpRefused && httpQueryEmpty,
+                    QStringLiteral("loadedOther=%1 aborted=%2 pendingProbeRefused=%3 pendingDomBlocked=%4 httpRefused=%5")
                         .arg(loadedOther ? "true" : "false")
                         .arg(raceAborted ? "true" : "false")
-                        .arg(otherStillEmpty ? "true" : "false")
+                        .arg(pendingProbeRefused ? "true" : "false")
+                        .arg(pendingRaceBlockedInDom ? "true" : "false")
                         .arg((plainHttpRefused && httpQueryEmpty) ? "true" : "false"));
 
                 // Step 5: ZERO secret strings on disk (session.json, config.toml, site-prefs.json) or logs,

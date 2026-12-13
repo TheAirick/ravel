@@ -79,7 +79,7 @@ Popup {
         var iid = String(item.itemId || "")
         if (iid.length === 0)
             return false
-        var useTotp = Boolean(totpOnly) || (popup.fieldKind === "otp" && Boolean(item.hasTotp) && RavelConfig.credentialsFillTotp)
+        var useTotp = (Boolean(totpOnly) || (popup.fieldKind === "otp" && Boolean(item.hasTotp))) && RavelConfig.credentialsFillTotp
         popup.closedBySelection = true
         popup.close()
         popup.credentialSelected(pid, iid, useTotp)

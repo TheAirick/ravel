@@ -6530,6 +6530,19 @@ void test_hover_overlay_and_qml_policy()
                                     && std::abs(scaledRect.width() - 300.0) < 0.01
                                     && std::abs(scaledRect.height() - 48.0) < 0.01,
                                 "RAV-9: mapCssRectToLogicalItem scales CSS rect by zoom=1.5 accurately");
+
+                            // M1 & M3 script hardening assertions: atomic location.origin check & zero TOTP leak on normal login fill
+                            QString const loginFillJs = Ravel::RavelWebViewItem::buildSafeFillScript(
+                                QStringLiteral("https://github.com"),
+                                QStringLiteral("alice"),
+                                QStringLiteral("pw"),
+                                QStringLiteral("999888"),
+                                /*totpOnly=*/false,
+                                QStringLiteral("otp"));
+                            check(loginFillJs.contains(QStringLiteral("location.origin !== p.origin"))
+                                    && loginFillJs.contains(QStringLiteral("\"origin\":\"https://github.com\""))
+                                    && !loginFillJs.contains(QStringLiteral("999888")),
+                                "RAV-9 M1/M3: buildSafeFillScript enforces atomic location.origin check and never embeds totp when totpOnly=false");
                         }
                     }
 
