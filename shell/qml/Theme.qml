@@ -72,6 +72,38 @@ QtObject {
     readonly property color focusRing: withA(workspaceAccent, 0.65)
     readonly property color resizeGrip: inkA(0.25)
 
+    // ---- native Settings page tokens (RAV-33 §2.4) ----
+    readonly property color settingsPageBg: canvasBackdrop
+    readonly property color settingsCardFill: dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(0, 0, 0, 0.025)
+    readonly property color settingsCardStroke: canvasRim
+    readonly property color settingsRowDivider: inkA(0.06)
+    readonly property color settingsRowHover: dark ? Qt.rgba(1, 1, 1, 0.025) : Qt.rgba(0, 0, 0, 0.02)
+    readonly property color settingsRailSelFill: dark ? withA(workspaceAccent, 0.16) : withA(workspaceAccent, 0.12)
+    readonly property color settingsRailHover: fillRowHover
+    readonly property color settingsInfoFill: withA(workspaceAccent, 0.08)
+    readonly property color settingsInfoStroke: withA(workspaceAccent, 0.25)
+    readonly property color settingsWarningFill: withA("#E0AF68", 0.10)
+    readonly property color settingsWarningStroke: withA("#E0AF68", 0.35)
+    readonly property color settingsDangerFill: withA(danger, 0.10)
+    readonly property color settingsDangerStroke: withA(danger, 0.35)
+
+    readonly property int settingsPageTitleSize: pick(20, 22, 24)
+    readonly property int settingsRailItemH: pick(30, 32, 36)
+    readonly property int settingsPagePadTop: pick(28, 32, 36)
+    readonly property int settingsPagePadX: pick(24, 28, 32)
+    readonly property int settingsCardRadius: pick(10, 12, 14)
+    readonly property int settingsRowMinHSub: pick(44, 52, 56)
+    readonly property int settingsRowMinHPlain: pick(40, 44, 48)
+    readonly property int settingsRowPadX: pick(14, 16, 18)
+    readonly property int settingsRowPadY: pick(10, 12, 14)
+    readonly property int settingsGroupGap: pick(20, 24, 28)
+    readonly property int settingsGroupLabelGap: 8
+    readonly property int settingsSegH: pick(26, 28, 30)
+    readonly property int settingsToggleW: pick(34, 36, 38)
+    readonly property int settingsToggleH: pick(20, 20, 22)
+    readonly property int settingsSwatchSize: pick(20, 22, 24)
+    readonly property int settingsDropdownH: pick(28, 30, 32)
+
     // ---- typography (§0.2 & §2.12) ----
     readonly property string fontFamily: RavelConfig.fontFamily
     readonly property int fontBody: pick(12, 13, 14)

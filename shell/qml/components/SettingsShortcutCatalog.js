@@ -1,0 +1,182 @@
+.pragma library
+
+// Single source of truth for Ravel's Shortcuts catalog (Spec §2.6 E & §4.4 step 12).
+// Verified by tests against every Shortcut in CoreShortcuts.qml and PeekWindow.qml.
+
+function shortcutGroups(config) {
+    var toggleSidebar = config ? String(config.toggleSidebarKey || "Ctrl+Shift+S") : "Ctrl+Shift+S"
+    var wsPrev = config ? String(config.workspacePrevKey || "Ctrl+Alt+Left") : "Ctrl+Alt+Left"
+    var wsNext = config ? String(config.workspaceNextKey || "Ctrl+Alt+Right") : "Ctrl+Alt+Right"
+    var peekOn = config ? Boolean(config.peekEnabled) : true
+
+    return [
+        {
+            title: "Navigation",
+            items: [
+                {
+                    label: "Focus address bar",
+                    sequences: ["Ctrl+L", "Alt+D"],
+                    covered: ["Ctrl+L", "Alt+D"]
+                },
+                {
+                    label: "Back",
+                    sequences: ["Alt+Left"],
+                    covered: ["Alt+Left"]
+                },
+                {
+                    label: "Forward",
+                    sequences: ["Alt+Right"],
+                    covered: ["Alt+Right"]
+                },
+                {
+                    label: "Reload",
+                    sequences: ["Ctrl+R", "F5"],
+                    covered: ["Ctrl+R", "StandardKey.Refresh", "F5"]
+                },
+                {
+                    label: "Full screen",
+                    sequences: ["F11"],
+                    covered: ["F11"]
+                },
+                {
+                    label: "Settings",
+                    sequences: ["Ctrl+,"],
+                    covered: ["Ctrl+,"]
+                },
+                {
+                    label: "Close menus or Mini Ravel",
+                    sequences: ["Escape"],
+                    covered: ["Escape"]
+                }
+            ]
+        },
+        {
+            title: "Tabs & Split View",
+            items: [
+                {
+                    label: "New tab",
+                    sequences: ["Ctrl+T"],
+                    covered: ["Ctrl+T"]
+                },
+                {
+                    label: "Close tab",
+                    sequences: ["Ctrl+W"],
+                    covered: ["Ctrl+W"]
+                },
+                {
+                    label: "Next tab",
+                    sequences: ["Ctrl+Tab"],
+                    covered: ["Ctrl+Tab"]
+                },
+                {
+                    label: "Previous tab",
+                    sequences: ["Ctrl+Shift+Tab"],
+                    covered: ["Ctrl+Shift+Tab", "Ctrl+Backtab"]
+                },
+                {
+                    label: "New folder from tab",
+                    sequences: ["Ctrl+G"],
+                    covered: ["Ctrl+G"]
+                },
+                {
+                    label: "Rename folder",
+                    sequences: ["F2"],
+                    covered: ["F2"]
+                },
+                {
+                    label: "Show or hide sidebar",
+                    sequences: [toggleSidebar],
+                    covered: [toggleSidebar, "RavelConfig.toggleSidebarKey"],
+                    custom: true
+                },
+                {
+                    label: "Split with new tab",
+                    sequences: ["Ctrl+Alt+S"],
+                    covered: ["Ctrl+Alt+S"]
+                },
+                {
+                    label: "Next pane",
+                    sequences: ["Ctrl+Alt+]"],
+                    covered: ["Ctrl+Alt+]"]
+                },
+                {
+                    label: "Previous pane",
+                    sequences: ["Ctrl+Alt+["],
+                    covered: ["Ctrl+Alt+["]
+                }
+            ]
+        },
+        {
+            title: "Spaces",
+            items: [
+                {
+                    label: "Previous Space",
+                    sequences: [wsPrev],
+                    covered: [wsPrev, "RavelConfig.workspacePrevKey"],
+                    custom: true
+                },
+                {
+                    label: "Next Space",
+                    sequences: [wsNext],
+                    covered: [wsNext, "RavelConfig.workspaceNextKey"],
+                    custom: true
+                },
+                {
+                    label: "Go to Space 1\u20139",
+                    sequences: ["Alt+1\u20269"],
+                    covered: [
+                        "Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5",
+                        "Alt+6", "Alt+7", "Alt+8", "Alt+9"
+                    ]
+                }
+            ]
+        },
+        {
+            title: "Media & Mini Ravel",
+            items: [
+                {
+                    label: "Picture-in-Picture",
+                    sequences: ["Ctrl+Shift+P"],
+                    covered: ["Ctrl+Shift+P"]
+                },
+                {
+                    label: "Open Mini Ravel",
+                    sequences: ["Ctrl+Shift+L"],
+                    covered: ["Ctrl+Shift+L"],
+                    off: !peekOn
+                },
+                {
+                    label: "Move Mini Ravel page into a Space",
+                    sequences: ["Ctrl+O"],
+                    covered: ["Ctrl+O"]
+                }
+            ]
+        },
+        {
+            title: "Fallback",
+            items: [
+                {
+                    label: "Open page in fallback browser",
+                    sequences: ["Ctrl+Shift+F"],
+                    covered: ["Ctrl+Shift+F"]
+                }
+            ]
+        }
+    ]
+}
+
+function allCoveredSequences(config) {
+    var groups = shortcutGroups(config)
+    var out = []
+    for (var i = 0; i < groups.length; ++i) {
+        var items = groups[i].items
+        for (var j = 0; j < items.length; ++j) {
+            var cov = items[j].covered || items[j].sequences || []
+            for (var k = 0; k < cov.length; ++k) {
+                if (out.indexOf(cov[k]) < 0)
+                    out.push(cov[k])
+            }
+        }
+    }
+    return out
+}

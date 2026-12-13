@@ -30,6 +30,7 @@
 #include <QHoverEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QRegularExpression>
 #include <QTemporaryDir>
 
 #include <AK/Array.h>
@@ -842,6 +843,7 @@ void test_hover_overlay_and_qml_policy()
                  "FadeText",
                  "FrostedBackdrop",
                  "GearGlyph",
+                 "HexColorField",
                  "IconButton",
                  "LoadingLine",
                  "MiniMediaPlayer",
@@ -850,7 +852,24 @@ void test_hover_overlay_and_qml_policy()
                  "PipWindow",
                  "PopoverCard",
                  "SectionDivider",
+                 "SettingsAppearance",
+                 "SettingsBanner",
+                 "SettingsCard",
+                 "SettingsDomainChips",
+                 "SettingsDropdown",
+                 "SettingsFallback",
+                 "SettingsKeyCaps",
+                 "SettingsMedia",
                  "SettingsPage",
+                 "SettingsRail",
+                 "SettingsRow",
+                 "SettingsSaveStatus",
+                 "SettingsSegmented",
+                 "SettingsShortcuts",
+                 "SettingsSlider",
+                 "SettingsSwatches",
+                 "SettingsTabs",
+                 "SettingsToggle",
                  "Sidebar",
                  "SidebarList",
                  "SidebarTray",
@@ -5431,6 +5450,58 @@ void test_shell_handoff_and_peek_geometry_store()
         reader.setPersistenceEnabled(true);
         check(reader.load() && reader.width() == 1120 && reader.height() == 740,
             "RAV-31: PeekGeometryStore reloads persisted size cleanly");
+    }
+
+    // RAV-33: Shortcut catalog parity check against CoreShortcuts.qml and PeekWindow.qml (§2.6 E)
+    {
+        auto readFileText = [](QString const& relPath) -> QString {
+            QFile f(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/") + relPath);
+            if (!f.open(QIODevice::ReadOnly))
+                return {};
+            return QString::fromUtf8(f.readAll());
+        };
+        QString const catalogSrc = readFileText(QStringLiteral("qml/components/SettingsShortcutCatalog.js"));
+        check(!catalogSrc.isEmpty(), "RAV-33: SettingsShortcutCatalog.js is readable");
+
+        QStringList extractedSequences;
+        QRegularExpression const singleSeqRe(QStringLiteral(R"re(\bsequence\s*:\s*("([^"]+)"|(RavelConfig\.\w+)))re"));
+        QRegularExpression const multiSeqRe(QStringLiteral(R"re(\bsequences\s*:\s*\[([^\]]+)\])re"));
+        QRegularExpression const itemTokenRe(QStringLiteral(R"re("([^"]+)"|(StandardKey\.\w+))re"));
+
+        for (QString const& rel : { QStringLiteral("qml/CoreShortcuts.qml"), QStringLiteral("qml/components/PeekWindow.qml") }) {
+            QString const src = readFileText(rel);
+            check(!src.isEmpty(), "RAV-33: shortcut source file is readable");
+            auto it1 = singleSeqRe.globalMatch(src);
+            while (it1.hasNext()) {
+                auto const m = it1.next();
+                QString const tok = !m.captured(2).isEmpty() ? m.captured(2) : m.captured(3);
+                if (!tok.isEmpty() && !extractedSequences.contains(tok))
+                    extractedSequences.append(tok);
+            }
+            auto it2 = multiSeqRe.globalMatch(src);
+            while (it2.hasNext()) {
+                QString const inside = it2.next().captured(1);
+                auto itTok = itemTokenRe.globalMatch(inside);
+                while (itTok.hasNext()) {
+                    auto const tm = itTok.next();
+                    QString const tok = !tm.captured(1).isEmpty() ? tm.captured(1) : tm.captured(2);
+                    if (!tok.isEmpty() && !extractedSequences.contains(tok))
+                        extractedSequences.append(tok);
+                }
+            }
+        }
+
+        check(extractedSequences.size() >= 20, "RAV-33: extracted Shortcut sequences from CoreShortcuts & PeekWindow");
+        QStringList missing;
+        for (QString const& seq : extractedSequences) {
+            QString const quoted = QStringLiteral("\"") + seq + QStringLiteral("\"");
+            if (!catalogSrc.contains(quoted))
+                missing.append(seq);
+        }
+        if (!missing.isEmpty())
+            std::cerr << "Missing shortcut sequences in SettingsShortcutCatalog.js: " << missing.join(", ").toStdString() << "\n";
+        check(missing.isEmpty(),
+            "RAV-33: every Shortcut sequence in CoreShortcuts.qml and PeekWindow.qml is listed in SettingsShortcutCatalog.js");
     }
 }
 

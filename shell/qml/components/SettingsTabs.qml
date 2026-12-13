@@ -1,0 +1,259 @@
+import QtQuick
+import Ravel.Shell
+
+// Category B: Tabs & Folders (§2.6 B).
+Column {
+    id: tabsRoot
+
+    property bool stacked: false
+    property bool controlsEnabled: true
+    property Item clampContainer: null
+    property bool confirmReset: false
+
+    Timer {
+        id: resetConfirmTimer
+        interval: 3000
+        repeat: false
+        onTriggered: tabsRoot.confirmReset = false
+    }
+
+    width: parent ? parent.width : 0
+    spacing: Theme.settingsGroupGap
+
+    // ---- Essentials ----
+    SettingsCard {
+        groupTitle: qsTr("Essentials")
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_essential_glow"
+            title: qsTr("Essential Tab Glow")
+            subtitle: qsTr("The glow around your active Essential.")
+            stacked: tabsRoot.stacked
+            showDivider: false
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsSegmented {
+                objectName: "settingsControl_tabs_essential_glow"
+                clampContainer: tabsRoot.clampContainer
+                availableWidth: parent.parent ? parent.parent.width : 280
+                currentValue: RavelConfig.essentialGlow
+                model: [
+                    { value: "favicon", label: qsTr("Site Colors") },
+                    { value: "workspace", label: qsTr("Space Accent") },
+                    { value: "os-theme", label: qsTr("Desktop Accent") },
+                    { value: "none", label: qsTr("None") }
+                ]
+                onActivated: function(v) { RavelConfig.setEssentialGlow(String(v)) }
+            }
+        }
+    }
+
+    // ---- Closing ----
+    SettingsCard {
+        groupTitle: qsTr("Closing")
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_close_button_behavior"
+            title: qsTr("Hover Close Button")
+            subtitle: qsTr("What the \u00D7 on a tab does first.")
+            stacked: tabsRoot.stacked
+            showDivider: false
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsSegmented {
+                objectName: "settingsControl_tabs_close_button_behavior"
+                clampContainer: tabsRoot.clampContainer
+                availableWidth: parent.parent ? parent.parent.width : 280
+                currentValue: RavelConfig.closeButtonBehavior
+                model: [
+                    { value: "unload-then-close", label: qsTr("Unload, then Close") },
+                    { value: "close", label: qsTr("Close Immediately") }
+                ]
+                onActivated: function(v) { RavelConfig.setCloseButtonBehavior(String(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_show_close_on_active"
+            title: qsTr("Always Show Close on Active Tab")
+            stacked: tabsRoot.stacked
+            clickableRow: true
+            rowEnabled: tabsRoot.controlsEnabled
+            onRowClicked: RavelConfig.setShowCloseOnActive(!RavelConfig.showCloseOnActive)
+
+            SettingsToggle {
+                objectName: "settingsControl_tabs_show_close_on_active"
+                currentValue: RavelConfig.showCloseOnActive
+                onActivated: function(v) { RavelConfig.setShowCloseOnActive(Boolean(v)) }
+            }
+        }
+    }
+
+    // ---- Opening ----
+    SettingsCard {
+        groupTitle: qsTr("Opening")
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_link_open_position"
+            title: qsTr("Middle-Click Links Open")
+            subtitle: qsTr("Where new tabs from links appear.")
+            stacked: tabsRoot.stacked
+            showDivider: false
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsSegmented {
+                objectName: "settingsControl_tabs_link_open_position"
+                clampContainer: tabsRoot.clampContainer
+                availableWidth: parent.parent ? parent.parent.width : 280
+                currentValue: RavelConfig.linkOpenPosition
+                model: [
+                    { value: "below-active", label: qsTr("Below Active Tab") },
+                    { value: "bottom", label: qsTr("Bottom of List") },
+                    { value: "top", label: qsTr("Top of List") }
+                ]
+                onActivated: function(v) { RavelConfig.setLinkOpenPosition(String(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_inherit_folder"
+            title: qsTr("Keep Folder Links in Their Folder")
+            subtitle: qsTr("Links from a tab in a folder open in that folder.")
+            stacked: tabsRoot.stacked
+            clickableRow: true
+            rowEnabled: tabsRoot.controlsEnabled
+            onRowClicked: RavelConfig.setInheritFolder(!RavelConfig.inheritFolder)
+
+            SettingsToggle {
+                objectName: "settingsControl_tabs_inherit_folder"
+                currentValue: RavelConfig.inheritFolder
+                onActivated: function(v) { RavelConfig.setInheritFolder(Boolean(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_sidebar_new_tab_position"
+            title: qsTr("New Tab Position")
+            stacked: tabsRoot.stacked
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsSegmented {
+                objectName: "settingsControl_sidebar_new_tab_position"
+                clampContainer: tabsRoot.clampContainer
+                availableWidth: parent.parent ? parent.parent.width : 280
+                currentValue: RavelConfig.newTabPosition
+                model: [
+                    { value: "bottom", label: qsTr("Bottom") },
+                    { value: "top", label: qsTr("Top") }
+                ]
+                onActivated: function(v) { RavelConfig.setNewTabPosition(String(v)) }
+            }
+        }
+    }
+
+    // ---- Tidying ----
+    SettingsCard {
+        groupTitle: qsTr("Tidying")
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_archive_after"
+            title: qsTr("Auto-Archive Idle Tabs")
+            subtitle: qsTr("Unused Today tabs move to the Archive.")
+            stacked: tabsRoot.stacked
+            showDivider: false
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsDropdown {
+                objectName: "settingsControl_tabs_archive_after"
+                clampContainer: tabsRoot.clampContainer
+                currentValue: RavelConfig.archiveAfter
+                model: [
+                    { value: "12h", label: qsTr("12 hours") },
+                    { value: "24h", label: qsTr("24 hours") },
+                    { value: "7d", label: qsTr("7 days") },
+                    { value: "30d", label: qsTr("30 days") },
+                    { value: "never", label: qsTr("Never") }
+                ]
+                onActivated: function(v) { RavelConfig.setArchiveAfter(String(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_sidebar_stack_popover_trigger"
+            title: qsTr("Stacked Tabs Open On")
+            stacked: tabsRoot.stacked
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsSegmented {
+                objectName: "settingsControl_sidebar_stack_popover_trigger"
+                clampContainer: tabsRoot.clampContainer
+                availableWidth: parent.parent ? parent.parent.width : 280
+                currentValue: RavelConfig.stackPopoverTrigger
+                model: [
+                    { value: "click", label: qsTr("Click") },
+                    { value: "hover", label: qsTr("Hover") }
+                ]
+                onActivated: function(v) { RavelConfig.setStackPopoverTrigger(String(v)) }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_collapsed_group_shows"
+            title: qsTr("Collapsed Folder Shows")
+            subtitle: qsTr("Which tabs stay visible when a folder is closed.")
+            stacked: tabsRoot.stacked
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsSegmented {
+                objectName: "settingsControl_tabs_collapsed_group_shows"
+                clampContainer: tabsRoot.clampContainer
+                availableWidth: parent.parent ? parent.parent.width : 280
+                currentValue: RavelConfig.collapsedGroupShows
+                model: [
+                    { value: "active", label: qsTr("Active Tab") },
+                    { value: "active-and-loaded", label: qsTr("Active & Loaded") },
+                    { value: "none", label: qsTr("Hide All") }
+                ]
+                onActivated: function(v) { RavelConfig.setCollapsedGroupShows(String(v)) }
+            }
+        }
+    }
+
+    // Two-click footer reset button
+    Item {
+        width: parent.width
+        height: 28
+
+        Text {
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            text: tabsRoot.confirmReset ? qsTr("Click again to reset") : qsTr("Reset Tabs & Folders")
+            color: tabsRoot.confirmReset
+                ? Theme.danger
+                : (resetTabsMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary)
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall + 1
+            font.weight: Theme.fontWeightMedium
+            font.hintingPreference: Font.PreferNoHinting
+            opacity: tabsRoot.controlsEnabled ? 1.0 : 0.45
+
+            MouseArea {
+                id: resetTabsMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                enabled: tabsRoot.controlsEnabled
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (tabsRoot.confirmReset) {
+                        resetConfirmTimer.stop()
+                        tabsRoot.confirmReset = false
+                        RavelConfig.resetCategory("tabs")
+                    } else {
+                        tabsRoot.confirmReset = true
+                        resetConfirmTimer.restart()
+                    }
+                }
+            }
+        }
+    }
+}

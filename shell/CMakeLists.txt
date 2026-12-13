@@ -237,6 +237,7 @@ foreach(_comp
     FrostedBackdrop.qml
     FullscreenToast.qml
     GearGlyph.qml
+    HexColorField.qml
     IconButton.qml
     LoadingLine.qml
     MiniMediaPlayer.qml
@@ -245,7 +246,25 @@ foreach(_comp
     PipWindow.qml
     PopoverCard.qml
     SectionDivider.qml
+    SettingsAppearance.qml
+    SettingsBanner.qml
+    SettingsCard.qml
+    SettingsDomainChips.qml
+    SettingsDropdown.qml
+    SettingsFallback.qml
+    SettingsKeyCaps.qml
+    SettingsMedia.qml
     SettingsPage.qml
+    SettingsRail.qml
+    SettingsRow.qml
+    SettingsSaveStatus.qml
+    SettingsSegmented.qml
+    SettingsShortcutCatalog.js
+    SettingsShortcuts.qml
+    SettingsSlider.qml
+    SettingsSwatches.qml
+    SettingsTabs.qml
+    SettingsToggle.qml
     Sidebar.qml
     SidebarList.qml
     SidebarTray.qml
@@ -362,6 +381,7 @@ qt_add_qml_module(ravel-shell
         qml/components/FrostedBackdrop.qml
         qml/components/FullscreenToast.qml
         qml/components/GearGlyph.qml
+        qml/components/HexColorField.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
         qml/components/MiniMediaPlayer.qml
@@ -370,7 +390,24 @@ qt_add_qml_module(ravel-shell
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
         qml/components/SectionDivider.qml
+        qml/components/SettingsAppearance.qml
+        qml/components/SettingsBanner.qml
+        qml/components/SettingsCard.qml
+        qml/components/SettingsDomainChips.qml
+        qml/components/SettingsDropdown.qml
+        qml/components/SettingsFallback.qml
+        qml/components/SettingsKeyCaps.qml
+        qml/components/SettingsMedia.qml
         qml/components/SettingsPage.qml
+        qml/components/SettingsRail.qml
+        qml/components/SettingsRow.qml
+        qml/components/SettingsSaveStatus.qml
+        qml/components/SettingsSegmented.qml
+        qml/components/SettingsShortcuts.qml
+        qml/components/SettingsSlider.qml
+        qml/components/SettingsSwatches.qml
+        qml/components/SettingsTabs.qml
+        qml/components/SettingsToggle.qml
         qml/components/Sidebar.qml
         qml/components/SidebarList.qml
         qml/components/SidebarTray.qml
@@ -389,6 +426,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ZeroChromeCommandBar.qml
     RESOURCES
         qml/icons/settings-tab.svg
+        qml/components/SettingsShortcutCatalog.js
 )
 
 target_include_directories(ravel-shell PRIVATE

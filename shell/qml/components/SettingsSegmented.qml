@@ -1,0 +1,187 @@
+import QtQuick
+import Ravel.Shell
+
+// Segmented control with animated sliding thumb & automatic dropdown fallback when narrow (§2.3 & §2.5).
+Item {
+    id: segRoot
+
+    property var model: [] // [{value, label}]
+    property var currentValue: ""
+    property real availableWidth: parent ? parent.width : 320
+    property Item clampContainer: null
+    property bool forceDropdown: false
+
+    signal activated(var value)
+
+    function activate(val) {
+        activated(val)
+    }
+
+    readonly property int selectedIndex: {
+        if (!model)
+            return -1
+        for (var i = 0; i < model.length; ++i) {
+            if (String(model[i].value) === String(currentValue))
+                return i
+        }
+        return -1
+    }
+
+    // Measure natural horizontal width needed by all segments
+    readonly property real naturalWidth: Math.max(40, measureRow.implicitWidth + 6)
+    readonly property bool degradedToDropdown: forceDropdown
+        || (availableWidth > 0 && naturalWidth > availableWidth)
+
+    implicitWidth: degradedToDropdown
+        ? Math.min(availableWidth > 0 ? availableWidth : 220, fallbackDropdown.implicitWidth)
+        : naturalWidth
+    implicitHeight: degradedToDropdown ? Theme.settingsDropdownH : Theme.settingsSegH
+    width: availableWidth > 0 ? Math.min(availableWidth, implicitWidth) : implicitWidth
+    height: implicitHeight
+
+    // Hidden measurement row so naturalWidth is always known even while degraded
+    Row {
+        id: measureRow
+        visible: false
+        spacing: 2
+        Repeater {
+            model: segRoot.model
+            delegate: Text {
+                required property var modelData
+                leftPadding: 11
+                rightPadding: 11
+                text: String(modelData.label || "")
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall + 1
+                font.weight: Theme.fontWeightMedium
+            }
+        }
+    }
+
+    // Segmented track (shown when space allows)
+    Rectangle {
+        id: track
+        visible: !segRoot.degradedToDropdown
+        anchors.fill: parent
+        radius: 8
+        color: Theme.fillMuted
+        activeFocusOnTab: segRoot.enabled && visible
+
+        // Focus ring (2 px, offset 2)
+        Rectangle {
+            visible: track.activeFocus
+            anchors.fill: parent
+            anchors.margins: -3
+            radius: 10
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.focusRing
+        }
+
+        Keys.onLeftPressed: {
+            if (!segRoot.model || segRoot.model.length === 0)
+                return
+            var prev = Math.max(0, segRoot.selectedIndex - 1)
+            segRoot.activated(segRoot.model[prev].value)
+        }
+        Keys.onRightPressed: {
+            if (!segRoot.model || segRoot.model.length === 0)
+                return
+            var next = Math.min(segRoot.model.length - 1, segRoot.selectedIndex + 1)
+            segRoot.activated(segRoot.model[next].value)
+        }
+
+        // Animated active thumb
+        Rectangle {
+            id: thumb
+            visible: segRoot.selectedIndex >= 0 && segRepeater.count > segRoot.selectedIndex
+            readonly property Item targetSeg: (segRoot.selectedIndex >= 0 && segRoot.selectedIndex < segRepeater.count)
+                ? segRepeater.itemAt(segRoot.selectedIndex)
+                : null
+            x: targetSeg ? (segRow.x + targetSeg.x) : 3
+            y: 3
+            width: targetSeg ? targetSeg.width : 0
+            height: Math.max(0, track.height - 6)
+            radius: 6
+            color: Theme.tabActiveFill
+            border.width: 1
+            border.color: Theme.tabActiveBorder
+
+            Behavior on x {
+                NumberAnimation {
+                    duration: Motion.quick
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+            Behavior on width {
+                NumberAnimation {
+                    duration: Motion.quick
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+        }
+
+        Row {
+            id: segRow
+            x: 3
+            y: 3
+            height: track.height - 6
+            spacing: 2
+
+            Repeater {
+                id: segRepeater
+                model: segRoot.model
+
+                delegate: Rectangle {
+                    id: segBtn
+                    required property var modelData
+                    required property int index
+                    readonly property bool isSelected: index === segRoot.selectedIndex
+
+                    width: segLabel.implicitWidth + 22
+                    height: segRow.height
+                    radius: 6
+                    color: (!isSelected && segMouse.containsMouse) ? Theme.fillHover : "transparent"
+
+                    Text {
+                        id: segLabel
+                        anchors.centerIn: parent
+                        text: String(segBtn.modelData.label || "")
+                        color: segBtn.isSelected ? Theme.textActive : Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall + 1
+                        font.weight: Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
+                    }
+
+                    MouseArea {
+                        id: segMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: segRoot.enabled
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: segRoot.activated(segBtn.modelData.value)
+                    }
+                }
+            }
+        }
+    }
+
+    // Automatic dropdown degradation when narrow / split pane (§2.3)
+    SettingsDropdown {
+        id: fallbackDropdown
+        visible: segRoot.degradedToDropdown
+        anchors.fill: parent
+        enabled: segRoot.enabled
+        model: segRoot.model
+        currentValue: segRoot.currentValue
+        clampContainer: segRoot.clampContainer
+        minButtonWidth: Math.min(160, Math.max(100, segRoot.availableWidth))
+        maxButtonWidth: Math.max(120, segRoot.availableWidth)
+        onActivated: function(v) {
+            segRoot.activated(v)
+        }
+    }
+}
