@@ -110,6 +110,40 @@ Item {
         onActivated: shortcutsRoot.targetRoot.toggleSettings("")
     }
 
+    // Find in Page (RAV-35)
+    Shortcut {
+        sequence: "Ctrl+F"
+        onActivated: shortcutsRoot.targetRoot.openFindBar()
+    }
+    Shortcut {
+        sequence: "F3"
+        onActivated: shortcutsRoot.targetRoot.findNextInPage()
+    }
+    Shortcut {
+        sequence: "Shift+F3"
+        onActivated: shortcutsRoot.targetRoot.findPreviousInPage()
+    }
+
+    // Per-Site Page Zoom (RAV-35)
+    Shortcut {
+        sequences: ["Ctrl+=", "Ctrl++"]
+        onActivated: shortcutsRoot.targetRoot.zoomInActiveTab()
+    }
+    Shortcut {
+        sequence: "Ctrl+-"
+        onActivated: shortcutsRoot.targetRoot.zoomOutActiveTab()
+    }
+    Shortcut {
+        sequence: "Ctrl+0"
+        onActivated: shortcutsRoot.targetRoot.resetZoomActiveTab()
+    }
+
+    // Quick Copy URL (RAV-35)
+    Shortcut {
+        sequence: "Ctrl+Shift+C"
+        onActivated: shortcutsRoot.targetRoot.copyActiveUrlWithToast()
+    }
+
     // Built-in Command Palette (RAV-8 — auto-disables when external OS launcher is active)
     Shortcut {
         sequence: RavelConfig.paletteShortcut

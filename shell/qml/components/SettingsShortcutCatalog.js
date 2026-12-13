@@ -29,6 +29,41 @@ function shortcutGroups(config) {
                     covered: ["Ctrl+L", "Alt+D"]
                 },
                 {
+                    label: "Find in page",
+                    sequences: ["Ctrl+F"],
+                    covered: ["Ctrl+F"]
+                },
+                {
+                    label: "Find next match",
+                    sequences: ["F3"],
+                    covered: ["F3"]
+                },
+                {
+                    label: "Find previous match",
+                    sequences: ["Shift+F3"],
+                    covered: ["Shift+F3"]
+                },
+                {
+                    label: "Zoom in",
+                    sequences: ["Ctrl+="],
+                    covered: ["Ctrl+=", "Ctrl++"]
+                },
+                {
+                    label: "Zoom out",
+                    sequences: ["Ctrl+-"],
+                    covered: ["Ctrl+-"]
+                },
+                {
+                    label: "Reset zoom",
+                    sequences: ["Ctrl+0"],
+                    covered: ["Ctrl+0"]
+                },
+                {
+                    label: "Copy current URL",
+                    sequences: ["Ctrl+Shift+C"],
+                    covered: ["Ctrl+Shift+C"]
+                },
+                {
                     label: "Back",
                     sequences: ["Alt+Left"],
                     covered: ["Alt+Left"]

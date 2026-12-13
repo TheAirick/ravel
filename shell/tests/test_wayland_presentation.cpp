@@ -872,6 +872,7 @@ void test_hover_overlay_and_qml_policy()
                  "EssentialTile",
                  "EssentialsGrid",
                  "FadeText",
+                 "FindBar",
                  "FrostedBackdrop",
                  "HexColorField",
                  "IconButton",

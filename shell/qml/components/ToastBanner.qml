@@ -12,6 +12,7 @@ Item {
     property bool showing: false
     property bool suppressVisual: false
     property bool isInfo: false
+    property string iconName: ""
     property string primaryActionLabel: ""
     property string secondaryActionLabel: ""
 
@@ -22,6 +23,7 @@ Item {
         if (!text || text.length === 0)
             return
         isInfo = false
+        iconName = ""
         primaryActionLabel = ""
         secondaryActionLabel = ""
         message = text
@@ -29,10 +31,11 @@ Item {
         autoDismissTimer.restart()
     }
 
-    function showToast(text, infoMode, primaryLabel, secondaryLabel) {
+    function showToast(text, infoMode, primaryLabel, secondaryLabel, icon) {
         if (!text || text.length === 0)
             return
         isInfo = Boolean(infoMode)
+        iconName = icon ? String(icon) : ""
         primaryActionLabel = primaryLabel ? String(primaryLabel) : ""
         secondaryActionLabel = secondaryLabel ? String(secondaryLabel) : ""
         message = text
@@ -103,7 +106,17 @@ Item {
             anchors.bottomMargin: 9
             spacing: 8
 
+            WonderIcon {
+                objectName: "toastBannerIcon"
+                visible: toastRoot.iconName.length > 0
+                name: toastRoot.iconName.length > 0 ? toastRoot.iconName : "check"
+                opticalSize: 16
+                color: toastRoot.isInfo ? Theme.workspaceAccent : Theme.danger
+                Layout.alignment: Qt.AlignVCenter
+            }
+
             Rectangle {
+                visible: toastRoot.iconName.length === 0
                 width: 8
                 height: 8
                 radius: 4

@@ -250,6 +250,7 @@ foreach(_comp
     EssentialTile.qml
     EssentialsGrid.qml
     FadeText.qml
+    FindBar.qml
     FrostedBackdrop.qml
     FullscreenToast.qml
     HexColorField.qml
@@ -448,6 +449,7 @@ qt_add_qml_module(ravel-shell
         qml/components/EssentialTile.qml
         qml/components/EssentialsGrid.qml
         qml/components/FadeText.qml
+        qml/components/FindBar.qml
         qml/components/FrostedBackdrop.qml
         qml/components/FullscreenToast.qml
         qml/components/HexColorField.qml

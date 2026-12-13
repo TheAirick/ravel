@@ -21,15 +21,34 @@ Item {
     property bool resizeThrottleActive: false
     property bool sidebarPeeking: false
     property bool sidebarHasOpenOverlay: false
+    property bool externalOverlayOpen: false
     property bool splitResizing: false
     readonly property bool webContextMenuOpen: webContextMenu.visible
     readonly property var webContextMenuPopup: webContextMenu
     readonly property bool autofillPopupOpen: autofillPopup.visible
     readonly property var autofillPopupItem: autofillPopup
+    readonly property bool findBarOpen: findBar.open
+    readonly property Item findBarItem: findBar
     property var _activeContextMenuData: null
     property Item _activeContextMenuView: null
     property var _activeAutofillContext: null
     property Item _activeAutofillView: null
+
+    function openFindBar() {
+        findBar.openFind()
+    }
+
+    function closeFindBar(restoreFocus) {
+        findBar.closeFind(restoreFocus)
+    }
+
+    function findNext() {
+        findBar.findNext()
+    }
+
+    function findPrevious() {
+        findBar.findPrevious()
+    }
 
     signal moveSettingsToPeekRequested(int tabId)
     signal webContextToastRequested(string message, bool isInfo)
@@ -539,8 +558,10 @@ Item {
                                     ? canvasFrame.pipControlsVisible
                                     : (canvasFrame.sidebarPeeking
                                         || canvasFrame.sidebarHasOpenOverlay
+                                        || canvasFrame.externalOverlayOpen
                                         || canvasFrame.webContextMenuOpen
                                         || canvasFrame.autofillPopupOpen
+                                        || canvasFrame.findBarOpen
                                         || canvasFrame.isSplitView))
                                 && tabWebView.usesWaylandSubsurface
 
@@ -1005,5 +1026,15 @@ Item {
             var host = CredentialManager.displayHostForUrl(String(ctx.url || origin))
             autofillPopup.openForField(view, rect, origin, host, entries, String(ctx.fieldKind || "username"), String(statusMessage || ""))
         }
+    }
+
+    // Floating frosted Find-in-Page capsule anchored top-right inside active pane (RAV-35).
+    FindBar {
+        id: findBar
+        objectName: "findBar"
+        tabManager: canvasFrame.tabManager
+        backdropSourceItem: viewStack
+        x: Math.max(12, Math.round(canvasFrame.activePaneX() + canvasFrame.activePaneWidth() - width - 14))
+        y: 12
     }
 }

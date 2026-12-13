@@ -615,6 +615,24 @@ bool TabManager::activeHtmlFullscreen() const
     return tab ? tab->htmlFullscreen : false;
 }
 
+double TabManager::activeZoomLevel() const
+{
+    auto* view = activeWebView();
+    return view ? view->zoomLevel() : RavelWebViewItem::kDefaultZoomLevel;
+}
+
+int TabManager::activeFindMatchIndex() const
+{
+    auto* view = activeWebView();
+    return view ? view->findMatchIndex() : -1;
+}
+
+int TabManager::activeFindMatchCount() const
+{
+    auto* view = activeWebView();
+    return view ? view->findMatchCount() : 0;
+}
+
 QString TabManager::activeSplitGroupId() const
 {
     auto const* tab = tabById(m_activeTabId);
@@ -1705,6 +1723,66 @@ void TabManager::exitActiveHtmlFullscreen()
 {
     if (m_activeTabId >= 0)
         exitTabHtmlFullscreen(m_activeTabId);
+}
+
+double TabManager::zoomInActive()
+{
+    if (auto* view = activeWebView())
+        return view->zoomIn();
+    return RavelWebViewItem::kDefaultZoomLevel;
+}
+
+double TabManager::zoomOutActive()
+{
+    if (auto* view = activeWebView())
+        return view->zoomOut();
+    return RavelWebViewItem::kDefaultZoomLevel;
+}
+
+double TabManager::resetZoomActive()
+{
+    if (auto* view = activeWebView())
+        return view->resetZoom();
+    return RavelWebViewItem::kDefaultZoomLevel;
+}
+
+double TabManager::setZoomActive(double zoom)
+{
+    if (auto* view = activeWebView())
+        return view->setZoomLevel(zoom);
+    return RavelWebViewItem::kDefaultZoomLevel;
+}
+
+void TabManager::findInActivePage(QString const& query, bool caseSensitive)
+{
+    if (auto* view = activeWebView())
+        view->findInPage(query, caseSensitive);
+}
+
+void TabManager::findNextInActivePage()
+{
+    if (auto* view = activeWebView())
+        view->findNext();
+}
+
+void TabManager::findPreviousInActivePage()
+{
+    if (auto* view = activeWebView())
+        view->findPrevious();
+}
+
+void TabManager::endFindInActivePage()
+{
+    if (auto* view = activeWebView())
+        view->endFindInPage();
+}
+
+bool TabManager::copyActiveUrl() const
+{
+    QString const u = activeUrl().trimmed();
+    if (u.isEmpty() || u == QStringLiteral("about:blank"))
+        return false;
+    return copyTextToClipboard(u);
 }
 
 void TabManager::setTabPinned(int tabId, bool pinned)
@@ -4759,6 +4837,16 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             emitRowDataChanged(row, { IsMutedRole });
             emit structureChanged();
         }
+    });
+
+    connectProp(&RavelWebViewItem::zoomLevelChanged, [this, tabId]() {
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
+    });
+
+    connectProp(&RavelWebViewItem::findInPageChanged, [this, tabId]() {
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
     });
 
     connectProp(&RavelWebViewItem::hoveredUrlChanged, [this, tabId, view]() {

@@ -167,6 +167,9 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QString activePresentationMode READ activePresentationMode NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeFaviconSource READ activeFaviconSource NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeHtmlFullscreen READ activeHtmlFullscreen NOTIFY activeTabStateChanged)
+    Q_PROPERTY(double activeZoomLevel READ activeZoomLevel NOTIFY activeTabStateChanged)
+    Q_PROPERTY(int activeFindMatchIndex READ activeFindMatchIndex NOTIFY activeTabStateChanged)
+    Q_PROPERTY(int activeFindMatchCount READ activeFindMatchCount NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeSplitGroupId READ activeSplitGroupId NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeTabIsSplit READ activeTabIsSplit NOTIFY activeTabStateChanged)
     Q_PROPERTY(QVariantList activeSplitPanes READ activeSplitPanes NOTIFY activeSplitPanesChanged)
@@ -248,6 +251,9 @@ public:
     QString activePresentationMode() const;
     QString activeFaviconSource() const;
     bool activeHtmlFullscreen() const;
+    double activeZoomLevel() const;
+    int activeFindMatchIndex() const;
+    int activeFindMatchCount() const;
     QString activeSplitGroupId() const;
     bool activeTabIsSplit() const;
     QVariantList activeSplitPanes() const;
@@ -306,6 +312,15 @@ public:
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void exitActiveHtmlFullscreen();
+    Q_INVOKABLE double zoomInActive();
+    Q_INVOKABLE double zoomOutActive();
+    Q_INVOKABLE double resetZoomActive();
+    Q_INVOKABLE double setZoomActive(double zoom);
+    Q_INVOKABLE void findInActivePage(QString const& query, bool caseSensitive = false);
+    Q_INVOKABLE void findNextInActivePage();
+    Q_INVOKABLE void findPreviousInActivePage();
+    Q_INVOKABLE void endFindInActivePage();
+    Q_INVOKABLE bool copyActiveUrl() const;
 
     Q_INVOKABLE void setTabPinned(int tabId, bool pinned);
     Q_INVOKABLE void setTabGroup(int tabId, QString const& groupId);

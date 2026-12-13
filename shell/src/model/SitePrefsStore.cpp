@@ -10,6 +10,9 @@
 #include <QStandardPaths>
 #include <QUrl>
 
+#include <algorithm>
+#include <cmath>
+
 namespace Ravel {
 
 namespace {
@@ -263,6 +266,7 @@ void SitePrefsStore::setTabManager(TabManager* manager)
             disconnect(c);
     }
     m_webViewConns.clear();
+    m_lastAppliedZoomHost.clear();
     m_pollInFlight.clear();
 
     m_tabManager = manager;
@@ -303,6 +307,7 @@ void SitePrefsStore::attachToWebView(int tabId, RavelWebViewItem* view)
     conns.append(connect(view, &RavelWebViewItem::loadFinished, this, [this, tabId, safeView](QString const& loadedUrl) {
         if (!safeView)
             return;
+        applyHostZoomToView(tabId, safeView, loadedUrl, /*force=*/true);
         if (isYouTubeHost(loadedUrl)) {
             applyYouTubePrefsToView(tabId, safeView, loadedUrl);
             updatePollTimer();
@@ -313,18 +318,33 @@ void SitePrefsStore::attachToWebView(int tabId, RavelWebViewItem* view)
         if (!safeView)
             return;
         QString const u = safeView->url();
+        applyHostZoomToView(tabId, safeView, u, /*force=*/false);
         if (isYouTubeHost(u)) {
             applyYouTubePrefsToView(tabId, safeView, u);
             updatePollTimer();
         }
     }));
 
+    conns.append(connect(view, &RavelWebViewItem::zoomChangedByUser, this, [this, tabId, safeView](double zoom) {
+        if (!safeView)
+            return;
+        QString const u = safeView->url();
+        QString const hostKey = canonicalSiteKey(u);
+        if (hostKey.isEmpty())
+            return;
+        m_lastAppliedZoomHost.insert(tabId, hostKey);
+        setZoomForUrl(u, zoom);
+    }));
+
     conns.append(connect(view, &RavelWebViewItem::destroyed, this, [this, tabId]() {
         m_webViewConns.remove(tabId);
+        m_lastAppliedZoomHost.remove(tabId);
         m_pollInFlight.remove(tabId);
     }));
 
     m_webViewConns.insert(tabId, conns);
+    if (!view->url().isEmpty())
+        applyHostZoomToView(tabId, view, view->url(), /*force=*/false);
 }
 
 void SitePrefsStore::handleTabClosed(int tabId)
@@ -334,6 +354,7 @@ void SitePrefsStore::handleTabClosed(int tabId)
             disconnect(c);
         m_webViewConns.erase(it);
     }
+    m_lastAppliedZoomHost.remove(tabId);
     m_pollInFlight.remove(tabId);
     updatePollTimer();
 }
@@ -359,6 +380,22 @@ void SitePrefsStore::updatePollTimer()
     } else {
         m_pollTimer.stop();
     }
+}
+
+void SitePrefsStore::applyHostZoomToView(int tabId, RavelWebViewItem* view, QString const& url, bool force)
+{
+    if (!view)
+        return;
+    QString const hostKey = canonicalSiteKey(url);
+    if (hostKey.isEmpty())
+        return;
+    QString const previousHost = m_lastAppliedZoomHost.value(tabId);
+    if (!force && previousHost == hostKey)
+        return;
+    m_lastAppliedZoomHost.insert(tabId, hostKey);
+    double const desired = zoomForUrl(url);
+    if (std::abs(view->zoomLevel() - desired) >= 0.005)
+        view->applySavedZoomLevel(desired);
 }
 
 void SitePrefsStore::applyYouTubePrefsToView(int tabId, RavelWebViewItem* view, QString const& url)
@@ -475,6 +512,47 @@ void SitePrefsStore::setSitePref(QString const& siteKey, QString const& key, QVa
         m_dirty = true;
         m_saveTimer.start();
     }
+}
+
+double SitePrefsStore::zoomForUrl(QString const& rawUrl) const
+{
+    QString const hostKey = canonicalSiteKey(rawUrl);
+    if (hostKey.isEmpty())
+        return RavelWebViewItem::kDefaultZoomLevel;
+    QVariant const val = sitePref(hostKey, QStringLiteral("zoom"));
+    if (!val.isValid())
+        return RavelWebViewItem::kDefaultZoomLevel;
+    bool ok = false;
+    double const parsed = val.toDouble(&ok);
+    if (!ok || !std::isfinite(parsed))
+        return RavelWebViewItem::kDefaultZoomLevel;
+    return std::round(std::clamp(parsed, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel) * 100.0) / 100.0;
+}
+
+void SitePrefsStore::setZoomForUrl(QString const& rawUrl, double zoomLevel)
+{
+    QString const hostKey = canonicalSiteKey(rawUrl);
+    if (hostKey.isEmpty() || !std::isfinite(zoomLevel))
+        return;
+    double const clamped = std::clamp(zoomLevel, RavelWebViewItem::kMinZoomLevel, RavelWebViewItem::kMaxZoomLevel);
+    double const rounded = std::round(clamped * 100.0) / 100.0;
+
+    if (std::abs(rounded - RavelWebViewItem::kDefaultZoomLevel) < 0.005) {
+        auto it = m_sitePrefs.find(hostKey);
+        if (it == m_sitePrefs.end() || !it->contains(QStringLiteral("zoom")))
+            return;
+        it->remove(QStringLiteral("zoom"));
+        if (it->isEmpty())
+            m_sitePrefs.erase(it);
+        emit prefsChanged();
+        if (m_persistenceEnabled) {
+            m_dirty = true;
+            m_saveTimer.start();
+        }
+        return;
+    }
+
+    setSitePref(hostKey, QStringLiteral("zoom"), rounded);
 }
 
 bool SitePrefsStore::load()

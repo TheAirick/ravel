@@ -57,6 +57,8 @@ public:
     Q_INVOKABLE bool saveNow();
     Q_INVOKABLE QVariant sitePref(QString const& siteKey, QString const& key, QVariant const& defaultValue = QVariant()) const;
     Q_INVOKABLE void setSitePref(QString const& siteKey, QString const& key, QVariant const& value);
+    Q_INVOKABLE double zoomForUrl(QString const& rawUrl) const;
+    Q_INVOKABLE void setZoomForUrl(QString const& rawUrl, double zoomLevel);
     Q_INVOKABLE void syncActiveTabNow();
 
 signals:
@@ -69,6 +71,7 @@ private:
     void attachToWebView(int tabId, RavelWebViewItem* view);
     void handleTabClosed(int tabId);
     void handleActiveTabChanged();
+    void applyHostZoomToView(int tabId, RavelWebViewItem* view, QString const& url, bool force);
     void applyYouTubePrefsToView(int tabId, RavelWebViewItem* view, QString const& url);
     void pollYouTubeTab(int tabId);
     void applyYouTubePollResult(int tabId, QString const& jsonStr);
@@ -82,6 +85,7 @@ private:
     QPointer<TabManager> m_tabManager;
     QVector<QMetaObject::Connection> m_tabManagerConns;
     QHash<int, QVector<QMetaObject::Connection>> m_webViewConns;
+    QHash<int, QString> m_lastAppliedZoomHost;
     QHash<int, bool> m_pollInFlight;
     QTimer m_saveTimer;
     QTimer m_pollTimer;

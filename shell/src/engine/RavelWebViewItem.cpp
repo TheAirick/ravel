@@ -837,6 +837,7 @@ void RavelWebViewItem::unloadPageView()
     m_pointerHovered = false;
     m_hasLastHoverPosition = false;
     resetHiddenCursor();
+    resetFindState();
 
     if (!m_url.isEmpty() && !m_showingStartPage) {
         if (m_initialUrl != m_url) {
@@ -1758,6 +1759,7 @@ void RavelWebViewItem::ensurePageView()
         m_autofillFocusProbeTimer.stop();
         cancelPendingJsEvaluations();
         resetHiddenCursor();
+        resetFindState();
         setLoadProgress(0.0);
         emit navigationStarted();
     };
@@ -1882,10 +1884,26 @@ void RavelWebViewItem::ensurePageView()
         safeThis->updateWebContentPid();
     };
 
+    m_pageView->on_find_in_page = [safeThis](size_t current_match_index, Optional<size_t> const& total_match_count) {
+        if (!safeThis)
+            return;
+        int nextCount = safeThis->m_findMatchCount;
+        if (total_match_count.has_value())
+            nextCount = static_cast<int>(*total_match_count);
+        int const nextIndex = nextCount > 0 ? static_cast<int>(current_match_index) : -1;
+        if (safeThis->m_findMatchCount != nextCount || safeThis->m_findMatchIndex != nextIndex) {
+            safeThis->m_findMatchCount = nextCount;
+            safeThis->m_findMatchIndex = nextIndex;
+            emit safeThis->findInPageChanged();
+        }
+    };
+
     updateWebContentPid();
 
     if (m_isMuted)
         m_pageView->set_page_mute_state(Web::HTML::MuteState::Muted);
+    if (std::abs(m_zoomLevel - kDefaultZoomLevel) >= 0.005)
+        m_pageView->set_zoom(m_zoomLevel);
 
     setCanGoBack(m_pageView->can_navigate_back());
     setCanGoForward(m_pageView->can_navigate_forward());
@@ -1999,6 +2017,135 @@ void RavelWebViewItem::stopLoading()
 {
     if (m_pageView)
         m_pageView->stop_loading();
+}
+
+void RavelWebViewItem::resetFindState()
+{
+    if (m_findMatchIndex == -1 && m_findMatchCount == 0 && m_findQuery.isEmpty())
+        return;
+    m_findMatchIndex = -1;
+    m_findMatchCount = 0;
+    m_findQuery.clear();
+    emit findInPageChanged();
+}
+
+void RavelWebViewItem::findInPage(QString const& query, bool caseSensitive)
+{
+    if (query.isEmpty()) {
+        endFindInPage();
+        return;
+    }
+    m_findQuery = query;
+    m_findMatchIndex = -1;
+    m_findMatchCount = 0;
+    emit findInPageChanged();
+    if (!m_pageView)
+        return;
+    auto const sensitivity = caseSensitive
+        ? CaseSensitivity::CaseSensitive
+        : CaseSensitivity::CaseInsensitive;
+    m_pageView->find_in_page(utf16_string_from_qstring(query), sensitivity);
+}
+
+void RavelWebViewItem::findNext()
+{
+    if (m_findQuery.isEmpty() || !m_pageView)
+        return;
+    m_pageView->find_in_page_next_match();
+}
+
+void RavelWebViewItem::findPrevious()
+{
+    if (m_findQuery.isEmpty() || !m_pageView)
+        return;
+    m_pageView->find_in_page_previous_match();
+}
+
+void RavelWebViewItem::endFindInPage()
+{
+    if (m_pageView)
+        m_pageView->find_in_page_end();
+    resetFindState();
+}
+
+void RavelWebViewItem::setZoomLevelInternal(double zoom, bool notifyUser)
+{
+    double const clamped = std::clamp(zoom, kMinZoomLevel, kMaxZoomLevel);
+    double const rounded = std::round(clamped * 100.0) / 100.0;
+    if (m_pageView) {
+        if (std::abs(rounded - kDefaultZoomLevel) < 0.005)
+            m_pageView->reset_zoom();
+        else
+            m_pageView->set_zoom(rounded);
+    }
+    double const applied = m_pageView
+        ? std::round(std::clamp(m_pageView->zoom_level(), kMinZoomLevel, kMaxZoomLevel) * 100.0) / 100.0
+        : rounded;
+    if (std::abs(m_zoomLevel - applied) >= 0.001) {
+        m_zoomLevel = applied;
+        emit zoomLevelChanged();
+    }
+    if (notifyUser)
+        emit zoomChangedByUser(m_zoomLevel);
+}
+
+double RavelWebViewItem::zoomIn()
+{
+    if (m_pageView) {
+        m_pageView->zoom_in();
+        double raw = m_pageView->zoom_level();
+        if (raw > kMaxZoomLevel) {
+            m_pageView->set_zoom(kMaxZoomLevel);
+            raw = m_pageView->zoom_level();
+        }
+        double const rounded = std::round(std::clamp(raw, kMinZoomLevel, kMaxZoomLevel) * 100.0) / 100.0;
+        if (std::abs(m_zoomLevel - rounded) >= 0.001) {
+            m_zoomLevel = rounded;
+            emit zoomLevelChanged();
+        }
+        emit zoomChangedByUser(m_zoomLevel);
+        return m_zoomLevel;
+    }
+    setZoomLevelInternal(m_zoomLevel + 0.10, /*notifyUser=*/true);
+    return m_zoomLevel;
+}
+
+double RavelWebViewItem::zoomOut()
+{
+    if (m_pageView) {
+        m_pageView->zoom_out();
+        double raw = m_pageView->zoom_level();
+        if (raw < kMinZoomLevel) {
+            m_pageView->set_zoom(kMinZoomLevel);
+            raw = m_pageView->zoom_level();
+        }
+        double const rounded = std::round(std::clamp(raw, kMinZoomLevel, kMaxZoomLevel) * 100.0) / 100.0;
+        if (std::abs(m_zoomLevel - rounded) >= 0.001) {
+            m_zoomLevel = rounded;
+            emit zoomLevelChanged();
+        }
+        emit zoomChangedByUser(m_zoomLevel);
+        return m_zoomLevel;
+    }
+    setZoomLevelInternal(m_zoomLevel - 0.10, /*notifyUser=*/true);
+    return m_zoomLevel;
+}
+
+double RavelWebViewItem::resetZoom()
+{
+    setZoomLevelInternal(kDefaultZoomLevel, /*notifyUser=*/true);
+    return m_zoomLevel;
+}
+
+double RavelWebViewItem::setZoomLevel(double zoom)
+{
+    setZoomLevelInternal(zoom, /*notifyUser=*/true);
+    return m_zoomLevel;
+}
+
+void RavelWebViewItem::applySavedZoomLevel(double zoom)
+{
+    setZoomLevelInternal(zoom, /*notifyUser=*/false);
 }
 
 QPointF RavelWebViewItem::mapDevicePointToLogicalItem(

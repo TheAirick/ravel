@@ -195,6 +195,75 @@ Window {
             openCommandPalette()
     }
 
+    function openFindBar() {
+        if (!tabManager || tabManager.activeInternalPage.length > 0)
+            return
+        if (root.isHtmlFullscreen) {
+            tabManager.exitActiveHtmlFullscreen()
+            root.exitHtmlFullscreenUi(true)
+        }
+        webCanvas.openFindBar()
+    }
+
+    function closeFindBar() {
+        webCanvas.closeFindBar(true)
+    }
+
+    function findNextInPage() {
+        if (webCanvas.findBarOpen)
+            webCanvas.findNext()
+    }
+
+    function findPreviousInPage() {
+        if (webCanvas.findBarOpen)
+            webCanvas.findPrevious()
+    }
+
+    function showZoomToast(level) {
+        var pct = Math.round(Number(level) * 100)
+        if (pct !== 100) {
+            actionToast.pendingPrimaryAction = "reset-zoom"
+            actionToast.showToast(qsTr("Zoom %1%").arg(pct), true, qsTr("Reset"), "", "")
+        } else {
+            actionToast.pendingPrimaryAction = ""
+            actionToast.showToast(qsTr("Zoom 100%"), true, "", "", "")
+        }
+    }
+
+    function zoomInActiveTab() {
+        if (!tabManager || tabManager.activeInternalPage.length > 0)
+            return 1.0
+        var nextZoom = tabManager.zoomInActive()
+        showZoomToast(nextZoom)
+        return nextZoom
+    }
+
+    function zoomOutActiveTab() {
+        if (!tabManager || tabManager.activeInternalPage.length > 0)
+            return 1.0
+        var nextZoom = tabManager.zoomOutActive()
+        showZoomToast(nextZoom)
+        return nextZoom
+    }
+
+    function resetZoomActiveTab() {
+        if (!tabManager || tabManager.activeInternalPage.length > 0)
+            return 1.0
+        var nextZoom = tabManager.resetZoomActive()
+        showZoomToast(nextZoom)
+        return nextZoom
+    }
+
+    function copyActiveUrlWithToast() {
+        if (!tabManager)
+            return false
+        if (!tabManager.copyActiveUrl())
+            return false
+        actionToast.pendingPrimaryAction = ""
+        actionToast.showToast(qsTr("Copied URL"), true, "", "", "check")
+        return true
+    }
+
     function openExternalUrlInMainWindow(url) {
         peekWindow.standaloneMode = false
         if (!root.visible)
@@ -400,6 +469,8 @@ Window {
             return true
         if (webCanvas.webContextMenuOpen)
             return true
+        if (webCanvas.findBarOpen)
+            return true
         if (commandPalette.isOpen)
             return true
         if (tabManager.activeHtmlFullscreen)
@@ -423,6 +494,10 @@ Window {
         }
         if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup) {
             webCanvas.webContextMenuPopup.close()
+            return
+        }
+        if (webCanvas.findBarOpen) {
+            webCanvas.closeFindBar(true)
             return
         }
         if (commandPalette.isOpen) {
@@ -652,11 +727,13 @@ Window {
                 resizeThrottleActive: chromeHost && chromeHost.sidebarResizing !== undefined ? Boolean(chromeHost.sidebarResizing) : false
                 sidebarPeeking: root.sidebarPeeking
                 sidebarHasOpenOverlay: chromeHost && chromeHost.canvasHasOpenOverlay !== undefined ? Boolean(chromeHost.canvasHasOpenOverlay) : false
+                externalOverlayOpen: commandPalette.isOpen
                 onMoveSettingsToPeekRequested: function(tid) {
                     root.moveSettingsToPeek(tid)
                 }
                 onWebContextToastRequested: function(message, isInfo) {
-                    actionToast.showToast(message, Boolean(isInfo), "", "")
+                    actionToast.pendingPrimaryAction = ""
+                    actionToast.showToast(message, Boolean(isInfo), "", "", "")
                 }
 
                 x: chromeHost && chromeHost.canvasTargetX !== undefined
@@ -933,20 +1010,29 @@ Window {
         objectName: "fullscreenExitToast"
     }
 
-    // Subtle frosted toast for web context menu & Send-To-Anything actions (RAV-10).
+    // Subtle frosted toast for web context menu, zoom, copy URL, & Send-To-Anything actions (RAV-10 & RAV-35).
     ToastBanner {
         id: actionToast
         objectName: "actionToastBanner"
+        property string pendingPrimaryAction: ""
         z: 206
+        onPrimaryActionClicked: {
+            if (pendingPrimaryAction === "reset-zoom") {
+                pendingPrimaryAction = ""
+                root.resetZoomActiveTab()
+            }
+        }
     }
 
     Connections {
         target: ContextActionsManager
         function onActionSucceeded(actionId, label, toastMessage) {
-            actionToast.showToast(toastMessage, true, "", "")
+            actionToast.pendingPrimaryAction = ""
+            actionToast.showToast(toastMessage, true, "", "", "check")
         }
         function onActionFailed(actionId, label, errorMessage) {
-            actionToast.showToast(errorMessage, false, "", "")
+            actionToast.pendingPrimaryAction = ""
+            actionToast.showToast(errorMessage, false, "", "", "")
         }
     }
 

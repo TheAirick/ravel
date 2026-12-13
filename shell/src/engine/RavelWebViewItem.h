@@ -73,6 +73,10 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool deferredLoad READ deferredLoad WRITE setDeferredLoad NOTIFY deferredLoadChanged)
     Q_PROPERTY(bool pipHosted READ pipHosted WRITE setPipHosted NOTIFY pipHostedChanged)
     Q_PROPERTY(qint64 webContentPid READ webContentPid NOTIFY webContentPidChanged)
+    Q_PROPERTY(double zoomLevel READ zoomLevel WRITE setZoomLevel NOTIFY zoomLevelChanged)
+    Q_PROPERTY(int findMatchIndex READ findMatchIndex NOTIFY findInPageChanged)
+    Q_PROPERTY(int findMatchCount READ findMatchCount NOTIFY findInPageChanged)
+    Q_PROPERTY(QString findQuery READ findQuery NOTIFY findInPageChanged)
 
 public:
     explicit RavelWebViewItem(QQuickItem* parent = nullptr);
@@ -164,6 +168,23 @@ public:
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stopLoading();
+    Q_INVOKABLE void findInPage(QString const& query, bool caseSensitive = false);
+    Q_INVOKABLE void findNext();
+    Q_INVOKABLE void findPrevious();
+    Q_INVOKABLE void endFindInPage();
+    int findMatchIndex() const { return m_findMatchIndex; }
+    int findMatchCount() const { return m_findMatchCount; }
+    QString findQuery() const { return m_findQuery; }
+
+    static constexpr double kMinZoomLevel = 0.50;
+    static constexpr double kMaxZoomLevel = 3.00;
+    static constexpr double kDefaultZoomLevel = 1.00;
+    double zoomLevel() const { return m_zoomLevel; }
+    Q_INVOKABLE double zoomIn();
+    Q_INVOKABLE double zoomOut();
+    Q_INVOKABLE double resetZoom();
+    Q_INVOKABLE double setZoomLevel(double zoom);
+    void applySavedZoomLevel(double zoom);
     Q_INVOKABLE void copySelection();
     Q_INVOKABLE void copyContextMenuImage();
     Q_INVOKABLE bool downloadContextUrl(QString const& rawUrl);
@@ -248,6 +269,9 @@ signals:
     void deferredLoadChanged();
     void pipHostedChanged();
     void webContentPidChanged();
+    void zoomLevelChanged();
+    void zoomChangedByUser(double zoomLevel);
+    void findInPageChanged();
     void activateRequested();
     void closeRequested();
     void navigationStarted();
@@ -314,6 +338,8 @@ private:
     void dispatchNextJsEvaluation();
     void cancelPendingJsEvaluations();
     void updateWebContentPid();
+    void resetFindState();
+    void setZoomLevelInternal(double zoom, bool notifyUser);
 
     struct PendingJsEvaluation {
         quint64 generation { 0 };
@@ -452,6 +478,10 @@ private:
     bool m_lastAppliedDarkMode { true };
     bool m_hasAppliedColorScheme { false };
     QPointer<QQuickWindow> m_lastWindow;
+    double m_zoomLevel { kDefaultZoomLevel };
+    int m_findMatchIndex { -1 };
+    int m_findMatchCount { 0 };
+    QString m_findQuery;
 };
 
 }
