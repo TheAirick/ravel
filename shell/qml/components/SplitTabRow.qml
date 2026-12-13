@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Shapes
 import Ravel.Shell
 
 // Single rounded capsule row showing 2–3 split-view mini-tabs side-by-side (RAV-29, RAV-32).
@@ -18,6 +19,8 @@ Item {
     property bool splitDropTargetActive: false
     property bool isBeingDragged: false
     property real dragDisplacementY: 0.0
+    property bool suppressHoverHighlight: false
+    property bool forceHoverForTesting: false
     // Intra-capsule horizontal drag-to-swap state (RAV-29)
     property int intraDragPaneIndex: -1
     property int intraDragTargetIndex: -1
@@ -39,7 +42,7 @@ Item {
     readonly property int pillRightInset: depth > 0 ? 6 : 0
     readonly property real pillX: pillLeftInset
     readonly property real pillWidth: Math.max(0, width - pillLeftInset - pillRightInset)
-    readonly property bool rowHovered: splitRowHover.hovered
+    readonly property bool rowHovered: forceHoverForTesting || splitRowHover.hovered
 
     height: isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH
     opacity: isBeingDragged ? 0.35 : 1.0
@@ -123,6 +126,49 @@ Item {
             offsetY: 0.0
             shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
             active: splitRow.isActive && !splitRow.isSoftwareRenderer
+        }
+    }
+
+    // Per-row Ardia velvety hover wake pill for split rows (50ms OutCubic in / 200ms OutCubic out, RAV-32)
+    Rectangle {
+        id: splitHoverWakePill
+        objectName: "splitRowHoverPill"
+        readonly property bool activeHover: splitRow.rowHovered
+            && !splitRow.isActive
+            && !splitRow.suppressHoverHighlight
+            && !splitRow.splitDropTargetActive
+
+        x: splitRow.pillX
+        y: 0
+        width: splitRow.pillWidth
+        height: splitRow.height
+        radius: Theme.radiusRow
+        color: Theme.fillRowHover
+        opacity: 0.0
+        visible: opacity > 0.001
+        enabled: false
+
+        function syncHoverWake() {
+            splitHoverWakeAnim.stop()
+            var targetOpacity = activeHover ? 1.0 : 0.0
+            var dur = activeHover ? Motion.hoverInMs : Motion.hoverOutMs
+            if (dur <= 0 || Motion.scale === 0.0) {
+                opacity = targetOpacity
+                return
+            }
+            splitHoverWakeAnim.to = targetOpacity
+            splitHoverWakeAnim.duration = dur
+            splitHoverWakeAnim.restart()
+        }
+
+        Component.onCompleted: opacity = activeHover ? 1.0 : 0.0
+        onActiveHoverChanged: syncHoverWake()
+
+        NumberAnimation {
+            id: splitHoverWakeAnim
+            target: splitHoverWakePill
+            property: "opacity"
+            easing.type: Easing.OutCubic
         }
     }
 
@@ -387,7 +433,7 @@ Item {
                         x: 6 + 14 + 6
                         width: Math.max(0, miniPill.width - x - 5)
                         height: parent.height
-                        rightInset: miniPill.showPaneAction ? 18 : 0
+                        rightInset: miniPill.showPaneAction ? 23 : 0
                         text: miniPill.paneTitle.length > 0 ? miniPill.paneTitle : qsTr("New Tab")
                         color: miniPill.paneActive
                             ? (miniPill.paneLoaded ? Theme.textActive : Theme.textSecondary)
@@ -396,19 +442,19 @@ Item {
                         fontWeight: Theme.fontWeightMedium
                     }
 
-                    // Compact 16x16 hover-only unload ("–") -> close ("×") button on each mini-tab pill (RAV-32)
+                    // Crisp 22x22 circular hover-only unload ("–") -> close ("×") button with 13px stroked vector icon (RAV-32)
                     Rectangle {
                         id: miniCloseBtn
                         objectName: "splitMiniClose_" + miniPill.paneTabId
                         readonly property string actionKind: miniPill.paneUnloadActive ? "unload" : "close"
 
-                        width: 16
-                        height: 16
-                        radius: 4
+                        width: Math.min(Theme.closeBtnSize, Math.max(18, miniPill.height - 2))
+                        height: width
+                        radius: width / 2
                         anchors.right: parent.right
-                        anchors.rightMargin: 3
+                        anchors.rightMargin: 2
                         anchors.verticalCenter: parent.verticalCenter
-                        color: closeBtnMouse.containsMouse ? Theme.inkA(0.14) : "transparent"
+                        color: closeBtnMouse.containsMouse ? Theme.inkA(0.16) : "transparent"
                         opacity: miniPill.showPaneAction ? 1.0 : 0.0
                         visible: opacity > 0.001
                         scale: closeBtnMouse.pressed ? Motion.pressScaleIcon : 1.0
@@ -417,8 +463,7 @@ Item {
                             enabled: Motion.scale > 0.0
                             OpacityAnimator {
                                 duration: miniPill.showPaneAction ? Motion.hoverInMs : Motion.hoverOutMs
-                                easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.emilEaseOut
+                                easing.type: Easing.OutCubic
                             }
                         }
 
@@ -426,14 +471,40 @@ Item {
                         ToolTip.delay: 450
                         ToolTip.text: miniPill.paneUnloadActive ? qsTr("Unload pane") : qsTr("Close pane")
 
-                        Text {
+                        Shape {
+                            id: splitActionGlyph
+                            objectName: "splitActionGlyph"
+                            readonly property string text: miniPill.paneUnloadActive ? "\u2013" : "\u00D7"
+                            readonly property color strokeCol: closeBtnMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.72)
+
                             anchors.centerIn: parent
-                            text: miniPill.paneUnloadActive ? "\u2013" : "\u00D7"
-                            color: closeBtnMouse.containsMouse ? Theme.inkA(0.92) : Theme.inkA(0.60)
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 11
-                            font.weight: Theme.fontWeightMedium
-                            font.hintingPreference: Font.PreferNoHinting
+                            width: 13
+                            height: 13
+
+                            ShapePath {
+                                strokeWidth: 1.8
+                                strokeColor: miniPill.paneUnloadActive ? splitActionGlyph.strokeCol : "transparent"
+                                fillColor: "transparent"
+                                capStyle: ShapePath.RoundCap
+                                startX: 2.3; startY: 6.5
+                                PathLine { x: 10.7; y: 6.5 }
+                            }
+                            ShapePath {
+                                strokeWidth: 1.75
+                                strokeColor: miniPill.paneUnloadActive ? "transparent" : splitActionGlyph.strokeCol
+                                fillColor: "transparent"
+                                capStyle: ShapePath.RoundCap
+                                startX: 2.9; startY: 2.9
+                                PathLine { x: 10.1; y: 10.1 }
+                            }
+                            ShapePath {
+                                strokeWidth: 1.75
+                                strokeColor: miniPill.paneUnloadActive ? "transparent" : splitActionGlyph.strokeCol
+                                fillColor: "transparent"
+                                capStyle: ShapePath.RoundCap
+                                startX: 10.1; startY: 2.9
+                                PathLine { x: 2.9; y: 10.1 }
+                            }
                         }
 
                         MouseArea {

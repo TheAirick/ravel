@@ -116,6 +116,8 @@ Window {
         } else if (targetVis === Window.Maximized) {
             root.showMaximized()
         } else {
+            // Ensure normal tiled/windowed state on Hyprland/Wayland with zero stale FullScreen
+            // or WindowStaysOnTopHint flags (RAV-32 fullscreen exit stacking audit).
             root.showNormal()
         }
     }
@@ -123,7 +125,9 @@ Window {
     function enterHtmlFullscreenUi() {
         if (root._htmlFullscreenWindowManaged)
             return
-        root._preHtmlFullscreenVisibility = root.visibility
+        root._preHtmlFullscreenVisibility = (!root.browserFullscreen && root.visibility === Window.FullScreen)
+            ? Window.Windowed
+            : root.visibility
         root._preHtmlFullscreenSidebarCollapsed = root.sidebarCollapsed
         root._htmlFullscreenWindowManaged = true
         root._sawWindowFullScreenDuringHtmlFs = (root.visibility === Window.FullScreen)
@@ -152,6 +156,8 @@ Window {
         if (restoreWindow) {
             if (root.browserFullscreen)
                 targetVis = Window.FullScreen
+            else if (targetVis === Window.FullScreen)
+                targetVis = Window.Windowed
             root.restoreWindowVisibility(targetVis)
         }
         if (chromeHost && chromeHost.setSidebarCollapsedForFullscreen)
@@ -165,7 +171,9 @@ Window {
             if (root.browserFullscreen) {
                 root.browserFullscreen = false
                 root._sawWindowFullScreenDuringBrowserFs = false
-                root._preHtmlFullscreenVisibility = root._preBrowserFullscreenVisibility
+                root._preHtmlFullscreenVisibility = (root._preBrowserFullscreenVisibility === Window.FullScreen)
+                    ? Window.Windowed
+                    : root._preBrowserFullscreenVisibility
                 root._preHtmlFullscreenSidebarCollapsed = root._preBrowserFullscreenSidebarCollapsed
             }
             tabManager.exitActiveHtmlFullscreen()
@@ -173,7 +181,9 @@ Window {
         }
 
         if (root.browserFullscreen) {
-            var targetVis = root._preBrowserFullscreenVisibility
+            var targetVis = (root._preBrowserFullscreenVisibility === Window.FullScreen)
+                ? Window.Windowed
+                : root._preBrowserFullscreenVisibility
             var restoreCollapsed = root._preBrowserFullscreenSidebarCollapsed
             root.browserFullscreen = false
             root._sawWindowFullScreenDuringBrowserFs = false
@@ -190,7 +200,9 @@ Window {
             return
         }
 
-        root._preBrowserFullscreenVisibility = root.visibility
+        root._preBrowserFullscreenVisibility = (root.visibility === Window.FullScreen)
+            ? Window.Windowed
+            : root.visibility
         root._preBrowserFullscreenSidebarCollapsed = root.sidebarCollapsed
         root.browserFullscreen = true
         root._sawWindowFullScreenDuringBrowserFs = false
@@ -473,6 +485,8 @@ Window {
                 mediaController: mediaController
                 pipVideoHost: pipWindow.videoHost
                 pipControlsVisible: pipWindow.controlsVisible
+                pipTransitionExiting: pipWindow.pipTransitionExiting
+                pipTransitionTabId: pipWindow.transitionPipTabId
                 inset: chromeHost && chromeHost.effectiveInset !== undefined ? Number(chromeHost.effectiveInset) : root.fallbackInset
                 cornerRadius: chromeHost && chromeHost.effectiveRadius !== undefined ? Number(chromeHost.effectiveRadius) : root.fallbackRadius
                 rimVisible: chromeHost && chromeHost.canvasRimVisible !== undefined ? Boolean(chromeHost.canvasRimVisible) : (!root.isZeroChrome && !root.isAnyFullscreen)

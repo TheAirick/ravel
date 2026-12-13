@@ -22,7 +22,7 @@ QtObject {
     // Ardia-grounded micro-interaction & transition tokens (RAV-32)
     readonly property int fullscreenMs: ms(220)
     readonly property int hoverInMs: ms(50)
-    readonly property int hoverOutMs: ms(160)
+    readonly property int hoverOutMs: ms(200)
     readonly property int hoverGlideMs: ms(95)
     readonly property int folderDisplacementMs: ms(150)
     readonly property real pressScaleControl: 0.97

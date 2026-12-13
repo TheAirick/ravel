@@ -18,6 +18,8 @@ Item {
     property bool renaming: false
     property bool dropTargetActive: false
     property real dragDisplacementY: 0.0
+    property bool suppressHoverHighlight: false
+    property bool forceHoverForTesting: false
 
     signal toggleRequested(string groupId)
     signal renameCommitted(string groupId, string newName)
@@ -34,7 +36,7 @@ Item {
     readonly property int nameX: iconX + Theme.favicon + Theme.iconTextGap
     readonly property real pillX: depth > 0 ? Math.round(14 + (depth - 1) * Theme.indentStep) : 0
     readonly property real pillWidth: Math.max(0, width - pillX - (depth > 0 ? 6 : 0))
-    readonly property bool rowHovered: groupHover.hovered
+    readonly property bool rowHovered: forceHoverForTesting || groupHover.hovered
 
     height: Theme.rowH
     activeFocusOnTab: true
@@ -101,6 +103,48 @@ Item {
         if (event.key === Qt.Key_F2 && !groupRow.renaming) {
             startRename()
             event.accepted = true
+        }
+    }
+
+    // Per-row Ardia velvety hover wake pill for folder headers (50ms OutCubic in / 200ms OutCubic out, RAV-32)
+    Rectangle {
+        id: groupHoverWakePill
+        objectName: "groupRowHoverPill"
+        readonly property bool activeHover: groupRow.rowHovered
+            && !groupRow.suppressHoverHighlight
+            && !groupRow.dropTargetActive
+
+        x: groupRow.pillX
+        y: 0
+        width: groupRow.pillWidth
+        height: parent.height
+        radius: Theme.radiusRow
+        color: Theme.fillRowHover
+        opacity: 0.0
+        visible: opacity > 0.001
+        enabled: false
+
+        function syncHoverWake() {
+            groupHoverWakeAnim.stop()
+            var targetOpacity = activeHover ? 1.0 : 0.0
+            var dur = activeHover ? Motion.hoverInMs : Motion.hoverOutMs
+            if (dur <= 0 || Motion.scale === 0.0) {
+                opacity = targetOpacity
+                return
+            }
+            groupHoverWakeAnim.to = targetOpacity
+            groupHoverWakeAnim.duration = dur
+            groupHoverWakeAnim.restart()
+        }
+
+        Component.onCompleted: opacity = activeHover ? 1.0 : 0.0
+        onActiveHoverChanged: syncHoverWake()
+
+        NumberAnimation {
+            id: groupHoverWakeAnim
+            target: groupHoverWakePill
+            property: "opacity"
+            easing.type: Easing.OutCubic
         }
     }
 

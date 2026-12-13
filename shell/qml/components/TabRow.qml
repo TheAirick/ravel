@@ -38,6 +38,8 @@ Item {
     property bool splitDropInsertLeft: false
     property bool isBeingDragged: false
     property real dragDisplacementY: 0.0
+    property bool suppressHoverHighlight: false
+    property bool forceHoverForTesting: false
 
     signal activateRequested(int tabId)
     signal unloadRequested(int tabId)
@@ -59,7 +61,7 @@ Item {
 
     readonly property bool isSoftwareRenderer:
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
-    readonly property bool rowHovered: rowHover.hovered || closeMouse.containsMouse || audioMouse.containsMouse
+    readonly property bool rowHovered: forceHoverForTesting || rowHover.hovered || closeMouse.containsMouse || audioMouse.containsMouse
     readonly property bool showClose: tabRow.rowHovered || (RavelConfig.showCloseOnActive && tabRow.isActive)
     readonly property bool unloadActionActive: !tabRow.isStack && tabRow.isLoaded
         && RavelConfig.closeButtonBehavior === "unload-then-close"
@@ -253,8 +255,55 @@ Item {
         }
     }
 
-    // Main row pill: luminous frosted glass when active with crisp rim; unhovered/hovered
-    // inactive rows remain transparent so SidebarList's shared gliding hover pill renders seamlessly.
+    // Per-row Ardia velvety hover wake pill (50ms OutCubic in / 200ms OutCubic out, RAV-32).
+    // Each row owns its own trailing pill so sweeping the cursor down the sidebar leaves a soft
+    // 4-6 row fading wake (100% -> 70% -> 40% -> 15% -> 0%), cleanly indented inside folders.
+    Rectangle {
+        id: hoverWakePill
+        objectName: "tabRowHoverPill"
+        readonly property bool activeHover: tabRow.rowHovered
+            && !tabRow.isActive
+            && !tabRow.suppressHoverHighlight
+            && !tabRow.splitDropTargetActive
+            && !tabRow.dropTargetActive
+        readonly property int fadeInDuration: Motion.hoverInMs
+        readonly property int fadeOutDuration: Motion.hoverOutMs
+
+        x: tabRow.pillX
+        y: 0
+        width: tabRow.pillWidth
+        height: parent.height
+        radius: Theme.radiusRow
+        color: Theme.fillRowHover
+        opacity: 0.0
+        visible: opacity > 0.001
+        enabled: false
+
+        function syncHoverWake() {
+            hoverWakeOpacityAnim.stop()
+            var targetOpacity = activeHover ? 1.0 : 0.0
+            var dur = activeHover ? Motion.hoverInMs : Motion.hoverOutMs
+            if (dur <= 0 || Motion.scale === 0.0) {
+                opacity = targetOpacity
+                return
+            }
+            hoverWakeOpacityAnim.to = targetOpacity
+            hoverWakeOpacityAnim.duration = dur
+            hoverWakeOpacityAnim.restart()
+        }
+
+        Component.onCompleted: opacity = activeHover ? 1.0 : 0.0
+        onActiveHoverChanged: syncHoverWake()
+
+        NumberAnimation {
+            id: hoverWakeOpacityAnim
+            target: hoverWakePill
+            property: "opacity"
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    // Main row pill: luminous frosted glass when active with crisp rim (RAV-32).
     Rectangle {
         id: pillSurface
         objectName: "tabRowPillSurface"
@@ -628,7 +677,7 @@ Item {
         }
     }
 
-    // Hover-only trailing action button: "–" (Unload) when loaded under unload-then-close -> morphs to "×" (Close) (RAV-32)
+    // Hover-only trailing action button: crisp 22x22 circular target with 14px stroked vector "–" (Unload) -> "×" (Close) (RAV-32)
     Rectangle {
         id: closeBtn
         objectName: "tabCloseButton"
@@ -636,11 +685,11 @@ Item {
 
         width: Theme.closeBtnSize
         height: Theme.closeBtnSize
-        radius: Theme.radiusClose
+        radius: width / 2
         anchors.right: parent.right
         anchors.rightMargin: tabRow.pillRightInset + Theme.closeBtnInset
         anchors.verticalCenter: parent.verticalCenter
-        color: closeMouse.containsMouse ? Theme.inkA(0.11) : "transparent"
+        color: closeMouse.containsMouse ? Theme.inkA(0.14) : "transparent"
         opacity: (tabRow.showClose && !tabRow.showStackChip) ? 1.0 : 0.0
         visible: opacity > 0.001
         scale: closeMouse.pressed ? Motion.pressScaleIcon : 1.0
@@ -649,8 +698,7 @@ Item {
             enabled: Motion.scale > 0.0
             OpacityAnimator {
                 duration: tabRow.showClose ? Motion.hoverInMs : Motion.hoverOutMs
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.emilEaseOut
+                easing.type: Easing.OutCubic
             }
         }
 
@@ -669,16 +717,43 @@ Item {
             ? qsTr("Unload tab")
             : (tabRow.isStack ? qsTr("Close stack") : qsTr("Close tab"))
 
-        Text {
+        Shape {
             id: actionGlyph
             objectName: "tabActionGlyph"
+            readonly property string text: tabRow.unloadActionActive ? "\u2013" : "\u00D7"
+            readonly property color strokeCol: closeMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.72)
+
             anchors.centerIn: parent
-            text: tabRow.unloadActionActive ? "\u2013" : "\u00D7"
-            color: closeMouse.containsMouse ? Theme.inkA(0.92) : Theme.inkA(0.58)
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.closeGlyphSize + 2
-            font.weight: Theme.fontWeightMedium
-            font.hintingPreference: Font.PreferNoHinting
+            width: 14
+            height: 14
+
+            // Unload ("–") clean rounded horizontal stroke
+            ShapePath {
+                strokeWidth: 1.9
+                strokeColor: tabRow.unloadActionActive ? actionGlyph.strokeCol : "transparent"
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                startX: 2.5; startY: 7.0
+                PathLine { x: 11.5; y: 7.0 }
+            }
+
+            // Close ("×") crisp diagonal strokes
+            ShapePath {
+                strokeWidth: 1.85
+                strokeColor: tabRow.unloadActionActive ? "transparent" : actionGlyph.strokeCol
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                startX: 3.1; startY: 3.1
+                PathLine { x: 10.9; y: 10.9 }
+            }
+            ShapePath {
+                strokeWidth: 1.85
+                strokeColor: tabRow.unloadActionActive ? "transparent" : actionGlyph.strokeCol
+                fillColor: "transparent"
+                capStyle: ShapePath.RoundCap
+                startX: 10.9; startY: 3.1
+                PathLine { x: 3.1; y: 10.9 }
+            }
         }
 
         MouseArea {

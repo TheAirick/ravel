@@ -55,7 +55,6 @@ Item {
 
     function bumpLayoutRevision() {
         _layoutRevision += 1
-        syncGlidingHoverGeometry(false)
     }
 
     onDragTargetFolderIdChanged: bumpLayoutRevision()
@@ -204,64 +203,73 @@ Item {
         return insertIdx * (Theme.rowH + Theme.rowGap)
     }
 
-    function syncGlidingHoverGeometry(snapNow) {
-        var item = sidebarList.hoveredRowItem
-        if (!item || sidebarList.hoveredRowKey.length === 0)
-            return
-        var targetX = item.pillX !== undefined ? Number(item.pillX) : 0
-        var targetW = item.pillWidth !== undefined ? Number(item.pillWidth) : listView.width
-        var targetY = item.y + (item.dragDisplacementY !== undefined ? Number(item.dragDisplacementY) : 0)
-        var targetH = item.height > 0 ? item.height : Theme.rowH
-
-        if (snapNow || !glidingHoverPill.glideEnabled || Motion.scale === 0.0) {
-            glidingHoverPill.glideEnabled = false
-            glidingHoverPill.x = targetX
-            glidingHoverPill.y = targetY
-            glidingHoverPill.width = targetW
-            glidingHoverPill.height = targetH
-            if (Motion.scale > 0.0) {
-                Qt.callLater(function() {
-                    if (sidebarList.hoveredRowKey.length > 0)
-                        glidingHoverPill.glideEnabled = true
-                })
-            }
-        } else {
-            glidingHoverPill.x = targetX
-            glidingHoverPill.y = targetY
-            glidingHoverPill.width = targetW
-            glidingHoverPill.height = targetH
+    // Returns the top-level expanded group ID whose continuous bounding box (header + all children
+    // + inter-row gaps) contains contentY, or "" if none. Keeps folderHoverHalo rock-solid across
+    // 2-4px spacing gaps between sibling rows inside an expanded folder (RAV-32).
+    function expandedGroupIdAtContentY(contentY) {
+        if (contentY < 0)
+            return ""
+        for (var i = 0; i < listModel.count; ++i) {
+            var mi = listModel.index(i, 0)
+            if (String(listModel.data(mi, SidebarListModel.KindRole)) !== "group")
+                continue
+            if (Number(listModel.data(mi, SidebarListModel.DepthRole)) !== 0)
+                continue
+            if (!Boolean(listModel.data(mi, SidebarListModel.IsExpandedRole)))
+                continue
+            var gid = String(listModel.data(mi, SidebarListModel.GroupIdRole) || "")
+            var b = expandedGroupBounds(gid, sidebarList._layoutRevision)
+            if (b.valid && contentY >= b.top && contentY <= b.bottom)
+                return gid
         }
+        return ""
     }
 
+    // Sticky leave-delay timer (75ms) so crossing the 2-4px spacing gaps between rows inside
+    // an expanded folder NEVER flashes the folder container halo off and back on (RAV-32).
     Timer {
-        id: rowHoverLeaveTimer
-        objectName: "rowHoverLeaveTimer"
-        interval: 60
+        id: folderHaloLeaveTimer
+        objectName: "folderHaloLeaveTimer"
+        interval: 75
         repeat: false
-        onTriggered: sidebarList.clearRowHoverImmediate()
+        onTriggered: {
+            if (listViewHover.hovered && sidebarList.hoveredGroupId.length > 0) {
+                var pointerContentY = listViewHover.point.position.y + listView.contentY
+                var stillInGid = sidebarList.expandedGroupIdAtContentY(pointerContentY)
+                if (stillInGid === sidebarList.hoveredGroupId)
+                    return
+            }
+            sidebarList.hoveredRowKey = ""
+            sidebarList.hoveredRowItem = null
+            sidebarList.hoveredGroupId = ""
+        }
     }
 
     function setRowHovered(rKey, rowIdx, itemRef, isNowHovered) {
         if (isNowHovered) {
-            rowHoverLeaveTimer.stop()
-            var wasEmpty = sidebarList.hoveredRowKey.length === 0
+            var nextGroupId = sidebarList.enclosingExpandedGroupIdForRow(rowIdx)
+            folderHaloLeaveTimer.stop()
             sidebarList.hoveredRowKey = rKey
             sidebarList.hoveredRowItem = itemRef
-            sidebarList.hoveredGroupId = sidebarList.enclosingExpandedGroupIdForRow(rowIdx)
-            syncGlidingHoverGeometry(wasEmpty)
+            sidebarList.hoveredGroupId = nextGroupId
         } else if (sidebarList.hoveredRowKey === rKey) {
-            // Delay per-row hover exit briefly (~60ms) so crossing the 2-4px spacing gap
-            // between sibling rows keeps glidingHoverPill armed and gliding smoothly (RAV-32).
-            rowHoverLeaveTimer.restart()
+            // Keep hoveredGroupId sticky across inter-row gaps for 75ms (cancelled immediately
+            // when any header or sibling child of the same folder enters, or when pointer stays
+            // inside the folder's continuous bounding span).
+            if (sidebarList.hoveredGroupId.length > 0) {
+                folderHaloLeaveTimer.restart()
+            } else {
+                sidebarList.hoveredRowKey = ""
+                sidebarList.hoveredRowItem = null
+            }
         }
     }
 
     function clearRowHoverImmediate() {
-        rowHoverLeaveTimer.stop()
+        folderHaloLeaveTimer.stop()
         sidebarList.hoveredRowKey = ""
         sidebarList.hoveredRowItem = null
         sidebarList.hoveredGroupId = ""
-        glidingHoverPill.glideEnabled = false
     }
 
     function clearRowHover() {
@@ -792,6 +800,16 @@ Item {
                 if (!hovered)
                     sidebarList.clearRowHover()
             }
+            onPointChanged: {
+                if (!hovered || sidebarList.dragSuppressHover)
+                    return
+                var hitGid = sidebarList.expandedGroupIdAtContentY(point.position.y + listView.contentY)
+                if (hitGid.length > 0) {
+                    folderHaloLeaveTimer.stop()
+                    if (sidebarList.hoveredGroupId !== hitGid)
+                        sidebarList.hoveredGroupId = hitGid
+                }
+            }
         }
 
         // Whole-folder hover halo & drag-into-folder luminous container backdrop (RAV-32).
@@ -910,76 +928,6 @@ Item {
             }
         }
 
-        // Single shared zero-lag gliding hover highlight pill (RAV-32, Ardia active_indicator / hover parity).
-        // Snaps cleanly on initial list entry, then glides over 95ms EmilEaseOut between rows and
-        // seamlessly indents when entering/leaving expanded folders.
-        Rectangle {
-            id: glidingHoverPill
-            objectName: "glidingHoverPill"
-            parent: listView.contentItem
-            z: -5
-            enabled: false
-
-            property bool glideEnabled: false
-            readonly property bool showing: sidebarList.hoveredRowKey.length > 0
-                && sidebarList.hoveredRowItem !== null
-                && !sidebarList.dragSuppressHover
-
-            x: 0
-            y: 0
-            width: listView.width
-            height: Theme.rowH
-            radius: Theme.radiusRow
-            color: Theme.fillHover
-            opacity: showing ? 1.0 : 0.0
-            visible: opacity > 0.001
-
-            Behavior on x {
-                enabled: glidingHoverPill.glideEnabled && Motion.scale > 0.0
-                NumberAnimation {
-                    duration: Motion.hoverGlideMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on y {
-                enabled: glidingHoverPill.glideEnabled && Motion.scale > 0.0
-                NumberAnimation {
-                    duration: Motion.hoverGlideMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on width {
-                enabled: glidingHoverPill.glideEnabled && Motion.scale > 0.0
-                NumberAnimation {
-                    duration: Motion.hoverGlideMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on height {
-                enabled: glidingHoverPill.glideEnabled && Motion.scale > 0.0
-                NumberAnimation {
-                    duration: Motion.hoverGlideMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-
-            Behavior on opacity {
-                enabled: Motion.scale > 0.0
-                OpacityAnimator {
-                    duration: glidingHoverPill.showing ? Motion.hoverInMs : Motion.hoverOutMs
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.emilEaseOut
-                }
-            }
-        }
-
         // Double-click empty list space below the last tab opens a new tab (§2.9)
         MouseArea {
             anchors.fill: parent
@@ -1055,6 +1003,7 @@ Item {
                     splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
                     splitDropInsertLeft: sidebarList.splitDropInsertLeft
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                    suppressHoverHighlight: sidebarList.dragSuppressHover
                     isBeingDragged: isStack
                         ? (sidebarList.draggingStackId.length > 0 && sidebarList.draggingStackId === stackId)
                         : (sidebarList.draggingTabId >= 0 && sidebarList.draggingTabId === tabId)
@@ -1120,6 +1069,7 @@ Item {
                     tabManager: sidebarList.tabManager
                     splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                    suppressHoverHighlight: sidebarList.dragSuppressHover
                     isBeingDragged: sidebarList.draggingSplitGroupId.length > 0 && sidebarList.draggingSplitGroupId === splitGroupId
 
                     onHoverStateChanged: function(isNowHovered) {
@@ -1173,6 +1123,7 @@ Item {
                     dropTargetActive: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey)
                         || (sidebarList.dragTargetFolderId.length > 0 && sidebarList.dragTargetFolderId === groupId)
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                    suppressHoverHighlight: sidebarList.dragSuppressHover
 
                     onHoverStateChanged: function(isNowHovered) {
                         sidebarList.setRowHovered(groupDelegate.rowKey, groupDelegate.index, groupDelegate, isNowHovered)

@@ -30,6 +30,7 @@ QtObject {
     readonly property color canvasBackdrop: dark ? "#111318" : "#FFFFFF"
 
     readonly property color fillHover: inkA(0.05)
+    readonly property color fillRowHover: dark ? Qt.rgba(1, 1, 1, 0.088) : Qt.rgba(0, 0, 0, 0.065)
     readonly property color fillMuted: inkA(0.09)
     readonly property color fillUrlHover: inkA(0.12)
     readonly property color fillStrong: inkA(0.14)
@@ -105,9 +106,9 @@ QtObject {
     readonly property int iconTextGap: pick(6, 7, 8)
     readonly property int indentStep: pick(14, 16, 18)
 
-    readonly property int closeBtnSize: 20
-    readonly property int closeBtnInset: 6
-    readonly property int closeGlyphSize: 10
+    readonly property int closeBtnSize: 22
+    readonly property int closeBtnInset: 5
+    readonly property int closeGlyphSize: 13
     readonly property int newTabGlyphSize: 12
     readonly property int windowControlSize: 24
     readonly property int windowControlGap: 4
