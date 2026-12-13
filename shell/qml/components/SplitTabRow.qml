@@ -346,6 +346,7 @@ Item {
                         scale: closeBtnMouse.pressed ? Motion.pressScaleIcon : 1.0
 
                         Behavior on opacity {
+                            enabled: Motion.scale > 0.0
                             OpacityAnimator {
                                 duration: miniPill.showPaneAction ? Motion.hoverInMs : Motion.hoverOutMs
                                 easing.type: Easing.BezierSpline

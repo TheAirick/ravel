@@ -409,6 +409,7 @@ Item {
         opacity: !tabRow.isLoaded ? 0.55 : (tabRow.archiveSoon ? 0.60 : 1.0)
 
         Behavior on opacity {
+            enabled: Motion.scale > 0.0
             OpacityAnimator {
                 duration: Motion.quick
                 easing.type: Easing.BezierSpline
@@ -654,6 +655,7 @@ Item {
         scale: closeMouse.pressed ? Motion.pressScaleIcon : 1.0
 
         Behavior on opacity {
+            enabled: Motion.scale > 0.0
             OpacityAnimator {
                 duration: tabRow.showClose ? Motion.hoverInMs : Motion.hoverOutMs
                 easing.type: Easing.BezierSpline
@@ -662,6 +664,7 @@ Item {
         }
 
         Behavior on scale {
+            enabled: Motion.scale > 0.0
             ScaleAnimator {
                 duration: closeMouse.pressed ? Motion.pressDown : Motion.pressUp
                 easing.type: Easing.BezierSpline

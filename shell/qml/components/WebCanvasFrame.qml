@@ -7,9 +7,11 @@ Item {
     id: canvasFrame
 
     property var tabManager: null
-    property int inset: Theme.canvasInset
-    property int cornerRadius: Theme.canvasRadius
+    property real inset: Theme.canvasInset
+    property real cornerRadius: Theme.canvasRadius
     property bool rimVisible: true
+    property real rimOpacity: rimVisible ? 1.0 : 0.0
+    property bool fullscreenAnimating: false
     property bool viewportLocked: false
     property bool resizeThrottleActive: false
     property bool sidebarPeeking: false
@@ -145,6 +147,24 @@ Item {
                 height: viewStack.height
                 visible: paneVisible
 
+                Behavior on x {
+                    enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
+                    NumberAnimation {
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
+                Behavior on width {
+                    enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
+                    NumberAnimation {
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
                 // Per-pane dark opaque canvas backdrop matching the pane's rounded corners
                 Rectangle {
                     anchors.fill: parent
@@ -231,12 +251,13 @@ Item {
                     }
                 }
 
-                // Per-pane framing rim drawn above the web canvas; enabled: false so it never eats input (§1.1, RAV-29).
+                // Per-pane framing rim drawn above the web canvas; enabled: false so it never eats input (§1.1, RAV-29, RAV-32).
                 Rectangle {
                     objectName: "paneRim_" + tabSlot.tabId
                     anchors.fill: parent
                     z: 5
-                    visible: canvasFrame.rimVisible
+                    opacity: canvasFrame.rimOpacity
+                    visible: opacity > 0.001
                     color: "transparent"
                     radius: canvasFrame.cornerRadius
                     border.width: (canvasFrame.isSplitView && tabSlot.isActive) ? 1.5 : Theme.borderWidth

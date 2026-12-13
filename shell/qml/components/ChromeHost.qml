@@ -24,10 +24,13 @@ Item {
     property int sidebarWidth: RavelConfig.sidebarWidth
     property bool canvasAnimating: false
     property bool dockedAnimating: false
+    property bool fullscreenAnimating: false
+    property bool fullscreenChromeActive: false
+    property bool htmlFullscreenChromeActive: false
     property bool peekAnimating: false
     property bool pinFromPeekAnimating: false
     property bool _transitionGuard: false
-    // 0 = idle, 1 = dockedCollapse, 2 = dockedExpand, 3 = peekIn, 4 = peekOut, 5 = pinFromPeek
+    // 0 = idle, 1 = dockedCollapse, 2 = dockedExpand, 3 = peekIn, 4 = peekOut, 5 = pinFromPeek, 6 = fullscreenTransition
     property int lastSidebarTransition: 0
     property real lastWindowPointerX: -1
     property real lastWindowPointerY: -1
@@ -55,25 +58,30 @@ Item {
     readonly property bool floatingResizeEnabled: !isZeroChrome
         && RavelConfig.effectiveWindowControls !== "none"
         && !isAnyFullscreen && !isMaximized
-    readonly property int effectiveInset: (isZeroChrome || isAnyFullscreen) ? 0 : Theme.canvasInset
-    readonly property int effectiveRadius: (isZeroChrome || isAnyFullscreen) ? 0 : Theme.canvasRadius
-    readonly property int effectiveSidebarWidth: (isZeroChrome || isHtmlFullscreen || sidebarCollapsed) ? 0 : sidebarWidth
+    readonly property int effectiveInset: (isZeroChrome || fullscreenChromeActive) ? 0 : Theme.canvasInset
+    readonly property int effectiveRadius: (isZeroChrome || fullscreenChromeActive) ? 0 : Theme.canvasRadius
+    readonly property int effectiveSidebarWidth: (isZeroChrome || htmlFullscreenChromeActive || sidebarCollapsed) ? 0 : sidebarWidth
 
     // Canvas slot geometry & presentation contract consumed by persistent WebCanvasFrame in Main.qml
-    readonly property real canvasTargetX: (isZeroChrome || isHtmlFullscreen)
+    readonly property real canvasTargetX: (isZeroChrome || htmlFullscreenChromeActive)
         ? 0
         : (isRightSidebar
             ? effectiveInset
             : (sidebarCollapsed ? effectiveInset : effectiveSidebarWidth))
     readonly property real canvasTargetY: effectiveInset
-    readonly property real canvasTargetWidth: (isZeroChrome || isHtmlFullscreen)
+    readonly property real canvasTargetWidth: (isZeroChrome || htmlFullscreenChromeActive)
         ? Math.max(2, host.width)
         : Math.max(2, host.width - (sidebarCollapsed ? (2 * effectiveInset) : (effectiveSidebarWidth + effectiveInset)))
     readonly property real canvasTargetHeight: Math.max(2, host.height - 2 * effectiveInset)
-    readonly property bool canvasRimVisible: !isZeroChrome && !isAnyFullscreen
+    readonly property bool canvasRimVisible: !isZeroChrome && !fullscreenChromeActive
+    readonly property real canvasRimOpacity: canvasRimVisible ? 1.0 : 0.0
     readonly property bool canvasHasOpenOverlay: sidebarHasOpenOverlay || zeroChromeBarOpen
-    readonly property int canvasAnimDuration: lastSidebarTransition === 1 ? Motion.sidebarCollapse : Motion.sidebarExpand
-    readonly property var canvasAnimCurve: lastSidebarTransition === 1 ? Motion.easeInOutCurve : Motion.easeOutCurve
+    readonly property int canvasAnimDuration: lastSidebarTransition === 6
+        ? Motion.fullscreenMs
+        : (lastSidebarTransition === 1 ? Motion.sidebarCollapse : Motion.sidebarExpand)
+    readonly property var canvasAnimCurve: lastSidebarTransition === 6
+        ? Motion.emilEaseOut
+        : (lastSidebarTransition === 1 ? Motion.easeInOutCurve : Motion.easeOutCurve)
     readonly property real liveCanvasX: host.webCanvas ? host.webCanvas.x : host.canvasTargetX
     readonly property real liveCanvasRight: host.webCanvas
         ? (host.webCanvas.x + host.webCanvas.width)
@@ -88,6 +96,72 @@ Item {
 
     anchors.fill: parent
 
+    Component.onCompleted: {
+        fullscreenChromeActive = isAnyFullscreen
+        htmlFullscreenChromeActive = isHtmlFullscreen
+    }
+
+    Timer {
+        id: fullscreenSettleTimer
+        interval: Math.max(40, Motion.fullscreenMs + 60)
+        repeat: false
+        onTriggered: {
+            if (!host.externalCanvasAnimating) {
+                host.fullscreenAnimating = false
+                host.canvasAnimating = false
+                host.dockedAnimating = false
+            }
+        }
+    }
+
+    function syncFullscreenChromeState() {
+        var nextAnyFs = host.isAnyFullscreen
+        var nextHtmlFs = host.isHtmlFullscreen
+        if (host.isZeroChrome || Motion.scale === 0.0) {
+            fullscreenSettleTimer.stop()
+            host._transitionGuard = true
+            host.fullscreenAnimating = false
+            host.fullscreenChromeActive = nextAnyFs
+            host.htmlFullscreenChromeActive = nextHtmlFs
+            if (nextHtmlFs) {
+                host.sidebarPeeking = false
+                host.peekSurfaceVisible = false
+                host.canvasAnimating = false
+                host.dockedAnimating = false
+                host.peekAnimating = false
+                host.pinFromPeekAnimating = false
+                zeroChromeCommandBar.open = false
+            }
+            host._transitionGuard = false
+            return
+        }
+
+        if (host.fullscreenChromeActive === nextAnyFs && host.htmlFullscreenChromeActive === nextHtmlFs)
+            return
+
+        if (nextHtmlFs) {
+            sidebarPeekOpenTimer.stop()
+            sidebarPeekCloseTimer.stop()
+            host._hotZoneArmedForOuterSlam = false
+            zeroChromeCommandBar.open = false
+        }
+
+        host._transitionGuard = true
+        host.lastSidebarTransition = 6
+        host.sidebarPeeking = false
+        host.peekSurfaceVisible = false
+        host.peekAnimating = false
+        host.pinFromPeekAnimating = false
+        host.fullscreenAnimating = true
+        host.canvasAnimating = true
+        host.dockedAnimating = !host.sidebarCollapsed || host.dockedAnimating
+        host.fullscreenChromeActive = nextAnyFs
+        host.htmlFullscreenChromeActive = nextHtmlFs
+        host._transitionGuard = false
+        fullscreenSettleTimer.restart()
+        Qt.callLater(host.settleAnimationsIfIdle)
+    }
+
     function settleAnimationsIfIdle() {
         if (host._transitionGuard)
             return
@@ -96,7 +170,9 @@ Item {
         var anyCanvasRunning = host.externalCanvasAnimating
         if (!sidebarAnimsRunning && !anyCanvasRunning) {
             var hidePeek = !host.sidebarPeeking && (!host.pinFromPeekAnimating || sidebarPeekCard.opacity <= 0.01)
+            fullscreenSettleTimer.stop()
             host.dockedAnimating = false
+            host.fullscreenAnimating = false
             host.peekAnimating = false
             host.pinFromPeekAnimating = false
             host.canvasAnimating = false
@@ -120,17 +196,44 @@ Item {
             return
         sidebarPeekOpenTimer.stop()
         sidebarPeekCloseTimer.stop()
+        fullscreenSettleTimer.stop()
         host._hotZoneArmedForOuterSlam = false
         host._transitionGuard = true
         host.lastSidebarTransition = 0
         host.canvasAnimating = false
         host.dockedAnimating = false
+        host.fullscreenAnimating = false
         host.peekAnimating = false
         host.pinFromPeekAnimating = false
         host.sidebarPeeking = false
         host.peekSurfaceVisible = false
         host.sidebarCollapsed = nextCollapsed
         host._transitionGuard = false
+    }
+
+    function setSidebarCollapsedForFullscreen(nextCollapsed) {
+        if (host.isZeroChrome)
+            return
+        if (Motion.scale === 0.0) {
+            setSidebarCollapsedTransient(nextCollapsed)
+            return
+        }
+        sidebarPeekOpenTimer.stop()
+        sidebarPeekCloseTimer.stop()
+        host._hotZoneArmedForOuterSlam = false
+        host._transitionGuard = true
+        host.lastSidebarTransition = 6
+        host.sidebarPeeking = false
+        host.peekSurfaceVisible = false
+        host.peekAnimating = false
+        host.pinFromPeekAnimating = false
+        host.fullscreenAnimating = true
+        host.canvasAnimating = true
+        host.dockedAnimating = true
+        host.sidebarCollapsed = nextCollapsed
+        host._transitionGuard = false
+        fullscreenSettleTimer.restart()
+        Qt.callLater(host.settleAnimationsIfIdle)
     }
 
     function setSidebarCollapsedAnimated(nextCollapsed) {
@@ -390,19 +493,13 @@ Item {
         }
     }
 
+    onIsAnyFullscreenChanged: host.syncFullscreenChromeState()
+
     onIsHtmlFullscreenChanged: {
         sidebarPeekOpenTimer.stop()
         sidebarPeekCloseTimer.stop()
         host._hotZoneArmedForOuterSlam = false
-        if (isHtmlFullscreen) {
-            host.sidebarPeeking = false
-            host.peekSurfaceVisible = false
-            host.canvasAnimating = false
-            host.dockedAnimating = false
-            host.peekAnimating = false
-            host.pinFromPeekAnimating = false
-            zeroChromeCommandBar.open = false
-        }
+        host.syncFullscreenChromeState()
     }
 
     onIsZeroChromeChanged: {
@@ -556,7 +653,7 @@ Item {
             return Math.max(0, host.liveCanvasX)
         }
         height: host.height
-        clip: !sidebarContainer.isFloatingPeek && (host.dockedAnimating || host.sidebarCollapsed)
+        clip: !sidebarContainer.isFloatingPeek && (host.dockedAnimating || host.fullscreenAnimating || host.sidebarCollapsed)
 
         // Single Mac-Ardia sidebar container transitioning cleanly between docked mode and
         // floating frosted-glass hover-peek overlay card (§1.5, §5.2).
@@ -606,12 +703,14 @@ Item {
                 return host.liveCanvasX - width
             }
             opacity: {
+                if (host.fullscreenAnimating)
+                    return host.htmlFullscreenChromeActive ? 0.65 : 1.0
                 if (!host.sidebarCollapsed || host.sidebarPeeking)
                     return 1.0
                 return host.peekSurfaceVisible ? 0.0 : 0.6
             }
-            visible: !host.isZeroChrome && !host.isHtmlFullscreen
-                && (!host.sidebarCollapsed || host.sidebarPeeking || host.dockedAnimating || host.peekAnimating || sidebarXAnim.running)
+            visible: !host.isZeroChrome && (!host.htmlFullscreenChromeActive || host.fullscreenAnimating)
+                && (!host.sidebarCollapsed || host.sidebarPeeking || host.dockedAnimating || host.fullscreenAnimating || host.peekAnimating || sidebarXAnim.running)
 
             Behavior on x {
                 enabled: (host.peekAnimating || host.pinFromPeekAnimating) && !host.sidebarResizing && !host.isZeroChrome && Motion.scale > 0

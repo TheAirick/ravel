@@ -28,6 +28,9 @@ Window {
     readonly property bool canvasAnimating: chromeHost && chromeHost.canvasAnimating !== undefined
         ? Boolean(chromeHost.canvasAnimating)
         : false
+    readonly property bool fullscreenAnimating: chromeHost && chromeHost.fullscreenAnimating !== undefined
+        ? Boolean(chromeHost.fullscreenAnimating)
+        : false
     readonly property bool isRightSidebar: RavelConfig.sidebarSide === "right"
     property bool browserFullscreen: false
     readonly property bool isHtmlFullscreen: tabManager.activeHtmlFullscreen
@@ -126,7 +129,9 @@ Window {
                 targetVis = Window.FullScreen
             root.restoreWindowVisibility(targetVis)
         }
-        if (chromeHost && chromeHost.setSidebarCollapsedTransient)
+        if (chromeHost && chromeHost.setSidebarCollapsedForFullscreen)
+            chromeHost.setSidebarCollapsedForFullscreen(restoreCollapsed)
+        else if (chromeHost && chromeHost.setSidebarCollapsedTransient)
             chromeHost.setSidebarCollapsedTransient(restoreCollapsed)
     }
 
@@ -148,7 +153,9 @@ Window {
             root.browserFullscreen = false
             root._sawWindowFullScreenDuringBrowserFs = false
             root.restoreWindowVisibility(targetVis)
-            if (chromeHost && chromeHost.setSidebarCollapsedTransient)
+            if (chromeHost && chromeHost.setSidebarCollapsedForFullscreen)
+                chromeHost.setSidebarCollapsedForFullscreen(restoreCollapsed)
+            else if (chromeHost && chromeHost.setSidebarCollapsedTransient)
                 chromeHost.setSidebarCollapsedTransient(restoreCollapsed)
             return
         }
@@ -162,7 +169,9 @@ Window {
         root._preBrowserFullscreenSidebarCollapsed = root.sidebarCollapsed
         root.browserFullscreen = true
         root._sawWindowFullScreenDuringBrowserFs = false
-        if (chromeHost && chromeHost.setSidebarCollapsedTransient)
+        if (chromeHost && chromeHost.setSidebarCollapsedForFullscreen)
+            chromeHost.setSidebarCollapsedForFullscreen(true)
+        else if (chromeHost && chromeHost.setSidebarCollapsedTransient)
             chromeHost.setSidebarCollapsedTransient(true)
         root.showFullScreen()
     }
@@ -345,7 +354,9 @@ Window {
                 inset: chromeHost && chromeHost.effectiveInset !== undefined ? Number(chromeHost.effectiveInset) : root.fallbackInset
                 cornerRadius: chromeHost && chromeHost.effectiveRadius !== undefined ? Number(chromeHost.effectiveRadius) : root.fallbackRadius
                 rimVisible: chromeHost && chromeHost.canvasRimVisible !== undefined ? Boolean(chromeHost.canvasRimVisible) : (!root.isZeroChrome && !root.isAnyFullscreen)
-                viewportLocked: root.canvasAnimating
+                rimOpacity: chromeHost && chromeHost.canvasRimOpacity !== undefined ? Number(chromeHost.canvasRimOpacity) : (rimVisible ? 1.0 : 0.0)
+                fullscreenAnimating: root.fullscreenAnimating
+                viewportLocked: root.canvasAnimating || root.fullscreenAnimating
                 resizeThrottleActive: chromeHost && chromeHost.sidebarResizing !== undefined ? Boolean(chromeHost.sidebarResizing) : false
                 sidebarPeeking: root.sidebarPeeking
                 sidebarHasOpenOverlay: chromeHost && chromeHost.canvasHasOpenOverlay !== undefined ? Boolean(chromeHost.canvasHasOpenOverlay) : false
@@ -363,8 +374,50 @@ Window {
                     ? Number(chromeHost.canvasTargetHeight)
                     : Math.max(2, root.height - 2 * root.fallbackInset)
 
+                Behavior on inset {
+                    enabled: root.fullscreenAnimating && !root.isZeroChrome && Motion.scale > 0
+                    NumberAnimation {
+                        id: webCanvasInsetAnim
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                        onRunningChanged: {
+                            if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
+                                chromeHost.notifyCanvasAnimationSettled()
+                        }
+                    }
+                }
+
+                Behavior on cornerRadius {
+                    enabled: root.fullscreenAnimating && !root.isZeroChrome && Motion.scale > 0
+                    NumberAnimation {
+                        id: webCanvasRadiusAnim
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                        onRunningChanged: {
+                            if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
+                                chromeHost.notifyCanvasAnimationSettled()
+                        }
+                    }
+                }
+
+                Behavior on rimOpacity {
+                    enabled: root.fullscreenAnimating && !root.isZeroChrome && Motion.scale > 0
+                    NumberAnimation {
+                        id: webCanvasRimAnim
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                        onRunningChanged: {
+                            if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
+                                chromeHost.notifyCanvasAnimationSettled()
+                        }
+                    }
+                }
+
                 Behavior on x {
-                    enabled: root.canvasAnimating && !root.isZeroChrome && Motion.scale > 0
+                    enabled: (root.canvasAnimating || root.fullscreenAnimating) && !root.isZeroChrome && Motion.scale > 0
                     NumberAnimation {
                         id: webCanvasXAnim
                         duration: chromeHost && chromeHost.canvasAnimDuration !== undefined
@@ -381,8 +434,22 @@ Window {
                     }
                 }
 
+                Behavior on y {
+                    enabled: root.fullscreenAnimating && !root.isZeroChrome && Motion.scale > 0
+                    NumberAnimation {
+                        id: webCanvasYAnim
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                        onRunningChanged: {
+                            if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
+                                chromeHost.notifyCanvasAnimationSettled()
+                        }
+                    }
+                }
+
                 Behavior on width {
-                    enabled: root.canvasAnimating && !root.isZeroChrome && Motion.scale > 0
+                    enabled: (root.canvasAnimating || root.fullscreenAnimating) && !root.isZeroChrome && Motion.scale > 0
                     NumberAnimation {
                         id: webCanvasWidthAnim
                         duration: chromeHost && chromeHost.canvasAnimDuration !== undefined
@@ -392,6 +459,20 @@ Window {
                         easing.bezierCurve: chromeHost && chromeHost.canvasAnimCurve !== undefined
                             ? chromeHost.canvasAnimCurve
                             : (root.sidebarCollapsed ? Motion.easeInOutCurve : Motion.easeOutCurve)
+                        onRunningChanged: {
+                            if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
+                                chromeHost.notifyCanvasAnimationSettled()
+                        }
+                    }
+                }
+
+                Behavior on height {
+                    enabled: root.fullscreenAnimating && !root.isZeroChrome && Motion.scale > 0
+                    NumberAnimation {
+                        id: webCanvasHeightAnim
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
                         onRunningChanged: {
                             if (!running && chromeHost && chromeHost.notifyCanvasAnimationSettled)
                                 chromeHost.notifyCanvasAnimationSettled()
@@ -441,7 +522,10 @@ Window {
             Binding {
                 target: chromeHostLoader.item
                 property: "externalCanvasAnimating"
-                value: webCanvasXAnim.running || webCanvasWidthAnim.running
+                value: webCanvasXAnim.running || webCanvasYAnim.running
+                    || webCanvasWidthAnim.running || webCanvasHeightAnim.running
+                    || webCanvasInsetAnim.running || webCanvasRadiusAnim.running
+                    || webCanvasRimAnim.running
                 when: chromeHostLoader.item !== null
             }
         }

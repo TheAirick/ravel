@@ -668,6 +668,7 @@ Item {
             }
 
             Behavior on opacity {
+                enabled: Motion.scale > 0.0
                 OpacityAnimator {
                     duration: folderHoverHalo.bounds.valid ? Motion.hoverInMs : Motion.hoverOutMs
                     easing.type: Easing.BezierSpline
@@ -724,6 +725,7 @@ Item {
             }
 
             Behavior on opacity {
+                enabled: Motion.scale > 0.0
                 OpacityAnimator {
                     duration: Motion.hoverInMs
                     easing.type: Easing.BezierSpline
@@ -793,6 +795,7 @@ Item {
             }
 
             Behavior on opacity {
+                enabled: Motion.scale > 0.0
                 OpacityAnimator {
                     duration: glidingHoverPill.showing ? Motion.hoverInMs : Motion.hoverOutMs
                     easing.type: Easing.BezierSpline

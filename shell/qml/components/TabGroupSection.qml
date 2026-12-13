@@ -41,6 +41,7 @@ Item {
     scale: (dropTargetActive && !isExpanded) ? 1.015 : 1.0
 
     Behavior on scale {
+        enabled: Motion.scale > 0.0
         ScaleAnimator {
             duration: Motion.quick
             easing.type: Easing.BezierSpline

@@ -647,9 +647,12 @@ int main(int argc, char* argv[])
                         && tabMgr->activeHtmlFullscreen()
                         && webView->isViewportFullscreenForTesting()
                         && title == QStringLiteral("FS:ON")) {
-                        if (webCanvasItem->property("inset").toInt() != 0
-                            || webCanvasItem->property("cornerRadius").toInt() != 0
+                        if (rootObj->property("fullscreenAnimating").toBool())
+                            return;
+                        if (std::abs(webCanvasItem->property("inset").toReal()) >= 0.5
+                            || std::abs(webCanvasItem->property("cornerRadius").toReal()) >= 0.5
                             || webCanvasItem->property("rimVisible").toBool()
+                            || webCanvasItem->property("rimOpacity").toReal() > 0.01
                             || std::abs(webCanvasItem->x()) >= 1.0
                             || std::abs(webCanvasItem->y()) >= 1.0
                             || std::abs(webCanvasItem->width() - static_cast<qreal>(rootWindow->width())) >= 1.0
@@ -672,6 +675,8 @@ int main(int argc, char* argv[])
                         && !webView->isViewportFullscreenForTesting()
                         && title == QStringLiteral("FS:OFF")
                         && rootWindow->visibility() != QWindow::FullScreen) {
+                        if (rootObj->property("fullscreenAnimating").toBool())
+                            return;
                         if (fsToastItem->property("showing").toBool()) {
                             failHtmlFs(QStringLiteral("fullscreenExitToast remained showing after Esc exit"));
                             return;
@@ -691,6 +696,8 @@ int main(int argc, char* argv[])
                         && tabMgr->activeHtmlFullscreen()
                         && webView->isViewportFullscreenForTesting()
                         && title == QStringLiteral("FS:ON")) {
+                        if (rootObj->property("fullscreenAnimating").toBool())
+                            return;
                         htmlFsStage = 4;
                         QTimer::singleShot(50, &app, [webView, &completed]() {
                             if (completed)
@@ -707,6 +714,8 @@ int main(int argc, char* argv[])
                         && !webView->isViewportFullscreenForTesting()
                         && title == QStringLiteral("FS:OFF")
                         && rootWindow->visibility() != QWindow::FullScreen) {
+                        if (rootObj->property("fullscreenAnimating").toBool())
+                            return;
                         htmlFsStage = 5;
                         htmlFsPollTimer.stop();
                         std::cout << "ravel-shell: verify-html-fullscreen OK (enterViaClick=true, domFullscreenOn=true"

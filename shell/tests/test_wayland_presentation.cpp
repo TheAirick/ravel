@@ -2970,6 +2970,336 @@ void test_hover_overlay_and_qml_policy()
                                     }
                                 }
                             }
+
+                            // 7i. RAV-32: Ardia Folder Halo, Indented Child Pill, Drag Displacement, Gliding Hover,
+                            //     Hover-Only Unload-then-Close (– -> ×), and Fluid Fullscreen Enter/Exit Animation
+                            {
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                    QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
+                                rootWindow->showNormal();
+                                QCoreApplication::processEvents();
+
+                                auto* curSidebar = root->findChild<QQuickItem*>(QStringLiteral("sidebar"));
+                                auto* curSidebarList = root->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
+                                auto* folderHalo = curSidebarList
+                                    ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("folderHoverHalo"))
+                                    : nullptr;
+                                auto* dropGap = curSidebarList
+                                    ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("folderDropGapIndicator"))
+                                    : nullptr;
+                                auto* glidePill = curSidebarList
+                                    ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("glidingHoverPill"))
+                                    : nullptr;
+                                check(curSidebar != nullptr && curSidebarList != nullptr
+                                        && folderHalo != nullptr && dropGap != nullptr && glidePill != nullptr,
+                                    "RAV-32: folderHoverHalo, folderDropGapIndicator, and glidingHoverPill exist in SidebarList");
+
+                                if (curSidebar && curSidebarList && folderHalo && dropGap && glidePill) {
+                                    // Switch to a clean workspace so all test rows sit at the top of ListView with zero scroll offset.
+                                    QString const prevWsId = tabMgr->activeWorkspaceId();
+                                    QString const craftWsId = tabMgr->createWorkspace(QStringLiteral("Craft"));
+                                    tabMgr->switchWorkspace(craftWsId);
+                                    QCoreApplication::processEvents();
+
+                                    // 1. Folder hover halo & indented child pill geometry
+                                    QString const aiGrpId = tabMgr->createGroup(QStringLiteral("AI"), false);
+                                    int const childA = tabMgr->createTabInGroup(aiGrpId, QStringLiteral("https://claude.example.com"), false);
+                                    int const childB = tabMgr->createTabInGroup(aiGrpId, QStringLiteral("https://chatgpt.example.com"), false);
+                                    int const outsideTab = tabMgr->createTab(QStringLiteral("https://namecheap.example.com"), true);
+                                    QCoreApplication::processEvents();
+                                    auto* curTabList = curSidebarList->findChild<QQuickItem*>(QStringLiteral("tabList"));
+                                    if (curTabList)
+                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                    QCoreApplication::processEvents();
+
+                                    QVariant grpItemVar, childAItemVar, childBItemVar, outsideItemVar;
+                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup",
+                                        Q_RETURN_ARG(QVariant, grpItemVar), Q_ARG(QVariant, aiGrpId));
+                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                        Q_RETURN_ARG(QVariant, childAItemVar), Q_ARG(QVariant, childA));
+                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                        Q_RETURN_ARG(QVariant, childBItemVar), Q_ARG(QVariant, childB));
+                                    QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                        Q_RETURN_ARG(QVariant, outsideItemVar), Q_ARG(QVariant, outsideTab));
+                                    auto* grpRow = qobject_cast<QQuickItem*>(grpItemVar.value<QObject*>());
+                                    auto* childARow = qobject_cast<QQuickItem*>(childAItemVar.value<QObject*>());
+                                    auto* childBRow = qobject_cast<QQuickItem*>(childBItemVar.value<QObject*>());
+                                    auto* outsideRow = qobject_cast<QQuickItem*>(outsideItemVar.value<QObject*>());
+                                    check(grpRow && childARow && childBRow && outsideRow,
+                                        "RAV-32: folder header, child rows, and outside row delegates are materialized");
+
+                                    if (grpRow && childARow && childBRow && outsideRow) {
+                                        // Indented child pill stays inset inside folder halo; top-level pill stays full width
+                                        qreal const childPillX = childARow->property("pillX").toReal();
+                                        qreal const childPillW = childARow->property("pillWidth").toReal();
+                                        qreal const topPillX = outsideRow->property("pillX").toReal();
+                                        qreal const topPillW = outsideRow->property("pillWidth").toReal();
+                                        check(childPillX >= 14.0 && childPillW <= childARow->width() - 19.0
+                                                && std::abs(topPillX) < 0.5 && std::abs(topPillW - outsideRow->width()) < 0.5,
+                                            "RAV-32: folder child pill is indented (left >= 14px, right inset) while top-level row stays full width");
+
+                                        // Hovering childA activates whole-folder halo spanning header..childB and indents glidingHoverPill
+                                        int const childAIdx = curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel"))
+                                            ? static_cast<Ravel::SidebarListModel*>(curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")))->rowIndexForTab(childA)
+                                            : -1;
+                                        int const outsideIdx = curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel"))
+                                            ? static_cast<Ravel::SidebarListModel*>(curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")))->rowIndexForTab(outsideTab)
+                                            : -1;
+                                        QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
+                                            Q_ARG(QVariant, childARow->property("rowKey")),
+                                            Q_ARG(QVariant, childAIdx),
+                                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(childARow))),
+                                            Q_ARG(QVariant, true));
+                                        QCoreApplication::processEvents();
+                                        check(curSidebarList->property("hoveredGroupId").toString() == aiGrpId
+                                                && folderHalo->opacity() > 0.9
+                                                && folderHalo->y() <= grpRow->y()
+                                                && (folderHalo->y() + folderHalo->height()) >= (childBRow->y() + childBRow->height())
+                                                && glidePill->property("showing").toBool()
+                                                && std::abs(glidePill->x() - childPillX) < 0.5
+                                                && std::abs(glidePill->width() - childPillW) < 0.5,
+                                            "RAV-32: hovering folder child lights unified folderHoverHalo and indents glidingHoverPill");
+
+                                        // Gliding hover out to top-level outsideTab clears folder halo and widens glidingHoverPill cleanly
+                                        QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
+                                            Q_ARG(QVariant, outsideRow->property("rowKey")),
+                                            Q_ARG(QVariant, outsideIdx),
+                                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(outsideRow))),
+                                            Q_ARG(QVariant, true));
+                                        QCoreApplication::processEvents();
+                                        check(curSidebarList->property("hoveredGroupId").toString().isEmpty()
+                                                && folderHalo->opacity() < 0.05
+                                                && glidePill->property("showing").toBool()
+                                                && std::abs(glidePill->x()) < 0.5
+                                                && std::abs(glidePill->width() - outsideRow->width()) < 0.5,
+                                            "RAV-32: moving hover to top-level tab clears folder halo and glides pill to full row width");
+
+                                        QMetaObject::invokeMethod(curSidebarList, "clearRowHover");
+                                        QCoreApplication::processEvents();
+                                        check(!glidePill->property("showing").toBool()
+                                                && curSidebarList->property("hoveredRowKey").toString().isEmpty(),
+                                            "RAV-32: leaving SidebarList cleanly resets glidingHoverPill and hoveredRowKey");
+
+                                        // 2. Drag-into-folder container highlight & live child displacement
+                                        QPointF const grpGlobal = grpRow->mapToGlobal(QPointF(grpRow->width() * 0.5, grpRow->height() * 0.5));
+                                        QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                            Q_ARG(QVariant, QStringLiteral("row")),
+                                            Q_ARG(QVariant, -1),
+                                            Q_ARG(QVariant, outsideTab),
+                                            Q_ARG(QVariant, false),
+                                            Q_ARG(QVariant, false),
+                                            Q_ARG(QVariant, QString()),
+                                            Q_ARG(QVariant, QStringLiteral("Namecheap")),
+                                            Q_ARG(QVariant, QString()),
+                                            Q_ARG(QVariant, grpGlobal.x()),
+                                            Q_ARG(QVariant, grpGlobal.y()));
+                                        QCoreApplication::processEvents();
+                                        check(curSidebarList->property("dragTargetFolderId").toString() == aiGrpId
+                                                && folderHalo->property("isDragTarget").toBool()
+                                                && dropGap->property("activeGap").toBool()
+                                                && childARow->property("dragDisplacementY").toReal() >= 30.0
+                                                && childBRow->property("dragDisplacementY").toReal() >= 30.0,
+                                            "RAV-32: dragging tab over expanded folder highlights container halo, opens indented drop gap, and displaces children down");
+
+                                        QMetaObject::invokeMethod(curSidebar, "finishDrag",
+                                            Q_ARG(QVariant, grpGlobal.x()),
+                                            Q_ARG(QVariant, grpGlobal.y()));
+                                        QCoreApplication::processEvents();
+                                        if (curTabList)
+                                            QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                        QCoreApplication::processEvents();
+
+                                        // Re-fetch delegates after model reorder inside ListView
+                                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                            Q_RETURN_ARG(QVariant, childAItemVar), Q_ARG(QVariant, childA));
+                                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                            Q_RETURN_ARG(QVariant, outsideItemVar), Q_ARG(QVariant, outsideTab));
+                                        childARow = qobject_cast<QQuickItem*>(childAItemVar.value<QObject*>());
+                                        outsideRow = qobject_cast<QQuickItem*>(outsideItemVar.value<QObject*>());
+
+                                        check(tabMgr->tabById(outsideTab) != nullptr
+                                                && tabMgr->tabById(outsideTab)->groupId == aiGrpId
+                                                && curSidebarList->property("dragTargetFolderId").toString().isEmpty()
+                                                && childARow != nullptr && outsideRow != nullptr
+                                                && std::abs(childARow->property("dragDisplacementY").toReal()) < 0.5,
+                                            "RAV-32: dropping on expanded folder moves tab into folder and resets child displacement cleanly");
+
+                                        // 3. Hover-only "–" (unload) -> "×" (close) flow
+                                        // Park cursor away on canvas so outsideRow (active tab) is strictly unhovered
+                                        {
+                                            QPointF const parkPt(rootWindow->width() * 0.75, rootWindow->height() * 0.5);
+                                            QMouseEvent parkEv(QEvent::MouseMove, parkPt, rootWindow->mapToGlobal(parkPt), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                            QCoreApplication::sendEvent(rootWindow, &parkEv);
+                                            QCoreApplication::processEvents();
+                                        }
+                                        auto* closeBtnActive = outsideRow ? outsideRow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton")) : nullptr;
+                                        check(closeBtnActive != nullptr && outsideRow && !outsideRow->property("showClose").toBool()
+                                                && closeBtnActive->opacity() < 0.01,
+                                            "RAV-32: active tab hides trailing action button at rest when show_close_on_active=false");
+
+                                        // Hover childA -> button shows "–" (unload); clicking unloads tab & morphs to "×" (close); second click closes tab!
+                                        if (childARow) {
+                                            QPointF const childACenter = childARow->mapToScene(QPointF(childARow->width() * 0.5, childARow->height() * 0.5));
+                                            QMouseEvent hoverChildA(QEvent::MouseMove, childACenter, rootWindow->mapToGlobal(childACenter), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                            QCoreApplication::sendEvent(rootWindow, &hoverChildA);
+                                            QCoreApplication::processEvents();
+
+                                            auto* childACloseBtn = childARow->findChild<QQuickItem*>(QStringLiteral("tabCloseButton"));
+                                            auto* childAGlyph = childARow->findChild<QQuickItem*>(QStringLiteral("tabActionGlyph"));
+                                            check(childACloseBtn != nullptr && childAGlyph != nullptr
+                                                    && childARow->property("rowHovered").toBool()
+                                                    && childARow->property("showClose").toBool()
+                                                    && childACloseBtn->property("actionKind").toString() == QStringLiteral("unload")
+                                                    && childAGlyph->property("text").toString() == QStringLiteral("\u2013"),
+                                                "RAV-32: hovering loaded tab reveals '–' (unload) action button");
+
+                                            if (childACloseBtn && childAGlyph) {
+                                                // Click 1 on '–' -> unloads tab (stays in list) and morphs button under pointer to '×' (close)!
+                                                QPointF const btnCenter = childACloseBtn->mapToScene(QPointF(childACloseBtn->width() * 0.5, childACloseBtn->height() * 0.5));
+                                                QMouseEvent hoverBtn(QEvent::MouseMove, btnCenter, rootWindow->mapToGlobal(btnCenter), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &hoverBtn);
+                                                QMouseEvent press1(QEvent::MouseButtonPress, btnCenter, rootWindow->mapToGlobal(btnCenter), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent release1(QEvent::MouseButtonRelease, btnCenter, rootWindow->mapToGlobal(btnCenter), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &press1);
+                                                QCoreApplication::sendEvent(rootWindow, &release1);
+                                                QCoreApplication::processEvents();
+                                                check(tabMgr->tabById(childA) != nullptr
+                                                        && tabMgr->isTabUnloaded(childA)
+                                                        && childACloseBtn->property("actionKind").toString() == QStringLiteral("close")
+                                                        && childAGlyph->property("text").toString() == QStringLiteral("\u00D7"),
+                                                    "RAV-32: clicking '–' unloads tab (0 RAM) and immediately morphs action button to '×'");
+
+                                                // Click 2 on '×' -> closes the unloaded tab cleanly!
+                                                QMouseEvent press2(QEvent::MouseButtonPress, btnCenter, rootWindow->mapToGlobal(btnCenter), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent release2(QEvent::MouseButtonRelease, btnCenter, rootWindow->mapToGlobal(btnCenter), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &press2);
+                                                QCoreApplication::sendEvent(rootWindow, &release2);
+                                                QCoreApplication::processEvents();
+                                                check(tabMgr->tabById(childA) == nullptr,
+                                                    "RAV-32: second click on morphed '×' closes the unloaded tab cleanly");
+                                            }
+                                        }
+
+                                        // 3b. Verify close_button_behavior = "close" + show_close_on_active = true config parity in QML
+                                        Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                            QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"close\"\nshow_close_on_active = true\n"));
+                                        QCoreApplication::processEvents();
+                                        check(outsideRow && closeBtnActive
+                                                && outsideRow->property("showClose").toBool()
+                                                && closeBtnActive->property("actionKind").toString() == QStringLiteral("close"),
+                                            "RAV-32: tabs.close_button_behavior='close' & show_close_on_active=true immediately shows '×' on active tab");
+
+                                        // Clean up AI test folder
+                                        tabMgr->closeGroup(aiGrpId);
+                                        QCoreApplication::processEvents();
+                                    }
+
+                                    // 4. Fluid Fullscreen Enter & Exit Animation (motion.mode = "full")
+                                    Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                        QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n[sidebar]\ncollapsed = false\n[window]\ninset = 6\nradius = 10\n"));
+                                    rootWindow->showNormal();
+                                    QCoreApplication::processEvents();
+
+                                    auto* fsView = tabMgr->activeWebView();
+                                    auto* fsSidebarCont = root->findChild<QQuickItem*>(QStringLiteral("sidebarContainer"));
+                                    check(fsView != nullptr && fsSidebarCont != nullptr
+                                            && std::abs(webCanvas->property("inset").toReal() - 6.0) < 0.5
+                                            && std::abs(webCanvas->property("cornerRadius").toReal() - 10.0) < 0.5
+                                            && webCanvas->property("rimOpacity").toReal() > 0.99,
+                                        "RAV-32: pre-fullscreen state has inset=6, cornerRadius=10, rimOpacity=1.0");
+
+                                    if (fsView && fsSidebarCont) {
+                                        auto pumpUntil = [](std::function<bool()> const& pred, int maxMs) -> bool {
+                                            QElapsedTimer t;
+                                            t.start();
+                                            while (t.elapsed() < maxMs) {
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                                                if (pred())
+                                                    return true;
+                                                QThread::msleep(10);
+                                            }
+                                            QCoreApplication::processEvents();
+                                            return pred();
+                                        };
+
+                                        // Enter HTML5 fullscreen -> smoothly animates inset 6->0, radius 10->0, rim 1->0, sidebar slides out
+                                        fsView->setHtmlFullscreenForTesting(true);
+                                        QCoreApplication::processEvents();
+                                        check(root->property("fullscreenAnimating").toBool()
+                                                && webCanvas->property("viewportLocked").toBool(),
+                                            "RAV-32: entering HTML5 fullscreen with motion=full starts fluid animation and locks viewport once");
+
+                                        bool const enterSettled = pumpUntil([&]() {
+                                            return !root->property("fullscreenAnimating").toBool()
+                                                && std::abs(webCanvas->property("inset").toReal()) < 0.1
+                                                && std::abs(webCanvas->property("cornerRadius").toReal()) < 0.1
+                                                && webCanvas->property("rimOpacity").toReal() < 0.01;
+                                        }, 1200);
+                                        check(enterSettled
+                                                && std::abs(fsView->cornerRadius()) < 0.1
+                                                && !webCanvas->property("rimVisible").toBool()
+                                                && !webCanvas->property("viewportLocked").toBool()
+                                                && !fsSidebarCont->isVisible()
+                                                && std::abs(webCanvas->x()) < 1.0
+                                                && std::abs(webCanvas->y()) < 1.0,
+                                            "RAV-32: fluid HTML5 fullscreen enter settles cleanly at inset=0, radius=0, rim=0, hidden sidebar, unlocked viewport");
+
+                                        // Exit HTML5 fullscreen -> smoothly animates back to inset=6, radius=10, rim=1, docked sidebar
+                                        QMetaObject::invokeMethod(root, "handleEscapeAction");
+                                        QCoreApplication::processEvents();
+                                        check(root->property("fullscreenAnimating").toBool(),
+                                            "RAV-32: exiting HTML5 fullscreen with motion=full starts fluid exit animation");
+
+                                        bool const exitSettled = pumpUntil([&]() {
+                                            return !root->property("fullscreenAnimating").toBool()
+                                                && std::abs(webCanvas->property("inset").toReal() - 6.0) < 0.1
+                                                && std::abs(webCanvas->property("cornerRadius").toReal() - 10.0) < 0.1
+                                                && webCanvas->property("rimOpacity").toReal() > 0.99;
+                                        }, 1200);
+                                        check(exitSettled
+                                                && std::abs(fsView->cornerRadius() - 10.0) < 0.1
+                                                && webCanvas->property("rimVisible").toBool()
+                                                && !webCanvas->property("viewportLocked").toBool()
+                                                && fsSidebarCont->isVisible()
+                                                && webCanvas->x() >= 220.0,
+                                            "RAV-32: fluid HTML5 fullscreen exit restores inset=6, radius=10, rim=1, docked sidebar cleanly");
+
+                                        // F11 browser fullscreen animated enter & exit cleanly with motion=full
+                                        QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
+                                        QCoreApplication::processEvents();
+                                        bool const f11EnterSettled = pumpUntil([&]() {
+                                            return !root->property("fullscreenAnimating").toBool()
+                                                && std::abs(webCanvas->property("inset").toReal()) < 0.1
+                                                && std::abs(webCanvas->property("cornerRadius").toReal()) < 0.1;
+                                        }, 1200);
+                                        check(f11EnterSettled && root->property("browserFullscreen").toBool()
+                                                && !webCanvas->property("rimVisible").toBool()
+                                                && root->property("sidebarCollapsed").toBool(),
+                                            "RAV-32: fluid F11 fullscreen enter settles cleanly at inset=0, radius=0, collapsed sidebar");
+
+                                        QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
+                                        QCoreApplication::processEvents();
+                                        bool const f11ExitSettled = pumpUntil([&]() {
+                                            return !root->property("fullscreenAnimating").toBool()
+                                                && std::abs(webCanvas->property("inset").toReal() - 6.0) < 0.1
+                                                && std::abs(webCanvas->property("cornerRadius").toReal() - 10.0) < 0.1;
+                                        }, 1200);
+                                        check(f11ExitSettled && !root->property("browserFullscreen").toBool()
+                                                && webCanvas->property("rimVisible").toBool()
+                                                && !root->property("sidebarCollapsed").toBool(),
+                                            "RAV-32: fluid F11 fullscreen exit restores inset=6, radius=10, rim=1, docked sidebar");
+                                    }
+
+                                    // Restore previous workspace & motion=off for teardown
+                                    tabMgr->switchWorkspace(prevWsId);
+                                    tabMgr->deleteWorkspace(craftWsId);
+                                    Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                        QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
+                                    QCoreApplication::processEvents();
+                                    check(warnings.isEmpty(),
+                                        "RAV-32: Ardia sidebar craft, folder halo, displacement, gliding hover, unload-then-close, and fluid fullscreen emit 0 QML warnings");
+                                }
+                            }
                         }
                     }
                 }
