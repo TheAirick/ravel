@@ -5,6 +5,9 @@
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
 #include "config/UpdateWatcher.h"
+#include "credentials/CredentialManager.h"
+#include "credentials/CredentialMatcher.h"
+#include "credentials/CredentialTypes.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/GlassBridge.h"
 #include "engine/HeadlessRunner.h"
@@ -32,6 +35,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
@@ -42,6 +46,7 @@
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QMutex>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
@@ -166,6 +171,8 @@ public:
 
     uint16_t port() const { return m_port; }
     void setContextActionsHtml(QByteArray html) { m_contextActionsHtml = std::move(html); }
+    void setAutofillLoginHtml(QByteArray html) { m_autofillLoginHtml = std::move(html); }
+    void setAutofillOtherHtml(QByteArray html) { m_autofillOtherHtml = std::move(html); }
 
 private:
     void runLoop()
@@ -234,6 +241,10 @@ private:
             QByteArray bodyBytes;
             if (req.contains("/context-actions") && !m_contextActionsHtml.isEmpty()) {
                 bodyBytes = m_contextActionsHtml;
+            } else if (req.contains("/autofill-login") && !m_autofillLoginHtml.isEmpty()) {
+                bodyBytes = m_autofillLoginHtml;
+            } else if (req.contains("/autofill-other") && !m_autofillOtherHtml.isEmpty()) {
+                bodyBytes = m_autofillOtherHtml;
             } else if (req.contains("/context-linked")) {
                 bodyBytes = QByteArray(kContextLinkedPage);
             } else {
@@ -272,6 +283,8 @@ private:
     std::atomic<bool> m_stop { false };
     std::thread m_thread;
     QByteArray m_contextActionsHtml;
+    QByteArray m_autofillLoginHtml;
+    QByteArray m_autofillOtherHtml;
 };
 
 QByteArray filter_existing_colon_paths(char const* raw)
@@ -425,6 +438,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyContextActionsOption(
         QStringLiteral("verify-context-actions"),
         QStringLiteral("Verify native frosted web-page right-click context menus, Send-To-Anything JSON stdin delivery without shell injection, Open Link in New Tab, and Copy Markdown Link."));
+    const QCommandLineOption verifyAutofillOption(
+        QStringLiteral("verify-autofill"),
+        QStringLiteral("Verify native login/password/OTP field detection, frosted AutofillPopup, React-compatible credential & TOTP fill, navigation-race abort, plain HTTP refusal, and zero disk/log secret leakage."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
@@ -462,6 +478,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyPaletteOption);
     parser.addOption(verifyIconsOption);
     parser.addOption(verifyContextActionsOption);
+    parser.addOption(verifyAutofillOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
     parser.addOption(paletteSocketOption);
@@ -500,6 +517,7 @@ int main(int argc, char* argv[])
     const bool verifyPalette = parser.isSet(verifyPaletteOption);
     const bool verifyIcons = parser.isSet(verifyIconsOption);
     const bool verifyContextActions = parser.isSet(verifyContextActionsOption);
+    const bool verifyAutofill = parser.isSet(verifyAutofillOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
     const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
@@ -512,7 +530,8 @@ int main(int argc, char* argv[])
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
-        || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions;
+        || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions
+        || verifyAutofill;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -612,7 +631,7 @@ int main(int argc, char* argv[])
     QString verifySandboxConfigPath;
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -634,7 +653,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -2969,6 +2988,14 @@ int main(int argc, char* argv[])
                             false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
                         { QStringLiteral("media"), QStringLiteral("settingsControl_peek_open_external_links_in_peek"), QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek"),
                             false, QStringLiteral("open_external_links_in_peek = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("passwords"), QStringLiteral("settingsControl_credentials_provider"), QStringLiteral("credentials"), QStringLiteral("provider"),
+                            QStringLiteral("1password"), QStringLiteral("provider = \"1password\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
+                        { QStringLiteral("passwords"), QStringLiteral("settingsControl_credentials_inline_popup"), QStringLiteral("credentials"), QStringLiteral("inline_popup"),
+                            false, QStringLiteral("inline_popup = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("passwords"), QStringLiteral("settingsControl_credentials_fill_totp"), QStringLiteral("credentials"), QStringLiteral("fill_totp"),
+                            false, QStringLiteral("fill_totp = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("passwords"), QStringLiteral("settingsControl_credentials_enabled"), QStringLiteral("credentials"), QStringLiteral("enabled"),
+                            false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
                         { QStringLiteral("fallback"), QStringLiteral("settingsControl_fallback_browser"), QStringLiteral("fallback"), QStringLiteral("browser"),
                             QStringLiteral("helium"), QStringLiteral("browser = \"helium\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
                         { QStringLiteral("fallback"), QStringLiteral("settingsControl_fallback_auto_redirect"), QStringLiteral("fallback"), QStringLiteral("auto_redirect"),
@@ -4991,6 +5018,373 @@ Window {
             });
         }
 
+        if (verifyAutofill && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(120, &app, [&, rootObj = engine.rootObjects().first()]() {
+                int afFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    std::cout << "ravel-shell: verify-autofill [" << name.toStdString() << "] "
+                              << (ok ? "PASS" : "FAIL") << " (" << detail.toStdString() << ")\n"
+                              << std::flush;
+                    if (!ok)
+                        ++afFailures;
+                };
+
+                auto waitUntil = [](std::function<bool()> const& pred, int timeoutMs) -> bool {
+                    QElapsedTimer deadline;
+                    deadline.start();
+                    while (deadline.elapsed() < timeoutMs) {
+                        if (pred())
+                            return true;
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        QThread::msleep(5);
+                    }
+                    return pred();
+                };
+
+                // Capture Qt log messages during --verify-autofill to prove zero secret logging.
+                static QMutex s_logMutex;
+                static QStringList s_capturedLogs;
+                {
+                    QMutexLocker lock(&s_logMutex);
+                    s_capturedLogs.clear();
+                }
+                QtMessageHandler prevHandler = qInstallMessageHandler([](QtMsgType, QMessageLogContext const&, QString const& msg) {
+                    QMutexLocker lock(&s_logMutex);
+                    s_capturedLogs.append(msg);
+                });
+                auto restoreMsgHandler = [&]() {
+                    if (prevHandler)
+                        qInstallMessageHandler(prevHandler);
+                    else
+                        qInstallMessageHandler(nullptr);
+                };
+
+                auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* webCanvas = rootObj->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                auto* autofillPopup = rootObj->findChild<QObject*>(QStringLiteral("autofillPopup"));
+                auto* actionToast = rootObj->findChild<QObject*>(QStringLiteral("actionToastBanner"));
+                auto* credMgr = Ravel::CredentialManager::instance();
+
+                if (!tabMgr || !webCanvas || !autofillPopup || !actionToast || !verifyConfigSandboxDir || !verifyConfigSandboxDir->isValid()) {
+                    restoreMsgHandler();
+                    std::cerr << "ravel-shell: verify-autofill FAILED: missing shell components or sandbox\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                // Isolated mock credential provider (never touches real 1Password or Linux keyrings)
+                QString const testUser = QStringLiteral("alice+verify@example.com");
+                QString const testPass = QStringLiteral("S3cr3t\"'\\$;");
+                QString const testTotp = QStringLiteral("482916");
+
+                struct VerifyAutofillBackend final : Ravel::CredentialBackendInterface {
+                    QString user;
+                    QString pass;
+                    QString totp;
+                    QString providerId() const override { return QStringLiteral("1password"); }
+                    QString providerName() const override { return QStringLiteral("1Password"); }
+                    bool listEntries(QVector<Ravel::CredentialEntry>& out, QString&) override
+                    {
+                        Ravel::CredentialEntry e;
+                        e.providerId = QStringLiteral("1password");
+                        e.providerName = QStringLiteral("1Password");
+                        e.itemId = QStringLiteral("verify-login-1");
+                        e.title = QStringLiteral("Local Dev Account");
+                        e.username = user;
+                        e.hosts = { QStringLiteral("127.0.0.1") };
+                        e.hasTotp = true;
+                        out = { e };
+                        return true;
+                    }
+                    bool fetchSecret(QString const& itemId, bool totpOnly, Ravel::CredentialSecret& out, QString& err) override
+                    {
+                        if (itemId != QStringLiteral("verify-login-1")) {
+                            err = QStringLiteral("Not found");
+                            return false;
+                        }
+                        if (totpOnly) {
+                            out.totp = totp;
+                            return true;
+                        }
+                        out.username = user;
+                        out.password = pass;
+                        out.totp = totp;
+                        return true;
+                    }
+                };
+
+                auto mockBackend = std::make_shared<VerifyAutofillBackend>();
+                mockBackend->user = testUser;
+                mockBackend->pass = testPass;
+                mockBackend->totp = testTotp;
+                credMgr->setTestProviderForTesting(mockBackend);
+                config->setCredentialsEnabled(true);
+                config->setCredentialsInlinePopup(true);
+                config->setCredentialsFillTotp(true);
+                config->setCredentialsProvider(QStringLiteral("auto"));
+                config->flushPendingWrites();
+
+                QByteArray const loginHtml = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel Autofill Login</title>"
+                    "<style>html,body{margin:0;padding:24px;background:#0f172a;color:#f8fafc;font:500 15px sans-serif}"
+                    "input{display:block;width:280px;height:34px;margin:10px 0;padding:6px 10px}</style>"
+                    "</head><body><form id=\"login-form\">"
+                    "<input id=\"user\" name=\"username\" type=\"email\" autocomplete=\"username\" value=\"\">"
+                    "<input id=\"pass\" name=\"password\" type=\"password\" autocomplete=\"current-password\" value=\"\">"
+                    "<input id=\"otp\" name=\"totp\" type=\"text\" autocomplete=\"one-time-code\" inputmode=\"numeric\" maxlength=\"6\" value=\"\">"
+                    "</form><script>"
+                    "window.__ev = { uIn: 0, uCh: 0, pIn: 0, pCh: 0, oIn: 0, oCh: 0 };"
+                    "const hook = (id, inK, chK) => {"
+                    "  const el = document.getElementById(id);"
+                    "  el.addEventListener('input', () => { window.__ev[inK] += 1; });"
+                    "  el.addEventListener('change', () => { window.__ev[chK] += 1; });"
+                    "};"
+                    "hook('user', 'uIn', 'uCh'); hook('pass', 'pIn', 'pCh'); hook('otp', 'oIn', 'oCh');"
+                    "</script></body></html>");
+
+                QByteArray const otherHtml = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Other Origin Page</title>"
+                    "<style>html,body{margin:0;padding:24px;background:#1e1b4b;color:#f8fafc}"
+                    "input{display:block;width:280px;height:34px;margin:10px 0}</style>"
+                    "</head><body><form>"
+                    "<input id=\"other-user\" name=\"username\" type=\"email\" autocomplete=\"username\" value=\"\">"
+                    "<input id=\"other-pass\" name=\"password\" type=\"password\" autocomplete=\"current-password\" value=\"\">"
+                    "</form></body></html>");
+
+                verifyPeekHttpServer.setAutofillLoginHtml(loginHtml);
+                verifyLifecycleServerB.setAutofillOtherHtml(otherHtml);
+                if (!verifyPeekHttpServer.start() || !verifyLifecycleServerB.start()) {
+                    restoreMsgHandler();
+                    std::cerr << "ravel-shell: verify-autofill FAILED: could not start local HTTP servers\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                QString const loginUrl = QStringLiteral("http://127.0.0.1:%1/autofill-login").arg(verifyPeekHttpServer.port());
+                QString const loginOrigin = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
+                QString const otherUrl = QStringLiteral("http://127.0.0.1:%1/autofill-other").arg(verifyLifecycleServerB.port());
+
+                int const tabId = tabMgr->createTab(loginUrl, true, -1, true);
+                waitUntil([&]() { return tabMgr->activeWebView() != nullptr && tabMgr->activeTabId() == tabId; }, 3000);
+                auto* webView = tabMgr->activeWebView();
+
+                QObject connGuard;
+                bool loadedLogin = false;
+                if (webView) {
+                    QObject::connect(webView, &Ravel::RavelWebViewItem::loadFinished, &connGuard, [&](QString const& u) {
+                        if (u.contains(QStringLiteral("/autofill-login")))
+                            loadedLogin = true;
+                    });
+                    waitUntil([&]() { return loadedLogin && webView->title().contains(QStringLiteral("Ravel Autofill Login")); }, 8000);
+                }
+
+                auto evalJson = [&](QString const& js) -> QJsonObject {
+                    if (!webView)
+                        return {};
+                    bool done = false;
+                    QString raw;
+                    webView->evaluateJavaScript(js, [&](QString const& r) {
+                        raw = r;
+                        done = true;
+                    });
+                    waitUntil([&]() { return done; }, 2000);
+                    return QJsonDocument::fromJson(raw.toUtf8()).object();
+                };
+
+                // Step 1: Focus login field -> probe detects eligible field, opens AutofillPopup with overlayCovered=true
+                bool popupOpened = false;
+                bool overlayCoveredOnOpen = false;
+                int popupEntryCount = 0;
+                if (webView && loadedLogin) {
+                    webView->setUsesWaylandSubsurfaceForTesting(true);
+                    webView->runJavaScript(QStringLiteral("document.getElementById('user').focus();"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    webView->probeAutofillField(true);
+                    popupOpened = waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("entryCount").toInt() == 1;
+                    }, 3000);
+                    overlayCoveredOnOpen = webView->overlayCovered();
+                    popupEntryCount = autofillPopup->property("entryCount").toInt();
+                }
+                reportStep(
+                    QStringLiteral("1.field-detection-and-popup"),
+                    loadedLogin && popupOpened && overlayCoveredOnOpen && popupEntryCount == 1,
+                    QStringLiteral("loaded=%1 popupOpen=%2 overlayCovered=%3 entries=%4")
+                        .arg(loadedLogin ? "true" : "false")
+                        .arg(popupOpened ? "true" : "false")
+                        .arg(overlayCoveredOnOpen ? "true" : "false")
+                        .arg(popupEntryCount));
+
+                // Step 2: Explicit selection fills username + password (with special chars "'\$;) & fires input+change events
+                bool loginFilledSignal = false;
+                QObject::connect(credMgr, &Ravel::CredentialManager::autofillSucceeded, &connGuard,
+                    [&](int tid, QString const&, bool totpOnly) {
+                        if (tid == tabId && !totpOnly)
+                            loginFilledSignal = true;
+                    });
+                if (popupOpened) {
+                    QVariant res;
+                    QMetaObject::invokeMethod(autofillPopup, "activateEntry", Q_RETURN_ARG(QVariant, res),
+                        Q_ARG(QVariant, 0), Q_ARG(QVariant, false));
+                    waitUntil([&]() { return loginFilledSignal; }, 3000);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                }
+                QJsonObject const afterLogin = evalJson(QStringLiteral(
+                    "JSON.stringify({"
+                    "u: document.getElementById('user').value,"
+                    "p: document.getElementById('pass').value,"
+                    "ev: window.__ev"
+                    "})"));
+                QJsonObject const evObj = afterLogin.value(QStringLiteral("ev")).toObject();
+                QString const toastAfterLogin = actionToast->property("message").toString();
+                bool const loginValuesExact = afterLogin.value(QStringLiteral("u")).toString() == testUser
+                    && afterLogin.value(QStringLiteral("p")).toString() == testPass;
+                bool const loginEventsFired = evObj.value(QStringLiteral("uIn")).toInt() >= 1
+                    && evObj.value(QStringLiteral("uCh")).toInt() >= 1
+                    && evObj.value(QStringLiteral("pIn")).toInt() >= 1
+                    && evObj.value(QStringLiteral("pCh")).toInt() >= 1;
+                bool const toastClean = toastAfterLogin == QStringLiteral("Filled login for 127.0.0.1")
+                    && !toastAfterLogin.contains(testUser)
+                    && !toastAfterLogin.contains(testPass);
+                reportStep(
+                    QStringLiteral("2.explicit-login-fill-and-events"),
+                    loginFilledSignal && loginValuesExact && loginEventsFired && toastClean,
+                    QStringLiteral("signal=%1 exact=%2 events=%3 toast=%4")
+                        .arg(loginFilledSignal ? "true" : "false")
+                        .arg(loginValuesExact ? "true" : "false")
+                        .arg(loginEventsFired ? "true" : "false")
+                        .arg(toastAfterLogin));
+
+                // Step 3: Explicit TOTP fill populates OTP input and fires input+change events
+                bool totpFilledSignal = false;
+                QObject::connect(credMgr, &Ravel::CredentialManager::autofillSucceeded, &connGuard,
+                    [&](int tid, QString const&, bool totpOnly) {
+                        if (tid == tabId && totpOnly)
+                            totpFilledSignal = true;
+                    });
+                credMgr->fillCredential(tabId, loginOrigin, QStringLiteral("1password"), QStringLiteral("verify-login-1"), true);
+                waitUntil([&]() { return totpFilledSignal; }, 3000);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                QJsonObject const afterTotp = evalJson(QStringLiteral(
+                    "JSON.stringify({ o: document.getElementById('otp').value, oIn: window.__ev.oIn, oCh: window.__ev.oCh })"));
+                QString const toastAfterTotp = actionToast->property("message").toString();
+                bool const totpOk = totpFilledSignal
+                    && afterTotp.value(QStringLiteral("o")).toString() == testTotp
+                    && afterTotp.value(QStringLiteral("oIn")).toInt() >= 1
+                    && afterTotp.value(QStringLiteral("oCh")).toInt() >= 1
+                    && toastAfterTotp == QStringLiteral("Filled one-time code for 127.0.0.1")
+                    && !toastAfterTotp.contains(testTotp);
+                reportStep(
+                    QStringLiteral("3.totp-fill"),
+                    totpOk,
+                    QStringLiteral("signal=%1 otpMatch=%2 toast=%3")
+                        .arg(totpFilledSignal ? "true" : "false")
+                        .arg(afterTotp.value(QStringLiteral("o")).toString() == testTotp ? "true" : "false")
+                        .arg(toastAfterTotp));
+
+                // Step 4: Navigation-race abort after navigating to another origin + plain non-localhost HTTP refusal
+                bool loadedOther = false;
+                if (webView) {
+                    webView->setUsesWaylandSubsurfaceForTesting(false);
+                    QObject::connect(webView, &Ravel::RavelWebViewItem::loadFinished, &connGuard, [&](QString const& u) {
+                        if (u.contains(QStringLiteral("/autofill-other")))
+                            loadedOther = true;
+                    });
+                    webView->loadUrl(otherUrl);
+                    waitUntil([&]() { return loadedOther && webView->title().contains(QStringLiteral("Other Origin Page")); }, 8000);
+                }
+                bool raceAborted = false;
+                QObject::connect(credMgr, &Ravel::CredentialManager::autofillAborted, &connGuard,
+                    [&](int tid, QString const&) {
+                        if (tid == tabId)
+                            raceAborted = true;
+                    });
+                credMgr->fillCredential(tabId, loginOrigin, QStringLiteral("1password"), QStringLiteral("verify-login-1"), false);
+                waitUntil([&]() { return raceAborted; }, 3000);
+                QJsonObject const otherFields = evalJson(QStringLiteral(
+                    "JSON.stringify({ u: document.getElementById('other-user').value, p: document.getElementById('other-pass').value })"));
+                bool const otherStillEmpty = otherFields.value(QStringLiteral("u")).toString().isEmpty()
+                    && otherFields.value(QStringLiteral("p")).toString().isEmpty();
+
+                bool const plainHttpRefused = !Ravel::CredentialMatcher::isOriginEligible(QStringLiteral("http://example.com/login"))
+                    && !Ravel::CredentialMatcher::isOriginEligible(QStringLiteral("file:///tmp/login.html"));
+                bool httpQueryEmpty = false;
+                QObject::connect(credMgr, &Ravel::CredentialManager::originQueryReady, &connGuard,
+                    [&](int tid, QString const& orig, QVariantList const& entries, QString const&) {
+                        if (tid == 9999)
+                            httpQueryEmpty = orig.isEmpty() && entries.isEmpty();
+                    });
+                credMgr->queryForOrigin(QStringLiteral("http://example.com/login"), 9999);
+                waitUntil([&]() { return httpQueryEmpty; }, 1000);
+
+                reportStep(
+                    QStringLiteral("4.navigation-race-and-http-refusal"),
+                    loadedOther && raceAborted && otherStillEmpty && plainHttpRefused && httpQueryEmpty,
+                    QStringLiteral("loadedOther=%1 aborted=%2 otherEmpty=%3 httpRefused=%4")
+                        .arg(loadedOther ? "true" : "false")
+                        .arg(raceAborted ? "true" : "false")
+                        .arg(otherStillEmpty ? "true" : "false")
+                        .arg((plainHttpRefused && httpQueryEmpty) ? "true" : "false"));
+
+                // Step 5: ZERO secret strings on disk (session.json, config.toml, site-prefs.json) or logs,
+                //         ZERO QML warnings, ZERO touches to real ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
+                tabMgr->setSessionPathForTesting(verifySandboxSessionPath);
+                tabMgr->saveSessionNow();
+                config->flushPendingWrites();
+                credMgr->clearTestingOverrides();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                bool secretOnDisk = false;
+                QDirIterator dirIt(verifyConfigSandboxDir->path(), QDir::Files, QDirIterator::Subdirectories);
+                while (dirIt.hasNext()) {
+                    QFile f(dirIt.next());
+                    if (f.open(QIODevice::ReadOnly)) {
+                        QByteArray const data = f.readAll();
+                        if (data.contains(testPass.toUtf8()) || data.contains(testTotp.toUtf8()))
+                            secretOnDisk = true;
+                    }
+                }
+                bool secretInLogs = false;
+                {
+                    QMutexLocker lock(&s_logMutex);
+                    for (QString const& line : s_capturedLogs) {
+                        if (line.contains(testPass) || line.contains(testTotp))
+                            secretInLogs = true;
+                    }
+                }
+                restoreMsgHandler();
+
+                QFileInfo const cfgAfter(realUserRavelConfigDir);
+                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
+                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
+                bool runtimeUntouched = true;
+                if (!realUserRavelRuntimeDir.isEmpty()) {
+                    QFileInfo const rtAfter(realUserRavelRuntimeDir);
+                    runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
+                        && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
+                }
+                bool const step5Ok = !secretOnDisk && !secretInLogs && qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
+                reportStep(
+                    QStringLiteral("5.zero-secrets-logs-warnings-isolation"),
+                    step5Ok,
+                    QStringLiteral("diskClean=%1 logsClean=%2 qmlWarnings=%3 cfgUntouched=%4 rtUntouched=%5")
+                        .arg(!secretOnDisk ? "true" : "false")
+                        .arg(!secretInLogs ? "true" : "false")
+                        .arg(qmlWarnings.size())
+                        .arg(cfgUntouched ? "true" : "false")
+                        .arg(runtimeUntouched ? "true" : "false"));
+
+                if (afFailures > 0) {
+                    std::cerr << "ravel-shell: verify-autofill FAILED (" << afFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-autofill OK (5/5 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
         exitCode = app.exec();
         verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
@@ -5001,7 +5395,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

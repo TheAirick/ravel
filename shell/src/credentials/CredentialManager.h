@@ -59,7 +59,7 @@ public:
         bool totpOnly,
         QString& detailOut)>;
 
-    explicit CredentialManager(QObject* parent = nullptr, bool autoRefreshProviders = true);
+    explicit CredentialManager(bool autoRefreshProviders, QObject* parent = nullptr);
     ~CredentialManager() override;
 
     static CredentialManager* instance();

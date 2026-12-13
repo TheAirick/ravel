@@ -116,6 +116,18 @@ QString extractCleanTotpDigits(QString const& raw)
 
 }
 
+QStringList CredentialBackends::systemPathDirs()
+{
+    QString const rawPath = QString::fromLocal8Bit(qgetenv("PATH"));
+    QStringList dirs;
+    for (QString const& entry : rawPath.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+        QString const trimmed = entry.trimmed();
+        if (!trimmed.isEmpty() && !dirs.contains(trimmed))
+            dirs.append(trimmed);
+    }
+    return dirs;
+}
+
 QString CredentialBackends::findExecutableInPathDirs(QString const& binaryName, QStringList const& pathDirs)
 {
     QString const trimmed = binaryName.trimmed();

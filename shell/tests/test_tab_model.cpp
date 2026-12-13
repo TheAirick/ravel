@@ -3534,6 +3534,7 @@ void test_rav33_internal_settings_tab_plumbing()
             && TabManager::internalPageForUrl(QStringLiteral("RAVEL://Settings/")) == QStringLiteral("settings")
             && TabManager::internalPageForUrl(QStringLiteral("ravel://settings#fallback")) == QStringLiteral("settings")
             && TabManager::internalSectionForUrl(QStringLiteral("ravel://settings#fallback")) == QStringLiteral("fallback")
+            && TabManager::internalSectionForUrl(QStringLiteral("ravel://settings#passwords")) == QStringLiteral("passwords")
             && TabManager::internalPageForUrl(QStringLiteral("about:settings")) == QStringLiteral("settings")
             && TabManager::internalPageForUrl(QStringLiteral("about:preferences")) == QStringLiteral("settings")
             && TabManager::internalPageForUrl(QStringLiteral("chrome://settings")) == QStringLiteral("settings"),

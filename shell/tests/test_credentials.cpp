@@ -422,7 +422,7 @@ void testCredentialManagerDetectionAndSecurityFlow()
         writeExecutable(fakeBin.filePath(QStringLiteral("pass")), "#!/bin/sh\nexit 0\n");
         writeExecutable(fakeBin.filePath(QStringLiteral("secret-tool")), "#!/bin/sh\nexit 0\n");
 
-        Ravel::CredentialManager mgr(nullptr, false);
+        Ravel::CredentialManager mgr(false);
         mgr.setSecretServiceAvailableForTesting(true);
         mgr.setSearchPathsForTesting({ fakeBin.path() });
         expect(waitUntil([&]() { return mgr.activeProviderId() == QStringLiteral("secret-service"); }),
@@ -458,7 +458,7 @@ void testCredentialManagerDetectionAndSecurityFlow()
         mock->passwords.insert(QStringLiteral("gh-1"), secretPw);
         mock->totps.insert(QStringLiteral("gh-1"), secretTotp);
 
-        Ravel::CredentialManager mgr(nullptr, false);
+        Ravel::CredentialManager mgr(false);
         mgr.setTestProviderForTesting(mock);
 
         // Plain HTTP internet origin must be refused without fetching index

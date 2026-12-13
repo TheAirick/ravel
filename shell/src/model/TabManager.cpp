@@ -5070,6 +5070,7 @@ QString TabManager::internalSectionForUrl(QString const& url)
     if (frag == QStringLiteral("appearance")
         || frag == QStringLiteral("tabs")
         || frag == QStringLiteral("media")
+        || frag == QStringLiteral("passwords")
         || frag == QStringLiteral("fallback")
         || frag == QStringLiteral("shortcuts")) {
         return frag;
@@ -5133,6 +5134,7 @@ int TabManager::openSettings(QString const& section, QString const& workspaceId)
     QString const validSection = (cleanSection == QStringLiteral("appearance")
                                      || cleanSection == QStringLiteral("tabs")
                                      || cleanSection == QStringLiteral("media")
+                                     || cleanSection == QStringLiteral("passwords")
                                      || cleanSection == QStringLiteral("fallback")
                                      || cleanSection == QStringLiteral("shortcuts"))
         ? cleanSection
@@ -5234,6 +5236,7 @@ void TabManager::setInternalPageSection(int tabId, QString const& section)
     QString const validSection = (clean == QStringLiteral("appearance")
                                      || clean == QStringLiteral("tabs")
                                      || clean == QStringLiteral("media")
+                                     || clean == QStringLiteral("passwords")
                                      || clean == QStringLiteral("fallback")
                                      || clean == QStringLiteral("shortcuts"))
         ? clean

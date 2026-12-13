@@ -271,6 +271,7 @@ foreach(_comp
     SettingsKeyCaps.qml
     SettingsMedia.qml
     SettingsPage.qml
+    SettingsPasswords.qml
     SettingsRail.qml
     SettingsRow.qml
     SettingsSaveStatus.qml
@@ -466,6 +467,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsKeyCaps.qml
         qml/components/SettingsMedia.qml
         qml/components/SettingsPage.qml
+        qml/components/SettingsPasswords.qml
         qml/components/SettingsRail.qml
         qml/components/SettingsRow.qml
         qml/components/SettingsSaveStatus.qml
@@ -1376,8 +1378,6 @@ add_executable(ravel-credentials-tests
     src/engine/GlassBridge.cpp
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
-    src/palette/LauncherDiscovery.h
-    src/palette/LauncherDiscovery.cpp
 )
 
 set_target_properties(ravel-credentials-tests PROPERTIES
@@ -1389,7 +1389,6 @@ target_include_directories(ravel-credentials-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
 )
 
 target_compile_options(ravel-credentials-tests PRIVATE

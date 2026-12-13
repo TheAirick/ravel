@@ -20,7 +20,7 @@ Rectangle {
 
     readonly property string effectiveSection: {
         var s = (section || "").trim().toLowerCase()
-        if (s === "appearance" || s === "tabs" || s === "media" || s === "fallback" || s === "shortcuts")
+        if (s === "appearance" || s === "tabs" || s === "media" || s === "passwords" || s === "fallback" || s === "shortcuts")
             return s
         return "appearance"
     }
@@ -47,6 +47,10 @@ Rectangle {
             title: qsTr("Media & Mini Ravel"),
             subtitle: qsTr("Video, music, and the small floating window.")
         },
+        "passwords": {
+            title: qsTr("Passwords & Autofill"),
+            subtitle: qsTr("Fill saved logins and verification codes straight from your Linux password manager.")
+        },
         "fallback": {
             title: qsTr("Fallback Browser"),
             subtitle: qsTr("For the odd site that doesn't work in Ravel yet. Ctrl+Shift+F opens the current page there.")
@@ -62,7 +66,7 @@ Rectangle {
     function selectCategory(nextId) {
         var clean = String(nextId || "").trim().toLowerCase()
         if (clean !== "appearance" && clean !== "tabs" && clean !== "media"
-            && clean !== "fallback" && clean !== "shortcuts") {
+            && clean !== "passwords" && clean !== "fallback" && clean !== "shortcuts") {
             return
         }
         if (activeCategory === clean)
@@ -355,6 +359,8 @@ Rectangle {
                                     return tabsLoader.item.implicitHeight
                                 if (settingsPage.activeCategory === "media" && mediaLoader.item)
                                     return mediaLoader.item.implicitHeight
+                                if (settingsPage.activeCategory === "passwords" && passwordsLoader.item)
+                                    return passwordsLoader.item.implicitHeight
                                 if (settingsPage.activeCategory === "fallback" && fallbackLoader.item)
                                     return fallbackLoader.item.implicitHeight
                                 if (settingsPage.activeCategory === "shortcuts" && shortcutsLoader.item)
@@ -368,6 +374,7 @@ Rectangle {
                             property bool appearanceVisited: false
                             property bool tabsVisited: false
                             property bool mediaVisited: false
+                            property bool passwordsVisited: false
                             property bool fallbackVisited: false
                             property bool shortcutsVisited: false
 
@@ -375,6 +382,7 @@ Rectangle {
                                 if (cat === "appearance") appearanceVisited = true
                                 else if (cat === "tabs") tabsVisited = true
                                 else if (cat === "media") mediaVisited = true
+                                else if (cat === "passwords") passwordsVisited = true
                                 else if (cat === "fallback") fallbackVisited = true
                                 else if (cat === "shortcuts") shortcutsVisited = true
                             }
@@ -425,6 +433,21 @@ Rectangle {
                                 sourceComponent: Component {
                                     SettingsMedia {
                                         objectName: "settingsCategory_media"
+                                        stacked: settingsPage.isNarrow
+                                        controlsEnabled: settingsPage.controlsEditable
+                                        clampContainer: settingsPage
+                                    }
+                                }
+                            }
+
+                            Loader {
+                                id: passwordsLoader
+                                width: parent.width
+                                active: categoryHost.passwordsVisited || settingsPage.activeCategory === "passwords"
+                                visible: settingsPage.activeCategory === "passwords"
+                                sourceComponent: Component {
+                                    SettingsPasswords {
+                                        objectName: "settingsCategory_passwords"
                                         stacked: settingsPage.isNarrow
                                         controlsEnabled: settingsPage.controlsEditable
                                         clampContainer: settingsPage

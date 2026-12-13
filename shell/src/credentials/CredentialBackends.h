@@ -29,6 +29,7 @@ public:
         qsizetype maxStdoutBytes = kMaxStdoutBytes);
 
     // Non-canonical PATH resolution (preserves NixOS /run/current-system/sw/bin symlinks).
+    static QStringList systemPathDirs();
     static QString findExecutableInPathDirs(QString const& binaryName, QStringList const& pathDirs);
 
     // ---- Pure parsers (unit-tested without touching real vaults/keyrings) ----

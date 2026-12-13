@@ -892,6 +892,7 @@ void test_hover_overlay_and_qml_policy()
                  "SettingsKeyCaps",
                  "SettingsMedia",
                  "SettingsPage",
+                 "SettingsPasswords",
                  "SettingsRail",
                  "SettingsRow",
                  "SettingsSaveStatus",
@@ -6584,6 +6585,70 @@ void test_hover_overlay_and_qml_policy()
                     if (scWin) {
                         scWin->close();
                         QCoreApplication::processEvents();
+                    }
+
+                    // RAV-9: Verify Settings -> Passwords & Autofill card renders, toggles cleanly, and fits narrow 280px mode
+                    {
+                        QQmlComponent pwHostComp(&engine);
+                        pwHostComp.setData(
+                            "import QtQuick\n"
+                            "import Ravel.Shell\n"
+                            "Window {\n"
+                            "    width: 960; height: 720; visible: true\n"
+                            "    SettingsPage {\n"
+                            "        objectName: 'pwSettingsPage'\n"
+                            "        anchors.fill: parent\n"
+                            "        section: 'passwords'\n"
+                            "        hostMode: 'tab'\n"
+                            "    }\n"
+                            "}\n",
+                            QUrl(QStringLiteral("qrc:/test_settings_passwords_card.qml")));
+                        QScopedPointer<QObject> pwWinObj(pwHostComp.create());
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        auto* pwWin = qobject_cast<QQuickWindow*>(pwWinObj.data());
+                        QQuickItem* pwRootItem = pwWin ? pwWin->contentItem() : nullptr;
+                        auto* pwCard = findQuickItem(pwRootItem, QStringLiteral("settingsCard_credentials"));
+                        auto* pwEnabled = findQuickItem(pwRootItem, QStringLiteral("settingsControl_credentials_enabled"));
+                        auto* pwProvider = findQuickItem(pwRootItem, QStringLiteral("settingsControl_credentials_provider"));
+                        auto* pwInline = findQuickItem(pwRootItem, QStringLiteral("settingsControl_credentials_inline_popup"));
+                        auto* pwTotp = findQuickItem(pwRootItem, QStringLiteral("settingsControl_credentials_fill_totp"));
+                        auto* pwRefresh = findQuickItem(pwRootItem, QStringLiteral("settingsButton_refreshCredentials"));
+                        check(pwCard != nullptr && pwEnabled != nullptr && pwProvider != nullptr
+                                && pwInline != nullptr && pwTotp != nullptr && pwRefresh != nullptr,
+                            "RAV-9: Settings Passwords page renders all credentials controls and Refresh button");
+
+                        QMetaObject::invokeMethod(pwProvider, "activate", Q_ARG(QVariant, QStringLiteral("1password")));
+                        QMetaObject::invokeMethod(pwInline, "activate", Q_ARG(QVariant, false));
+                        QMetaObject::invokeMethod(pwTotp, "activate", Q_ARG(QVariant, false));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(cfg->credentialsProvider() == QStringLiteral("1password")
+                                && !cfg->credentialsInlinePopup()
+                                && !cfg->credentialsFillTotp(),
+                            "RAV-9: Settings Passwords controls update RavelConfig cleanly");
+                        cfg->resetCategory(QStringLiteral("passwords"));
+
+                        // Narrow 280px floor: zero row overflow
+                        if (pwWin) {
+                            pwWin->resize(280, 640);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                            auto* pwPage = findQuickItem(pwRootItem, QStringLiteral("pwSettingsPage"));
+                            bool narrowOk = pwPage && pwPage->property("layoutMode").toString() == QStringLiteral("narrow");
+                            for (QString const& rName : {
+                                     QStringLiteral("settingsRow_credentials_enabled"),
+                                     QStringLiteral("settingsRow_credentials_provider"),
+                                     QStringLiteral("settingsRow_credentials_status"),
+                                     QStringLiteral("settingsRow_credentials_inline_popup"),
+                                     QStringLiteral("settingsRow_credentials_fill_totp") }) {
+                                if (auto* rItem = findQuickItem(pwPage, rName)) {
+                                    QPointF const tl = rItem->mapToItem(pwPage, QPointF(0, 0));
+                                    if (tl.x() < -1.0 || tl.x() + rItem->width() > pwPage->width() + 1.5)
+                                        narrowOk = false;
+                                }
+                            }
+                            check(narrowOk, "RAV-9: Settings Passwords fits narrow 280px floor with zero row overflow");
+                            pwWin->close();
+                            QCoreApplication::processEvents();
+                        }
                     }
 
                     actionsMgr->setActionsDirForTesting(cleanActionsDir.path(), false);

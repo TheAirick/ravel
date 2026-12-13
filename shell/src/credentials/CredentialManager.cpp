@@ -2,7 +2,6 @@
 
 #include "config/RavelConfig.h"
 #include "credentials/CredentialBackends.h"
-#include "palette/LauncherDiscovery.h"
 
 #include <QFileInfo>
 #include <QJSEngine>
@@ -35,7 +34,7 @@ QStringList const& autoPriorityOrder()
 
 }
 
-CredentialManager::CredentialManager(QObject* parent, bool autoRefreshProviders)
+CredentialManager::CredentialManager(bool autoRefreshProviders, QObject* parent)
     : QObject(parent)
 {
     if (auto* cfg = RavelConfig::instance()) {
@@ -66,7 +65,7 @@ CredentialManager::~CredentialManager()
 
 CredentialManager* CredentialManager::instance()
 {
-    static CredentialManager* s_instance = new CredentialManager(nullptr, true);
+    static CredentialManager* s_instance = new CredentialManager(true, nullptr);
     return s_instance;
 }
 
@@ -318,7 +317,7 @@ void CredentialManager::refreshProviders()
     quint64 const gen = ++m_providerGen;
     QStringList const pathDirs = m_searchPathsOverride.has_value()
         ? *m_searchPathsOverride
-        : LauncherDiscovery::systemPathDirs();
+        : CredentialBackends::systemPathDirs();
     std::optional<bool> const ssOverride = m_secretServiceAvailableOverride;
     QString const keepassDb = CredentialBackends::keepassxcDatabasePath();
     auto alive = m_alive;

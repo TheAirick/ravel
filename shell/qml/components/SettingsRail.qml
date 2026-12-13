@@ -16,6 +16,7 @@ Item {
         { id: "appearance", label: qsTr("Appearance & Glass"), shortLabel: qsTr("Appearance") },
         { id: "tabs",       label: qsTr("Tabs & Folders"),     shortLabel: qsTr("Tabs") },
         { id: "media",      label: qsTr("Media & Mini Ravel"), shortLabel: qsTr("Media") },
+        { id: "passwords",  label: qsTr("Passwords & Autofill"), shortLabel: qsTr("Passwords") },
         { id: "fallback",   label: qsTr("Fallback Browser"),   shortLabel: qsTr("Fallback") },
         { id: "shortcuts",  label: qsTr("Shortcuts"),          shortLabel: qsTr("Shortcuts") }
     ]
@@ -35,7 +36,8 @@ Item {
         name: kind === "appearance" ? "theme-system"
             : (kind === "tabs" ? "collapsed-tabs"
             : (kind === "media" ? "app-window-play"
-            : (kind === "fallback" ? "external-link" : "keyboard-shortcuts")))
+            : (kind === "passwords" ? "lightning-bolt"
+            : (kind === "fallback" ? "external-link" : "keyboard-shortcuts"))))
         color: Theme.iconSecondary
     }
 
