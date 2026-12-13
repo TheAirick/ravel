@@ -2069,10 +2069,16 @@ bool RavelWebViewItem::isViewportFullscreenForTesting() const
     return m_pageView && m_pageView->is_fullscreen() == Web::ViewportIsFullscreen::Yes;
 }
 
-void RavelWebViewItem::sendSyntheticClickForTesting(qreal logicalX, qreal logicalY)
+void RavelWebViewItem::sendSyntheticClickForTesting(
+    qreal logicalX,
+    qreal logicalY,
+    Qt::MouseButton button,
+    Qt::KeyboardModifiers modifiers)
 {
     if (!m_pageView)
         return;
+    auto const webButton = to_web_mouse_button(button);
+    auto const webModifiers = to_web_modifiers(modifiers);
     m_pageView->set_has_system_focus(true);
     double const dpr = m_pageView->device_pixel_ratio();
     Web::DevicePixelPoint const pos {
@@ -2085,7 +2091,7 @@ void RavelWebViewItem::sendSyntheticClickForTesting(qreal logicalX, qreal logica
         pos,
         Web::UIEvents::MouseButton::None,
         Web::UIEvents::MouseButton::None,
-        Web::UIEvents::KeyModifier::Mod_None,
+        webModifiers,
         0,
         0,
         0,
@@ -2099,9 +2105,9 @@ void RavelWebViewItem::sendSyntheticClickForTesting(qreal logicalX, qreal logica
         Web::MouseEvent::Type::MouseDown,
         pos,
         pos,
-        Web::UIEvents::MouseButton::Primary,
-        Web::UIEvents::MouseButton::Primary,
-        Web::UIEvents::KeyModifier::Mod_None,
+        webButton,
+        webButton,
+        webModifiers,
         0,
         0,
         0,
@@ -2115,9 +2121,9 @@ void RavelWebViewItem::sendSyntheticClickForTesting(qreal logicalX, qreal logica
         Web::MouseEvent::Type::MouseUp,
         pos,
         pos,
-        Web::UIEvents::MouseButton::Primary,
+        webButton,
         Web::UIEvents::MouseButton::None,
-        Web::UIEvents::KeyModifier::Mod_None,
+        webModifiers,
         0,
         0,
         0,

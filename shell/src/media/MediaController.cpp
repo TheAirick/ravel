@@ -773,6 +773,8 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     if (static_cast<quint64>(obj.value(QStringLiteral("__ravelMediaProbe")).toDouble(0)) != probeSeq) {
         if (needReprobe)
             probeTab(tabId, openPipIfVideoFound, false);
+        else
+            cancelPendingAutoPip(tabId);
         return;
     }
 

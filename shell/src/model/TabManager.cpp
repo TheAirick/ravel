@@ -877,24 +877,94 @@ void TabManager::requestOpenInPeek(QString const& url, bool focusUrl)
     emit openInPeekRequested(url, focusUrl);
 }
 
-int TabManager::computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QString& outWorkspaceId) const
+int TabManager::computeSpawnInsertIndex(
+    int sourceTabId,
+    QString& outGroupId,
+    bool& outIsPinned,
+    QString& outWorkspaceId) const
 {
     outGroupId.clear();
+    outIsPinned = false;
     outWorkspaceId = m_currentWorkspaceId;
 
+    auto const* cfg = RavelConfig::instance();
+    QString const linkPos = cfg ? cfg->linkOpenPosition() : QStringLiteral("below-active");
+    bool const inheritFolder = cfg ? cfg->inheritFolder() : true;
+
+    auto findTodayStart = [&]() -> int {
+        int idx = 0;
+        while (idx < m_tabs.size() && (m_tabs.at(idx).isPinned || m_tabs.at(idx).isEssential))
+            ++idx;
+        return idx;
+    };
+
     int const sourceIdx = findIndexById(sourceTabId);
-    if (sourceIdx < 0)
+    if (sourceIdx < 0) {
+        if (linkPos == QStringLiteral("top"))
+            return findTodayStart();
         return static_cast<int>(m_tabs.size());
+    }
 
     TabEntry const& source = m_tabs.at(sourceIdx);
     outWorkspaceId = source.isEssential ? m_currentWorkspaceId : source.workspaceId;
 
-    // Spec §4.2: if the source is Pinned or Essential, new tabs go to the top of Today
-    // and do NOT inherit a pinned folder. Preserve Firefox reading order (A, B, C).
-    if (source.isPinned || source.isEssential) {
-        int insertAt = 0;
-        while (insertAt < m_tabs.size() && (m_tabs.at(insertAt).isPinned || m_tabs.at(insertAt).isEssential))
+    // RAV-6: When inherit_folder is enabled and the source tab lives inside a folder/Tab Group
+    // (whether a Pinned folder like "Media" OR an unpinned Today folder), open the new tab
+    // inside that exact folder inheriting its groupId and pinned state.
+    if (inheritFolder && !source.groupId.isEmpty() && !source.isEssential) {
+        auto const* group = groupById(source.groupId);
+        outGroupId = source.groupId;
+        outIsPinned = group ? group->isPinned : source.isPinned;
+
+        auto inSameFolder = [&](TabEntry const& t) {
+            return !t.isEssential
+                && t.isPinned == outIsPinned
+                && t.groupId == outGroupId
+                && t.workspaceId == outWorkspaceId;
+        };
+
+        if (linkPos == QStringLiteral("top")) {
+            for (int i = 0; i < m_tabs.size(); ++i) {
+                if (inSameFolder(m_tabs.at(i)))
+                    return i;
+            }
+            return sourceIdx;
+        }
+
+        if (linkPos == QStringLiteral("bottom")) {
+            int lastInFolder = sourceIdx;
+            for (int i = 0; i < m_tabs.size(); ++i) {
+                if (inSameFolder(m_tabs.at(i)))
+                    lastInFolder = i;
+            }
+            return lastInFolder + 1;
+        }
+
+        // Default "below-active": directly underneath the source tab inside the folder,
+        // preserving A/B/C reading order across consecutive middle-clicks from the same source.
+        int insertAt = sourceIdx + 1;
+        while (insertAt < m_tabs.size()
+               && inSameFolder(m_tabs.at(insertAt))
+               && m_tabs.at(insertAt).spawnedFromTabId == sourceTabId) {
             ++insertAt;
+        }
+        return insertAt;
+    }
+
+    // Non-folder-inheriting spawn -> opens in Today honoring link_open_position.
+    outGroupId.clear();
+    outIsPinned = false;
+    int const todayStart = findTodayStart();
+
+    if (linkPos == QStringLiteral("bottom"))
+        return static_cast<int>(m_tabs.size());
+
+    if (linkPos == QStringLiteral("top"))
+        return todayStart;
+
+    // "below-active" for top-level Pinned/Essential -> top of Today preserving A/B/C chain order.
+    if (source.isPinned || source.isEssential) {
+        int insertAt = todayStart;
         while (insertAt < m_tabs.size()
                && !m_tabs.at(insertAt).isPinned
                && !m_tabs.at(insertAt).isEssential
@@ -905,15 +975,13 @@ int TabManager::computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QS
         return insertAt;
     }
 
-    // Inherit the source's Today Tab Group and append after any existing tabs already
-    // spawned directly from this source (Firefox-style reading order).
-    outGroupId = source.groupId;
+    // "below-active" for a Today tab (top-level, or inside a folder with inherit_folder = false).
     int insertAt = sourceIdx + 1;
     while (insertAt < m_tabs.size()
            && m_tabs.at(insertAt).spawnedFromTabId == sourceTabId
            && !m_tabs.at(insertAt).isPinned
            && !m_tabs.at(insertAt).isEssential
-           && m_tabs.at(insertAt).groupId == source.groupId) {
+           && m_tabs.at(insertAt).groupId.isEmpty()) {
         ++insertAt;
     }
     return insertAt;
@@ -922,8 +990,9 @@ int TabManager::computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QS
 int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceTabId, bool skipStartPage)
 {
     QString groupId;
+    bool isPinned = false;
     QString workspaceId;
-    int const insertIdx = computeSpawnInsertIndex(sourceTabId, groupId, workspaceId);
+    int const insertIdx = computeSpawnInsertIndex(sourceTabId, groupId, isPinned, workspaceId);
 
     int spawnedFrom = -1;
     if (sourceTabId > 0 && tabById(sourceTabId) != nullptr)
@@ -934,7 +1003,7 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     opts.activate = activate;
     opts.insertIndex = insertIdx;
     opts.skipStartPage = skipStartPage;
-    opts.isPinned = false;
+    opts.isPinned = isPinned;
     opts.isEssential = false;
     opts.groupId = groupId;
     opts.workspaceId = workspaceId;

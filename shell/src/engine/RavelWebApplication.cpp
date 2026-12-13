@@ -193,6 +193,21 @@ void RavelWebApplication::open_url_in_new_window(URL::URL const& url, WebView::I
         m_active_view->load_from_browser_ui(url);
 }
 
+void RavelWebApplication::open_navigation_in_new_tab(
+    Web::HTML::PreparedNavigationDescriptor navigation,
+    Web::HTML::ActivateTab activate_tab,
+    WebView::ViewImplementation const* source_view) const
+{
+    open_url_in_new_tab(navigation.url, activate_tab, source_view);
+}
+
+void RavelWebApplication::open_navigation_in_new_window(
+    Web::HTML::PreparedNavigationDescriptor navigation,
+    WebView::IsPrivate is_private)
+{
+    open_url_in_new_window(navigation.url, is_private);
+}
+
 bool RavelWebApplication::supports_clipboard_type(ClipboardType type) const
 {
     if (!QGuiApplication::instance())

@@ -106,7 +106,11 @@ public:
     Q_INVOKABLE void exitHtmlFullscreen();
     Q_INVOKABLE void setHtmlFullscreenForTesting(bool fullscreen);
     bool isViewportFullscreenForTesting() const;
-    void sendSyntheticClickForTesting(qreal logicalX, qreal logicalY);
+    void sendSyntheticClickForTesting(
+        qreal logicalX,
+        qreal logicalY,
+        Qt::MouseButton button = Qt::LeftButton,
+        Qt::KeyboardModifiers modifiers = Qt::NoModifier);
     void updateCursorFromLadybirdForTesting(int standardCursor);
     void simulatePointerIdleForTesting();
     int hoverEnterCountForTesting() const { return m_hoverEnterCountForTesting; }

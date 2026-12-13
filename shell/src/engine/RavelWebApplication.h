@@ -64,6 +64,8 @@ private:
     Web::CSS::PreferredColorScheme interface_color_scheme() const override { return m_preferred_color_scheme; }
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
     void open_url_in_new_window(URL::URL const&, WebView::IsPrivate) override;
+    void open_navigation_in_new_tab(Web::HTML::PreparedNavigationDescriptor, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
+    void open_navigation_in_new_window(Web::HTML::PreparedNavigationDescriptor, WebView::IsPrivate) override;
 
     bool supports_clipboard_type(ClipboardType) const override;
     Utf16String clipboard_text(ClipboardType = ClipboardType::Text) const override;

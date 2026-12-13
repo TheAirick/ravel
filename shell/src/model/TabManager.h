@@ -454,7 +454,11 @@ private:
     void exitTabHtmlFullscreen(int tabId);
     void syncTabFromWebView(int tabId, RavelWebViewItem* view);
     void emitRowDataChanged(int row, QList<int> const& roles);
-    int computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QString& outWorkspaceId) const;
+    int computeSpawnInsertIndex(
+        int sourceTabId,
+        QString& outGroupId,
+        bool& outIsPinned,
+        QString& outWorkspaceId) const;
     void removeTabFromStackInternal(int tabId, bool insertBesideInEssentials);
     void removeTabFromSplitInternal(int tabId);
     void wakeSplitGroupPanes(QString const& splitGroupId);

@@ -99,54 +99,110 @@ void test_tab_creation_switching_and_closing()
 
 void test_middle_click_smart_placement()
 {
-    Ravel::TabManager manager;
-    int const pinned = manager.createTab(QStringLiteral("https://mail.example.com"), true);
-    manager.setTabPinned(pinned, true);
-    manager.setTabGroup(pinned, QStringLiteral("pinned-mail"));
+    auto* cfg = Ravel::RavelConfig::instance();
+    cfg->loadFromTomlStrings(QStringLiteral(
+        "[tabs]\nlink_open_position = \"below-active\"\ninherit_folder = true\n"));
 
-    int const a = manager.createTab(QStringLiteral("https://news.ycombinator.com"), true);
-    manager.setTabGroup(a, QStringLiteral("today-research"));
+    Ravel::TabManager manager;
+    QString const mediaFolder = manager.createGroup(QStringLiteral("Media"), /*isPinned=*/true);
+    int const youtube = manager.createTabInGroup(mediaFolder, QStringLiteral("https://youtube.com"), true);
+    int const spotify = manager.createTabInGroup(mediaFolder, QStringLiteral("https://spotify.com"), false);
+    int const pinnedStandalone = manager.createTab(QStringLiteral("https://mail.example.com"), false);
+    manager.setTabPinned(pinnedStandalone, true);
+
+    QString const researchFolder = manager.createGroup(QStringLiteral("Research"), /*isPinned=*/false);
+    int const a = manager.createTabInGroup(researchFolder, QStringLiteral("https://news.ycombinator.com"), true);
     int const d = manager.createTab(QStringLiteral("https://tail.example.com"), false);
 
-    // Three background middle-clicks from tab A should insert in Firefox reading order:
-    // pinned, A, B, C, E, D — all inheriting A's groupId and staying in background.
+    // 1. Middle-clicking 3 videos from YouTube inside the Pinned "Media" folder opens directly
+    // underneath YouTube inside "Media" in A/B/C reading order and inherits pinned + groupId!
+    int const vid1 = manager.openUrlFromSource(QStringLiteral("https://youtube.com/watch?v=1"), false, youtube);
+    int const vid2 = manager.openUrlFromSource(QStringLiteral("https://youtube.com/watch?v=2"), false, youtube);
+    int const vid3 = manager.openUrlFromSource(QStringLiteral("https://youtube.com/watch?v=3"), false, youtube);
+    check(manager.indexOfTab(youtube) == 0
+            && manager.indexOfTab(vid1) == 1
+            && manager.indexOfTab(vid2) == 2
+            && manager.indexOfTab(vid3) == 3
+            && manager.indexOfTab(spotify) == 4,
+        "RAV-6: middle-click chain from YouTube in Pinned Media folder opens directly underneath in A/B/C order");
+    auto const* tVid1 = manager.tabById(vid1);
+    auto const* tVid3 = manager.tabById(vid3);
+    check(tVid1 && tVid1->groupId == mediaFolder && tVid1->isPinned
+            && tVid3 && tVid3->groupId == mediaFolder && tVid3->isPinned,
+        "RAV-6: spawned tabs inside Pinned Media folder inherit groupId and isPinned");
+
+    // 2. Three background middle-clicks from tab A in a Today folder insert directly below A
+    // in A/B/C reading order, inheriting A's Today folder and staying in background.
     int const b = manager.openUrlFromSource(QStringLiteral("https://b.example.com"), false, a);
     int const c = manager.openUrlFromSource(QStringLiteral("https://c.example.com"), false, a);
     int const e = manager.openUrlFromSource(QStringLiteral("https://e.example.com"), false, a);
 
     check(manager.activeTabId() == a, "background middle-click leaves source tab active");
-    check(manager.indexOfTab(pinned) == 0
-            && manager.indexOfTab(a) == 1
-            && manager.indexOfTab(b) == 2
-            && manager.indexOfTab(c) == 3
-            && manager.indexOfTab(e) == 4
-            && manager.indexOfTab(d) == 5,
+    int const idxA = manager.indexOfTab(a);
+    check(manager.indexOfTab(b) == idxA + 1
+            && manager.indexOfTab(c) == idxA + 2
+            && manager.indexOfTab(e) == idxA + 3
+            && manager.indexOfTab(d) == idxA + 4,
         "middle-click spawns tabs directly below source in reading order");
 
     auto const* tabB = manager.tabById(b);
     auto const* tabC = manager.tabById(c);
-    check(tabB && tabB->groupId == QStringLiteral("today-research")
-            && tabC && tabC->groupId == QStringLiteral("today-research"),
+    check(tabB && tabB->groupId == researchFolder && !tabB->isPinned
+            && tabC && tabC->groupId == researchFolder && !tabC->isPinned,
         "middle-click spawned tabs inherit source Today group");
 
-    // Middle-click from a Pinned tab goes to top of Today (right after pinned tabs),
-    // does NOT inherit the pinned folder, and preserves Firefox reading order (A, B, C)
-    // across consecutive spawns from the same Pinned tab.
-    int const fromPinned1 = manager.openUrlFromSource(QStringLiteral("https://doc1.example.com"), false, pinned);
-    int const fromPinned2 = manager.openUrlFromSource(QStringLiteral("https://doc2.example.com"), false, pinned);
-    int const fromPinned3 = manager.openUrlFromSource(QStringLiteral("https://doc3.example.com"), false, pinned);
-    check(manager.indexOfTab(fromPinned1) == 1
-            && manager.indexOfTab(fromPinned2) == 2
-            && manager.indexOfTab(fromPinned3) == 3
-            && manager.indexOfTab(a) == 4,
-        "middle-click chain from pinned tab inserts at top of Today in A, B, C reading order");
+    // 3. Middle-click from a standalone Pinned tab (no folder) goes to top of Today
+    // in A/B/C reading order and does not inherit isPinned.
+    int const fromPinned1 = manager.openUrlFromSource(QStringLiteral("https://doc1.example.com"), false, pinnedStandalone);
+    int const fromPinned2 = manager.openUrlFromSource(QStringLiteral("https://doc2.example.com"), false, pinnedStandalone);
+    int const fromPinned3 = manager.openUrlFromSource(QStringLiteral("https://doc3.example.com"), false, pinnedStandalone);
+    int const idxFirstToday = manager.indexOfTab(fromPinned1);
+    check(manager.indexOfTab(fromPinned2) == idxFirstToday + 1
+            && manager.indexOfTab(fromPinned3) == idxFirstToday + 2
+            && manager.indexOfTab(a) == idxFirstToday + 3,
+        "middle-click chain from standalone pinned tab inserts at top of Today in A/B/C reading order");
     auto const* tabFromPinned1 = manager.tabById(fromPinned1);
     auto const* tabFromPinned3 = manager.tabById(fromPinned3);
     check(tabFromPinned1 && tabFromPinned1->groupId.isEmpty() && !tabFromPinned1->isPinned
             && tabFromPinned3 && tabFromPinned3->groupId.isEmpty() && !tabFromPinned3->isPinned,
-        "middle-click from pinned tab does not inherit pinned group or pinned flag");
+        "middle-click from standalone pinned tab opens in Today without pinned flag");
 
-    // Verify background spawn signal fires for activate=false and NOT for activate=true.
+    // 4. link_open_position = "bottom" inside Media folder appends at the bottom of Media folder,
+    // and top-level spawns append at the bottom of Today.
+    cfg->setLinkOpenPosition(QStringLiteral("bottom"));
+    int const mediaBottom = manager.openUrlFromSource(QStringLiteral("https://youtube.com/watch?v=bottom"), false, youtube);
+    auto const* tMediaBottom = manager.tabById(mediaBottom);
+    check(tMediaBottom && tMediaBottom->groupId == mediaFolder && tMediaBottom->isPinned
+            && manager.indexOfTab(mediaBottom) == manager.indexOfTab(spotify) + 1,
+        "RAV-6: link_open_position=bottom appends to bottom of inherited folder");
+    int const todayBottom = manager.openUrlFromSource(QStringLiteral("https://bottom-today.example.com"), false, pinnedStandalone);
+    check(manager.indexOfTab(todayBottom) == manager.rowCount() - 1,
+        "RAV-6: link_open_position=bottom appends standalone spawn to bottom of Today");
+
+    // 5. link_open_position = "top" inside Media folder inserts at the top of Media folder,
+    // and top-level spawns insert at the top of Today.
+    cfg->setLinkOpenPosition(QStringLiteral("top"));
+    int const mediaTop = manager.openUrlFromSource(QStringLiteral("https://youtube.com/watch?v=top"), false, spotify);
+    auto const* tMediaTop = manager.tabById(mediaTop);
+    check(tMediaTop && tMediaTop->groupId == mediaFolder && tMediaTop->isPinned
+            && manager.indexOfTab(mediaTop) == 0,
+        "RAV-6: link_open_position=top inserts at top of inherited folder");
+    int const todayTop = manager.openUrlFromSource(QStringLiteral("https://top-today.example.com"), false, pinnedStandalone);
+    auto const* tTodayTop = manager.tabById(todayTop);
+    check(tTodayTop && !tTodayTop->isPinned && tTodayTop->groupId.isEmpty()
+            && manager.indexOfTab(todayTop) == manager.indexOfTab(fromPinned1) - 1,
+        "RAV-6: link_open_position=top inserts standalone spawn at top of Today");
+
+    // 6. inherit_folder = false forces spawns from inside Media folder out into Today (unpinned, no groupId).
+    cfg->setLinkOpenPosition(QStringLiteral("below-active"));
+    cfg->setInheritFolder(false);
+    int const noInherit = manager.openUrlFromSource(QStringLiteral("https://youtube.com/watch?v=escape"), false, youtube);
+    auto const* tNoInherit = manager.tabById(noInherit);
+    check(tNoInherit && tNoInherit->groupId.isEmpty() && !tNoInherit->isPinned,
+        "RAV-6: inherit_folder=false opens link from pinned folder in Today without inheriting folder or pinned flag");
+
+    // Restore defaults and verify background spawn signal fires only for activate=false.
+    cfg->setInheritFolder(true);
     QVector<int> spawnedSignals;
     QObject::connect(&manager, &Ravel::TabManager::tabSpawnedInBackground, &manager, [&](int id) {
         spawnedSignals.append(id);
