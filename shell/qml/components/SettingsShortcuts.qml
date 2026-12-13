@@ -88,6 +88,8 @@ Column {
         onTriggered: shortcutsRoot.copiedCommandFeedback = false
     }
 
+    Component.onCompleted: PaletteProvider.refreshLaunchers()
+
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupGap
 
@@ -188,7 +190,19 @@ Column {
                     width: parent.width
                     text: shortcutsRoot.effectiveProvider === "none"
                         ? qsTr("Command palette is off. Pick Built-in or a desktop launcher above to turn it back on.")
-                        : qsTr("Ready \u2014 press %1 anywhere to search tabs, Spaces, and actions.").arg(RavelConfig.paletteShortcut)
+                        : qsTr("Ready \u2014 press %1 in Ravel to search tabs, Spaces, and actions.").arg(RavelConfig.paletteShortcut)
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall + 1
+                    font.hintingPreference: Font.PreferNoHinting
+                    wrapMode: Text.WordWrap
+                }
+
+                Text {
+                    objectName: "settingsText_paletteDisabledHint"
+                    visible: shortcutsRoot.isExternalActive && !RavelConfig.paletteEnabled
+                    width: parent.width
+                    text: qsTr("Turn on Allow Desktop Launcher Search above for this launcher to connect.")
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall + 1
@@ -197,7 +211,7 @@ Column {
                 }
 
                 RowLayout {
-                    visible: shortcutsRoot.isExternalActive && shortcutsRoot.activeCommand.length > 0
+                    visible: shortcutsRoot.isExternalActive && RavelConfig.paletteEnabled && shortcutsRoot.activeCommand.length > 0
                     width: parent.width
                     spacing: 8
 

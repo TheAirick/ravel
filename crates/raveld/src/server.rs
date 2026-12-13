@@ -236,11 +236,24 @@ fn stat_config_file(path: &Path) -> ConfigFileStamp {
     }
 }
 
+/// Controls how `raveld` locates the live `ravel-shell` Palette Provider socket (`palette.sock`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum PaletteSocketTarget {
+    /// Resolve `$RAVEL_PALETTE_SOCKET` or `$XDG_RUNTIME_DIR/ravel/palette.sock` dynamically.
+    #[default]
+    Auto,
+    /// Never forward to an external `palette.sock` (always use `raveld`'s own fallback state).
+    Disabled,
+    /// Forward strictly to this explicit Unix socket path (used for isolated testing / custom setups).
+    Custom(PathBuf),
+}
+
 struct DaemonState {
     config: RwLock<RavelConfig>,
     config_path: Option<PathBuf>,
     cli_enable_automation: bool,
     socket_path: PathBuf,
+    palette_socket_target: PaletteSocketTarget,
     daemon_pid: u32,
     engine: Arc<dyn EngineBridge>,
     tabs: Mutex<TabRegistry>,
@@ -588,7 +601,11 @@ impl DaemonState {
     }
 
     fn forward_to_live_palette_socket(&self, req: &RequestEnvelope) -> Option<ResponseEnvelope> {
-        let palette_path = resolve_palette_socket_path().ok()?;
+        let palette_path = match &self.palette_socket_target {
+            PaletteSocketTarget::Disabled => return None,
+            PaletteSocketTarget::Custom(path) => path.clone(),
+            PaletteSocketTarget::Auto => resolve_palette_socket_path().ok()?,
+        };
         if verify_socket_file(&palette_path).is_err() {
             return None;
         }
@@ -946,6 +963,27 @@ impl DaemonServer {
         engine: Arc<dyn EngineBridge>,
         install_signals: bool,
     ) -> Result<Self, ServerError> {
+        Self::bind_with_palette_target(
+            socket_path,
+            config,
+            config_path,
+            cli_enable_automation,
+            PaletteSocketTarget::Auto,
+            engine,
+            install_signals,
+        )
+    }
+
+    /// Binds `$XDG_RUNTIME_DIR/ravel/socket` with explicit control over palette socket forwarding.
+    pub fn bind_with_palette_target(
+        socket_path: PathBuf,
+        config: RavelConfig,
+        config_path: Option<PathBuf>,
+        cli_enable_automation: bool,
+        palette_socket_target: PaletteSocketTarget,
+        engine: Arc<dyn EngineBridge>,
+        install_signals: bool,
+    ) -> Result<Self, ServerError> {
         let (read_fd, write_fd) = create_nonblocking_pipe()?;
         let write_raw = write_fd.as_raw_fd();
         let shutdown_handle = ShutdownHandle {
@@ -971,6 +1009,7 @@ impl DaemonServer {
             config_path,
             cli_enable_automation,
             socket_path,
+            palette_socket_target,
             daemon_pid: std::process::id(),
             engine,
             tabs: Mutex::new(TabRegistry::new()),

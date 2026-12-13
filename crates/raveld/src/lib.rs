@@ -689,6 +689,8 @@ mod tests {
 
     #[test]
     fn palette_ipc_works_without_automation_and_respects_palette_enabled() {
+        use crate::server::PaletteSocketTarget;
+
         let dir = tempfile::tempdir().expect("tempdir");
         let socket_path = dir.path().join("ravel").join("socket");
 
@@ -696,11 +698,13 @@ mod tests {
         cfg.automation.enabled = false;
         cfg.palette.enabled = true;
 
-        let server = DaemonServer::bind_with_config_watch(
+        // Explicitly disable live palette forwarding so this unit test never touches a running browser.
+        let server = DaemonServer::bind_with_palette_target(
             socket_path.clone(),
             cfg,
             None,
             false,
+            PaletteSocketTarget::Disabled,
             Arc::new(FakeEngine),
             false,
         )
@@ -769,11 +773,12 @@ mod tests {
         // Now verify palette.enabled = false returns PaletteDisabled.
         let mut disabled_cfg = RavelConfig::default();
         disabled_cfg.palette.enabled = false;
-        let server2 = DaemonServer::bind_with_config_watch(
+        let server2 = DaemonServer::bind_with_palette_target(
             socket_path.clone(),
             disabled_cfg,
             None,
             false,
+            PaletteSocketTarget::Disabled,
             Arc::new(FakeEngine),
             false,
         )
@@ -795,5 +800,153 @@ mod tests {
 
         shutdown2.trigger();
         handle2.join().expect("join server2");
+    }
+
+    #[test]
+    fn palette_ipc_forwards_to_custom_temp_socket_and_falls_back_when_missing() {
+        use crate::server::PaletteSocketTarget;
+        use ravel_ipc::{PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let daemon_sock = dir.path().join("ravel").join("socket");
+        let mock_palette_dir = dir.path().join("mock-palette");
+        fs::create_dir_all(&mock_palette_dir).expect("mkdir mock palette");
+        fs::set_permissions(&mock_palette_dir, fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700");
+        let mock_palette_sock = mock_palette_dir.join("palette.sock");
+
+        // Start a mock 0600 temp palette socket returning a sentinel tab item & exec reply.
+        let mock_listener = UnixListener::bind(&mock_palette_sock).expect("bind mock palette.sock");
+        fs::set_permissions(&mock_palette_sock, fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+        let mock_thread = thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = mock_listener.accept().expect("accept forwarded request");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
+                let mut writer = BufWriter::new(stream);
+                let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
+                    .expect("read req")
+                    .expect("non-empty req");
+                let req: RequestEnvelope = serde_json::from_str(&line).expect("parse req");
+                let resp = match req.command {
+                    Command::PaletteList(_) => ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::PaletteItems {
+                            items: vec![PaletteItem {
+                                id: "tab:99".to_owned(),
+                                kind: PaletteItemKind::Tab,
+                                title: "Forwarded Live Tab".to_owned(),
+                                subtitle: "live.example".to_owned(),
+                                workspace: "LiveSpace".to_owned(),
+                                workspace_accent: "#9ECE6A".to_owned(),
+                                favicon: String::new(),
+                                shortcut: String::new(),
+                                badges: vec!["Active".to_owned()],
+                                score: 1000,
+                            }],
+                        },
+                    ),
+                    Command::PaletteExec(exec) => ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::PaletteExecuted {
+                            item_id: exec.item_id,
+                            ok: true,
+                            action: "activate_tab".to_owned(),
+                            message: "Forwarded exec OK".to_owned(),
+                        },
+                    ),
+                    _ => ResponseEnvelope::error(
+                        req.id,
+                        ravel_ipc::ErrorCode::InvalidRequest,
+                        "unexpected",
+                    ),
+                };
+                write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write resp");
+            }
+        });
+
+        let mut cfg = RavelConfig::default();
+        cfg.automation.enabled = false;
+        cfg.palette.enabled = true;
+
+        let server = DaemonServer::bind_with_palette_target(
+            daemon_sock.clone(),
+            cfg,
+            None,
+            false,
+            PaletteSocketTarget::Custom(mock_palette_sock.clone()),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind daemon with custom palette target");
+        let shutdown = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("server run"));
+
+        // 1. Live temp palette socket present -> forwarded cleanly.
+        let list_resp = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(1, Command::PaletteList(PaletteListRequest::default())),
+        );
+        match list_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::PaletteItems { items },
+            } => {
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0].id, "tab:99");
+                assert_eq!(items[0].title, "Forwarded Live Tab");
+            }
+            other => panic!("expected forwarded PaletteItems, got: {other:?}"),
+        }
+
+        let exec_resp = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                2,
+                Command::PaletteExec(PaletteExecRequest {
+                    item_id: "tab:99".to_owned(),
+                }),
+            ),
+        );
+        match exec_resp.result {
+            ResponseResult::Ok {
+                payload:
+                    ResponsePayload::PaletteExecuted {
+                        ok: true, message, ..
+                    },
+            } => {
+                assert_eq!(message, "Forwarded exec OK");
+            }
+            other => panic!("expected forwarded PaletteExecuted, got: {other:?}"),
+        }
+
+        mock_thread.join().expect("join mock palette thread");
+        let _ = fs::remove_file(&mock_palette_sock);
+
+        // 2. Custom temp palette socket removed -> deterministic fallback to daemon state!
+        let fallback_resp = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                3,
+                Command::PaletteList(PaletteListRequest {
+                    query: "settings".to_owned(),
+                    kind: "actions".to_owned(),
+                    limit: 10,
+                }),
+            ),
+        );
+        match fallback_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::PaletteItems { items },
+            } => {
+                assert!(
+                    items.iter().any(|i| i.id == "action:settings"),
+                    "expected daemon fallback action:settings once custom socket is missing"
+                );
+            }
+            other => panic!("expected daemon fallback PaletteItems, got: {other:?}"),
+        }
+
+        shutdown.trigger();
+        handle.join().expect("join server");
     }
 }

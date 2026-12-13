@@ -380,6 +380,21 @@ void testPaletteServerSecurityPermissionsAndSub10msLatency()
     expect(server.startListening(sockPath, &err),
         QStringLiteral("recovers stale socket cleanly: %1").arg(err));
 
+    // 3b. Live-peer refusal: a second PaletteServer on the same socket path refuses cleanly
+    // without unlinking or clobbering the active listener!
+    {
+        PaletteServer secondServer;
+        secondServer.setProvider(&provider);
+        secondServer.setConfig(&cfg);
+        QString err2;
+        bool alreadyRunning = false;
+        expect(!secondServer.startListening(sockPath, &err2, &alreadyRunning),
+            QStringLiteral("second PaletteServer refuses active socket path"));
+        expect(alreadyRunning, QStringLiteral("second PaletteServer reports alreadyRunning=true"));
+        expect(server.isListening() && QFileInfo::exists(sockPath),
+            QStringLiteral("first PaletteServer socket remains intact after live-peer refusal"));
+    }
+
     // 4. 25 consecutive palette_list queries + exec + security error checks from worker thread.
     std::atomic<bool> workerDone { false };
     bool workerOk = true;
@@ -467,6 +482,21 @@ void testPaletteServerSecurityPermissionsAndSub10msLatency()
             if (!sentBadExec || resB.value(QStringLiteral("status")).toString() != QStringLiteral("error")) {
                 workerOk = false;
                 workerDiag = QStringLiteral("expected error for disallowed action, got: %1").arg(QString::fromUtf8(resp));
+            }
+        }
+        // Oversized (> 64 KiB) frame must be rejected cleanly with frame_too_large.
+        if (workerOk) {
+            QByteArray hugePayload = R"({"version":1,"id":6,"command":{"type":"palette_list","query":")";
+            hugePayload.append(QByteArray(70 * 1024, 'x'));
+            hugePayload.append(R"("}})");
+            QByteArray resp;
+            bool const sentHuge = PaletteServer::sendRawRequest(sockPath, hugePayload, resp, nullptr, 2000);
+            QJsonObject const resH = QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject();
+            if (!sentHuge
+                || resH.value(QStringLiteral("status")).toString() != QStringLiteral("error")
+                || resH.value(QStringLiteral("code")).toString() != QStringLiteral("frame_too_large")) {
+                workerOk = false;
+                workerDiag = QStringLiteral("expected frame_too_large for >64KiB payload, got: %1").arg(QString::fromUtf8(resp));
             }
         }
         workerDone.store(true);

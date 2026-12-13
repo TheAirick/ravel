@@ -509,6 +509,7 @@ Popup {
                                     }
 
                                     Text {
+                                        width: Math.min(implicitWidth, 86)
                                         text: rowItem.itemWorkspace
                                         color: Theme.textSecondary
                                         font.family: Theme.fontFamily
