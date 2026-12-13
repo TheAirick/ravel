@@ -13,6 +13,7 @@
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
+#include "media/PipLayerBridge.h"
 #include "model/EssentialsModel.h"
 #include "model/PeekGeometryStore.h"
 #include "model/SidebarListModel.h"
@@ -547,6 +548,146 @@ void test_hover_overlay_and_qml_policy()
             "hover_preview_pill_position clamps y to view top when view is shorter than pill");
     }
 
+    // 4b. RAV-30: PipLayerBridge pure capability, clamping, drag, 8-edge resize, and PipGeometryStore tests
+    {
+        // Capability resolution truth table
+        check(Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, true, false),
+            "RAV-30 LayerShell: enables zwlr_layer_shell_v1 on Wayland when compiled, advertised, plugin present, and not disabled");
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(false, true, false, true, true, false),
+            "RAV-30 LayerShell: falls back when LayerShellQt not compiled in");
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, false, false, true, true, false),
+            "RAV-30 LayerShell: falls back off Wayland");
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, true, true, true, false),
+            "RAV-30 LayerShell: falls back under offscreen");
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, false, true, false),
+            "RAV-30 LayerShell: falls back on GNOME/Mutter (zwlr_layer_shell_v1 not advertised)");
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, false, false),
+            "RAV-30 LayerShell: falls back when wayland-shell-integration plugin is missing");
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, true, true),
+            "RAV-30 LayerShell: falls back when RAVEL_DISABLE_PIP_LAYER_SHELL=1");
+
+        // Environment override toggle
+        QByteArray const prevDisable = qgetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
+        qunsetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
+        check(!Ravel::PipLayerBridge::isDisabledByEnvironment(),
+            "RAV-30 LayerShell: unset RAVEL_DISABLE_PIP_LAYER_SHELL does not disable layer-shell");
+        qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", "0");
+        check(!Ravel::PipLayerBridge::isDisabledByEnvironment(),
+            "RAV-30 LayerShell: RAVEL_DISABLE_PIP_LAYER_SHELL=0 does not disable layer-shell");
+        qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", "1");
+        check(Ravel::PipLayerBridge::isDisabledByEnvironment()
+                && !Ravel::PipLayerBridge::compositorSupportsLayerShell(),
+            "RAV-30 LayerShell: RAVEL_DISABLE_PIP_LAYER_SHELL=1 cleanly disables layer-shell");
+        if (prevDisable.isNull())
+            qunsetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
+        else
+            qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", prevDisable);
+
+        // Max size & size clamping (min 280x158, max 75% screen capped at 1600x900)
+        check(Ravel::PipLayerBridge::maxSizeForScreen(QSize(1920, 1080)) == QSize(1440, 810)
+                && Ravel::PipLayerBridge::maxSizeForScreen(QSize(3440, 1440)) == QSize(1600, 900)
+                && Ravel::PipLayerBridge::maxSizeForScreen(QSize(1280, 720)) == QSize(960, 540)
+                && Ravel::PipLayerBridge::maxSizeForScreen(QSize(300, 180)) == QSize(280, 158),
+            "RAV-30 LayerShell: maxSizeForScreen clamps to 75% screen capped at 1600x900 with 280x158 floor");
+        check(Ravel::PipLayerBridge::clampSizeForScreen(QSize(100, 50), QSize(1920, 1080)) == QSize(280, 158)
+                && Ravel::PipLayerBridge::clampSizeForScreen(QSize(2000, 1200), QSize(1920, 1080)) == QSize(1440, 810)
+                && Ravel::PipLayerBridge::clampSizeForScreen(QSize(2000, 1200), QSize(3840, 2160)) == QSize(1600, 900),
+            "RAV-30 LayerShell: clampSizeForScreen enforces min 280x158 and screen-clamped max");
+
+        // Position clamping & default bottom-right placement
+        check(Ravel::PipLayerBridge::clampPositionForScreen(QPoint(-50, -20), QSize(420, 236), QSize(1920, 1080)) == QPoint(8, 8)
+                && Ravel::PipLayerBridge::clampPositionForScreen(QPoint(1800, 1000), QSize(420, 236), QSize(1920, 1080)) == QPoint(1492, 836),
+            "RAV-30 LayerShell: clampPositionForScreen keeps PiP inside [8, screen-pip-8]");
+        check(Ravel::PipLayerBridge::defaultPositionForScreen(QSize(420, 236), QSize(1920, 1080)) == QPoint(1476, 820),
+            "RAV-30 LayerShell: defaultPositionForScreen places first-time PiP at clean bottom-right (24px inset)");
+
+        // Client-side drag delta math & anti-overshoot committedMargin anchor
+        {
+            QPoint const dragged1 = Ravel::PipLayerBridge::computeDraggedPosition(
+                QPoint(200, 150), QPointF(110.0, 75.0), QPointF(80.0, 50.0), QSize(420, 236), QSize(1920, 1080));
+            // Second high-Hz motion event before compositor processes commit 1 (still relative to committedMargin 200,150)
+            QPoint const dragged2 = Ravel::PipLayerBridge::computeDraggedPosition(
+                QPoint(200, 150), QPointF(118.0, 80.0), QPointF(80.0, 50.0), QSize(420, 236), QSize(1920, 1080));
+            // Clamped drag past top-left and bottom-right edges
+            QPoint const clampedTL = Ravel::PipLayerBridge::computeDraggedPosition(
+                QPoint(20, 20), QPointF(-100.0, -100.0), QPointF(50.0, 50.0), QSize(420, 236), QSize(1920, 1080));
+            QPoint const clampedBR = Ravel::PipLayerBridge::computeDraggedPosition(
+                QPoint(1400, 800), QPointF(500.0, 400.0), QPointF(50.0, 50.0), QSize(420, 236), QSize(1920, 1080));
+            check(dragged1 == QPoint(230, 175)
+                    && dragged2 == QPoint(238, 180)
+                    && clampedTL == QPoint(8, 8)
+                    && clampedBR == QPoint(1492, 836),
+                "RAV-30 LayerShell: computeDraggedPosition tracks exact delta without overshoot and clamps to screen bounds");
+        }
+
+        // 8-direction edge/corner resize clamping (min 280x158, max 75% / 1600x900, fixed opposite edges)
+        {
+            QSize const screen(1920, 1080);
+            QRect const start(400, 300, 420, 236); // right=820, bottom=536
+            QRect const rRight = Ravel::PipLayerBridge::computeResizedGeometry(
+                start, start.topLeft(), Qt::RightEdge, QPointF(520.0, 120.0), QPointF(418.0, 120.0), screen);
+            QRect const rBottom = Ravel::PipLayerBridge::computeResizedGeometry(
+                start, start.topLeft(), Qt::BottomEdge, QPointF(200.0, 336.0), QPointF(200.0, 234.0), screen);
+            QRect const rLeft = Ravel::PipLayerBridge::computeResizedGeometry(
+                start, start.topLeft(), Qt::LeftEdge, QPointF(-78.0, 120.0), QPointF(2.0, 120.0), screen);
+            QRect const rTop = Ravel::PipLayerBridge::computeResizedGeometry(
+                start, start.topLeft(), Qt::TopEdge, QPointF(200.0, -48.0), QPointF(200.0, 2.0), screen);
+            QRect const rTopLeft = Ravel::PipLayerBridge::computeResizedGeometry(
+                start, start.topLeft(), Qt::TopEdge | Qt::LeftEdge, QPointF(-48.0, -28.0), QPointF(2.0, 2.0), screen);
+            QRect const rBottomRightMin = Ravel::PipLayerBridge::computeResizedGeometry(
+                start, start.topLeft(), Qt::BottomEdge | Qt::RightEdge, QPointF(100.0, 50.0), QPointF(418.0, 234.0), screen);
+            QRect const rTopLeftMin = Ravel::PipLayerBridge::computeResizedGeometry(
+                start, start.topLeft(), Qt::TopEdge | Qt::LeftEdge, QPointF(300.0, 200.0), QPointF(2.0, 2.0), screen);
+            QRect const rBottomRightMax = Ravel::PipLayerBridge::computeResizedGeometry(
+                QRect(20, 20, 420, 236), QPoint(20, 20), Qt::BottomEdge | Qt::RightEdge, QPointF(2500.0, 2000.0), QPointF(418.0, 234.0), QSize(3440, 1440));
+            check(rRight == QRect(400, 300, 522, 236)
+                    && rBottom == QRect(400, 300, 420, 338)
+                    && rLeft == QRect(320, 300, 500, 236)
+                    && rTop == QRect(400, 250, 420, 286)
+                    && rTopLeft == QRect(350, 270, 470, 266)
+                    && rBottomRightMin == QRect(400, 300, 280, 158)
+                    && rTopLeftMin == QRect(540, 378, 280, 158)
+                    && rBottomRightMax == QRect(20, 20, 1600, 900),
+                "RAV-30 LayerShell: computeResizedGeometry anchors opposite edges cleanly and clamps [280x158 .. 75%/1600x900]");
+        }
+
+        // PipGeometryStore exact (x, y, w, h) round-trip with 0700/0600 perms + suppression when disabled
+        {
+            QTemporaryDir tempDir;
+            QString const geomPath = tempDir.filePath(QStringLiteral("ravel/pip-geometry.json"));
+            Ravel::PipGeometryStore disabledStore;
+            disabledStore.setPersistenceEnabled(false);
+            disabledStore.recordGeometry(184, 112, 600, 338, true);
+            check(!disabledStore.saveNow() && !QFile::exists(geomPath),
+                "RAV-30 LayerShell: PipGeometryStore suppresses disk writes when persistenceEnabled is false");
+
+            Ravel::PipGeometryStore writer;
+            writer.setGeometryPathForTesting(geomPath);
+            writer.setPersistenceEnabled(true);
+            // xdg_toplevel (0, 0) never sets userPositioned
+            writer.recordGeometry(0, 0, 500, 282, true);
+            bool const ignoredZeroCoords = !writer.userPositioned() && writer.width() == 500 && writer.height() == 282;
+            // layer-shell real coordinates save exact (x, y, w, h)
+            writer.recordGeometry(184, 112, 600, 338, true);
+            bool const saved = writer.saveNow();
+            QFileInfo const fi(geomPath);
+            QFile::Permissions const fp = fi.permissions();
+            QFile::Permissions const dp = QFileInfo(fi.absolutePath()).permissions();
+            bool const permsStrict = (fp & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)) == 0
+                && (dp & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                               | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0;
+            Ravel::PipGeometryStore reader;
+            reader.setGeometryPathForTesting(geomPath);
+            reader.setPersistenceEnabled(true);
+            bool const loaded = reader.load()
+                && reader.x() == 184 && reader.y() == 112
+                && reader.width() == 600 && reader.height() == 338
+                && reader.userPositioned();
+            check(ignoredZeroCoords && saved && permsStrict && loaded,
+                "RAV-30 LayerShell: PipGeometryStore rejects fake (0,0) coords and round-trips exact (x,y,w,h) with 0700/0600 perms");
+        }
+    }
+
     // 5. Real Main.qml + RavelWebViewItem: hovering links in wayland-dmabuf mode never flips
     //    overlayCovered to true and keeps the QML fallback pill hidden.
     {
@@ -556,6 +697,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::MediaController>("Ravel.Shell", 1, 0, "MediaController");
         qmlRegisterType<Ravel::MprisService>("Ravel.Shell", 1, 0, "MprisService");
         qmlRegisterType<Ravel::PipGeometryStore>("Ravel.Shell", 1, 0, "PipGeometryStore");
+        qmlRegisterType<Ravel::PipLayerBridge>("Ravel.Shell", 1, 0, "PipLayerBridge");
         qmlRegisterType<Ravel::PeekGeometryStore>("Ravel.Shell", 1, 0, "PeekGeometryStore");
         qmlRegisterType<Ravel::SitePrefsStore>("Ravel.Shell", 1, 0, "SitePrefsStore");
         qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
@@ -3768,6 +3910,122 @@ void test_hover_overlay_and_qml_policy()
                                                 QCoreApplication::processEvents();
                                                 check(pipWin->isVisible() && pipWin->width() == targetResizeW && pipWin->height() == targetResizeH,
                                                     "RAV-30 Polish: resizing PipWindow persists and restores resized dimensions cleanly across reopen");
+
+                                                // RAV-30 LayerShell QML integration:
+                                                // (1) Offscreen falls back cleanly to xdg_toplevel (layerShellActive == false)
+                                                auto* pipLayerBridge = pipWin->findChild<Ravel::PipLayerBridge*>(QStringLiteral("pipLayerBridge"));
+                                                auto* pipGeomStore = root->findChild<Ravel::PipGeometryStore*>(QStringLiteral("pipGeometryStore"));
+                                                check(pipLayerBridge != nullptr && pipGeomStore != nullptr
+                                                        && !pipLayerBridge->layerShellActive()
+                                                        && !pipWin->property("layerShellActive").toBool(),
+                                                    "RAV-30 LayerShell QML: offscreen automatically falls back to xdg_toplevel (layerShellActive=false)");
+
+                                                // (2) Simulated zwlr_layer_shell_v1 mode: first-time default bottom-right corner,
+                                                //     client-side drag + 8-edge resize, exact (x, y, w, h) restore across reopen,
+                                                //     monitor shrink clamping, 20 consecutive cycles, and RAVEL_DISABLE_PIP_LAYER_SHELL=1!
+                                                if (pipLayerBridge && pipGeomStore) {
+                                                    mediaCtrl->exitPip(false);
+                                                    QCoreApplication::processEvents();
+                                                    pipGeomStore->resetToDefaults();
+                                                    pipLayerBridge->setForceLayerShellForTesting(true, QSize(1920, 1080));
+
+                                                    mediaCtrl->enterPip(vidTab);
+                                                    QCoreApplication::processEvents();
+                                                    check(pipWin->isVisible()
+                                                            && pipLayerBridge->layerShellActive()
+                                                            && pipLayerBridge->marginLeft() == 1476
+                                                            && pipLayerBridge->marginTop() == 820
+                                                            && pipWin->width() == 420
+                                                            && pipWin->height() == 236
+                                                            && !pipGeomStore->userPositioned(),
+                                                        "RAV-30 LayerShell QML: first-time layer-shell PiP opens at clean bottom-right (1476, 820) with default 420x236");
+
+                                                    // Drag PiP via mouse events on pipSurfaceMoveArea -> exact (x, y) persists & restores!
+                                                    QPointF const dragStart(210.0, 118.0);
+                                                    QPointF const dragStep1(110.0, 58.0); // dx=-100, dy=-60 -> (1376, 760)
+                                                    QMouseEvent dp(QEvent::MouseButtonPress, dragStart, pipWin->mapToGlobal(dragStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                    QMouseEvent dm(QEvent::MouseMove, dragStep1, pipWin->mapToGlobal(dragStep1), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                                    QMouseEvent dr(QEvent::MouseButtonRelease, dragStep1, pipWin->mapToGlobal(dragStep1), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                    QCoreApplication::sendEvent(pipWin, &dp);
+                                                    QCoreApplication::sendEvent(pipWin, &dm);
+                                                    QCoreApplication::sendEvent(pipWin, &dr);
+                                                    QCoreApplication::processEvents();
+                                                    bool const draggedToExpected = pipLayerBridge->marginLeft() == 1376
+                                                        && pipLayerBridge->marginTop() == 760
+                                                        && pipGeomStore->userPositioned()
+                                                        && pipGeomStore->x() == 1376
+                                                        && pipGeomStore->y() == 760;
+
+                                                    // Resize Top-Left corner via mouse events -> updates BOTH (marginLeft, marginTop) and (w, h)!
+                                                    QPointF const tlStart(4.0, 4.0);
+                                                    QPointF const tlEnd(-76.0, -46.0); // dx=-80, dy=-50 -> (1296, 710, 500x286)
+                                                    QMouseEvent rp(QEvent::MouseButtonPress, tlStart, pipWin->mapToGlobal(tlStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                    QMouseEvent rm(QEvent::MouseMove, tlEnd, pipWin->mapToGlobal(tlEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                                    QMouseEvent rr(QEvent::MouseButtonRelease, tlEnd, pipWin->mapToGlobal(tlEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                    QCoreApplication::sendEvent(pipWin, &rp);
+                                                    QCoreApplication::sendEvent(pipWin, &rm);
+                                                    QCoreApplication::sendEvent(pipWin, &rr);
+                                                    QCoreApplication::processEvents();
+                                                    bool const resizedTopLeftOk = pipLayerBridge->marginLeft() == 1296
+                                                        && pipLayerBridge->marginTop() == 710
+                                                        && pipWin->width() == 500
+                                                        && pipWin->height() == 286;
+
+                                                    // 20 consecutive hide/reopen cycles keep exact (1296, 710, 500x286) with zero drift
+                                                    bool cyclesAllExact = true;
+                                                    for (int c = 0; c < 20; ++c) {
+                                                        mediaCtrl->exitPip(false);
+                                                        QCoreApplication::processEvents();
+                                                        mediaCtrl->enterPip(vidTab);
+                                                        QCoreApplication::processEvents();
+                                                        if (!pipWin->isVisible()
+                                                            || !pipLayerBridge->layerShellActive()
+                                                            || pipLayerBridge->marginLeft() != 1296
+                                                            || pipLayerBridge->marginTop() != 710
+                                                            || pipWin->width() != 500
+                                                            || pipWin->height() != 286) {
+                                                            cyclesAllExact = false;
+                                                            break;
+                                                        }
+                                                    }
+                                                    check(draggedToExpected && resizedTopLeftOk && cyclesAllExact,
+                                                        "RAV-30 LayerShell QML: drag + top-left corner resize persist exact (x,y,w,h) across 20 consecutive hide/reopen cycles");
+
+                                                    // Monitor resolution shrink clamps saved (1296, 710, 500x286) cleanly inside 1280x720
+                                                    mediaCtrl->exitPip(false);
+                                                    QCoreApplication::processEvents();
+                                                    pipLayerBridge->setForceLayerShellForTesting(true, QSize(1280, 720));
+                                                    mediaCtrl->enterPip(vidTab);
+                                                    QCoreApplication::processEvents();
+                                                    check(pipLayerBridge->marginLeft() == 772
+                                                            && pipLayerBridge->marginTop() == 426
+                                                            && pipWin->width() == 500
+                                                            && pipWin->height() == 286,
+                                                        "RAV-30 LayerShell QML: reopening on a smaller monitor clamps saved (x,y) inside screen bounds");
+
+                                                    // RAVEL_DISABLE_PIP_LAYER_SHELL=1 cleanly forces xdg_toplevel fallback
+                                                    mediaCtrl->exitPip(false);
+                                                    QCoreApplication::processEvents();
+                                                    QByteArray const prevEnv = qgetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
+                                                    qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", "1");
+                                                    mediaCtrl->enterPip(vidTab);
+                                                    QCoreApplication::processEvents();
+                                                    bool const envDisabledFallback = pipWin->isVisible() && !pipLayerBridge->layerShellActive();
+                                                    if (prevEnv.isNull())
+                                                        qunsetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
+                                                    else
+                                                        qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", prevEnv);
+                                                    check(envDisabledFallback,
+                                                        "RAV-30 LayerShell QML: RAVEL_DISABLE_PIP_LAYER_SHELL=1 cleanly falls back to xdg_toplevel");
+
+                                                    // Clean up test override and restore default PiP state for remaining tests
+                                                    mediaCtrl->exitPip(false);
+                                                    QCoreApplication::processEvents();
+                                                    pipLayerBridge->setForceLayerShellForTesting(false);
+                                                    pipGeomStore->resetToDefaults();
+                                                    mediaCtrl->enterPip(vidTab);
+                                                    QCoreApplication::processEvents();
+                                                }
                                             }
 
                                             // Switching back to vidTab closes PipWindow and restores RavelWebViewItem to its WebCanvasFrame slot
