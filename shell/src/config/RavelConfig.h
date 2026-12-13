@@ -49,6 +49,8 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool mediaAutoPip READ mediaAutoPip WRITE setMediaAutoPip NOTIFY configChanged)
     Q_PROPERTY(bool mediaMiniPlayer READ mediaMiniPlayer WRITE setMediaMiniPlayer NOTIFY configChanged)
     Q_PROPERTY(bool mediaMpris READ mediaMpris WRITE setMediaMpris NOTIFY configChanged)
+    Q_PROPERTY(bool peekEnabled READ peekEnabled WRITE setPeekEnabled NOTIFY configChanged)
+    Q_PROPERTY(bool peekOpenExternalLinks READ peekOpenExternalLinks WRITE setPeekOpenExternalLinks NOTIFY configChanged)
 
     Q_PROPERTY(QString toggleSidebarKey READ toggleSidebarKey NOTIFY configChanged)
     Q_PROPERTY(QString workspacePrevKey READ workspacePrevKey NOTIFY configChanged)
@@ -122,6 +124,10 @@ public:
     void setMediaMiniPlayer(bool enabled);
     bool mediaMpris() const { return m_mediaMpris; }
     void setMediaMpris(bool enabled);
+    bool peekEnabled() const { return m_peekEnabled; }
+    void setPeekEnabled(bool enabled);
+    bool peekOpenExternalLinks() const { return m_peekOpenExternalLinks; }
+    void setPeekOpenExternalLinks(bool enabled);
     QString toggleSidebarKey() const { return m_toggleSidebarKey; }
     QString workspacePrevKey() const { return m_workspacePrevKey; }
     QString workspaceNextKey() const { return m_workspaceNextKey; }
@@ -200,6 +206,8 @@ private:
     bool m_mediaAutoPip { true };
     bool m_mediaMiniPlayer { true };
     bool m_mediaMpris { true };
+    bool m_peekEnabled { true };
+    bool m_peekOpenExternalLinks { true };
     QString m_toggleSidebarKey { QStringLiteral("Ctrl+Shift+S") };
     QString m_workspacePrevKey { QStringLiteral("Ctrl+Alt+Left") };
     QString m_workspaceNextKey { QStringLiteral("Ctrl+Alt+Right") };

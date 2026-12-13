@@ -15,6 +15,7 @@ pub struct RavelConfig {
     pub tabs: TabsConfig,
     pub motion: MotionConfig,
     pub media: MediaConfig,
+    pub peek: PeekConfig,
     pub keys: KeysConfig,
     pub workspaces: WorkspacesConfig,
     pub automation: AutomationConfig,
@@ -308,6 +309,23 @@ impl Default for MediaConfig {
     }
 }
 
+/// Little Arc floating Wayland Peek window configuration (`[peek]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PeekConfig {
+    pub enabled: bool,
+    pub open_external_links_in_peek: bool,
+}
+
+impl Default for PeekConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            open_external_links_in_peek: true,
+        }
+    }
+}
+
 /// Keyboard shortcut overrides (`[keys]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -429,6 +447,8 @@ mod tests {
         assert!(cfg.media.auto_pip);
         assert!(cfg.media.mini_player);
         assert!(cfg.media.mpris);
+        assert!(cfg.peek.enabled);
+        assert!(cfg.peek.open_external_links_in_peek);
         assert_eq!(cfg.workspaces.default_workspace, "Default");
     }
 
@@ -620,6 +640,8 @@ mod tests {
         assert!(!valid.config.media.auto_pip);
         assert!(valid.config.media.mini_player);
         assert!(!valid.config.media.mpris);
+        assert!(valid.config.peek.enabled);
+        assert!(!valid.config.peek.open_external_links_in_peek);
         assert_eq!(valid.config.workspaces.default_workspace, "Work");
         assert!(!valid.config.automation.enabled);
 
@@ -722,5 +744,35 @@ mod tests {
         assert!(!media_cfg.media.auto_pip);
         assert!(!media_cfg.media.mini_player);
         assert!(media_cfg.media.mpris);
+
+        for (label, toml_str) in [
+            ("uppercase peek section", "[Peek]\nenabled = false\n"),
+            ("uppercase peek key", "[peek]\nEnabled = false\n"),
+            (
+                "uppercase peek external key",
+                "[peek]\nOpen_External_Links_In_Peek = false\n",
+            ),
+            ("uppercase peek bool", "[peek]\nenabled = FALSE\n"),
+            (
+                "uppercase peek external bool",
+                "[peek]\nopen_external_links_in_peek = TRUE\n",
+            ),
+            ("unknown peek field", "[peek]\nwidth = 960\n"),
+        ] {
+            let err = RavelConfig::from_toml_str(toml_str)
+                .expect_err(&format!("must reject {label} strictly"));
+            assert!(matches!(err, ConfigError::Parse(_)));
+        }
+
+        let peek_cfg = RavelConfig::from_toml_str(
+            r#"
+            [peek]
+            enabled = false
+            open_external_links_in_peek = false
+            "#,
+        )
+        .expect("parse [peek] config");
+        assert!(!peek_cfg.peek.enabled);
+        assert!(!peek_cfg.peek.open_external_links_in_peek);
     }
 }

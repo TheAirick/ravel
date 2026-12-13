@@ -259,6 +259,8 @@ void RavelConfig::resetToDefaults()
     m_mediaAutoPip = true;
     m_mediaMiniPlayer = true;
     m_mediaMpris = true;
+    m_peekEnabled = true;
+    m_peekOpenExternalLinks = true;
     m_toggleSidebarKey = QStringLiteral("Ctrl+Shift+S");
     m_workspacePrevKey = QStringLiteral("Ctrl+Alt+Left");
     m_workspaceNextKey = QStringLiteral("Ctrl+Alt+Right");
@@ -443,6 +445,22 @@ void RavelConfig::setMediaMpris(bool enabled)
     if (m_mediaMpris == enabled)
         return;
     m_mediaMpris = enabled;
+    emit configChanged();
+}
+
+void RavelConfig::setPeekEnabled(bool enabled)
+{
+    if (m_peekEnabled == enabled)
+        return;
+    m_peekEnabled = enabled;
+    emit configChanged();
+}
+
+void RavelConfig::setPeekOpenExternalLinks(bool enabled)
+{
+    if (m_peekOpenExternalLinks == enabled)
+        return;
+    m_peekOpenExternalLinks = enabled;
     emit configChanged();
 }
 
@@ -658,6 +676,25 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                     m_mediaMpris = enabled;
             } else {
                 fail(QStringLiteral("unknown field '%1' in [media]").arg(key));
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("peek")) {
+            if (key == QStringLiteral("enabled")) {
+                bool enabled = true;
+                if (!parse_toml_bool(rawValue, enabled))
+                    fail(QStringLiteral("peek.enabled must be a boolean"));
+                else
+                    m_peekEnabled = enabled;
+            } else if (key == QStringLiteral("open_external_links_in_peek")) {
+                bool openExternal = true;
+                if (!parse_toml_bool(rawValue, openExternal))
+                    fail(QStringLiteral("peek.open_external_links_in_peek must be a boolean"));
+                else
+                    m_peekOpenExternalLinks = openExternal;
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [peek]").arg(key));
             }
             return;
         }

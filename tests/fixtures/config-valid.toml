@@ -34,6 +34,10 @@ auto_pip = false
 mini_player = true
 mpris = false
 
+[peek]
+enabled = true
+open_external_links_in_peek = false
+
 [keys]
 toggle_sidebar = "Ctrl+Shift+S"
 workspace_prev = "Ctrl+Alt+Left"
