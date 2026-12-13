@@ -526,6 +526,63 @@ collapsed_group_shows = "active-and-loaded"
             && model.rowIndexForTab(pLoaded) == -1 && model.rowIndexForTab(pSubLoaded) == -1,
         "collapsed_group_shows=active shows ONLY the active tab as peek child");
 
+    // RAV-30 regression: collapsed folder ("active") keeps playing audio / Auto-PiP video tabs visible
+    // after switching away, and hides them cleanly once audio stops and PiP exits!
+    {
+        Ravel::MediaController mediaCtrl;
+        mediaCtrl.setConfigForTesting(&cfg);
+        mediaCtrl.setTabManager(&manager);
+
+        // Start audio + playing video on pActive inside collapsed gAI, then switch away to today1 -> Auto-PiP activates!
+        manager.setTabAudibleForTesting(pActive, true);
+        mediaCtrl.setMediaStateForTesting(pActive, {
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isAudible"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("videoWidth"), 1280 },
+            { QStringLiteral("videoHeight"), 720 },
+        });
+        resets = 0;
+        manager.activateTab(today1);
+        check(mediaCtrl.pipActive() && mediaCtrl.pipTabId() == pActive
+                && manager.tabById(pActive)->isInPip
+                && model.rowIndexForTab(pActive) >= 0
+                && model.rowAt(model.rowIndexForTab(pActive))->isPeek
+                && model.rowAt(model.rowIndexForTab(pActive))->isInPip
+                && resets == 0,
+            "RAV-30: switching away from playing video tab in collapsed folder triggers Auto-PiP and keeps tab visible under collapsed folder");
+
+        // Mute / stop audio while still in PiP -> tab MUST STILL stay visible because isInPip == true!
+        manager.setTabAudibleForTesting(pActive, false);
+        check(model.rowIndexForTab(pActive) >= 0 && model.rowAt(model.rowIndexForTab(pActive))->isInPip,
+            "RAV-30: collapsed folder keeps PiP tab visible even when audio is muted/silent");
+
+        // Exit PiP while still inactive and silent -> tab MUST immediately hide under collapsed folder!
+        resets = 0;
+        mediaCtrl.exitPip(false);
+        check(!manager.tabById(pActive)->isInPip
+                && model.rowIndexForTab(pActive) == -1
+                && resets == 0,
+            "RAV-30: exiting PiP with audio stopped hides inactive tab under collapsed folder incrementally");
+
+        // Audio-only background playback (no PiP) inside collapsed folder also stays visible until audio stops!
+        manager.setTabAudibleForTesting(pLoaded, true);
+        check(model.rowIndexForTab(pLoaded) >= 0 && model.rowAt(model.rowIndexForTab(pLoaded))->isAudible,
+            "RAV-30: audio-playing background tab stays visible under collapsed folder (collapsed_group_shows=active)");
+
+        // Even while playing / in PiP, collapsed_group_shows = "none" hides ALL children strictly!
+        cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"none\"\n"));
+        check(model.rowIndexForTab(pLoaded) == -1 && model.rowIndexForTab(pActive) == -1,
+            "RAV-30: collapsed_group_shows=none hides even playing/PiP tabs strictly");
+
+        // Restore audio=false, active=pActive, collapsed_group_shows="active" for following assertions
+        manager.setTabAudibleForTesting(pLoaded, false);
+        cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+        manager.activateTab(pActive);
+        mediaCtrl.clearMediaStateForTesting();
+        mediaCtrl.setTabManager(nullptr);
+    }
+
     // Live-switch config to collapsed_group_shows = "none":
     resets = 0;
     cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"none\"\n"));

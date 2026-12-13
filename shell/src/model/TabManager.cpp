@@ -239,6 +239,8 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.isAudible;
     case IsMutedRole:
         return tab.isMuted;
+    case IsInPipRole:
+        return tab.isInPip;
     case RecentlySpawnedRole:
         return tab.recentlySpawned;
     case IsEssentialRole:
@@ -283,6 +285,7 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { IsLoadedRole, QByteArrayLiteral("isLoaded") },
         { IsAudibleRole, QByteArrayLiteral("isAudible") },
         { IsMutedRole, QByteArrayLiteral("isMuted") },
+        { IsInPipRole, QByteArrayLiteral("isInPip") },
         { RecentlySpawnedRole, QByteArrayLiteral("recentlySpawned") },
         { IsEssentialRole, QByteArrayLiteral("isEssential") },
         { IsPinnedRole, QByteArrayLiteral("isPinned") },
@@ -1905,6 +1908,7 @@ bool TabManager::discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot)
     target.isLoading = false;
     target.loadProgress = 0.0;
     target.isAudible = false;
+    target.isInPip = false;
     target.hoveredUrl.clear();
 
     if (target.webView)
@@ -1916,6 +1920,7 @@ bool TabManager::discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot)
         IsLoadingRole,
         LoadProgressRole,
         IsAudibleRole,
+        IsInPipRole,
         HoveredUrlRole,
         InitialUrlRole,
     });
@@ -1953,6 +1958,7 @@ bool TabManager::unloadTab(int tabId)
     target.isLoading = false;
     target.loadProgress = 0.0;
     target.isAudible = false;
+    target.isInPip = false;
     target.hoveredUrl.clear();
 
     if (target.webView)
@@ -1964,6 +1970,7 @@ bool TabManager::unloadTab(int tabId)
         IsLoadingRole,
         LoadProgressRole,
         IsAudibleRole,
+        IsInPipRole,
         HoveredUrlRole,
         InitialUrlRole,
     });
@@ -2060,6 +2067,16 @@ bool TabManager::setTabMuted(int tabId, bool muted)
     emitRowDataChanged(row, { IsMutedRole });
     emit structureChanged();
     return muted;
+}
+
+void TabManager::setTabInPip(int tabId, bool inPip)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs[row].isInPip == inPip)
+        return;
+    m_tabs[row].isInPip = inPip;
+    emitRowDataChanged(row, { IsInPipRole });
+    emit structureChanged();
 }
 
 RavelWebViewItem* TabManager::webViewForTab(int tabId) const

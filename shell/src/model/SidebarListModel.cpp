@@ -55,6 +55,8 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.isAudible;
     case IsMutedRole:
         return row.isMuted;
+    case IsInPipRole:
+        return row.isInPip;
     case IsPinnedRole:
         return row.isPinned;
     case IsPeekRole:
@@ -112,6 +114,7 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { IsLoadingRole, QByteArrayLiteral("isLoading") },
         { IsAudibleRole, QByteArrayLiteral("isAudible") },
         { IsMutedRole, QByteArrayLiteral("isMuted") },
+        { IsInPipRole, QByteArrayLiteral("isInPip") },
         { IsPinnedRole, QByteArrayLiteral("isPinned") },
         { IsPeekRole, QByteArrayLiteral("isPeek") },
         { IsExpandedRole, QByteArrayLiteral("isExpanded") },
@@ -327,6 +330,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.lifecycleState = lifecycleStateToString(tab.lifecycleState);
         row.isAudible = tab.isAudible;
         row.isMuted = tab.isMuted;
+        row.isInPip = tab.isInPip;
         row.isPinned = tab.isPinned;
         row.isPeek = isPeek;
         row.recentlySpawned = tab.recentlySpawned;
@@ -344,6 +348,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         bool anyLoaded = false;
         bool anyLoading = false;
         bool anyAudible = false;
+        bool anyInPip = false;
         bool allMuted = true;
         QStringList favicons;
         int validCount = 0;
@@ -367,6 +372,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 anyLoading = true;
             if (m->isAudible)
                 anyAudible = true;
+            if (m->isInPip)
+                anyInPip = true;
             if (!m->isMuted)
                 allMuted = false;
         }
@@ -390,6 +397,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             : (rep ? lifecycleStateToString(rep->lifecycleState) : QStringLiteral("awake"));
         row.isAudible = anyAudible;
         row.isMuted = anyAudible && allMuted;
+        row.isInPip = anyInPip;
         row.isPinned = true;
         row.isPeek = isPeek;
         row.isStack = true;
@@ -406,6 +414,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         bool anyLoaded = false;
         bool anyLoading = false;
         bool anyAudible = false;
+        bool anyInPip = false;
         bool allMuted = true;
         QVariantList panes;
 
@@ -423,6 +432,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 anyLoading = true;
             if (p->isAudible)
                 anyAudible = true;
+            if (p->isInPip)
+                anyInPip = true;
             if (!p->isMuted)
                 allMuted = false;
 
@@ -437,6 +448,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             m.insert(QStringLiteral("lifecycleState"), lifecycleStateToString(p->lifecycleState));
             m.insert(QStringLiteral("isAudible"), p->isAudible);
             m.insert(QStringLiteral("isMuted"), p->isMuted);
+            m.insert(QStringLiteral("isInPip"), p->isInPip);
             panes.append(m);
         }
 
@@ -459,6 +471,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             : (rep ? lifecycleStateToString(rep->lifecycleState) : QStringLiteral("awake"));
         row.isAudible = anyAudible;
         row.isMuted = anyAudible && allMuted;
+        row.isInPip = anyInPip;
         row.isPinned = sg.isPinned;
         row.isPeek = isPeek;
         row.splitGroupId = sg.id;
@@ -470,8 +483,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         if (collapsedMode == QStringLiteral("none"))
             return false;
         if (collapsedMode == QStringLiteral("active"))
-            return tab.isActive;
-        return tab.isActive || tab.isLoaded;
+            return tab.isActive || tab.isAudible || tab.isInPip;
+        return tab.isActive || tab.isLoaded || tab.isAudible || tab.isInPip;
     };
 
     QSet<QString> emittedStacks;
@@ -682,6 +695,8 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(IsAudibleRole);
     if (a.isMuted != b.isMuted)
         roles.append(IsMutedRole);
+    if (a.isInPip != b.isInPip)
+        roles.append(IsInPipRole);
     if (a.isPinned != b.isPinned)
         roles.append(IsPinnedRole);
     if (a.isPeek != b.isPeek)

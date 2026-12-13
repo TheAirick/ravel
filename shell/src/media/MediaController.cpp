@@ -378,8 +378,11 @@ MediaController::~MediaController()
 {
     m_pollTimer.stop();
     m_pipCssRestoreFallbackTimer.stop();
-    if (m_pipActive && m_pipTabId >= 0)
+    if (m_pipActive && m_pipTabId >= 0) {
         applyPipVideoCss(m_pipTabId, false);
+        if (m_tabManager)
+            m_tabManager->setTabInPip(m_pipTabId, false);
+    }
     if (m_pendingCssRestoreTabId >= 0) {
         int const pendingId = m_pendingCssRestoreTabId;
         m_pendingCssRestoreTabId = -1;
@@ -446,6 +449,9 @@ void MediaController::setTabManager(TabManager* manager)
             disconnect(c);
     }
     m_webViewConns.clear();
+    if (m_tabManager && m_pipActive && m_pipTabId >= 0)
+        m_tabManager->setTabInPip(m_pipTabId, false);
+
     m_tabStates.clear();
     m_previousActiveTabId = -1;
     m_pipActive = false;
@@ -1532,8 +1538,10 @@ bool MediaController::enterPip(int tabId)
     if (m_pipActive && m_pipTabId == targetTabId)
         return true;
 
-    if (m_pipActive && m_pipTabId >= 0 && m_pipTabId != targetTabId)
+    if (m_pipActive && m_pipTabId >= 0 && m_pipTabId != targetTabId) {
         applyPipVideoCss(m_pipTabId, false);
+        m_tabManager->setTabInPip(m_pipTabId, false);
+    }
 
     if (m_pendingCssRestoreTabId >= 0) {
         m_pipCssRestoreFallbackTimer.stop();
@@ -1545,6 +1553,7 @@ bool MediaController::enterPip(int tabId)
 
     m_pipTabId = targetTabId;
     m_pipActive = true;
+    m_tabManager->setTabInPip(targetTabId, true);
     cancelPendingAutoPip();
     if (m_autoPipSuppressedTabId == targetTabId)
         m_autoPipSuppressedTabId = -1;
@@ -1580,6 +1589,8 @@ void MediaController::exitPip(bool focusSourceTab)
     int const prevTabId = m_pipTabId;
     m_pipActive = false;
     m_pipTabId = -1;
+    if (m_tabManager && prevTabId >= 0)
+        m_tabManager->setTabInPip(prevTabId, false);
     if (prevTabId >= 0) {
         if (m_deferPipCssRestore) {
             if (m_pendingCssRestoreTabId >= 0 && m_pendingCssRestoreTabId != prevTabId)
@@ -1786,6 +1797,9 @@ void MediaController::clearMediaStateForTesting()
     cancelPendingAutoPip();
     if (m_pipActive)
         exitPip(false);
+    if (m_tabManager && m_pipActive && m_pipTabId >= 0)
+        m_tabManager->setTabInPip(m_pipTabId, false);
+
     m_tabStates.clear();
     m_dismissed = false;
     m_autoPipSuppressedTabId = -1;

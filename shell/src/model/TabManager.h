@@ -120,6 +120,7 @@ struct TabEntry {
     std::optional<DiscardSnapshot> discardSnapshot;
     bool isAudible { false };
     bool isMuted { false };
+    bool isInPip { false };
     bool htmlFullscreen { false };
     bool recentlySpawned { false };
     // Monotonic activation stamp for strict recent-sort ordering.
@@ -208,6 +209,7 @@ public:
         IsLoadedRole,
         IsAudibleRole,
         IsMutedRole,
+        IsInPipRole,
         RecentlySpawnedRole,
         IsEssentialRole,
         IsPinnedRole,
@@ -316,6 +318,7 @@ public:
     bool isTabInActiveSplit(int tabId) const;
     Q_INVOKABLE bool toggleTabMuted(int tabId);
     Q_INVOKABLE bool setTabMuted(int tabId, bool muted);
+    Q_INVOKABLE void setTabInPip(int tabId, bool inPip);
     Q_INVOKABLE Ravel::RavelWebViewItem* webViewForTab(int tabId) const;
     Q_INVOKABLE void setTabAudibleForTesting(int tabId, bool audible);
     Q_INVOKABLE void setTabHtmlFullscreenForTesting(int tabId, bool fullscreen);

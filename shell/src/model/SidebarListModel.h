@@ -31,6 +31,7 @@ struct SidebarRow {
     QString lifecycleState { QStringLiteral("awake") };
     bool isAudible { false };
     bool isMuted { false };
+    bool isInPip { false };
     bool isPinned { false };
     bool isPeek { false };
     bool isExpanded { true };
@@ -80,6 +81,7 @@ public:
         IsLoadingRole,
         IsAudibleRole,
         IsMutedRole,
+        IsInPipRole,
         IsPinnedRole,
         IsPeekRole,
         IsExpandedRole,
