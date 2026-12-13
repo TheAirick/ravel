@@ -171,14 +171,68 @@ EssentialSlotRow const* EssentialsModel::slotAt(int index) const
     return &m_slots.at(index);
 }
 
+namespace {
+
+FaviconPalette::PaletteResult uniform_glow_palette(QColor const& baseColor, bool darkMode)
+{
+    FaviconPalette::PaletteResult result;
+    result.mode = FaviconPalette::Mode::Solid;
+    QColor c = baseColor.isValid() ? baseColor : QColor(QStringLiteral("#7AA2F7"));
+    QColor fill = c;
+    fill.setAlphaF(darkMode ? 0.22f : 0.16f);
+    QColor ring = c;
+    ring.setAlphaF(0.92f);
+    result.fillA = fill;
+    result.fillB = fill;
+    result.ringA = ring;
+    result.ringB = ring;
+    result.ringTL = ring;
+    result.ringTR = ring;
+    result.ringBR = ring;
+    result.ringBL = ring;
+    return result;
+}
+
+FaviconPalette::PaletteResult quiet_glass_palette()
+{
+    FaviconPalette::PaletteResult result;
+    result.mode = FaviconPalette::Mode::None;
+    result.fillA = QColor(0, 0, 0, 0);
+    result.fillB = QColor(0, 0, 0, 0);
+    result.ringA = QColor(0, 0, 0, 0);
+    result.ringB = QColor(0, 0, 0, 0);
+    result.ringTL = QColor(0, 0, 0, 0);
+    result.ringTR = QColor(0, 0, 0, 0);
+    result.ringBR = QColor(0, 0, 0, 0);
+    result.ringBL = QColor(0, 0, 0, 0);
+    return result;
+}
+
+}
+
 QVector<EssentialSlotRow> EssentialsModel::buildSlots()
 {
     QVector<EssentialSlotRow> result;
     if (!m_tabManager)
         return result;
 
+    auto const* cfg = RavelConfig::instance();
+    QString const glowMode = cfg ? cfg->essentialGlow() : QStringLiteral("favicon");
+    bool const darkMode = cfg ? cfg->darkMode() : true;
     QColor const fallbackAccent = m_tabManager->activeWorkspaceAccent();
+    QColor const osAccent = cfg ? cfg->osAccent() : fallbackAccent;
     auto const& slotKeys = m_tabManager->essentialSlots();
+
+    auto resolvePalette = [&](QString const& url, QString const& faviconSource, QColor const& themeColor) {
+        if (glowMode == QStringLiteral("workspace"))
+            return uniform_glow_palette(fallbackAccent, darkMode);
+        if (glowMode == QStringLiteral("os-theme"))
+            return uniform_glow_palette(osAccent, darkMode);
+        if (glowMode == QStringLiteral("none"))
+            return quiet_glass_palette();
+        QString const origin = FaviconPalette::originKeyForUrl(url);
+        return m_palette.sampleForOrigin(origin, faviconSource, themeColor, fallbackAccent);
+    };
 
     for (QString const& slotKey : slotKeys) {
         if (slotKey.startsWith(QStringLiteral("tab:"))) {
@@ -190,8 +244,7 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
             if (!tab || !tab->isEssential || !tab->stackId.isEmpty())
                 continue;
 
-            QString const origin = FaviconPalette::originKeyForUrl(tab->url);
-            auto const palette = m_palette.sampleForOrigin(origin, tab->faviconSource, tab->themeColor, fallbackAccent);
+            auto const palette = resolvePalette(tab->url, tab->faviconSource, tab->themeColor);
 
             EssentialSlotRow row;
             row.slotId = slotKey;
@@ -243,8 +296,7 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
             if (activeTab)
                 repTab = activeTab;
 
-            QString const origin = FaviconPalette::originKeyForUrl(repTab->url);
-            auto const palette = m_palette.sampleForOrigin(origin, repTab->faviconSource, repTab->themeColor, fallbackAccent);
+            auto const palette = resolvePalette(repTab->url, repTab->faviconSource, repTab->themeColor);
 
             EssentialSlotRow row;
             row.slotId = slotKey;

@@ -44,6 +44,13 @@ Item {
         }
     }
 
+    Connections {
+        target: RavelConfig
+        function onConfigReloadWarning(message) {
+            trayRoot.showChromeError(message)
+        }
+    }
+
     Timer {
         id: chromeErrorTimer
         interval: 6000

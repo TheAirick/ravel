@@ -10,6 +10,7 @@ Item {
     property real ringWidth: 2.25
     property real haloPad: 5.5
     property bool active: false
+    property bool glowEnabled: true
     property bool hovered: false
     property bool pressed: false
     property bool stackOpen: false
@@ -26,21 +27,25 @@ Item {
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property color resolvedIdleFill: pressed
         ? Theme.inkA(Theme.dark ? 0.045 : 0.04)
+        : (active && !glowEnabled
+            ? Theme.tabActiveFill
+            : (stackOpen
+                ? Theme.inkA(Theme.dark ? 0.12 : 0.09)
+                : (hovered
+                    ? Theme.inkA(Theme.dark ? 0.105 : 0.08)
+                    : Theme.inkA(Theme.dark ? 0.065 : 0.048))))
+    readonly property color resolvedIdleStroke: (active && !glowEnabled)
+        ? Theme.tabActiveBorder
         : (stackOpen
-            ? Theme.inkA(Theme.dark ? 0.12 : 0.09)
+            ? Theme.strokeStrong
             : (hovered
-                ? Theme.inkA(Theme.dark ? 0.105 : 0.08)
-                : Theme.inkA(Theme.dark ? 0.065 : 0.048)))
-    readonly property color resolvedIdleStroke: stackOpen
-        ? Theme.strokeStrong
-        : (hovered
-            ? Theme.inkA(Theme.dark ? 0.15 : 0.14)
-            : Theme.inkA(Theme.dark ? 0.09 : 0.095))
+                ? Theme.inkA(Theme.dark ? 0.15 : 0.14)
+                : Theme.inkA(Theme.dark ? 0.09 : 0.095)))
     readonly property color resolvedActiveBaseFill: Theme.dark
         ? Qt.rgba(0.11, 0.11, 0.13, 0.56)
         : Qt.rgba(1.0, 1.0, 1.0, 0.62)
 
-    property real activeMix: active ? 1.0 : 0.0
+    property real activeMix: (active && glowEnabled) ? 1.0 : 0.0
     Behavior on activeMix {
         NumberAnimation {
             duration: Motion.ms(160)
@@ -76,14 +81,14 @@ Item {
         anchors.fill: parent
         visible: surface.isSoftwareRenderer
         radius: surface.radius
-        color: surface.active ? surface.resolvedActiveBaseFill : surface.resolvedIdleFill
-        border.width: surface.active ? Math.max(2, Math.round(surface.ringWidth)) : 1
-        border.color: surface.active ? surface.ringTL : surface.resolvedIdleStroke
+        color: (surface.active && surface.glowEnabled) ? surface.resolvedActiveBaseFill : surface.resolvedIdleFill
+        border.width: (surface.active && surface.glowEnabled) ? Math.max(2, Math.round(surface.ringWidth)) : 1
+        border.color: (surface.active && surface.glowEnabled) ? surface.ringTL : surface.resolvedIdleStroke
 
         Rectangle {
             anchors.fill: parent
             anchors.margins: 2
-            visible: surface.active
+            visible: surface.active && surface.glowEnabled
             radius: Math.max(0, surface.radius - 2)
             color: Qt.rgba(surface.fillA.r, surface.fillA.g, surface.fillA.b, Math.min(0.24, Math.max(0.18, surface.fillA.a)))
         }

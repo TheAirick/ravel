@@ -92,6 +92,18 @@ ErrorOr<Core::AnonymousBuffer> RavelWebApplication::load_default_system_theme()
     return Gfx::load_system_theme(theme_path.string());
 }
 
+ErrorOr<Core::AnonymousBuffer> RavelWebApplication::load_system_theme(bool dark)
+{
+    if (dark) {
+        auto const dark_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Dark.ini"sv);
+        if (FileSystem::exists(dark_path.string())) {
+            if (auto loaded = Gfx::load_system_theme(dark_path.string()); !loaded.is_error())
+                return loaded;
+        }
+    }
+    return load_default_system_theme();
+}
+
 RavelWebApplication::RavelWebApplication(
     ByteString ladybird_libexec_dir,
     EventLoopMode loop_mode,

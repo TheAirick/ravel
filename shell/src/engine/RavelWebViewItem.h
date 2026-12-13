@@ -152,6 +152,7 @@ public:
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
     Q_INVOKABLE void runJavaScript(QString const& script);
     void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
+    void applyColorScheme(bool dark);
 
     void shutdown();
 
@@ -374,6 +375,9 @@ private:
     QMetaObject::Connection m_afterRenderingConnection;
     QMetaObject::Connection m_renderFrameSwappedConnection;
     QMetaObject::Connection m_frameSwappedConnection;
+    QMetaObject::Connection m_darkModeConnection;
+    bool m_lastAppliedDarkMode { true };
+    bool m_hasAppliedColorScheme { false };
     QPointer<QQuickWindow> m_lastWindow;
 };
 

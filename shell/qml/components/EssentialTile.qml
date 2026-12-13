@@ -189,6 +189,7 @@ Item {
         radius: Theme.radiusControl
         ringWidth: 2.25
         active: tile.isActive
+        glowEnabled: RavelConfig.essentialGlow !== "none"
         hovered: tile.isHovered
         pressed: tileMouse.pressed
         stackOpen: tile.stackOpen

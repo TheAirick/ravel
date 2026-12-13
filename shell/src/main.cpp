@@ -1,5 +1,6 @@
 #include "config/ChromeResolver.h"
 #include "config/RavelConfig.h"
+#include "config/SystemThemeBridge.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/GlassBridge.h"
 #include "engine/HeadlessRunner.h"
@@ -464,6 +465,7 @@ int main(int argc, char* argv[])
 
     auto* config = Ravel::RavelConfig::instance();
     config->refreshPlatformCapabilities();
+    Ravel::SystemThemeBridge::instance()->bindAndStart(config);
 
     // Local single-instance handoff socket: strictly disabled under RAVEL_NO_SESSION=1,
     // --temporary-profile, --smoke-test, --render-check, --print-graphics-info, or --verify-*

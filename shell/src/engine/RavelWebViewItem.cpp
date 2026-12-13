@@ -6,6 +6,7 @@
 #include "StringUtils.h"
 #include "WaylandGpu.h"
 #include "WaylandPageSurface.h"
+#include "config/RavelConfig.h"
 
 #include <AK/ByteString.h>
 #include <AK/NeverDestroyed.h>
@@ -16,6 +17,7 @@
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibGfx/VulkanContext.h>
 #include <LibGfx/VulkanImage.h>
+#include <LibWebCommon/CSS/PreferredColorScheme.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/Page/ViewportIsFullscreen.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
@@ -550,6 +552,12 @@ public:
         handle_resize();
     }
 
+    void set_system_theme(Core::AnonymousBuffer theme)
+    {
+        m_theme = move(theme);
+        update_system_theme(m_theme);
+    }
+
 private:
     static FrameSnapshot snapshot_from_bitmap(Gfx::Bitmap const& bitmap, Gfx::IntSize painted_size, double dpr)
     {
@@ -1023,6 +1031,14 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     };
     QObject::connect(this, &QQuickItem::xChanged, this, repositionSubsurface);
     QObject::connect(this, &QQuickItem::yChanged, this, repositionSubsurface);
+
+    m_darkModeConnection = QObject::connect(
+        RavelConfig::instance(),
+        &RavelConfig::darkModeChanged,
+        this,
+        [this]() {
+            applyColorScheme(RavelConfig::instance()->darkMode());
+        });
 }
 
 RavelWebViewItem::~RavelWebViewItem()
@@ -1066,6 +1082,10 @@ void RavelWebViewItem::shutdown()
     if (m_frameSwappedConnection) {
         QObject::disconnect(m_frameSwappedConnection);
         m_frameSwappedConnection = {};
+    }
+    if (m_darkModeConnection) {
+        QObject::disconnect(m_darkModeConnection);
+        m_darkModeConnection = {};
     }
     m_overlayUrl.clear();
     m_pendingQtDmaBufFrame = {};
@@ -1575,7 +1595,13 @@ void RavelWebViewItem::ensurePageView()
     if (m_pageView || !WebView::Application::is_initialized())
         return;
 
-    auto theme_or_error = RavelWebApplication::load_default_system_theme();
+    bool const darkMode = RavelConfig::instance()->darkMode();
+    auto const scheme = darkMode
+        ? Web::CSS::PreferredColorScheme::Dark
+        : Web::CSS::PreferredColorScheme::Light;
+    RavelWebApplication::the().set_preferred_color_scheme(scheme);
+
+    auto theme_or_error = RavelWebApplication::load_system_theme(darkMode);
     if (theme_or_error.is_error()) {
         std::cerr << "ravel-shell: failed to load default Ladybird system theme: "
                   << theme_or_error.error().string_literal().characters_without_null_termination() << '\n';
@@ -1613,6 +1639,10 @@ void RavelWebViewItem::ensurePageView()
         return;
     }
     m_pageView = page_view_or_error.release_value();
+    m_pageView->set_preferred_color_scheme(scheme);
+    m_pageView->update_interface_color_scheme();
+    m_lastAppliedDarkMode = darkMode;
+    m_hasAppliedColorScheme = true;
     m_resizeCoalescer.setInitialViewport({ init_w, init_h }, dpr);
     m_resizeCoalescer.setLocked(m_viewportLocked);
     if (isVisible())
@@ -1888,6 +1918,29 @@ void RavelWebViewItem::stopLoading()
 {
     if (m_pageView)
         m_pageView->stop_loading();
+}
+
+void RavelWebViewItem::applyColorScheme(bool dark)
+{
+    auto const scheme = dark
+        ? Web::CSS::PreferredColorScheme::Dark
+        : Web::CSS::PreferredColorScheme::Light;
+
+    if (WebView::Application::is_initialized())
+        RavelWebApplication::the().set_preferred_color_scheme(scheme);
+
+    if (m_hasAppliedColorScheme && m_lastAppliedDarkMode == dark)
+        return;
+    m_lastAppliedDarkMode = dark;
+    m_hasAppliedColorScheme = true;
+
+    if (!m_pageView)
+        return;
+
+    if (auto theme_or_error = RavelWebApplication::load_system_theme(dark); !theme_or_error.is_error())
+        m_pageView->set_system_theme(theme_or_error.release_value());
+    m_pageView->set_preferred_color_scheme(scheme);
+    m_pageView->update_interface_color_scheme();
 }
 
 void RavelWebViewItem::runJavaScript(QString const& script)
@@ -2176,6 +2229,10 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
     if (m_frameSwappedConnection) {
         QObject::disconnect(m_frameSwappedConnection);
         m_frameSwappedConnection = {};
+    }
+    if (m_darkModeConnection) {
+        QObject::disconnect(m_darkModeConnection);
+        m_darkModeConnection = {};
     }
 
     if (m_renderState)
@@ -3372,7 +3429,7 @@ QString RavelWebViewItem::startPageHtml()
   <title>Ravel — Start</title>
   <style>
     :root {
-      color-scheme: dark;
+      color-scheme: light dark;
       --bg: #111318;
       --surface: #171a21;
       --surface-hover: #1f2430;
@@ -3380,6 +3437,17 @@ QString RavelWebViewItem::startPageHtml()
       --text: #eceff4;
       --muted: #9aa5b4;
       --accent: #7aa2f7;
+    }
+    @media (prefers-color-scheme: light) {
+      :root {
+        --bg: #f6f7fa;
+        --surface: #ffffff;
+        --surface-hover: #eef1f7;
+        --border: #dce1ec;
+        --text: #151822;
+        --muted: #5b6476;
+        --accent: #3d6fe0;
+      }
     }
     * { box-sizing: border-box; }
     html, body {

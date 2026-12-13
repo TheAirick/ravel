@@ -122,7 +122,14 @@ pub fn run(args: DaemonArgs) -> Result<String, DaemonError> {
         .unwrap_or(DEFAULT_ENGINE_TIMEOUT);
     let engine = Arc::new(ShellEngineBridge::new(args.shell_bin, timeout));
 
-    let server = DaemonServer::bind(socket_path.clone(), loaded.config, engine, true)?;
+    let server = DaemonServer::bind_with_config_watch(
+        socket_path.clone(),
+        loaded.config,
+        Some(loaded.path),
+        args.enable_automation,
+        engine,
+        true,
+    )?;
     eprintln!(
         "raveld {} listening on {} (pid={}, press Ctrl-C or send SIGTERM to stop)",
         env!("CARGO_PKG_VERSION"),

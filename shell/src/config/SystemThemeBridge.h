@@ -1,0 +1,80 @@
+#pragma once
+
+#include <QColor>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+#include <QVariant>
+
+#include <optional>
+
+#if defined(RAVEL_HAS_QT_DBUS)
+#    include <QDBusVariant>
+#endif
+
+namespace Ravel {
+
+class RavelConfig;
+
+// Bridges Linux desktop appearance settings into RavelConfig via the standard
+// XDG Desktop Portal (`org.freedesktop.portal.Settings` for `color-scheme` and
+// `accent-color`), falling back gracefully to `QGuiApplication::styleHints()->colorScheme()`.
+class SystemThemeBridge : public QObject {
+    Q_OBJECT
+
+public:
+    explicit SystemThemeBridge(QObject* parent = nullptr);
+    ~SystemThemeBridge() override = default;
+
+    static SystemThemeBridge* instance();
+
+    // Pure parsers (exposed for deterministic unit tests without requiring a D-Bus daemon).
+    // Portal `color-scheme`: 0 = No preference -> std::nullopt, 1 = Prefer dark -> true, 2 = Prefer light -> false.
+    static std::optional<bool> parsePortalColorScheme(quint32 raw);
+    static std::optional<bool> parseColorSchemeVariant(QVariant const& value);
+    // Portal `accent-color`: (ddd) RGB tuple with each channel in [0.0, 1.0].
+    static QColor parsePortalAccentColor(double r, double g, double b);
+    static QColor parsePortalAccentVariant(QVariant const& value);
+    static std::optional<bool> colorSchemeFromQtStyleHints();
+
+    // Binds to target RavelConfig, performs an initial non-blocking portal/styleHints read,
+    // and subscribes to live SettingChanged / colorSchemeChanged updates.
+    void bindAndStart(RavelConfig* config);
+    void refreshFromSystem();
+
+    std::optional<bool> effectiveOsDarkMode() const { return m_effectiveDarkMode; }
+    QColor effectiveOsAccent() const { return m_effectiveAccent; }
+    bool portalConnected() const { return m_portalConnected; }
+
+    // Deterministic test overrides (never touches live D-Bus).
+    void setPortalValuesForTesting(std::optional<bool> portalDarkMode, QColor const& portalAccent);
+    void clearTestingOverrides();
+
+signals:
+    void osThemeChanged(bool darkMode, QColor const& accent);
+
+private slots:
+#if defined(RAVEL_HAS_QT_DBUS)
+    void onPortalSettingChanged(QString const& ns, QString const& key, QDBusVariant const& value);
+#endif
+    void onQtColorSchemeChanged();
+
+private:
+    void queryPortalOnce();
+    void subscribePortalSignals();
+    void recomputeAndPush();
+
+    QPointer<RavelConfig> m_config;
+    bool m_started { false };
+    bool m_portalConnected { false };
+    bool m_hasTestOverride { false };
+
+    std::optional<bool> m_portalDarkMode;
+    QColor m_portalAccent;
+    std::optional<bool> m_qtDarkMode;
+
+    std::optional<bool> m_effectiveDarkMode;
+    QColor m_effectiveAccent;
+};
+
+}

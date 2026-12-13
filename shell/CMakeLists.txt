@@ -304,6 +304,8 @@ qt_add_qml_module(ravel-shell
         src/config/ChromeResolver.cpp
         src/config/RavelConfig.h
         src/config/RavelConfig.cpp
+        src/config/SystemThemeBridge.h
+        src/config/SystemThemeBridge.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
         src/engine/WindowPointerTracker.h
@@ -467,6 +469,8 @@ add_executable(ravel-presentation-tests
     src/config/ChromeResolver.cpp
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
+    src/config/SystemThemeBridge.h
+    src/config/SystemThemeBridge.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -596,6 +600,8 @@ add_executable(ravel-tabmodel-tests
     src/config/ChromeResolver.cpp
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
+    src/config/SystemThemeBridge.h
+    src/config/SystemThemeBridge.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp

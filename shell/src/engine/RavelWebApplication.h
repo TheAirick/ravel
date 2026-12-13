@@ -6,6 +6,7 @@
 #include <AK/Optional.h>
 #include <LibCore/AnonymousBuffer.h>
 #include <LibURL/URL.h>
+#include <LibWebCommon/CSS/PreferredColorScheme.h>
 #include <LibWebView/Application.h>
 
 namespace Ravel {
@@ -26,8 +27,12 @@ public:
 
     static ErrorOr<ByteString> resolve_ladybird_libexec_dir();
     static ErrorOr<Core::AnonymousBuffer> load_default_system_theme();
+    static ErrorOr<Core::AnonymousBuffer> load_system_theme(bool dark);
 
     ~RavelWebApplication() override;
+
+    void set_preferred_color_scheme(Web::CSS::PreferredColorScheme scheme) { m_preferred_color_scheme = scheme; }
+    Web::CSS::PreferredColorScheme preferred_color_scheme() const { return m_preferred_color_scheme; }
 
     void set_active_view(WebView::ViewImplementation* view) { m_active_view = view; }
     void clear_active_view(WebView::ViewImplementation* view)
@@ -56,6 +61,7 @@ private:
     Vector<u64> platform_presentation_drm_format_modifiers() const override;
 
     Optional<WebView::ViewImplementation&> active_web_view() const override;
+    Web::CSS::PreferredColorScheme interface_color_scheme() const override { return m_preferred_color_scheme; }
     void open_url_in_new_tab(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const* source_view = nullptr) const override;
     void open_url_in_new_window(URL::URL const&, WebView::IsPrivate) override;
 
@@ -67,6 +73,7 @@ private:
 
     EventLoopMode m_event_loop_mode { EventLoopMode::QtGui };
     ProcessCoordination m_process_coordination { ProcessCoordination::Isolated };
+    Web::CSS::PreferredColorScheme m_preferred_color_scheme { Web::CSS::PreferredColorScheme::Dark };
     WebView::ViewImplementation* m_active_view { nullptr };
     Function<void(URL::URL const&)> m_on_open_url;
     Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_url_in_new_tab;

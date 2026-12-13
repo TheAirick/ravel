@@ -690,6 +690,13 @@ Window {
         }
     }
 
+    Connections {
+        target: RavelConfig
+        function onConfigReloadWarning(message) {
+            chromeToast.showMessage(message)
+        }
+    }
+
     // Non-blocking dark-glass fallback toast banner for custom chrome compile errors (§6.2).
     // In sidebar mode, SidebarTray hosts the visible banner cleanly; ToastBanner remains
     // visually shown in Zero-Chrome or when sidebar is collapsed while still tracking state.

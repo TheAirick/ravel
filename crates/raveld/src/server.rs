@@ -13,9 +13,9 @@ use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use thiserror::Error;
 
 const MAX_CONCURRENT_CLIENTS: usize = 32;
@@ -193,8 +193,38 @@ impl TabRegistry {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConfigFileStamp {
+    exists: bool,
+    dev: u64,
+    ino: u64,
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+fn stat_config_file(path: &Path) -> ConfigFileStamp {
+    match fs::metadata(path) {
+        Ok(meta) => ConfigFileStamp {
+            exists: true,
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            modified: meta.modified().ok(),
+        },
+        Err(_) => ConfigFileStamp {
+            exists: false,
+            dev: 0,
+            ino: 0,
+            len: 0,
+            modified: None,
+        },
+    }
+}
+
 struct DaemonState {
-    config: RavelConfig,
+    config: RwLock<RavelConfig>,
+    config_path: Option<PathBuf>,
+    cli_enable_automation: bool,
     socket_path: PathBuf,
     daemon_pid: u32,
     engine: Arc<dyn EngineBridge>,
@@ -202,23 +232,105 @@ struct DaemonState {
 }
 
 impl DaemonState {
+    fn snapshot_config(&self) -> RavelConfig {
+        self.config
+            .read()
+            .expect("config lock poisoned")
+            .clone()
+    }
+
+    fn effective_automation_enabled(&self, cfg: &RavelConfig) -> bool {
+        self.cli_enable_automation || cfg.automation.enabled
+    }
+
+    fn reload_config_if_valid(&self) {
+        let Some(ref path) = self.config_path else {
+            return;
+        };
+        match RavelConfig::load_from_path(path) {
+            Ok(loaded) => {
+                let mut guard = self.config.write().expect("config lock poisoned");
+                if *guard != loaded.config {
+                    *guard = loaded.config;
+                    eprintln!(
+                        "raveld: reloaded configuration from {}",
+                        path.display()
+                    );
+                }
+            }
+            Err(err) => {
+                eprintln!(
+                    "raveld: ignoring invalid config.toml update ({err}); keeping previous settings"
+                );
+            }
+        }
+    }
+
     fn handle_request(&self, req: RequestEnvelope) -> ResponseEnvelope {
         if let Err(err) = req.validate_version() {
             return ResponseEnvelope::error(req.id, ErrorCode::ProtocolMismatch, err.to_string());
         }
 
+        let cfg = self.snapshot_config();
+        let automation_enabled = self.effective_automation_enabled(&cfg);
+
         match req.command {
-            Command::Ping => self.handle_ping(req.id),
-            Command::Status => self.handle_status(req.id),
-            Command::Open(open) => self.handle_open(req.id, open),
-            Command::Read(read) => self.handle_read(req.id, read),
-            Command::Snapshot(snap) => self.handle_snapshot(req.id, snap),
-            Command::ListTabs => self.handle_list_tabs(req.id),
-            Command::CloseTab(close) => self.handle_close_tab(req.id, &close.tab_id),
+            Command::Ping => self.handle_ping(req.id, automation_enabled),
+            Command::Status => self.handle_status(req.id, &cfg, automation_enabled),
+            Command::Open(open) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::error(
+                        req.id,
+                        ErrorCode::AutomationDisabled,
+                        "local automation was disabled in config.toml".to_owned(),
+                    );
+                }
+                self.handle_open(req.id, open, &cfg)
+            }
+            Command::Read(read) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::error(
+                        req.id,
+                        ErrorCode::AutomationDisabled,
+                        "local automation was disabled in config.toml".to_owned(),
+                    );
+                }
+                self.handle_read(req.id, read)
+            }
+            Command::Snapshot(snap) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::error(
+                        req.id,
+                        ErrorCode::AutomationDisabled,
+                        "local automation was disabled in config.toml".to_owned(),
+                    );
+                }
+                self.handle_snapshot(req.id, snap)
+            }
+            Command::ListTabs => {
+                if !automation_enabled {
+                    return ResponseEnvelope::error(
+                        req.id,
+                        ErrorCode::AutomationDisabled,
+                        "local automation was disabled in config.toml".to_owned(),
+                    );
+                }
+                self.handle_list_tabs(req.id)
+            }
+            Command::CloseTab(close) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::error(
+                        req.id,
+                        ErrorCode::AutomationDisabled,
+                        "local automation was disabled in config.toml".to_owned(),
+                    );
+                }
+                self.handle_close_tab(req.id, &close.tab_id)
+            }
         }
     }
 
-    fn handle_ping(&self, id: u64) -> ResponseEnvelope {
+    fn handle_ping(&self, id: u64, automation_enabled: bool) -> ResponseEnvelope {
         let (active_tabs, shell_connected) = self
             .tabs
             .lock()
@@ -233,14 +345,14 @@ impl DaemonState {
                 protocol_version: PROTOCOL_VERSION,
                 daemon_pid: self.daemon_pid,
                 socket_path: self.socket_path.display().to_string(),
-                automation_enabled: true,
+                automation_enabled,
                 active_tabs,
                 shell_connected,
             },
         )
     }
 
-    fn handle_status(&self, id: u64) -> ResponseEnvelope {
+    fn handle_status(&self, id: u64, cfg: &RavelConfig, automation_enabled: bool) -> ResponseEnvelope {
         let (active_tabs, shell_connected) = self
             .tabs
             .lock()
@@ -255,15 +367,15 @@ impl DaemonState {
                 protocol_version: PROTOCOL_VERSION,
                 daemon_pid: self.daemon_pid,
                 socket_path: self.socket_path.display().to_string(),
-                automation_enabled: true,
+                automation_enabled,
                 active_tabs,
                 shell_connected,
-                default_workspace: self.config.workspaces.default_workspace.clone(),
+                default_workspace: cfg.workspaces.default_workspace.clone(),
             },
         )
     }
 
-    fn handle_open(&self, id: u64, req: OpenRequest) -> ResponseEnvelope {
+    fn handle_open(&self, id: u64, req: OpenRequest, cfg: &RavelConfig) -> ResponseEnvelope {
         let normalized_url = match validate_url(&req.url) {
             Ok(url) => url,
             Err(err) => return ResponseEnvelope::error(id, ErrorCode::InvalidUrl, err.to_string()),
@@ -272,7 +384,7 @@ impl DaemonState {
         let workspace = req
             .workspace
             .filter(|w| !w.trim().is_empty())
-            .unwrap_or_else(|| self.config.workspaces.default_workspace.clone());
+            .unwrap_or_else(|| cfg.workspaces.default_workspace.clone());
 
         match req.mode {
             TabMode::Offscreen => match self.engine.headless_check(&normalized_url) {
@@ -534,6 +646,18 @@ impl DaemonServer {
         engine: Arc<dyn EngineBridge>,
         install_signals: bool,
     ) -> Result<Self, ServerError> {
+        Self::bind_with_config_watch(socket_path, config, None, true, engine, install_signals)
+    }
+
+    /// Binds `$XDG_RUNTIME_DIR/ravel/socket` and watches `config_path` (when provided) for live hot-reload.
+    pub fn bind_with_config_watch(
+        socket_path: PathBuf,
+        config: RavelConfig,
+        config_path: Option<PathBuf>,
+        cli_enable_automation: bool,
+        engine: Arc<dyn EngineBridge>,
+        install_signals: bool,
+    ) -> Result<Self, ServerError> {
         let (read_fd, write_fd) = create_nonblocking_pipe()?;
         let write_raw = write_fd.as_raw_fd();
         let shutdown_handle = ShutdownHandle {
@@ -555,7 +679,9 @@ impl DaemonServer {
         bound.listener.set_nonblocking(true)?;
 
         let state = Arc::new(DaemonState {
-            config,
+            config: RwLock::new(config),
+            config_path,
+            cli_enable_automation,
             socket_path,
             daemon_pid: std::process::id(),
             engine,
@@ -598,8 +724,20 @@ impl DaemonServer {
         let active_clients = Arc::new(AtomicUsize::new(0));
         let listener_fd = bound.listener.as_raw_fd();
         let shutdown_fd = shutdown_read_fd.as_raw_fd();
+        let mut last_config_stamp = state
+            .config_path
+            .as_deref()
+            .map(stat_config_file);
 
         while !shutdown_handle.is_triggered() {
+            if let Some(ref cfg_path) = state.config_path {
+                let current_stamp = stat_config_file(cfg_path);
+                if last_config_stamp.as_ref() != Some(&current_stamp) {
+                    last_config_stamp = Some(current_stamp);
+                    state.reload_config_if_valid();
+                }
+            }
+
             let mut fds = [
                 libc::pollfd {
                     fd: listener_fd,
