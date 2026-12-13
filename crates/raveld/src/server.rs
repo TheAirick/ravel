@@ -233,10 +233,7 @@ struct DaemonState {
 
 impl DaemonState {
     fn snapshot_config(&self) -> RavelConfig {
-        self.config
-            .read()
-            .expect("config lock poisoned")
-            .clone()
+        self.config.read().expect("config lock poisoned").clone()
     }
 
     fn effective_automation_enabled(&self, cfg: &RavelConfig) -> bool {
@@ -252,10 +249,7 @@ impl DaemonState {
                 let mut guard = self.config.write().expect("config lock poisoned");
                 if *guard != loaded.config {
                     *guard = loaded.config;
-                    eprintln!(
-                        "raveld: reloaded configuration from {}",
-                        path.display()
-                    );
+                    eprintln!("raveld: reloaded configuration from {}", path.display());
                 }
             }
             Err(err) => {
@@ -352,7 +346,12 @@ impl DaemonState {
         )
     }
 
-    fn handle_status(&self, id: u64, cfg: &RavelConfig, automation_enabled: bool) -> ResponseEnvelope {
+    fn handle_status(
+        &self,
+        id: u64,
+        cfg: &RavelConfig,
+        automation_enabled: bool,
+    ) -> ResponseEnvelope {
         let (active_tabs, shell_connected) = self
             .tabs
             .lock()
@@ -724,10 +723,7 @@ impl DaemonServer {
         let active_clients = Arc::new(AtomicUsize::new(0));
         let listener_fd = bound.listener.as_raw_fd();
         let shutdown_fd = shutdown_read_fd.as_raw_fd();
-        let mut last_config_stamp = state
-            .config_path
-            .as_deref()
-            .map(stat_config_file);
+        let mut last_config_stamp = state.config_path.as_deref().map(stat_config_file);
 
         while !shutdown_handle.is_triggered() {
             if let Some(ref cfg_path) = state.config_path {

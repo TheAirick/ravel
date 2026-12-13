@@ -560,4 +560,130 @@ mod tests {
         drop(server);
         assert!(!socket_path.exists());
     }
+
+    #[test]
+    fn live_hot_reloads_valid_config_and_preserves_previous_on_invalid_edit() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let socket_path = dir.path().join("ravel").join("socket");
+
+        fs::write(
+            &cfg_path,
+            "[workspaces]\ndefault_workspace = \"Alpha\"\n\n[automation]\nenabled = true\n",
+        )
+        .expect("write initial config");
+
+        let loaded = RavelConfig::load_from_path(&cfg_path).expect("load initial config");
+        let server = DaemonServer::bind_with_config_watch(
+            socket_path.clone(),
+            loaded.config,
+            Some(cfg_path.clone()),
+            false,
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind watched server");
+        let shutdown = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("server run"));
+
+        // 1. Initial Status reflects Alpha + automation_enabled=true.
+        let status1 = send_ipc(&socket_path, &RequestEnvelope::new(1, Command::Status));
+        assert!(matches!(
+            status1.result,
+            ResponseResult::Ok {
+                payload: ResponsePayload::Status {
+                    automation_enabled: true,
+                    ref default_workspace,
+                    ..
+                }
+            } if default_workspace == "Alpha"
+        ));
+
+        // 2. Atomic rename update to Beta -> daemon picks it up live without restart.
+        let tmp_path = dir.path().join("config.toml.tmp");
+        fs::write(
+            &tmp_path,
+            "[workspaces]\ndefault_workspace = \"Beta\"\n\n[automation]\nenabled = true\n",
+        )
+        .expect("write updated config");
+        fs::rename(&tmp_path, &cfg_path).expect("atomic rename config");
+
+        let mut saw_beta = false;
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(80));
+            let resp = send_ipc(&socket_path, &RequestEnvelope::new(2, Command::Status));
+            if let ResponseResult::Ok {
+                payload:
+                    ResponsePayload::Status {
+                        default_workspace, ..
+                    },
+            } = resp.result
+            {
+                if default_workspace == "Beta" {
+                    saw_beta = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            saw_beta,
+            "raveld must hot-reload updated default_workspace live"
+        );
+
+        // 3. Writing broken TOML must preserve previous valid config ("Beta").
+        fs::write(&cfg_path, "[workspaces\ndefault_workspace = \"Broken\"").expect("write broken");
+        thread::sleep(Duration::from_millis(350));
+        let status_after_bad = send_ipc(&socket_path, &RequestEnvelope::new(3, Command::Status));
+        assert!(matches!(
+            status_after_bad.result,
+            ResponseResult::Ok {
+                payload: ResponsePayload::Status {
+                    automation_enabled: true,
+                    ref default_workspace,
+                    ..
+                }
+            } if default_workspace == "Beta"
+        ));
+
+        // 4. Turning automation.enabled = false live enforces AutomationDisabled immediately.
+        fs::write(
+            &tmp_path,
+            "[workspaces]\ndefault_workspace = \"Beta\"\n\n[automation]\nenabled = false\n",
+        )
+        .expect("write disabled config");
+        fs::rename(&tmp_path, &cfg_path).expect("atomic rename disabled config");
+
+        let mut saw_disabled = false;
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(80));
+            let resp = send_ipc(
+                &socket_path,
+                &RequestEnvelope::new(
+                    4,
+                    Command::Open(OpenRequest {
+                        url: "https://example.com".to_owned(),
+                        mode: TabMode::Offscreen,
+                        workspace: None,
+                    }),
+                ),
+            );
+            if matches!(
+                resp.result,
+                ResponseResult::Error {
+                    code: ravel_ipc::ErrorCode::AutomationDisabled,
+                    ..
+                }
+            ) {
+                saw_disabled = true;
+                break;
+            }
+        }
+        assert!(
+            saw_disabled,
+            "raveld must reject automation commands live when automation.enabled becomes false"
+        );
+
+        shutdown.trigger();
+        handle.join().expect("join server");
+    }
 }

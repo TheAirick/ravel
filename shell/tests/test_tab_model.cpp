@@ -1,5 +1,7 @@
 #include "config/ChromeResolver.h"
+#include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
+#include "config/SystemThemeBridge.h"
 #include "engine/FaviconPalette.h"
 #include "engine/GlassBridge.h"
 #include "engine/HoverOverlayRenderer.h"
@@ -27,6 +29,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlEngine>
+#include <QSaveFile>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QVector>
@@ -731,6 +734,20 @@ family = "Inter Variable"
     check(!cfg.mediaMpris(), "shared fixture parses [media] mpris = false");
     check(cfg.peekEnabled(), "shared fixture parses [peek] enabled = true");
     check(!cfg.peekOpenExternalLinks(), "shared fixture parses [peek] open_external_links_in_peek = false");
+    check(cfg.themeMode() == QStringLiteral("system")
+            && cfg.themeAccent() == QStringLiteral("#7AA2F7")
+            && std::abs(cfg.glassOpacity() - 0.82) < 0.001
+            && cfg.glassColor() == QColor(QStringLiteral("#181926"))
+            && cfg.fontFamily() == QStringLiteral("Inter"),
+        "shared fixture parses [theme] mode, accent, glass_opacity, glass_tint, font_family");
+    check(cfg.essentialGlow() == QStringLiteral("os-theme")
+            && cfg.linkOpenPosition() == QStringLiteral("below-active")
+            && cfg.inheritFolder(),
+        "shared fixture parses [tabs] essential_glow, link_open_position, inherit_folder");
+    check(cfg.fallbackBrowser() == QStringLiteral("firefox")
+            && cfg.fallbackDomains() == QStringList({ QStringLiteral("netflix.com"), QStringLiteral("*.spotify.com") })
+            && cfg.fallbackAutoRedirect(),
+        "shared fixture parses [fallback] browser, domains, auto_redirect");
     check(cfg.workspacePrevKey() == QStringLiteral("Ctrl+Alt+Left")
             && cfg.workspaceNextKey() == QStringLiteral("Ctrl+Alt+Right"),
         "shared fixture parses [keys] workspace_prev and workspace_next");
@@ -3002,6 +3019,332 @@ void test_peek_promote_to_workspace_and_signal()
         "RAV-31: TabManager::requestOpenInPeek emits openInPeekRequested with URL and focus flag");
 }
 
+void test_rav6_config_hot_reload_theme_bridge_and_fallback()
+{
+    // 1. Strict [theme], [tabs], [fallback] schema parity + invalid rejections.
+    Ravel::RavelConfig cfg(false);
+    check(cfg.themeMode() == QStringLiteral("system")
+            && cfg.themeAccent() == QStringLiteral("system")
+            && cfg.essentialGlow() == QStringLiteral("favicon")
+            && cfg.linkOpenPosition() == QStringLiteral("below-active")
+            && cfg.inheritFolder()
+            && cfg.fallbackBrowser() == QStringLiteral("auto")
+            && cfg.fallbackDomains().isEmpty()
+            && cfg.fallbackAutoRedirect(),
+        "RAV-6: RavelConfig defaults for [theme], [tabs], and [fallback] match spec");
+
+    check(cfg.loadFromTomlStrings(QStringLiteral(R"TOML(
+[theme]
+mode = "light"
+accent = "#3D6FE0"
+glass_opacity = 0.72
+glass_tint = "#F3F2F5"
+font_family = "Inter Variable"
+
+[tabs]
+essential_glow = "workspace"
+link_open_position = "top"
+inherit_folder = false
+
+[fallback]
+browser = "chromium"
+domains = [
+    "Netflix.com",
+    "*.Spotify.com",
+    "netflix.com",
+]
+auto_redirect = false
+)TOML")),
+        "RAV-6: RavelConfig parses multi-line [fallback] domains and full [theme]/[tabs] fields");
+    check(!cfg.darkMode()
+            && cfg.accent() == QColor(QStringLiteral("#3D6FE0"))
+            && std::abs(cfg.glassOpacity() - 0.72) < 0.001
+            && cfg.glassColor() == QColor(QStringLiteral("#F3F2F5"))
+            && cfg.fontFamily() == QStringLiteral("Inter Variable")
+            && cfg.essentialGlow() == QStringLiteral("workspace")
+            && cfg.linkOpenPosition() == QStringLiteral("top")
+            && !cfg.inheritFolder()
+            && cfg.fallbackBrowser() == QStringLiteral("chromium")
+            && cfg.fallbackDomains() == QStringList({ QStringLiteral("netflix.com"), QStringLiteral("*.spotify.com") })
+            && !cfg.fallbackAutoRedirect(),
+        "RAV-6: parsed values and lowercase domain normalization match Rust ravel-ipc");
+
+    QStringList const badConfigs = {
+        QStringLiteral("[Theme]\nmode = \"dark\"\n"),
+        QStringLiteral("[theme]\nmode = \"Dark\"\n"),
+        QStringLiteral("[theme]\naccent = \"System\"\n"),
+        QStringLiteral("[theme]\naccent = \"#fff\"\n"),
+        QStringLiteral("[theme]\nglass_opacity = 1.5\n"),
+        QStringLiteral("[theme]\nglass_opacity = -0.1\n"),
+        QStringLiteral("[theme]\nglass_tint = \"blue\"\n"),
+        QStringLiteral("[theme]\nunknown = true\n"),
+        QStringLiteral("[tabs]\nessential_glow = \"rainbow\"\n"),
+        QStringLiteral("[tabs]\nessential_glow = \"Favicon\"\n"),
+        QStringLiteral("[tabs]\nlink_open_position = \"middle\"\n"),
+        QStringLiteral("[tabs]\ninherit_folder = TRUE\n"),
+        QStringLiteral("[Fallback]\nbrowser = \"firefox\"\n"),
+        QStringLiteral("[fallback]\nbrowser = \"   \"\n"),
+        QStringLiteral("[fallback]\ndomains = [\"https://netflix.com\"]\n"),
+        QStringLiteral("[fallback]\ndomains = [\"*.\"]\n"),
+        QStringLiteral("[fallback]\ndomains = [\"\"]\n"),
+        QStringLiteral("[fallback]\nauto_redirect = FALSE\n"),
+        QStringLiteral("[fallback]\nunknown = 1\n"),
+    };
+    for (QString const& bad : badConfigs) {
+        check(!cfg.loadFromTomlStrings(bad), "RAV-6: RavelConfig strictly rejects invalid/uppercase TOML");
+    }
+
+    // 2. Include cycle protection & live QFileSystemWatcher atomic hot-reload (preserving previous valid config on error!).
+    QTemporaryDir tempDir;
+    check(tempDir.isValid(), "RAV-6: created temp dir for dotfiles hot-reload tests");
+    if (tempDir.isValid()) {
+        auto atomicWrite = [](QString const& path, QByteArray const& bytes) {
+            QSaveFile f(path);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Text))
+                return false;
+            f.write(bytes);
+            return f.commit();
+        };
+
+        // Cycle test: a.toml includes b.toml which includes a.toml -> terminates cleanly!
+        QString const cycleA = tempDir.filePath(QStringLiteral("cycle-a.toml"));
+        QString const cycleB = tempDir.filePath(QStringLiteral("cycle-b.toml"));
+        atomicWrite(cycleA, "include = \"cycle-b.toml\"\n[colors]\naccent = \"#9ECE6A\"\n");
+        atomicWrite(cycleB, "include = \"cycle-a.toml\"\n[colors]\ndanger = \"#E0AF68\"\n");
+        QString const cycleCfg = tempDir.filePath(QStringLiteral("cycle-config.toml"));
+        atomicWrite(cycleCfg, "[theme]\ninclude = \"cycle-a.toml\"\n");
+        cfg.loadFromPaths(cycleCfg, QString(), false);
+        check(cfg.lastConfigValid()
+                && cfg.accent() == QColor(QStringLiteral("#9ECE6A"))
+                && cfg.danger() == QColor(QStringLiteral("#E0AF68")),
+            "RAV-6: [theme] include loads external palette and safely breaks include cycles");
+
+        // Live QFileSystemWatcher hot-reload test on config.toml + theme.toml!
+        QString const cfgPath = tempDir.filePath(QStringLiteral("config.toml"));
+        QString const themePath = tempDir.filePath(QStringLiteral("theme.toml"));
+        atomicWrite(cfgPath, "[sidebar]\nwidth = 280\n\n[theme]\nmode = \"dark\"\n");
+        atomicWrite(themePath, "[colors]\naccent = \"#7AA2F7\"\n");
+
+        Ravel::RavelConfig watchedCfg(false);
+        watchedCfg.loadFromPaths(cfgPath, themePath, /*watchFiles=*/true);
+        check(watchedCfg.sidebarWidth() == 280 && watchedCfg.darkMode()
+                && watchedCfg.accent() == QColor(QStringLiteral("#7AA2F7"))
+                && !watchedCfg.watchedDirectoriesForTesting().isEmpty(),
+            "RAV-6: watched RavelConfig loads initial config.toml + theme.toml and watches parent dir");
+
+        int reloadCount = 0;
+        QString lastWarning;
+        QObject::connect(&watchedCfg, &Ravel::RavelConfig::configChanged, &watchedCfg, [&]() { ++reloadCount; });
+        QObject::connect(&watchedCfg, &Ravel::RavelConfig::configReloadWarning, &watchedCfg, [&](QString const& w) {
+            lastWarning = w;
+        });
+
+        // Atomic save of config.toml -> switches live to light mode, width 340, essential_glow=os-theme!
+        check(atomicWrite(
+                  cfgPath,
+                  "[sidebar]\nwidth = 340\n\n[theme]\nmode = \"light\"\n\n[tabs]\nessential_glow = \"os-theme\"\n"),
+            "RAV-6: atomic QSaveFile edit of config.toml succeeds");
+        QElapsedTimer waitTimer;
+        waitTimer.start();
+        while (waitTimer.elapsed() < 1500 && (watchedCfg.sidebarWidth() != 340 || watchedCfg.darkMode())) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(15);
+        }
+        check(watchedCfg.sidebarWidth() == 340 && !watchedCfg.darkMode()
+                && watchedCfg.essentialGlow() == QStringLiteral("os-theme")
+                && reloadCount >= 1,
+            "RAV-6: QFileSystemWatcher hot-reloads config.toml atomically in real time");
+
+        // Atomic save of theme.toml -> updates accent live!
+        check(atomicWrite(themePath, "[colors]\naccent = \"#BB9AF7\"\n"),
+            "RAV-6: atomic QSaveFile edit of theme.toml succeeds");
+        waitTimer.restart();
+        while (waitTimer.elapsed() < 1500 && watchedCfg.accent() != QColor(QStringLiteral("#BB9AF7"))) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(15);
+        }
+        check(watchedCfg.accent() == QColor(QStringLiteral("#BB9AF7")),
+            "RAV-6: QFileSystemWatcher hot-reloads theme.toml live");
+
+        // Broken TOML save -> MUST keep previous valid config (width 340, light mode, #BB9AF7) AND emit warning!
+        lastWarning.clear();
+        check(atomicWrite(cfgPath, "[sidebar\nwidth = 9999\n"),
+            "RAV-6: write broken config.toml for rollback check");
+        waitTimer.restart();
+        while (waitTimer.elapsed() < 1500 && lastWarning.isEmpty()) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(15);
+        }
+        check(!lastWarning.isEmpty()
+                && !watchedCfg.lastConfigValid()
+                && watchedCfg.sidebarWidth() == 340
+                && !watchedCfg.darkMode()
+                && watchedCfg.accent() == QColor(QStringLiteral("#BB9AF7")),
+            "RAV-6: broken config.toml preserves previous valid settings and emits configReloadWarning");
+    }
+
+    // 3. SystemThemeBridge portal parsing & precedence tests.
+    check(!Ravel::SystemThemeBridge::parsePortalColorScheme(0).has_value(),
+        "RAV-6: portal color-scheme 0 maps to no preference");
+    check(Ravel::SystemThemeBridge::parsePortalColorScheme(1) == std::optional<bool>(true),
+        "RAV-6: portal color-scheme 1 maps to dark");
+    check(Ravel::SystemThemeBridge::parsePortalColorScheme(2) == std::optional<bool>(false),
+        "RAV-6: portal color-scheme 2 maps to light");
+    QColor const parsedAccent = Ravel::SystemThemeBridge::parsePortalAccentColor(0.2, 0.4, 0.8);
+    check(parsedAccent.isValid() && parsedAccent.blue() > parsedAccent.red(),
+        "RAV-6: portal accent-color (ddd) converts cleanly to QColor");
+    check(!Ravel::SystemThemeBridge::parsePortalAccentColor(1.5, 0.0, 0.0).isValid()
+            && !Ravel::SystemThemeBridge::parsePortalAccentColor(-0.1, 0.5, 0.5).isValid(),
+        "RAV-6: portal accent-color rejects out-of-range channels");
+    QColor const variantAccent = Ravel::SystemThemeBridge::parsePortalAccentVariant(QVariantList { 0.5, 0.25, 0.75 });
+    check(variantAccent.isValid(), "RAV-6: parsePortalAccentVariant parses RGB list cleanly");
+
+    Ravel::RavelConfig osCfg(false);
+    Ravel::SystemThemeBridge bridge;
+    bridge.bindAndStart(&osCfg);
+    bridge.setPortalValuesForTesting(false, QColor(QStringLiteral("#E0AF68")));
+    check(!osCfg.darkMode() && osCfg.accent() == QColor(QStringLiteral("#E0AF68"))
+            && osCfg.osAccent() == QColor(QStringLiteral("#E0AF68")),
+        "RAV-6: SystemThemeBridge pushes OS light mode and accent when mode=system & accent=system");
+    osCfg.setThemeMode(QStringLiteral("dark"));
+    check(osCfg.darkMode(), "RAV-6: explicit theme.mode=dark overrides OS portal light mode");
+    osCfg.setThemeMode(QStringLiteral("system"));
+    check(!osCfg.darkMode(), "RAV-6: switching back to theme.mode=system restores OS portal light mode");
+    bridge.setPortalValuesForTesting(true, QColor(QStringLiteral("#9ECE6A")));
+    check(osCfg.darkMode() && osCfg.accent() == QColor(QStringLiteral("#9ECE6A")),
+        "RAV-6: live OS portal change updates RavelConfig darkMode and accent instantaneously");
+    bridge.clearTestingOverrides();
+
+    // 4. FallbackLauncher domain matching, strict URL allowlist, anti-recursion, and fake stub launch!
+    check(Ravel::FallbackLauncher::domainMatchesPattern(QStringLiteral("netflix.com"), QStringLiteral("netflix.com"))
+            && Ravel::FallbackLauncher::domainMatchesPattern(QStringLiteral("www.netflix.com"), QStringLiteral("netflix.com"))
+            && !Ravel::FallbackLauncher::domainMatchesPattern(QStringLiteral("evil-netflix.com"), QStringLiteral("netflix.com"))
+            && !Ravel::FallbackLauncher::domainMatchesPattern(QStringLiteral("notnetflix.com"), QStringLiteral("netflix.com"))
+            && Ravel::FallbackLauncher::domainMatchesPattern(QStringLiteral("open.spotify.com"), QStringLiteral("*.spotify.com"))
+            && Ravel::FallbackLauncher::domainMatchesPattern(QStringLiteral("spotify.com"), QStringLiteral("*.spotify.com"))
+            && !Ravel::FallbackLauncher::domainMatchesPattern(QStringLiteral("evil-spotify.com"), QStringLiteral("*.spotify.com")),
+        "RAV-6: FallbackLauncher domain matching supports exact + subdomains and rejects evil-netflix.com");
+
+    QString normUrl;
+    check(Ravel::FallbackLauncher::isLaunchableHttpUrl(QStringLiteral("https://netflix.com/watch/42"), normUrl)
+            && normUrl == QStringLiteral("https://netflix.com/watch/42"),
+        "RAV-6: FallbackLauncher allows valid https:// URL");
+    check(Ravel::FallbackLauncher::isLaunchableHttpUrl(QStringLiteral("http://localhost:8080/app"), normUrl),
+        "RAV-6: FallbackLauncher allows valid http:// URL");
+    for (QString const& unsafe : {
+             QStringLiteral("file:///etc/passwd"),
+             QStringLiteral("javascript:alert(1)"),
+             QStringLiteral("data:text/html,<h1>x</h1>"),
+             QStringLiteral("--new-window"),
+             QStringLiteral("https://example.com\n--evil"),
+             QStringLiteral("about:blank"),
+             QString(),
+         }) {
+        check(!Ravel::FallbackLauncher::isLaunchableHttpUrl(unsafe, normUrl),
+            "RAV-6: FallbackLauncher rejects non-http(s) / flag / control URL");
+    }
+
+    check(Ravel::FallbackLauncher::isSelfExecutable(QStringLiteral("/usr/bin/ravel"))
+            && Ravel::FallbackLauncher::isSelfExecutable(QStringLiteral("/tmp/ravel-shell")),
+        "RAV-6: FallbackLauncher anti-recursion detects ravel and ravel-shell");
+
+    QTemporaryDir binDir;
+    check(binDir.isValid(), "RAV-6: created isolated bin dir for stub fallback browser test");
+    if (binDir.isValid()) {
+        QString const logFile = binDir.filePath(QStringLiteral("launched.log"));
+        QString const stubFirefox = binDir.filePath(QStringLiteral("firefox"));
+        QString const fakeRavel = binDir.filePath(QStringLiteral("ravel-shell"));
+        {
+            QFile f(fakeRavel);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                f.write("#!/bin/sh\nexit 0\n");
+                f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            }
+        }
+        check(Ravel::FallbackLauncher::resolveBrowserProgram(QStringLiteral("ravel-shell"), { binDir.path() }).isEmpty()
+                && Ravel::FallbackLauncher::resolveBrowserProgram(fakeRavel, { binDir.path() }).isEmpty(),
+            "RAV-6: FallbackLauncher refuses to resolve ravel-shell (zero infinite recursion)");
+
+        {
+            QFile f(stubFirefox);
+            if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
+                QByteArray script = "#!/bin/sh\nprintf '%s\\n' \"$1\" >> \"" + logFile.toUtf8() + "\"\n";
+                f.write(script);
+                f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+            }
+        }
+        check(Ravel::FallbackLauncher::resolveBrowserProgram(QStringLiteral("auto"), { binDir.path() }) == stubFirefox,
+            "RAV-6: FallbackLauncher auto-detect resolves stub firefox in isolated PATH");
+
+        auto* globalCfg = Ravel::RavelConfig::instance();
+        globalCfg->loadFromTomlStrings(QStringLiteral(
+            "[fallback]\nbrowser = \"auto\"\ndomains = [\"netflix.com\", \"*.spotify.com\"]\nauto_redirect = true\n"));
+        auto* launcher = Ravel::FallbackLauncher::instance();
+        launcher->setSearchPathsForTesting({ binDir.path() });
+
+        QString launchedHost;
+        QString launchedBrowser;
+        bool launchedAuto = false;
+        auto conn = QObject::connect(
+            launcher,
+            &Ravel::FallbackLauncher::fallbackLaunched,
+            [&](QString const& h, QString const& b, QString const&, bool a) {
+                launchedHost = h;
+                launchedBrowser = b;
+                launchedAuto = a;
+            });
+
+        // 1-click launch
+        check(launcher->openInFallback(QStringLiteral("https://figma.com/file/1")),
+            "RAV-6: 1-click openInFallback launches stub browser cleanly");
+        check(launchedHost == QStringLiteral("figma.com")
+                && launchedBrowser == QStringLiteral("Firefox")
+                && !launchedAuto,
+            "RAV-6: 1-click openInFallback emits fallbackLaunched with host and display name");
+
+        // Auto-redirect via TabManager::navigateActive("netflix.com")!
+        Ravel::TabManager tabMgr;
+        int const tabId = tabMgr.createTab(QStringLiteral("https://example.com"), true);
+        tabMgr.navigateActive(QStringLiteral("netflix.com"));
+        check(launchedHost == QStringLiteral("netflix.com") && launchedAuto,
+            "RAV-6: TabManager::navigateActive auto-redirects configured fallback domain");
+        check(tabMgr.tabById(tabId)->url == QStringLiteral("https://example.com"),
+            "RAV-6: auto-redirect leaves active Ravel tab untouched");
+
+        // "Keep in Ravel" one-shot bypass allows navigation in Ravel once!
+        launcher->allowUrlOnce(QStringLiteral("https://netflix.com"));
+        launchedHost.clear();
+        tabMgr.navigateActive(QStringLiteral("https://netflix.com"));
+        check(launchedHost.isEmpty() && tabMgr.tabById(tabId)->url == QStringLiteral("https://netflix.com"),
+            "RAV-6: allowUrlOnce (Keep in Ravel) lets the user open a fallback URL inside Ravel");
+
+        // Disable for site removes the domain rule!
+        check(launcher->disableDomainForSite(QStringLiteral("netflix.com"))
+                && !launcher->matchesConfiguredDomain(QStringLiteral("https://netflix.com")),
+            "RAV-6: disableDomainForSite removes matching domain from fallback rules");
+
+        // Verify stub script actually received argv[1] without shell expansion!
+        QElapsedTimer logWait;
+        logWait.start();
+        QByteArray logBytes;
+        while (logWait.elapsed() < 1500) {
+            QFile lf(logFile);
+            if (lf.open(QIODevice::ReadOnly)) {
+                logBytes = lf.readAll();
+                if (logBytes.contains("https://figma.com/file/1") && logBytes.contains("https://netflix.com"))
+                    break;
+            }
+            QThread::msleep(20);
+        }
+        check(logBytes.contains("https://figma.com/file/1") && logBytes.contains("https://netflix.com"),
+            "RAV-6: fake stub browser script received exact validated URLs via QProcess::startDetached");
+
+        QObject::disconnect(conn);
+        launcher->clearTestingOverrides();
+        globalCfg->loadFromTomlStrings(QString());
+    }
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -3030,6 +3373,7 @@ int main(int argc, char* argv[])
     test_tab_unloading_and_session_persistence();
     test_split_sleeping_pane_collapse_and_site_prefs();
     test_peek_promote_to_workspace_and_signal();
+    test_rav6_config_hot_reload_theme_bridge_and_fallback();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

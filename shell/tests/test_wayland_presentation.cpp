@@ -4756,6 +4756,122 @@ void test_hover_overlay_and_qml_policy()
                                                 check(warnings.isEmpty(),
                                                     "RAV-31: PeekWindow lifecycle, URL nav, Copy URL, Promote to Space, and close tests emit 0 QML warnings");
                                             }
+
+                                            // RAV-6 QML UI checks: 1-click theme toggle, EssentialTile essential_glow modes,
+                                            // TabRow & UrlPill fallback context menus, and ToastBanner action / warning states.
+                                            {
+                                                auto* ravelCfg = Ravel::RavelConfig::instance();
+                                                ravelCfg->loadFromTomlStrings(QString());
+                                                QCoreApplication::processEvents();
+
+                                                // (a) BottomStrip 1-click theme mode toggle button cycles system -> dark -> light -> system.
+                                                auto* themeToggleBtn = root->findChild<QQuickItem*>(QStringLiteral("themeModeToggleButton"));
+                                                check(themeToggleBtn != nullptr, "RAV-6 QML: BottomStrip exposes 1-click themeModeToggleButton");
+                                                check(ravelCfg->themeMode() == QStringLiteral("system"),
+                                                    "RAV-6 QML: initial themeMode is system");
+                                                ravelCfg->cycleThemeMode();
+                                                check(ravelCfg->themeMode() == QStringLiteral("dark") && ravelCfg->darkMode(),
+                                                    "RAV-6 QML: cycleThemeMode switches system -> dark");
+                                                ravelCfg->cycleThemeMode();
+                                                check(ravelCfg->themeMode() == QStringLiteral("light") && !ravelCfg->darkMode(),
+                                                    "RAV-6 QML: cycleThemeMode switches dark -> light");
+                                                ravelCfg->cycleThemeMode();
+                                                check(ravelCfg->themeMode() == QStringLiteral("system"),
+                                                    "RAV-6 QML: cycleThemeMode switches light -> system");
+
+                                                // (b) EssentialTile + TileSurface react live to all 4 [tabs] essential_glow modes.
+                                                int const essTabId = tabMgr->createTab(QStringLiteral("https://ravelbrowser.com/ess"), true);
+                                                tabMgr->setTabEssential(essTabId, true);
+                                                QCoreApplication::processEvents();
+                                                auto* essGrid = root->findChild<QQuickItem*>(QStringLiteral("essentialsGrid"));
+                                                QQuickItem* tileSurface = nullptr;
+                                                if (essGrid) {
+                                                    QVariant tileVar;
+                                                    QMetaObject::invokeMethod(essGrid, "tileAt", Q_RETURN_ARG(QVariant, tileVar), Q_ARG(QVariant, 0));
+                                                    if (auto* tile0 = qobject_cast<QQuickItem*>(tileVar.value<QObject*>()))
+                                                        tileSurface = tile0->findChild<QQuickItem*>(QStringLiteral("tileSurface"));
+                                                }
+                                                check(tileSurface != nullptr, "RAV-6 QML: EssentialTile creates TileSurface");
+                                                if (tileSurface) {
+                                                    ravelCfg->setEssentialGlow(QStringLiteral("favicon"));
+                                                    QCoreApplication::processEvents();
+                                                    check(tileSurface->property("glowEnabled").toBool(),
+                                                        "RAV-6 QML: essential_glow=favicon enables TileSurface glow");
+                                                    ravelCfg->setEssentialGlow(QStringLiteral("workspace"));
+                                                    QCoreApplication::processEvents();
+                                                    check(tileSurface->property("glowEnabled").toBool(),
+                                                        "RAV-6 QML: essential_glow=workspace enables TileSurface glow");
+                                                    ravelCfg->setEssentialGlow(QStringLiteral("os-theme"));
+                                                    QCoreApplication::processEvents();
+                                                    check(tileSurface->property("glowEnabled").toBool(),
+                                                        "RAV-6 QML: essential_glow=os-theme enables TileSurface glow");
+                                                    ravelCfg->setEssentialGlow(QStringLiteral("none"));
+                                                    QCoreApplication::processEvents();
+                                                    check(!tileSurface->property("glowEnabled").toBool(),
+                                                        "RAV-6 QML: essential_glow=none disables TileSurface jewel ring for quiet glass");
+                                                    ravelCfg->setEssentialGlow(QStringLiteral("favicon"));
+                                                }
+                                                tabMgr->closeTab(essTabId);
+                                                QCoreApplication::processEvents();
+
+                                                // (c) UrlPill right-click menu exposes Fallback Browser + Appearance items.
+                                                auto* urlPillItem = root->findChild<QQuickItem*>(QStringLiteral("urlPill"));
+                                                auto* urlMenu = root->findChild<QObject*>(QStringLiteral("urlPillContextMenu"));
+                                                check(urlPillItem != nullptr && urlMenu != nullptr,
+                                                    "RAV-6 QML: UrlPill exposes urlPillContextMenu PopoverCard");
+                                                if (urlPillItem && urlMenu) {
+                                                    int const fbTab = tabMgr->createTab(QStringLiteral("https://netflix.com/browse"), true);
+                                                    QCoreApplication::processEvents();
+                                                    QMetaObject::invokeMethod(
+                                                        urlPillItem,
+                                                        "openUrlContextMenu",
+                                                        Q_ARG(QVariant, 10.0),
+                                                        Q_ARG(QVariant, 10.0));
+                                                    QCoreApplication::processEvents();
+                                                    QVariantList const items = urlMenu->property("menuItems").toList();
+                                                    bool hasOpenFallback = false;
+                                                    bool hasToggleDomain = false;
+                                                    bool hasThemeDark = false;
+                                                    for (QVariant const& entry : items) {
+                                                        QVariantMap const m = entry.toMap();
+                                                        QString const id = m.value(QStringLiteral("id")).toString();
+                                                        if (id == QStringLiteral("open-fallback"))
+                                                            hasOpenFallback = true;
+                                                        if (id == QStringLiteral("toggle-fallback-domain"))
+                                                            hasToggleDomain = true;
+                                                        if (id == QStringLiteral("theme-dark"))
+                                                            hasThemeDark = true;
+                                                    }
+                                                    check(hasOpenFallback && hasToggleDomain && hasThemeDark,
+                                                        "RAV-6 QML: UrlPill context menu exposes Open in Fallback Browser, Always Open domain toggle, and Theme switcher");
+                                                    QMetaObject::invokeMethod(urlMenu, "close");
+                                                    tabMgr->closeTab(fbTab);
+                                                    QCoreApplication::processEvents();
+                                                }
+
+                                                // (d) FallbackToastBanner reacts to FallbackLauncher signals cleanly.
+                                                auto* fbToast = root->findChild<QQuickItem*>(QStringLiteral("fallbackToastBanner"));
+                                                check(fbToast != nullptr, "RAV-6 QML: Main.qml hosts fallbackToastBanner");
+                                                if (fbToast) {
+                                                    emit Ravel::FallbackLauncher::instance()->fallbackLaunched(
+                                                        QStringLiteral("netflix.com"),
+                                                        QStringLiteral("Firefox"),
+                                                        QStringLiteral("https://netflix.com"),
+                                                        true);
+                                                    QCoreApplication::processEvents();
+                                                    check(fbToast->property("showing").toBool()
+                                                            && fbToast->property("message").toString().contains(QStringLiteral("netflix.com"))
+                                                            && fbToast->property("message").toString().contains(QStringLiteral("Firefox"))
+                                                            && fbToast->property("primaryActionLabel").toString() == QStringLiteral("Keep in Ravel")
+                                                            && fbToast->property("secondaryActionLabel").toString() == QStringLiteral("Disable for site"),
+                                                        "RAV-6 QML: fallbackToastBanner displays host, browser name, Keep in Ravel, and Disable for site actions");
+                                                    QMetaObject::invokeMethod(fbToast, "dismiss");
+                                                    QCoreApplication::processEvents();
+                                                }
+
+                                                check(warnings.isEmpty(),
+                                                    "RAV-6 QML: all theme, essential_glow, fallback menu, and toast tests emit 0 QML warnings");
+                                            }
                                         }
                                     }
                                 }

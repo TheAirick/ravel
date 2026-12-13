@@ -139,11 +139,7 @@ impl RavelConfig {
             )));
         }
         if self.fallback.browser.trim().is_empty()
-            || self
-                .fallback
-                .browser
-                .bytes()
-                .any(|b| b < 0x20 || b == 0x7f)
+            || self.fallback.browser.bytes().any(|b| b < 0x20 || b == 0x7f)
         {
             return Err(ConfigError::Validation(
                 "fallback.browser must be non-empty and contain no control characters".to_owned(),
@@ -610,6 +606,18 @@ mod tests {
         assert!(cfg.media.mpris);
         assert!(cfg.peek.enabled);
         assert!(cfg.peek.open_external_links_in_peek);
+        assert_eq!(cfg.theme.mode, ThemeMode::System);
+        assert_eq!(cfg.theme.accent, "system");
+        assert!(cfg.theme.glass_opacity.is_none());
+        assert!(cfg.theme.glass_tint.is_empty());
+        assert!(cfg.theme.font_family.is_empty());
+        assert!(cfg.theme.include.is_empty());
+        assert_eq!(cfg.tabs.essential_glow, EssentialGlowMode::Favicon);
+        assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::BelowActive);
+        assert!(cfg.tabs.inherit_folder);
+        assert_eq!(cfg.fallback.browser, "auto");
+        assert!(cfg.fallback.domains.is_empty());
+        assert!(cfg.fallback.auto_redirect);
         assert_eq!(cfg.workspaces.default_workspace, "Default");
     }
 
@@ -803,6 +811,24 @@ mod tests {
         assert!(!valid.config.media.mpris);
         assert!(valid.config.peek.enabled);
         assert!(!valid.config.peek.open_external_links_in_peek);
+        assert_eq!(valid.config.theme.mode, ThemeMode::System);
+        assert_eq!(valid.config.theme.accent, "#7AA2F7");
+        assert_eq!(valid.config.theme.glass_opacity, Some(0.82));
+        assert_eq!(valid.config.theme.glass_tint, "#181926");
+        assert_eq!(valid.config.theme.font_family, "Inter");
+        assert!(valid.config.theme.include.is_empty());
+        assert_eq!(valid.config.tabs.essential_glow, EssentialGlowMode::OsTheme);
+        assert_eq!(
+            valid.config.tabs.link_open_position,
+            LinkOpenPosition::BelowActive
+        );
+        assert!(valid.config.tabs.inherit_folder);
+        assert_eq!(valid.config.fallback.browser, "firefox");
+        assert_eq!(
+            valid.config.fallback.domains,
+            vec!["netflix.com".to_owned(), "*.spotify.com".to_owned()]
+        );
+        assert!(valid.config.fallback.auto_redirect);
         assert_eq!(valid.config.workspaces.default_workspace, "Work");
         assert!(!valid.config.automation.enabled);
 
@@ -935,5 +961,96 @@ mod tests {
         .expect("parse [peek] config");
         assert!(!peek_cfg.peek.enabled);
         assert!(!peek_cfg.peek.open_external_links_in_peek);
+    }
+
+    #[test]
+    fn parses_and_validates_rav6_theme_tabs_and_fallback_strictly() {
+        let cfg = RavelConfig::from_toml_str(
+            r##"
+            [theme]
+            mode = "light"
+            accent = "#3D6FE0"
+            glass_opacity = 0.75
+            glass_tint = "#F3F2F5"
+            font_family = "Inter Variable"
+            include = "~/.config/ravel/omarchy.toml"
+
+            [tabs]
+            essential_glow = "workspace"
+            link_open_position = "top"
+            inherit_folder = false
+
+            [fallback]
+            browser = "chromium"
+            domains = ["Netflix.com", "*.Spotify.com", "netflix.com"]
+            auto_redirect = false
+            "##,
+        )
+        .expect("parse valid RAV-6 config");
+
+        assert_eq!(cfg.theme.mode, ThemeMode::Light);
+        assert_eq!(cfg.theme.accent, "#3D6FE0");
+        assert_eq!(cfg.theme.glass_opacity, Some(0.75));
+        assert_eq!(cfg.theme.glass_tint, "#F3F2F5");
+        assert_eq!(cfg.theme.font_family, "Inter Variable");
+        assert_eq!(cfg.theme.include, "~/.config/ravel/omarchy.toml");
+        assert_eq!(cfg.tabs.essential_glow, EssentialGlowMode::Workspace);
+        assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::Top);
+        assert!(!cfg.tabs.inherit_folder);
+        assert_eq!(cfg.fallback.browser, "chromium");
+        assert_eq!(
+            cfg.fallback.domains,
+            vec!["netflix.com".to_owned(), "*.spotify.com".to_owned()]
+        );
+        assert!(!cfg.fallback.auto_redirect);
+
+        for (label, toml_str) in [
+            ("uppercase theme section", "[Theme]\nmode = \"dark\"\n"),
+            ("uppercase theme mode", "[theme]\nmode = \"Dark\"\n"),
+            ("unknown theme field", "[theme]\nblur = true\n"),
+            ("bad theme accent", "[theme]\naccent = \"blue\"\n"),
+            ("uppercase system accent", "[theme]\naccent = \"System\"\n"),
+            ("bad glass_opacity > 1", "[theme]\nglass_opacity = 1.2\n"),
+            ("bad glass_opacity < 0", "[theme]\nglass_opacity = -0.1\n"),
+            ("bad glass_tint", "[theme]\nglass_tint = \"#fff\"\n"),
+            (
+                "bad essential_glow",
+                "[tabs]\nessential_glow = \"rainbow\"\n",
+            ),
+            (
+                "uppercase essential_glow",
+                "[tabs]\nessential_glow = \"Favicon\"\n",
+            ),
+            (
+                "bad link_open_position",
+                "[tabs]\nlink_open_position = \"middle\"\n",
+            ),
+            (
+                "uppercase inherit_folder",
+                "[tabs]\ninherit_folder = TRUE\n",
+            ),
+            (
+                "uppercase fallback section",
+                "[Fallback]\nbrowser = \"firefox\"\n",
+            ),
+            ("unknown fallback field", "[fallback]\nflag = true\n"),
+            ("blank fallback browser", "[fallback]\nbrowser = \"   \"\n"),
+            (
+                "scheme in fallback domain",
+                "[fallback]\ndomains = [\"https://netflix.com\"]\n",
+            ),
+            (
+                "bare wildcard fallback domain",
+                "[fallback]\ndomains = [\"*.\"]\n",
+            ),
+            ("empty fallback domain", "[fallback]\ndomains = [\"\"]\n"),
+            (
+                "uppercase auto_redirect",
+                "[fallback]\nauto_redirect = FALSE\n",
+            ),
+        ] {
+            RavelConfig::from_toml_str(toml_str)
+                .expect_err(&format!("must reject {label} strictly"));
+        }
     }
 }

@@ -170,6 +170,15 @@ private:
             "<style>html,body{margin:0;padding:28px;width:100%;height:100%;box-sizing:border-box;"
             "background:linear-gradient(135deg,#dc2626,#f59e0b);color:#fff;font:600 28px sans-serif}</style>"
             "</head><body><h1>Ravel Peek Two</h1></body></html>";
+        static constexpr char kThemeSyncPage[] =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Theme Sync Probe</title>"
+            "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:rgb(250,250,250);color:rgb(20,20,20)}"
+            "@media (prefers-color-scheme: dark){html,body{background:rgb(17,19,24);color:rgb(240,240,245)}}"
+            "#vid-link{position:fixed;inset:0;display:block;width:100%;height:100%;color:inherit;text-decoration:none}</style>"
+            "</head><body><a id=\"vid-link\" href=\"/video-1\">Video 1</a></body></html>";
+        static constexpr char kVideoOnePage[] =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Video One</title>"
+            "</head><body><h1>Video One</h1></body></html>";
 
         while (!m_stop.load(std::memory_order_acquire)) {
             struct pollfd pfd {};
@@ -184,7 +193,13 @@ private:
             char reqBuf[1024];
             ssize_t const n = ::recv(clientFd, reqBuf, sizeof(reqBuf) - 1, 0);
             QByteArray req(n > 0 ? reqBuf : "", n > 0 ? static_cast<qsizetype>(n) : 0);
-            char const* body = req.contains("/peek-2") ? kPageTwo : kPageOne;
+            char const* body = kPageOne;
+            if (req.contains("/theme-sync"))
+                body = kThemeSyncPage;
+            else if (req.contains("/video-1"))
+                body = kVideoOnePage;
+            else if (req.contains("/peek-2"))
+                body = kPageTwo;
             size_t const bodyLen = std::strlen(body);
             QByteArray const resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
                 + QByteArray::number(static_cast<qulonglong>(bodyLen))
@@ -338,6 +353,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyPeekOption(
         QStringLiteral("verify-peek"),
         QStringLiteral("Verify Little Arc floating Peek window rendering, isolated Unix IPC handoff (including unsafe scheme rejection), Promote to Space, and clean main-window close."));
+    const QCommandLineOption verifyThemeSyncOption(
+        QStringLiteral("verify-theme-sync"),
+        QStringLiteral("Verify live prefers-color-scheme dark/light sync in real Ladybird WebContent and middle-click folder-inheriting tab creation."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
@@ -365,6 +383,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyUnloadOption);
     parser.addOption(verifyMediaMprisOption);
     parser.addOption(verifyPeekOption);
+    parser.addOption(verifyThemeSyncOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
     parser.addOption(temporaryProfileOption);
@@ -396,6 +415,7 @@ int main(int argc, char* argv[])
     const bool verifyUnload = parser.isSet(verifyUnloadOption);
     const bool verifyMediaMpris = parser.isSet(verifyMediaMprisOption);
     const bool verifyPeek = parser.isSet(verifyPeekOption);
+    const bool verifyThemeSync = parser.isSet(verifyThemeSyncOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
     const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris;
@@ -406,7 +426,7 @@ int main(int argc, char* argv[])
     const bool temporaryProfile = parser.isSet(temporaryProfileOption);
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
-        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek;
+        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync;
     const bool sessionPersistenceEnabled = !temporaryProfile
         && !smokeTest
         && !renderCheck
@@ -686,13 +706,20 @@ int main(int argc, char* argv[])
         LoopbackVerifyHttpServer verifyPeekHttpServer;
         QString peekPage1Url;
         QString peekPage2Url;
-        if (verifyPeek) {
+        QString themeSyncUrl;
+        if (verifyPeek || verifyThemeSync) {
             if (!verifyPeekHttpServer.start() || verifyPeekHttpServer.port() == 0) {
-                std::cerr << "ravel-shell: verify-peek FAILED (failed to start loopback HTTP server)\n";
+                std::cerr << "ravel-shell: verify loopback HTTP server failed to start\n";
                 return 1;
             }
             peekPage1Url = QStringLiteral("http://127.0.0.1:%1/peek-1").arg(verifyPeekHttpServer.port());
             peekPage2Url = QStringLiteral("http://127.0.0.1:%1/peek-2").arg(verifyPeekHttpServer.port());
+            themeSyncUrl = QStringLiteral("http://127.0.0.1:%1/theme-sync").arg(verifyPeekHttpServer.port());
+        }
+        if (verifyThemeSync) {
+            config->setThemeMode(QStringLiteral("dark"));
+            config->setLinkOpenPosition(QStringLiteral("below-active"));
+            config->setInheritFolder(true);
         }
 
         QVariantMap initialProps;
@@ -701,6 +728,8 @@ int main(int argc, char* argv[])
             QString const effectivePeekUrl = verifyPeek ? peekPage1Url : peekUrl;
             if (!effectivePeekUrl.isEmpty())
                 initialProps.insert(QStringLiteral("initialPeekUrl"), effectivePeekUrl);
+        } else if (verifyThemeSync) {
+            initialProps.insert(QStringLiteral("initialUrl"), themeSyncUrl);
         } else if (!initialUrl.isEmpty()) {
             initialProps.insert(QStringLiteral("initialUrl"), initialUrl);
         }
@@ -2271,14 +2300,143 @@ int main(int argc, char* argv[])
             renderTimeout.start(15000);
         }
 
+        QTimer verifyThemeSyncTimer;
+        if (verifyThemeSync) {
+            auto* rootObj = engine.rootObjects().first();
+            auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+            if (!tabMgr) {
+                std::cerr << "ravel-shell: verify-theme-sync FAILED (missing tabManager)\n";
+                return 1;
+            }
+
+            int themeStage = 0;
+            bool probeInFlight = false;
+            bool middleClickSent = false;
+            QString lastProbeRaw;
+            QString mediaFolderId;
+            int sourceTabId = -1;
+            int initialTabCount = 0;
+
+            auto failTheme = [&](QString const& reason) {
+                if (completed)
+                    return;
+                completed = true;
+                verifyThemeSyncTimer.stop();
+                renderTimeout.stop();
+                std::cerr << "ravel-shell: verify-theme-sync FAILED (" << reason.toStdString()
+                          << ", stage=" << themeStage
+                          << ", configDark=" << (config->darkMode() ? "true" : "false")
+                          << ", lastProbe=" << lastProbeRaw.toStdString() << ")\n";
+                QCoreApplication::exit(1);
+            };
+
+            auto probeScript = QStringLiteral(
+                "JSON.stringify({"
+                "dark: window.matchMedia('(prefers-color-scheme: dark)').matches,"
+                "light: window.matchMedia('(prefers-color-scheme: light)').matches,"
+                "bg: getComputedStyle(document.body).backgroundColor"
+                "})");
+
+            verifyThemeSyncTimer.setInterval(80);
+            QObject::connect(&verifyThemeSyncTimer, &QTimer::timeout, &app, [&, tabMgr, config, probeScript, failTheme]() {
+                if (completed)
+                    return;
+
+                auto* view = tabMgr->activeWebView();
+                if (!view || !view->hasLivePageView() || view->isLoading() || view->title() != QStringLiteral("Theme Sync Probe"))
+                    return;
+
+                if (themeStage < 3) {
+                    if (probeInFlight)
+                        return;
+                    probeInFlight = true;
+                    view->evaluateJavaScript(probeScript, [&, tabMgr, config, failTheme](QString const& raw) {
+                        probeInFlight = false;
+                        lastProbeRaw = raw;
+                        if (completed)
+                            return;
+                        QJsonDocument const doc = QJsonDocument::fromJson(raw.toUtf8());
+                        if (!doc.isObject())
+                            return;
+                        QJsonObject const obj = doc.object();
+                        bool const isDark = obj.value(QStringLiteral("dark")).toBool(false);
+                        bool const isLight = obj.value(QStringLiteral("light")).toBool(false);
+                        QString const bg = obj.value(QStringLiteral("bg")).toString();
+
+                        if (themeStage == 0) {
+                            if (isDark && !isLight && bg == QStringLiteral("rgb(17, 19, 24)")) {
+                                themeStage = 1;
+                                config->setThemeMode(QStringLiteral("light"));
+                            }
+                        } else if (themeStage == 1) {
+                            if (!isDark && isLight && bg == QStringLiteral("rgb(250, 250, 250)")) {
+                                themeStage = 2;
+                                config->setThemeMode(QStringLiteral("dark"));
+                            }
+                        } else if (themeStage == 2) {
+                            if (isDark && !isLight && bg == QStringLiteral("rgb(17, 19, 24)")) {
+                                themeStage = 3;
+                                sourceTabId = tabMgr->activeTabId();
+                                mediaFolderId = tabMgr->createGroup(QStringLiteral("Media"), /*isPinned=*/true);
+                                tabMgr->setTabGroup(sourceTabId, mediaFolderId);
+                                initialTabCount = tabMgr->rowCount();
+                            }
+                        }
+                    });
+                    return;
+                }
+
+                // Stage 3: Verify real Ladybird middle-click on <a href="/video-1"> opens inside Pinned Media folder!
+                if (themeStage == 3) {
+                    if (!middleClickSent) {
+                        middleClickSent = true;
+                        view->sendSyntheticClickForTesting(120.0, 120.0, Qt::MiddleButton, Qt::NoModifier);
+                        return;
+                    }
+                    if (tabMgr->rowCount() > initialTabCount) {
+                        int const srcIdx = tabMgr->indexOfTab(sourceTabId);
+                        auto const* spawned = tabMgr->tabAt(srcIdx + 1);
+                        if (!spawned
+                            || !spawned->url.contains(QStringLiteral("/video-1"))
+                            || spawned->groupId != mediaFolderId
+                            || !spawned->isPinned
+                            || tabMgr->activeTabId() != sourceTabId) {
+                            failTheme(QStringLiteral("middle-click did not open background tab inside Pinned Media folder (url=%1, group=%2, pinned=%3, active=%4)")
+                                          .arg(spawned ? spawned->url : QStringLiteral("<null>"))
+                                          .arg(spawned ? spawned->groupId : QStringLiteral("<null>"))
+                                          .arg(spawned ? spawned->isPinned : false)
+                                          .arg(tabMgr->activeTabId()));
+                            return;
+                        }
+                        completed = true;
+                        verifyThemeSyncTimer.stop();
+                        renderTimeout.stop();
+                        std::cout << "ravel-shell: verify-theme-sync OK "
+                                  << "(darkMatched=true, liveLightSwitch=true, liveDarkRestore=true, "
+                                  << "middleClickMediaFolderInherit=true, warnings=" << qmlWarnings.size() << ")\n"
+                                  << std::flush;
+                        QCoreApplication::exit(0);
+                    }
+                }
+            });
+            verifyThemeSyncTimer.start();
+
+            renderTimeout.setSingleShot(true);
+            QObject::connect(&renderTimeout, &QTimer::timeout, &app, [&, failTheme]() {
+                failTheme(QStringLiteral("timed out waiting for theme sync / middle-click stage"));
+            });
+            renderTimeout.start(15000);
+        }
+
         exitCode = app.exec();
+        verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
         if (verifyPeekClientThread.joinable())
             verifyPeekClientThread.join();
         verifyPeekHttpServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

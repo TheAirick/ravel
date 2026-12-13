@@ -2236,10 +2236,6 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         QObject::disconnect(m_frameSwappedConnection);
         m_frameSwappedConnection = {};
     }
-    if (m_darkModeConnection) {
-        QObject::disconnect(m_darkModeConnection);
-        m_darkModeConnection = {};
-    }
 
     if (m_renderState)
         m_renderState->window = win;
