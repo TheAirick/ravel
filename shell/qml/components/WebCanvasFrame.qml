@@ -146,7 +146,10 @@ Item {
                     : ({ x: 0, width: Math.max(2, viewStack.width) })
                 readonly property Item webViewItem: tabWebView
 
+                property bool reparentingPip: false
+
                 function syncPipHosting() {
+                    reparentingPip = true
                     if (tabSlot.isInPip && canvasFrame.pipVideoHost !== null) {
                         if (tabWebView.parent !== canvasFrame.pipVideoHost)
                             tabWebView.parent = canvasFrame.pipVideoHost
@@ -154,6 +157,7 @@ Item {
                         if (tabWebView.parent !== tabSlot)
                             tabWebView.parent = tabSlot
                     }
+                    reparentingPip = false
                 }
 
                 onIsInPipChanged: syncPipHosting()
@@ -203,7 +207,10 @@ Item {
                 RavelWebViewItem {
                     id: tabWebView
                     objectName: tabSlot.isActive ? "webView" : ("webView_" + tabSlot.tabId)
-                    anchors.fill: parent
+                    x: 0
+                    y: 0
+                    width: parent ? parent.width : 0
+                    height: parent ? parent.height : 0
                     tabId: tabSlot.tabId
                     workspaceProfileKey: tabSlot.workspaceProfileKey
                     initialUrl: tabSlot.initialUrl
@@ -211,7 +218,7 @@ Item {
                     deferredLoad: !tabSlot.isLoaded
                     pipHosted: tabSlot.isInPip
                     visible: tabSlot.paneVisible || tabSlot.isInPip
-                    viewportLocked: canvasFrame.viewportLocked && !tabSlot.isInPip
+                    viewportLocked: tabSlot.reparentingPip || (canvasFrame.viewportLocked && !tabSlot.isInPip)
                     resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !tabSlot.isInPip
                     edgeFillColor: Theme.canvasBackdrop
                     cornerRadius: tabSlot.isInPip ? 12 : canvasFrame.cornerRadius

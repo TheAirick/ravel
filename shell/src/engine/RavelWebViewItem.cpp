@@ -2091,6 +2091,13 @@ void RavelWebViewItem::dispatchViewportResize(ViewportResizeCoalescer::DispatchR
 {
     if (!m_pageView)
         return;
+    if (debug_graphics_enabled()) {
+        std::cerr << "ravel-shell: dispatchViewportResize tab=" << m_tabId
+                  << " size=" << request.pixelSize.width() << "x" << request.pixelSize.height()
+                  << " dpr=" << request.dpr << " visible=" << (isVisible() ? 1 : 0)
+                  << " heldLeases=" << (m_qtDmaBufLeaseTracker ? m_qtDmaBufLeaseTracker->all_held_stores().size() : 0)
+                  << " waitingReleases=" << m_backingStoresWaitingForRelease.size() << '\n';
+    }
     m_pageView->update_viewport({ request.pixelSize.width(), request.pixelSize.height() }, request.dpr);
     m_resizeWatchdogTimer.start();
 }
@@ -2170,6 +2177,8 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         m_renderState->window = win;
 
     if (win) {
+        if (m_pipHosted || win->objectName() == QStringLiteral("pipWindow"))
+            win->setPersistentSceneGraph(false);
         m_screenChangedConnection = QObject::connect(win, &QWindow::screenChanged, this, [this](QScreen*) {
             syncViewportGeometry();
             if (m_pageView)
@@ -2278,6 +2287,14 @@ void RavelWebViewItem::handleFrameReady()
     if (m_pageView)
         m_pageView->clear_readback_cache();
     QSize const presentedSize = presentCurrentFrame(true);
+    if (debug_graphics_enabled()) {
+        std::cerr << "ravel-shell: handleFrameReady tab=" << m_tabId
+                  << " presented=" << presentedSize.width() << "x" << presentedSize.height()
+                  << " itemSize=" << width() << "x" << height()
+                  << " visible=" << (isVisible() ? 1 : 0)
+                  << " inFlight=" << (m_resizeCoalescer.isInFlight() ? 1 : 0)
+                  << " hasPending=" << (m_resizeCoalescer.hasPending() ? 1 : 0) << '\n';
+    }
     if (presentedSize.isValid())
         flushPendingViewportResizeAfterFrame(presentedSize);
 }
@@ -2292,6 +2309,22 @@ QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
     if (!isVisible()) {
         hideWaylandPageSurface();
         return {};
+    }
+
+    // Opportunistically flush any waiting backing-store releases that are no longer held by any live importer.
+    for (size_t i = m_backingStoresWaitingForRelease.size(); i-- > 0;) {
+        auto const& entry = m_backingStoresWaitingForRelease[i];
+        bool const stillHeld = (m_qtDmaBufLeaseTracker && m_qtDmaBufLeaseTracker->holds(entry.page_id, entry.bitmap_id))
+            || (m_pageSurface && m_pageSurface->holds_backing_store(entry.page_id, entry.bitmap_id));
+        if (stillHeld)
+            continue;
+        auto taken = m_backingStoresWaitingForRelease.take(i);
+        if (m_pageView && m_pageView->current_page_id() == taken.page_id) {
+            m_pageView->release_backing_store_now(taken.bitmap_id);
+        } else if (WebView::Application::is_initialized() && taken.compositor_context_id != 0) {
+            WebView::Application::the().notify_compositor_presented_bitmap_ready_to_paint(
+                Web::CompositorContextId { taken.compositor_context_id }, taken.bitmap_id);
+        }
     }
 
     auto const displayed = m_pageView->backing_stores().displayed_frame();
@@ -2765,6 +2798,24 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
 {
     QQuickItem::itemChange(change, value);
     if (change == ItemSceneChange) {
+        QPointer<QQuickWindow> prevWin = m_lastWindow;
+        m_lastWindow = value.window;
+        if (prevWin && prevWin != value.window) {
+            // Ensure the departing window immediately destroys our detached QSGNode and
+            // retires its EGL/GL dma-buf textures & backing-store leases on its own render
+            // thread even when the departing window (e.g. PipWindow) has just hidden.
+            QMetaObject::invokeMethod(
+                prevWin,
+                [prevWin]() {
+                    if (!prevWin)
+                        return;
+                    if (prevWin->isVisible())
+                        prevWin->update();
+                    else
+                        prevWin->releaseResources();
+                },
+                Qt::QueuedConnection);
+        }
         if (!m_frameImage.isNull())
             m_frameDirty = true;
         syncWindowConnections(value.window);

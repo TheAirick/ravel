@@ -374,6 +374,7 @@ private:
     QMetaObject::Connection m_afterRenderingConnection;
     QMetaObject::Connection m_renderFrameSwappedConnection;
     QMetaObject::Connection m_frameSwappedConnection;
+    QPointer<QQuickWindow> m_lastWindow;
 };
 
 }

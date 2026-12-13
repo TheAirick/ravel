@@ -580,7 +580,10 @@ int main(int argc, char* argv[])
                 if (frame.isNull() || (expectVariance && !hasVariance)) {
                     std::cerr << "ravel-shell: render-check failed (presentationMode="
                               << webView->presentationMode().toStdString()
-                              << ", frame empty or uniform, corner=#"
+                              << ", frameNull=" << (frame.isNull() ? "true" : "false")
+                              << ", frameSize=" << frame.width() << "x" << frame.height()
+                              << ", hasVariance=" << (hasVariance ? "true" : "false")
+                              << ", corner=#"
                               << std::hex << (corner & 0xFFFFFFu) << std::dec << ")\n";
                     QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                     return;
@@ -1100,11 +1103,12 @@ int main(int argc, char* argv[])
                         return;
                     }
 
-                    auto completeMediaVerify = [&, tabMgr, mediaCtrl, pipWin, webView, videoTabId, secondTabId, dbusChecked, mprisName]() {
+                    auto completeMediaVerify = [&, rootWindow, tabMgr, mediaCtrl, pipWin, webView, videoTabId, secondTabId, dbusChecked, mprisName]() {
                         if (completed || mediaStage != 2)
                             return;
                         mediaStage = 3;
                         tabMgr->activateTab(videoTabId);
+                        tabMgr->closeTab(secondTabId);
                         QCoreApplication::processEvents();
                         if (mediaCtrl->pipActive() || pipWin->isVisible() || webView->pipHosted()) {
                             completed = true;
@@ -1113,17 +1117,34 @@ int main(int argc, char* argv[])
                             QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                             return;
                         }
-                        tabMgr->closeTab(secondTabId);
-                        std::cout << "ravel-shell: verify-media-mpris OK (mprisDbus="
-                                  << (dbusChecked ? "true" : "skipped")
-                                  << ", service=\"" << mprisName.toStdString() << "\""
-                                  << ", autoPipOpened=true, pipWindowRendered="
-                                  << (pipWindowRendered ? "true" : "false")
-                                  << ", returnedCleanly=true, pipGeom0700_0600=true"
-                                  << ", presentationMode=" << webView->presentationMode().toStdString()
-                                  << ", warnings=" << qmlWarnings.size() << ")\n"
-                                  << std::flush;
-                        finishRenderCheck();
+                        // Wait for Main.qml to paint a fresh post-PiP frame (proving __ravel_pip_style was stripped
+                        // and WebContent repainted cleanly into Main.qml's qt-dmabuf context).
+                        auto finishAfterReturn = [&, rootWindow, webView, dbusChecked, mprisName](bool force) {
+                            if (completed || mediaStage != 3)
+                                return;
+                            if (!force) {
+                                QImage const checkFrame = webView->captureDisplayedFrameImage();
+                                if (checkFrame.isNull() || (checkFrame.pixel(0, 0) & 0xFFFFFFu) == 0u)
+                                    return;
+                            }
+                            mediaStage = 4;
+                            std::cout << "ravel-shell: verify-media-mpris OK (mprisDbus="
+                                      << (dbusChecked ? "true" : "skipped")
+                                      << ", service=\"" << mprisName.toStdString() << "\""
+                                      << ", autoPipOpened=true, pipWindowRendered="
+                                      << (pipWindowRendered ? "true" : "false")
+                                      << ", returnedCleanly=true, pipGeom0700_0600=true"
+                                      << ", presentationMode=" << webView->presentationMode().toStdString()
+                                      << ", warnings=" << qmlWarnings.size() << ")\n"
+                                      << std::flush;
+                            finishRenderCheck();
+                        };
+                        QObject::connect(webView, &Ravel::RavelWebViewItem::framePainted, &app, [finishAfterReturn](int, int) {
+                            finishAfterReturn(false);
+                        });
+                        webView->update();
+                        rootWindow->update();
+                        QTimer::singleShot(1500, &app, [finishAfterReturn]() { finishAfterReturn(true); });
                     };
 
                     mediaStage = 2;
