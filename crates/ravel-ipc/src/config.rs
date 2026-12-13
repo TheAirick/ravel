@@ -14,6 +14,7 @@ pub struct RavelConfig {
     pub window: WindowConfig,
     pub theme: ThemeConfig,
     pub tabs: TabsConfig,
+    pub lifecycle: LifecycleConfig,
     pub motion: MotionConfig,
     pub media: MediaConfig,
     pub peek: PeekConfig,
@@ -118,6 +119,29 @@ impl RavelConfig {
                 "invalid tabs.archive_after '{}' (expected 12h, 24h, 7d, 30d, or never)",
                 self.tabs.archive_after
             )));
+        }
+        if !matches!(
+            self.lifecycle.freeze_after.as_str(),
+            "30s" | "1m" | "2m" | "5m" | "10m" | "30m" | "never"
+        ) {
+            return Err(ConfigError::Validation(format!(
+                "invalid lifecycle.freeze_after '{}' (expected 30s, 1m, 2m, 5m, 10m, 30m, or never)",
+                self.lifecycle.freeze_after
+            )));
+        }
+        if !matches!(
+            self.lifecycle.discard_after.as_str(),
+            "5m" | "15m" | "30m" | "1h" | "2h" | "never"
+        ) {
+            return Err(ConfigError::Validation(format!(
+                "invalid lifecycle.discard_after '{}' (expected 5m, 15m, 30m, 1h, 2h, or never)",
+                self.lifecycle.discard_after
+            )));
+        }
+        if !(20..=500).contains(&self.lifecycle.psi_stall_ms) {
+            return Err(ConfigError::Validation(
+                "lifecycle.psi_stall_ms must be between 20 and 500".to_owned(),
+            ));
         }
         if self.theme.accent != "system" && !is_valid_hex_rgb(&self.theme.accent) {
             return Err(ConfigError::Validation(format!(
@@ -411,6 +435,44 @@ pub enum CollapsedGroupShows {
     None,
 }
 
+/// Two-stage kernel tab freezing (`cgroup.freeze`) and Linux PSI 0-RAM discard (`[lifecycle]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LifecycleConfig {
+    pub enabled: bool,
+    pub freeze_after: String,
+    pub discard_after: String,
+    pub psi_discard: bool,
+    pub psi_level: PsiLevel,
+    pub psi_stall_ms: u16,
+    pub exempt_pinned: bool,
+    pub exempt_audio: bool,
+}
+
+impl Default for LifecycleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            freeze_after: "2m".to_owned(),
+            discard_after: "30m".to_owned(),
+            psi_discard: true,
+            psi_level: PsiLevel::Some,
+            psi_stall_ms: 100,
+            exempt_pinned: true,
+            exempt_audio: true,
+        }
+    }
+}
+
+/// Linux PSI memory pressure threshold class (`[lifecycle] psi_level`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PsiLevel {
+    #[default]
+    Some,
+    Full,
+}
+
 /// Motion / animation scaling configuration (`[motion]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -624,6 +686,14 @@ mod tests {
         assert_eq!(cfg.tabs.essential_glow, EssentialGlowMode::Favicon);
         assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::BelowActive);
         assert!(cfg.tabs.inherit_folder);
+        assert!(cfg.lifecycle.enabled);
+        assert_eq!(cfg.lifecycle.freeze_after, "2m");
+        assert_eq!(cfg.lifecycle.discard_after, "30m");
+        assert!(cfg.lifecycle.psi_discard);
+        assert_eq!(cfg.lifecycle.psi_level, PsiLevel::Some);
+        assert_eq!(cfg.lifecycle.psi_stall_ms, 100);
+        assert!(cfg.lifecycle.exempt_pinned);
+        assert!(cfg.lifecycle.exempt_audio);
         assert_eq!(cfg.fallback.browser, "auto");
         assert!(cfg.fallback.domains.is_empty());
         assert!(cfg.fallback.auto_redirect);
@@ -1098,6 +1168,14 @@ mod tests {
         assert!(!cfg.tabs.inherit_folder);
         assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::Top);
         assert!(cfg.tabs.show_close_on_active);
+        assert!(!cfg.lifecycle.enabled);
+        assert_eq!(cfg.lifecycle.freeze_after, "5m");
+        assert_eq!(cfg.lifecycle.discard_after, "1h");
+        assert!(!cfg.lifecycle.psi_discard);
+        assert_eq!(cfg.lifecycle.psi_level, PsiLevel::Full);
+        assert_eq!(cfg.lifecycle.psi_stall_ms, 250);
+        assert!(!cfg.lifecycle.exempt_pinned);
+        assert!(!cfg.lifecycle.exempt_audio);
         assert_eq!(cfg.motion.mode, MotionMode::Reduced);
         assert!(!cfg.media.auto_pip);
         assert!(!cfg.media.mini_player);
@@ -1111,5 +1189,55 @@ mod tests {
             vec!["netflix.com".to_owned(), "*.spotify.com".to_owned()]
         );
         assert!(!cfg.automation.enabled);
+    }
+
+    #[test]
+    fn parses_and_validates_rav7_lifecycle_section_strictly() {
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [lifecycle]
+            enabled = false
+            freeze_after = "5m"
+            discard_after = "1h"
+            psi_discard = false
+            psi_level = "full"
+            psi_stall_ms = 250
+            exempt_pinned = false
+            exempt_audio = false
+            "#,
+        )
+        .expect("parse valid [lifecycle] config");
+        assert!(!cfg.lifecycle.enabled);
+        assert_eq!(cfg.lifecycle.freeze_after, "5m");
+        assert_eq!(cfg.lifecycle.discard_after, "1h");
+        assert!(!cfg.lifecycle.psi_discard);
+        assert_eq!(cfg.lifecycle.psi_level, PsiLevel::Full);
+        assert_eq!(cfg.lifecycle.psi_stall_ms, 250);
+        assert!(!cfg.lifecycle.exempt_pinned);
+        assert!(!cfg.lifecycle.exempt_audio);
+
+        for (label, toml_str) in [
+            (
+                "uppercase lifecycle section",
+                "[Lifecycle]\nenabled = false\n",
+            ),
+            ("unknown lifecycle field", "[lifecycle]\nunknown = true\n"),
+            ("uppercase enabled bool", "[lifecycle]\nenabled = FALSE\n"),
+            (
+                "invalid freeze_after",
+                "[lifecycle]\nfreeze_after = \"90s\"\n",
+            ),
+            (
+                "invalid discard_after",
+                "[lifecycle]\ndiscard_after = \"10m\"\n",
+            ),
+            ("invalid psi_level", "[lifecycle]\npsi_level = \"all\"\n"),
+            ("uppercase psi_level", "[lifecycle]\npsi_level = \"Full\"\n"),
+            ("psi_stall_ms too low", "[lifecycle]\npsi_stall_ms = 19\n"),
+            ("psi_stall_ms too high", "[lifecycle]\npsi_stall_ms = 501\n"),
+        ] {
+            RavelConfig::from_toml_str(toml_str)
+                .expect_err(&format!("must reject {label} strictly"));
+        }
     }
 }

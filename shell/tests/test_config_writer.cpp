@@ -241,6 +241,14 @@ void testGoldenFixtureParity()
     cfg.setInheritFolder(false);
     cfg.setLinkOpenPosition(QStringLiteral("top"));
     cfg.setShowCloseOnActive(true);
+    cfg.setLifecycleEnabled(false);
+    cfg.setLifecycleFreezeAfter(QStringLiteral("5m"));
+    cfg.setLifecycleDiscardAfter(QStringLiteral("1h"));
+    cfg.setLifecyclePsiDiscard(false);
+    cfg.setLifecyclePsiLevel(QStringLiteral("full"));
+    cfg.setLifecyclePsiStallMs(250);
+    cfg.setLifecycleExemptPinned(false);
+    cfg.setLifecycleExemptAudio(false);
     cfg.setMotionMode(QStringLiteral("reduced"));
     cfg.setMediaAutoPip(false);
     cfg.setMediaMiniPlayer(false);
@@ -276,6 +284,14 @@ void testGoldenFixtureParity()
     expect(parsed.density() == QStringLiteral("compact"), QStringLiteral("golden density"));
     expect(parsed.themeMode() == QStringLiteral("light"), QStringLiteral("golden themeMode"));
     expect(parsed.fallbackBrowser() == QStringLiteral("ardia-nightly.desktop"), QStringLiteral("golden fallbackBrowser"));
+    expect(!parsed.lifecycleEnabled(), QStringLiteral("golden lifecycleEnabled"));
+    expect(parsed.lifecycleFreezeAfter() == QStringLiteral("5m"), QStringLiteral("golden lifecycleFreezeAfter"));
+    expect(parsed.lifecycleDiscardAfter() == QStringLiteral("1h"), QStringLiteral("golden lifecycleDiscardAfter"));
+    expect(!parsed.lifecyclePsiDiscard(), QStringLiteral("golden lifecyclePsiDiscard"));
+    expect(parsed.lifecyclePsiLevel() == QStringLiteral("full"), QStringLiteral("golden lifecyclePsiLevel"));
+    expect(parsed.lifecyclePsiStallMs() == 250, QStringLiteral("golden lifecyclePsiStallMs"));
+    expect(!parsed.lifecycleExemptPinned(), QStringLiteral("golden lifecycleExemptPinned"));
+    expect(!parsed.lifecycleExemptAudio(), QStringLiteral("golden lifecycleExemptAudio"));
 }
 
 void testEscapingAndTableDrivenSetters()
@@ -389,6 +405,38 @@ void testEscapingAndTableDrivenSetters()
             [](RavelConfig& c) { c.setCollapsedGroupShows(QStringLiteral("all")); },
             [](RavelConfig& c) { c.setCollapsedGroupShows(QStringLiteral("none")); },
             QStringLiteral("[tabs]"), QStringLiteral("collapsed_group_shows = \"none\"") },
+        { QStringLiteral("lifecycle.enabled"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setLifecycleEnabled(false); },
+            QStringLiteral("[lifecycle]"), QStringLiteral("enabled = false") },
+        { QStringLiteral("lifecycle.freeze_after"),
+            [](RavelConfig& c) { c.setLifecycleFreezeAfter(QStringLiteral("90s")); },
+            [](RavelConfig& c) { c.setLifecycleFreezeAfter(QStringLiteral("10m")); },
+            QStringLiteral("[lifecycle]"), QStringLiteral("freeze_after = \"10m\"") },
+        { QStringLiteral("lifecycle.discard_after"),
+            [](RavelConfig& c) { c.setLifecycleDiscardAfter(QStringLiteral("10m")); },
+            [](RavelConfig& c) { c.setLifecycleDiscardAfter(QStringLiteral("2h")); },
+            QStringLiteral("[lifecycle]"), QStringLiteral("discard_after = \"2h\"") },
+        { QStringLiteral("lifecycle.psi_discard"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setLifecyclePsiDiscard(false); },
+            QStringLiteral("[lifecycle]"), QStringLiteral("psi_discard = false") },
+        { QStringLiteral("lifecycle.psi_level"),
+            [](RavelConfig& c) { c.setLifecyclePsiLevel(QStringLiteral("all")); },
+            [](RavelConfig& c) { c.setLifecyclePsiLevel(QStringLiteral("full")); },
+            QStringLiteral("[lifecycle]"), QStringLiteral("psi_level = \"full\"") },
+        { QStringLiteral("lifecycle.psi_stall_ms"),
+            [](RavelConfig& c) { c.setLifecyclePsiStallMs(10); },
+            [](RavelConfig& c) { c.setLifecyclePsiStallMs(180); },
+            QStringLiteral("[lifecycle]"), QStringLiteral("psi_stall_ms = 180") },
+        { QStringLiteral("lifecycle.exempt_pinned"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setLifecycleExemptPinned(false); },
+            QStringLiteral("[lifecycle]"), QStringLiteral("exempt_pinned = false") },
+        { QStringLiteral("lifecycle.exempt_audio"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setLifecycleExemptAudio(false); },
+            QStringLiteral("[lifecycle]"), QStringLiteral("exempt_audio = false") },
         { QStringLiteral("motion.mode"),
             [](RavelConfig& c) { c.setMotionMode(QStringLiteral("fast")); },
             [](RavelConfig& c) { c.setMotionMode(QStringLiteral("reduced")); },

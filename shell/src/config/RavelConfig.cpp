@@ -1470,6 +1470,115 @@ void RavelConfig::setInheritFolder(bool inherit)
         [inherit](ConfigState& s) { s.inheritFolder = inherit; });
 }
 
+void RavelConfig::setLifecycleEnabled(bool enabled)
+{
+    if (m_state.lifecycleEnabled == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("enabled"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.lifecycleEnabled = enabled; });
+}
+
+void RavelConfig::setLifecycleFreezeAfter(QString const& value)
+{
+    if (value != QStringLiteral("30s")
+        && value != QStringLiteral("1m")
+        && value != QStringLiteral("2m")
+        && value != QStringLiteral("5m")
+        && value != QStringLiteral("10m")
+        && value != QStringLiteral("30m")
+        && value != QStringLiteral("never")) {
+        return;
+    }
+    if (m_state.lifecycleFreezeAfter == value)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("freeze_after"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
+        [value](ConfigState& s) { s.lifecycleFreezeAfter = value; });
+}
+
+void RavelConfig::setLifecycleDiscardAfter(QString const& value)
+{
+    if (value != QStringLiteral("5m")
+        && value != QStringLiteral("15m")
+        && value != QStringLiteral("30m")
+        && value != QStringLiteral("1h")
+        && value != QStringLiteral("2h")
+        && value != QStringLiteral("never")) {
+        return;
+    }
+    if (m_state.lifecycleDiscardAfter == value)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("discard_after"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
+        [value](ConfigState& s) { s.lifecycleDiscardAfter = value; });
+}
+
+void RavelConfig::setLifecyclePsiDiscard(bool enabled)
+{
+    if (m_state.lifecyclePsiDiscard == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("psi_discard"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.lifecyclePsiDiscard = enabled; });
+}
+
+void RavelConfig::setLifecyclePsiLevel(QString const& level)
+{
+    if (level != QStringLiteral("some") && level != QStringLiteral("full"))
+        return;
+    if (m_state.lifecyclePsiLevel == level)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("psi_level"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(level)),
+        [level](ConfigState& s) { s.lifecyclePsiLevel = level; });
+}
+
+void RavelConfig::setLifecyclePsiStallMs(int stallMs)
+{
+    if (stallMs < 20 || stallMs > 500)
+        return;
+    if (m_state.lifecyclePsiStallMs == stallMs)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("psi_stall_ms"),
+        ConfigTomlValue::fromLiteral(QString::number(stallMs)),
+        [stallMs](ConfigState& s) { s.lifecyclePsiStallMs = stallMs; });
+}
+
+void RavelConfig::setLifecycleExemptPinned(bool exempt)
+{
+    if (m_state.lifecycleExemptPinned == exempt)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("exempt_pinned"),
+        ConfigTomlValue::fromLiteral(exempt ? QStringLiteral("true") : QStringLiteral("false")),
+        [exempt](ConfigState& s) { s.lifecycleExemptPinned = exempt; });
+}
+
+void RavelConfig::setLifecycleExemptAudio(bool exempt)
+{
+    if (m_state.lifecycleExemptAudio == exempt)
+        return;
+    commitSetting(
+        QStringLiteral("lifecycle"),
+        QStringLiteral("exempt_audio"),
+        ConfigTomlValue::fromLiteral(exempt ? QStringLiteral("true") : QStringLiteral("false")),
+        [exempt](ConfigState& s) { s.lifecycleExemptAudio = exempt; });
+}
+
 void RavelConfig::setWindowControls(QString const& controls)
 {
     if (controls != QStringLiteral("auto")
@@ -1776,6 +1885,41 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("lifecycle")) {
+        if (key == QStringLiteral("enabled")) {
+            s.lifecycleEnabled = true;
+            return true;
+        }
+        if (key == QStringLiteral("freeze_after")) {
+            s.lifecycleFreezeAfter = QStringLiteral("2m");
+            return true;
+        }
+        if (key == QStringLiteral("discard_after")) {
+            s.lifecycleDiscardAfter = QStringLiteral("30m");
+            return true;
+        }
+        if (key == QStringLiteral("psi_discard")) {
+            s.lifecyclePsiDiscard = true;
+            return true;
+        }
+        if (key == QStringLiteral("psi_level")) {
+            s.lifecyclePsiLevel = QStringLiteral("some");
+            return true;
+        }
+        if (key == QStringLiteral("psi_stall_ms")) {
+            s.lifecyclePsiStallMs = 100;
+            return true;
+        }
+        if (key == QStringLiteral("exempt_pinned")) {
+            s.lifecycleExemptPinned = true;
+            return true;
+        }
+        if (key == QStringLiteral("exempt_audio")) {
+            s.lifecycleExemptAudio = true;
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("motion") && key == QStringLiteral("mode")) {
         s.motionMode = QStringLiteral("full");
         return true;
@@ -1864,6 +2008,25 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("tabs"), QStringLiteral("archive_after") },
             { QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger") },
             { QStringLiteral("tabs"), QStringLiteral("collapsed_group_shows") },
+            { QStringLiteral("lifecycle"), QStringLiteral("enabled") },
+            { QStringLiteral("lifecycle"), QStringLiteral("freeze_after") },
+            { QStringLiteral("lifecycle"), QStringLiteral("discard_after") },
+            { QStringLiteral("lifecycle"), QStringLiteral("psi_discard") },
+            { QStringLiteral("lifecycle"), QStringLiteral("psi_level") },
+            { QStringLiteral("lifecycle"), QStringLiteral("psi_stall_ms") },
+            { QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned") },
+            { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },
+        };
+    } else if (category == QStringLiteral("lifecycle")) {
+        keys = {
+            { QStringLiteral("lifecycle"), QStringLiteral("enabled") },
+            { QStringLiteral("lifecycle"), QStringLiteral("freeze_after") },
+            { QStringLiteral("lifecycle"), QStringLiteral("discard_after") },
+            { QStringLiteral("lifecycle"), QStringLiteral("psi_discard") },
+            { QStringLiteral("lifecycle"), QStringLiteral("psi_level") },
+            { QStringLiteral("lifecycle"), QStringLiteral("psi_stall_ms") },
+            { QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned") },
+            { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },
         };
     } else if (category == QStringLiteral("media")) {
         keys = {
@@ -2173,6 +2336,79 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         target.inheritFolder = inherit;
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [tabs]").arg(key));
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("lifecycle")) {
+                if (key == QStringLiteral("enabled")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("lifecycle.enabled must be a boolean"));
+                    else
+                        target.lifecycleEnabled = enabled;
+                } else if (key == QStringLiteral("freeze_after")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)
+                        || (v != QStringLiteral("30s")
+                            && v != QStringLiteral("1m")
+                            && v != QStringLiteral("2m")
+                            && v != QStringLiteral("5m")
+                            && v != QStringLiteral("10m")
+                            && v != QStringLiteral("30m")
+                            && v != QStringLiteral("never"))) {
+                        fail(QStringLiteral("invalid lifecycle.freeze_after '%1'").arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.lifecycleFreezeAfter = v;
+                    }
+                } else if (key == QStringLiteral("discard_after")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)
+                        || (v != QStringLiteral("5m")
+                            && v != QStringLiteral("15m")
+                            && v != QStringLiteral("30m")
+                            && v != QStringLiteral("1h")
+                            && v != QStringLiteral("2h")
+                            && v != QStringLiteral("never"))) {
+                        fail(QStringLiteral("invalid lifecycle.discard_after '%1'").arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.lifecycleDiscardAfter = v;
+                    }
+                } else if (key == QStringLiteral("psi_discard")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("lifecycle.psi_discard must be a boolean"));
+                    else
+                        target.lifecyclePsiDiscard = enabled;
+                } else if (key == QStringLiteral("psi_level")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)
+                        || (v != QStringLiteral("some") && v != QStringLiteral("full"))) {
+                        fail(QStringLiteral("invalid lifecycle.psi_level '%1' (expected \"some\" or \"full\")")
+                                 .arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.lifecyclePsiLevel = v;
+                    }
+                } else if (key == QStringLiteral("psi_stall_ms")) {
+                    int stallMs = 0;
+                    if (!parse_toml_int(rawValue, stallMs) || stallMs < 20 || stallMs > 500)
+                        fail(QStringLiteral("lifecycle.psi_stall_ms must be between 20 and 500"));
+                    else
+                        target.lifecyclePsiStallMs = stallMs;
+                } else if (key == QStringLiteral("exempt_pinned")) {
+                    bool exempt = true;
+                    if (!parse_toml_bool(rawValue, exempt))
+                        fail(QStringLiteral("lifecycle.exempt_pinned must be a boolean"));
+                    else
+                        target.lifecycleExemptPinned = exempt;
+                } else if (key == QStringLiteral("exempt_audio")) {
+                    bool exempt = true;
+                    if (!parse_toml_bool(rawValue, exempt))
+                        fail(QStringLiteral("lifecycle.exempt_audio must be a boolean"));
+                    else
+                        target.lifecycleExemptAudio = exempt;
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [lifecycle]").arg(key));
                 }
                 return;
             }

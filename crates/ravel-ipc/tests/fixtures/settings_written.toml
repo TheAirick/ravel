@@ -31,6 +31,16 @@ inherit_folder = false
 link_open_position = "top"
 show_close_on_active = true
 
+[lifecycle]
+discard_after = "1h"
+enabled = false
+exempt_audio = false
+exempt_pinned = false
+freeze_after = "5m"
+psi_discard = false
+psi_level = "full"
+psi_stall_ms = 250
+
 [motion]
 mode = "reduced"
 

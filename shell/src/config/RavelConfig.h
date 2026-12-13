@@ -61,6 +61,15 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString linkOpenPosition READ linkOpenPosition WRITE setLinkOpenPosition NOTIFY configChanged)
     Q_PROPERTY(bool inheritFolder READ inheritFolder WRITE setInheritFolder NOTIFY configChanged)
 
+    Q_PROPERTY(bool lifecycleEnabled READ lifecycleEnabled WRITE setLifecycleEnabled NOTIFY configChanged)
+    Q_PROPERTY(QString lifecycleFreezeAfter READ lifecycleFreezeAfter WRITE setLifecycleFreezeAfter NOTIFY configChanged)
+    Q_PROPERTY(QString lifecycleDiscardAfter READ lifecycleDiscardAfter WRITE setLifecycleDiscardAfter NOTIFY configChanged)
+    Q_PROPERTY(bool lifecyclePsiDiscard READ lifecyclePsiDiscard WRITE setLifecyclePsiDiscard NOTIFY configChanged)
+    Q_PROPERTY(QString lifecyclePsiLevel READ lifecyclePsiLevel WRITE setLifecyclePsiLevel NOTIFY configChanged)
+    Q_PROPERTY(int lifecyclePsiStallMs READ lifecyclePsiStallMs WRITE setLifecyclePsiStallMs NOTIFY configChanged)
+    Q_PROPERTY(bool lifecycleExemptPinned READ lifecycleExemptPinned WRITE setLifecycleExemptPinned NOTIFY configChanged)
+    Q_PROPERTY(bool lifecycleExemptAudio READ lifecycleExemptAudio WRITE setLifecycleExemptAudio NOTIFY configChanged)
+
     Q_PROPERTY(QString windowControls READ windowControls WRITE setWindowControls NOTIFY configChanged)
     Q_PROPERTY(QString effectiveWindowControls READ effectiveWindowControls NOTIFY configChanged)
     Q_PROPERTY(int windowInset READ windowInset WRITE setWindowInset NOTIFY configChanged)
@@ -189,6 +198,23 @@ public:
     bool inheritFolder() const { return m_state.inheritFolder; }
     Q_INVOKABLE void setInheritFolder(bool inherit);
 
+    bool lifecycleEnabled() const { return m_state.lifecycleEnabled; }
+    Q_INVOKABLE void setLifecycleEnabled(bool enabled);
+    QString lifecycleFreezeAfter() const { return m_state.lifecycleFreezeAfter; }
+    Q_INVOKABLE void setLifecycleFreezeAfter(QString const& value);
+    QString lifecycleDiscardAfter() const { return m_state.lifecycleDiscardAfter; }
+    Q_INVOKABLE void setLifecycleDiscardAfter(QString const& value);
+    bool lifecyclePsiDiscard() const { return m_state.lifecyclePsiDiscard; }
+    Q_INVOKABLE void setLifecyclePsiDiscard(bool enabled);
+    QString lifecyclePsiLevel() const { return m_state.lifecyclePsiLevel; }
+    Q_INVOKABLE void setLifecyclePsiLevel(QString const& level);
+    int lifecyclePsiStallMs() const { return m_state.lifecyclePsiStallMs; }
+    Q_INVOKABLE void setLifecyclePsiStallMs(int stallMs);
+    bool lifecycleExemptPinned() const { return m_state.lifecycleExemptPinned; }
+    Q_INVOKABLE void setLifecycleExemptPinned(bool exempt);
+    bool lifecycleExemptAudio() const { return m_state.lifecycleExemptAudio; }
+    Q_INVOKABLE void setLifecycleExemptAudio(bool exempt);
+
     QString windowControls() const { return m_state.windowControls; }
     Q_INVOKABLE void setWindowControls(QString const& controls);
     QString effectiveWindowControls() const { return m_state.effectiveWindowControls; }
@@ -315,6 +341,15 @@ private:
         QString essentialGlow { QStringLiteral("favicon") };
         QString linkOpenPosition { QStringLiteral("below-active") };
         bool inheritFolder { true };
+
+        bool lifecycleEnabled { true };
+        QString lifecycleFreezeAfter { QStringLiteral("2m") };
+        QString lifecycleDiscardAfter { QStringLiteral("30m") };
+        bool lifecyclePsiDiscard { true };
+        QString lifecyclePsiLevel { QStringLiteral("some") };
+        int lifecyclePsiStallMs { 100 };
+        bool lifecycleExemptPinned { true };
+        bool lifecycleExemptAudio { true };
 
         QString windowControls { QStringLiteral("auto") };
         QString effectiveWindowControls { QStringLiteral("none") };
