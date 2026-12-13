@@ -33,7 +33,7 @@ class ContextActionsManager : public QObject {
     Q_PROPERTY(QStringList loadErrors READ loadErrors NOTIFY actionsChanged)
 
 public:
-    explicit ContextActionsManager(QObject* parent = nullptr);
+    explicit ContextActionsManager(QObject* parent);
     ~ContextActionsManager() override = default;
 
     static ContextActionsManager* instance();

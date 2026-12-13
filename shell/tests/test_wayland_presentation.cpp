@@ -1,3 +1,4 @@
+#include "actions/ContextActionsManager.h"
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
@@ -814,6 +815,10 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "FallbackLauncher", Ravel::FallbackLauncher::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "TabLifecycleManager", Ravel::TabLifecycleManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "PaletteProvider", Ravel::PaletteProvider::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ContextActionsManager", Ravel::ContextActionsManager::instance());
+        QTemporaryDir cleanActionsDir;
+        Ravel::ContextActionsManager::instance()->setActionsDirForTesting(cleanActionsDir.path(), false);
+        Ravel::ContextActionsManager::instance()->setSearchPathsForTesting({});
         QTemporaryDir cleanChromeDir;
         Ravel::ChromeResolver::instance()->setBuiltinBaseUrlForTesting(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/")));
@@ -5855,6 +5860,213 @@ void test_hover_overlay_and_qml_policy()
                 }
                 check(warnings.size() == warningsBeforePalette,
                     "RAV-8: CommandPalette interactions emit 0 QML warnings");
+            }
+
+            // RAV-10: Native frosted WebCanvasFrame context menu, overlayCovered, custom actions, and Settings Actions card.
+            if (!engine.rootObjects().isEmpty()) {
+                int const warningsBeforeActions = warnings.size();
+                auto* cfg = Ravel::RavelConfig::instance();
+                auto* actionsMgr = Ravel::ContextActionsManager::instance();
+                auto* root = engine.rootObjects().first();
+                auto* rootWindow = qobject_cast<QQuickWindow*>(root);
+                auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* webCanvas = root->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                auto* webContextMenu = root->findChild<QObject*>(QStringLiteral("webContextMenu"));
+                auto* actionToast = root->findChild<QObject*>(QStringLiteral("actionToastBanner"));
+
+                check(rootWindow && tabMgr && webCanvas && webContextMenu && actionToast,
+                    "RAV-10: Main.qml exposes webCanvasFrame, webContextMenu, and actionToastBanner");
+
+                if (rootWindow && tabMgr && webCanvas && webContextMenu && actionToast) {
+                    QTemporaryDir actionsTmp;
+                    QString const customTomlPath = actionsTmp.filePath(QStringLiteral("send-notes.toml"));
+                    {
+                        QFile f(customTomlPath);
+                        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                            f.write(
+                                "id = \"pres-notes\"\n"
+                                "label = \"Send to Notes\"\n"
+                                "scopes = [\"link\", \"page\"]\n"
+                                "command = [\"/bin/true\", \"{target_url}\"]\n"
+                                "stdin_json = true\n");
+                            f.close();
+                        }
+                    }
+                    actionsMgr->setActionsDirForTesting(actionsTmp.path(), false);
+                    actionsMgr->setSearchPathsForTesting({});
+                    QString const prevMotionMode = cfg->motionMode();
+                    cfg->setMotionMode(QStringLiteral("off"));
+                    cfg->setActionsEnabled(true);
+
+                    QString copiedMarkdown;
+                    actionsMgr->setClipboardHookForTesting([&](QString const& text) {
+                        copiedMarkdown = text;
+                        return true;
+                    });
+                    QString openedActionsDir;
+                    actionsMgr->setOpenFolderHookForTesting([&](QString const& dirPath) {
+                        openedActionsDir = dirPath;
+                        return true;
+                    });
+
+                    int const ctxTab = tabMgr->createTab(QStringLiteral("https://ravelbrowser.com/guide"), true, -1, true);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    auto* activeView = tabMgr->activeWebView();
+                    check(activeView != nullptr && activeView->tabId() == ctxTab,
+                        "RAV-10: created live tab with active RavelWebViewItem");
+
+                    if (activeView) {
+                        activeView->setUsesWaylandSubsurfaceForTesting(true);
+                        check(!activeView->overlayCovered(),
+                            "RAV-10: overlayCovered starts false before context menu opens");
+
+                        QVariantMap ctx;
+                        ctx.insert(QStringLiteral("x"), 140.0);
+                        ctx.insert(QStringLiteral("y"), 120.0);
+                        ctx.insert(QStringLiteral("tabId"), ctxTab);
+                        ctx.insert(QStringLiteral("kind"), QStringLiteral("link"));
+                        ctx.insert(QStringLiteral("scopes"), QStringList({
+                            QStringLiteral("link"),
+                            QStringLiteral("image"),
+                            QStringLiteral("selection"),
+                            QStringLiteral("page"),
+                        }));
+                        ctx.insert(QStringLiteral("pageUrl"), QStringLiteral("https://ravelbrowser.com/guide"));
+                        ctx.insert(QStringLiteral("pageTitle"), QStringLiteral("Ravel Guide"));
+                        ctx.insert(QStringLiteral("linkUrl"), QStringLiteral("https://ravelbrowser.com/docs"));
+                        ctx.insert(QStringLiteral("linkText"), QStringLiteral("Ravel Docs"));
+                        ctx.insert(QStringLiteral("imageUrl"), QStringLiteral("https://ravelbrowser.com/hero.png"));
+                        ctx.insert(QStringLiteral("imageCanBeCopied"), true);
+                        ctx.insert(QStringLiteral("hasSelection"), true);
+                        ctx.insert(QStringLiteral("selectedText"), QStringLiteral("Composed for Linux"));
+                        ctx.insert(QStringLiteral("canGoBack"), true);
+                        ctx.insert(QStringLiteral("canGoForward"), false);
+
+                        activeView->triggerContextMenuForTesting(ctx);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                        bool const menuVisible = webContextMenu->property("visible").toBool();
+                        qreal const menuX = webContextMenu->property("x").toReal();
+                        qreal const menuY = webContextMenu->property("y").toReal();
+                        qreal const menuW = webContextMenu->property("width").toReal();
+                        qreal const menuH = webContextMenu->property("height").toReal();
+                        check(menuVisible, "RAV-10: frosted PopoverCard webContextMenu opens on contextMenuRequested");
+                        check(menuX >= 0 && menuY >= 0 && menuX + menuW <= rootWindow->width() && menuY + menuH <= rootWindow->height(),
+                            "RAV-10: webContextMenu clamps cleanly inside window bounds");
+                        check(activeView->overlayCovered(),
+                            "RAV-10: opening webContextMenu sets overlayCovered == true for Wayland subsurface safety");
+
+                        QVariantList const menuItems = webContextMenu->property("menuItems").toList();
+                        QStringList itemIds;
+                        for (QVariant const& entry : menuItems) {
+                            QString const id = entry.toMap().value(QStringLiteral("id")).toString();
+                            if (!id.isEmpty())
+                                itemIds.append(id);
+                        }
+                        check(itemIds.contains(QStringLiteral("web:open-link-new-tab"))
+                                && itemIds.contains(QStringLiteral("web:copy-link"))
+                                && itemIds.contains(QStringLiteral("web:open-image-new-tab"))
+                                && itemIds.contains(QStringLiteral("web:copy-image"))
+                                && itemIds.contains(QStringLiteral("web:copy-selection"))
+                                && itemIds.contains(QStringLiteral("web:back"))
+                                && itemIds.contains(QStringLiteral("web:reload"))
+                                && itemIds.contains(QStringLiteral("web:open-fallback"))
+                                && itemIds.contains(QStringLiteral("action:builtin:copy-markdown-link"))
+                                && itemIds.contains(QStringLiteral("action:builtin:copy-selection-markdown"))
+                                && itemIds.contains(QStringLiteral("action:pres-notes")),
+                            "RAV-10: webContextMenu populates link, image, selection, page, built-in, and custom Send-To-Anything items");
+
+                        // Trigger Open Link in New Tab -> creates background tab cleanly
+                        int const countBeforeOpen = tabMgr->rowCount();
+                        QMetaObject::invokeMethod(
+                            webCanvas,
+                            "handleWebContextMenuAction",
+                            Q_ARG(QVariant, QStringLiteral("web:open-link-new-tab")));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(tabMgr->rowCount() == countBeforeOpen + 1 && tabMgr->activeTabId() == ctxTab,
+                            "RAV-10: Open Link in New Tab opens background tab without stealing focus");
+
+                        // Trigger built-in Copy Markdown Link -> formats [Ravel Docs](https://ravelbrowser.com/docs) + toast
+                        QMetaObject::invokeMethod(
+                            webCanvas,
+                            "handleWebContextMenuAction",
+                            Q_ARG(QVariant, QStringLiteral("action:builtin:copy-markdown-link")));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        check(copiedMarkdown == QStringLiteral("[Ravel Docs](https://ravelbrowser.com/docs)"),
+                            "RAV-10: Copy Markdown Link formats [Title](URL) cleanly");
+                        check(actionToast->property("message").toString() == QStringLiteral("Copied Markdown link"),
+                            "RAV-10: actionToastBanner displays Copy Markdown Link confirmation");
+
+                        // Dismiss context menu via Escape -> overlayCovered clears back to false
+                        QMetaObject::invokeMethod(root, "handleEscapeAction");
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(!webContextMenu->property("visible").toBool() && !activeView->overlayCovered(),
+                            "RAV-10: closing webContextMenu clears overlayCovered back to false");
+                        activeView->setUsesWaylandSubsurfaceForTesting(false);
+                    }
+
+                    // Verify Settings -> Shortcuts Right-Click Actions card renders & toggles cleanly
+                    QQmlComponent scHostComp(&engine);
+                    scHostComp.setData(
+                        "import QtQuick\n"
+                        "import Ravel.Shell\n"
+                        "Window {\n"
+                        "    width: 960; height: 720; visible: true\n"
+                        "    SettingsPage {\n"
+                        "        anchors.fill: parent\n"
+                        "        section: 'shortcuts'\n"
+                        "        hostMode: 'tab'\n"
+                        "    }\n"
+                        "}\n",
+                        QUrl(QStringLiteral("qrc:/test_settings_actions_card.qml")));
+                    QScopedPointer<QObject> scWinObj(scHostComp.create());
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    std::function<QQuickItem*(QQuickItem*, QString const&)> findQuickItem =
+                        [&](QQuickItem* item, QString const& name) -> QQuickItem* {
+                        if (!item)
+                            return nullptr;
+                        if (item->objectName() == name)
+                            return item;
+                        for (QQuickItem* child : item->childItems()) {
+                            if (auto* found = findQuickItem(child, name))
+                                return found;
+                        }
+                        return nullptr;
+                    };
+                    auto* scWin = qobject_cast<QQuickWindow*>(scWinObj.data());
+                    QQuickItem* scRootItem = scWin ? scWin->contentItem() : nullptr;
+                    auto* actionsCard = findQuickItem(scRootItem, QStringLiteral("settingsCard_actions"));
+                    auto* actionsToggle = findQuickItem(scRootItem, QStringLiteral("settingsControl_actions_enabled"));
+                    auto* builtinRow = findQuickItem(scRootItem, QStringLiteral("settingsRow_action_builtin:copy-markdown-link"));
+                    auto* customRow = findQuickItem(scRootItem, QStringLiteral("settingsRow_customAction_pres-notes"));
+                    auto* openFolderBtn = findQuickItem(scRootItem, QStringLiteral("settingsButton_openActionsFolder"));
+                    check(actionsCard != nullptr && actionsToggle != nullptr && builtinRow != nullptr
+                            && customRow != nullptr && openFolderBtn != nullptr,
+                        "RAV-10: Settings Shortcuts page renders Right-Click Actions card, built-in toggles, custom action row, and Open Actions Folder button");
+
+                    actionsMgr->setActionEnabled(QStringLiteral("builtin:copy-markdown-link"), false);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    check(cfg->isActionDisabled(QStringLiteral("builtin:copy-markdown-link")),
+                        "RAV-10: toggling built-in action persists disabled ID in RavelConfig");
+                    actionsMgr->setActionEnabled(QStringLiteral("builtin:copy-markdown-link"), true);
+
+                    actionsMgr->openActionsFolder();
+                    check(openedActionsDir == actionsTmp.path(),
+                        "RAV-10: Open Actions Folder invokes sandboxed folder opener cleanly");
+
+                    if (scWin) {
+                        scWin->close();
+                        QCoreApplication::processEvents();
+                    }
+
+                    actionsMgr->setActionsDirForTesting(cleanActionsDir.path(), false);
+                    actionsMgr->setClipboardHookForTesting(nullptr);
+                    actionsMgr->setOpenFolderHookForTesting(nullptr);
+                    cfg->setMotionMode(prevMotionMode);
+                }
+
+                check(warnings.size() == warningsBeforeActions,
+                    "RAV-10: web context menu & Settings Right-Click Actions emit 0 QML warnings");
             }
         }
     }

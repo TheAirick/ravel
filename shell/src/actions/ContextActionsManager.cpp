@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
@@ -26,8 +27,10 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace Ravel {
 
@@ -179,6 +182,201 @@ bool sendPayloadToUnixSocket(QString const& rawSocketPath, QByteArray const& pay
     return true;
 }
 
+bool runCommandWithStdinJson(
+    QString const& program,
+    QStringList const& args,
+    QByteArray const& jsonBytes,
+    int timeoutMs,
+    QString& errorOut)
+{
+    std::vector<QByteArray> argvStorage;
+    argvStorage.reserve(static_cast<size_t>(args.size()) + 1);
+    argvStorage.push_back(QFile::encodeName(program));
+    for (QString const& a : args)
+        argvStorage.push_back(a.toUtf8());
+
+    std::vector<char*> argvPtrs;
+    argvPtrs.reserve(argvStorage.size() + 1);
+    for (QByteArray& item : argvStorage)
+        argvPtrs.push_back(item.data());
+    argvPtrs.push_back(nullptr);
+
+    int stdinPipe[2] = { -1, -1 };
+    int stderrPipe[2] = { -1, -1 };
+    if (::pipe2(stdinPipe, O_CLOEXEC) != 0) {
+        errorOut = QStringLiteral("Failed to create stdin pipe: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+        return false;
+    }
+    if (::pipe2(stderrPipe, O_CLOEXEC) != 0) {
+        ::close(stdinPipe[0]);
+        ::close(stdinPipe[1]);
+        errorOut = QStringLiteral("Failed to create stderr pipe: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+        return false;
+    }
+
+    pid_t const pid = ::fork();
+    if (pid < 0) {
+        errorOut = QStringLiteral("Failed to fork process: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+        ::close(stdinPipe[0]);
+        ::close(stdinPipe[1]);
+        ::close(stderrPipe[0]);
+        ::close(stderrPipe[1]);
+        return false;
+    }
+
+    if (pid == 0) {
+        ::dup2(stdinPipe[0], STDIN_FILENO);
+        ::dup2(stderrPipe[1], STDERR_FILENO);
+        int const devNull = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
+        if (devNull >= 0) {
+            ::dup2(devNull, STDOUT_FILENO);
+            ::close(devNull);
+        }
+        ::close(stdinPipe[0]);
+        ::close(stdinPipe[1]);
+        ::close(stderrPipe[0]);
+        ::close(stderrPipe[1]);
+        ::execv(argvPtrs[0], argvPtrs.data());
+        ::_exit(127);
+    }
+
+    ::close(stdinPipe[0]);
+    ::close(stderrPipe[1]);
+
+    int stdinFd = stdinPipe[1];
+    int stderrFd = stderrPipe[0];
+    ::fcntl(stdinFd, F_SETFL, ::fcntl(stdinFd, F_GETFL, 0) | O_NONBLOCK);
+    ::fcntl(stderrFd, F_SETFL, ::fcntl(stderrFd, F_GETFL, 0) | O_NONBLOCK);
+
+    auto monotonicNs = []() -> qint64 {
+        struct timespec ts {};
+        ::clock_gettime(CLOCK_MONOTONIC, &ts);
+        return static_cast<qint64>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+    };
+    qint64 const deadlineNs = monotonicNs() + static_cast<qint64>(timeoutMs) * 1000000LL;
+    auto remainingMs = [&]() -> int {
+        qint64 const rem = (deadlineNs - monotonicNs()) / 1000000LL;
+        return rem > 0 ? static_cast<int>(rem) : 0;
+    };
+
+    if (jsonBytes.isEmpty()) {
+        ::close(stdinFd);
+        stdinFd = -1;
+    }
+
+    qsizetype writeOffset = 0;
+    QByteArray stderrBuf;
+    constexpr qsizetype kMaxStderrBytes = 4096;
+
+    while (stdinFd >= 0 || stderrFd >= 0) {
+        int const rem = remainingMs();
+        if (rem <= 0)
+            break;
+
+        struct pollfd pfds[2] {};
+        nfds_t nfds = 0;
+        int stdinIdx = -1;
+        int stderrIdx = -1;
+        if (stdinFd >= 0) {
+            stdinIdx = static_cast<int>(nfds);
+            pfds[nfds++] = { stdinFd, POLLOUT, 0 };
+        }
+        if (stderrFd >= 0) {
+            stderrIdx = static_cast<int>(nfds);
+            pfds[nfds++] = { stderrFd, POLLIN, 0 };
+        }
+
+        int const pr = ::poll(pfds, nfds, std::min(rem, 50));
+        if (pr < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (pr == 0)
+            continue;
+
+        if (stdinIdx >= 0 && (pfds[stdinIdx].revents & (POLLOUT | POLLERR | POLLHUP))) {
+            ssize_t const w = ::write(
+                stdinFd,
+                jsonBytes.constData() + writeOffset,
+                static_cast<size_t>(jsonBytes.size() - writeOffset));
+            if (w > 0) {
+                writeOffset += static_cast<qsizetype>(w);
+                if (writeOffset >= jsonBytes.size()) {
+                    ::close(stdinFd);
+                    stdinFd = -1;
+                }
+            } else if (w < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                // Retry on next poll iteration.
+            } else {
+                ::close(stdinFd);
+                stdinFd = -1;
+            }
+        }
+
+        if (stderrIdx >= 0 && (pfds[stderrIdx].revents & (POLLIN | POLLERR | POLLHUP))) {
+            char chunk[512];
+            ssize_t const r = ::read(stderrFd, chunk, sizeof(chunk));
+            if (r > 0) {
+                qsizetype const room = kMaxStderrBytes - stderrBuf.size();
+                if (room > 0)
+                    stderrBuf.append(chunk, std::min<qsizetype>(static_cast<qsizetype>(r), room));
+            } else if (r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)) {
+                ::close(stderrFd);
+                stderrFd = -1;
+            }
+        }
+    }
+
+    if (stdinFd >= 0)
+        ::close(stdinFd);
+    if (stderrFd >= 0)
+        ::close(stderrFd);
+
+    int status = 0;
+    bool exited = false;
+    while (true) {
+        pid_t const wr = ::waitpid(pid, &status, WNOHANG);
+        if (wr == pid) {
+            exited = true;
+            break;
+        }
+        if (wr < 0) {
+            if (errno == EINTR)
+                continue;
+            // Child may have been reaped externally; treat cleanly if no stderr error.
+            exited = true;
+            status = 0;
+            break;
+        }
+        if (remainingMs() <= 0)
+            break;
+        ::usleep(5000);
+    }
+
+    if (!exited) {
+        ::kill(pid, SIGKILL);
+        ::waitpid(pid, &status, 0);
+        errorOut = QStringLiteral("timed out after 10 s.");
+        return false;
+    }
+
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+        return true;
+
+    QByteArray const trimmedErr = stderrBuf.trimmed();
+    if (!trimmedErr.isEmpty()) {
+        errorOut = ContextActionParser::sanitizeSingleLineText(QString::fromUtf8(trimmedErr), 160);
+    } else if (WIFEXITED(status)) {
+        errorOut = QStringLiteral("exited with code %1").arg(WEXITSTATUS(status));
+    } else if (WIFSIGNALED(status)) {
+        errorOut = QStringLiteral("terminated by signal %1").arg(WTERMSIG(status));
+    } else {
+        errorOut = QStringLiteral("failed unexpectedly");
+    }
+    return false;
+}
+
 }
 
 ContextActionsManager::ContextActionsManager(QObject* parent)
@@ -203,7 +401,7 @@ ContextActionsManager::ContextActionsManager(QObject* parent)
 
 ContextActionsManager* ContextActionsManager::instance()
 {
-    static ContextActionsManager* s_instance = new ContextActionsManager(QCoreApplication::instance());
+    static ContextActionsManager* s_instance = new ContextActionsManager(nullptr);
     return s_instance;
 }
 
@@ -607,70 +805,27 @@ bool ContextActionsManager::executeCommandAction(ContextAction const& action, Co
     }
 
     QByteArray const jsonBytes = ContextActionParser::buildJsonPayload(payload, ContextActionParser::kMaxStdinJsonBytes);
-
-    auto* proc = new QProcess(this);
-    auto* timeout = new QTimer(proc);
-    timeout->setSingleShot(true);
-    timeout->setInterval(kCommandTimeoutMs);
-
-    auto settled = std::make_shared<bool>(false);
     QString const actionId = action.id;
     QString const actionLabel = action.label;
 
-    connect(proc, &QProcess::started, proc, [proc, jsonBytes]() {
-        if (!jsonBytes.isEmpty())
-            proc->write(jsonBytes);
-        proc->closeWriteChannel();
-    });
-
-    connect(timeout, &QTimer::timeout, proc, [this, proc, settled, actionId, actionLabel]() {
-        if (*settled)
-            return;
-        *settled = true;
-        proc->kill();
-        proc->deleteLater();
-        emit actionFailed(actionId, actionLabel, QStringLiteral("%1 timed out after 10 s.").arg(actionLabel));
-    });
-
-    connect(
-        proc,
-        qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
-        this,
-        [this, proc, timeout, settled, actionId, actionLabel, successToast](int exitCode, QProcess::ExitStatus status) {
-            timeout->stop();
-            if (*settled) {
-                proc->deleteLater();
-                return;
-            }
-            *settled = true;
-            QByteArray const errBytes = proc->readAllStandardError().trimmed();
-            proc->deleteLater();
-            if (status == QProcess::NormalExit && exitCode == 0) {
-                emit actionSucceeded(actionId, actionLabel, successToast);
-            } else {
-                QString const detail = !errBytes.isEmpty()
-                    ? ContextActionParser::sanitizeSingleLineText(QString::fromUtf8(errBytes), 160)
-                    : QStringLiteral("exited with code %1").arg(exitCode);
-                emit actionFailed(actionId, actionLabel, QStringLiteral("%1 failed: %2").arg(actionLabel, detail));
-            }
-        });
-
-    connect(proc, &QProcess::errorOccurred, this, [this, proc, timeout, settled, actionId, actionLabel](QProcess::ProcessError procErr) {
-        if (procErr == QProcess::WriteError)
-            return; // Child may close stdin early after reading or ignoring it; let finished() decide.
-        timeout->stop();
-        if (*settled) {
-            proc->deleteLater();
-            return;
+    QPointer<ContextActionsManager> self(this);
+    std::thread([self, program, args, jsonBytes, actionId, actionLabel, successToast]() {
+        QString runErr;
+        bool const ok = runCommandWithStdinJson(program, args, jsonBytes, kCommandTimeoutMs, runErr);
+        if (auto* app = QCoreApplication::instance()) {
+            QMetaObject::invokeMethod(
+                app,
+                [self, ok, actionId, actionLabel, successToast, runErr]() {
+                    if (!self)
+                        return;
+                    if (ok)
+                        emit self->actionSucceeded(actionId, actionLabel, successToast);
+                    else
+                        emit self->actionFailed(actionId, actionLabel, QStringLiteral("%1 failed: %2").arg(actionLabel, runErr));
+                },
+                Qt::QueuedConnection);
         }
-        *settled = true;
-        QString const detail = proc->errorString();
-        proc->deleteLater();
-        emit actionFailed(actionId, actionLabel, QStringLiteral("%1 failed: %2").arg(actionLabel, detail));
-    });
-
-    timeout->start();
-    proc->start(program, args, QIODevice::ReadWrite);
+    }).detach();
     return true;
 }
 

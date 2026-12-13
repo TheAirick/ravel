@@ -1,3 +1,4 @@
+#include "actions/ContextActionsManager.h"
 #include "config/BrowserDiscovery.h"
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
@@ -163,6 +164,7 @@ public:
     }
 
     uint16_t port() const { return m_port; }
+    void setContextActionsHtml(QByteArray html) { m_contextActionsHtml = std::move(html); }
 
 private:
     void runLoop()
@@ -211,6 +213,9 @@ private:
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Lifecycle Plain</title>"
             "<style>html,body{margin:0;padding:24px;background:#0f172a;color:#e2e8f0}</style>"
             "</head><body><h1>Plain Tab</h1></body></html>";
+        static constexpr char kContextLinkedPage[] =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Linked Destination</title>"
+            "</head><body><h1>Linked Destination</h1><p>Opened in new tab.</p></body></html>";
 
         while (!m_stop.load(std::memory_order_acquire)) {
             struct pollfd pfd {};
@@ -225,24 +230,31 @@ private:
             char reqBuf[1024];
             ssize_t const n = ::recv(clientFd, reqBuf, sizeof(reqBuf) - 1, 0);
             QByteArray req(n > 0 ? reqBuf : "", n > 0 ? static_cast<qsizetype>(n) : 0);
-            char const* body = kPageOne;
-            if (req.contains("/lifecycle-spin"))
-                body = kLifecycleSpinPage;
-            else if (req.contains("/lifecycle-form"))
-                body = kLifecycleFormPage;
-            else if (req.contains("/lifecycle-plain"))
-                body = kLifecyclePlainPage;
-            else if (req.contains("/theme-sync"))
-                body = kThemeSyncPage;
-            else if (req.contains("/video-1"))
-                body = kVideoOnePage;
-            else if (req.contains("/peek-2"))
-                body = kPageTwo;
-            size_t const bodyLen = std::strlen(body);
+            QByteArray bodyBytes;
+            if (req.contains("/context-actions") && !m_contextActionsHtml.isEmpty()) {
+                bodyBytes = m_contextActionsHtml;
+            } else if (req.contains("/context-linked")) {
+                bodyBytes = QByteArray(kContextLinkedPage);
+            } else {
+                char const* body = kPageOne;
+                if (req.contains("/lifecycle-spin"))
+                    body = kLifecycleSpinPage;
+                else if (req.contains("/lifecycle-form"))
+                    body = kLifecycleFormPage;
+                else if (req.contains("/lifecycle-plain"))
+                    body = kLifecyclePlainPage;
+                else if (req.contains("/theme-sync"))
+                    body = kThemeSyncPage;
+                else if (req.contains("/video-1"))
+                    body = kVideoOnePage;
+                else if (req.contains("/peek-2"))
+                    body = kPageTwo;
+                bodyBytes = QByteArray(body);
+            }
             QByteArray const resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
-                + QByteArray::number(static_cast<qulonglong>(bodyLen))
+                + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                 + QByteArrayLiteral("\r\n\r\n")
-                + QByteArray(body, static_cast<qsizetype>(bodyLen));
+                + bodyBytes;
             qsizetype off = 0;
             while (off < resp.size()) {
                 ssize_t const w = ::send(clientFd, resp.constData() + off, static_cast<size_t>(resp.size() - off), MSG_NOSIGNAL);
@@ -258,6 +270,7 @@ private:
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
     std::thread m_thread;
+    QByteArray m_contextActionsHtml;
 };
 
 QByteArray filter_existing_colon_paths(char const* raw)
@@ -406,6 +419,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyIconsOption(
         QStringLiteral("verify-icons"),
         QStringLiteral("Verify all Wonder Icons (16/20px, dark/light), CurveRenderer readiness, animated micro-motion components under full & reduced motion, and optional contact-sheet PNG capture via RAVEL_ICON_SHEET_DIR."));
+    const QCommandLineOption verifyContextActionsOption(
+        QStringLiteral("verify-context-actions"),
+        QStringLiteral("Verify native frosted web-page right-click context menus, Send-To-Anything JSON stdin delivery without shell injection, Open Link in New Tab, and Copy Markdown Link."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
@@ -442,6 +458,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyLifecycleOption);
     parser.addOption(verifyPaletteOption);
     parser.addOption(verifyIconsOption);
+    parser.addOption(verifyContextActionsOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
     parser.addOption(paletteSocketOption);
@@ -479,6 +496,7 @@ int main(int argc, char* argv[])
     const bool verifyLifecycle = parser.isSet(verifyLifecycleOption);
     const bool verifyPalette = parser.isSet(verifyPaletteOption);
     const bool verifyIcons = parser.isSet(verifyIconsOption);
+    const bool verifyContextActions = parser.isSet(verifyContextActionsOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
     const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
@@ -491,7 +509,7 @@ int main(int argc, char* argv[])
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
-        || verifySettings || verifyLifecycle || verifyPalette || verifyIcons;
+        || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -589,7 +607,7 @@ int main(int argc, char* argv[])
     QString verifySandboxConfigPath;
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -611,7 +629,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -4608,6 +4626,289 @@ Window {
             });
         }
 
+        if (verifyContextActions && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(120, &app, [&, rootObj = engine.rootObjects().first()]() {
+                int ctxFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    std::cout << "ravel-shell: verify-context-actions [" << name.toStdString() << "] "
+                              << (ok ? "PASS" : "FAIL") << " (" << detail.toStdString() << ")\n"
+                              << std::flush;
+                    if (!ok)
+                        ++ctxFailures;
+                };
+
+                auto waitUntil = [](std::function<bool()> const& pred, int timeoutMs) -> bool {
+                    QElapsedTimer deadline;
+                    deadline.start();
+                    while (deadline.elapsed() < timeoutMs) {
+                        if (pred())
+                            return true;
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        QThread::msleep(5);
+                    }
+                    return pred();
+                };
+
+                auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* webCanvas = rootObj->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                auto* webContextMenu = rootObj->findChild<QObject*>(QStringLiteral("webContextMenu"));
+                auto* actionToast = rootObj->findChild<QObject*>(QStringLiteral("actionToastBanner"));
+                auto* actionsMgr = Ravel::ContextActionsManager::instance();
+
+                if (!tabMgr || !webCanvas || !webContextMenu || !actionToast || !verifyConfigSandboxDir || !verifyConfigSandboxDir->isValid()) {
+                    std::cerr << "ravel-shell: verify-context-actions FAILED: missing shell components or sandbox\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                // 1. Set up sandboxed actions dir + executable stub + shell-injection marker
+                QString const sandboxRoot = verifyConfigSandboxDir->path();
+                QString const actionsDir = sandboxRoot + QStringLiteral("/custom-actions");
+                QString const binDir = sandboxRoot + QStringLiteral("/custom-bin");
+                QDir().mkpath(actionsDir);
+                QDir().mkpath(binDir);
+
+                QString const pwnMarker = sandboxRoot + QStringLiteral("/pwned-by-shell");
+                QString const capturedJsonPath = sandboxRoot + QStringLiteral("/captured-stdin.json");
+                QString const capturedArgvPath = sandboxRoot + QStringLiteral("/captured-argv.txt");
+                QString const stubPath = binDir + QStringLiteral("/ravel-verify-action");
+                {
+                    QFile f(stubPath);
+                    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        QByteArray const script = QStringLiteral(
+                            "#!/bin/sh\n"
+                            "printf '%s\\n' \"$@\" > \"%1\"\n"
+                            "cat > \"%2\"\n")
+                                                      .arg(capturedArgvPath, capturedJsonPath)
+                                                      .toUtf8();
+                        f.write(script);
+                        f.close();
+                        ::chmod(QFile::encodeName(stubPath).constData(), 0755);
+                    }
+                }
+                {
+                    QFile f(actionsDir + QStringLiteral("/verify-capture.toml"));
+                    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        f.write(
+                            "id = \"verify-capture\"\n"
+                            "label = \"Capture to Vault\"\n"
+                            "scopes = [\"page\", \"link\"]\n"
+                            "command = [\"ravel-verify-action\", \"--title\", \"{title}\", \"--url\", \"{target_url}\"]\n"
+                            "stdin_json = true\n"
+                            "enabled = true\n");
+                        f.close();
+                    }
+                }
+
+                actionsMgr->setActionsDirForTesting(actionsDir, false);
+                actionsMgr->setSearchPathsForTesting({ binDir });
+                config->setActionsEnabled(true);
+
+                QString copiedClipboard;
+                actionsMgr->setClipboardHookForTesting([&](QString const& text) {
+                    copiedClipboard = text;
+                    return true;
+                });
+
+                QString const rawTitle = QStringLiteral("Ravel Guide $(touch %1)").arg(pwnMarker);
+                QByteArray const pageHtml = QStringLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>%1</title>"
+                    "<style>html,body{margin:0;padding:16px;background:#111827;color:#f8fafc;font:500 18px sans-serif}"
+                    "#hero-link{display:inline-block;padding:24px 36px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px}</style>"
+                    "</head><body>"
+                    "<article>"
+                    "<h1>Ravel Context Actions</h1>"
+                    "<p>Composed for Linux with declarative right-click actions.</p>"
+                    "<p><a id=\"hero-link\" href=\"/context-linked\">Open Linked Guide</a></p>"
+                    "<img id=\"hero-img\" width=\"64\" height=\"64\" src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=\">"
+                    "</article></body></html>")
+                                                .arg(rawTitle)
+                                                .toUtf8();
+
+                verifyPeekHttpServer.setContextActionsHtml(pageHtml);
+                if (!verifyPeekHttpServer.start()) {
+                    std::cerr << "ravel-shell: verify-context-actions FAILED: could not start local HTTP server\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                QString const pageUrl = QStringLiteral("http://127.0.0.1:%1/context-actions").arg(verifyPeekHttpServer.port());
+                QString const linkedUrl = QStringLiteral("http://127.0.0.1:%1/context-linked").arg(verifyPeekHttpServer.port());
+
+                int const srcTab = tabMgr->createTab(pageUrl, true, -1, true);
+                waitUntil([&]() { return tabMgr->activeWebView() != nullptr && tabMgr->activeTabId() == srcTab; }, 3000);
+                auto* webView = tabMgr->activeWebView();
+
+                QObject verifyConnGuard;
+                bool loadedPage = false;
+                if (webView) {
+                    QObject::connect(webView, &Ravel::RavelWebViewItem::loadFinished, &verifyConnGuard, [&](QString const& u) {
+                        if (u.contains(QStringLiteral("/context-actions")))
+                            loadedPage = true;
+                    });
+                    waitUntil([&]() { return loadedPage && webView->title().contains(QStringLiteral("Ravel Guide")); }, 8000);
+                }
+
+                // Step 1: Real Ladybird right-click + programmatic link/page context menu -> PopoverCard opens with standard + custom items
+                bool sawRealRightClick = false;
+                if (webView) {
+                    QObject::connect(webView, &Ravel::RavelWebViewItem::contextMenuRequested, &verifyConnGuard, [&](QVariantMap const&) {
+                        sawRealRightClick = true;
+                    });
+                    webView->sendSyntheticClickForTesting(40.0, 40.0, Qt::RightButton);
+                    waitUntil([&]() { return sawRealRightClick && webContextMenu->property("visible").toBool(); }, 3000);
+                    QMetaObject::invokeMethod(rootObj, "handleEscapeAction");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                    QVariantMap linkCtx;
+                    linkCtx.insert(QStringLiteral("x"), 90.0);
+                    linkCtx.insert(QStringLiteral("y"), 140.0);
+                    linkCtx.insert(QStringLiteral("tabId"), srcTab);
+                    linkCtx.insert(QStringLiteral("kind"), QStringLiteral("link"));
+                    linkCtx.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("link"), QStringLiteral("page") }));
+                    linkCtx.insert(QStringLiteral("pageUrl"), pageUrl);
+                    linkCtx.insert(QStringLiteral("pageTitle"), webView->title());
+                    linkCtx.insert(QStringLiteral("linkUrl"), linkedUrl);
+                    linkCtx.insert(QStringLiteral("linkText"), QStringLiteral("Open Linked Guide"));
+                    linkCtx.insert(QStringLiteral("canGoBack"), false);
+                    linkCtx.insert(QStringLiteral("canGoForward"), false);
+                    webView->triggerContextMenuForTesting(linkCtx);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                }
+
+                QVariantList const items = webContextMenu->property("menuItems").toList();
+                QStringList itemIds;
+                for (QVariant const& it : items) {
+                    QString const id = it.toMap().value(QStringLiteral("id")).toString();
+                    if (!id.isEmpty())
+                        itemIds.append(id);
+                }
+                bool const step1Ok = loadedPage
+                    && sawRealRightClick
+                    && webContextMenu->property("visible").toBool()
+                    && itemIds.contains(QStringLiteral("web:open-link-new-tab"))
+                    && itemIds.contains(QStringLiteral("web:copy-link"))
+                    && itemIds.contains(QStringLiteral("web:reload"))
+                    && itemIds.contains(QStringLiteral("web:open-fallback"))
+                    && itemIds.contains(QStringLiteral("action:builtin:copy-markdown-link"))
+                    && itemIds.contains(QStringLiteral("action:verify-capture"));
+                reportStep(
+                    QStringLiteral("1.real-page-and-context-menu"),
+                    step1Ok,
+                    QStringLiteral("loaded=%1 realRightClick=%2 popupVisible=%3 itemCount=%4")
+                        .arg(loadedPage ? "true" : "false")
+                        .arg(sawRealRightClick ? "true" : "false")
+                        .arg(webContextMenu->property("visible").toBool() ? "true" : "false")
+                        .arg(itemIds.size()));
+
+                // Step 2: Execute custom Send-To-Anything action -> verify JSON stdin + page_markdown + ZERO shell injection
+                bool customSucceeded = false;
+                QObject::connect(actionsMgr, &Ravel::ContextActionsManager::actionSucceeded, &verifyConnGuard,
+                    [&](QString const& id, QString const&, QString const&) {
+                        if (id == QStringLiteral("verify-capture"))
+                            customSucceeded = true;
+                    });
+                QMetaObject::invokeMethod(
+                    webCanvas,
+                    "handleWebContextMenuAction",
+                    Q_ARG(QVariant, QStringLiteral("action:verify-capture")));
+                waitUntil([&]() { return customSucceeded; }, 5000);
+
+                QByteArray stdinRaw;
+                if (QFile f(capturedJsonPath); f.open(QIODevice::ReadOnly))
+                    stdinRaw = f.readAll();
+                QJsonObject const stdinObj = QJsonDocument::fromJson(stdinRaw).object();
+                bool const noShellInjection = !QFileInfo::exists(pwnMarker);
+                bool const jsonValid = stdinObj.value(QStringLiteral("url")).toString() == pageUrl
+                    && stdinObj.value(QStringLiteral("title")).toString() == rawTitle
+                    && stdinObj.value(QStringLiteral("link_url")).toString() == linkedUrl
+                    && stdinObj.value(QStringLiteral("page_markdown")).toString().contains(QStringLiteral("Ravel Context Actions"))
+                    && stdinObj.value(QStringLiteral("page_markdown")).toString().contains(QStringLiteral("Composed for Linux"))
+                    && !stdinObj.value(QStringLiteral("space")).toString().isEmpty();
+                reportStep(
+                    QStringLiteral("2.custom-action-json-and-no-shell-injection"),
+                    customSucceeded && jsonValid && noShellInjection,
+                    QStringLiteral("succeeded=%1 jsonValid=%2 noShellPwn=%3 mdLen=%4")
+                        .arg(customSucceeded ? "true" : "false")
+                        .arg(jsonValid ? "true" : "false")
+                        .arg(noShellInjection ? "true" : "false")
+                        .arg(stdinObj.value(QStringLiteral("page_markdown")).toString().size()));
+
+                // Step 3: Trigger Open Link in New Tab -> creates background tab cleanly
+                int const tabsBefore = tabMgr->rowCount();
+                QMetaObject::invokeMethod(
+                    webCanvas,
+                    "handleWebContextMenuAction",
+                    Q_ARG(QVariant, QStringLiteral("web:open-link-new-tab")));
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                bool foundLinkedTab = false;
+                for (int i = 0; i < tabMgr->rowCount(); ++i) {
+                    if (auto const* t = tabMgr->tabAt(i); t && t->url == linkedUrl && t->id != srcTab) {
+                        foundLinkedTab = true;
+                        break;
+                    }
+                }
+                bool const step3Ok = (tabMgr->rowCount() == tabsBefore + 1)
+                    && (tabMgr->activeTabId() == srcTab)
+                    && foundLinkedTab;
+                reportStep(
+                    QStringLiteral("3.open-link-new-tab"),
+                    step3Ok,
+                    QStringLiteral("tabsBefore=%1 tabsAfter=%2 activeKept=%3 foundLinked=%4")
+                        .arg(tabsBefore)
+                        .arg(tabMgr->rowCount())
+                        .arg(tabMgr->activeTabId() == srcTab ? "true" : "false")
+                        .arg(foundLinkedTab ? "true" : "false"));
+
+                // Step 4: Trigger Copy Markdown Link -> formats [Title](URL) cleanly
+                copiedClipboard.clear();
+                QMetaObject::invokeMethod(
+                    webCanvas,
+                    "handleWebContextMenuAction",
+                    Q_ARG(QVariant, QStringLiteral("action:builtin:copy-markdown-link")));
+                waitUntil([&]() { return !copiedClipboard.isEmpty(); }, 2000);
+                QString const expectedMd = QStringLiteral("[Open Linked Guide](%1)").arg(linkedUrl);
+                bool const step4Ok = (copiedClipboard == expectedMd)
+                    && (actionToast->property("message").toString() == QStringLiteral("Copied Markdown link"));
+                reportStep(
+                    QStringLiteral("4.copy-markdown-link"),
+                    step4Ok,
+                    QStringLiteral("copied=%1 toast=%2")
+                        .arg(copiedClipboard)
+                        .arg(actionToast->property("message").toString()));
+
+                // Step 5: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
+                QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                actionsMgr->clearTestingOverrides();
+                QFileInfo const cfgAfter(realUserRavelConfigDir);
+                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
+                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
+                bool runtimeUntouched = true;
+                if (!realUserRavelRuntimeDir.isEmpty()) {
+                    QFileInfo const rtAfter(realUserRavelRuntimeDir);
+                    runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
+                        && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
+                }
+                bool const step5Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
+                reportStep(
+                    QStringLiteral("5.warnings-and-isolation"),
+                    step5Ok,
+                    QStringLiteral("qmlWarnings=%1 configUntouched=%2 runtimeUntouched=%3")
+                        .arg(qmlWarnings.size())
+                        .arg(cfgUntouched ? "true" : "false")
+                        .arg(runtimeUntouched ? "true" : "false"));
+
+                if (ctxFailures > 0) {
+                    std::cerr << "ravel-shell: verify-context-actions FAILED (" << ctxFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-context-actions OK (5/5 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
         exitCode = app.exec();
         verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
@@ -4618,7 +4919,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

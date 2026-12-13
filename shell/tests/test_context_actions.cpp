@@ -300,7 +300,7 @@ void testFifoAndSizeLimitsAndHotReload()
                "command = [\"/bin/true\"]\n"),
         QStringLiteral("wrote valid TOML"));
 
-    ContextActionsManager mgr;
+    ContextActionsManager mgr(nullptr);
     QElapsedTimer loadTimer;
     loadTimer.start();
     mgr.setActionsDirForTesting(actionsDir, true);
@@ -360,7 +360,7 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
         "stdin_json = true\n");
     expect(writeTextFile(actionsDir + QStringLiteral("/capture.toml"), toml.toUtf8()), QStringLiteral("wrote capture.toml"));
 
-    ContextActionsManager mgr;
+    ContextActionsManager mgr(nullptr);
     mgr.setActionsDirForTesting(actionsDir, false);
     mgr.setSearchPathsForTesting({ binDir });
 
@@ -521,7 +521,7 @@ void testUnixSocketPayloadDelivery()
                              .arg(sockPath);
     expect(writeTextFile(actionsDir + QStringLiteral("/sock.toml"), toml.toUtf8()), QStringLiteral("wrote sock.toml"));
 
-    ContextActionsManager mgr;
+    ContextActionsManager mgr(nullptr);
     mgr.setActionsDirForTesting(actionsDir, false);
 
     bool sockOk = false;

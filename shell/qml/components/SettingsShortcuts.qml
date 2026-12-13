@@ -18,6 +18,35 @@ Column {
     readonly property string effectiveProvider: String(PaletteProvider.effectivePaletteProvider || "builtin")
     readonly property string activeCommand: String(PaletteProvider.activeLauncherCommand || "")
     readonly property bool isExternalActive: effectiveProvider !== "builtin" && effectiveProvider !== "none"
+    readonly property var builtinContextActions: ContextActionsManager.builtinActions || []
+    readonly property var customContextActions: ContextActionsManager.customActions || []
+
+    function formatActionScopesSubtitle(action) {
+        if (!action)
+            return ""
+        var scopes = action.scopes || []
+        var names = []
+        for (var i = 0; i < scopes.length; ++i) {
+            var s = String(scopes[i])
+            if (s === "page")
+                names.push(qsTr("Pages"))
+            else if (s === "link")
+                names.push(qsTr("Links"))
+            else if (s === "selection")
+                names.push(qsTr("Selection"))
+            else if (s === "image")
+                names.push(qsTr("Images"))
+            else if (s === "video")
+                names.push(qsTr("Videos"))
+            else
+                names.push(s)
+        }
+        var summary = names.join(", ")
+        var prog = String(action.resolvedProgram || "")
+        if (prog.length > 0)
+            return summary.length > 0 ? (summary + " \u00B7 " + prog) : prog
+        return summary
+    }
 
     readonly property var launcherDropdownModel: {
         var list = []
@@ -281,6 +310,181 @@ Column {
 
                             onClicked: copyNow()
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Right-Click Actions ("Send To Anything", RAV-10) ----
+    SettingsCard {
+        objectName: "settingsCard_actions"
+        groupTitle: qsTr("Right-Click Actions")
+
+        SettingsRow {
+            objectName: "settingsRow_actions_enabled"
+            title: qsTr("Enable Right-Click Actions")
+            subtitle: qsTr("Show built-in and custom Send-To-Anything actions in web page right-click menus.")
+            stacked: shortcutsRoot.stacked
+            showDivider: false
+            clickableRow: true
+            rowEnabled: shortcutsRoot.controlsEnabled
+            onRowClicked: RavelConfig.setActionsEnabled(!RavelConfig.actionsEnabled)
+
+            SettingsToggle {
+                objectName: "settingsControl_actions_enabled"
+                enabled: shortcutsRoot.controlsEnabled
+                currentValue: RavelConfig.actionsEnabled
+                onActivated: function(val) {
+                    RavelConfig.setActionsEnabled(Boolean(val))
+                }
+            }
+        }
+
+        Repeater {
+            id: builtinActionsRepeater
+            model: shortcutsRoot.builtinContextActions
+
+            delegate: SettingsRow {
+                id: builtinActionRow
+                required property var modelData
+                objectName: "settingsRow_action_" + String(modelData.id || "")
+                title: String(modelData.label || modelData.id || "")
+                subtitle: shortcutsRoot.formatActionScopesSubtitle(modelData)
+                stacked: shortcutsRoot.stacked
+                showDivider: true
+                clickableRow: true
+                rowEnabled: shortcutsRoot.controlsEnabled && RavelConfig.actionsEnabled
+                onRowClicked: ContextActionsManager.setActionEnabled(String(modelData.id || ""), !Boolean(modelData.enabled))
+
+                SettingsToggle {
+                    objectName: "settingsControl_action_" + String(builtinActionRow.modelData.id || "")
+                    enabled: shortcutsRoot.controlsEnabled && RavelConfig.actionsEnabled
+                    currentValue: Boolean(builtinActionRow.modelData.enabled)
+                    onActivated: function(val) {
+                        ContextActionsManager.setActionEnabled(String(builtinActionRow.modelData.id || ""), Boolean(val))
+                    }
+                }
+            }
+        }
+
+        Repeater {
+            id: customActionsRepeater
+            model: shortcutsRoot.customContextActions
+
+            delegate: SettingsRow {
+                id: customActionRow
+                required property var modelData
+                objectName: "settingsRow_customAction_" + String(modelData.id || "")
+                title: String(modelData.label || modelData.id || "")
+                subtitle: qsTr("Custom \u00B7 %1").arg(shortcutsRoot.formatActionScopesSubtitle(modelData))
+                stacked: shortcutsRoot.stacked
+                showDivider: true
+                clickableRow: true
+                rowEnabled: shortcutsRoot.controlsEnabled && RavelConfig.actionsEnabled && Boolean(modelData.tomlEnabled)
+                onRowClicked: ContextActionsManager.setActionEnabled(String(modelData.id || ""), !Boolean(modelData.enabled))
+
+                SettingsToggle {
+                    objectName: "settingsControl_customAction_" + String(customActionRow.modelData.id || "")
+                    enabled: shortcutsRoot.controlsEnabled && RavelConfig.actionsEnabled && Boolean(customActionRow.modelData.tomlEnabled)
+                    currentValue: Boolean(customActionRow.modelData.enabled)
+                    onActivated: function(val) {
+                        ContextActionsManager.setActionEnabled(String(customActionRow.modelData.id || ""), Boolean(val))
+                    }
+                }
+            }
+        }
+
+        // Actions folder row with Open Actions Folder button
+        Item {
+            id: actionsFolderRow
+            objectName: "settingsRow_actions_folder"
+            width: parent ? parent.width : 0
+            implicitHeight: actionsFolderLayout.implicitHeight + 22
+            height: implicitHeight
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.leftMargin: Theme.settingsRowPadX
+                height: 1
+                color: Theme.settingsRowDivider
+            }
+
+            RowLayout {
+                id: actionsFolderLayout
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: Theme.settingsRowPadX
+                anchors.rightMargin: Theme.settingsRowPadX
+                spacing: 12
+
+                Column {
+                    Layout.fillWidth: true
+                    spacing: 2
+
+                    Text {
+                        width: parent.width
+                        text: qsTr("Custom Actions Folder")
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontBody - 1
+                        font.weight: Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
+                        elide: Text.ElideRight
+                    }
+
+                    Text {
+                        width: parent.width
+                        text: shortcutsRoot.customContextActions.length > 0
+                            ? qsTr("%1 custom action(s) loaded from %2")
+                                  .arg(shortcutsRoot.customContextActions.length)
+                                  .arg(ContextActionsManager.actionsDirDisplayPath)
+                            : qsTr("Drop *.toml files in %1 to pipe page JSON to any Linux tool.")
+                                  .arg(ContextActionsManager.actionsDirDisplayPath)
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.hintingPreference: Font.PreferNoHinting
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                Rectangle {
+                    id: openActionsFolderBtn
+                    objectName: "settingsButton_openActionsFolder"
+                    Layout.preferredWidth: openActionsFolderLabel.implicitWidth + 20
+                    Layout.preferredHeight: 28
+                    radius: 6
+                    color: openActionsFolderMouse.pressed
+                        ? Theme.fillPressed
+                        : (openActionsFolderMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted)
+                    border.width: 1
+                    border.color: openActionsFolderBtn.activeFocus ? Theme.focusRing : Theme.stroke
+                    activeFocusOnTab: visible
+
+                    Keys.onSpacePressed: ContextActionsManager.openActionsFolder()
+                    Keys.onReturnPressed: ContextActionsManager.openActionsFolder()
+
+                    Text {
+                        id: openActionsFolderLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Open Actions Folder")
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
+                    }
+
+                    MouseArea {
+                        id: openActionsFolderMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: ContextActionsManager.openActionsFolder()
                     }
                 }
             }

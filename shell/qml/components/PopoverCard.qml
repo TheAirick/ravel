@@ -45,10 +45,14 @@ Popup {
     Component.onDestruction: {
         submenuOpenTimer.stop()
         submenuCloseTimer.stop()
+        submenuPopup.enter = null
+        submenuPopup.exit = null
         if (submenuPopup.visible) {
             submenuPopup.closedBySelection = true
             submenuPopup.close()
         }
+        card.enter = null
+        card.exit = null
         if (card.visible)
             card.close()
     }
@@ -85,7 +89,10 @@ Popup {
 
     function closeInternally() {
         closedInternally = true
+        var prevExit = card.exit
+        card.exit = null
         close()
+        card.exit = prevExit
     }
 
     function openAt(anchorItem, localX, localY) {
@@ -265,7 +272,7 @@ Popup {
         }
     }
 
-    enter: Transition {
+    property Transition _cardEnterTransition: Transition {
         ParallelAnimation {
             OpacityAnimator {
                 from: 0.0
@@ -284,7 +291,7 @@ Popup {
         }
     }
 
-    exit: Transition {
+    property Transition _cardExitTransition: Transition {
         ParallelAnimation {
             OpacityAnimator {
                 from: 1.0
@@ -302,6 +309,9 @@ Popup {
             }
         }
     }
+
+    enter: Motion.scale > 0 ? _cardEnterTransition : null
+    exit: Motion.scale > 0 ? _cardExitTransition : null
 
     background: Item {
         SoftShadow {

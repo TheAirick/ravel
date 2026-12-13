@@ -91,6 +91,21 @@ Item {
             })
         }
 
+        var matchedActions = ContextActionsManager.matchingActions(ctx)
+        if (matchedActions && matchedActions.length > 0) {
+            items.push({ separator: true })
+            for (var i = 0; i < matchedActions.length; ++i) {
+                var act = matchedActions[i]
+                var actId = String(act.id || "")
+                if (actId.length === 0)
+                    continue
+                items.push({
+                    id: "action:" + actId,
+                    label: String(act.label || actId)
+                })
+            }
+        }
+
         return items
     }
 
@@ -188,6 +203,43 @@ Item {
         if (actionId === "web:open-fallback") {
             if (isHttpUrl(pageUrl))
                 FallbackLauncher.openInFallback(pageUrl)
+            return
+        }
+        if (actionId.indexOf("action:") === 0) {
+            var customActionId = actionId.slice("action:".length)
+            var spaceName = (canvasFrame.tabManager && canvasFrame.tabManager.activeWorkspaceName)
+                ? String(canvasFrame.tabManager.activeWorkspaceName)
+                : "Default"
+            var basePayload = {
+                url: pageUrl,
+                title: String(ctx.pageTitle || ""),
+                link_url: linkUrl,
+                link_text: String(ctx.linkText || ""),
+                selection_text: selectedText,
+                selection_markdown: selectedText,
+                page_markdown: "",
+                image_url: imageUrl,
+                media_url: String(ctx.mediaUrl || "").trim(),
+                space: spaceName,
+                scopes: ctx.scopes || ["page"]
+            }
+            if (view && view.extractReadabilityPayload) {
+                view.extractReadabilityPayload(function(extracted) {
+                    if (extracted) {
+                        if (extracted.selection_text && String(extracted.selection_text).length > 0)
+                            basePayload.selection_text = String(extracted.selection_text)
+                        if (extracted.selection_markdown && String(extracted.selection_markdown).length > 0)
+                            basePayload.selection_markdown = String(extracted.selection_markdown)
+                        if (extracted.page_markdown && String(extracted.page_markdown).length > 0)
+                            basePayload.page_markdown = String(extracted.page_markdown)
+                        if (extracted.link_text && String(extracted.link_text).length > 0 && basePayload.link_text.length === 0)
+                            basePayload.link_text = String(extracted.link_text)
+                    }
+                    ContextActionsManager.executeAction(customActionId, basePayload)
+                }, Number(ctx.x !== undefined ? ctx.x : -1), Number(ctx.y !== undefined ? ctx.y : -1))
+            } else {
+                ContextActionsManager.executeAction(customActionId, basePayload)
+            }
             return
         }
     }

@@ -366,6 +366,8 @@ Window {
     }
 
     function hasEscapeAction() {
+        if (webCanvas.webContextMenuOpen)
+            return true
         if (commandPalette.isOpen)
             return true
         if (tabManager.activeHtmlFullscreen)
@@ -381,6 +383,10 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup) {
+            webCanvas.webContextMenuPopup.close()
+            return
+        }
         if (commandPalette.isOpen) {
             commandPalette.closePalette()
             return
@@ -480,6 +486,8 @@ Window {
 
     onClosing: function(close) {
         root.mainWindowClosing = true
+        if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup)
+            webCanvas.webContextMenuPopup.closeInternally()
         TabLifecycleManager.thawAllAndShutdown()
         mediaController.exitPip(false)
         peekWindow.teardownWebView()
@@ -890,6 +898,16 @@ Window {
         id: actionToast
         objectName: "actionToastBanner"
         z: 206
+    }
+
+    Connections {
+        target: ContextActionsManager
+        function onActionSucceeded(actionId, label, toastMessage) {
+            actionToast.showToast(toastMessage, true, "", "")
+        }
+        function onActionFailed(actionId, label, errorMessage) {
+            actionToast.showToast(errorMessage, false, "", "")
+        }
     }
 
     // Built-in Arc-style frosted Command Palette (Ctrl+K, RAV-8).

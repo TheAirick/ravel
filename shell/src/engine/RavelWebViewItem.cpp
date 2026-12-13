@@ -2172,13 +2172,13 @@ void RavelWebViewItem::extractReadabilityPayload(QJSValue callback, qreal contex
     QPointer<RavelWebViewItem> self(this);
     extractReadabilityPayload(
         [self, jsCb](QVariantMap const& data) {
-            if (!self || !jsCb->isCallable())
+            QJSValue fn = std::move(*jsCb);
+            *jsCb = QJSValue();
+            if (!self || !fn.isCallable())
                 return;
             if (auto* engine = qjsEngine(self)) {
                 QJSValue arg = engine->toScriptValue(data);
-                jsCb->call(QJSValueList { arg });
-            } else {
-                jsCb->call(QJSValueList {});
+                fn.call(QJSValueList { arg });
             }
         },
         contextX,
@@ -2210,12 +2210,28 @@ void RavelWebViewItem::extractReadabilityPayload(
     auto cb = std::make_shared<std::function<void(QVariantMap)>>(std::move(callback));
     int const clampedTimeout = std::clamp(timeoutMs, 50, 1000);
 
-    QTimer::singleShot(clampedTimeout, this, [completed, cb, fallback]() {
+    auto* timeoutTimer = new QTimer(this);
+    timeoutTimer->setSingleShot(true);
+    QPointer<QTimer> safeTimer(timeoutTimer);
+
+    auto settle = [completed, cb, safeTimer](QVariantMap const& data) {
         if (*completed)
             return;
         *completed = true;
-        (*cb)(fallback);
+        if (safeTimer) {
+            safeTimer->stop();
+            safeTimer->deleteLater();
+        }
+        auto fn = std::move(*cb);
+        *cb = nullptr;
+        if (fn)
+            fn(data);
+    };
+
+    connect(timeoutTimer, &QTimer::timeout, this, [settle, fallback]() {
+        settle(fallback);
     });
+    timeoutTimer->start(clampedTimeout);
 
     double const zoom = (m_pageView && m_pageView->zoom_level() > 0.0) ? m_pageView->zoom_level() : 1.0;
     int const cssX = contextX >= 0 ? static_cast<int>(std::lround(contextX / zoom)) : -1;
@@ -2294,10 +2310,9 @@ void RavelWebViewItem::extractReadabilityPayload(
                                .arg(cssX)
                                .arg(cssY);
 
-    evaluateJavaScript(script, [completed, cb, fallback](QString const& rawResult) {
+    evaluateJavaScript(script, [completed, settle, fallback](QString const& rawResult) {
         if (*completed)
             return;
-        *completed = true;
 
         QVariantMap out = fallback;
         QJsonParseError err {};
@@ -2318,7 +2333,7 @@ void RavelWebViewItem::extractReadabilityPayload(
             if (!linkText.isEmpty())
                 out.insert(QStringLiteral("link_text"), linkText);
         }
-        (*cb)(out);
+        settle(out);
     });
 }
 
