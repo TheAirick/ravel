@@ -35,7 +35,8 @@ public:
     // (e.g. "evil-netflix.com" does NOT match "netflix.com").
     static bool domainMatchesPattern(QString const& host, QString const& pattern);
 
-    // Returns true if executable basename (or canonical symlink target) refers to Ravel itself.
+    // Returns true if executable basename (or canonical symlink target) refers to Ravel itself
+    // or a desktop URL dispatcher (`xdg-open`) that could loop back into Ravel when Ravel is default.
     static bool isSelfExecutable(QString const& programPath);
 
     // Resolves a configured browser ("auto", bare name, or explicit path) to an executable path.
@@ -58,8 +59,13 @@ public:
     Q_INVOKABLE void allowUrlOnce(QString const& rawUrl);
 
     // Checks [fallback] auto_redirect + domain rules; if matched and not bypassed,
-    // launches in fallback browser and returns true.
-    bool tryAutoRedirect(QString const& rawUrl);
+    // launches in fallback browser and returns true. Preserves whether the intercepted
+    // navigation originated from a new-tab link open (middle-click / Ctrl+Click) vs active tab.
+    bool tryAutoRedirect(
+        QString const& rawUrl,
+        bool fromNewTab = false,
+        int sourceTabId = -1,
+        bool activateNewTab = true);
 
     // Test hooks (override $PATH search directories so tests use a temp stub script and
     // NEVER launch a real visible browser window).
@@ -67,11 +73,23 @@ public:
     void clearTestingOverrides();
 
 signals:
-    void fallbackLaunched(QString const& host, QString const& browserName, QString const& url, bool wasAutoRedirect);
+    void fallbackLaunched(
+        QString const& host,
+        QString const& browserName,
+        QString const& url,
+        bool wasAutoRedirect,
+        bool fromNewTab,
+        int sourceTabId,
+        bool activateNewTab);
     void fallbackFailed(QString const& message);
 
 private:
-    bool launchInternal(QString const& rawUrl, bool wasAutoRedirect);
+    bool launchInternal(
+        QString const& rawUrl,
+        bool wasAutoRedirect,
+        bool fromNewTab,
+        int sourceTabId,
+        bool activateNewTab);
 
     bool m_hasSearchPathOverride { false };
     QStringList m_searchPathOverride;

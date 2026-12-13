@@ -990,8 +990,10 @@ int TabManager::computeSpawnInsertIndex(
 
 int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceTabId, bool skipStartPage)
 {
-    if (!url.trimmed().isEmpty() && FallbackLauncher::instance()->tryAutoRedirect(url))
+    if (!url.trimmed().isEmpty()
+        && FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, sourceTabId, activate)) {
         return -1;
+    }
 
     QString groupId;
     bool isPinned = false;
@@ -1467,8 +1469,10 @@ void TabManager::navigateActive(QString const& rawUrl)
     if (trimmed.isEmpty())
         return;
     QString const fallbackCandidate = FallbackLauncher::candidateHttpUrlFromInput(trimmed);
-    if (!fallbackCandidate.isEmpty() && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate))
+    if (!fallbackCandidate.isEmpty()
+        && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true)) {
         return;
+    }
     if (m_tabs.isEmpty()) {
         createTab(trimmed, true);
         return;

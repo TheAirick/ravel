@@ -4849,15 +4849,27 @@ void test_hover_overlay_and_qml_policy()
                                                     QCoreApplication::processEvents();
                                                 }
 
-                                                // (d) FallbackToastBanner reacts to FallbackLauncher signals cleanly.
+                                                // (d) FallbackToastBanner reacts to FallbackLauncher signals cleanly, and
+                                                //     "Keep in Ravel" / "Disable for site" after a middle-click auto-redirect
+                                                //     leaves the active tab untouched and opens in a new background tab inside the source folder!
                                                 auto* fbToast = root->findChild<QQuickItem*>(QStringLiteral("fallbackToastBanner"));
                                                 check(fbToast != nullptr, "RAV-6 QML: Main.qml hosts fallbackToastBanner");
                                                 if (fbToast) {
+                                                    QString const fbFolderId = tabMgr->createGroup(QStringLiteral("Media"), /*isPinned=*/true);
+                                                    int const ytTabId = tabMgr->createTabInGroup(fbFolderId, QStringLiteral("https://youtube.com"), true);
+                                                    QCoreApplication::processEvents();
+                                                    int const countBeforeKeep = tabMgr->rowCount();
+
+                                                    ravelCfg->loadFromTomlStrings(QStringLiteral(
+                                                        "[fallback]\ndomains = [\"netflix.com\"]\nauto_redirect = true\n"));
                                                     emit Ravel::FallbackLauncher::instance()->fallbackLaunched(
                                                         QStringLiteral("netflix.com"),
                                                         QStringLiteral("Firefox"),
-                                                        QStringLiteral("https://netflix.com"),
-                                                        true);
+                                                        QStringLiteral("https://netflix.com/watch/77"),
+                                                        /*wasAutoRedirect=*/true,
+                                                        /*fromNewTab=*/true,
+                                                        /*sourceTabId=*/ytTabId,
+                                                        /*activateNewTab=*/false);
                                                     QCoreApplication::processEvents();
                                                     check(fbToast->property("showing").toBool()
                                                             && fbToast->property("message").toString().contains(QStringLiteral("netflix.com"))
@@ -4865,6 +4877,47 @@ void test_hover_overlay_and_qml_policy()
                                                             && fbToast->property("primaryActionLabel").toString() == QStringLiteral("Keep in Ravel")
                                                             && fbToast->property("secondaryActionLabel").toString() == QStringLiteral("Disable for site"),
                                                         "RAV-6 QML: fallbackToastBanner displays host, browser name, Keep in Ravel, and Disable for site actions");
+
+                                                    // Trigger "Keep in Ravel" -> must NOT overwrite youtube.com; opens background tab in Media folder!
+                                                    QMetaObject::invokeMethod(fbToast, "primaryActionClicked");
+                                                    QCoreApplication::processEvents();
+                                                    int const ytIdx = tabMgr->indexOfTab(ytTabId);
+                                                    auto const* keptTab = tabMgr->tabAt(ytIdx + 1);
+                                                    check(tabMgr->rowCount() == countBeforeKeep + 1
+                                                            && tabMgr->activeTabId() == ytTabId
+                                                            && tabMgr->activeUrl() == QStringLiteral("https://youtube.com")
+                                                            && keptTab != nullptr
+                                                            && keptTab->url == QStringLiteral("https://netflix.com/watch/77")
+                                                            && keptTab->groupId == fbFolderId
+                                                            && keptTab->isPinned,
+                                                        "RAV-6 QML: Keep in Ravel after middle-click auto-redirect preserves active tab and opens new background tab inside source folder");
+
+                                                    // Trigger "Disable for site" after another middle-click auto-redirect -> removes rule & opens background tab in Media!
+                                                    int const countBeforeDisable = tabMgr->rowCount();
+                                                    emit Ravel::FallbackLauncher::instance()->fallbackLaunched(
+                                                        QStringLiteral("netflix.com"),
+                                                        QStringLiteral("Firefox"),
+                                                        QStringLiteral("https://netflix.com/watch/88"),
+                                                        /*wasAutoRedirect=*/true,
+                                                        /*fromNewTab=*/true,
+                                                        /*sourceTabId=*/ytTabId,
+                                                        /*activateNewTab=*/false);
+                                                    QCoreApplication::processEvents();
+                                                    QMetaObject::invokeMethod(fbToast, "secondaryActionClicked");
+                                                    QCoreApplication::processEvents();
+                                                    auto const* disabledTab = tabMgr->tabAt(tabMgr->indexOfTab(ytTabId) + 2);
+                                                    check(!Ravel::FallbackLauncher::instance()->matchesConfiguredDomain(QStringLiteral("https://netflix.com"))
+                                                            && tabMgr->rowCount() == countBeforeDisable + 1
+                                                            && tabMgr->activeTabId() == ytTabId
+                                                            && tabMgr->activeUrl() == QStringLiteral("https://youtube.com")
+                                                            && disabledTab != nullptr
+                                                            && disabledTab->url == QStringLiteral("https://netflix.com/watch/88")
+                                                            && disabledTab->groupId == fbFolderId
+                                                            && disabledTab->isPinned,
+                                                        "RAV-6 QML: Disable for site after middle-click auto-redirect disables rule, keeps active tab, and opens background tab inside source folder");
+
+                                                    tabMgr->closeGroup(fbFolderId);
+                                                    ravelCfg->loadFromTomlStrings(QString());
                                                     QMetaObject::invokeMethod(fbToast, "dismiss");
                                                     QCoreApplication::processEvents();
                                                 }

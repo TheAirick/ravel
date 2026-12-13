@@ -29,7 +29,8 @@ bool is_ravel_basename(QString const& fileName)
     return lower == QStringLiteral("ravel")
         || lower == QStringLiteral("ravel-shell")
         || lower == QStringLiteral("raveld")
-        || lower.startsWith(QStringLiteral("ravel-shell."));
+        || lower.startsWith(QStringLiteral("ravel-shell."))
+        || lower == QStringLiteral("xdg-open");
 }
 
 QString find_executable_in_paths(QString const& name, QStringList const& searchPathsOverride, bool hasOverride)
@@ -265,7 +266,7 @@ QString FallbackLauncher::resolvedBrowserName() const
 
 bool FallbackLauncher::openInFallback(QString const& rawUrl)
 {
-    return launchInternal(rawUrl, /*wasAutoRedirect=*/false);
+    return launchInternal(rawUrl, /*wasAutoRedirect=*/false, /*fromNewTab=*/false, /*sourceTabId=*/-1, /*activateNewTab=*/true);
 }
 
 bool FallbackLauncher::toggleDomainFallback(QString const& rawUrl)
@@ -295,7 +296,11 @@ void FallbackLauncher::allowUrlOnce(QString const& rawUrl)
         m_bypassUrlOnce = normalized;
 }
 
-bool FallbackLauncher::tryAutoRedirect(QString const& rawUrl)
+bool FallbackLauncher::tryAutoRedirect(
+    QString const& rawUrl,
+    bool fromNewTab,
+    int sourceTabId,
+    bool activateNewTab)
 {
     auto const* cfg = RavelConfig::instance();
     if (!cfg || !cfg->fallbackAutoRedirect() || cfg->fallbackDomains().isEmpty())
@@ -313,10 +318,15 @@ bool FallbackLauncher::tryAutoRedirect(QString const& rawUrl)
     if (!matchesConfiguredDomain(normalized))
         return false;
 
-    return launchInternal(normalized, /*wasAutoRedirect=*/true);
+    return launchInternal(normalized, /*wasAutoRedirect=*/true, fromNewTab, sourceTabId, activateNewTab);
 }
 
-bool FallbackLauncher::launchInternal(QString const& rawUrl, bool wasAutoRedirect)
+bool FallbackLauncher::launchInternal(
+    QString const& rawUrl,
+    bool wasAutoRedirect,
+    bool fromNewTab,
+    int sourceTabId,
+    bool activateNewTab)
 {
     QString normalized;
     if (!isLaunchableHttpUrl(rawUrl, normalized)) {
@@ -343,7 +353,7 @@ bool FallbackLauncher::launchInternal(QString const& rawUrl, bool wasAutoRedirec
 
     QString const host = extractHttpHost(normalized);
     QString const display = displayNameForProgram(program);
-    emit fallbackLaunched(host, display, normalized, wasAutoRedirect);
+    emit fallbackLaunched(host, display, normalized, wasAutoRedirect, fromNewTab, sourceTabId, activateNewTab);
     return true;
 }
 

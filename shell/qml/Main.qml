@@ -708,9 +708,12 @@ Window {
 
     Connections {
         target: FallbackLauncher
-        function onFallbackLaunched(host, browserName, url, wasAutoRedirect) {
+        function onFallbackLaunched(host, browserName, url, wasAutoRedirect, fromNewTab, sourceTabId, activateNewTab) {
             fallbackToast.lastFallbackHost = host
             fallbackToast.lastFallbackUrl = url
+            fallbackToast.lastFallbackFromNewTab = Boolean(fromNewTab)
+            fallbackToast.lastFallbackSourceTabId = Number(sourceTabId)
+            fallbackToast.lastFallbackActivateNewTab = Boolean(activateNewTab)
             var text = qsTr("Opened %1 in %2").arg(host).arg(browserName)
             if (wasAutoRedirect) {
                 fallbackToast.showToast(text, true, qsTr("Keep in Ravel"), qsTr("Disable for site"))
@@ -721,6 +724,9 @@ Window {
         function onFallbackFailed(message) {
             fallbackToast.lastFallbackHost = ""
             fallbackToast.lastFallbackUrl = ""
+            fallbackToast.lastFallbackFromNewTab = false
+            fallbackToast.lastFallbackSourceTabId = -1
+            fallbackToast.lastFallbackActivateNewTab = true
             fallbackToast.showToast(message, false, "", "")
         }
     }
@@ -740,18 +746,28 @@ Window {
         objectName: "fallbackToastBanner"
         property string lastFallbackHost: ""
         property string lastFallbackUrl: ""
+        property bool lastFallbackFromNewTab: false
+        property int lastFallbackSourceTabId: -1
+        property bool lastFallbackActivateNewTab: true
         z: 205
         onPrimaryActionClicked: {
             if (lastFallbackUrl.length > 0) {
                 FallbackLauncher.allowUrlOnce(lastFallbackUrl)
-                tabManager.navigateActive(lastFallbackUrl)
+                if (lastFallbackFromNewTab)
+                    tabManager.openUrlFromSource(lastFallbackUrl, lastFallbackActivateNewTab, lastFallbackSourceTabId, false)
+                else
+                    tabManager.navigateActive(lastFallbackUrl)
             }
         }
         onSecondaryActionClicked: {
             if (lastFallbackHost.length > 0) {
                 FallbackLauncher.disableDomainForSite(lastFallbackHost)
-                if (lastFallbackUrl.length > 0)
-                    tabManager.navigateActive(lastFallbackUrl)
+                if (lastFallbackUrl.length > 0) {
+                    if (lastFallbackFromNewTab)
+                        tabManager.openUrlFromSource(lastFallbackUrl, lastFallbackActivateNewTab, lastFallbackSourceTabId, false)
+                    else
+                        tabManager.navigateActive(lastFallbackUrl)
+                }
             }
         }
     }

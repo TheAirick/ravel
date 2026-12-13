@@ -9,14 +9,19 @@
 #include <QStandardPaths>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
+#include <fcntl.h>
 #include <functional>
 #include <iostream>
+#include <sys/stat.h>
+#include <unistd.h>
 
 namespace Ravel {
 
 namespace {
 
+constexpr qint64 kMaxConfigFileBytes = 1024 * 1024;
 constexpr qint64 kMaxThemeFileBytes = 256 * 1024;
 constexpr int kMaxThemeIncludeDepth = 4;
 
@@ -341,14 +346,101 @@ QString expand_include_path(QString const& includeRaw, QString const& baseDir)
     return expanded;
 }
 
-QString read_file_utf8(QString const& path, qint64 maxBytes = 1024 * 1024)
+enum class ReadFileStatus {
+    Ok,
+    NotFound,
+    NotRegularFile,
+    TooLarge,
+    IoError,
+};
+
+struct ReadFileResult {
+    ReadFileStatus status { ReadFileStatus::NotFound };
+    QString content;
+    QString error;
+};
+
+// Opens target non-blocking, verifies S_ISREG on the open fd (rejecting FIFOs,
+// character/block devices, sockets, and directories without ever blocking), and
+// performs a strictly bounded read up to maxBytes + 1 bytes.
+ReadFileResult read_regular_file_utf8(QString const& path, qint64 maxBytes)
 {
-    QFile file(path);
-    if (!file.exists() || !file.open(QIODevice::ReadOnly | QIODevice::Text))
-        return {};
-    if (maxBytes > 0 && file.size() > maxBytes)
-        return {};
-    return QString::fromUtf8(file.readAll());
+    ReadFileResult result;
+    QByteArray const encoded = QFile::encodeName(path);
+    if (encoded.isEmpty()) {
+        result.status = ReadFileStatus::NotFound;
+        return result;
+    }
+
+    int const fd = ::open(encoded.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        int const errNo = errno;
+        if (errNo == ENOENT) {
+            result.status = ReadFileStatus::NotFound;
+            return result;
+        }
+        if (errNo == EISDIR || errNo == ENXIO || errNo == EOPNOTSUPP) {
+            result.status = ReadFileStatus::NotRegularFile;
+            result.error = QStringLiteral("'%1' is not a regular file").arg(path);
+            return result;
+        }
+        result.status = ReadFileStatus::IoError;
+        result.error = QStringLiteral("unable to open '%1'").arg(path);
+        return result;
+    }
+
+    struct stat st {};
+    if (::fstat(fd, &st) != 0) {
+        ::close(fd);
+        result.status = ReadFileStatus::IoError;
+        result.error = QStringLiteral("unable to stat '%1'").arg(path);
+        return result;
+    }
+
+    if (!S_ISREG(st.st_mode)) {
+        ::close(fd);
+        result.status = ReadFileStatus::NotRegularFile;
+        result.error = QStringLiteral("'%1' is not a regular file").arg(path);
+        return result;
+    }
+
+    if (maxBytes > 0 && st.st_size > maxBytes) {
+        ::close(fd);
+        result.status = ReadFileStatus::TooLarge;
+        result.error = QStringLiteral("'%1' exceeds maximum size of %2 bytes").arg(path).arg(maxBytes);
+        return result;
+    }
+
+    QByteArray data;
+    if (st.st_size > 0 && (maxBytes <= 0 || st.st_size <= maxBytes))
+        data.reserve(static_cast<qsizetype>(st.st_size));
+
+    char buf[8192];
+    for (;;) {
+        ssize_t const n = ::read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            ::close(fd);
+            result.status = ReadFileStatus::IoError;
+            result.error = QStringLiteral("failed reading '%1'").arg(path);
+            return result;
+        }
+        if (n == 0)
+            break;
+        if (maxBytes > 0 && static_cast<qint64>(data.size()) + static_cast<qint64>(n) > maxBytes) {
+            ::close(fd);
+            result.status = ReadFileStatus::TooLarge;
+            result.error = QStringLiteral("'%1' exceeds maximum size of %2 bytes").arg(path).arg(maxBytes);
+            return result;
+        }
+        data.append(buf, static_cast<qsizetype>(n));
+    }
+
+    ::close(fd);
+    result.status = ReadFileStatus::Ok;
+    result.content = QString::fromUtf8(data);
+    return result;
 }
 
 }
@@ -497,10 +589,15 @@ bool RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& 
             m_lastConfigError = err;
         }
     }
-    if (!themeToml.isEmpty()) {
+    if (m_lastConfigValid && !themeToml.isEmpty()) {
         QSet<QString> visited;
         QStringList includes;
-        applyThemeToml(candidate, themeToml, QString(), 0, visited, includes);
+        QString themeErr;
+        if (!applyThemeToml(candidate, themeToml, QString(), 0, visited, includes, themeErr)) {
+            candidate = ConfigState {};
+            m_lastConfigValid = false;
+            m_lastConfigError = themeErr;
+        }
     }
     recomputeDerivedState(candidate);
     m_state = candidate;
@@ -528,13 +625,77 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError)
 
     ConfigState candidate;
     bool valid = true;
+    QString failedFileLabel = QStringLiteral("config.toml");
     QString err;
 
     if (!m_configPath.isEmpty()) {
-        QString const configContent = read_file_utf8(m_configPath);
-        if (!configContent.isEmpty()) {
-            if (!applyConfigToml(candidate, configContent, err))
+        ReadFileResult const cfgRead = read_regular_file_utf8(m_configPath, kMaxConfigFileBytes);
+        if (cfgRead.status == ReadFileStatus::Ok) {
+            if (!cfgRead.content.isEmpty() && !applyConfigToml(candidate, cfgRead.content, err))
                 valid = false;
+        } else if (cfgRead.status != ReadFileStatus::NotFound) {
+            valid = false;
+            err = cfgRead.error;
+        }
+    }
+
+    // Load external theme file BEFORE committing candidate so any syntax, validation,
+    // FIFO/special-file, or oversized-file error rolls back cleanly with zero half-applied state.
+    QSet<QString> visitedThemeFiles;
+    QStringList collectedIncludes;
+    if (valid) {
+        QString const configBaseDir = m_configPath.isEmpty() ? QString() : QFileInfo(m_configPath).absolutePath();
+        if (!candidate.themeInclude.isEmpty()) {
+            QString const includePath = expand_include_path(candidate.themeInclude, configBaseDir);
+            QFileInfo const incInfo(includePath);
+            QString const canonical = incInfo.exists() ? incInfo.canonicalFilePath() : incInfo.absoluteFilePath();
+            collectedIncludes.append(includePath);
+            if (!canonical.isEmpty() && !visitedThemeFiles.contains(canonical)) {
+                visitedThemeFiles.insert(canonical);
+                ReadFileResult const incRead = read_regular_file_utf8(includePath, kMaxThemeFileBytes);
+                if (incRead.status == ReadFileStatus::Ok) {
+                    if (!incRead.content.isEmpty()
+                        && !applyThemeToml(
+                            candidate,
+                            incRead.content,
+                            incInfo.absolutePath(),
+                            1,
+                            visitedThemeFiles,
+                            collectedIncludes,
+                            err)) {
+                        valid = false;
+                        failedFileLabel = QStringLiteral("theme.toml");
+                    }
+                } else if (incRead.status != ReadFileStatus::NotFound) {
+                    valid = false;
+                    failedFileLabel = QStringLiteral("theme.toml");
+                    err = incRead.error;
+                }
+            }
+        } else if (!m_themePath.isEmpty()) {
+            QFileInfo const themeInfo(m_themePath);
+            QString const canonical = themeInfo.exists() ? themeInfo.canonicalFilePath() : themeInfo.absoluteFilePath();
+            if (!canonical.isEmpty())
+                visitedThemeFiles.insert(canonical);
+            ReadFileResult const themeRead = read_regular_file_utf8(m_themePath, kMaxThemeFileBytes);
+            if (themeRead.status == ReadFileStatus::Ok) {
+                if (!themeRead.content.isEmpty()
+                    && !applyThemeToml(
+                        candidate,
+                        themeRead.content,
+                        themeInfo.absolutePath(),
+                        0,
+                        visitedThemeFiles,
+                        collectedIncludes,
+                        err)) {
+                    valid = false;
+                    failedFileLabel = QStringLiteral("theme.toml");
+                }
+            } else if (themeRead.status != ReadFileStatus::NotFound) {
+                valid = false;
+                failedFileLabel = QStringLiteral("theme.toml");
+                err = themeRead.error;
+            }
         }
     }
 
@@ -542,59 +703,21 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError)
         m_lastConfigValid = false;
         m_lastConfigError = err;
         if (preservePreviousOnError) {
-            std::cerr << "ravel-shell: invalid config.toml (" << err.toStdString()
-                      << "); keeping previous settings\n";
+            std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
+                      << " (" << err.toStdString() << "); keeping previous settings\n";
             updateFileWatchers();
             emit configReloadWarning(
-                QStringLiteral("config.toml error \u2014 keeping previous settings (%1)").arg(err));
+                QStringLiteral("%1 error \u2014 keeping previous settings (%2)").arg(failedFileLabel, err));
             return;
         }
-        std::cerr << "ravel-shell: invalid config.toml (" << err.toStdString()
-                  << "); using safe defaults\n";
+        std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
+                  << " (" << err.toStdString() << "); using safe defaults\n";
         candidate = ConfigState {};
+        collectedIncludes.clear();
     } else {
         m_lastConfigValid = true;
         m_lastConfigError.clear();
         m_hasLoadedSuccessfullyOnce = true;
-    }
-
-    // Load external theme file: explicit [theme] include takes priority over auto ~/.config/ravel/theme.toml.
-    QSet<QString> visitedThemeFiles;
-    QStringList collectedIncludes;
-    QString const configBaseDir = m_configPath.isEmpty() ? QString() : QFileInfo(m_configPath).absolutePath();
-    if (!candidate.themeInclude.isEmpty()) {
-        QString const includePath = expand_include_path(candidate.themeInclude, configBaseDir);
-        QFileInfo const incInfo(includePath);
-        QString const canonical = incInfo.exists() ? incInfo.canonicalFilePath() : incInfo.absoluteFilePath();
-        collectedIncludes.append(includePath);
-        if (!canonical.isEmpty() && !visitedThemeFiles.contains(canonical)) {
-            visitedThemeFiles.insert(canonical);
-            QString const included = read_file_utf8(includePath, kMaxThemeFileBytes);
-            if (!included.isEmpty()) {
-                applyThemeToml(
-                    candidate,
-                    included,
-                    incInfo.absolutePath(),
-                    1,
-                    visitedThemeFiles,
-                    collectedIncludes);
-            }
-        }
-    } else if (!m_themePath.isEmpty()) {
-        QFileInfo const themeInfo(m_themePath);
-        QString const canonical = themeInfo.exists() ? themeInfo.canonicalFilePath() : themeInfo.absoluteFilePath();
-        if (!canonical.isEmpty())
-            visitedThemeFiles.insert(canonical);
-        QString const themeContent = read_file_utf8(m_themePath, kMaxThemeFileBytes);
-        if (!themeContent.isEmpty()) {
-            applyThemeToml(
-                candidate,
-                themeContent,
-                themeInfo.absolutePath(),
-                0,
-                visitedThemeFiles,
-                collectedIncludes);
-        }
     }
 
     m_includedThemePaths = collectedIncludes;
@@ -1278,102 +1401,156 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
     return true;
 }
 
-void RavelConfig::applyThemeToml(
+bool RavelConfig::applyThemeToml(
     ConfigState& target,
     QString const& content,
     QString const& baseDir,
     int includeDepth,
     QSet<QString>& visitedCanonicalPaths,
-    QStringList& collectedIncludePaths)
+    QStringList& collectedIncludePaths,
+    QString& errorOut)
 {
     if (includeDepth > kMaxThemeIncludeDepth)
-        return;
+        return true;
 
-    parse_simple_toml(content, [&](QString const& section, QString const& key, QString const& rawValue) {
-        if ((section.isEmpty() || section == QStringLiteral("theme")) && key == QStringLiteral("include")) {
-            QString const includePath = expand_include_path(unquote_toml_string(rawValue), baseDir);
-            QFileInfo const incInfo(includePath);
-            QString const canonical = incInfo.exists() ? incInfo.canonicalFilePath() : incInfo.absoluteFilePath();
-            if (!collectedIncludePaths.contains(includePath))
-                collectedIncludePaths.append(includePath);
-            if (!canonical.isEmpty() && visitedCanonicalPaths.contains(canonical))
+    bool valid = true;
+    auto fail = [&](QString const& msg) {
+        if (valid) {
+            valid = false;
+            errorOut = msg;
+        }
+    };
+
+    QString syntaxError;
+    bool const parsedOk = parse_simple_toml(
+        content,
+        [&](QString const& section, QString const& key, QString const& rawValue) {
+            if (!valid)
                 return;
-            if (!canonical.isEmpty())
-                visitedCanonicalPaths.insert(canonical);
-            QString const included = read_file_utf8(includePath, kMaxThemeFileBytes);
-            if (!included.isEmpty()) {
-                applyThemeToml(
-                    target,
-                    included,
-                    incInfo.absolutePath(),
-                    includeDepth + 1,
-                    visitedCanonicalPaths,
-                    collectedIncludePaths);
-            }
-            return;
-        }
 
-        if ((section.isEmpty() || section == QStringLiteral("colors") || section == QStringLiteral("theme"))
-            && key == QStringLiteral("mode")) {
-            QString const v = unquote_toml_string(rawValue);
-            if (v == QStringLiteral("dark") || v == QStringLiteral("light") || v == QStringLiteral("system")) {
-                target.hasThemeFileMode = true;
-                target.themeFileMode = v;
+            if ((section.isEmpty() || section == QStringLiteral("theme")) && key == QStringLiteral("include")) {
+                QString includeRaw;
+                if (!parse_quoted_toml_string(rawValue, includeRaw)) {
+                    fail(QStringLiteral("theme include must be a quoted path string"));
+                    return;
+                }
+                QString const includePath = expand_include_path(includeRaw, baseDir);
+                QFileInfo const incInfo(includePath);
+                QString const canonical = incInfo.exists() ? incInfo.canonicalFilePath() : incInfo.absoluteFilePath();
+                if (!collectedIncludePaths.contains(includePath))
+                    collectedIncludePaths.append(includePath);
+                if (!canonical.isEmpty() && visitedCanonicalPaths.contains(canonical))
+                    return;
+                if (!canonical.isEmpty())
+                    visitedCanonicalPaths.insert(canonical);
+                ReadFileResult const incRead = read_regular_file_utf8(includePath, kMaxThemeFileBytes);
+                if (incRead.status == ReadFileStatus::Ok) {
+                    if (!incRead.content.isEmpty()) {
+                        QString nestedErr;
+                        if (!applyThemeToml(
+                                target,
+                                incRead.content,
+                                incInfo.absolutePath(),
+                                includeDepth + 1,
+                                visitedCanonicalPaths,
+                                collectedIncludePaths,
+                                nestedErr)) {
+                            fail(nestedErr);
+                        }
+                    }
+                } else if (incRead.status != ReadFileStatus::NotFound) {
+                    fail(incRead.error);
+                }
+                return;
             }
-            return;
-        }
 
-        if (section == QStringLiteral("colors") || section == QStringLiteral("theme")) {
-            auto parse_color = [&](QColor& dest, bool& flag) {
-                QColor const c(unquote_toml_string(rawValue));
-                if (c.isValid()) {
+            if ((section.isEmpty() || section == QStringLiteral("colors") || section == QStringLiteral("theme"))
+                && key == QStringLiteral("mode")) {
+                QString v;
+                if (!parse_quoted_toml_string(rawValue, v)
+                    || (v != QStringLiteral("dark") && v != QStringLiteral("light") && v != QStringLiteral("system"))) {
+                    fail(QStringLiteral("invalid theme mode '%1'").arg(unquote_toml_string(rawValue)));
+                } else {
+                    target.hasThemeFileMode = true;
+                    target.themeFileMode = v;
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("colors") || section == QStringLiteral("theme")) {
+                auto parse_color = [&](QColor& dest, bool& flag) {
+                    QString rawColor;
+                    if (!parse_quoted_toml_string(rawValue, rawColor)) {
+                        fail(QStringLiteral("invalid color value for '%1'").arg(key));
+                        return;
+                    }
+                    QColor const c(rawColor);
+                    if (!c.isValid()) {
+                        fail(QStringLiteral("invalid color '%1' for '%2'").arg(rawColor, key));
+                        return;
+                    }
                     dest = c;
                     flag = true;
+                };
+                if (key == QStringLiteral("glass") || key == QStringLiteral("glass_tint")) {
+                    parse_color(target.glassColor, target.hasCustomGlassColor);
+                } else if (key == QStringLiteral("glass_opacity")) {
+                    double op = 0.0;
+                    if (!parse_toml_double(rawValue, op) || op < 0.0 || op > 1.0) {
+                        fail(QStringLiteral("theme glass_opacity must be between 0.0 and 1.0"));
+                    } else {
+                        target.glassOpacity = op;
+                        target.hasCustomGlassOpacity = true;
+                    }
+                } else if (key == QStringLiteral("elevated")) {
+                    parse_color(target.elevatedColor, target.hasCustomElevatedColor);
+                } else if (key == QStringLiteral("popover")) {
+                    parse_color(target.popoverColor, target.hasCustomPopoverColor);
+                } else if (key == QStringLiteral("accent")) {
+                    parse_color(target.accent, target.hasCustomAccent);
+                } else if (key == QStringLiteral("accent_text")) {
+                    parse_color(target.accentText, target.hasCustomAccentText);
+                } else if (key == QStringLiteral("danger")) {
+                    parse_color(target.danger, target.hasCustomDanger);
+                } else if (key == QStringLiteral("workspace_tint")) {
+                    double alpha = 0.0;
+                    if (!parse_toml_double(rawValue, alpha) || alpha < 0.0 || alpha > 1.0) {
+                        fail(QStringLiteral("theme workspace_tint must be between 0.0 and 1.0"));
+                    } else {
+                        target.workspaceTintAlpha = alpha;
+                        target.hasCustomWorkspaceTintAlpha = true;
+                    }
+                } else if (key == QStringLiteral("font_family")) {
+                    QString fam;
+                    if (!parse_quoted_toml_string(rawValue, fam)) {
+                        fail(QStringLiteral("theme font_family must be a string"));
+                    } else if (!fam.trimmed().isEmpty()) {
+                        target.fontFamily = fam.trimmed();
+                        target.hasCustomFontFamily = true;
+                    }
                 }
-            };
-            if (key == QStringLiteral("glass") || key == QStringLiteral("glass_tint")) {
-                parse_color(target.glassColor, target.hasCustomGlassColor);
-            } else if (key == QStringLiteral("glass_opacity")) {
-                double op = 0.0;
-                if (parse_toml_double(rawValue, op)) {
-                    target.glassOpacity = std::clamp(op, 0.0, 1.0);
-                    target.hasCustomGlassOpacity = true;
-                }
-            } else if (key == QStringLiteral("elevated")) {
-                parse_color(target.elevatedColor, target.hasCustomElevatedColor);
-            } else if (key == QStringLiteral("popover")) {
-                parse_color(target.popoverColor, target.hasCustomPopoverColor);
-            } else if (key == QStringLiteral("accent")) {
-                parse_color(target.accent, target.hasCustomAccent);
-            } else if (key == QStringLiteral("accent_text")) {
-                parse_color(target.accentText, target.hasCustomAccentText);
-            } else if (key == QStringLiteral("danger")) {
-                parse_color(target.danger, target.hasCustomDanger);
-            } else if (key == QStringLiteral("workspace_tint")) {
-                double alpha = 0.0;
-                if (parse_toml_double(rawValue, alpha)) {
-                    target.workspaceTintAlpha = std::clamp(alpha, 0.0, 1.0);
-                    target.hasCustomWorkspaceTintAlpha = true;
-                }
-            } else if (key == QStringLiteral("font_family")) {
-                QString const fam = unquote_toml_string(rawValue).trimmed();
-                if (!fam.isEmpty()) {
-                    target.fontFamily = fam;
+                return;
+            }
+
+            if (section == QStringLiteral("font") && key == QStringLiteral("family")) {
+                QString fam;
+                if (!parse_quoted_toml_string(rawValue, fam)) {
+                    fail(QStringLiteral("font.family must be a string"));
+                } else if (!fam.trimmed().isEmpty()) {
+                    target.fontFamily = fam.trimmed();
                     target.hasCustomFontFamily = true;
                 }
+                return;
             }
-            return;
-        }
+        },
+        &syntaxError);
 
-        if (section == QStringLiteral("font") && key == QStringLiteral("family")) {
-            QString const fam = unquote_toml_string(rawValue).trimmed();
-            if (!fam.isEmpty()) {
-                target.fontFamily = fam;
-                target.hasCustomFontFamily = true;
-            }
-            return;
-        }
-    });
+    if (!parsedOk) {
+        if (valid)
+            errorOut = syntaxError;
+        return false;
+    }
+    return valid;
 }
 
 void RavelConfig::recomputeDerivedState(ConfigState& target) const

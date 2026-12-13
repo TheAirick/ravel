@@ -264,13 +264,14 @@ private:
 
     static int defaultSidebarWidthForDensityValue(QString const& density);
     static bool applyConfigToml(ConfigState& target, QString const& content, QString& errorOut);
-    static void applyThemeToml(
+    static bool applyThemeToml(
         ConfigState& target,
         QString const& content,
         QString const& baseDir,
         int includeDepth,
         QSet<QString>& visitedCanonicalPaths,
-        QStringList& collectedIncludePaths);
+        QStringList& collectedIncludePaths,
+        QString& errorOut);
     void recomputeDerivedState(ConfigState& target) const;
     void reloadInternal(bool preservePreviousOnError);
     void updateFileWatchers();

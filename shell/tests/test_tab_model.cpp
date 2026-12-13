@@ -34,6 +34,8 @@
 #include <QThread>
 #include <QVector>
 
+#include <sys/stat.h>
+
 #if defined(RAVEL_HAS_QT_DBUS)
 #    include <QDBusConnection>
 #    include <QDBusInterface>
@@ -3181,6 +3183,62 @@ auto_redirect = false
                 && !watchedCfg.darkMode()
                 && watchedCfg.accent() == QColor(QStringLiteral("#BB9AF7")),
             "RAV-6: broken config.toml preserves previous valid settings and emits configReloadWarning");
+
+        // Restore valid config.toml, then break theme.toml -> MUST preserve previous valid theme & emit warning!
+        check(atomicWrite(
+                  cfgPath,
+                  "[sidebar]\nwidth = 340\n\n[theme]\nmode = \"light\"\n\n[tabs]\nessential_glow = \"os-theme\"\n"),
+            "RAV-6: restore valid config.toml before broken theme.toml rollback test");
+        waitTimer.restart();
+        while (waitTimer.elapsed() < 1500 && !watchedCfg.lastConfigValid()) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(15);
+        }
+        check(watchedCfg.lastConfigValid() && watchedCfg.accent() == QColor(QStringLiteral("#BB9AF7")),
+            "RAV-6: watched RavelConfig recovers cleanly after config.toml is fixed");
+
+        lastWarning.clear();
+        check(atomicWrite(themePath, "[colors\naccent = \"#123456\"\n"),
+            "RAV-6: write syntax-broken theme.toml");
+        waitTimer.restart();
+        while (waitTimer.elapsed() < 1500 && lastWarning.isEmpty()) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+            QThread::msleep(15);
+        }
+        check(!lastWarning.isEmpty()
+                && lastWarning.contains(QStringLiteral("theme.toml"))
+                && !watchedCfg.lastConfigValid()
+                && watchedCfg.sidebarWidth() == 340
+                && !watchedCfg.darkMode()
+                && watchedCfg.accent() == QColor(QStringLiteral("#BB9AF7")),
+            "RAV-6: broken theme.toml preserves previous valid config/theme and emits configReloadWarning");
+
+        // FIFO & oversized file guards (Must-Fix 2): must NEVER hang on a FIFO and must reject >256 KiB theme files!
+        QString const fifoPath = tempDir.filePath(QStringLiteral("trap-fifo.toml"));
+        QByteArray const fifoEncoded = QFile::encodeName(fifoPath);
+        check(::mkfifo(fifoEncoded.constData(), 0600) == 0, "RAV-6: created POSIX FIFO for non-blocking file guard test");
+        QString const fifoCfgPath = tempDir.filePath(QStringLiteral("fifo-config.toml"));
+        atomicWrite(fifoCfgPath, "[theme]\ninclude = \"trap-fifo.toml\"\n");
+        Ravel::RavelConfig fifoCfg(false);
+        QElapsedTimer fifoTimer;
+        fifoTimer.start();
+        fifoCfg.loadFromPaths(fifoCfgPath, QString(), false);
+        check(fifoTimer.elapsed() < 1000
+                && !fifoCfg.lastConfigValid()
+                && fifoCfg.lastConfigError().contains(QStringLiteral("regular file")),
+            "RAV-6: [theme] include pointing at a FIFO is rejected immediately without hanging");
+
+        QString const hugeThemePath = tempDir.filePath(QStringLiteral("huge-theme.toml"));
+        QByteArray hugePayload("[colors]\naccent = \"#9ECE6A\"\n# ");
+        hugePayload.append(QByteArray(270 * 1024, 'x'));
+        atomicWrite(hugeThemePath, hugePayload);
+        QString const hugeCfgPath = tempDir.filePath(QStringLiteral("huge-config.toml"));
+        atomicWrite(hugeCfgPath, "[theme]\ninclude = \"huge-theme.toml\"\n");
+        Ravel::RavelConfig hugeCfg(false);
+        hugeCfg.loadFromPaths(hugeCfgPath, QString(), false);
+        check(!hugeCfg.lastConfigValid()
+                && hugeCfg.lastConfigError().contains(QStringLiteral("exceeds maximum size")),
+            "RAV-6: oversized (>256 KiB) theme include is rejected cleanly by bounded reader");
     }
 
     // 3. SystemThemeBridge portal parsing & precedence tests.
@@ -3245,8 +3303,9 @@ auto_redirect = false
     }
 
     check(Ravel::FallbackLauncher::isSelfExecutable(QStringLiteral("/usr/bin/ravel"))
-            && Ravel::FallbackLauncher::isSelfExecutable(QStringLiteral("/tmp/ravel-shell")),
-        "RAV-6: FallbackLauncher anti-recursion detects ravel and ravel-shell");
+            && Ravel::FallbackLauncher::isSelfExecutable(QStringLiteral("/tmp/ravel-shell"))
+            && Ravel::FallbackLauncher::isSelfExecutable(QStringLiteral("/usr/bin/xdg-open")),
+        "RAV-6: FallbackLauncher anti-recursion detects ravel, ravel-shell, and xdg-open");
 
     QTemporaryDir binDir;
     check(binDir.isValid(), "RAV-6: created isolated bin dir for stub fallback browser test");
@@ -3254,16 +3313,19 @@ auto_redirect = false
         QString const logFile = binDir.filePath(QStringLiteral("launched.log"));
         QString const stubFirefox = binDir.filePath(QStringLiteral("firefox"));
         QString const fakeRavel = binDir.filePath(QStringLiteral("ravel-shell"));
-        {
-            QFile f(fakeRavel);
+        QString const fakeXdgOpen = binDir.filePath(QStringLiteral("xdg-open"));
+        for (QString const& disallowed : { fakeRavel, fakeXdgOpen }) {
+            QFile f(disallowed);
             if (f.open(QIODevice::WriteOnly | QIODevice::Text)) {
                 f.write("#!/bin/sh\nexit 0\n");
                 f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
             }
         }
         check(Ravel::FallbackLauncher::resolveBrowserProgram(QStringLiteral("ravel-shell"), { binDir.path() }).isEmpty()
-                && Ravel::FallbackLauncher::resolveBrowserProgram(fakeRavel, { binDir.path() }).isEmpty(),
-            "RAV-6: FallbackLauncher refuses to resolve ravel-shell (zero infinite recursion)");
+                && Ravel::FallbackLauncher::resolveBrowserProgram(fakeRavel, { binDir.path() }).isEmpty()
+                && Ravel::FallbackLauncher::resolveBrowserProgram(QStringLiteral("xdg-open"), { binDir.path() }).isEmpty()
+                && Ravel::FallbackLauncher::resolveBrowserProgram(fakeXdgOpen, { binDir.path() }).isEmpty(),
+            "RAV-6: FallbackLauncher refuses to resolve ravel-shell and xdg-open (zero infinite recursion)");
 
         {
             QFile f(stubFirefox);
@@ -3285,13 +3347,19 @@ auto_redirect = false
         QString launchedHost;
         QString launchedBrowser;
         bool launchedAuto = false;
+        bool launchedFromNewTab = false;
+        int launchedSourceTabId = -1;
+        bool launchedActivate = true;
         auto conn = QObject::connect(
             launcher,
             &Ravel::FallbackLauncher::fallbackLaunched,
-            [&](QString const& h, QString const& b, QString const&, bool a) {
+            [&](QString const& h, QString const& b, QString const&, bool a, bool fromNew, int srcId, bool act) {
                 launchedHost = h;
                 launchedBrowser = b;
                 launchedAuto = a;
+                launchedFromNewTab = fromNew;
+                launchedSourceTabId = srcId;
+                launchedActivate = act;
             });
 
         // 1-click launch
@@ -3299,17 +3367,30 @@ auto_redirect = false
             "RAV-6: 1-click openInFallback launches stub browser cleanly");
         check(launchedHost == QStringLiteral("figma.com")
                 && launchedBrowser == QStringLiteral("Firefox")
-                && !launchedAuto,
+                && !launchedAuto
+                && !launchedFromNewTab,
             "RAV-6: 1-click openInFallback emits fallbackLaunched with host and display name");
 
-        // Auto-redirect via TabManager::navigateActive("netflix.com")!
+        // Auto-redirect via TabManager::navigateActive("netflix.com") -> fromNewTab == false!
         Ravel::TabManager tabMgr;
         int const tabId = tabMgr.createTab(QStringLiteral("https://example.com"), true);
         tabMgr.navigateActive(QStringLiteral("netflix.com"));
-        check(launchedHost == QStringLiteral("netflix.com") && launchedAuto,
-            "RAV-6: TabManager::navigateActive auto-redirects configured fallback domain");
+        check(launchedHost == QStringLiteral("netflix.com") && launchedAuto && !launchedFromNewTab,
+            "RAV-6: TabManager::navigateActive auto-redirects configured fallback domain as active-tab nav");
         check(tabMgr.tabById(tabId)->url == QStringLiteral("https://example.com"),
             "RAV-6: auto-redirect leaves active Ravel tab untouched");
+
+        // Auto-redirect via middle-click openUrlFromSource -> preserves fromNewTab=true, sourceTabId, activate=false!
+        int const midResult = tabMgr.openUrlFromSource(QStringLiteral("https://netflix.com/watch/99"), false, tabId);
+        check(midResult == -1
+                && launchedHost == QStringLiteral("netflix.com")
+                && launchedAuto
+                && launchedFromNewTab
+                && launchedSourceTabId == tabId
+                && !launchedActivate
+                && tabMgr.rowCount() == 1
+                && tabMgr.activeUrl() == QStringLiteral("https://example.com"),
+            "RAV-6: middle-click auto-redirect preserves new-tab origin metadata and leaves active tab untouched");
 
         // "Keep in Ravel" one-shot bypass allows navigation in Ravel once!
         launcher->allowUrlOnce(QStringLiteral("https://netflix.com"));
