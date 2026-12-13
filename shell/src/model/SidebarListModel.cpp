@@ -5,6 +5,7 @@
 
 #include <QDateTime>
 #include <QSet>
+#include <QVariantMap>
 
 namespace Ravel {
 
@@ -80,6 +81,10 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.stackCount;
     case StackFaviconsRole:
         return row.stackFavicons;
+    case SplitGroupIdRole:
+        return row.splitGroupId;
+    case SplitPanesRole:
+        return row.splitPanes;
     case ArchiveSoonFractionRole:
         return row.archiveSoonFraction;
     case ArchiveMinutesRemainingRole:
@@ -117,6 +122,8 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { StackNameRole, QByteArrayLiteral("stackName") },
         { StackCountRole, QByteArrayLiteral("stackCount") },
         { StackFaviconsRole, QByteArrayLiteral("stackFavicons") },
+        { SplitGroupIdRole, QByteArrayLiteral("splitGroupId") },
+        { SplitPanesRole, QByteArrayLiteral("splitPanes") },
         { ArchiveSoonFractionRole, QByteArrayLiteral("archiveSoonFraction") },
         { ArchiveMinutesRemainingRole, QByteArrayLiteral("archiveMinutesRemaining") },
     };
@@ -197,12 +204,22 @@ int SidebarListModel::rowIndexForTab(int tabId) const
     if (tabId < 0)
         return -1;
     for (int i = 0; i < m_rows.size(); ++i) {
-        if (m_rows.at(i).kind != QStringLiteral("tab"))
+        SidebarRow const& row = m_rows.at(i);
+        if (row.kind == QStringLiteral("split")) {
+            if (m_tabManager) {
+                if (auto const* sg = m_tabManager->splitGroupById(row.splitGroupId)) {
+                    if (sg->paneTabIds.contains(tabId))
+                        return i;
+                }
+            }
             continue;
-        if (m_rows.at(i).tabId == tabId)
+        }
+        if (row.kind != QStringLiteral("tab"))
+            continue;
+        if (row.tabId == tabId)
             return i;
-        if (m_rows.at(i).isStack && m_tabManager) {
-            if (auto const* st = m_tabManager->stackById(m_rows.at(i).stackId)) {
+        if (row.isStack && m_tabManager) {
+            if (auto const* st = m_tabManager->stackById(row.stackId)) {
                 if (st->memberTabIds.contains(tabId))
                     return i;
             }
@@ -228,6 +245,17 @@ int SidebarListModel::rowIndexForStack(QString const& stackId) const
         return -1;
     for (int i = 0; i < m_rows.size(); ++i) {
         if (m_rows.at(i).kind == QStringLiteral("tab") && m_rows.at(i).isStack && m_rows.at(i).stackId == stackId)
+            return i;
+    }
+    return -1;
+}
+
+int SidebarListModel::rowIndexForSplitGroup(QString const& splitGroupId) const
+{
+    if (splitGroupId.isEmpty())
+        return -1;
+    for (int i = 0; i < m_rows.size(); ++i) {
+        if (m_rows.at(i).kind == QStringLiteral("split") && m_rows.at(i).splitGroupId == splitGroupId)
             return i;
     }
     return -1;
@@ -365,6 +393,68 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         return row;
     };
 
+    auto makeSplitRow = [&](SplitGroupEntry const& sg, int depth, bool isPeek, QString const& groupId) -> SidebarRow {
+        TabEntry const* firstPane = nullptr;
+        TabEntry const* activePane = nullptr;
+        bool anyLoaded = false;
+        bool anyLoading = false;
+        bool anyAudible = false;
+        bool allMuted = true;
+        QVariantList panes;
+
+        for (int paneId : sg.paneTabIds) {
+            auto const* p = m_tabManager->tabById(paneId);
+            if (!p)
+                continue;
+            if (!firstPane)
+                firstPane = p;
+            if (p->isActive)
+                activePane = p;
+            if (p->isLoaded)
+                anyLoaded = true;
+            if (p->isLoading)
+                anyLoading = true;
+            if (p->isAudible)
+                anyAudible = true;
+            if (!p->isMuted)
+                allMuted = false;
+
+            QVariantMap m;
+            m.insert(QStringLiteral("tabId"), p->id);
+            m.insert(QStringLiteral("title"), p->title);
+            m.insert(QStringLiteral("url"), p->url);
+            m.insert(QStringLiteral("faviconSource"), p->faviconSource);
+            m.insert(QStringLiteral("isActive"), p->isActive);
+            m.insert(QStringLiteral("isLoading"), p->isLoading);
+            m.insert(QStringLiteral("isLoaded"), p->isLoaded);
+            m.insert(QStringLiteral("isAudible"), p->isAudible);
+            m.insert(QStringLiteral("isMuted"), p->isMuted);
+            panes.append(m);
+        }
+
+        TabEntry const* rep = activePane ? activePane : firstPane;
+
+        SidebarRow row;
+        row.kind = QStringLiteral("split");
+        row.rowKey = QStringLiteral("split:%1").arg(sg.id);
+        row.tabId = rep ? rep->id : -1;
+        row.groupId = groupId;
+        row.title = rep ? rep->title : QStringLiteral("Split View");
+        row.url = rep ? rep->url : QString();
+        row.faviconSource = rep ? rep->faviconSource : QString();
+        row.depth = depth;
+        row.isActive = (activePane != nullptr);
+        row.isLoaded = anyLoaded;
+        row.isLoading = anyLoading;
+        row.isAudible = anyAudible;
+        row.isMuted = anyAudible && allMuted;
+        row.isPinned = sg.isPinned;
+        row.isPeek = isPeek;
+        row.splitGroupId = sg.id;
+        row.splitPanes = panes;
+        return row;
+    };
+
     auto passesCollapsedVisibility = [&](TabEntry const& tab) -> bool {
         if (collapsedMode == QStringLiteral("none"))
             return false;
@@ -373,12 +463,24 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         return tab.isActive || tab.isLoaded;
     };
 
-    auto appendTabOrStack = [&](TabEntry const& tab, int depth, bool isPeek, QSet<QString>& emittedStacks) {
+    QSet<QString> emittedStacks;
+    QSet<QString> emittedSplits;
+
+    auto appendTabOrStack = [&](TabEntry const& tab, int depth, bool isPeek, QSet<QString>& stacksSet) {
+        if (!tab.splitGroupId.isEmpty()) {
+            if (auto const* sg = m_tabManager->splitGroupById(tab.splitGroupId); sg && sg->paneTabIds.size() >= 2) {
+                if (emittedSplits.contains(sg->id))
+                    return;
+                emittedSplits.insert(sg->id);
+                rows.append(makeSplitRow(*sg, depth, isPeek, tab.groupId));
+                return;
+            }
+        }
         if (tab.isPinned && !tab.stackId.isEmpty()) {
             if (auto const* st = m_tabManager->stackById(tab.stackId); st && !st->isEssential) {
-                if (emittedStacks.contains(st->id))
+                if (stacksSet.contains(st->id))
                     return;
-                emittedStacks.insert(st->id);
+                stacksSet.insert(st->id);
                 rows.append(makePinnedStackRow(*st, depth, isPeek, tab.groupId));
                 return;
             }
@@ -405,8 +507,6 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             }
         }
     };
-
-    QSet<QString> emittedStacks;
 
     auto emitGroupTree = [&](TabGroupEntry const& grp, int depth) {
         int childCount = 0;
@@ -595,6 +695,10 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(StackCountRole);
     if (a.stackFavicons != b.stackFavicons)
         roles.append(StackFaviconsRole);
+    if (a.splitGroupId != b.splitGroupId)
+        roles.append(SplitGroupIdRole);
+    if (a.splitPanes != b.splitPanes)
+        roles.append(SplitPanesRole);
     if (a.archiveSoonFraction != b.archiveSoonFraction)
         roles.append(ArchiveSoonFractionRole);
     if (a.archiveMinutesRemaining != b.archiveMinutesRemaining)

@@ -11,6 +11,7 @@
 #include <QQmlEngine>
 #include <QString>
 #include <QStringList>
+#include <QVariantList>
 #include <QVector>
 
 namespace Ravel {
@@ -42,6 +43,9 @@ struct SidebarRow {
     QString stackName;
     int stackCount { 0 };
     QStringList stackFavicons;
+    // Multi-Pane Split View roles (RAV-29)
+    QString splitGroupId;
+    QVariantList splitPanes;
     // Today Tab Auto-Archive warning roles (§4.4)
     qreal archiveSoonFraction { 0.0 };
     int archiveMinutesRemaining { -1 };
@@ -87,6 +91,8 @@ public:
         StackNameRole,
         StackCountRole,
         StackFaviconsRole,
+        SplitGroupIdRole,
+        SplitPanesRole,
         ArchiveSoonFractionRole,
         ArchiveMinutesRemainingRole,
     };
@@ -110,6 +116,7 @@ public:
     Q_INVOKABLE int rowIndexForTab(int tabId) const;
     Q_INVOKABLE int rowIndexForGroup(QString const& groupId) const;
     Q_INVOKABLE int rowIndexForStack(QString const& stackId) const;
+    Q_INVOKABLE int rowIndexForSplitGroup(QString const& splitGroupId) const;
 
     SidebarRow const* rowAt(int index) const;
 

@@ -60,6 +60,15 @@ struct TabGroupEntry {
     QString workspaceId { QStringLiteral("default") };
 };
 
+struct SplitGroupEntry {
+    QString id;
+    QVector<int> paneTabIds;
+    QVector<qreal> paneRatios;
+    QString workspaceId { QStringLiteral("default") };
+    bool isPinned { false };
+    QString groupId;
+};
+
 struct TabEntry {
     int id { 0 };
     QString title;
@@ -87,6 +96,7 @@ struct TabEntry {
     bool isEssential { false };
     bool isPinned { false };
     QString stackId;
+    QString splitGroupId;
     QString groupId;
     QString workspaceId { QStringLiteral("default") };
     // Tracks smart middle-click spawn chains (Opus spec §4.2).
@@ -115,6 +125,9 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QString activePresentationMode READ activePresentationMode NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeFaviconSource READ activeFaviconSource NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeHtmlFullscreen READ activeHtmlFullscreen NOTIFY activeTabStateChanged)
+    Q_PROPERTY(QString activeSplitGroupId READ activeSplitGroupId NOTIFY activeTabStateChanged)
+    Q_PROPERTY(bool activeTabIsSplit READ activeTabIsSplit NOTIFY activeTabStateChanged)
+    Q_PROPERTY(QVariantList activeSplitPanes READ activeSplitPanes NOTIFY activeSplitPanesChanged)
     Q_PROPERTY(Ravel::RavelWebViewItem* activeWebView READ activeWebView NOTIFY activeTabChanged)
     Q_PROPERTY(bool pinnedCollapsed READ pinnedCollapsed WRITE setPinnedCollapsed NOTIFY pinnedCollapsedChanged)
     Q_PROPERTY(int pinnedCount READ pinnedCount NOTIFY structureChanged)
@@ -137,6 +150,8 @@ class TabManager : public QAbstractListModel {
 
 public:
     static constexpr int kMaxStackMembers = 12;
+    static constexpr int kMaxSplitPanes = 3;
+    static constexpr qreal kMinSplitPaneRatio = 0.18;
 
     enum Roles {
         TabIdRole = Qt::UserRole + 1,
@@ -159,6 +174,7 @@ public:
         IsEssentialRole,
         IsPinnedRole,
         StackIdRole,
+        SplitGroupIdRole,
         GroupIdRole,
         WorkspaceIdRole,
         WorkspaceProfileKeyRole,
@@ -184,6 +200,9 @@ public:
     QString activePresentationMode() const;
     QString activeFaviconSource() const;
     bool activeHtmlFullscreen() const;
+    QString activeSplitGroupId() const;
+    bool activeTabIsSplit() const;
+    QVariantList activeSplitPanes() const;
     RavelWebViewItem* activeWebView() const;
 
     bool pinnedCollapsed() const { return m_pinnedCollapsed; }
@@ -264,6 +283,20 @@ public:
     Q_INVOKABLE bool reorderTabRelative(int draggedTabId, int targetTabId, bool insertAfter);
     Q_INVOKABLE bool reorderStackRelative(QString const& draggedStackId, int targetTabId, bool insertAfter);
 
+    // Multi-Pane Split View (RAV-29)
+    Q_INVOKABLE QString splitTabs(int targetTabId, int draggedTabId, bool insertBefore = false);
+    Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString());
+    Q_INVOKABLE bool setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios);
+    Q_INVOKABLE bool resetSplitPaneRatios(QString const& splitGroupId);
+    Q_INVOKABLE bool swapSplitPanes(QString const& splitGroupId, int indexA, int indexB);
+    Q_INVOKABLE bool unsplitTab(int tabId);
+    Q_INVOKABLE bool closeSplitGroup(QString const& splitGroupId);
+    Q_INVOKABLE bool setSplitGroupPinned(QString const& splitGroupId, bool pinned);
+    Q_INVOKABLE bool setSplitGroupFolder(QString const& splitGroupId, QString const& groupId);
+    Q_INVOKABLE bool reorderSplitGroupRelative(QString const& draggedSplitGroupId, int targetTabId, bool insertAfter);
+    Q_INVOKABLE void focusNextSplitPane();
+    Q_INVOKABLE void focusPreviousSplitPane();
+
     // Workspaces / Spaces (§4.3)
     Q_INVOKABLE QString createWorkspace(
         QString const& name,
@@ -340,6 +373,8 @@ public:
     TabGroupEntry const* groupById(QString const& groupId) const;
     QVector<TabStackEntry> const& stacks() const { return m_stacks; }
     TabStackEntry const* stackById(QString const& stackId) const;
+    QVector<SplitGroupEntry> const& splitGroups() const { return m_splitGroups; }
+    SplitGroupEntry const* splitGroupById(QString const& splitGroupId) const;
     QStringList const& essentialSlots() const { return m_essentialSlots; }
     QVector<WorkspaceEntry> const& workspaces() const { return m_workspaces; }
     WorkspaceEntry const* workspaceById(QString const& workspaceId) const;
@@ -350,6 +385,7 @@ signals:
     void countChanged();
     void activeTabChanged();
     void activeTabStateChanged();
+    void activeSplitPanesChanged();
     void pinnedCollapsedChanged();
     void structureChanged();
     void activeWorkspaceChanged();
@@ -384,6 +420,8 @@ private:
     TabGroupEntry* mutableGroupById(QString const& groupId);
     int findStackIndexById(QString const& stackId) const;
     TabStackEntry* mutableStackById(QString const& stackId);
+    int findSplitGroupIndexById(QString const& splitGroupId) const;
+    SplitGroupEntry* mutableSplitGroupById(QString const& splitGroupId);
     int findWorkspaceIndexById(QString const& workspaceId) const;
     WorkspaceEntry* mutableWorkspaceById(QString const& workspaceId);
     qint64 nextActivationTimestamp();
@@ -393,6 +431,9 @@ private:
     void emitRowDataChanged(int row, QList<int> const& roles);
     int computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QString& outWorkspaceId) const;
     void removeTabFromStackInternal(int tabId, bool insertBesideInEssentials);
+    void removeTabFromSplitInternal(int tabId);
+    void wakeSplitGroupPanes(QString const& splitGroupId);
+    static QVector<qreal> normalizeSplitRatios(QVector<qreal> const& ratios, int count);
     void removeEssentialSlotKey(QString const& slotKey);
     int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
     QVector<int> visibleTabOrderForActiveWorkspace() const;
@@ -419,6 +460,7 @@ private:
     QVector<TabEntry> m_tabs;
     QVector<TabGroupEntry> m_groups;
     QVector<TabStackEntry> m_stacks;
+    QVector<SplitGroupEntry> m_splitGroups;
     QStringList m_essentialSlots;
     QVector<WorkspaceEntry> m_workspaces;
     QVector<ArchivedTabEntry> m_archivedTabs;
@@ -428,6 +470,7 @@ private:
     int m_nextTabId { 1 };
     int m_nextGroupId { 1 };
     int m_nextStackId { 1 };
+    int m_nextSplitGroupId { 1 };
     int m_nextWorkspaceId { 1 };
     int m_nextArchiveId { 1 };
     int m_activeTabId { -1 };
