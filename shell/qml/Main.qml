@@ -99,6 +99,55 @@ Window {
         peekWindow.dismissPeek()
     }
 
+    function toggleSettings(section) {
+        var sec = section ? String(section).trim() : ""
+        if (root.isHtmlFullscreen) {
+            tabManager.exitActiveHtmlFullscreen()
+            root.exitHtmlFullscreenUi(true)
+        }
+        if (root.isZeroChrome) {
+            if (RavelConfig.peekEnabled) {
+                if (peekWindow.visible && peekWindow.internalPage === "settings" && sec.length === 0) {
+                    peekWindow.dismissPeek()
+                } else {
+                    var targetUrl = sec.length > 0 ? ("ravel://settings#" + sec) : "ravel://settings"
+                    root.openPeekWindow(targetUrl, false)
+                }
+                return
+            }
+        }
+        tabManager.toggleSettings(sec)
+    }
+
+    function openSettings(section) {
+        var sec = section ? String(section).trim() : ""
+        if (root.isHtmlFullscreen) {
+            tabManager.exitActiveHtmlFullscreen()
+            root.exitHtmlFullscreenUi(true)
+        }
+        if (root.isZeroChrome && RavelConfig.peekEnabled) {
+            var targetUrl = sec.length > 0 ? ("ravel://settings#" + sec) : "ravel://settings"
+            root.openPeekWindow(targetUrl, false)
+            return
+        }
+        tabManager.openSettings(sec)
+    }
+
+    function moveSettingsToPeek(tabId) {
+        if (!RavelConfig.peekEnabled)
+            return
+        var sec = ""
+        var row = tabManager.indexOfTab(tabId)
+        if (row >= 0) {
+            var idx = tabManager.index(row, 0)
+            var tabUrl = String(tabManager.data(idx, TabManager.UrlRole) || "")
+            sec = tabManager.internalSectionForUrl(tabUrl)
+        }
+        tabManager.closeTab(tabId)
+        var targetUrl = sec.length > 0 ? ("ravel://settings#" + sec) : "ravel://settings"
+        root.openPeekWindow(targetUrl, false)
+    }
+
     function openActiveTabInFallback() {
         var activeUrl = tabManager ? String(tabManager.activeUrl || "").trim() : ""
         if (activeUrl.length === 0) {
@@ -322,6 +371,12 @@ Window {
         onOpenInPeekRequested: function(url, focusUrl) {
             root.openPeekWindow(url, focusUrl)
         }
+        onInternalPageFocusRequested: function(tabId) {
+            Qt.callLater(function() { webCanvas.focusInternalPage(tabId) })
+        }
+        onInternalPageErrorToast: function(message) {
+            chromeToast.showMessage(message)
+        }
     }
 
     MediaController {
@@ -505,6 +560,9 @@ Window {
                 resizeThrottleActive: chromeHost && chromeHost.sidebarResizing !== undefined ? Boolean(chromeHost.sidebarResizing) : false
                 sidebarPeeking: root.sidebarPeeking
                 sidebarHasOpenOverlay: chromeHost && chromeHost.canvasHasOpenOverlay !== undefined ? Boolean(chromeHost.canvasHasOpenOverlay) : false
+                onMoveSettingsToPeekRequested: function(tid) {
+                    root.moveSettingsToPeek(tid)
+                }
 
                 x: chromeHost && chromeHost.canvasTargetX !== undefined
                     ? Number(chromeHost.canvasTargetX)
@@ -727,7 +785,7 @@ Window {
             fallbackToast.lastFallbackFromNewTab = false
             fallbackToast.lastFallbackSourceTabId = -1
             fallbackToast.lastFallbackActivateNewTab = true
-            fallbackToast.showToast(message, false, "", "")
+            fallbackToast.showToast(message, false, qsTr("Choose Browser"), "")
         }
     }
 
@@ -757,6 +815,8 @@ Window {
                     tabManager.openUrlFromSource(lastFallbackUrl, lastFallbackActivateNewTab, lastFallbackSourceTabId, false)
                 else
                     tabManager.navigateActive(lastFallbackUrl)
+            } else {
+                root.openSettings("fallback")
             }
         }
         onSecondaryActionClicked: {

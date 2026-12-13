@@ -956,6 +956,22 @@ Item {
                         if (host.tabManager)
                             host.tabManager.focusActiveWebView()
                     }
+                    function onSettingsRequested(section) {
+                        if (host.sidebarPeeking)
+                            host.dismissSidebarPeek()
+                        if (host.targetWindow) {
+                            if (section && section.length > 0 && host.targetWindow.openSettings)
+                                host.targetWindow.openSettings(section)
+                            else if (host.targetWindow.toggleSettings)
+                                host.targetWindow.toggleSettings("")
+                        }
+                    }
+                    function onMoveSettingsToPeekRequested(tabId) {
+                        if (host.sidebarPeeking)
+                            host.dismissSidebarPeek()
+                        if (host.targetWindow && host.targetWindow.moveSettingsToPeek)
+                            host.targetWindow.moveSettingsToPeek(tabId)
+                    }
                 }
             }
         }

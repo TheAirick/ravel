@@ -23,6 +23,19 @@ Item {
     property bool sidebarHasOpenOverlay: false
     property bool splitResizing: false
 
+    signal moveSettingsToPeekRequested(int tabId)
+
+    function focusInternalPage(tabId) {
+        for (var i = 0; i < tabRepeater.count; ++i) {
+            var slot = tabRepeater.itemAt(i)
+            if (slot && slot.tabId === tabId && slot.internalPageItem) {
+                slot.internalPageItem.forceActiveFocus()
+                return true
+            }
+        }
+        return false
+    }
+
     readonly property var splitPanes: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPanes : []
     readonly property bool isHtmlFullscreen: canvasFrame.tabManager ? Boolean(canvasFrame.tabManager.activeHtmlFullscreen) : false
     readonly property int visiblePaneCount: (!isHtmlFullscreen && splitPanes && splitPanes.length >= 2) ? splitPanes.length : 1
@@ -134,6 +147,7 @@ Item {
                 required property string title
                 required property string url
                 required property string initialUrl
+                required property string internalPage
                 required property bool skipStartPage
                 required property bool isActive
                 required property bool isLoaded
@@ -148,26 +162,41 @@ Item {
                 readonly property var paneGeom: paneVisible
                     ? canvasFrame.paneLayoutForIndex(paneIndex, viewStack.width)
                     : ({ x: 0, width: Math.max(2, viewStack.width) })
-                readonly property Item webViewItem: tabWebView
+                readonly property Item webViewItem: webViewLoader.item
+                readonly property Item internalPageItem: internalPageLoader.item
 
+                property bool internalEverShown: false
                 property bool reparentingPip: false
 
+                onPaneVisibleChanged: {
+                    if (paneVisible && internalPage.length > 0)
+                        internalEverShown = true
+                }
+                Component.onCompleted: {
+                    if (paneVisible && internalPage.length > 0)
+                        internalEverShown = true
+                }
+
                 function syncPipHosting() {
+                    var view = tabSlot.webViewItem
+                    if (!view)
+                        return
                     reparentingPip = true
                     if (tabSlot.isInPip && canvasFrame.pipVideoHost !== null) {
-                        if (tabWebView.parent !== canvasFrame.pipVideoHost)
-                            tabWebView.parent = canvasFrame.pipVideoHost
+                        if (view.parent !== canvasFrame.pipVideoHost)
+                            view.parent = canvasFrame.pipVideoHost
                     } else {
-                        if (tabWebView.parent !== tabSlot)
-                            tabWebView.parent = tabSlot
+                        if (view.parent !== webViewLoader)
+                            view.parent = webViewLoader
                     }
                     reparentingPip = false
                 }
 
                 onIsInPipChanged: syncPipHosting()
                 Component.onDestruction: {
-                    if (tabWebView.parent !== tabSlot)
-                        tabWebView.parent = tabSlot
+                    var view = tabSlot.webViewItem
+                    if (view && view.parent !== webViewLoader)
+                        view.parent = webViewLoader
                 }
 
                 Connections {
@@ -208,37 +237,70 @@ Item {
                     color: Theme.canvasBackdrop
                 }
 
-                RavelWebViewItem {
-                    id: tabWebView
-                    objectName: tabSlot.isActive ? "webView" : ("webView_" + tabSlot.tabId)
-                    x: 0
-                    y: 0
-                    width: parent ? parent.width : 0
-                    height: parent ? parent.height : 0
-                    tabId: tabSlot.tabId
-                    workspaceProfileKey: tabSlot.workspaceProfileKey
-                    initialUrl: tabSlot.initialUrl
-                    skipInitialStartPage: tabSlot.skipStartPage
-                    deferredLoad: !tabSlot.isLoaded
-                    pipHosted: tabSlot.isInPip
-                    visible: tabSlot.paneVisible || tabSlot.isInPip
-                    viewportLocked: tabSlot.reparentingPip || (canvasFrame.viewportLocked && !tabSlot.isInPip)
-                    resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !tabSlot.isInPip
-                    edgeFillColor: Theme.canvasBackdrop
-                    cornerRadius: tabSlot.isInPip ? 12 : canvasFrame.cornerRadius
-                    overlayCovered: (tabSlot.isInPip
-                            ? canvasFrame.pipControlsVisible
-                            : (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay || canvasFrame.isSplitView))
-                        && tabWebView.usesWaylandSubsurface
+                // Web content Loader: inactive for internal pages so zero WebContent processes spawn (§3.2)
+                Loader {
+                    id: webViewLoader
+                    anchors.fill: parent
+                    active: tabSlot.internalPage === ""
+                    onLoaded: tabSlot.syncPipHosting()
+                    sourceComponent: Component {
+                        RavelWebViewItem {
+                            id: tabWebView
+                            objectName: tabSlot.isActive ? "webView" : ("webView_" + tabSlot.tabId)
+                            x: 0
+                            y: 0
+                            width: parent ? parent.width : 0
+                            height: parent ? parent.height : 0
+                            tabId: tabSlot.tabId
+                            workspaceProfileKey: tabSlot.workspaceProfileKey
+                            initialUrl: tabSlot.initialUrl
+                            skipInitialStartPage: tabSlot.skipStartPage
+                            deferredLoad: !tabSlot.isLoaded
+                            pipHosted: tabSlot.isInPip
+                            visible: tabSlot.paneVisible || tabSlot.isInPip
+                            viewportLocked: tabSlot.reparentingPip || (canvasFrame.viewportLocked && !tabSlot.isInPip)
+                            resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !tabSlot.isInPip
+                            edgeFillColor: Theme.canvasBackdrop
+                            cornerRadius: tabSlot.isInPip ? 12 : canvasFrame.cornerRadius
+                            overlayCovered: (tabSlot.isInPip
+                                    ? canvasFrame.pipControlsVisible
+                                    : (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay || canvasFrame.isSplitView))
+                                && tabWebView.usesWaylandSubsurface
 
-                    Component.onCompleted: {
-                        if (canvasFrame.tabManager)
-                            canvasFrame.tabManager.attachWebView(tabSlot.tabId, tabWebView)
+                            Component.onCompleted: {
+                                if (canvasFrame.tabManager)
+                                    canvasFrame.tabManager.attachWebView(tabSlot.tabId, tabWebView)
+                            }
+
+                            Component.onDestruction: {
+                                if (canvasFrame.tabManager)
+                                    canvasFrame.tabManager.detachWebView(tabSlot.tabId, tabWebView)
+                            }
+                        }
                     }
+                }
 
-                    Component.onDestruction: {
-                        if (canvasFrame.tabManager)
-                            canvasFrame.tabManager.detachWebView(tabSlot.tabId, tabWebView)
+                // Native QML internal page host (e.g. ravel://settings, §3.2)
+                Loader {
+                    id: internalPageLoader
+                    anchors.fill: parent
+                    z: 3
+                    active: tabSlot.internalPage === "settings" && (tabSlot.paneVisible || tabSlot.internalEverShown)
+                    sourceComponent: Component {
+                        SettingsPage {
+                            objectName: "settingsPage_" + tabSlot.tabId
+                            tabManager: canvasFrame.tabManager
+                            tabId: tabSlot.tabId
+                            section: canvasFrame.tabManager
+                                ? canvasFrame.tabManager.internalSectionForUrl(tabSlot.url)
+                                : "appearance"
+                            hostMode: "tab"
+                            paneActive: tabSlot.isActive
+                            cornerRadius: canvasFrame.cornerRadius
+                            onMoveToPeekRequested: function(tid) {
+                                canvasFrame.moveSettingsToPeekRequested(tid)
+                            }
+                        }
                     }
                 }
 
@@ -248,7 +310,7 @@ Item {
                     objectName: "sleepingTabPlaceholder_" + tabSlot.tabId
                     anchors.fill: parent
                     z: 4
-                    visible: tabSlot.paneVisible && !tabSlot.isLoaded
+                    visible: tabSlot.paneVisible && !tabSlot.isLoaded && tabSlot.internalPage === ""
                     radius: canvasFrame.cornerRadius
                     color: Theme.canvasBackdrop
 
@@ -299,7 +361,7 @@ Item {
                     objectName: "pipSourcePlaceholder_" + tabSlot.tabId
                     anchors.fill: parent
                     z: 4
-                    visible: tabSlot.paneVisible && tabSlot.isLoaded && tabSlot.isInPip
+                    visible: tabSlot.paneVisible && tabSlot.isLoaded && tabSlot.isInPip && tabSlot.internalPage === ""
                     radius: canvasFrame.cornerRadius
                     color: Theme.canvasBackdrop
 

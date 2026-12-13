@@ -74,6 +74,7 @@ struct TabEntry {
     QString title;
     QString url;
     QString initialUrl;
+    QString internalPage; // "" | "settings"
     bool skipStartPage { false };
     bool isLoading { false };
     qreal loadProgress { 0.0 };
@@ -118,6 +119,7 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int activeIndex READ activeIndex NOTIFY activeTabChanged)
     Q_PROPERTY(QString activeTitle READ activeTitle NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeUrl READ activeUrl NOTIFY activeTabStateChanged)
+    Q_PROPERTY(QString activeInternalPage READ activeInternalPage NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeIsLoaded READ activeIsLoaded NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeIsLoading READ activeIsLoading NOTIFY activeTabStateChanged)
     Q_PROPERTY(qreal activeLoadProgress READ activeLoadProgress NOTIFY activeTabStateChanged)
@@ -181,6 +183,7 @@ public:
         GroupIdRole,
         WorkspaceIdRole,
         WorkspaceProfileKeyRole,
+        InternalPageRole,
     };
     Q_ENUM(Roles)
 
@@ -195,6 +198,7 @@ public:
     int activeIndex() const;
     QString activeTitle() const;
     QString activeUrl() const;
+    QString activeInternalPage() const;
     bool activeIsLoaded() const;
     bool activeIsLoading() const;
     qreal activeLoadProgress() const;
@@ -385,6 +389,13 @@ public:
 
     Q_INVOKABLE static QString displayHostForUrl(QString const& rawUrl);
     Q_INVOKABLE static bool isUrlInsecure(QString const& rawUrl);
+    Q_INVOKABLE static QString internalPageForUrl(QString const& url);
+    Q_INVOKABLE static QString internalSectionForUrl(QString const& url);
+    Q_INVOKABLE static bool isInternalUrl(QString const& url);
+    Q_INVOKABLE static QString normalizeInternalUrl(QString const& url);
+    Q_INVOKABLE int openSettings(QString const& section = QString(), QString const& workspaceId = QString());
+    Q_INVOKABLE bool toggleSettings(QString const& section = QString());
+    Q_INVOKABLE void setInternalPageSection(int tabId, QString const& section);
 
     int tabIdForPageView(WebView::ViewImplementation const* pageView) const;
     TabEntry const* tabAt(int index) const;
@@ -421,6 +432,8 @@ signals:
     void tabWebViewAttached(int tabId, Ravel::RavelWebViewItem* view);
     void tabSpawnedInBackground(int tabId);
     void openInPeekRequested(QString const& url, bool focusUrl);
+    void internalPageFocusRequested(int tabId);
+    void internalPageErrorToast(QString const& message);
 
 private:
     struct CreateTabOptions {
@@ -439,6 +452,7 @@ private:
     };
 
     int createTabInternal(CreateTabOptions const& opts);
+    void applyInternalPageDefaults(TabEntry& entry) const;
     int findIndexById(int tabId) const;
     TabEntry* mutableTabById(int tabId);
     int findGroupIndexById(QString const& groupId) const;

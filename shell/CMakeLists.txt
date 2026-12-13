@@ -236,6 +236,7 @@ foreach(_comp
     FadeText.qml
     FrostedBackdrop.qml
     FullscreenToast.qml
+    GearGlyph.qml
     IconButton.qml
     LoadingLine.qml
     MiniMediaPlayer.qml
@@ -244,6 +245,7 @@ foreach(_comp
     PipWindow.qml
     PopoverCard.qml
     SectionDivider.qml
+    SettingsPage.qml
     Sidebar.qml
     SidebarList.qml
     SidebarTray.qml
@@ -266,6 +268,11 @@ foreach(_comp
             QT_RESOURCE_ALIAS "components/${_comp}"
     )
 endforeach()
+
+set_source_files_properties(qml/icons/settings-tab.svg
+    PROPERTIES
+        QT_RESOURCE_ALIAS icons/settings-tab.svg
+)
 
 qt_add_executable(ravel-shell
     src/main.cpp
@@ -354,6 +361,7 @@ qt_add_qml_module(ravel-shell
         qml/components/FadeText.qml
         qml/components/FrostedBackdrop.qml
         qml/components/FullscreenToast.qml
+        qml/components/GearGlyph.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
         qml/components/MiniMediaPlayer.qml
@@ -362,6 +370,7 @@ qt_add_qml_module(ravel-shell
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
         qml/components/SectionDivider.qml
+        qml/components/SettingsPage.qml
         qml/components/Sidebar.qml
         qml/components/SidebarList.qml
         qml/components/SidebarTray.qml
@@ -378,6 +387,8 @@ qt_add_qml_module(ravel-shell
         qml/components/WebCanvasFrame.qml
         qml/components/WindowControls.qml
         qml/components/ZeroChromeCommandBar.qml
+    RESOURCES
+        qml/icons/settings-tab.svg
 )
 
 target_include_directories(ravel-shell PRIVATE

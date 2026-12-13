@@ -13,10 +13,13 @@ Item {
     property var tabManager: null
     property Item backdropSourceItem: null
 
+    signal settingsRequested(string section)
+
     readonly property Item effectiveBackdropSource: backdropSourceItem
         ? backdropSourceItem
         : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
-    readonly property bool hasOpenOverlay: downloadsPopup.visible || workspaceEditorPopup.visible
+    readonly property bool hasOpenOverlay: downloadsPopup.visible || workspaceEditorPopup.visible || settingsCategoryMenu.visible
+    readonly property bool settingsActive: tabManager !== null && tabManager.activeInternalPage === "settings"
 
     implicitHeight: Theme.bottomStripH
 
@@ -195,6 +198,54 @@ Item {
             }
         }
 
+        // [⚙ Settings 28x28] (RAV-33 — balances [⤓][◐] on the left so SpaceSwitcher stays truly centered)
+        Rectangle {
+            id: settingsBtn
+            objectName: "settingsButton"
+            Layout.preferredWidth: Theme.utilityBtn
+            Layout.preferredHeight: Theme.utilityBtn
+            radius: Theme.radiusButton
+            color: settingsMouse.pressed
+                ? Theme.fillPressed
+                : (bottomStrip.settingsActive
+                    ? Theme.withA(Theme.workspaceAccent, 0.14)
+                    : ((settingsMouse.containsMouse || settingsCategoryMenu.visible) ? Theme.fillButtonHover : "transparent"))
+
+            GearGlyph {
+                anchors.centerIn: parent
+                size: 16
+                color: bottomStrip.settingsActive
+                    ? Theme.workspaceAccent
+                    : (settingsMouse.containsMouse ? Theme.iconPrimary : Theme.iconMuted)
+            }
+
+            ToolTip.visible: settingsMouse.containsMouse && !settingsCategoryMenu.visible
+            ToolTip.delay: 450
+            ToolTip.text: qsTr("Settings  (Ctrl+,)")
+
+            MouseArea {
+                id: settingsMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                cursorShape: Qt.PointingHandCursor
+                onClicked: function(mouse) {
+                    if (mouse.button === Qt.RightButton) {
+                        settingsCategoryMenu.menuItems = [
+                            { id: "appearance", label: qsTr("Appearance & Glass") },
+                            { id: "tabs", label: qsTr("Tabs & Folders") },
+                            { id: "media", label: qsTr("Media & Mini Ravel") },
+                            { id: "fallback", label: qsTr("Fallback Browser") },
+                            { id: "shortcuts", label: qsTr("Shortcuts") }
+                        ]
+                        settingsCategoryMenu.openAt(settingsBtn, mouse.x, mouse.y)
+                    } else {
+                        bottomStrip.settingsRequested("")
+                    }
+                }
+            }
+        }
+
         // [+ New Workspace 28x28] (§2.10)
         Rectangle {
             id: newWorkspaceBtn
@@ -235,6 +286,16 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    // Right-click category deep-link menu on Settings button (RAV-33 §2.1)
+    PopoverCard {
+        id: settingsCategoryMenu
+        objectName: "settingsCategoryMenu"
+        onMenuItemTriggered: function(actionId) {
+            if (actionId && actionId.length > 0)
+                bottomStrip.settingsRequested(actionId)
         }
     }
 

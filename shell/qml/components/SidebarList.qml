@@ -50,6 +50,7 @@ Item {
     signal focusWebViewRequested()
     signal openStackPopoverRequested(string stackId, string stackName, Item anchorItem)
     signal openArchiveDrawerRequested()
+    signal moveSettingsToPeekRequested(int tabId)
     signal rowDragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
     signal splitRowDragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
     signal rowDragMoved(real globalX, real globalY)
@@ -581,21 +582,28 @@ Item {
             rowUrl = String(listModel.data(modelIdx, SidebarListModel.UrlRole) || "")
         }
 
+        var isInternalRow = rowUrl.toLowerCase().indexOf("ravel://") === 0
         var items = []
         if (!isStackedRow) {
             items.push({ id: "split-new", label: qsTr("Split View with new tab"), shortcut: "Ctrl+Alt+S" })
-            if (RavelConfig.peekEnabled)
-                items.push({ id: "open-in-peek", label: qsTr("Open in Peek Window") })
-            var rowHost = FallbackLauncher.hostForUrl(rowUrl)
-            if (rowHost.length > 0) {
-                items.push({ id: "open-in-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
-                var alreadyFallback = FallbackLauncher.matchesConfiguredDomain(rowUrl)
-                items.push({
-                    id: "toggle-fallback-domain",
-                    label: alreadyFallback
-                        ? qsTr("Stop opening %1 in Fallback").arg(rowHost)
-                        : qsTr("Always open %1 in Fallback").arg(rowHost)
-                })
+            if (RavelConfig.peekEnabled) {
+                if (isInternalRow)
+                    items.push({ id: "open-in-mini-ravel", label: qsTr("Open in Mini Ravel") })
+                else
+                    items.push({ id: "open-in-peek", label: qsTr("Open in Peek Window") })
+            }
+            if (!isInternalRow) {
+                var rowHost = FallbackLauncher.hostForUrl(rowUrl)
+                if (rowHost.length > 0) {
+                    items.push({ id: "open-in-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
+                    var alreadyFallback = FallbackLauncher.matchesConfiguredDomain(rowUrl)
+                    items.push({
+                        id: "toggle-fallback-domain",
+                        label: alreadyFallback
+                            ? qsTr("Stop opening %1 in Fallback").arg(rowHost)
+                            : qsTr("Always open %1 in Fallback").arg(rowHost)
+                    })
+                }
             }
             items.push({ separator: true })
         }
@@ -626,11 +634,13 @@ Item {
         if (currentGroupId.length > 0)
             items.push({ id: "remove-from-group", label: qsTr("Remove from group") })
 
+        if (!isInternalRow) {
+            items.push({ separator: true })
+            items.push({ id: "duplicate", label: qsTr("Duplicate tab") })
+            items.push({ id: "mute", label: isMuted ? qsTr("Unmute tab") : qsTr("Mute tab") })
+        }
         items.push({ separator: true })
-        items.push({ id: "duplicate", label: qsTr("Duplicate tab") })
-        items.push({ id: "mute", label: isMuted ? qsTr("Unmute tab") : qsTr("Mute tab") })
-        items.push({ separator: true })
-        if (!isStackedRow && isLoadedRow)
+        if (!isStackedRow && isLoadedRow && !isInternalRow)
             items.push({ id: "unload", label: qsTr("Unload tab") })
         items.push({ id: "close", label: qsTr("Close tab"), destructive: true })
 
@@ -1335,6 +1345,8 @@ Item {
                 return
             if (actionId === "split-new") {
                 sidebarList.tabManager.createSplitWithNewTab(targetTabId)
+            } else if (actionId === "open-in-mini-ravel") {
+                sidebarList.moveSettingsToPeekRequested(targetTabId)
             } else if (actionId === "open-in-peek") {
                 sidebarList.tabManager.requestOpenInPeek(targetUrl, targetUrl.length === 0)
             } else if (actionId === "open-in-fallback") {

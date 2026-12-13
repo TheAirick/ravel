@@ -255,6 +255,8 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.workspaceId;
     case WorkspaceProfileKeyRole:
         return profileKeyForWorkspace(tab.workspaceId);
+    case InternalPageRole:
+        return tab.internalPage;
     default:
         return {};
     }
@@ -287,6 +289,7 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { GroupIdRole, QByteArrayLiteral("groupId") },
         { WorkspaceIdRole, QByteArrayLiteral("workspaceId") },
         { WorkspaceProfileKeyRole, QByteArrayLiteral("workspaceProfileKey") },
+        { InternalPageRole, QByteArrayLiteral("internalPage") },
     };
 }
 
@@ -506,6 +509,12 @@ QString TabManager::activeUrl() const
 {
     auto const* tab = tabById(m_activeTabId);
     return tab ? tab->url : QString();
+}
+
+QString TabManager::activeInternalPage() const
+{
+    auto const* tab = tabById(m_activeTabId);
+    return tab ? tab->internalPage : QString();
 }
 
 bool TabManager::activeIsLoaded() const
@@ -780,6 +789,7 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     entry.recentlySpawned = opts.recentlySpawned && !shouldActivate;
     entry.lastActivatedMs = nextActivationTimestamp();
     entry.lastActiveMs = QDateTime::currentMSecsSinceEpoch();
+    applyInternalPageDefaults(entry);
 
     if (shouldActivate && prevActiveRow >= 0) {
         m_tabs[prevActiveRow].isActive = false;
@@ -990,6 +1000,8 @@ int TabManager::computeSpawnInsertIndex(
 
 int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceTabId, bool skipStartPage)
 {
+    if (isInternalUrl(url))
+        return -1;
     if (!url.trimmed().isEmpty()
         && FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, sourceTabId, activate)) {
         return -1;
@@ -1047,6 +1059,10 @@ int TabManager::duplicateTab(int tabId)
         return -1;
 
     TabEntry const source = m_tabs.at(sourceIdx);
+    if (!source.internalPage.isEmpty()) {
+        activateTab(tabId);
+        return tabId;
+    }
     CreateTabOptions opts;
     opts.url = source.url;
     opts.activate = true;
@@ -1468,6 +1484,52 @@ void TabManager::navigateActive(QString const& rawUrl)
     QString const trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty())
         return;
+
+    if (isInternalUrl(trimmed)) {
+        QString const page = internalPageForUrl(trimmed);
+        if (page.isEmpty()) {
+            QString rest = trimmed;
+            if (rest.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive))
+                rest = rest.mid(8);
+            qsizetype end = rest.size();
+            for (char sep : { '/', '#', '?' }) {
+                qsizetype const idx = rest.indexOf(QLatin1Char(sep));
+                if (idx >= 0 && idx < end)
+                    end = idx;
+            }
+            QString const unknownName = rest.left(end).trimmed();
+            emit internalPageErrorToast(
+                QStringLiteral("Ravel doesn't have a page called \u2018%1\u2019.")
+                    .arg(unknownName.isEmpty() ? trimmed : unknownName));
+            return;
+        }
+        int const curRow = activeIndex();
+        if (curRow >= 0 && m_tabs[curRow].url.isEmpty() && m_tabs[curRow].internalPage.isEmpty()) {
+            TabEntry& tab = m_tabs[curRow];
+            if (tab.webView)
+                tab.webView->unloadPageView();
+            tab.url = normalizeInternalUrl(trimmed);
+            applyInternalPageDefaults(tab);
+            emitRowDataChanged(curRow, {
+                InternalPageRole,
+                InitialUrlRole,
+                UrlRole,
+                TitleRole,
+                FaviconSourceRole,
+                ThemeColorRole,
+                IsLoadedRole,
+                SkipStartPageRole,
+            });
+            emit activeTabStateChanged();
+            emit structureChanged();
+            scheduleSessionSave();
+            emit internalPageFocusRequested(tab.id);
+            return;
+        }
+        openSettings(internalSectionForUrl(trimmed));
+        return;
+    }
+
     QString const fallbackCandidate = FallbackLauncher::candidateHttpUrlFromInput(trimmed);
     if (!fallbackCandidate.isEmpty()
         && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true)) {
@@ -1478,6 +1540,33 @@ void TabManager::navigateActive(QString const& rawUrl)
         return;
     }
     int const activeRow = activeIndex();
+    if (activeRow >= 0 && !m_tabs[activeRow].internalPage.isEmpty()) {
+        TabEntry& tab = m_tabs[activeRow];
+        tab.internalPage.clear();
+        tab.faviconSource.clear();
+        tab.themeColor = QColor();
+        tab.url = trimmed;
+        tab.initialUrl = trimmed;
+        tab.skipStartPage = true;
+        tab.isLoaded = true;
+        tab.explicitlyUnloaded = false;
+        QString const host = displayHostForUrl(trimmed);
+        tab.title = host.isEmpty() ? trimmed : host;
+        emitRowDataChanged(activeRow, {
+            InternalPageRole,
+            InitialUrlRole,
+            UrlRole,
+            TitleRole,
+            FaviconSourceRole,
+            ThemeColorRole,
+            IsLoadedRole,
+            SkipStartPageRole,
+        });
+        emit activeTabStateChanged();
+        emit structureChanged();
+        scheduleSessionSave();
+        return;
+    }
     if (activeRow >= 0 && !m_tabs[activeRow].isLoaded) {
         m_tabs[activeRow].isLoaded = true;
         m_tabs[activeRow].explicitlyUnloaded = false;
@@ -1655,6 +1744,8 @@ void TabManager::setTabLoaded(int tabId, bool loaded)
     int const row = findIndexById(tabId);
     if (row < 0 || m_tabs[row].isLoaded == loaded)
         return;
+    if (!loaded && !m_tabs[row].internalPage.isEmpty())
+        return;
     m_tabs[row].isLoaded = loaded;
     if (loaded)
         m_tabs[row].explicitlyUnloaded = false;
@@ -1675,7 +1766,7 @@ bool TabManager::isTabUnloaded(int tabId) const
 bool TabManager::unloadTab(int tabId)
 {
     int const row = findIndexById(tabId);
-    if (row < 0 || !m_tabs[row].isLoaded)
+    if (row < 0 || !m_tabs[row].isLoaded || !m_tabs[row].internalPage.isEmpty())
         return false;
 
     exitTabHtmlFullscreen(tabId);
@@ -1780,7 +1871,7 @@ bool TabManager::unloadTab(int tabId)
 bool TabManager::toggleTabMuted(int tabId)
 {
     int const row = findIndexById(tabId);
-    if (row < 0)
+    if (row < 0 || !m_tabs[row].internalPage.isEmpty())
         return false;
     return setTabMuted(tabId, !m_tabs[row].isMuted);
 }
@@ -1788,7 +1879,7 @@ bool TabManager::toggleTabMuted(int tabId)
 bool TabManager::setTabMuted(int tabId, bool muted)
 {
     int const row = findIndexById(tabId);
-    if (row < 0)
+    if (row < 0 || !m_tabs[row].internalPage.isEmpty())
         return false;
     if (m_tabs[row].isMuted == muted) {
         if (m_tabs[row].webView)
@@ -1806,7 +1897,9 @@ bool TabManager::setTabMuted(int tabId, bool muted)
 RavelWebViewItem* TabManager::webViewForTab(int tabId) const
 {
     auto const* tab = tabById(tabId);
-    return tab ? tab->webView.data() : nullptr;
+    if (!tab || !tab->internalPage.isEmpty())
+        return nullptr;
+    return tab->webView.data();
 }
 
 void TabManager::setTabAudibleForTesting(int tabId, bool audible)
@@ -3290,6 +3383,11 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         if ((now - tab.lastActiveMs) < thresholdMs)
             continue;
 
+        rowsToArchive.append(i);
+        // Idle internal pages (e.g. Settings) close cleanly without entering the Archive (§3.1).
+        if (!tab.internalPage.isEmpty())
+            continue;
+
         ArchivedTabEntry archived;
         archived.archiveId = QStringLiteral("archive-%1").arg(m_nextArchiveId++);
         archived.title = tab.title;
@@ -3299,7 +3397,6 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         archived.workspaceId = tab.workspaceId;
         archived.archivedAtMs = now;
         archived.originalTodayOrder = orderInWorkspace;
-        rowsToArchive.append(i);
         newEntries.append(archived);
     }
 
@@ -3321,19 +3418,22 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
         emit tabClosed(tabId);
     }
 
-    m_lastArchivedIds.clear();
-    m_lastArchiveReason = QStringLiteral("archived");
-    for (auto const& entry : newEntries) {
-        m_archivedTabs.append(entry);
-        m_lastArchivedIds.append(entry.archiveId);
+    if (!newEntries.isEmpty()) {
+        m_lastArchivedIds.clear();
+        m_lastArchiveReason = QStringLiteral("archived");
+        for (auto const& entry : newEntries) {
+            m_archivedTabs.append(entry);
+            m_lastArchivedIds.append(entry.archiveId);
+        }
+        m_archiveNoticeTimer.start();
     }
-
-    m_archiveNoticeTimer.start();
 
     emit countChanged();
     emit workspacesChanged();
-    emit archiveChanged();
-    emit archiveNoticeChanged();
+    if (!newEntries.isEmpty()) {
+        emit archiveChanged();
+        emit archiveNoticeChanged();
+    }
     if (activeSplitGroupId() != activeSplitId)
         emit activeTabStateChanged();
     emit structureChanged();
@@ -4589,6 +4689,8 @@ void TabManager::bindToWebApplication()
             QMetaObject::invokeMethod(
                 this,
                 [this, serialized, activate, sourceId]() {
+                    if (isInternalUrl(serialized))
+                        return;
                     openUrlFromSource(serialized, activate, sourceId, /*skipStartPage=*/false);
                 },
                 Qt::QueuedConnection);
@@ -4597,6 +4699,10 @@ void TabManager::bindToWebApplication()
 
 void TabManager::focusActiveWebView()
 {
+    if (auto const* active = tabById(m_activeTabId); active && !active->internalPage.isEmpty()) {
+        emit internalPageFocusRequested(m_activeTabId);
+        return;
+    }
     if (auto* view = activeWebView())
         view->forceActiveFocus();
 }
@@ -4614,6 +4720,8 @@ QString TabManager::displayHostForUrl(QString const& rawUrl)
     QString const trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty() || trimmed == QStringLiteral("about:blank"))
         return {};
+    if (internalPageForUrl(trimmed) == QStringLiteral("settings"))
+        return QStringLiteral("Settings");
     if (trimmed.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive))
         return QStringLiteral("data");
 
@@ -4634,6 +4742,216 @@ QString TabManager::displayHostForUrl(QString const& rawUrl)
 bool TabManager::isUrlInsecure(QString const& rawUrl)
 {
     return rawUrl.trimmed().startsWith(QStringLiteral("http://"), Qt::CaseInsensitive);
+}
+
+QString TabManager::internalPageForUrl(QString const& url)
+{
+    QString const trimmed = url.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+
+    // Strip fragment before matching scheme/host.
+    qsizetype const hashIdx = trimmed.indexOf(QLatin1Char('#'));
+    QString base = (hashIdx >= 0 ? trimmed.left(hashIdx) : trimmed).trimmed().toLower();
+    while (base.endsWith(QLatin1Char('/')))
+        base.chop(1);
+
+    if (base == QStringLiteral("ravel://settings")
+        || base == QStringLiteral("about:settings")
+        || base == QStringLiteral("about:preferences")
+        || base == QStringLiteral("chrome://settings")) {
+        return QStringLiteral("settings");
+    }
+    return {};
+}
+
+QString TabManager::internalSectionForUrl(QString const& url)
+{
+    if (internalPageForUrl(url) != QStringLiteral("settings"))
+        return {};
+    qsizetype const hashIdx = url.indexOf(QLatin1Char('#'));
+    if (hashIdx < 0)
+        return {};
+    QString const frag = url.mid(hashIdx + 1).trimmed().toLower();
+    if (frag == QStringLiteral("appearance")
+        || frag == QStringLiteral("tabs")
+        || frag == QStringLiteral("media")
+        || frag == QStringLiteral("fallback")
+        || frag == QStringLiteral("shortcuts")) {
+        return frag;
+    }
+    return {};
+}
+
+bool TabManager::isInternalUrl(QString const& url)
+{
+    QString const trimmed = url.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+    if (trimmed.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive))
+        return true;
+    return !internalPageForUrl(trimmed).isEmpty();
+}
+
+QString TabManager::normalizeInternalUrl(QString const& url)
+{
+    if (internalPageForUrl(url) != QStringLiteral("settings"))
+        return url.trimmed();
+    QString const sec = internalSectionForUrl(url);
+    return sec.isEmpty() ? QStringLiteral("ravel://settings") : (QStringLiteral("ravel://settings#") + sec);
+}
+
+void TabManager::applyInternalPageDefaults(TabEntry& entry) const
+{
+    QString const page = internalPageForUrl(entry.url);
+    if (page != QStringLiteral("settings"))
+        return;
+    entry.internalPage = page;
+    entry.url = normalizeInternalUrl(entry.url);
+    entry.initialUrl = entry.url;
+    entry.title = QStringLiteral("Settings");
+    entry.faviconSource = QStringLiteral("qrc:/qt/qml/Ravel/Shell/icons/settings-tab.svg");
+    if (auto const* cfg = effectiveConfig())
+        entry.themeColor = cfg->accent();
+    else
+        entry.themeColor = QColor(QStringLiteral("#7AA2F7"));
+    entry.isLoaded = true;
+    entry.explicitlyUnloaded = false;
+    entry.skipStartPage = true;
+}
+
+int TabManager::openSettings(QString const& section, QString const& workspaceId)
+{
+    QString targetWorkspace = m_currentWorkspaceId;
+    if (!workspaceId.isEmpty() && findWorkspaceIndexById(workspaceId) >= 0)
+        targetWorkspace = workspaceId;
+
+    if (targetWorkspace != m_currentWorkspaceId)
+        switchWorkspace(targetWorkspace);
+
+    QString const cleanSection = section.trimmed().toLower();
+    QString const validSection = (cleanSection == QStringLiteral("appearance")
+                                     || cleanSection == QStringLiteral("tabs")
+                                     || cleanSection == QStringLiteral("media")
+                                     || cleanSection == QStringLiteral("fallback")
+                                     || cleanSection == QStringLiteral("shortcuts"))
+        ? cleanSection
+        : QString();
+
+    // 1. Reuse existing Settings tab in the target Space.
+    int foundId = -1;
+    for (auto const& tab : m_tabs) {
+        if (!tab.isEssential && tab.workspaceId == targetWorkspace && tab.internalPage == QStringLiteral("settings")) {
+            foundId = tab.id;
+            break;
+        }
+    }
+    // 2. Otherwise reuse an Essential Settings tab globally.
+    if (foundId < 0) {
+        for (auto const& tab : m_tabs) {
+            if (tab.isEssential && tab.internalPage == QStringLiteral("settings")) {
+                foundId = tab.id;
+                break;
+            }
+        }
+    }
+
+    if (foundId >= 0) {
+        if (!validSection.isEmpty())
+            setInternalPageSection(foundId, validSection);
+        activateTab(foundId);
+        emit internalPageFocusRequested(foundId);
+        return foundId;
+    }
+
+    int insertIdx = -1;
+    auto const* cfg = effectiveConfig();
+    if (cfg && cfg->newTabPosition() == QStringLiteral("top")) {
+        insertIdx = static_cast<int>(m_tabs.size());
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            auto const& t = m_tabs.at(i);
+            if (!t.isEssential && !t.isPinned && t.workspaceId == targetWorkspace) {
+                insertIdx = i;
+                break;
+            }
+        }
+    }
+
+    CreateTabOptions opts;
+    opts.url = validSection.isEmpty()
+        ? QStringLiteral("ravel://settings")
+        : (QStringLiteral("ravel://settings#") + validSection);
+    opts.activate = true;
+    opts.insertIndex = insertIdx;
+    opts.skipStartPage = true;
+    opts.workspaceId = targetWorkspace;
+    int const createdId = createTabInternal(opts);
+    if (createdId >= 0)
+        emit internalPageFocusRequested(createdId);
+    return createdId;
+}
+
+bool TabManager::toggleSettings(QString const& section)
+{
+    auto const* active = tabById(m_activeTabId);
+    if (active && active->internalPage == QStringLiteral("settings")) {
+        QString const clean = section.trimmed().toLower();
+        if (!clean.isEmpty() && internalSectionForUrl(active->url) != clean) {
+            setInternalPageSection(active->id, clean);
+            emit internalPageFocusRequested(active->id);
+            return true;
+        }
+        // Switch back to the MRU previous non-Settings tab in the current Space (or Essential).
+        int bestId = -1;
+        qint64 bestStamp = -1;
+        for (auto const& tab : m_tabs) {
+            if (tab.id == m_activeTabId || tab.internalPage == QStringLiteral("settings"))
+                continue;
+            if (!tab.isEssential && tab.workspaceId != m_currentWorkspaceId)
+                continue;
+            if (tab.lastActivatedMs > bestStamp) {
+                bestStamp = tab.lastActivatedMs;
+                bestId = tab.id;
+            }
+        }
+        if (bestId >= 0) {
+            activateTab(bestId);
+            return false;
+        }
+        return true;
+    }
+    openSettings(section);
+    return true;
+}
+
+void TabManager::setInternalPageSection(int tabId, QString const& section)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs[row].internalPage != QStringLiteral("settings"))
+        return;
+
+    QString const clean = section.trimmed().toLower();
+    QString const validSection = (clean == QStringLiteral("appearance")
+                                     || clean == QStringLiteral("tabs")
+                                     || clean == QStringLiteral("media")
+                                     || clean == QStringLiteral("fallback")
+                                     || clean == QStringLiteral("shortcuts"))
+        ? clean
+        : QString();
+
+    QString const nextUrl = validSection.isEmpty()
+        ? QStringLiteral("ravel://settings")
+        : (QStringLiteral("ravel://settings#") + validSection);
+    if (m_tabs[row].url == nextUrl)
+        return;
+
+    m_tabs[row].url = nextUrl;
+    m_tabs[row].initialUrl = nextUrl;
+    emitRowDataChanged(row, { UrlRole, InitialUrlRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+    scheduleSessionSave();
 }
 
 void TabManager::setSessionPathForTesting(QString const& path)
@@ -4917,6 +5235,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         tab.isActive = false;
         tab.isLoaded = false;
         tab.explicitlyUnloaded = obj.value(QStringLiteral("unloaded")).toBool(false);
+        applyInternalPageDefaults(tab);
         nextTabs.append(tab);
     }
 
@@ -5127,6 +5446,10 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         // (unless caller defers all because a CLI URL will be activated next, or the tab was
         // explicitly unloaded before saving); all other restored tabs start lazily deferred.
         tab.isLoaded = (active || inActiveSplit) && !deferAllTabs && !tab.explicitlyUnloaded;
+        if (!tab.internalPage.isEmpty()) {
+            tab.isLoaded = true;
+            tab.explicitlyUnloaded = false;
+        }
     }
 
     // 7. Archived tabs

@@ -97,6 +97,12 @@ Item {
         onActivated: shortcutsRoot.targetRoot.openActiveTabInFallback()
     }
 
+    // Native Settings page toggle (RAV-33)
+    Shortcut {
+        sequence: "Ctrl+,"
+        onActivated: shortcutsRoot.targetRoot.toggleSettings("")
+    }
+
     // Multi-Pane Split View shortcuts (RAV-29 — never steal Ctrl+Shift+V!)
     Shortcut {
         sequence: "Ctrl+Alt+S"

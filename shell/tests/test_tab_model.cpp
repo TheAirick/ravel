@@ -6,6 +6,7 @@
 #include "engine/GlassBridge.h"
 #include "engine/HoverOverlayRenderer.h"
 #include "engine/RavelWebViewItem.h"
+#include "ipc/ShellHandoff.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
@@ -3426,6 +3427,154 @@ auto_redirect = false
     }
 }
 
+void test_rav33_internal_settings_tab_plumbing()
+{
+    using Ravel::RavelConfig;
+    using Ravel::TabEntry;
+    using Ravel::TabManager;
+
+    // 1. URL grammar & alias parsing (§4.3)
+    check(TabManager::internalPageForUrl(QStringLiteral("ravel://settings")) == QStringLiteral("settings")
+            && TabManager::internalPageForUrl(QStringLiteral("RAVEL://Settings/")) == QStringLiteral("settings")
+            && TabManager::internalPageForUrl(QStringLiteral("ravel://settings#fallback")) == QStringLiteral("settings")
+            && TabManager::internalSectionForUrl(QStringLiteral("ravel://settings#fallback")) == QStringLiteral("fallback")
+            && TabManager::internalPageForUrl(QStringLiteral("about:settings")) == QStringLiteral("settings")
+            && TabManager::internalPageForUrl(QStringLiteral("about:preferences")) == QStringLiteral("settings")
+            && TabManager::internalPageForUrl(QStringLiteral("chrome://settings")) == QStringLiteral("settings"),
+        "RAV-33: internalPageForUrl and internalSectionForUrl accept ravel://settings and aliases");
+
+    check(TabManager::internalPageForUrl(QStringLiteral("ravel://nope")).isEmpty()
+            && TabManager::isInternalUrl(QStringLiteral("ravel://nope")),
+        "RAV-33: unknown ravel://nope is recognized as internal but has empty page");
+
+    // 2. ShellHandoff rejects ravel://settings & aliases
+    QString handoffOut;
+    check(!Ravel::ShellHandoff::validateHandoffUrl(QStringLiteral("ravel://settings"), handoffOut)
+            && !Ravel::ShellHandoff::validateHandoffUrl(QStringLiteral("about:settings"), handoffOut)
+            && !Ravel::ShellHandoff::validateHandoffUrl(QStringLiteral("chrome://settings"), handoffOut),
+        "RAV-33: ShellHandoff::validateHandoffUrl rejects ravel://settings and aliases");
+
+    // 3. openSettings reuse per Space, create in another Space, global Essential reuse, toggleSettings MRU return
+    RavelConfig cfg(false);
+    TabManager tabMgr;
+    tabMgr.setConfigForTesting(&cfg);
+
+    int const web1 = tabMgr.createTab(QStringLiteral("https://example.com"), true);
+    int const web2 = tabMgr.createTab(QStringLiteral("https://mozilla.org"), true);
+    check(tabMgr.activeTabId() == web2, "RAV-33: web2 is active before opening settings");
+
+    int const s1 = tabMgr.openSettings(QStringLiteral("tabs"));
+    check(s1 >= 0 && tabMgr.activeTabId() == s1
+            && tabMgr.activeInternalPage() == QStringLiteral("settings")
+            && tabMgr.activeUrl() == QStringLiteral("ravel://settings#tabs")
+            && tabMgr.tabById(s1)->title == QStringLiteral("Settings")
+            && tabMgr.tabById(s1)->faviconSource == QStringLiteral("qrc:/qt/qml/Ravel/Shell/icons/settings-tab.svg")
+            && tabMgr.tabById(s1)->isLoaded,
+        "RAV-33: openSettings creates Settings tab with section, title, icon, and isLoaded");
+
+    // Calling openSettings again in the same Space reuses s1 and updates section
+    int const s1Again = tabMgr.openSettings(QStringLiteral("media"));
+    check(s1Again == s1 && tabMgr.activeUrl() == QStringLiteral("ravel://settings#media"),
+        "RAV-33: openSettings reuses existing Settings tab in same Space");
+
+    // toggleSettings returns to MRU tab (web2), keeping Settings tab open
+    bool const openedNow = tabMgr.toggleSettings();
+    check(!openedNow && tabMgr.activeTabId() == web2 && tabMgr.tabById(s1) != nullptr,
+        "RAV-33: toggleSettings returns to MRU previous tab and keeps Settings tab open");
+    Q_UNUSED(web1);
+
+    // Another Space creates its own Settings tab
+    QString const ws2 = tabMgr.createWorkspace(QStringLiteral("Work"));
+    tabMgr.switchWorkspace(ws2);
+    int const s2 = tabMgr.openSettings();
+    check(s2 >= 0 && s2 != s1 && tabMgr.tabById(s2)->workspaceId == ws2,
+        "RAV-33: openSettings creates a separate Settings tab in another Space");
+
+    // Promote s1 to Essential -> global Essential reuse in a third Space!
+    tabMgr.setTabEssential(s1, true);
+    QString const ws3 = tabMgr.createWorkspace(QStringLiteral("Personal"));
+    tabMgr.switchWorkspace(ws3);
+    int const s3 = tabMgr.openSettings(QStringLiteral("fallback"));
+    check(s3 == s1 && tabMgr.activeUrl() == QStringLiteral("ravel://settings#fallback"),
+        "RAV-33: openSettings reuses an Essential Settings tab globally");
+
+    // 4. navigateActive behaviors
+    TabManager navTm;
+    navTm.setConfigForTesting(&cfg);
+    int const emptyTab = navTm.createTab(QString(), true);
+    navTm.navigateActive(QStringLiteral("ravel://settings#appearance"));
+    check(navTm.rowCount() == 1 && navTm.activeTabId() == emptyTab
+            && navTm.activeInternalPage() == QStringLiteral("settings")
+            && navTm.activeUrl() == QStringLiteral("ravel://settings#appearance"),
+        "RAV-33: navigateActive('ravel://settings') converts empty New Tab in place");
+
+    // Navigate away from Settings to a web URL -> clears internalPage, sets initialUrl
+    navTm.navigateActive(QStringLiteral("https://example.org"));
+    check(navTm.activeTabId() == emptyTab
+            && navTm.activeInternalPage().isEmpty()
+            && navTm.tabById(emptyTab)->initialUrl == QStringLiteral("https://example.org"),
+        "RAV-33: navigateActive(web URL) on Settings tab clears internalPage and sets initialUrl");
+
+    // Navigate to ravel://settings on a web tab -> opens another tab, leaving web tab untouched
+    navTm.navigateActive(QStringLiteral("ravel://settings"));
+    check(navTm.rowCount() == 2
+            && navTm.activeTabId() != emptyTab
+            && navTm.activeInternalPage() == QStringLiteral("settings")
+            && navTm.tabById(emptyTab)->url == QStringLiteral("https://example.org"),
+        "RAV-33: navigateActive('ravel://settings') on web tab opens separate Settings tab");
+
+    // Unknown ravel://nope emits toast and does not navigate
+    QString errorToast;
+    QObject::connect(&navTm, &TabManager::internalPageErrorToast, [&](QString const& m) { errorToast = m; });
+    int const activeBeforeNope = navTm.activeTabId();
+    navTm.navigateActive(QStringLiteral("ravel://nope"));
+    check(!errorToast.isEmpty() && navTm.activeTabId() == activeBeforeNope && navTm.rowCount() == 2,
+        "RAV-33: ravel://nope emits error toast and does not navigate");
+
+    // 5. Security & no-ops on internal tabs
+    int const settingsId = navTm.activeTabId();
+    check(navTm.openUrlFromSource(QStringLiteral("ravel://settings"), true, emptyTab) == -1,
+        "RAV-33: openUrlFromSource rejects ravel://settings");
+    check(navTm.openUrlFromSource(QStringLiteral("about:settings"), true, emptyTab) == -1,
+        "RAV-33: openUrlFromSource rejects about:settings");
+    check(navTm.webViewForTab(settingsId) == nullptr,
+        "RAV-33: webViewForTab(settings) is nullptr");
+    check(!navTm.unloadTab(settingsId) && navTm.tabById(settingsId)->isLoaded,
+        "RAV-33: unloadTab is a no-op on Settings tab");
+    check(navTm.duplicateTab(settingsId) == settingsId && navTm.rowCount() == 2,
+        "RAV-33: duplicateTab activates existing Settings tab without creating a duplicate");
+    check(!navTm.toggleTabMuted(settingsId),
+        "RAV-33: toggleTabMuted is a no-op on Settings tab");
+
+    // 6. Session round-trip keeps ravel://settings#tabs, title=="Settings", isLoaded==true even with deferAllTabs
+    navTm.setInternalPageSection(settingsId, QStringLiteral("tabs"));
+    QJsonObject const saved = navTm.serializeSessionToJson();
+    TabManager restored;
+    restored.setConfigForTesting(&cfg);
+    check(restored.restoreSessionFromJson(saved, /*deferAllTabs=*/true),
+        "RAV-33: session restore succeeds");
+    TabEntry const* restoredSettings = restored.tabById(settingsId);
+    check(restoredSettings != nullptr
+            && restoredSettings->internalPage == QStringLiteral("settings")
+            && restoredSettings->url == QStringLiteral("ravel://settings#tabs")
+            && restoredSettings->title == QStringLiteral("Settings")
+            && restoredSettings->isLoaded,
+        "RAV-33: session round-trip preserves ravel://settings#tabs, title, and isLoaded even under deferAllTabs");
+
+    // 7. Auto-archive closes idle Settings tab without adding it to Archive
+    TabManager archTm;
+    archTm.setConfigForTesting(&cfg);
+    int const keepWeb = archTm.createTab(QStringLiteral("https://example.com"), true);
+    int const idleSettings = archTm.openSettings(QStringLiteral("appearance"));
+    archTm.activateTab(keepWeb);
+    qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
+    archTm.setTabLastActiveMsForTesting(idleSettings, nowMs - (24LL * 3600LL * 1000LL));
+    int const archivedCountBefore = archTm.archivedCount();
+    archTm.runAutoArchivePass(nowMs);
+    check(archTm.tabById(idleSettings) == nullptr && archTm.archivedCount() == archivedCountBefore,
+        "RAV-33: auto-archive closes idle Settings tab without adding to Archive");
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -3455,6 +3604,7 @@ int main(int argc, char* argv[])
     test_split_sleeping_pane_collapse_and_site_prefs();
     test_peek_promote_to_workspace_and_signal();
     test_rav6_config_hot_reload_theme_bridge_and_fallback();
+    test_rav33_internal_settings_tab_plumbing();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

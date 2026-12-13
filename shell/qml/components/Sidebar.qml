@@ -34,6 +34,8 @@ Item {
     signal resetWidthRequested()
     signal newTabRequested()
     signal focusWebViewRequested()
+    signal settingsRequested(string section)
+    signal moveSettingsToPeekRequested(int tabId)
 
     function focusUrlBar() {
         urlPill.focusAndSelect()
@@ -638,6 +640,9 @@ Item {
                     sidebar.tabManager.navigateActive(rawUrl)
             }
             onCancelEdit: sidebar.focusWebViewRequested()
+            onOpenSettingsRequested: function(section) {
+                sidebar.settingsRequested(section)
+            }
         }
 
         // Global 3-column Essentials grid (§2.5 & §3.1–§3.4); collapses cleanly to 0 height when empty.
@@ -717,6 +722,9 @@ Item {
                     stackPopover.toggleOrOpenForStack(sid, sname, anchorItem, false)
                 }
                 onOpenArchiveDrawerRequested: sidebar.openArchiveDrawer()
+                onMoveSettingsToPeekRequested: function(tid) {
+                    sidebar.moveSettingsToPeekRequested(tid)
+                }
                 onRowDragStarted: function(tid, pinned, stacked, sid, ttl, fav, gx, gy) {
                     sidebar.beginDrag("row", -1, tid, pinned, stacked, sid, ttl, fav, gx, gy)
                 }
@@ -752,12 +760,15 @@ Item {
             mediaController: sidebar.mediaController
         }
 
-        // Bottom Strip: Downloads · SpaceSwitcher · New Workspace (§2.10 & §4.3)
+        // Bottom Strip: Downloads · Theme · SpaceSwitcher · Settings · New Workspace (§2.10 & §4.3)
         BottomStrip {
             id: bottomStrip
             objectName: "bottomStrip"
             Layout.fillWidth: true
             tabManager: sidebar.tabManager
+            onSettingsRequested: function(section) {
+                sidebar.settingsRequested(section)
+            }
         }
     }
 
