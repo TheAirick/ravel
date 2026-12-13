@@ -837,6 +837,7 @@ void test_hover_overlay_and_qml_policy()
             0,
             "CoreShortcuts");
         for (char const* comp : {
+                 "AnimatedFolderIcon",
                  "AnimatedNavArrow",
                  "AnimatedReloadIcon",
                  "AnimatedSidebarIcon",
@@ -853,6 +854,7 @@ void test_hover_overlay_and_qml_policy()
                  "HexColorField",
                  "IconButton",
                  "LoadingLine",
+                 "MicroFolderGlyph",
                  "MiniMediaPlayer",
                  "NewTabRow",
                  "PeekWindow",

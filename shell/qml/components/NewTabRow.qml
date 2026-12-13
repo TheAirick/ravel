@@ -1,11 +1,12 @@
 import QtQuick
-import QtQuick.Shapes
 import Ravel.Shell
 
 // "+ New Tab" row with right-hand Today Menu chevron (§2.9).
 // Works identically in top position (below SectionDivider), inline bottom footer, and sticky footer.
 Rectangle {
     id: newTabRow
+
+    property bool todayMenuOpen: false
 
     signal newTabRequested()
     signal todayMenuRequested(real localX, real localY, Item anchorItem)
@@ -35,18 +36,13 @@ Rectangle {
         onClicked: newTabRow.newTabRequested()
     }
 
-    // 12px "+" glyph centered on the favicon column (§2.9)
-    Text {
+    // 16px Wonder "+" glyph aligned on the favicon column (§2.9, RAV-34 §4.1)
+    WonderIcon {
         x: Theme.rowPadL
-        width: Theme.favicon
         anchors.verticalCenter: parent.verticalCenter
-        horizontalAlignment: Text.AlignHCenter
-        text: "+"
-        color: newTabRow.rowHovered ? Theme.inkA(0.80) : Theme.inkA(0.55)
-        font.family: Theme.fontFamily
-        font.pixelSize: Theme.newTabGlyphSize + 2
-        font.weight: Theme.fontWeightMedium
-        font.hintingPreference: Font.PreferNoHinting
+        name: "plus"
+        opticalSize: 16
+        color: newTabRow.rowHovered ? Theme.iconPrimary : Theme.iconSecondary
     }
 
     // "New Tab" label (13px / 500, §2.9)
@@ -73,20 +69,19 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         color: chevronMouse.containsMouse ? Theme.inkA(0.08) : "transparent"
 
-        Shape {
+        WonderIcon {
             anchors.centerIn: parent
-            width: 10
-            height: 10
+            name: "chevron-down"
+            opticalSize: 16
+            color: (chevronMouse.containsMouse || newTabRow.todayMenuOpen) ? Theme.iconPrimary : Theme.iconSecondary
+            rotation: newTabRow.todayMenuOpen ? 180 : 0
 
-            ShapePath {
-                strokeWidth: 1.4
-                strokeColor: chevronMouse.containsMouse ? Theme.inkA(0.80) : Theme.inkA(0.35)
-                fillColor: "transparent"
-                joinStyle: ShapePath.RoundJoin
-                capStyle: ShapePath.RoundCap
-                startX: 1.8; startY: 3.4
-                PathLine { x: 5.0; y: 6.8 }
-                PathLine { x: 8.2; y: 3.4 }
+            Behavior on rotation {
+                RotationAnimator {
+                    duration: Motion.base
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeInOutCurve
+                }
             }
         }
 

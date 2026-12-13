@@ -415,29 +415,12 @@ Item {
         anchors.bottom: parent.bottom
         z: 5
 
-        Shape {
-            width: 11
-            height: 9
+        MicroFolderGlyph {
             anchors.right: parent.right
             anchors.rightMargin: 6
             anchors.bottom: parent.bottom
             anchors.bottomMargin: 5
-
-            ShapePath {
-                strokeWidth: 1.2
-                strokeColor: badgeMouse.containsMouse ? Theme.inkA(0.80) : Theme.inkA(0.45)
-                fillColor: "transparent"
-                joinStyle: ShapePath.RoundJoin
-                capStyle: ShapePath.RoundCap
-                startX: 1.0; startY: 2.6
-                PathLine { x: 1.0; y: 8.0 }
-                PathLine { x: 10.0; y: 8.0 }
-                PathLine { x: 10.0; y: 3.1 }
-                PathLine { x: 5.8; y: 3.1 }
-                PathLine { x: 4.7; y: 1.3 }
-                PathLine { x: 1.0; y: 1.3 }
-                PathLine { x: 1.0; y: 2.6 }
-            }
+            color: badgeMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
         }
 
         MouseArea {

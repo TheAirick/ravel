@@ -1259,6 +1259,7 @@ Item {
                     objectName: "newTabRowTop"
                     required property int index
                     width: listView.width
+                    todayMenuOpen: todayMenu.visible
                     transform: Translate {
                         y: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
                         Behavior on y {
@@ -1301,6 +1302,7 @@ Item {
                 objectName: "newTabRowInline"
                 y: Theme.rowGap
                 width: parent.width
+                todayMenuOpen: todayMenu.visible
                 onNewTabRequested: sidebarList.newTabRequested()
                 onTodayMenuRequested: function(lx, ly, anchor) {
                     sidebarList.openTodayMenu(lx, ly, anchor)
@@ -1314,6 +1316,7 @@ Item {
         id: stickyBottomNewTabRow
         objectName: "newTabRowSticky"
         visible: sidebarList.newTabPosition === "bottom" && sidebarList.listOverflows
+        todayMenuOpen: todayMenu.visible
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom

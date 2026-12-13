@@ -75,21 +75,11 @@ Item {
                     }
                 }
 
-                Shape {
+                WonderIcon {
                     anchors.centerIn: parent
-                    width: 9
-                    height: 9
-
-                    ShapePath {
-                        strokeWidth: 1.4
-                        strokeColor: pinnedMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
-                        fillColor: "transparent"
-                        joinStyle: ShapePath.RoundJoin
-                        capStyle: ShapePath.RoundCap
-                        startX: 2.8; startY: 1.5
-                        PathLine { x: 6.3; y: 4.5 }
-                        PathLine { x: 2.8; y: 7.5 }
-                    }
+                    name: "chevron-right"
+                    opticalSize: 16
+                    color: pinnedMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
                 }
             }
 

@@ -181,59 +181,14 @@ Item {
         }
     }
 
-    // 16x16 monochrome folder outline (closed when collapsed, open when expanded, §2.6)
-    Shape {
+    // 16x16 monochrome Wonder folder with hinged lid animation (RAV-34 §6.1)
+    AnimatedFolderIcon {
         id: folderIcon
+        objectName: "groupFolderIcon_" + groupRow.groupId
         x: groupRow.iconX
-        width: Theme.favicon
-        height: Theme.favicon
         anchors.verticalCenter: parent.verticalCenter
-
-        // Closed folder outline
-        ShapePath {
-            strokeWidth: 1.4
-            strokeColor: groupRow.isExpanded ? "transparent" : groupRow.iconColor
-            fillColor: "transparent"
-            joinStyle: ShapePath.RoundJoin
-            capStyle: ShapePath.RoundCap
-            startX: 2.0; startY: 4.5
-            PathLine { x: 2.0; y: 12.5 }
-            PathLine { x: 14.0; y: 12.5 }
-            PathLine { x: 14.0; y: 5.5 }
-            PathLine { x: 8.2; y: 5.5 }
-            PathLine { x: 6.8; y: 3.5 }
-            PathLine { x: 2.0; y: 3.5 }
-            PathLine { x: 2.0; y: 4.5 }
-        }
-
-        // Open folder back + top tab
-        ShapePath {
-            strokeWidth: 1.4
-            strokeColor: groupRow.isExpanded ? groupRow.iconColor : "transparent"
-            fillColor: "transparent"
-            joinStyle: ShapePath.RoundJoin
-            capStyle: ShapePath.RoundCap
-            startX: 2.0; startY: 12.5
-            PathLine { x: 2.0; y: 3.5 }
-            PathLine { x: 6.8; y: 3.5 }
-            PathLine { x: 8.2; y: 5.5 }
-            PathLine { x: 13.2; y: 5.5 }
-            PathLine { x: 13.2; y: 7.2 }
-        }
-
-        // Open folder front flap
-        ShapePath {
-            strokeWidth: 1.4
-            strokeColor: groupRow.isExpanded ? groupRow.iconColor : "transparent"
-            fillColor: "transparent"
-            joinStyle: ShapePath.RoundJoin
-            capStyle: ShapePath.RoundCap
-            startX: 2.0; startY: 12.5
-            PathLine { x: 3.6; y: 7.4 }
-            PathLine { x: 14.5; y: 7.4 }
-            PathLine { x: 12.9; y: 12.5 }
-            PathLine { x: 2.0; y: 12.5 }
-        }
+        open: groupRow.isExpanded
+        color: groupRow.iconColor
     }
 
     // Group title (13px / 600, FadeText, §2.6)
@@ -267,21 +222,11 @@ Item {
             }
         }
 
-        Shape {
+        WonderIcon {
             anchors.centerIn: parent
-            width: 10
-            height: 10
-
-            ShapePath {
-                strokeWidth: 1.5
-                strokeColor: Theme.iconMuted
-                fillColor: "transparent"
-                joinStyle: ShapePath.RoundJoin
-                capStyle: ShapePath.RoundCap
-                startX: 3.2; startY: 1.5
-                PathLine { x: 7.2; y: 5.0 }
-                PathLine { x: 3.2; y: 8.5 }
-            }
+            name: "chevron-right"
+            opticalSize: 16
+            color: Theme.iconSecondary
         }
     }
 

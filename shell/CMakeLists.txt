@@ -226,6 +226,7 @@ set_source_files_properties(qml/CoreShortcuts.qml
 )
 
 foreach(_comp
+    AnimatedFolderIcon.qml
     AnimatedNavArrow.qml
     AnimatedReloadIcon.qml
     AnimatedSidebarIcon.qml
@@ -243,6 +244,7 @@ foreach(_comp
     HexColorField.qml
     IconButton.qml
     LoadingLine.qml
+    MicroFolderGlyph.qml
     MiniMediaPlayer.qml
     NewTabRow.qml
     PeekWindow.qml
@@ -395,6 +397,7 @@ qt_add_qml_module(ravel-shell
         qml/Motion.qml
         qml/CoreShortcuts.qml
         qml/Main.qml
+        qml/components/AnimatedFolderIcon.qml
         qml/components/AnimatedNavArrow.qml
         qml/components/AnimatedReloadIcon.qml
         qml/components/AnimatedSidebarIcon.qml
@@ -412,6 +415,7 @@ qt_add_qml_module(ravel-shell
         qml/components/HexColorField.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
+        qml/components/MicroFolderGlyph.qml
         qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
         qml/components/PeekWindow.qml
