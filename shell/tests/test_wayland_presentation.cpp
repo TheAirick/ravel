@@ -10,10 +10,10 @@
 #include "engine/WaylandGpu.h"
 #include "engine/WindowPointerTracker.h"
 #include "ipc/ShellHandoff.h"
+#include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
-#include "media/PipLayerBridge.h"
 #include "model/EssentialsModel.h"
 #include "model/PeekGeometryStore.h"
 #include "model/SidebarListModel.h"
@@ -42,6 +42,8 @@
 #include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QImage>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QMetaObject>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
@@ -52,9 +54,12 @@
 #include <QUrl>
 #include <QtQml>
 
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <mutex>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -548,137 +553,154 @@ void test_hover_overlay_and_qml_policy()
             "hover_preview_pill_position clamps y to view top when view is shorter than pill");
     }
 
-    // 4b. RAV-30: PipLayerBridge pure capability, clamping, drag, 8-edge resize, and PipGeometryStore tests
+    // 4b. RAV-30: HyprlandPipPlacement JSON parsing, monitor-bound clamping, atomic batch generation,
+    //     PipGeometryStore hyprland-global v2 round-trip + legacy v1 fallback, and YUV overscan crop tests
     {
-        // Capability resolution truth table (plugin scan is advisory, not a hard block)
-        check(Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, false),
-            "RAV-30 LayerShell: enables zwlr_layer_shell_v1 on Wayland when compiled, advertised, and not disabled");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(false, true, false, true, false),
-            "RAV-30 LayerShell: falls back when LayerShellQt not compiled in");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, false, false, true, false),
-            "RAV-30 LayerShell: falls back off Wayland");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, true, true, false),
-            "RAV-30 LayerShell: falls back under offscreen");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, false, false),
-            "RAV-30 LayerShell: falls back on GNOME/Mutter (zwlr_layer_shell_v1 not advertised)");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, true),
-            "RAV-30 LayerShell: falls back when RAVEL_DISABLE_PIP_LAYER_SHELL=1");
-
-        // ExclusiveZone = -1 full-output margin origin consistency (zero off-screen clipping on panel/Waybar setups)
-        {
-            QSize const outputSize(1920, 1080);
-            QSize const pipSize(420, 236);
-            QPoint const defPos = Ravel::PipLayerBridge::defaultPositionForScreen(pipSize, outputSize);
-            QPoint const maxPos = Ravel::PipLayerBridge::clampPositionForScreen(QPoint(5000, 5000), pipSize, outputSize);
-            check(Ravel::PipLayerBridge::kExclusiveZone == -1
-                    && defPos.x() + pipSize.width() == outputSize.width() - Ravel::PipLayerBridge::kDefaultCornerInset
-                    && defPos.y() + pipSize.height() == outputSize.height() - Ravel::PipLayerBridge::kDefaultCornerInset
-                    && maxPos.x() + pipSize.width() == outputSize.width() - Ravel::PipLayerBridge::kEdgeMargin
-                    && maxPos.y() + pipSize.height() == outputSize.height() - Ravel::PipLayerBridge::kEdgeMargin,
-                "RAV-30 LayerShell: ExclusiveZone=-1 aligns full-output margin origin and clamp math with zero panel clipping");
-        }
-
-        // High-Hz drag overshoot hardening: origin disambiguation between pre-commit and post-commit motion
-        {
-            QPoint const prevOrigin(200, 150);
-            QPoint const currOrigin(230, 175);
-            QPointF const lastAbs(310.0, 225.0);
-            // Event generated BEFORE compositor applied currOrigin (real pointer moved +2,+2 to 312,227 -> local 112,77)
-            QPoint const pickedPre = Ravel::PipLayerBridge::selectBestOriginForMotion(prevOrigin, currOrigin, QPointF(112.0, 77.0), lastAbs);
-            // Event generated AFTER compositor applied currOrigin (real pointer at 312,227 -> local 82,52)
-            QPoint const pickedPost = Ravel::PipLayerBridge::selectBestOriginForMotion(prevOrigin, currOrigin, QPointF(82.0, 52.0), lastAbs);
-            check(pickedPre == prevOrigin && pickedPost == currOrigin,
-                "RAV-30 LayerShell: selectBestOriginForMotion disambiguates pre-commit vs post-commit high-Hz motion cleanly");
-        }
+        // Capability resolution truth table
+        check(Ravel::HyprlandPipPlacement::resolveHyprlandIpcEnabled(true, false, true, false),
+            "RAV-30 HyprlandIPC: enables optional Hyprland IPC on Wayland when socket is valid and not disabled");
+        check(!Ravel::HyprlandPipPlacement::resolveHyprlandIpcEnabled(false, false, true, false),
+            "RAV-30 HyprlandIPC: disables Hyprland IPC off Wayland");
+        check(!Ravel::HyprlandPipPlacement::resolveHyprlandIpcEnabled(true, true, true, false),
+            "RAV-30 HyprlandIPC: disables Hyprland IPC under offscreen");
+        check(!Ravel::HyprlandPipPlacement::resolveHyprlandIpcEnabled(true, false, false, false),
+            "RAV-30 HyprlandIPC: disables Hyprland IPC when .socket.sock is unavailable (GNOME/KDE/Sway)");
+        check(!Ravel::HyprlandPipPlacement::resolveHyprlandIpcEnabled(true, false, true, true),
+            "RAV-30 HyprlandIPC: disables Hyprland IPC when RAVEL_DISABLE_HYPRLAND_PIP_IPC=1");
 
         // Environment override toggle
-        QByteArray const prevDisable = qgetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
-        qunsetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
-        check(!Ravel::PipLayerBridge::isDisabledByEnvironment(),
-            "RAV-30 LayerShell: unset RAVEL_DISABLE_PIP_LAYER_SHELL does not disable layer-shell");
-        qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", "0");
-        check(!Ravel::PipLayerBridge::isDisabledByEnvironment(),
-            "RAV-30 LayerShell: RAVEL_DISABLE_PIP_LAYER_SHELL=0 does not disable layer-shell");
-        qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", "1");
-        check(Ravel::PipLayerBridge::isDisabledByEnvironment()
-                && !Ravel::PipLayerBridge::compositorSupportsLayerShell(),
-            "RAV-30 LayerShell: RAVEL_DISABLE_PIP_LAYER_SHELL=1 cleanly disables layer-shell");
+        QByteArray const prevDisable = qgetenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC");
+        qunsetenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC");
+        check(!Ravel::HyprlandPipPlacement::isDisabledByEnvironment(),
+            "RAV-30 HyprlandIPC: unset RAVEL_DISABLE_HYPRLAND_PIP_IPC does not disable Hyprland IPC");
+        qputenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC", "0");
+        check(!Ravel::HyprlandPipPlacement::isDisabledByEnvironment(),
+            "RAV-30 HyprlandIPC: RAVEL_DISABLE_HYPRLAND_PIP_IPC=0 does not disable Hyprland IPC");
+        qputenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC", "1");
+        check(Ravel::HyprlandPipPlacement::isDisabledByEnvironment()
+                && !Ravel::HyprlandPipPlacement::isHyprlandAvailable(),
+            "RAV-30 HyprlandIPC: RAVEL_DISABLE_HYPRLAND_PIP_IPC=1 cleanly disables Hyprland IPC");
         if (prevDisable.isNull())
-            qunsetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
+            qunsetenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC");
         else
-            qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", prevDisable);
+            qputenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC", prevDisable);
 
         // Max size & size clamping (min 280x158, max 75% screen capped at 1600x900)
-        check(Ravel::PipLayerBridge::maxSizeForScreen(QSize(1920, 1080)) == QSize(1440, 810)
-                && Ravel::PipLayerBridge::maxSizeForScreen(QSize(3440, 1440)) == QSize(1600, 900)
-                && Ravel::PipLayerBridge::maxSizeForScreen(QSize(1280, 720)) == QSize(960, 540)
-                && Ravel::PipLayerBridge::maxSizeForScreen(QSize(300, 180)) == QSize(280, 158),
-            "RAV-30 LayerShell: maxSizeForScreen clamps to 75% screen capped at 1600x900 with 280x158 floor");
-        check(Ravel::PipLayerBridge::clampSizeForScreen(QSize(100, 50), QSize(1920, 1080)) == QSize(280, 158)
-                && Ravel::PipLayerBridge::clampSizeForScreen(QSize(2000, 1200), QSize(1920, 1080)) == QSize(1440, 810)
-                && Ravel::PipLayerBridge::clampSizeForScreen(QSize(2000, 1200), QSize(3840, 2160)) == QSize(1600, 900),
-            "RAV-30 LayerShell: clampSizeForScreen enforces min 280x158 and screen-clamped max");
+        check(Ravel::HyprlandPipPlacement::maxSizeForScreen(QSize(1920, 1080)) == QSize(1440, 810)
+                && Ravel::HyprlandPipPlacement::maxSizeForScreen(QSize(3440, 1440)) == QSize(1600, 900)
+                && Ravel::HyprlandPipPlacement::maxSizeForScreen(QSize(1280, 720)) == QSize(960, 540)
+                && Ravel::HyprlandPipPlacement::maxSizeForScreen(QSize(300, 180)) == QSize(280, 158),
+            "RAV-30 HyprlandIPC: maxSizeForScreen clamps to 75% screen capped at 1600x900 with 280x158 floor");
+        check(Ravel::HyprlandPipPlacement::clampSizeForScreen(QSize(100, 50), QSize(1920, 1080)) == QSize(280, 158)
+                && Ravel::HyprlandPipPlacement::clampSizeForScreen(QSize(2000, 1200), QSize(1920, 1080)) == QSize(1440, 810)
+                && Ravel::HyprlandPipPlacement::clampSizeForScreen(QSize(2000, 1200), QSize(3840, 2160)) == QSize(1600, 900),
+            "RAV-30 HyprlandIPC: clampSizeForScreen enforces min 280x158 and screen-clamped max");
 
-        // Position clamping & default bottom-right placement
-        check(Ravel::PipLayerBridge::clampPositionForScreen(QPoint(-50, -20), QSize(420, 236), QSize(1920, 1080)) == QPoint(8, 8)
-                && Ravel::PipLayerBridge::clampPositionForScreen(QPoint(1800, 1000), QSize(420, 236), QSize(1920, 1080)) == QPoint(1492, 836),
-            "RAV-30 LayerShell: clampPositionForScreen keeps PiP inside [8, screen-pip-8]");
-        check(Ravel::PipLayerBridge::defaultPositionForScreen(QSize(420, 236), QSize(1920, 1080)) == QPoint(1476, 820),
-            "RAV-30 LayerShell: defaultPositionForScreen places first-time PiP at clean bottom-right (24px inset)");
+        // Address validation (strict hex guard against IPC injection)
+        check(Ravel::HyprlandPipPlacement::isValidHyprlandAddress(QStringLiteral("0x634a2ce32210"))
+                && !Ravel::HyprlandPipPlacement::isValidHyprlandAddress(QStringLiteral("634a2ce32210"))
+                && !Ravel::HyprlandPipPlacement::isValidHyprlandAddress(QStringLiteral("0x123;dispatch exec evil"))
+                && !Ravel::HyprlandPipPlacement::isValidHyprlandAddress(QStringLiteral("0x")),
+            "RAV-30 HyprlandIPC: isValidHyprlandAddress accepts valid 0x hex addresses and rejects malformed/injected strings");
 
-        // Client-side drag delta math & anti-overshoot committedMargin anchor
+        // j/monitors JSON parsing (multi-monitor offsets, HiDPI scale, rotated transform, reserved bars, disabled skipped)
+        QByteArray const monitorsSample = R"JSON([
+            {"name":"DP-1","x":0,"y":1080,"width":3440,"height":1440,"scale":1.0,"transform":0,"reserved":[0,32,0,0],"focused":true,"disabled":false},
+            {"name":"DP-2","x":760,"y":0,"width":3840,"height":2160,"scale":2.0,"transform":0,"reserved":[0,0,0,0],"focused":false,"disabled":false},
+            {"name":"DP-3","x":3440,"y":1080,"width":1920,"height":1080,"scale":1.0,"transform":1,"reserved":[0,0,0,0],"focused":false,"disabled":false},
+            {"name":"HDMI-1","x":5000,"y":0,"width":1920,"height":1080,"scale":1.0,"transform":0,"reserved":[0,0,0,0],"focused":false,"disabled":true}
+        ])JSON";
+        auto const parsedMonitors = Ravel::HyprlandPipPlacement::parseMonitorsJson(monitorsSample);
+        check(parsedMonitors.size() == 3
+                && parsedMonitors[0].name == QStringLiteral("DP-1")
+                && parsedMonitors[0].fullRect() == QRect(0, 1080, 3440, 1440)
+                && parsedMonitors[0].workAreaRect() == QRect(0, 1112, 3440, 1408)
+                && parsedMonitors[0].focused
+                && parsedMonitors[1].fullRect() == QRect(760, 0, 1920, 1080)
+                && parsedMonitors[2].fullRect() == QRect(3440, 1080, 1080, 1920),
+            "RAV-30 HyprlandIPC: parseMonitorsJson handles multi-monitor offsets, HiDPI scale, rotation transform, reserved bars, and disabled outputs");
+
+        // Monitor-bound target resolution:
+        // (1) First-time default -> bottom-right of focused monitor workArea (24px inset)
+        // (2) Saved hyprland-global on secondary monitor -> exact restore on DP-2
+        // (3) Saved hyprland-global on unplugged monitor -> safely clamped inside focused monitor workArea
         {
-            QPoint const dragged1 = Ravel::PipLayerBridge::computeDraggedPosition(
-                QPoint(200, 150), QPointF(110.0, 75.0), QPointF(80.0, 50.0), QSize(420, 236), QSize(1920, 1080));
-            // Second high-Hz motion event before compositor processes commit 1 (still relative to committedMargin 200,150)
-            QPoint const dragged2 = Ravel::PipLayerBridge::computeDraggedPosition(
-                QPoint(200, 150), QPointF(118.0, 80.0), QPointF(80.0, 50.0), QSize(420, 236), QSize(1920, 1080));
-            // Clamped drag past top-left and bottom-right edges
-            QPoint const clampedTL = Ravel::PipLayerBridge::computeDraggedPosition(
-                QPoint(20, 20), QPointF(-100.0, -100.0), QPointF(50.0, 50.0), QSize(420, 236), QSize(1920, 1080));
-            QPoint const clampedBR = Ravel::PipLayerBridge::computeDraggedPosition(
-                QPoint(1400, 800), QPointF(500.0, 400.0), QPointF(50.0, 50.0), QSize(420, 236), QSize(1920, 1080));
-            check(dragged1 == QPoint(230, 175)
-                    && dragged2 == QPoint(238, 180)
-                    && clampedTL == QPoint(8, 8)
-                    && clampedBR == QPoint(1492, 836),
-                "RAV-30 LayerShell: computeDraggedPosition tracks exact delta without overshoot and clamps to screen bounds");
+            QSize const pipSz(420, 236);
+            QPoint const defPos = Ravel::HyprlandPipPlacement::resolveTargetPosition(parsedMonitors, pipSz, false, QPoint());
+            QPoint const dp2Restored = Ravel::HyprlandPipPlacement::resolveTargetPosition(parsedMonitors, pipSz, true, QPoint(900, 120));
+            QPoint const unpluggedClamped = Ravel::HyprlandPipPlacement::resolveTargetPosition(parsedMonitors, pipSz, true, QPoint(9999, -500));
+            check(defPos == QPoint(3440 - 420 - 24, 1080 + 1440 - 236 - 24)
+                    && dp2Restored == QPoint(900, 120)
+                    && parsedMonitors[0].workAreaRect().contains(QRect(unpluggedClamped, pipSz)),
+                "RAV-30 HyprlandIPC: resolveTargetPosition places first-time bottom-right, restores across monitors, and clamps unplugged monitor coords safely");
         }
 
-        // 8-direction edge/corner resize clamping (min 280x158, max 75% / 1600x900, fixed opposite edges, even-pixel snapping)
+        // j/clients JSON parsing: strict pid + title + mapped && !hidden match
         {
-            QSize const screen(1920, 1080);
-            QRect const start(400, 300, 420, 236); // right=820, bottom=536
-            QRect const rRight = Ravel::PipLayerBridge::computeResizedGeometry(
-                start, start.topLeft(), Qt::RightEdge, QPointF(520.0, 120.0), QPointF(418.0, 120.0), screen);
-            QRect const rBottom = Ravel::PipLayerBridge::computeResizedGeometry(
-                start, start.topLeft(), Qt::BottomEdge, QPointF(200.0, 336.0), QPointF(200.0, 234.0), screen);
-            QRect const rLeft = Ravel::PipLayerBridge::computeResizedGeometry(
-                start, start.topLeft(), Qt::LeftEdge, QPointF(-78.0, 120.0), QPointF(2.0, 120.0), screen);
-            QRect const rTop = Ravel::PipLayerBridge::computeResizedGeometry(
-                start, start.topLeft(), Qt::TopEdge, QPointF(200.0, -48.0), QPointF(200.0, 2.0), screen);
-            QRect const rTopLeft = Ravel::PipLayerBridge::computeResizedGeometry(
-                start, start.topLeft(), Qt::TopEdge | Qt::LeftEdge, QPointF(-48.0, -28.0), QPointF(2.0, 2.0), screen);
-            QRect const rBottomRightMin = Ravel::PipLayerBridge::computeResizedGeometry(
-                start, start.topLeft(), Qt::BottomEdge | Qt::RightEdge, QPointF(100.0, 50.0), QPointF(418.0, 234.0), screen);
-            QRect const rTopLeftMin = Ravel::PipLayerBridge::computeResizedGeometry(
-                start, start.topLeft(), Qt::TopEdge | Qt::LeftEdge, QPointF(300.0, 200.0), QPointF(2.0, 2.0), screen);
-            QRect const rBottomRightMax = Ravel::PipLayerBridge::computeResizedGeometry(
-                QRect(20, 20, 420, 236), QPoint(20, 20), Qt::BottomEdge | Qt::RightEdge, QPointF(2500.0, 2000.0), QPointF(418.0, 234.0), QSize(3440, 1440));
-            QRect const rOddSnap = Ravel::PipLayerBridge::computeResizedGeometry(
-                start, start.topLeft(), Qt::BottomEdge | Qt::RightEdge, QPointF(431.0, 245.0), QPointF(418.0, 234.0), screen);
-            check(rRight == QRect(400, 300, 522, 236)
-                    && rBottom == QRect(400, 300, 420, 338)
-                    && rLeft == QRect(320, 300, 500, 236)
-                    && rTop == QRect(400, 250, 420, 286)
-                    && rTopLeft == QRect(350, 270, 470, 266)
-                    && rBottomRightMin == QRect(400, 300, 280, 158)
-                    && rTopLeftMin == QRect(540, 378, 280, 158)
-                    && rBottomRightMax == QRect(20, 20, 1600, 900)
-                    && (rOddSnap.width() % 2) == 0 && (rOddSnap.height() % 2) == 0,
-                "RAV-30 LayerShell: computeResizedGeometry anchors opposite edges cleanly, snaps to even pixels, and clamps [280x158 .. 75%/1600x900]");
+            QByteArray const clientsSample = R"JSON([
+                {"address":"0xaaa1","mapped":true,"hidden":false,"at":[10,20],"size":[800,600],"floating":false,"pinned":false,"pid":9999,"title":"Picture-in-Picture \u2014 Ravel"},
+                {"address":"0xbbb2","mapped":true,"hidden":false,"at":[0,1080],"size":[1600,900],"floating":false,"pinned":false,"pid":4242,"title":"YouTube \u2014 Ravel"},
+                {"address":"0xccc3","mapped":false,"hidden":false,"at":[0,0],"size":[420,236],"floating":true,"pinned":false,"pid":4242,"title":"Picture-in-Picture \u2014 Ravel"},
+                {"address":"0xddd4","mapped":true,"hidden":false,"at":[300,1200],"size":[500,282],"floating":false,"pinned":false,"pid":4242,"title":"Picture-in-Picture \u2014 Ravel"}
+            ])JSON";
+            auto const found = Ravel::HyprlandPipPlacement::findPipClientInJson(
+                clientsSample,
+                4242,
+                QString::fromUtf8(Ravel::HyprlandPipPlacement::kDefaultPipTitle));
+            auto const wrongPid = Ravel::HyprlandPipPlacement::findPipClientInJson(
+                clientsSample,
+                1111,
+                QString::fromUtf8(Ravel::HyprlandPipPlacement::kDefaultPipTitle));
+            check(found.has_value()
+                    && found->address == QStringLiteral("0xddd4")
+                    && found->x == 300 && found->y == 1200
+                    && found->width == 500 && found->height == 282
+                    && !found->floating && !found->pinned
+                    && !wrongPid.has_value(),
+                "RAV-30 HyprlandIPC: findPipClientInJson strictly matches pid + exact PiP title + mapped && !hidden");
 
-            // RAV-30 Green-edge UV overscan crop helper insets right/bottom by ~2 device px cleanly
+            // Batch command generation:
+            // (a) When !floating && !pinned: includes setfloating + pin + resizewindowpixel + movewindowpixel
+            QByteArray const fullBatch = Ravel::HyprlandPipPlacement::buildPlacementBatchCommand(
+                *found, QPoint(184, 1192), QSize(600, 338));
+            QByteArray const expectedFull = QByteArrayLiteral(
+                "[[BATCH]]dispatch setfloating address:0xddd4;dispatch pin address:0xddd4;"
+                "dispatch resizewindowpixel exact 600 338,address:0xddd4;"
+                "dispatch movewindowpixel exact 184 1192,address:0xddd4");
+            // (b) When already floating && pinned: omits setfloating & pin so pin NEVER toggles off!
+            Ravel::HyprlandPipPlacement::HyprClient alreadyPinned = *found;
+            alreadyPinned.floating = true;
+            alreadyPinned.pinned = true;
+            QByteArray const pinnedBatch = Ravel::HyprlandPipPlacement::buildPlacementBatchCommand(
+                alreadyPinned, QPoint(184, 1192), QSize(600, 338));
+            QByteArray const expectedPinned = QByteArrayLiteral(
+                "[[BATCH]]dispatch resizewindowpixel exact 600 338,address:0xddd4;"
+                "dispatch movewindowpixel exact 184 1192,address:0xddd4");
+            check(fullBatch == expectedFull && pinnedBatch == expectedPinned,
+                "RAV-30 HyprlandIPC: buildPlacementBatchCommand emits atomic [[BATCH]] and never double-toggles pin");
+
+            // Hyprland 0.56+ Lua eval batch generation & automatic fallback detection
+            QByteArray const fullLua = Ravel::HyprlandPipPlacement::buildPlacementLuaEvalCommand(
+                *found, QPoint(184, 1192), QSize(600, 338));
+            QByteArray const expectedFullLua = QByteArrayLiteral(
+                "eval hl.dispatch(hl.dsp.window.float({action=\"set\",window=\"address:0xddd4\"}));"
+                "hl.dispatch(hl.dsp.window.pin({window=\"address:0xddd4\"}));"
+                "hl.dispatch(hl.dsp.window.resize({x=600,y=338,relative=false,window=\"address:0xddd4\"}));"
+                "hl.dispatch(hl.dsp.window.move({x=184,y=1192,relative=false,window=\"address:0xddd4\"}))");
+            QByteArray const pinnedLua = Ravel::HyprlandPipPlacement::buildPlacementLuaEvalCommand(
+                alreadyPinned, QPoint(184, 1192), QSize(600, 338));
+            QByteArray const expectedPinnedLua = QByteArrayLiteral(
+                "eval hl.dispatch(hl.dsp.window.resize({x=600,y=338,relative=false,window=\"address:0xddd4\"}));"
+                "hl.dispatch(hl.dsp.window.move({x=184,y=1192,relative=false,window=\"address:0xddd4\"}))");
+            check(fullLua == expectedFullLua
+                    && pinnedLua == expectedPinnedLua
+                    && Ravel::HyprlandPipPlacement::responseRequiresLuaDispatch(QByteArrayLiteral("error: [string \"return hl.dispatch(...)\"]"))
+                    && !Ravel::HyprlandPipPlacement::responseRequiresLuaDispatch(QByteArrayLiteral("okokok")),
+                "RAV-30 HyprlandIPC: buildPlacementLuaEvalCommand emits atomic Hyprland 0.56+ Lua eval and detects Lua fallback cleanly");
+        }
+
+        // RAV-30 Green-edge UV overscan crop helper insets right/bottom by ~2 device px cleanly
+        {
             QRectF const pipUv = Ravel::compute_pip_overscan_uv_rect(420, 236, 420, 236);
             QRectF const pipUvPadded = Ravel::compute_pip_overscan_uv_rect(420, 236, 512, 256);
             QRectF const pipUvTiny = Ravel::compute_pip_overscan_uv_rect(4, 4, 4, 4);
@@ -691,24 +713,28 @@ void test_hover_overlay_and_qml_policy()
                 "RAV-30: compute_pip_overscan_uv_rect crops 2px right/bottom YUV macroblock edge cleanly");
         }
 
-        // PipGeometryStore exact (x, y, w, h) round-trip with 0700/0600 perms + suppression when disabled
+        // PipGeometryStore hyprland-global v2 round-trip (0700/0600 perms) + legacy v1 & layer-margins fallback
         {
             QTemporaryDir tempDir;
             QString const geomPath = tempDir.filePath(QStringLiteral("ravel/pip-geometry.json"));
             Ravel::PipGeometryStore disabledStore;
             disabledStore.setPersistenceEnabled(false);
-            disabledStore.recordGeometry(184, 112, 600, 338, true);
+            disabledStore.recordGeometry(184, 112, 600, 338, true, QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceHyprlandGlobal));
             check(!disabledStore.saveNow() && !QFile::exists(geomPath),
-                "RAV-30 LayerShell: PipGeometryStore suppresses disk writes when persistenceEnabled is false");
+                "RAV-30 HyprlandIPC: PipGeometryStore suppresses disk writes when persistenceEnabled is false");
 
             Ravel::PipGeometryStore writer;
             writer.setGeometryPathForTesting(geomPath);
             writer.setPersistenceEnabled(true);
-            // xdg_toplevel (0, 0) never sets userPositioned
+            // Plain xdg_toplevel (0, 0) without hyprland-global never sets userPositioned
             writer.recordGeometry(0, 0, 500, 282, true);
             bool const ignoredZeroCoords = !writer.userPositioned() && writer.width() == 500 && writer.height() == 282;
-            // layer-shell real coordinates save exact (x, y, w, h) tagged with "layer-margins"
-            writer.recordGeometry(184, 112, 600, 338, true, QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceLayerMargins));
+            // hyprland-global accepts real compositor global coordinates (including (0, 0)!)
+            writer.recordGeometry(0, 0, 500, 282, true, QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceHyprlandGlobal));
+            bool const acceptedZeroGlobal = writer.userPositioned() && writer.hasHyprlandGlobalPosition()
+                && writer.x() == 0 && writer.y() == 0;
+            // Save exact multi-monitor global coordinates (184, 1192, 600x338) tagged "hyprland-global"
+            writer.recordGeometry(184, 1192, 600, 338, true, QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceHyprlandGlobal));
             bool const saved = writer.saveNow();
             QFileInfo const fi(geomPath);
             QFile::Permissions const fp = fi.permissions();
@@ -720,16 +746,15 @@ void test_hover_overlay_and_qml_policy()
             reader.setGeometryPathForTesting(geomPath);
             reader.setPersistenceEnabled(true);
             bool const loaded = reader.load()
-                && reader.x() == 184 && reader.y() == 112
+                && reader.x() == 184 && reader.y() == 1192
                 && reader.width() == 600 && reader.height() == 338
                 && reader.userPositioned()
-                && reader.hasLayerMargins()
-                && reader.positionSpace() == QStringLiteral("layer-margins");
-            check(ignoredZeroCoords && saved && permsStrict && loaded,
-                "RAV-30 LayerShell: PipGeometryStore rejects fake (0,0) coords and round-trips exact (x,y,w,h) with layer-margins & 0700/0600 perms");
+                && reader.hasHyprlandGlobalPosition()
+                && reader.positionSpace() == QStringLiteral("hyprland-global");
+            check(ignoredZeroCoords && acceptedZeroGlobal && saved && permsStrict && loaded,
+                "RAV-30 HyprlandIPC: PipGeometryStore round-trips hyprland-global v2 (x,y,w,h) with 0700/0600 perms and rejects untagged (0,0)");
 
-            // Legacy v1 file from older xdg build (DP-1 monitor origin x=0, y=1080, userPositioned=true, 960x540):
-            // must preserve 960x540 size while leaving hasLayerMargins=false so layer-shell uses default bottom-right!
+            // Legacy v1 file AND legacy layer-margins v2 file: preserve saved size while rejecting untagged/non-global x/y
             QString const legacyPath = tempDir.filePath(QStringLiteral("ravel/pip-legacy-v1.json"));
             QFile legacyFile(legacyPath);
             bool const wroteLegacy = legacyFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
@@ -742,10 +767,26 @@ void test_hover_overlay_and_qml_policy()
                 && legacyReader.load()
                 && legacyReader.width() == 960
                 && legacyReader.height() == 540
-                && !legacyReader.hasLayerMargins()
+                && !legacyReader.hasHyprlandGlobalPosition()
                 && legacyReader.positionSpace().isEmpty();
-            check(legacyLoaded,
-                "RAV-30 LayerShell: loading legacy v1 pip-geometry.json preserves 960x540 while rejecting untagged x/y as layer-margins");
+
+            QString const oldLayerPath = tempDir.filePath(QStringLiteral("ravel/pip-old-layer.json"));
+            QFile oldLayerFile(oldLayerPath);
+            bool const wroteOldLayer = oldLayerFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                && oldLayerFile.write("{\"version\":2,\"positionSpace\":\"layer-margins\",\"x\":100,\"y\":80,\"userPositioned\":true,\"width\":720,\"height\":405}") > 0;
+            oldLayerFile.close();
+            Ravel::PipGeometryStore oldLayerReader;
+            oldLayerReader.setGeometryPathForTesting(oldLayerPath);
+            oldLayerReader.setPersistenceEnabled(true);
+            bool const oldLayerLoaded = wroteOldLayer
+                && oldLayerReader.load()
+                && oldLayerReader.width() == 720
+                && oldLayerReader.height() == 405
+                && !oldLayerReader.hasHyprlandGlobalPosition()
+                && oldLayerReader.positionSpace().isEmpty();
+
+            check(legacyLoaded && oldLayerLoaded,
+                "RAV-30 HyprlandIPC: legacy v1 and old layer-margins files preserve saved size while clearing non-global positionSpace");
         }
     }
 
@@ -758,7 +799,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::MediaController>("Ravel.Shell", 1, 0, "MediaController");
         qmlRegisterType<Ravel::MprisService>("Ravel.Shell", 1, 0, "MprisService");
         qmlRegisterType<Ravel::PipGeometryStore>("Ravel.Shell", 1, 0, "PipGeometryStore");
-        qmlRegisterType<Ravel::PipLayerBridge>("Ravel.Shell", 1, 0, "PipLayerBridge");
+        qmlRegisterType<Ravel::HyprlandPipPlacement>("Ravel.Shell", 1, 0, "HyprlandPipPlacement");
         qmlRegisterType<Ravel::PeekGeometryStore>("Ravel.Shell", 1, 0, "PeekGeometryStore");
         qmlRegisterType<Ravel::SitePrefsStore>("Ravel.Shell", 1, 0, "SitePrefsStore");
         qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
@@ -4018,194 +4059,233 @@ void test_hover_overlay_and_qml_policy()
                                                 check(pipWin->isVisible() && pipWin->width() == targetResizeW && pipWin->height() == targetResizeH,
                                                     "RAV-30 Polish: resizing PipWindow persists and restores resized dimensions cleanly across reopen");
 
-                                                // RAV-30 LayerShell QML integration:
-                                                // (1) Offscreen falls back cleanly to xdg_toplevel (layerShellActive == false)
-                                                auto* pipLayerBridge = pipWin->findChild<Ravel::PipLayerBridge*>(QStringLiteral("pipLayerBridge"));
+                                                // RAV-30 Native xdg_toplevel + Optional Hyprland IPC QML integration:
+                                                // (1) Offscreen runs cleanly as pure xdg_toplevel (hyprlandActive == false)
+                                                auto* hyprPlacement = pipWin->findChild<Ravel::HyprlandPipPlacement*>(QStringLiteral("hyprlandPipPlacement"));
                                                 auto* pipGeomStore = root->findChild<Ravel::PipGeometryStore*>(QStringLiteral("pipGeometryStore"));
-                                                check(pipLayerBridge != nullptr && pipGeomStore != nullptr
-                                                        && !pipLayerBridge->layerShellActive()
-                                                        && !pipWin->property("layerShellActive").toBool(),
-                                                    "RAV-30 LayerShell QML: offscreen automatically falls back to xdg_toplevel (layerShellActive=false)");
+                                                check(hyprPlacement != nullptr && pipGeomStore != nullptr
+                                                        && !hyprPlacement->hyprlandActive()
+                                                        && !pipWin->property("hyprlandPlacementActive").toBool()
+                                                        && pipWin->title() == QString::fromUtf8(Ravel::HyprlandPipPlacement::kDefaultPipTitle),
+                                                    "RAV-30 HyprlandIPC QML: offscreen falls back cleanly to pure xdg_toplevel with exact PiP window title");
 
-                                                // (2) Simulated zwlr_layer_shell_v1 mode: first-time default bottom-right corner,
-                                                //     client-side drag + 8-edge resize, exact (x, y, w, h) restore across reopen,
-                                                //     monitor shrink clamping, 20 consecutive cycles, and RAVEL_DISABLE_PIP_LAYER_SHELL=1!
-                                                if (pipLayerBridge && pipGeomStore) {
+                                                // (2) Mock local Hyprland Unix IPC socket round-trip inside Main.qml + PipWindow.qml:
+                                                //     proves on-show [[BATCH]] (setfloating + pin + resize + move), simulated compositor
+                                                //     drag capture on hide -> hyprland-global v2 restore across 10 cycles, user-drag
+                                                //     cancellation of show poll, RAVEL_DISABLE_HYPRLAND_PIP_IPC=1 fallback, and
+                                                //     plain xdg-Wayland no-fake-coords!
+                                                if (hyprPlacement && pipGeomStore) {
+                                                    QTemporaryDir mockSockDir(QStringLiteral("/tmp/rav-hypr-XXXXXX"));
+                                                    QString const mockSockPath = mockSockDir.filePath(QStringLiteral("hypr.sock"));
+                                                    int const listenFd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+                                                    sockaddr_un saddr {};
+                                                    saddr.sun_family = AF_UNIX;
+                                                    QByteArray const sockPathUtf8 = mockSockPath.toLocal8Bit();
+                                                    std::memcpy(saddr.sun_path, sockPathUtf8.constData(), static_cast<size_t>(sockPathUtf8.size()) + 1);
+                                                    bool const sockReady = listenFd >= 0
+                                                        && ::bind(listenFd, reinterpret_cast<sockaddr const*>(&saddr), sizeof(saddr)) == 0
+                                                        && ::listen(listenFd, 16) == 0;
+
+                                                    std::mutex mockMtx;
+                                                    int mockClientX = 10;
+                                                    int mockClientY = 10;
+                                                    int mockClientW = 420;
+                                                    int mockClientH = 236;
+                                                    bool mockFloating = false;
+                                                    bool mockPinned = false;
+                                                    QVector<QByteArray> receivedBatches;
+                                                    std::atomic<bool> stopMock { false };
+                                                    qint64 const myPid = QCoreApplication::applicationPid();
+
+                                                    std::thread mockThread;
+                                                    if (sockReady) {
+                                                        mockThread = std::thread([&]() {
+                                                            while (!stopMock.load(std::memory_order_acquire)) {
+                                                                struct pollfd pfd {};
+                                                                pfd.fd = listenFd;
+                                                                pfd.events = POLLIN;
+                                                                if (::poll(&pfd, 1, 20) <= 0)
+                                                                    continue;
+                                                                int const cfd = ::accept(listenFd, nullptr, nullptr);
+                                                                if (cfd < 0)
+                                                                    continue;
+                                                                char reqBuf[2048];
+                                                                ssize_t const n = ::recv(cfd, reqBuf, sizeof(reqBuf) - 1, 0);
+                                                                QByteArray const req(n > 0 ? reqBuf : "", n > 0 ? static_cast<qsizetype>(n) : 0);
+                                                                QByteArray resp = QByteArrayLiteral("ok");
+                                                                if (req == "j/monitors") {
+                                                                    resp = QByteArrayLiteral(
+                                                                        "[{\"name\":\"DP-1\",\"x\":0,\"y\":1080,\"width\":3440,\"height\":1440,"
+                                                                        "\"scale\":1.0,\"transform\":0,\"reserved\":[0,0,0,0],\"focused\":true,\"disabled\":false},"
+                                                                        "{\"name\":\"DP-2\",\"x\":760,\"y\":0,\"width\":1920,\"height\":1080,"
+                                                                        "\"scale\":1.0,\"transform\":0,\"reserved\":[0,0,0,0],\"focused\":false,\"disabled\":false}]");
+                                                                } else if (req == "j/clients") {
+                                                                    std::lock_guard<std::mutex> lock(mockMtx);
+                                                                    resp = QStringLiteral(
+                                                                        "[{\"address\":\"0xbeef01\",\"mapped\":true,\"hidden\":false,"
+                                                                        "\"at\":[%1,%2],\"size\":[%3,%4],\"floating\":%5,\"pinned\":%6,"
+                                                                        "\"pid\":%7,\"title\":\"Picture-in-Picture \\u2014 Ravel\"}]")
+                                                                               .arg(mockClientX)
+                                                                               .arg(mockClientY)
+                                                                               .arg(mockClientW)
+                                                                               .arg(mockClientH)
+                                                                               .arg(mockFloating ? QStringLiteral("true") : QStringLiteral("false"))
+                                                                               .arg(mockPinned ? QStringLiteral("true") : QStringLiteral("false"))
+                                                                               .arg(myPid)
+                                                                               .toUtf8();
+                                                                } else if (req.startsWith("[[BATCH]]")) {
+                                                                    std::lock_guard<std::mutex> lock(mockMtx);
+                                                                    receivedBatches.append(req);
+                                                                    QList<QByteArray> const parts = req.mid(9).split(';');
+                                                                    for (QByteArray const& part : parts) {
+                                                                        if (part.startsWith("dispatch setfloating ")) {
+                                                                            mockFloating = true;
+                                                                        } else if (part.startsWith("dispatch pin ")) {
+                                                                            mockPinned = !mockPinned;
+                                                                        } else if (part.startsWith("dispatch resizewindowpixel exact ")) {
+                                                                            QByteArray const args = part.mid(33).split(',').first();
+                                                                            QList<QByteArray> const wh = args.split(' ');
+                                                                            if (wh.size() == 2) {
+                                                                                mockClientW = wh[0].toInt();
+                                                                                mockClientH = wh[1].toInt();
+                                                                            }
+                                                                        } else if (part.startsWith("dispatch movewindowpixel exact ")) {
+                                                                            QByteArray const args = part.mid(31).split(',').first();
+                                                                            QList<QByteArray> const xy = args.split(' ');
+                                                                            if (xy.size() == 2) {
+                                                                                mockClientX = xy[0].toInt();
+                                                                                mockClientY = xy[1].toInt();
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
+                                                                (void)::send(cfd, resp.constData(), static_cast<size_t>(resp.size()), MSG_NOSIGNAL);
+                                                                ::close(cfd);
+                                                            }
+                                                        });
+                                                    }
+
                                                     mediaCtrl->exitPip(false);
                                                     QCoreApplication::processEvents();
                                                     pipGeomStore->resetToDefaults();
-                                                    pipLayerBridge->setForceLayerShellForTesting(true, QSize(1920, 1080));
+                                                    hyprPlacement->setSimulateWaylandForTesting(true);
+                                                    hyprPlacement->setSocketPathOverrideForTesting(mockSockPath);
 
+                                                    // First open: should place at DP-1 bottom-right (3440-420-24=2996, 1080+1440-236-24=2260)
+                                                    // with floating=true and pinned=true!
                                                     mediaCtrl->enterPip(vidTab);
-                                                    QCoreApplication::processEvents();
-                                                    check(pipWin->isVisible()
-                                                            && pipLayerBridge->layerShellActive()
-                                                            && pipLayerBridge->marginLeft() == 1476
-                                                            && pipLayerBridge->marginTop() == 820
-                                                            && pipWin->width() == 420
-                                                            && pipWin->height() == 236
-                                                            && !pipGeomStore->userPositioned(),
-                                                        "RAV-30 LayerShell QML: first-time layer-shell PiP opens at clean bottom-right (1476, 820) with default 420x236");
-
-                                                    // Drag PiP via mouse events on pipSurfaceMoveArea -> exact (x, y) persists & restores,
-                                                    // each moving updateDrag immediately updates marginLeft/marginTop in the same call,
-                                                    // drag commits track each move, and commitInFlight clears cleanly on release!
-                                                    QPointF const dragStart(210.0, 118.0);
-                                                    QPointF const dragStepMid(160.0, 88.0); // dx=-50, dy=-30 -> (1426, 790)
-                                                    QPointF const dragStep1(110.0, 58.0);   // dx=-100, dy=-60 -> (1376, 760)
-                                                    int const commitsBeforeDrag = pipLayerBridge->dragCommitCountForTesting();
-                                                    QMouseEvent dp(QEvent::MouseButtonPress, dragStart, pipWin->mapToGlobal(dragStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                                    QMouseEvent dmMid(QEvent::MouseMove, dragStepMid, pipWin->mapToGlobal(dragStepMid), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-                                                    QMouseEvent dm(QEvent::MouseMove, dragStep1, pipWin->mapToGlobal(dragStep1), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-                                                    QMouseEvent dr(QEvent::MouseButtonRelease, dragStep1, pipWin->mapToGlobal(dragStep1), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                                                    QCoreApplication::sendEvent(pipWin, &dp);
-                                                    QCoreApplication::sendEvent(pipWin, &dmMid);
-                                                    bool const step1Immediate = pipLayerBridge->marginLeft() == 1426
-                                                        && pipLayerBridge->marginTop() == 790
-                                                        && pipLayerBridge->dragCommitCountForTesting() == commitsBeforeDrag + 1;
-                                                    QCoreApplication::sendEvent(pipWin, &dm);
-                                                    bool const step2Immediate = pipLayerBridge->marginLeft() == 1376
-                                                        && pipLayerBridge->marginTop() == 760
-                                                        && pipLayerBridge->dragCommitCountForTesting() == commitsBeforeDrag + 2;
-                                                    QCoreApplication::sendEvent(pipWin, &dr);
-                                                    QCoreApplication::processEvents();
-                                                    bool const draggedToExpected = step1Immediate && step2Immediate
-                                                        && !pipLayerBridge->commitInFlightForTesting()
-                                                        && pipLayerBridge->marginLeft() == 1376
-                                                        && pipLayerBridge->marginTop() == 760
-                                                        && pipGeomStore->userPositioned()
-                                                        && pipGeomStore->x() == 1376
-                                                        && pipGeomStore->y() == 760;
-
-                                                    // Resize Top-Left corner via mouse events -> updates BOTH (marginLeft, marginTop) and (w, h)!
-                                                    QPointF const tlStart(4.0, 4.0);
-                                                    QPointF const tlEnd(-76.0, -46.0); // dx=-80, dy=-50 -> (1296, 710, 500x286)
-                                                    QMouseEvent rp(QEvent::MouseButtonPress, tlStart, pipWin->mapToGlobal(tlStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                                    QMouseEvent rm(QEvent::MouseMove, tlEnd, pipWin->mapToGlobal(tlEnd), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-                                                    QMouseEvent rr(QEvent::MouseButtonRelease, tlEnd, pipWin->mapToGlobal(tlEnd), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                                                    QCoreApplication::sendEvent(pipWin, &rp);
-                                                    QCoreApplication::sendEvent(pipWin, &rm);
-                                                    QCoreApplication::sendEvent(pipWin, &rr);
-                                                    QCoreApplication::processEvents();
-                                                    bool const resizedTopLeftOk = pipLayerBridge->marginLeft() == 1296
-                                                        && pipLayerBridge->marginTop() == 710
-                                                        && pipWin->width() == 500
-                                                        && pipWin->height() == 286;
-
-                                                    // 20 consecutive hide/reopen cycles keep exact (1296, 710, 500x286) with zero drift
-                                                    bool cyclesAllExact = true;
-                                                    for (int c = 0; c < 20; ++c) {
-                                                        mediaCtrl->exitPip(false);
-                                                        QCoreApplication::processEvents();
-                                                        mediaCtrl->enterPip(vidTab);
-                                                        QCoreApplication::processEvents();
-                                                        if (!pipWin->isVisible()
-                                                            || !pipLayerBridge->layerShellActive()
-                                                            || pipLayerBridge->marginLeft() != 1296
-                                                            || pipLayerBridge->marginTop() != 710
-                                                            || pipWin->width() != 500
-                                                            || pipWin->height() != 286) {
-                                                            cyclesAllExact = false;
+                                                    QElapsedTimer waitPlace;
+                                                    waitPlace.start();
+                                                    while (!hyprPlacement->placementApplied() && waitPlace.elapsed() < 800) {
+                                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                                        QThread::msleep(10);
+                                                    }
+                                                    // Wait briefly for the dispatched [[BATCH]] thread to hit the mock socket
+                                                    waitPlace.restart();
+                                                    while (waitPlace.elapsed() < 500) {
+                                                        std::lock_guard<std::mutex> lock(mockMtx);
+                                                        if (!receivedBatches.isEmpty())
                                                             break;
-                                                        }
+                                                        QThread::msleep(10);
                                                     }
-                                                    check(draggedToExpected && resizedTopLeftOk && cyclesAllExact,
-                                                        "RAV-30 LayerShell QML: drag + top-left corner resize persist exact (x,y,w,h) across 20 consecutive hide/reopen cycles");
+                                                    bool firstOpenOk = false;
+                                                    {
+                                                        std::lock_guard<std::mutex> lock(mockMtx);
+                                                        firstOpenOk = sockReady && hyprPlacement->hyprlandActive()
+                                                            && hyprPlacement->placementApplied()
+                                                            && mockFloating && mockPinned
+                                                            && mockClientX == 2996 && mockClientY == 2260
+                                                            && mockClientW == 420 && mockClientH == 236
+                                                            && !pipGeomStore->userPositioned();
+                                                    }
+                                                    check(firstOpenOk,
+                                                        "RAV-30 HyprlandIPC QML: first open floats, pins, and places PiP at focused monitor bottom-right (2996, 2260) via [[BATCH]]");
 
-                                                    // Monitor resolution shrink clamps saved (1296, 710, 500x286) cleanly inside 1280x720
+                                                    // Simulate compositor native drag to DP-2 (900, 140) and resize to 560x316, then hide!
+                                                    {
+                                                        std::lock_guard<std::mutex> lock(mockMtx);
+                                                        mockClientX = 900;
+                                                        mockClientY = 140;
+                                                        mockClientW = 560;
+                                                        mockClientH = 316;
+                                                        receivedBatches.clear();
+                                                    }
                                                     mediaCtrl->exitPip(false);
                                                     QCoreApplication::processEvents();
-                                                    pipLayerBridge->setForceLayerShellForTesting(true, QSize(1280, 720));
-                                                    mediaCtrl->enterPip(vidTab);
-                                                    QCoreApplication::processEvents();
-                                                    check(pipLayerBridge->marginLeft() == 772
-                                                            && pipLayerBridge->marginTop() == 426
-                                                            && pipWin->width() == 500
-                                                            && pipWin->height() == 286,
-                                                        "RAV-30 LayerShell QML: reopening on a smaller monitor clamps saved (x,y) inside screen bounds");
+                                                    bool const capturedOnHide = pipGeomStore->hasHyprlandGlobalPosition()
+                                                        && pipGeomStore->userPositioned()
+                                                        && pipGeomStore->x() == 900
+                                                        && pipGeomStore->y() == 140
+                                                        && pipGeomStore->width() == 560
+                                                        && pipGeomStore->height() == 316;
 
-                                                    // RAVEL_DISABLE_PIP_LAYER_SHELL=1 cleanly forces xdg_toplevel fallback
+                                                    // Reopen: mock resets client to unpinned/tiled (10,10,420x236); HyprlandPipPlacement must
+                                                    // float + pin + restore exact (900, 140, 560x316) on DP-2!
+                                                    {
+                                                        std::lock_guard<std::mutex> lock(mockMtx);
+                                                        mockClientX = 10;
+                                                        mockClientY = 10;
+                                                        mockClientW = 420;
+                                                        mockClientH = 236;
+                                                        mockFloating = false;
+                                                        mockPinned = false;
+                                                    }
+                                                    mediaCtrl->enterPip(vidTab);
+                                                    waitPlace.restart();
+                                                    while (!hyprPlacement->placementApplied() && waitPlace.elapsed() < 800) {
+                                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                                        QThread::msleep(10);
+                                                    }
+                                                    waitPlace.restart();
+                                                    while (waitPlace.elapsed() < 500) {
+                                                        std::lock_guard<std::mutex> lock(mockMtx);
+                                                        if (!receivedBatches.isEmpty())
+                                                            break;
+                                                        QThread::msleep(10);
+                                                    }
+                                                    bool restoredOnDp2 = false;
+                                                    {
+                                                        std::lock_guard<std::mutex> lock(mockMtx);
+                                                        restoredOnDp2 = mockFloating && mockPinned
+                                                            && mockClientX == 900 && mockClientY == 140
+                                                            && mockClientW == 560 && mockClientH == 316;
+                                                    }
+                                                    check(capturedOnHide && restoredOnDp2,
+                                                        "RAV-30 HyprlandIPC QML: closing PiP captures compositor global (x,y,w,h) and reopening restores exact multi-monitor position & pin");
+
+                                                    // RAVEL_DISABLE_HYPRLAND_PIP_IPC=1 cleanly falls back to pure xdg_toplevel with zero fake coords
                                                     mediaCtrl->exitPip(false);
                                                     QCoreApplication::processEvents();
-                                                    QByteArray const prevEnv = qgetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
-                                                    qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", "1");
+                                                    pipGeomStore->resetToDefaults();
+                                                    QByteArray const prevEnv = qgetenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC");
+                                                    qputenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC", "1");
                                                     mediaCtrl->enterPip(vidTab);
                                                     QCoreApplication::processEvents();
-                                                    bool const envDisabledFallback = pipWin->isVisible() && !pipLayerBridge->layerShellActive();
+                                                    pipWin->setPosition(0, 1080);
+                                                    pipWin->setWidth(520);
+                                                    pipWin->setHeight(293);
+                                                    QCoreApplication::processEvents();
+                                                    bool const envDisabledFallback = pipWin->isVisible() && !hyprPlacement->hyprlandActive();
+                                                    mediaCtrl->exitPip(false);
+                                                    QCoreApplication::processEvents();
+                                                    bool const xdgNoFakeCoords = !pipGeomStore->userPositioned()
+                                                        && pipGeomStore->positionSpace().isEmpty()
+                                                        && pipGeomStore->width() == 520
+                                                        && pipGeomStore->height() == 293;
                                                     if (prevEnv.isNull())
-                                                        qunsetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
+                                                        qunsetenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC");
                                                     else
-                                                        qputenv("RAVEL_DISABLE_PIP_LAYER_SHELL", prevEnv);
-                                                    check(envDisabledFallback,
-                                                        "RAV-30 LayerShell QML: RAVEL_DISABLE_PIP_LAYER_SHELL=1 cleanly falls back to xdg_toplevel");
+                                                        qputenv("RAVEL_DISABLE_HYPRLAND_PIP_IPC", prevEnv);
+                                                    check(envDisabledFallback && xdgNoFakeCoords,
+                                                        "RAV-30 HyprlandIPC QML: RAVEL_DISABLE_HYPRLAND_PIP_IPC=1 falls back to pure xdg_toplevel with zero fake coords");
 
-                                                    // Must-Fix 1(c)(1): loading a legacy v1 file {x:0, y:1080, userPositioned:true, width:960, height:540}
-                                                    // keeps 960x540 and opens at clean default bottom-right (936, 516) in layer-shell mode!
-                                                    {
-                                                        mediaCtrl->exitPip(false);
-                                                        QCoreApplication::processEvents();
-                                                        QTemporaryDir legacyDir;
-                                                        QString const legacyFilePath = legacyDir.filePath(QStringLiteral("pip-geometry.json"));
-                                                        QFile lf(legacyFilePath);
-                                                        if (lf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-                                                            lf.write("{\"version\":1,\"x\":0,\"y\":1080,\"userPositioned\":true,\"width\":960,\"height\":540}");
-                                                            lf.close();
-                                                        }
-                                                        pipGeomStore->setGeometryPathForTesting(legacyFilePath);
-                                                        pipGeomStore->load();
-                                                        pipLayerBridge->setForceLayerShellForTesting(true, QSize(1920, 1080));
-                                                        mediaCtrl->enterPip(vidTab);
-                                                        QCoreApplication::processEvents();
-                                                        bool const legacyOpenedClean = pipWin->isVisible()
-                                                            && pipLayerBridge->layerShellActive()
-                                                            && pipWin->width() == 960
-                                                            && pipWin->height() == 540
-                                                            && pipLayerBridge->marginLeft() == 936
-                                                            && pipLayerBridge->marginTop() == 516
-                                                            && !pipGeomStore->hasLayerMargins();
-                                                        // Also verify syncWindowSize re-clamp does NOT falsely mark userPositioned / layer-margins!
-                                                        pipLayerBridge->syncWindowSize(980, 550);
-                                                        QCoreApplication::processEvents();
-                                                        mediaCtrl->exitPip(false);
-                                                        QCoreApplication::processEvents();
-                                                        bool const syncDidNotSetUserPos = !pipGeomStore->hasLayerMargins()
-                                                            && pipGeomStore->width() == 980
-                                                            && pipGeomStore->height() == 550;
-                                                        pipGeomStore->setGeometryPathForTesting(QString());
-                                                        check(legacyOpenedClean && syncDidNotSetUserPos,
-                                                            "RAV-30 LayerShell QML: legacy v1 {x:0,y:1080,960x540} opens at default bottom-right (936,516) and syncWindowSize does not set userPositioned");
-                                                    }
-
-                                                    // Must-Fix 1(c)(2): pressing/resizing a handle in xdg-Wayland mode (even with non-zero monitor origin y=1080)
-                                                    // keeps userPositioned == false while persisting resized dimensions cleanly!
-                                                    {
-                                                        pipLayerBridge->setForceLayerShellForTesting(false);
-                                                        pipLayerBridge->setSimulateWaylandForTesting(true);
-                                                        pipGeomStore->resetToDefaults();
-                                                        mediaCtrl->enterPip(vidTab);
-                                                        QCoreApplication::processEvents();
-                                                        // Simulate QtWayland reporting DP-1 monitor origin (0, 1080)
-                                                        pipWin->setPosition(0, 1080);
-                                                        QCoreApplication::processEvents();
-                                                        // Press a resize handle & change size in xdg-Wayland fallback mode
-                                                        QPointF const brHandle(pipWin->width() - 4.0, pipWin->height() - 4.0);
-                                                        QMouseEvent hp(QEvent::MouseButtonPress, brHandle, pipWin->mapToGlobal(brHandle), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                                                        QMouseEvent hr(QEvent::MouseButtonRelease, brHandle, pipWin->mapToGlobal(brHandle), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                                                        QCoreApplication::sendEvent(pipWin, &hp);
-                                                        QCoreApplication::sendEvent(pipWin, &hr);
-                                                        pipWin->setWidth(520);
-                                                        pipWin->setHeight(293);
-                                                        QCoreApplication::processEvents();
-                                                        mediaCtrl->exitPip(false);
-                                                        QCoreApplication::processEvents();
-                                                        check(!pipLayerBridge->layerShellActive()
-                                                                && !pipGeomStore->userPositioned()
-                                                                && pipGeomStore->positionSpace().isEmpty()
-                                                                && pipGeomStore->width() == 520
-                                                                && pipGeomStore->height() == 293,
-                                                            "RAV-30 LayerShell QML: pressing/resizing a handle in xdg-Wayland mode keeps userPositioned=false");
-                                                        pipLayerBridge->setSimulateWaylandForTesting(false);
-                                                    }
+                                                    hyprPlacement->setSocketPathOverrideForTesting(QString());
+                                                    hyprPlacement->setSimulateWaylandForTesting(false);
+                                                    stopMock.store(true, std::memory_order_release);
+                                                    if (mockThread.joinable())
+                                                        mockThread.join();
+                                                    if (listenFd >= 0)
+                                                        ::close(listenFd);
 
                                                     // Smooth PiP Enter/Exit transition test under motion.mode = "full":
                                                     // Enter starts at (opacity=0, scale=0.94) and animates smoothly to (1.0, 1.0);
@@ -4254,8 +4334,23 @@ void test_hover_overlay_and_qml_policy()
                                                         QCoreApplication::processEvents();
                                                     }
 
+                                                    // Verify resize handles have clean clearance (zero overlap with Back to Tab, x, or Mute)
+                                                    {
+                                                        auto* trCorner = pipWin->findChild<QQuickItem*>(QStringLiteral("pipResizeTopRightCorner"));
+                                                        auto* tlCorner = pipWin->findChild<QQuickItem*>(QStringLiteral("pipResizeTopLeftCorner"));
+                                                        auto* brCorner = pipWin->findChild<QQuickItem*>(QStringLiteral("pipResizeBottomRightCorner"));
+                                                        auto* closeBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipCloseButton"));
+                                                        auto* backBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipBackToTabButton"));
+                                                        auto* muteBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipMuteButton"));
+                                                        bool const clearanceOk = trCorner && tlCorner && brCorner && closeBtn && backBtn && muteBtn
+                                                            && !tlCorner->mapRectToScene(tlCorner->boundingRect()).intersects(backBtn->mapRectToScene(backBtn->boundingRect()))
+                                                            && !trCorner->mapRectToScene(trCorner->boundingRect()).intersects(closeBtn->mapRectToScene(closeBtn->boundingRect()))
+                                                            && !brCorner->mapRectToScene(brCorner->boundingRect()).intersects(muteBtn->mapRectToScene(muteBtn->boundingRect()));
+                                                        check(clearanceOk,
+                                                            "RAV-30: PipWindow corner resize handles keep zero overlap with Back to Tab, Close, and Mute buttons");
+                                                    }
+
                                                     // Clean up test override and restore default PiP state for remaining tests
-                                                    pipLayerBridge->setForceLayerShellForTesting(false);
                                                     pipGeomStore->resetToDefaults();
                                                     mediaCtrl->enterPip(vidTab);
                                                     QCoreApplication::processEvents();

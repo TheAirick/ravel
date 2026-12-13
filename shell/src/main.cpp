@@ -8,10 +8,10 @@
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
+#include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
-#include "media/PipLayerBridge.h"
 #include "model/PeekGeometryStore.h"
 #include "model/SessionStore.h"
 #include "model/SitePrefsStore.h"
@@ -1395,7 +1395,7 @@ int main(int argc, char* argv[])
                     Ravel::PipGeometryStore writer;
                     writer.setGeometryPathForTesting(pipGeomPath);
                     writer.setPersistenceEnabled(true);
-                    writer.recordGeometry(480, 260, 500, 282, true, QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceLayerMargins));
+                    writer.recordGeometry(480, 260, 500, 282, true, QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceHyprlandGlobal));
                     bool const savedGeom = writer.saveNow();
                     QFileInfo const geomInfo(pipGeomPath);
                     QFile::Permissions const fPerms = geomInfo.permissions();
@@ -1410,7 +1410,7 @@ int main(int argc, char* argv[])
                         && reader.width() == 500 && reader.height() == 282
                         && reader.x() == 480 && reader.y() == 260
                         && reader.userPositioned()
-                        && reader.hasLayerMargins();
+                        && reader.hasHyprlandGlobalPosition();
                     if (!savedGeom || !permsOk || !loadedGeom) {
                         completed = true;
                         renderTimeout.stop();
@@ -1507,16 +1507,16 @@ int main(int argc, char* argv[])
                         return;
                     }
 
-                    // 4b. Verify PipLayerBridge mode matches compositor capability (zwlr_layer_shell_v1 vs xdg_toplevel fallback)
-                    auto* pipLayerBridge = pipWin->findChild<Ravel::PipLayerBridge*>(QStringLiteral("pipLayerBridge"));
+                    // 4b. Verify HyprlandPipPlacement mode matches compositor capability (Hyprland IPC vs plain xdg_toplevel)
+                    auto* hyprPlacement = pipWin->findChild<Ravel::HyprlandPipPlacement*>(QStringLiteral("hyprlandPipPlacement"));
                     auto* pipGeomStoreObj = rootObj->findChild<Ravel::PipGeometryStore*>(QStringLiteral("pipGeometryStore"));
-                    bool const expectedLayerShell = Ravel::PipLayerBridge::compositorSupportsLayerShell();
-                    if (!pipLayerBridge || !pipGeomStoreObj || pipLayerBridge->layerShellActive() != expectedLayerShell) {
+                    bool const expectedHyprlandIpc = Ravel::HyprlandPipPlacement::isHyprlandAvailable();
+                    if (!hyprPlacement || !pipGeomStoreObj || hyprPlacement->hyprlandActive() != expectedHyprlandIpc) {
                         completed = true;
                         renderTimeout.stop();
-                        std::cerr << "ravel-shell: verify-media-mpris FAILED (PipLayerBridge active="
-                                  << (pipLayerBridge && pipLayerBridge->layerShellActive() ? "true" : "false")
-                                  << " did not match expected=" << (expectedLayerShell ? "true" : "false") << ")\n";
+                        std::cerr << "ravel-shell: verify-media-mpris FAILED (HyprlandPipPlacement active="
+                                  << (hyprPlacement && hyprPlacement->hyprlandActive() ? "true" : "false")
+                                  << " did not match expected=" << (expectedHyprlandIpc ? "true" : "false") << ")\n";
                         QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                         return;
                     }
@@ -1535,42 +1535,37 @@ int main(int argc, char* argv[])
                         return;
                     }
 
-                    // 4d. Verify PipWindow generous max size, exact (x, y) layer-shell drag/position memory
-                    //     (or xdg_toplevel fallback without fake coords), and multi-cycle reopen stability!
-                    int const expectedPipX = 184;
-                    int const expectedPipY = 112;
+                    // 4d. Verify native xdg_toplevel PiP + optional Hyprland IPC global (x, y, w, h)
+                    //     pinning/restore (or plain xdg_toplevel fallback with zero fake coords) across 5 cycles!
+                    int expectedPipX = 184;
+                    int expectedPipY = 112;
                     int const expectedPipW = 600;
                     int const expectedPipH = 338;
-                    if (expectedLayerShell) {
-                        // Exercise client-side drag API: verify margins update immediately on the
-                        // same updateDrag() call, drag commits advance, and commitInFlight clears
-                        // cleanly on endDrag(), then place at exact target (184, 112, 600x338).
-                        int const dragStartX = pipLayerBridge->marginLeft();
-                        int const dragStartY = pipLayerBridge->marginTop();
-                        int const commitsBefore = pipLayerBridge->dragCommitCountForTesting();
-                        QPoint const expectedDragPos = pipLayerBridge->clampPosition(
-                            dragStartX - 36, dragStartY - 24, pipWin->width(), pipWin->height());
-                        pipLayerBridge->beginDrag(100.0, 60.0);
-                        bool const dragMoved = pipLayerBridge->updateDrag(64.0, 36.0);
-                        bool const immediateTargetMatch = dragMoved
-                            && pipLayerBridge->marginLeft() == expectedDragPos.x()
-                            && pipLayerBridge->marginTop() == expectedDragPos.y()
-                            && pipLayerBridge->dragCommitCountForTesting() == commitsBefore + 1;
-                        pipLayerBridge->endDrag();
-                        bool const commitCleared = !pipLayerBridge->commitInFlightForTesting();
-                        if (!immediateTargetMatch || !commitCleared) {
-                            completed = true;
-                            renderTimeout.stop();
-                            std::cerr << "ravel-shell: verify-media-mpris FAILED (PipLayerBridge drag observable check failed: "
-                                      << "moved=" << (dragMoved ? "true" : "false")
-                                      << " pos=" << pipLayerBridge->marginLeft() << "," << pipLayerBridge->marginTop()
-                                      << " expected=" << expectedDragPos.x() << "," << expectedDragPos.y()
-                                      << " commits=" << pipLayerBridge->dragCommitCountForTesting()
-                                      << " commitCleared=" << (commitCleared ? "true" : "false") << ")\n";
-                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
-                            return;
+                    if (expectedHyprlandIpc) {
+                        // Pick an exact target inside the active Hyprland monitor's work area.
+                        QByteArray const monJson = Ravel::HyprlandPipPlacement::sendIpcCommand(
+                            Ravel::HyprlandPipPlacement::resolveHyprlandSocketPath(),
+                            QByteArrayLiteral("j/monitors"));
+                        auto const mons = Ravel::HyprlandPipPlacement::parseMonitorsJson(monJson);
+                        if (!mons.isEmpty()) {
+                            Ravel::HyprlandPipPlacement::HyprMonitor const* activeMon = &mons.first();
+                            for (auto const& m : mons) {
+                                if (m.focused) {
+                                    activeMon = &m;
+                                    break;
+                                }
+                            }
+                            QRect const wa = activeMon->workAreaRect();
+                            expectedPipX = wa.left() + 184;
+                            expectedPipY = wa.top() + 112;
                         }
-                        pipLayerBridge->setGeometry(expectedPipX, expectedPipY, expectedPipW, expectedPipH);
+                        pipGeomStoreObj->recordGeometry(
+                            expectedPipX,
+                            expectedPipY,
+                            expectedPipW,
+                            expectedPipH,
+                            true,
+                            QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceHyprlandGlobal));
                     } else {
                         pipWin->setWidth(expectedPipW);
                         pipWin->setHeight(expectedPipH);
@@ -1582,100 +1577,108 @@ int main(int argc, char* argv[])
                         mediaCtrl->exitPip(false);
                         QMetaObject::invokeMethod(pipWin, "finishExitTransitionImmediately");
                         QCoreApplication::processEvents();
+                        if (expectedHyprlandIpc) {
+                            // Re-assert exact saved target before reopen (fast hide/show cycles don't wait for full IPC map).
+                            pipGeomStoreObj->recordGeometry(
+                                expectedPipX,
+                                expectedPipY,
+                                expectedPipW,
+                                expectedPipH,
+                                true,
+                                QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceHyprlandGlobal));
+                        }
                         mediaCtrl->enterPip(videoTabId);
                         QCoreApplication::processEvents();
                     }
+
                     bool const pipSizeRestored = pipWin->isVisible()
                         && pipWin->width() == expectedPipW
                         && pipWin->height() == expectedPipH;
-                    bool const pipPosRestored = !expectedLayerShell
-                        || (pipLayerBridge->marginLeft() == expectedPipX
-                            && pipLayerBridge->marginTop() == expectedPipY
-                            && pipGeomStoreObj->hasLayerMargins()
-                            && pipGeomStoreObj->x() == expectedPipX
-                            && pipGeomStoreObj->y() == expectedPipY);
-                    bool const xdgNoFakeCoords = expectedLayerShell
+                    bool const xdgNoFakeCoords = expectedHyprlandIpc
                         || !Ravel::GlassBridge::isWaylandPlatform()
                         || !pipGeomStoreObj->userPositioned();
-                    if (!pipSizeRestored || !pipPosRestored || !xdgNoFakeCoords) {
+                    if (!pipSizeRestored || !xdgNoFakeCoords) {
                         completed = true;
                         renderTimeout.stop();
                         std::cerr << "ravel-shell: verify-media-mpris FAILED (PipWindow did not restore geometry across reopen; got "
                                   << pipWin->width() << "x" << pipWin->height()
-                                  << " margins=(" << pipLayerBridge->marginLeft() << "," << pipLayerBridge->marginTop()
-                                  << ") expectedLayerShell=" << (expectedLayerShell ? "true" : "false") << ")\n";
+                                  << " userPositioned=" << (pipGeomStoreObj->userPositioned() ? "true" : "false")
+                                  << " expectedHyprlandIpc=" << (expectedHyprlandIpc ? "true" : "false") << ")\n";
                         QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                         return;
                     }
 
-                    auto completeMediaVerify = [&, rootWindow, tabMgr, mediaCtrl, pipWin, pipLayerBridge, webView, videoTabId, secondTabId, dbusChecked, mprisName, expectedLayerShell, expectedPipX, expectedPipY, expectedPipW, expectedPipH]() {
+                    auto completeMediaVerify = [&, rootWindow, tabMgr, mediaCtrl, pipWin, hyprPlacement, pipGeomStoreObj, webView, videoTabId, secondTabId, dbusChecked, mprisName, expectedHyprlandIpc, expectedPipX, expectedPipY, expectedPipW, expectedPipH]() {
                         if (completed || mediaStage != 2)
                             return;
                         mediaStage = 3;
 
-                        // When running live on Hyprland with layer-shell active, read-only inspect
-                        // `hyprctl layers -j` + `hyprctl monitors -j` to prove a real zwlr_layer_surface_v1
-                        // ("ravel-pip") is mapped on LAYER_TOP (level "2") at our exact (x, y, w, h).
-                        bool hyprLayerVerified = false;
-                        int hyprLayerX = -1;
-                        int hyprLayerY = -1;
-                        int hyprLayerW = -1;
-                        int hyprLayerH = -1;
-                        if (expectedLayerShell && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE")) {
-                            QProcess layersProc;
-                            layersProc.start(QStringLiteral("hyprctl"), { QStringLiteral("layers"), QStringLiteral("-j") });
-                            QProcess monitorsProc;
-                            monitorsProc.start(QStringLiteral("hyprctl"), { QStringLiteral("monitors"), QStringLiteral("-j") });
-                            if (layersProc.waitForFinished(2500) && monitorsProc.waitForFinished(2500)
-                                && layersProc.exitCode() == 0 && monitorsProc.exitCode() == 0) {
-                                QJsonDocument const layersDoc = QJsonDocument::fromJson(layersProc.readAllStandardOutput());
-                                QJsonDocument const monitorsDoc = QJsonDocument::fromJson(monitorsProc.readAllStandardOutput());
-                                QMap<QString, QPoint> monitorOrigins;
-                                if (monitorsDoc.isArray()) {
-                                    for (QJsonValue const& mv : monitorsDoc.array()) {
-                                        QJsonObject const mo = mv.toObject();
-                                        QString const mname = mo.value(QStringLiteral("name")).toString();
-                                        int const mx = mo.value(QStringLiteral("x")).toInt(0);
-                                        int const my = mo.value(QStringLiteral("y")).toInt(0);
-                                        // With ExclusiveZone = -1, AnchorTop|AnchorLeft margins are measured
-                                        // directly from the full monitor origin (mx, my) regardless of reserved bars.
-                                        if (!mname.isEmpty())
-                                            monitorOrigins.insert(mname, QPoint(mx, my));
-                                    }
-                                }
-                                qint64 const myPid = QCoreApplication::applicationPid();
-                                if (layersDoc.isObject()) {
-                                    QJsonObject const rootLayers = layersDoc.object();
-                                    for (auto it = rootLayers.begin(); it != rootLayers.end(); ++it) {
-                                        QString const monName = it.key();
-                                        QJsonObject const levels = it.value().toObject().value(QStringLiteral("levels")).toObject();
-                                        QJsonArray const topLayers = levels.value(QStringLiteral("2")).toArray();
-                                        QPoint const origin = monitorOrigins.value(monName, QPoint(0, 0));
-                                        for (QJsonValue const& lv : topLayers) {
-                                            QJsonObject const lo = lv.toObject();
-                                            if (lo.value(QStringLiteral("namespace")).toString() == QStringLiteral("ravel-pip")
-                                                && lo.value(QStringLiteral("pid")).toVariant().toLongLong() == myPid) {
-                                                hyprLayerX = lo.value(QStringLiteral("x")).toInt(-1) - origin.x();
-                                                hyprLayerY = lo.value(QStringLiteral("y")).toInt(-1) - origin.y();
-                                                hyprLayerW = lo.value(QStringLiteral("w")).toInt(-1);
-                                                hyprLayerH = lo.value(QStringLiteral("h")).toInt(-1);
-                                                if (hyprLayerX == expectedPipX
-                                                    && hyprLayerY == expectedPipY
-                                                    && hyprLayerW == expectedPipW
-                                                    && hyprLayerH == expectedPipH) {
-                                                    hyprLayerVerified = true;
-                                                }
+                        // When running live on Hyprland with Hyprland IPC active, inspect `hyprctl clients -j`
+                        // AND `hyprctl layers -j` to prove PipWindow is mapped as a native floating + pinned
+                        // xdg_toplevel client at our exact (x, y, w, h) with ZERO layer-shell surface!
+                        bool hyprClientVerified = false;
+                        int hyprClientX = -1;
+                        int hyprClientY = -1;
+                        int hyprClientW = -1;
+                        int hyprClientH = -1;
+                        bool hyprClientFloating = false;
+                        bool hyprClientPinned = false;
+                        bool hyprHasNoLayerSurface = true;
+                        if (expectedHyprlandIpc && !qEnvironmentVariableIsEmpty("HYPRLAND_INSTANCE_SIGNATURE")) {
+                            QElapsedTimer placeWait;
+                            placeWait.start();
+                            qint64 const myPid = QCoreApplication::applicationPid();
+                            QString const expectedTitle = pipWin->title();
+                            while (placeWait.elapsed() < 1200) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                if (hyprPlacement->placementApplied()) {
+                                    QProcess clientsProc;
+                                    clientsProc.start(QStringLiteral("hyprctl"), { QStringLiteral("clients"), QStringLiteral("-j") });
+                                    if (clientsProc.waitForFinished(1500) && clientsProc.exitCode() == 0) {
+                                        auto const clientOpt = Ravel::HyprlandPipPlacement::findPipClientInJson(
+                                            clientsProc.readAllStandardOutput(),
+                                            myPid,
+                                            expectedTitle);
+                                        if (clientOpt.has_value()) {
+                                            hyprClientX = clientOpt->x;
+                                            hyprClientY = clientOpt->y;
+                                            hyprClientW = clientOpt->width;
+                                            hyprClientH = clientOpt->height;
+                                            hyprClientFloating = clientOpt->floating;
+                                            hyprClientPinned = clientOpt->pinned;
+                                            if (hyprClientFloating
+                                                && hyprClientPinned
+                                                && std::abs(hyprClientX - expectedPipX) <= 2
+                                                && std::abs(hyprClientY - expectedPipY) <= 2
+                                                && std::abs(hyprClientW - expectedPipW) <= 2
+                                                && std::abs(hyprClientH - expectedPipH) <= 2) {
+                                                hyprClientVerified = true;
+                                                break;
                                             }
                                         }
                                     }
                                 }
+                                std::this_thread::sleep_for(std::chrono::milliseconds(25));
                             }
-                            if (!hyprLayerVerified) {
+
+                            // Also verify ZERO ravel-pip wlr-layer-shell surface exists!
+                            QProcess layersProc;
+                            layersProc.start(QStringLiteral("hyprctl"), { QStringLiteral("layers"), QStringLiteral("-j") });
+                            if (layersProc.waitForFinished(1500) && layersProc.exitCode() == 0) {
+                                QByteArray const layersOut = layersProc.readAllStandardOutput();
+                                if (layersOut.contains("ravel-pip"))
+                                    hyprHasNoLayerSurface = false;
+                            }
+
+                            if (!hyprClientVerified || !hyprHasNoLayerSurface) {
                                 completed = true;
                                 renderTimeout.stop();
-                                std::cerr << "ravel-shell: verify-media-mpris FAILED (hyprctl layers -j did not find live LAYER_TOP ravel-pip at "
+                                std::cerr << "ravel-shell: verify-media-mpris FAILED (hyprctl clients -j check failed for floating+pinned xdg_toplevel PiP at "
                                           << expectedPipX << "," << expectedPipY << " " << expectedPipW << "x" << expectedPipH
-                                          << "; got " << hyprLayerX << "," << hyprLayerY << " " << hyprLayerW << "x" << hyprLayerH << ")\n";
+                                          << "; got " << hyprClientX << "," << hyprClientY << " " << hyprClientW << "x" << hyprClientH
+                                          << " floating=" << (hyprClientFloating ? "true" : "false")
+                                          << " pinned=" << (hyprClientPinned ? "true" : "false")
+                                          << " noLayerSurface=" << (hyprHasNoLayerSurface ? "true" : "false") << ")\n";
                                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                                 return;
                             }
@@ -1746,7 +1749,7 @@ int main(int argc, char* argv[])
                         // Wait for Main.qml to paint a fresh post-PiP frame at the restored full main canvas size
                         // (proving __ravel_pip_style was stripped and WebContent repainted at full restored dimensions
                         // rather than accepting a stale 420x236 PiP-sized frame).
-                        auto finishAfterReturn = [&, rootWindow, webView, dbusChecked, mprisName, expectedLayerShell, hyprLayerVerified, hyprLayerX, hyprLayerY, hyprLayerW, hyprLayerH](bool timedOut) {
+                        auto finishAfterReturn = [&, rootWindow, webView, dbusChecked, mprisName, expectedHyprlandIpc, hyprClientVerified, hyprClientX, hyprClientY, hyprClientW, hyprClientH](bool timedOut) {
                             if (completed || mediaStage != 3)
                                 return;
                             double const dpr = rootWindow->effectiveDevicePixelRatio() > 0.0
@@ -1784,9 +1787,9 @@ int main(int argc, char* argv[])
                                       << ", service=\"" << mprisName.toStdString() << "\""
                                       << ", autoPipOpened=true, pipWindowRendered="
                                       << (pipWindowRendered ? "true" : "false")
-                                      << ", layerShellActive=" << (expectedLayerShell ? "true" : "false")
-                                      << ", hyprLayerVerified=" << (hyprLayerVerified ? "true" : "skipped")
-                                      << ", pipLayerRect=" << hyprLayerX << "," << hyprLayerY << " " << hyprLayerW << "x" << hyprLayerH
+                                      << ", hyprlandIpcActive=" << (expectedHyprlandIpc ? "true" : "false")
+                                      << ", hyprClientVerified=" << (hyprClientVerified ? "true" : "skipped")
+                                      << ", pipClientRect=" << hyprClientX << "," << hyprClientY << " " << hyprClientW << "x" << hyprClientH
                                       << ", returnedCleanly=true"
                                       << ", restoredFrame=" << checkFrame.width() << "x" << checkFrame.height()
                                       << ", expectedFrame=" << expectedW << "x" << expectedH

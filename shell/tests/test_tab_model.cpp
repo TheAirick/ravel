@@ -2528,6 +2528,141 @@ void test_media_controller_mpris_and_pip_geometry()
             "RAV-30: [media] mini_player = false hides Mini Media Player card");
     }
 
+    // 2b. RAV-30: First-switch Essential tab Auto-PiP deferred-confirm probe & race cancellation
+    {
+        Ravel::RavelConfig cfg(false);
+        cfg.setMediaAutoPip(true);
+        Ravel::TabManager tabMgr;
+        tabMgr.setConfigForTesting(&cfg);
+
+        int const essentialYt = tabMgr.createTab(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), true);
+        tabMgr.setTabEssential(essentialYt, true);
+        int const essentialMusic = tabMgr.createTab(QStringLiteral("https://music.example.com/radio"), false);
+        tabMgr.setTabEssential(essentialMusic, true);
+        int const todayDocs = tabMgr.createTab(QStringLiteral("https://docs.example.com/guide"), false);
+        tabMgr.activateTab(essentialYt);
+
+        struct PendingProbe {
+            int tabId { -1 };
+            quint64 seq { 0 };
+            std::function<void(QString const&)> cb;
+        };
+        QVector<PendingProbe> pendingProbes;
+
+        Ravel::MediaController media;
+        media.setConfigForTesting(&cfg);
+        media.setTabManager(&tabMgr);
+        media.setProbeTransportForTesting([&pendingProbes](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+            pendingProbes.append(PendingProbe { tabId, seq, std::move(cb) });
+        });
+
+        auto makeProbeJson = [](quint64 seq, bool found, bool playing, bool hasVideo, QString const& title) {
+            QJsonObject obj;
+            obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(seq));
+            obj.insert(QStringLiteral("found"), found);
+            obj.insert(QStringLiteral("isPlaying"), playing);
+            obj.insert(QStringLiteral("isMuted"), false);
+            obj.insert(QStringLiteral("volume"), 1.0);
+            obj.insert(QStringLiteral("positionSec"), 12.0);
+            obj.insert(QStringLiteral("durationSec"), 240.0);
+            obj.insert(QStringLiteral("isLiveStream"), false);
+            obj.insert(QStringLiteral("hasVideo"), hasVideo);
+            obj.insert(QStringLiteral("canSeek"), true);
+            obj.insert(QStringLiteral("videoWidth"), hasVideo ? 1280 : 0);
+            obj.insert(QStringLiteral("videoHeight"), hasVideo ? 720 : 0);
+            obj.insert(QStringLiteral("title"), title);
+            obj.insert(QStringLiteral("artist"), QStringLiteral("Essential Channel"));
+            return QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+        };
+
+        // (a) Audio starts on Essential YouTube tab -> urgent probe fires immediately ->
+        //     user switches away BEFORE that first probe returns -> probe confirms video ->
+        //     Auto-PiP opens on the VERY FIRST switch!
+        media.simulateAudioPlayStateForTesting(essentialYt, true);
+        bool const urgentProbeFired = pendingProbes.size() == 1 && pendingProbes.first().tabId == essentialYt;
+        tabMgr.activateTab(todayDocs);
+        bool const armedOnFirstSwitch = !media.pipActive()
+            && media.hasPendingAutoPipForTesting()
+            && media.pendingAutoPipTabIdForTesting() == essentialYt;
+        // Complete the first in-flight probe with confirmed playing video:
+        auto firstProbe = pendingProbes.takeFirst();
+        firstProbe.cb(makeProbeJson(firstProbe.seq, true, true, true, QStringLiteral("Essential YT Video")));
+        check(urgentProbeFired && armedOnFirstSwitch
+                && media.pipActive()
+                && media.pipTabId() == essentialYt
+                && !media.hasPendingAutoPipForTesting()
+                && media.pipTitle() == QStringLiteral("Essential YT Video"),
+            "RAV-30: switching away from playing Essential YouTube tab before first probe returns triggers Auto-PiP on the VERY FIRST switch");
+
+        // (b) Race guard: user switches BACK to Essential YouTube tab before deferred probe returns ->
+        //     when the probe arrives, Auto-PiP MUST NOT open!
+        media.exitPip(false);
+        media.clearMediaStateForTesting();
+        pendingProbes.clear();
+        tabMgr.activateTab(essentialYt);
+        media.simulateAudioPlayStateForTesting(essentialYt, true);
+        tabMgr.activateTab(todayDocs);
+        bool const armedBeforeReturn = media.hasPendingAutoPipForTesting()
+            && media.pendingAutoPipTabIdForTesting() == essentialYt;
+        // User immediately switches BACK before probe returns:
+        tabMgr.activateTab(essentialYt);
+        bool const cancelledOnReturn = !media.hasPendingAutoPipForTesting();
+        while (!pendingProbes.isEmpty()) {
+            auto p = pendingProbes.takeFirst();
+            p.cb(makeProbeJson(p.seq, true, true, true, QStringLiteral("Essential YT Video")));
+        }
+        check(armedBeforeReturn && cancelledOnReturn && !media.pipActive(),
+            "RAV-30: switching back to Essential tab before deferred probe completes cancels Auto-PiP cleanly");
+
+        // (c) Race guard: stale probe returns found=false while urgent reprobe was queued on leave ->
+        //     follow-up probe immediately runs and confirms video -> Auto-PiP pops on first switch!
+        media.clearMediaStateForTesting();
+        pendingProbes.clear();
+        tabMgr.activateTab(essentialYt);
+        media.simulateAudioPlayStateForTesting(essentialYt, true);
+        tabMgr.activateTab(todayDocs);
+        auto staleProbe = pendingProbes.takeFirst();
+        staleProbe.cb(makeProbeJson(staleProbe.seq, false, false, false, QString()));
+        bool const followUpQueued = pendingProbes.size() == 1
+            && pendingProbes.first().tabId == essentialYt
+            && media.hasPendingAutoPipForTesting();
+        auto followUp = pendingProbes.takeFirst();
+        followUp.cb(makeProbeJson(followUp.seq, true, true, true, QStringLiteral("Essential YT Retry")));
+        check(followUpQueued && media.pipActive() && media.pipTabId() == essentialYt,
+            "RAV-30: stale pre-video probe followed by urgent leave reprobe still opens Essential Auto-PiP on first switch");
+
+        // (d) Audio-only Essential tab (no video) must NOT open Auto-PiP when deferred probe completes
+        media.exitPip(false);
+        media.clearMediaStateForTesting();
+        pendingProbes.clear();
+        tabMgr.activateTab(essentialMusic);
+        media.simulateAudioPlayStateForTesting(essentialMusic, true);
+        tabMgr.activateTab(todayDocs);
+        while (!pendingProbes.isEmpty()) {
+            auto p = pendingProbes.takeFirst();
+            p.cb(makeProbeJson(p.seq, true, true, false, QStringLiteral("Radio Stream")));
+        }
+        check(!media.pipActive() && !media.hasPendingAutoPipForTesting() && media.hasMedia(),
+            "RAV-30: audio-only Essential tab does not trigger Auto-PiP when deferred probe returns hasVideo=false");
+
+        // (e) Unloading Essential tab before deferred probe returns cancels Auto-PiP cleanly
+        media.clearMediaStateForTesting();
+        pendingProbes.clear();
+        tabMgr.activateTab(essentialYt);
+        media.simulateAudioPlayStateForTesting(essentialYt, true);
+        tabMgr.activateTab(todayDocs);
+        tabMgr.unloadTab(essentialYt);
+        bool const cancelledOnUnload = !media.hasPendingAutoPipForTesting();
+        while (!pendingProbes.isEmpty()) {
+            auto p = pendingProbes.takeFirst();
+            p.cb(makeProbeJson(p.seq, true, true, true, QStringLiteral("Unloaded YT")));
+        }
+        check(cancelledOnUnload && !media.pipActive(),
+            "RAV-30: unloading Essential tab before deferred probe completes cancels Auto-PiP cleanly");
+
+        media.setProbeTransportForTesting({});
+    }
+
     // 3. MprisService: metadata/status contract, two-way commands, kill switches, and live session D-Bus probe
     {
         Ravel::RavelConfig cfg(false);
