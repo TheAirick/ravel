@@ -345,6 +345,12 @@ qt_add_qml_module(ravel-shell
         src/engine/RavelWebViewItem.cpp
         src/engine/WindowPointerTracker.h
         src/engine/WindowPointerTracker.cpp
+        src/lifecycle/CgroupFreezer.h
+        src/lifecycle/CgroupFreezer.cpp
+        src/lifecycle/DiscardSnapshot.h
+        src/lifecycle/DiscardSnapshot.cpp
+        src/lifecycle/PsiMemoryMonitor.h
+        src/lifecycle/PsiMemoryMonitor.cpp
         src/media/HyprlandPipPlacement.h
         src/media/HyprlandPipPlacement.cpp
         src/media/MediaController.h
@@ -436,6 +442,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
@@ -564,6 +571,12 @@ add_executable(ravel-presentation-tests
     src/engine/WindowPointerTracker.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
+    src/lifecycle/CgroupFreezer.h
+    src/lifecycle/CgroupFreezer.cpp
+    src/lifecycle/DiscardSnapshot.h
+    src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/PsiMemoryMonitor.h
+    src/lifecycle/PsiMemoryMonitor.cpp
     src/media/HyprlandPipPlacement.h
     src/media/HyprlandPipPlacement.cpp
     src/media/MediaController.h
@@ -597,6 +610,7 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
@@ -704,6 +718,12 @@ add_executable(ravel-tabmodel-tests
     src/engine/WindowPointerTracker.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
+    src/lifecycle/CgroupFreezer.h
+    src/lifecycle/CgroupFreezer.cpp
+    src/lifecycle/DiscardSnapshot.h
+    src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/PsiMemoryMonitor.h
+    src/lifecycle/PsiMemoryMonitor.cpp
     src/media/HyprlandPipPlacement.h
     src/media/HyprlandPipPlacement.cpp
     src/media/MediaController.h
@@ -737,6 +757,7 @@ target_include_directories(ravel-tabmodel-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
@@ -902,3 +923,38 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-browser-discovery-tests COMMAND ravel-browser-discovery-tests)
+
+add_executable(ravel-lifecycle-tests
+    tests/test_lifecycle.cpp
+    src/lifecycle/CgroupFreezer.h
+    src/lifecycle/CgroupFreezer.cpp
+    src/lifecycle/DiscardSnapshot.h
+    src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/PsiMemoryMonitor.h
+    src/lifecycle/PsiMemoryMonitor.cpp
+)
+
+set_target_properties(ravel-lifecycle-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-lifecycle-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
+)
+
+target_compile_options(ravel-lifecycle-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-lifecycle-tests PRIVATE
+    Qt6::Core
+)
+
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-lifecycle-tests PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-lifecycle-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
+
+add_test(NAME ravel-lifecycle-tests COMMAND ravel-lifecycle-tests)
