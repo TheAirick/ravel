@@ -82,8 +82,9 @@ QtObject {
     readonly property color settingsRailHover: fillRowHover
     readonly property color settingsInfoFill: withA(workspaceAccent, 0.08)
     readonly property color settingsInfoStroke: withA(workspaceAccent, 0.25)
-    readonly property color settingsWarningFill: withA("#E0AF68", 0.10)
-    readonly property color settingsWarningStroke: withA("#E0AF68", 0.35)
+    readonly property color settingsWarningTone: "#E0AF68"
+    readonly property color settingsWarningFill: withA(settingsWarningTone, 0.10)
+    readonly property color settingsWarningStroke: withA(settingsWarningTone, 0.35)
     readonly property color settingsDangerFill: withA(danger, 0.10)
     readonly property color settingsDangerStroke: withA(danger, 0.35)
 

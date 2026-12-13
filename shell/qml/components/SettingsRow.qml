@@ -26,6 +26,25 @@ Item {
         ? Math.max(40, width - 2 * Theme.settingsRowPadX)
         : Math.min(maxControlWidth, Math.max(80, width - 2 * Theme.settingsRowPadX - 140))
 
+    readonly property real contentImplicitWidth: {
+        var w = 0
+        for (var i = 0; i < controlSlot.children.length; ++i) {
+            var c = controlSlot.children[i]
+            if (c && c.visible)
+                w = Math.max(w, c.implicitWidth > 0 ? c.implicitWidth : c.width)
+        }
+        return w
+    }
+    readonly property real contentImplicitHeight: {
+        var h = 0
+        for (var i = 0; i < controlSlot.children.length; ++i) {
+            var c = controlSlot.children[i]
+            if (c && c.visible)
+                h = Math.max(h, c.implicitHeight > 0 ? c.implicitHeight : c.height)
+        }
+        return h
+    }
+
     width: parent ? parent.width : 0
     implicitHeight: Math.max(
         (subtitle.length > 0 || caption.length > 0) ? Theme.settingsRowMinHSub : Theme.settingsRowMinHPlain,
@@ -147,9 +166,9 @@ Item {
         Item {
             id: wideControlAnchor
             Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
-            Layout.preferredWidth: Math.min(rowRoot.availableControlWidth, Math.max(0, controlSlot.implicitWidth))
+            Layout.preferredWidth: Math.min(rowRoot.availableControlWidth, Math.max(24, rowRoot.contentImplicitWidth))
             Layout.maximumWidth: rowRoot.availableControlWidth
-            Layout.preferredHeight: Math.max(24, controlSlot.implicitHeight)
+            Layout.preferredHeight: Math.max(24, rowRoot.contentImplicitHeight)
         }
     }
 
@@ -235,17 +254,18 @@ Item {
         Item {
             id: stackedControlAnchor
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.max(24, controlSlot.implicitHeight)
+            Layout.preferredHeight: Math.max(24, rowRoot.contentImplicitHeight)
         }
     }
 
     // Shared control host reparented cleanly into wide or stacked slot
     Item {
         id: controlSlot
+        readonly property real availableWidth: rowRoot.availableControlWidth
         parent: rowRoot.stacked ? stackedControlAnchor : wideControlAnchor
         anchors.fill: parent
         enabled: rowRoot.rowEnabled
-        implicitWidth: childrenRect.width
-        implicitHeight: childrenRect.height
+        implicitWidth: rowRoot.contentImplicitWidth
+        implicitHeight: rowRoot.contentImplicitHeight
     }
 }

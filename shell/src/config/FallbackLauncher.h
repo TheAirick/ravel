@@ -30,7 +30,7 @@ class FallbackLauncher : public QObject {
     Q_PROPERTY(bool discovering READ discovering NOTIFY discoveringChanged)
 
 public:
-    explicit FallbackLauncher(QObject* parent = nullptr);
+    explicit FallbackLauncher(QObject* parent);
     ~FallbackLauncher() override = default;
 
     static FallbackLauncher* instance();

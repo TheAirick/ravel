@@ -38,6 +38,7 @@ nix develop --command cmake -S shell -B build/shell -G Ninja
 nix develop --command cmake --build build/shell
 nix develop --command ctest --test-dir build/shell --output-on-failure
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-settings
 
 # 4. Opt-in local daemon + starter CLI (automation.enabled = false by default)
 nix develop --command cargo run -p raveld -- --enable-automation

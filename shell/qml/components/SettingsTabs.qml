@@ -35,7 +35,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_tabs_essential_glow"
                 clampContainer: tabsRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.essentialGlow
                 model: [
                     { value: "favicon", label: qsTr("Site Colors") },
@@ -63,7 +62,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_tabs_close_button_behavior"
                 clampContainer: tabsRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.closeButtonBehavior
                 model: [
                     { value: "unload-then-close", label: qsTr("Unload, then Close") },
@@ -104,7 +102,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_tabs_link_open_position"
                 clampContainer: tabsRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.linkOpenPosition
                 model: [
                     { value: "below-active", label: qsTr("Below Active Tab") },
@@ -140,7 +137,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_sidebar_new_tab_position"
                 clampContainer: tabsRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.newTabPosition
                 model: [
                     { value: "bottom", label: qsTr("Bottom") },
@@ -187,7 +183,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_sidebar_stack_popover_trigger"
                 clampContainer: tabsRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.stackPopoverTrigger
                 model: [
                     { value: "click", label: qsTr("Click") },
@@ -207,7 +202,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_tabs_collapsed_group_shows"
                 clampContainer: tabsRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.collapsedGroupShows
                 model: [
                     { value: "active", label: qsTr("Active Tab") },

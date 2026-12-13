@@ -1879,7 +1879,7 @@ void test_html5_fullscreen_tab_lifecycle()
 void test_split_view_model_and_persistence()
 {
     Ravel::TabManager mgr;
-    Ravel::RavelConfig cfg;
+    Ravel::RavelConfig cfg(false);
     mgr.setConfigForTesting(&cfg);
 
     Ravel::SidebarListModel sidebar;

@@ -7,7 +7,9 @@ Item {
 
     property var model: [] // [{value, label}]
     property var currentValue: ""
-    property real availableWidth: parent ? parent.width : 320
+    property real availableWidth: (parent && parent.availableWidth !== undefined)
+        ? parent.availableWidth
+        : (parent ? parent.width : 320)
     property Item clampContainer: null
     property bool forceDropdown: false
 

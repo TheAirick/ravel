@@ -1,4 +1,6 @@
+#include "config/BrowserDiscovery.h"
 #include "config/ChromeResolver.h"
+#include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
 #include "engine/DmaBufTextureImporter.h"
@@ -40,7 +42,9 @@
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QThread>
 #include <QTimer>
 
 #if defined(RAVEL_HAS_QT_DBUS)
@@ -356,6 +360,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyThemeSyncOption(
         QStringLiteral("verify-theme-sync"),
         QStringLiteral("Verify live prefers-color-scheme dark/light sync in real Ladybird WebContent and middle-click folder-inheriting tab creation."));
+    const QCommandLineOption verifySettingsOption(
+        QStringLiteral("verify-settings"),
+        QStringLiteral("Verify native ravel://settings UI, atomic sandboxed persistence, zero WebContent spawn, dark/light/split/narrow/Peek/Zero-Chrome modes, fallback discovery, and shortcut catalog parity."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
@@ -384,6 +391,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyMediaMprisOption);
     parser.addOption(verifyPeekOption);
     parser.addOption(verifyThemeSyncOption);
+    parser.addOption(verifySettingsOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
     parser.addOption(temporaryProfileOption);
@@ -416,6 +424,7 @@ int main(int argc, char* argv[])
     const bool verifyMediaMpris = parser.isSet(verifyMediaMprisOption);
     const bool verifyPeek = parser.isSet(verifyPeekOption);
     const bool verifyThemeSync = parser.isSet(verifyThemeSyncOption);
+    const bool verifySettings = parser.isSet(verifySettingsOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
     const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris;
@@ -426,12 +435,16 @@ int main(int argc, char* argv[])
     const bool temporaryProfile = parser.isSet(temporaryProfileOption);
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
-        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync;
+        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync || verifySettings;
+    const bool headlessAny = parser.isSet(headlessCheckOption)
+        || parser.isSet(headlessReadOption)
+        || parser.isSet(headlessSnapshotOption);
     const bool sessionPersistenceEnabled = !temporaryProfile
         && !smokeTest
         && !renderCheck
         && !printGraphicsInfo
         && !anyVerifyFlag
+        && !headlessAny
         && !Ravel::SessionStore::isSessionDisabledByEnvironment();
     const QStringList positionalArgs = parser.positionalArguments();
     const QString peekUrl = !peekInlineUrl.isEmpty()
@@ -483,9 +496,54 @@ int main(int argc, char* argv[])
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
 
+    // Snapshot real user ~/.config/ravel before any sandbox override so --verify-settings
+    // can assert zero touches to the live user configuration (RAV-33 §3.6 & §4.4).
+    QString const realUserRavelConfigDir = QDir::homePath() + QStringLiteral("/.config/ravel");
+    QFileInfo const realUserRavelDirBefore(realUserRavelConfigDir);
+    bool const realUserRavelExistedBefore = realUserRavelDirBefore.exists();
+    qint64 const realUserRavelMtimeBefore = realUserRavelExistedBefore
+        ? realUserRavelDirBefore.lastModified().toMSecsSinceEpoch()
+        : -1;
+
+    // Sandbox XDG dirs BEFORE RavelConfig::instance() is first touched for --verify-settings
+    // and --verify-theme-sync so setters never touch Erik's live ~/.config/ravel (RAV-33 §3.6).
+    std::optional<QTemporaryDir> verifyConfigSandboxDir;
+    QString verifySandboxConfigPath;
+    QString verifySandboxThemePath;
+    QString verifySandboxSessionPath;
+    if (verifySettings || verifyThemeSync) {
+        verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
+        if (!verifyConfigSandboxDir->isValid()) {
+            std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
+            return 1;
+        }
+        QString const cfgHome = verifyConfigSandboxDir->filePath(QStringLiteral("config"));
+        QString const stateHome = verifyConfigSandboxDir->filePath(QStringLiteral("state"));
+        QString const dataHome = verifyConfigSandboxDir->filePath(QStringLiteral("data"));
+        QDir().mkpath(cfgHome);
+        QDir().mkpath(stateHome);
+        QDir().mkpath(dataHome);
+        qputenv("XDG_CONFIG_HOME", QFile::encodeName(cfgHome));
+        qputenv("XDG_STATE_HOME", QFile::encodeName(stateHome));
+        qputenv("XDG_DATA_HOME", QFile::encodeName(dataHome));
+        qputenv("RAVEL_TEST_SANDBOX", "1");
+        verifySandboxConfigPath = QDir(cfgHome).filePath(QStringLiteral("ravel/config.toml"));
+        verifySandboxThemePath = QDir(cfgHome).filePath(QStringLiteral("ravel/theme.toml"));
+        verifySandboxSessionPath = QDir(stateHome).filePath(QStringLiteral("ravel/session.json"));
+    }
+
     auto* config = Ravel::RavelConfig::instance();
+    if (verifySettings || verifyThemeSync) {
+        config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
+        config->setPersistenceEnabled(true);
+    } else {
+        config->setPersistenceEnabled(sessionPersistenceEnabled);
+    }
     config->refreshPlatformCapabilities();
     Ravel::SystemThemeBridge::instance()->bindAndStart(config);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, config, &Ravel::RavelConfig::flushPendingWrites);
+    if (sessionPersistenceEnabled)
+        Ravel::FallbackLauncher::instance()->scheduleIdleDiscovery();
 
     // Local single-instance handoff socket: strictly disabled under RAVEL_NO_SESSION=1,
     // --temporary-profile, --smoke-test, --render-check, --print-graphics-info, or --verify-*
@@ -521,9 +579,10 @@ int main(int argc, char* argv[])
         }
     }
 
-    const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
+    const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo && !verifySettings
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
+    config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
 
     QFont defaultFont(config->fontFamily());
     defaultFont.setPixelSize(13);
@@ -2428,6 +2487,722 @@ int main(int argc, char* argv[])
             renderTimeout.start(15000);
         }
 
+        if (verifySettings) {
+            QTimer::singleShot(0, &app, [&]() {
+                auto* rootObj = engine.rootObjects().first();
+                auto* rootWindow = qobject_cast<QQuickWindow*>(rootObj);
+                auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* peekWinObj = rootObj->findChild<QObject*>(QStringLiteral("peekWindow"));
+                auto* peekWin = qobject_cast<QQuickWindow*>(peekWinObj);
+
+                int settingsFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail = QString()) {
+                    if (ok) {
+                        std::cout << "PASS " << name.toStdString();
+                        if (!detail.isEmpty())
+                            std::cout << " (" << detail.toStdString() << ")";
+                        std::cout << "\n" << std::flush;
+                    } else {
+                        ++settingsFailures;
+                        std::cerr << "FAIL " << name.toStdString();
+                        if (!detail.isEmpty())
+                            std::cerr << " (" << detail.toStdString() << ")";
+                        std::cerr << "\n" << std::flush;
+                    }
+                };
+
+                auto pumpUntil = [](std::function<bool()> const& pred, int timeoutMs = 1200) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        if (pred())
+                            return true;
+                        QThread::msleep(10);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    return pred();
+                };
+
+                auto pumpMs = [](int ms) {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < ms) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        QThread::msleep(10);
+                    }
+                };
+
+                auto countWebContentChildren = []() -> int {
+                    QSet<qint64> visited;
+                    QVector<qint64> queue;
+                    queue.append(static_cast<qint64>(::getpid()));
+                    int webContentCount = 0;
+                    while (!queue.isEmpty()) {
+                        qint64 const pid = queue.takeFirst();
+                        if (visited.contains(pid))
+                            continue;
+                        visited.insert(pid);
+                        QDir const taskDir(QStringLiteral("/proc/%1/task").arg(pid));
+                        for (QString const& tid : taskDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+                            QFile chFile(taskDir.filePath(tid + QStringLiteral("/children")));
+                            if (!chFile.open(QIODevice::ReadOnly))
+                                continue;
+                            QByteArray const raw = chFile.readAll();
+                            for (QByteArray const& tok : raw.simplified().split(' ')) {
+                                bool ok = false;
+                                qint64 const childPid = tok.toLongLong(&ok);
+                                if (!ok || childPid <= 0 || visited.contains(childPid))
+                                    continue;
+                                queue.append(childPid);
+                                QFile commFile(QStringLiteral("/proc/%1/comm").arg(childPid));
+                                if (commFile.open(QIODevice::ReadOnly)) {
+                                    if (commFile.readAll().trimmed() == "WebContent")
+                                        ++webContentCount;
+                                }
+                            }
+                        }
+                    }
+                    return webContentCount;
+                };
+
+                auto writeTempFile = [](QString const& path, QByteArray const& data, bool executable = false) {
+                    QDir().mkpath(QFileInfo(path).absolutePath());
+                    QFile f(path);
+                    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        f.write(data);
+                        f.flush();
+                        f.close();
+                        if (executable)
+                            ::chmod(QFile::encodeName(path).constData(), 0755);
+                    }
+                };
+
+                auto readTempFile = [](QString const& path) -> QString {
+                    QFile f(path);
+                    if (!f.open(QIODevice::ReadOnly))
+                        return {};
+                    return QString::fromUtf8(f.readAll());
+                };
+
+                auto findQuickItem = [](QQuickItem* root, QString const& objName) -> QQuickItem* {
+                    if (!root)
+                        return nullptr;
+                    QVector<QQuickItem*> stack;
+                    stack.append(root);
+                    while (!stack.isEmpty()) {
+                        QQuickItem* cur = stack.takeLast();
+                        if (cur->objectName() == objName)
+                            return cur;
+                        auto const children = cur->childItems();
+                        for (QQuickItem* ch : children) {
+                            if (ch)
+                                stack.append(ch);
+                        }
+                    }
+                    return nullptr;
+                };
+
+                auto findAllQuickItems = [](QQuickItem* root, QString const& prefix) -> QVector<QQuickItem*> {
+                    QVector<QQuickItem*> out;
+                    if (!root)
+                        return out;
+                    QVector<QQuickItem*> stack;
+                    stack.append(root);
+                    while (!stack.isEmpty()) {
+                        QQuickItem* cur = stack.takeLast();
+                        if (cur->objectName().startsWith(prefix))
+                            out.append(cur);
+                        auto const children = cur->childItems();
+                        for (QQuickItem* ch : children) {
+                            if (ch)
+                                stack.append(ch);
+                        }
+                    }
+                    return out;
+                };
+
+                if (!rootWindow || !tabMgr || !peekWin) {
+                    reportStep(QStringLiteral("bootstrap"), false, QStringLiteral("missing rootWindow/tabManager/peekWindow"));
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                // Ensure deterministic initial web tab is settled before measuring WebContent baseline
+                pumpMs(150);
+
+                // ---- Step 1: Zero WebContent + first frameSwapped timing ----
+                int const webContentBefore = countWebContentChildren();
+                bool sawFrameSwapped = false;
+                qint64 firstFrameMs = -1;
+                QElapsedTimer openTimer;
+                openTimer.start();
+                auto frameConn = QObject::connect(rootWindow, &QQuickWindow::frameSwapped, &app, [&]() {
+                    if (!sawFrameSwapped) {
+                        sawFrameSwapped = true;
+                        firstFrameMs = openTimer.elapsed();
+                    }
+                });
+                QMetaObject::invokeMethod(rootObj, "toggleSettings", Q_ARG(QVariant, QString()));
+                rootWindow->requestUpdate();
+                pumpUntil([&]() {
+                    return tabMgr->activeInternalPage() == QStringLiteral("settings")
+                        && findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(tabMgr->activeTabId())) != nullptr;
+                }, 1500);
+                // Force one offscreen render frame so frameSwapped fires cleanly under offscreen QPA
+                QImage const initialGrab = rootWindow->grabWindow();
+                pumpMs(60);
+                QObject::disconnect(frameConn);
+
+                int const settingsId = tabMgr->activeTabId();
+                auto* settingsPage = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(settingsId));
+                int const webContentAfter = countWebContentChildren();
+                bool const step1Ok = (webContentAfter == webContentBefore)
+                    && (tabMgr->webViewForTab(settingsId) == nullptr)
+                    && (settingsPage != nullptr)
+                    && settingsPage->isVisible()
+                    && !initialGrab.isNull();
+                reportStep(
+                    QStringLiteral("1.zero-webcontent"),
+                    step1Ok,
+                    QStringLiteral("before=%1 after=%2 firstFrameMs=%3")
+                        .arg(webContentBefore)
+                        .arg(webContentAfter)
+                        .arg(firstFrameMs >= 0 ? firstFrameMs : openTimer.elapsed()));
+
+                // ---- Step 2: Two-way sync across every settingsControl_<section>_<key> ----
+                if (settingsPage) {
+                    // Enable compositor blur capability in offscreen test so glass_opacity slider is enabled too
+                    config->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/true);
+                    config->setGlassMode(QStringLiteral("auto"));
+                    config->flushPendingWrites();
+
+                    struct SyncCheck {
+                        QString category;
+                        QString objName;
+                        QString section;
+                        QString key;
+                        QVariant uiValue;
+                        QString expectedLine;
+                        QString externalTomlValue;
+                        QVariant expectedExternalCurrent;
+                    };
+
+                    QVector<SyncCheck> const checks = {
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_theme_mode"), QStringLiteral("theme"), QStringLiteral("mode"),
+                            QStringLiteral("light"), QStringLiteral("mode = \"light\""), QStringLiteral("\"dark\""), QStringLiteral("dark") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_theme_accent"), QStringLiteral("theme"), QStringLiteral("accent"),
+                            QStringLiteral("#9ECE6A"), QStringLiteral("accent = \"#9ECE6A\""), QStringLiteral("\"#BB9AF7\""), QStringLiteral("#BB9AF7") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_theme_glass_opacity"), QStringLiteral("theme"), QStringLiteral("glass_opacity"),
+                            0.65, QStringLiteral("glass_opacity = 0.65"), QStringLiteral("0.82"), 0.82 },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_theme_glass_tint"), QStringLiteral("theme"), QStringLiteral("glass_tint"),
+                            QStringLiteral("#161B26"), QStringLiteral("glass_tint = \"#161B26\""), QStringLiteral("\"#211A26\""), QStringLiteral("#211A26") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_window_glass"), QStringLiteral("window"), QStringLiteral("glass"),
+                            QStringLiteral("off"), QStringLiteral("glass = \"off\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_chrome_mode"), QStringLiteral("chrome"), QStringLiteral("mode"),
+                            QStringLiteral("none"), QStringLiteral("mode = \"none\""), QStringLiteral("\"sidebar\""), QStringLiteral("sidebar") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_sidebar_side"), QStringLiteral("sidebar"), QStringLiteral("side"),
+                            QStringLiteral("right"), QStringLiteral("side = \"right\""), QStringLiteral("\"left\""), QStringLiteral("left") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_sidebar_density"), QStringLiteral("sidebar"), QStringLiteral("density"),
+                            QStringLiteral("compact"), QStringLiteral("density = \"compact\""), QStringLiteral("\"default\""), QStringLiteral("default") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_window_inset"), QStringLiteral("window"), QStringLiteral("inset"),
+                            12, QStringLiteral("inset = 12"), QStringLiteral("6"), 6 },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_window_radius"), QStringLiteral("window"), QStringLiteral("radius"),
+                            16, QStringLiteral("radius = 16"), QStringLiteral("10"), 10 },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_window_controls"), QStringLiteral("window"), QStringLiteral("controls"),
+                            QStringLiteral("left"), QStringLiteral("controls = \"left\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_motion_mode"), QStringLiteral("motion"), QStringLiteral("mode"),
+                            QStringLiteral("reduced"), QStringLiteral("mode = \"reduced\""), QStringLiteral("\"full\""), QStringLiteral("full") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_essential_glow"), QStringLiteral("tabs"), QStringLiteral("essential_glow"),
+                            QStringLiteral("workspace"), QStringLiteral("essential_glow = \"workspace\""), QStringLiteral("\"os-theme\""), QStringLiteral("os-theme") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_close_button_behavior"), QStringLiteral("tabs"), QStringLiteral("close_button_behavior"),
+                            QStringLiteral("close"), QStringLiteral("close_button_behavior = \"close\""), QStringLiteral("\"unload-then-close\""), QStringLiteral("unload-then-close") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_show_close_on_active"), QStringLiteral("tabs"), QStringLiteral("show_close_on_active"),
+                            true, QStringLiteral("show_close_on_active = true"), QStringLiteral("false"), false },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_link_open_position"), QStringLiteral("tabs"), QStringLiteral("link_open_position"),
+                            QStringLiteral("top"), QStringLiteral("link_open_position = \"top\""), QStringLiteral("\"bottom\""), QStringLiteral("bottom") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_inherit_folder"), QStringLiteral("tabs"), QStringLiteral("inherit_folder"),
+                            false, QStringLiteral("inherit_folder = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_sidebar_new_tab_position"), QStringLiteral("sidebar"), QStringLiteral("new_tab_position"),
+                            QStringLiteral("top"), QStringLiteral("new_tab_position = \"top\""), QStringLiteral("\"bottom\""), QStringLiteral("bottom") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_archive_after"), QStringLiteral("tabs"), QStringLiteral("archive_after"),
+                            QStringLiteral("7d"), QStringLiteral("archive_after = \"7d\""), QStringLiteral("\"24h\""), QStringLiteral("24h") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_sidebar_stack_popover_trigger"), QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger"),
+                            QStringLiteral("hover"), QStringLiteral("stack_popover_trigger = \"hover\""), QStringLiteral("\"click\""), QStringLiteral("click") },
+                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_collapsed_group_shows"), QStringLiteral("tabs"), QStringLiteral("collapsed_group_shows"),
+                            QStringLiteral("none"), QStringLiteral("collapsed_group_shows = \"none\""), QStringLiteral("\"active-and-loaded\""), QStringLiteral("active-and-loaded") },
+                        { QStringLiteral("media"), QStringLiteral("settingsControl_media_auto_pip"), QStringLiteral("media"), QStringLiteral("auto_pip"),
+                            false, QStringLiteral("auto_pip = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("media"), QStringLiteral("settingsControl_media_mini_player"), QStringLiteral("media"), QStringLiteral("mini_player"),
+                            false, QStringLiteral("mini_player = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("media"), QStringLiteral("settingsControl_media_mpris"), QStringLiteral("media"), QStringLiteral("mpris"),
+                            false, QStringLiteral("mpris = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("media"), QStringLiteral("settingsControl_peek_enabled"), QStringLiteral("peek"), QStringLiteral("enabled"),
+                            false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("media"), QStringLiteral("settingsControl_peek_open_external_links_in_peek"), QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek"),
+                            false, QStringLiteral("open_external_links_in_peek = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("fallback"), QStringLiteral("settingsControl_fallback_browser"), QStringLiteral("fallback"), QStringLiteral("browser"),
+                            QStringLiteral("helium"), QStringLiteral("browser = \"helium\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
+                        { QStringLiteral("fallback"), QStringLiteral("settingsControl_fallback_auto_redirect"), QStringLiteral("fallback"), QStringLiteral("auto_redirect"),
+                            false, QStringLiteral("auto_redirect = false"), QStringLiteral("true"), true },
+                    };
+
+                    auto variantMatches = [](QVariant const& actual, QVariant const& expected) -> bool {
+                        if (expected.typeId() == QMetaType::Bool)
+                            return actual.toBool() == expected.toBool();
+                        if (expected.typeId() == QMetaType::Int)
+                            return actual.toInt() == expected.toInt();
+                        if (expected.typeId() == QMetaType::Double)
+                            return std::abs(actual.toDouble() - expected.toDouble()) < 0.015;
+                        return actual.toString().compare(expected.toString(), Qt::CaseInsensitive) == 0;
+                    };
+
+                    bool allSyncOk = true;
+                    QString firstSyncFailure;
+                    for (auto const& sc : checks) {
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, sc.category));
+                        QQuickItem* ctrl = nullptr;
+                        pumpUntil([&]() {
+                            ctrl = findQuickItem(settingsPage, sc.objName);
+                            return ctrl != nullptr;
+                        }, 600);
+                        if (!ctrl) {
+                            allSyncOk = false;
+                            if (firstSyncFailure.isEmpty())
+                                firstSyncFailure = QStringLiteral("missing control ") + sc.objName;
+                            continue;
+                        }
+
+                        // (a) UI -> RavelConfig -> disk
+                        QMetaObject::invokeMethod(ctrl, "activate", Q_ARG(QVariant, sc.uiValue));
+                        config->flushPendingWrites();
+                        QString const diskAfterUi = readTempFile(verifySandboxConfigPath);
+                        if (!diskAfterUi.contains(sc.expectedLine)) {
+                            allSyncOk = false;
+                            if (firstSyncFailure.isEmpty())
+                                firstSyncFailure = QStringLiteral("%1 did not write '%2'").arg(sc.objName, sc.expectedLine);
+                            continue;
+                        }
+
+                        // (b) External disk edit -> watcher -> UI currentValue
+                        QString const extContent = QStringLiteral("[%1]\n%2 = %3\n")
+                            .arg(sc.section, sc.key, sc.externalTomlValue);
+                        writeTempFile(verifySandboxConfigPath, extContent.toUtf8());
+                        bool const syncedBack = pumpUntil([&]() {
+                            return variantMatches(ctrl->property("currentValue"), sc.expectedExternalCurrent);
+                        }, 500);
+                        if (!syncedBack) {
+                            allSyncOk = false;
+                            if (firstSyncFailure.isEmpty()) {
+                                firstSyncFailure = QStringLiteral("%1 did not sync external value (got '%2', expected '%3')")
+                                                       .arg(sc.objName,
+                                                           ctrl->property("currentValue").toString(),
+                                                           sc.expectedExternalCurrent.toString());
+                            }
+                        }
+                    }
+                    reportStep(
+                        QStringLiteral("2.two-way-sync"),
+                        allSyncOk,
+                        allSyncOk ? QStringLiteral("%1 controls verified both ways").arg(checks.size()) : firstSyncFailure);
+                }
+
+                // ---- Step 3: Dark & Light PNG grabs + token color verification ----
+                if (settingsPage) {
+                    QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
+                    config->setChromeMode(QStringLiteral("sidebar"));
+                    config->setThemeMode(QStringLiteral("dark"));
+                    config->flushPendingWrites();
+                    pumpMs(120);
+                    QImage const darkWinImg = rootWindow->grabWindow();
+                    QPointF const pageTopLeft = settingsPage->mapToScene(QPointF(0, 0));
+                    QRect const cropRect(
+                        std::max(0, static_cast<int>(std::round(pageTopLeft.x()))),
+                        std::max(0, static_cast<int>(std::round(pageTopLeft.y()))),
+                        std::min(darkWinImg.width(), std::max(1, static_cast<int>(std::round(settingsPage->width())))),
+                        std::min(darkWinImg.height(), std::max(1, static_cast<int>(std::round(settingsPage->height())))));
+                    QImage const darkPageImg = darkWinImg.copy(cropRect);
+                    bool const savedDark = darkPageImg.save(QStringLiteral("/tmp/ravel-verify-settings-dark.png"));
+
+                    auto* cardSurfDark = findQuickItem(settingsPage, QStringLiteral("settingsCardSurface"));
+                    auto* titleItemDark = findQuickItem(settingsPage, QStringLiteral("settingsCategoryTitle"));
+                    QColor const darkCardColor = cardSurfDark ? cardSurfDark->property("color").value<QColor>() : QColor();
+                    QColor const darkTitleColor = titleItemDark ? titleItemDark->property("color").value<QColor>() : QColor();
+                    QColor const darkBgPixel = darkPageImg.pixelColor(darkPageImg.width() / 2, 12);
+
+                    config->setThemeMode(QStringLiteral("light"));
+                    config->flushPendingWrites();
+                    pumpMs(120);
+                    QImage const lightWinImg = rootWindow->grabWindow();
+                    QImage const lightPageImg = lightWinImg.copy(cropRect);
+                    bool const savedLight = lightPageImg.save(QStringLiteral("/tmp/ravel-verify-settings-light.png"));
+
+                    QColor const lightCardColor = cardSurfDark ? cardSurfDark->property("color").value<QColor>() : QColor();
+                    QColor const lightTitleColor = titleItemDark ? titleItemDark->property("color").value<QColor>() : QColor();
+                    QColor const lightBgPixel = lightPageImg.pixelColor(lightPageImg.width() / 2, 12);
+
+                    bool const step3Ok = savedDark && savedLight
+                        && !darkPageImg.isNull() && !lightPageImg.isNull()
+                        && darkBgPixel.lightness() < 50 && lightBgPixel.lightness() > 220
+                        && darkCardColor.red() > 200 && darkTitleColor.red() > 200
+                        && lightCardColor.red() < 40 && lightTitleColor.red() < 40;
+                    reportStep(
+                        QStringLiteral("3.dark-and-light"),
+                        step3Ok,
+                        QStringLiteral("darkBgL=%1 lightBgL=%2").arg(darkBgPixel.lightness()).arg(lightBgPixel.lightness()));
+                    config->setThemeMode(QStringLiteral("dark"));
+                    config->flushPendingWrites();
+                    pumpMs(60);
+                }
+
+                // ---- Step 4: Split View (2 and 3 panes) -> narrow mode, zero row overflow, segmented degrades ----
+                if (settingsPage) {
+                    int const web1 = tabMgr->createTab(QStringLiteral("about:blank"), false, -1, true);
+                    int const web2 = tabMgr->createTab(QStringLiteral("about:blank"), false, -1, true);
+                    tabMgr->activateTab(settingsId);
+                    tabMgr->splitTabs(settingsId, web1);
+                    pumpMs(80);
+                    QString const mode2 = settingsPage->property("layoutMode").toString();
+
+                    tabMgr->splitTabs(settingsId, web2);
+                    QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("tabs")));
+                    pumpMs(100);
+                    QString const mode3 = settingsPage->property("layoutMode").toString();
+
+                    auto checkNoRowOverflow = [&](QQuickItem* page) -> bool {
+                        qreal const pw = page->width();
+                        auto const rows = findAllQuickItems(page, QStringLiteral("settingsRow_"));
+                        for (QQuickItem* item : rows) {
+                            if (!item->isVisible())
+                                continue;
+                            QPointF const tl = item->mapToItem(page, QPointF(0, 0));
+                            if (tl.x() < -1.0 || tl.x() + item->width() > pw + 1.5)
+                                return false;
+                        }
+                        return true;
+                    };
+
+                    bool const noOverflow3 = checkNoRowOverflow(settingsPage);
+                    auto* glowCtrl = findQuickItem(settingsPage, QStringLiteral("settingsControl_tabs_essential_glow"));
+                    bool const degraded3 = glowCtrl && glowCtrl->property("degradedToDropdown").toBool();
+
+                    QImage const splitImg = rootWindow->grabWindow();
+                    bool const savedSplit = splitImg.save(QStringLiteral("/tmp/ravel-verify-settings-split.png"));
+
+                    bool const step4Ok = (mode2 == QStringLiteral("narrow"))
+                        && (mode3 == QStringLiteral("narrow"))
+                        && noOverflow3 && degraded3 && savedSplit;
+                    reportStep(
+                        QStringLiteral("4.split-view"),
+                        step4Ok,
+                        QStringLiteral("mode2=%1 mode3=%2 noOverflow=%3 degraded=%4")
+                            .arg(mode2, mode3)
+                            .arg(noOverflow3 ? "true" : "false")
+                            .arg(degraded3 ? "true" : "false"));
+
+                    tabMgr->unsplitTab(settingsId);
+                    tabMgr->closeTab(web1);
+                    tabMgr->closeTab(web2);
+                    tabMgr->activateTab(settingsId);
+                    pumpMs(60);
+
+                    // ---- Step 5: Narrow floor (280 px) -> no overflow & pill bar scrolls ----
+                    qreal const origW = settingsPage->width();
+                    settingsPage->setWidth(280);
+                    pumpMs(80);
+                    bool const noOverflow280 = checkNoRowOverflow(settingsPage);
+                    auto* pillBar = findQuickItem(settingsPage, QStringLiteral("settingsNarrowPillBar"));
+                    bool const pillScrolls = pillBar
+                        && pillBar->property("contentWidth").toReal() > pillBar->width();
+                    settingsPage->setWidth(origW);
+                    pumpMs(40);
+                    reportStep(
+                        QStringLiteral("5.narrow-floor-280"),
+                        noOverflow280 && pillScrolls,
+                        QStringLiteral("noOverflow=%1 pillScrolls=%2")
+                            .arg(noOverflow280 ? "true" : "false")
+                            .arg(pillScrolls ? "true" : "false"));
+                }
+
+                // ---- Step 6: Mini Ravel (PeekWindow) hosting + Ctrl+O promote ----
+                {
+                    int const wcBeforePeek = countWebContentChildren();
+                    QMetaObject::invokeMethod(
+                        rootObj,
+                        "openPeekWindow",
+                        Q_ARG(QVariant, QStringLiteral("ravel://settings#fallback")),
+                        Q_ARG(QVariant, false));
+                    pumpUntil([&]() {
+                        auto* loader = peekWin->findChild<QObject*>(QStringLiteral("peekSettingsLoader"));
+                        return peekWin->isVisible() && loader && loader->property("active").toBool()
+                            && peekWin->findChild<QQuickItem*>(QStringLiteral("peekSettingsPage")) != nullptr;
+                    }, 1000);
+                    pumpMs(80);
+                    auto* peekSettingsLoader = peekWin->findChild<QObject*>(QStringLiteral("peekSettingsLoader"));
+                    auto* peekWebLoader = peekWin->findChild<QObject*>(QStringLiteral("peekWebViewLoader"));
+                    auto* peekSettingsPage = peekWin->findChild<QQuickItem*>(QStringLiteral("peekSettingsPage"));
+                    int const wcAfterPeek = countWebContentChildren();
+                    QImage const peekImg = peekWin->grabWindow();
+                    bool const savedPeek = peekImg.save(QStringLiteral("/tmp/ravel-verify-settings-peek.png"));
+
+                    bool const peekStateOk = peekSettingsLoader && peekSettingsLoader->property("active").toBool()
+                        && peekWebLoader && !peekWebLoader->property("active").toBool()
+                        && peekSettingsPage && peekSettingsPage->property("activeCategory").toString() == QStringLiteral("fallback")
+                        && wcAfterPeek == wcBeforePeek
+                        && savedPeek;
+
+                    QVariant promotedIdVar;
+                    QMetaObject::invokeMethod(
+                        peekWin,
+                        "promoteToSpace",
+                        Q_RETURN_ARG(QVariant, promotedIdVar),
+                        Q_ARG(QVariant, QString()));
+                    pumpMs(80);
+                    bool const promotedOk = (promotedIdVar.toInt() == settingsId)
+                        && !peekWin->isVisible()
+                        && tabMgr->activeTabId() == settingsId
+                        && tabMgr->activeUrl() == QStringLiteral("ravel://settings#fallback");
+                    reportStep(QStringLiteral("6.mini-ravel-peek"), peekStateOk && promotedOk);
+                }
+
+                // ---- Step 7: Zero-Chrome toggleSettings -> Peek, second closes, peekEnabled=false -> in-tab ----
+                {
+                    config->setChromeMode(QStringLiteral("none"));
+                    config->setPeekEnabled(true);
+                    config->flushPendingWrites();
+                    pumpMs(80);
+
+                    QMetaObject::invokeMethod(rootObj, "toggleSettings", Q_ARG(QVariant, QString()));
+                    pumpMs(80);
+                    bool const openedInPeek = peekWin->isVisible()
+                        && peekWin->property("internalPage").toString() == QStringLiteral("settings");
+
+                    QMetaObject::invokeMethod(rootObj, "toggleSettings", Q_ARG(QVariant, QString()));
+                    pumpMs(80);
+                    bool const closedPeek = !peekWin->isVisible();
+
+                    config->setPeekEnabled(false);
+                    config->flushPendingWrites();
+                    // Switch away from settings tab first so we verify toggleSettings opens in-tab
+                    int const tmpWeb = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
+                    QMetaObject::invokeMethod(rootObj, "toggleSettings", Q_ARG(QVariant, QString()));
+                    pumpMs(60);
+                    bool const fellBackToTab = !peekWin->isVisible()
+                        && tabMgr->activeInternalPage() == QStringLiteral("settings");
+
+                    tabMgr->closeTab(tmpWeb);
+                    config->setChromeMode(QStringLiteral("sidebar"));
+                    config->setPeekEnabled(true);
+                    config->flushPendingWrites();
+                    pumpMs(60);
+
+                    reportStep(
+                        QStringLiteral("7.zero-chrome"),
+                        openedInPeek && closedPeek && fellBackToTab,
+                        QStringLiteral("openPeek=%1 closePeek=%2 fallbackTab=%3")
+                            .arg(openedInPeek ? "true" : "false")
+                            .arg(closedPeek ? "true" : "false")
+                            .arg(fellBackToTab ? "true" : "false"));
+                }
+
+                // ---- Step 8: Session round-trip restores Settings with zero WebContent ----
+                {
+                    int const wcBeforeSess = countWebContentChildren();
+                    tabMgr->setSessionPathForTesting(verifySandboxSessionPath);
+                    bool const savedOk = tabMgr->saveSessionNow();
+                    Ravel::TabManager restored;
+                    restored.setConfigForTesting(config);
+                    restored.setSessionPathForTesting(verifySandboxSessionPath);
+                    bool const loadedOk = restored.loadSession(/*deferAllTabs=*/true);
+                    bool foundRestoredSettings = false;
+                    for (auto const& t : restored.tabs()) {
+                        if (t.internalPage == QStringLiteral("settings") && t.isLoaded && t.title == QStringLiteral("Settings")) {
+                            foundRestoredSettings = true;
+                            break;
+                        }
+                    }
+                    int const wcAfterSess = countWebContentChildren();
+                    reportStep(
+                        QStringLiteral("8.session-round-trip"),
+                        savedOk && loadedOk && foundRestoredSettings && wcAfterSess == wcBeforeSess);
+                }
+
+                // ---- Step 9: Read-only symlink -> session-only + banner visible + target unchanged ----
+                if (settingsPage) {
+                    QString const roTarget = verifyConfigSandboxDir->filePath(QStringLiteral("ro-managed.toml"));
+                    QByteArray const roContent = "[theme]\nmode = \"dark\"\n";
+                    writeTempFile(roTarget, roContent);
+                    ::chmod(QFile::encodeName(roTarget).constData(), 0444);
+                    QFile::remove(verifySandboxConfigPath);
+                    QFile::link(roTarget, verifySandboxConfigPath);
+                    config->reload();
+                    pumpMs(100);
+
+                    auto* roBanner = findQuickItem(settingsPage, QStringLiteral("settingsReadOnlyBanner"));
+                    config->setThemeMode(QStringLiteral("light"));
+                    config->flushPendingWrites();
+                    bool const step9Ok = (config->saveState() == QStringLiteral("session-only"))
+                        && roBanner && roBanner->isVisible()
+                        && (readTempFile(roTarget).toUtf8() == roContent);
+                    reportStep(QStringLiteral("9.read-only-symlink"), step9Ok);
+
+                    ::chmod(QFile::encodeName(roTarget).constData(), 0644);
+                    QFile::remove(verifySandboxConfigPath);
+                }
+
+                // ---- Step 10: Invalid config.toml -> danger banner, controls disabled, file untouched ----
+                if (settingsPage) {
+                    QByteArray const invalidBytes = "[nope]\nbad = 1\n";
+                    writeTempFile(verifySandboxConfigPath, invalidBytes);
+                    config->reload();
+                    pumpMs(100);
+
+                    auto* invalidBanner = findQuickItem(settingsPage, QStringLiteral("settingsInvalidConfigBanner"));
+                    config->setWindowRadius(24);
+                    config->flushPendingWrites();
+                    bool const step10Ok = !config->configEditable()
+                        && invalidBanner && invalidBanner->isVisible()
+                        && !settingsPage->property("controlsEditable").toBool()
+                        && (readTempFile(verifySandboxConfigPath).toUtf8() == invalidBytes);
+                    reportStep(QStringLiteral("10.invalid-config"), step10Ok);
+
+                    // Restore clean valid config for step 11
+                    writeTempFile(verifySandboxConfigPath, "[theme]\nmode = \"dark\"\n");
+                    config->reload();
+                    pumpMs(100);
+                }
+
+                // ---- Step 11: Fallback discovery fixture list ----
+                if (settingsPage) {
+                    QString const fbRoot = verifyConfigSandboxDir->filePath(QStringLiteral("fb-fixture"));
+                    QString const fbData = fbRoot + QStringLiteral("/share");
+                    QString const fbCfg = fbRoot + QStringLiteral("/config");
+                    QString const fbBin = fbRoot + QStringLiteral("/bin");
+                    writeTempFile(fbBin + QStringLiteral("/appimage-run"), "#!/bin/sh\nexit 0\n", true);
+                    writeTempFile(fbBin + QStringLiteral("/helium"), "#!/bin/sh\nexit 0\n", true);
+                    writeTempFile(fbBin + QStringLiteral("/helium-launcher"), "#!/bin/sh\nexit 0\n", true);
+                    writeTempFile(fbBin + QStringLiteral("/ardia"), "#!/bin/sh\nexit 0\n", true);
+
+                    writeTempFile(fbData + QStringLiteral("/applications/ardia.desktop"),
+                        "[Desktop Entry]\nType=Application\nName=Ardia\nExec=appimage-run /opt/Ardia.AppImage %U\nMimeType=x-scheme-handler/https;\n");
+                    writeTempFile(fbData + QStringLiteral("/applications/ardia-nightly.desktop"),
+                        "[Desktop Entry]\nType=Application\nName=Ardia Nightly\nExec=appimage-run /opt/Ardia-Nightly.AppImage %U\nMimeType=x-scheme-handler/https;\n");
+                    writeTempFile(fbData + QStringLiteral("/applications/helium.desktop"),
+                        "[Desktop Entry]\nType=Application\nName=Helium\nExec=helium-launcher %U\nMimeType=x-scheme-handler/https;\n");
+                    writeTempFile(fbCfg + QStringLiteral("/mimeapps.list"),
+                        "[Default Applications]\nx-scheme-handler/https=ardia-nightly.desktop\n");
+
+                    Ravel::DiscoveryEnv fbEnv;
+                    fbEnv.dataDirs = { fbData };
+                    fbEnv.configDirs = { fbCfg };
+                    fbEnv.pathDirs = { fbBin };
+                    fbEnv.selfExecutable = QCoreApplication::applicationFilePath();
+
+                    auto* fb = Ravel::FallbackLauncher::instance();
+                    fb->setDiscoveryEnvForTesting(fbEnv);
+                    fb->refreshBrowsers();
+                    pumpUntil([&]() { return !fb->discovering() && !fb->availableBrowsers().isEmpty(); }, 2000);
+
+                    QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("fallback")));
+                    QQuickItem* fbDrop = nullptr;
+                    pumpUntil([&]() {
+                        fbDrop = findQuickItem(settingsPage, QStringLiteral("settingsControl_fallback_browser"));
+                        return fbDrop != nullptr;
+                    }, 600);
+
+                    QStringList labels;
+                    if (fbDrop) {
+                        QVariantList const modelList = fbDrop->property("model").toList();
+                        for (QVariant const& item : modelList)
+                            labels.append(item.toMap().value(QStringLiteral("label")).toString());
+                    }
+                    bool const step11Ok = labels.contains(QStringLiteral("Auto (Ardia Nightly)"))
+                        && labels.contains(QStringLiteral("Ardia"))
+                        && labels.contains(QStringLiteral("Ardia Nightly"))
+                        && labels.contains(QStringLiteral("Helium"));
+                    reportStep(
+                        QStringLiteral("11.fallback-discovery"),
+                        step11Ok,
+                        labels.join(QStringLiteral(", ")));
+                    fb->clearTestingOverrides();
+                }
+
+                // ---- Step 12: Shortcut catalog parity ----
+                {
+                    auto readQrc = [](QString const& resPath) -> QString {
+                        QFile f(resPath);
+                        if (!f.open(QIODevice::ReadOnly))
+                            return {};
+                        return QString::fromUtf8(f.readAll());
+                    };
+                    QString const catalog = readQrc(QStringLiteral(":/qt/qml/Ravel/Shell/components/SettingsShortcutCatalog.js"));
+                    QStringList extracted;
+                    QRegularExpression const singleRe(QStringLiteral(R"re(\bsequence\s*:\s*("([^"]+)"|(RavelConfig\.\w+)))re"));
+                    QRegularExpression const multiRe(QStringLiteral(R"re(\bsequences\s*:\s*\[([^\]]+)\])re"));
+                    QRegularExpression const tokRe(QStringLiteral(R"re("([^"]+)"|(StandardKey\.\w+))re"));
+
+                    for (QString const& qrc : {
+                             QStringLiteral(":/qt/qml/Ravel/Shell/CoreShortcuts.qml"),
+                             QStringLiteral(":/qt/qml/Ravel/Shell/components/PeekWindow.qml") }) {
+                        QString const src = readQrc(qrc);
+                        auto it1 = singleRe.globalMatch(src);
+                        while (it1.hasNext()) {
+                            auto const m = it1.next();
+                            QString const t = !m.captured(2).isEmpty() ? m.captured(2) : m.captured(3);
+                            if (!t.isEmpty() && !extracted.contains(t))
+                                extracted.append(t);
+                        }
+                        auto it2 = multiRe.globalMatch(src);
+                        while (it2.hasNext()) {
+                            auto itT = tokRe.globalMatch(it2.next().captured(1));
+                            while (itT.hasNext()) {
+                                auto const tm = itT.next();
+                                QString const t = !tm.captured(1).isEmpty() ? tm.captured(1) : tm.captured(2);
+                                if (!t.isEmpty() && !extracted.contains(t))
+                                    extracted.append(t);
+                            }
+                        }
+                    }
+
+                    QStringList missing;
+                    for (QString const& seq : extracted) {
+                        if (!catalog.contains(QStringLiteral("\"") + seq + QStringLiteral("\"")))
+                            missing.append(seq);
+                    }
+                    bool const step12Ok = !catalog.isEmpty() && extracted.size() >= 20 && missing.isEmpty();
+                    reportStep(
+                        QStringLiteral("12.shortcut-catalog"),
+                        step12Ok,
+                        step12Ok ? QStringLiteral("%1 sequences verified").arg(extracted.size())
+                                 : QStringLiteral("missing: ") + missing.join(QStringLiteral(", ")));
+                }
+
+                // ---- Step 13: Zero QML warnings & untouched real ~/.config/ravel ----
+                {
+                    QFileInfo const afterInfo(realUserRavelConfigDir);
+                    bool const existedAfter = afterInfo.exists();
+                    qint64 const mtimeAfter = existedAfter ? afterInfo.lastModified().toMSecsSinceEpoch() : -1;
+                    bool const userConfigUntouched = (existedAfter == realUserRavelExistedBefore)
+                        && (mtimeAfter == realUserRavelMtimeBefore);
+                    bool const step13Ok = qmlWarnings.isEmpty() && userConfigUntouched;
+                    reportStep(
+                        QStringLiteral("13.warnings-and-user-config"),
+                        step13Ok,
+                        QStringLiteral("qmlWarnings=%1 userConfigUntouched=%2")
+                            .arg(qmlWarnings.size())
+                            .arg(userConfigUntouched ? "true" : "false"));
+                }
+
+                if (settingsFailures > 0) {
+                    std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-settings OK (13/13 checks passed)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
         exitCode = app.exec();
         verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
@@ -2436,7 +3211,7 @@ int main(int argc, char* argv[])
         verifyPeekHttpServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

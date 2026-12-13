@@ -59,7 +59,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_theme_mode"
                 clampContainer: appearanceRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.themeMode
                 model: [
                     { value: "system", label: qsTr("System") },
@@ -123,7 +122,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_window_glass"
                 clampContainer: appearanceRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.glassMode
                 model: [
                     { value: "auto", label: qsTr("Auto") },
@@ -214,7 +212,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_chrome_mode"
                 clampContainer: appearanceRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.chromeMode
                 model: [
                     { value: "sidebar", label: qsTr("Sidebar") },
@@ -233,7 +230,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_sidebar_side"
                 clampContainer: appearanceRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.sidebarSide
                 model: [
                     { value: "left", label: qsTr("Left") },
@@ -253,7 +249,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_sidebar_density"
                 clampContainer: appearanceRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.density
                 model: [
                     { value: "compact", label: qsTr("Compact") },
@@ -321,7 +316,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_window_controls"
                 clampContainer: appearanceRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 currentValue: RavelConfig.windowControls
                 model: [
                     { value: "auto", label: qsTr("Auto") },
@@ -343,7 +337,6 @@ Column {
             SettingsSegmented {
                 objectName: "settingsControl_motion_mode"
                 clampContainer: appearanceRoot.clampContainer
-                availableWidth: parent.parent ? parent.parent.width : 280
                 // File value "off" displays as "reduced" and is never overwritten unless clicked (§1, §2.6 A).
                 currentValue: RavelConfig.motionMode === "full" ? "full" : "reduced"
                 model: [

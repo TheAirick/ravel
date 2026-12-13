@@ -18,6 +18,8 @@ Window {
     property bool standaloneMode: false
 
     property bool peekActive: false
+    property string internalPage: "" // "" | "settings"
+    property string internalSection: ""
     property string targetUrl: ""
     property string _launchInitialUrl: ""
     property bool focusUrlOnOpen: false
@@ -26,22 +28,27 @@ Window {
     property bool _geometryInitialized: false
     property int _compactToggleRestoreWidth: 960
 
+    readonly property bool isSettingsMode: internalPage === "settings"
     readonly property var activeWebView: webViewLoader.item
     readonly property string currentUrl: {
+        if (isSettingsMode)
+            return internalSection.length > 0 ? ("ravel://settings#" + internalSection) : "ravel://settings"
         if (activeWebView && activeWebView.url && activeWebView.url.length > 0)
             return activeWebView.url
         return targetUrl
     }
-    readonly property string currentTitle: activeWebView && activeWebView.title ? activeWebView.title : ""
-    readonly property bool isLoading: activeWebView ? Boolean(activeWebView.isLoading) : false
-    readonly property real loadProgress: activeWebView ? Number(activeWebView.loadProgress) : 0.0
-    readonly property bool canGoBack: activeWebView ? Boolean(activeWebView.canGoBack) : false
-    readonly property bool canGoForward: activeWebView ? Boolean(activeWebView.canGoForward) : false
-    readonly property string hoveredUrl: activeWebView && activeWebView.hoveredUrl ? activeWebView.hoveredUrl : ""
+    readonly property string currentTitle: isSettingsMode
+        ? qsTr("Settings")
+        : (activeWebView && activeWebView.title ? activeWebView.title : "")
+    readonly property bool isLoading: isSettingsMode ? false : (activeWebView ? Boolean(activeWebView.isLoading) : false)
+    readonly property real loadProgress: isSettingsMode ? 0.0 : (activeWebView ? Number(activeWebView.loadProgress) : 0.0)
+    readonly property bool canGoBack: isSettingsMode ? false : (activeWebView ? Boolean(activeWebView.canGoBack) : false)
+    readonly property bool canGoForward: isSettingsMode ? false : (activeWebView ? Boolean(activeWebView.canGoForward) : false)
+    readonly property string hoveredUrl: isSettingsMode ? "" : (activeWebView && activeWebView.hoveredUrl ? activeWebView.hoveredUrl : "")
     readonly property string presentationMode: activeWebView && activeWebView.presentationMode ? activeWebView.presentationMode : "none"
     readonly property bool urlBarFocused: peekUrlInput.activeFocus
-    readonly property string hostLabel: extractDisplayHost(currentUrl)
-    readonly property bool isInsecure: currentUrl.toLowerCase().startsWith("http://")
+    readonly property string hostLabel: isSettingsMode ? qsTr("Settings") : extractDisplayHost(currentUrl)
+    readonly property bool isInsecure: !isSettingsMode && currentUrl.toLowerCase().startsWith("http://")
     readonly property string activeSpaceName: tabManager && tabManager.activeWorkspaceName.length > 0
         ? tabManager.activeWorkspaceName
         : qsTr("Default")
@@ -51,7 +58,9 @@ Window {
     signal promotedToSpace(string workspaceId, string url, int createdTabId)
     signal dismissed()
 
-    title: currentTitle.length > 0 ? (currentTitle + " \u2014 Peek") : qsTr("Peek")
+    title: isSettingsMode
+        ? qsTr("Settings \u2014 Peek")
+        : (currentTitle.length > 0 ? (currentTitle + " \u2014 Peek") : qsTr("Peek"))
     flags: Qt.Window | Qt.FramelessWindowHint
     transientParent: peekWin.standaloneMode ? null : peekWin.mainWindow
     color: "transparent"
@@ -70,12 +79,35 @@ Window {
         tabManager: peekWin.tabManager
     }
 
+    function isInternalSettingsUrl(raw) {
+        if (!raw)
+            return false
+        if (peekWin.tabManager && peekWin.tabManager.internalPageForUrl)
+            return peekWin.tabManager.internalPageForUrl(raw) === "settings"
+        var s = raw.trim().toLowerCase()
+        var hashIdx = s.indexOf("#")
+        var base = (hashIdx >= 0 ? s.slice(0, hashIdx) : s).replace(/\/+$/, "")
+        return base === "ravel://settings"
+            || base === "about:settings"
+            || base === "about:preferences"
+            || base === "chrome://settings"
+    }
+
+    function sectionForSettingsUrl(raw) {
+        if (peekWin.tabManager && peekWin.tabManager.internalSectionForUrl)
+            return peekWin.tabManager.internalSectionForUrl(raw)
+        var hashIdx = raw ? raw.indexOf("#") : -1
+        return hashIdx >= 0 ? raw.slice(hashIdx + 1).trim().toLowerCase() : ""
+    }
+
     function extractDisplayHost(raw) {
         if (!raw)
             return ""
         var s = raw.trim()
         if (s.length === 0 || s === "about:blank")
             return ""
+        if (isInternalSettingsUrl(s))
+            return qsTr("Settings")
         if (s.toLowerCase().indexOf("data:") === 0)
             return "data"
         var schemeEnd = s.indexOf("://")
@@ -136,7 +168,31 @@ Window {
         var trimmed = rawUrl ? rawUrl.trim() : ""
         if (trimmed.length === 0)
             return
+        if (isInternalSettingsUrl(trimmed)) {
+            if (webViewLoader.item)
+                webViewLoader.item.unloadPageView()
+            peekWin.internalPage = "settings"
+            peekWin.internalSection = sectionForSettingsUrl(trimmed)
+            peekWin.targetUrl = peekWin.currentUrl
+            peekWin.blurUrlBarToCanvas()
+            if (settingsLoader.item)
+                settingsLoader.item.forceActiveFocus()
+            return
+        }
+        var wasInternal = peekWin.internalPage.length > 0
+        peekWin.internalPage = ""
+        peekWin.internalSection = ""
         peekWin.targetUrl = trimmed
+        if (wasInternal) {
+            peekWin._launchInitialUrl = trimmed
+            Qt.callLater(function() {
+                if (peekWin.activeWebView) {
+                    peekWin.activeWebView.loadUrl(trimmed)
+                    peekWin.activeWebView.forceActiveFocus()
+                }
+            })
+            return
+        }
         if (peekWin.activeWebView) {
             peekWin.activeWebView.loadUrl(trimmed)
             peekWin.activeWebView.forceActiveFocus()
@@ -167,15 +223,43 @@ Window {
 
     function openPeek(url, focusUrl) {
         var nextUrl = url ? url.trim() : ""
-        var wantFocusUrl = Boolean(focusUrl) || nextUrl.length === 0
+        var isInternal = isInternalSettingsUrl(nextUrl)
+        var wantFocusUrl = isInternal ? Boolean(focusUrl) : (Boolean(focusUrl) || nextUrl.length === 0)
         peekWin.spacePickerOpen = false
         peekWin.copiedFeedback = false
         copiedResetTimer.stop()
+
+        if (isInternal) {
+            if (webViewLoader.item)
+                webViewLoader.item.unloadPageView()
+            peekWin.internalPage = "settings"
+            peekWin.internalSection = sectionForSettingsUrl(nextUrl)
+            peekWin.targetUrl = peekWin.currentUrl
+            peekWin._launchInitialUrl = ""
+            if (!peekWin.peekActive || !peekWin.visible) {
+                peekWin._geometryInitialized = false
+                applyInitialGeometry()
+                peekWin.peekActive = true
+                peekWin.visible = true
+                peekWin._geometryInitialized = true
+            }
+            peekWin.raise()
+            peekWin.requestActivate()
+            if (wantFocusUrl)
+                Qt.callLater(peekWin.focusUrlBar)
+            else if (settingsLoader.item)
+                Qt.callLater(function() { if (settingsLoader.item) settingsLoader.item.forceActiveFocus() })
+            return
+        }
+
+        peekWin.internalPage = ""
+        peekWin.internalSection = ""
 
         if (peekWin.peekActive && peekWin.visible) {
             // Reuse the single clean Peek WebView cleanly without leaking any WebContent process.
             if (nextUrl.length > 0) {
                 peekWin.targetUrl = nextUrl
+                peekWin._launchInitialUrl = nextUrl
                 if (peekWin.activeWebView)
                     peekWin.activeWebView.loadUrl(nextUrl)
             } else if (peekWin.activeWebView && peekWin.currentUrl.length === 0) {
@@ -211,6 +295,8 @@ Window {
             webViewLoader.item.unloadPageView()
         }
         peekWin.peekActive = false
+        peekWin.internalPage = ""
+        peekWin.internalSection = ""
         peekWin._launchInitialUrl = ""
     }
 
@@ -241,7 +327,9 @@ Window {
             ? workspaceId
             : peekWin.tabManager.activeWorkspaceId
         var promoteUrl = peekWin.currentUrl
-        var createdTabId = peekWin.tabManager.createTabInWorkspace(targetSpace, promoteUrl, true)
+        var createdTabId = peekWin.isSettingsMode
+            ? peekWin.tabManager.openSettings(peekWin.internalSection, targetSpace)
+            : peekWin.tabManager.createTabInWorkspace(targetSpace, promoteUrl, true)
 
         // Reveal mainWindow first, then transition out of standalone mode before dismissing Peek.
         if (peekWin.mainWindow) {
@@ -397,6 +485,25 @@ Window {
         onActivated: peekWin.handleEscapeAction()
     }
 
+    // Settings shortcut inside Mini Ravel (§2.1 & §3.3)
+    Shortcut {
+        sequence: "Ctrl+,"
+        context: Qt.WindowShortcut
+        enabled: peekWin.visible
+        onActivated: {
+            if (peekWin.isSettingsMode) {
+                peekWin.dismissPeek()
+            } else if (peekWin.standaloneMode || (peekWin.mainWindow && !peekWin.mainWindow.visible)) {
+                peekWin.openPeek("ravel://settings", false)
+            } else if (peekWin.mainWindow) {
+                if (peekWin.mainWindow.openSettings)
+                    peekWin.mainWindow.openSettings("")
+                peekWin.mainWindow.raise()
+                peekWin.mainWindow.requestActivate()
+            }
+        }
+    }
+
     Rectangle {
         id: peekFrame
         objectName: "peekWindowFrame"
@@ -535,6 +642,12 @@ Window {
                                 easing.type: Easing.BezierSpline
                                 easing.bezierCurve: Motion.easeOutCurve
                             }
+                        }
+
+                        GearGlyph {
+                            visible: peekWin.isSettingsMode
+                            size: 12
+                            color: Theme.iconMuted
                         }
 
                         Text {
@@ -855,8 +968,30 @@ Window {
                 id: webViewLoader
                 objectName: "peekWebViewLoader"
                 anchors.fill: parent
-                active: peekWin.peekActive
+                active: peekWin.peekActive && peekWin.internalPage === ""
                 sourceComponent: peekWebViewComponent
+            }
+
+            Loader {
+                id: settingsLoader
+                objectName: "peekSettingsLoader"
+                anchors.fill: parent
+                z: 12
+                active: peekWin.peekActive && peekWin.internalPage === "settings"
+                sourceComponent: Component {
+                    SettingsPage {
+                        objectName: "peekSettingsPage"
+                        tabManager: peekWin.tabManager
+                        tabId: -1
+                        section: peekWin.internalSection.length > 0 ? peekWin.internalSection : "appearance"
+                        hostMode: "peek"
+                        paneActive: true
+                        cornerRadius: 10
+                        onSectionChangedByUser: function(nextSec) {
+                            peekWin.internalSection = nextSec
+                        }
+                    }
+                }
             }
 
             Component {

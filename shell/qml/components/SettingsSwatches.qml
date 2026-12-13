@@ -33,12 +33,19 @@ Column {
         return true
     }
 
-    width: parent ? parent.width : implicitWidth
+    property real availableWidth: (parent && parent.availableWidth !== undefined)
+        ? parent.availableWidth
+        : (parent ? parent.width : 320)
+    readonly property int swatchCount: (showSystemSwatch ? 1 : 0) + (showClearSwatch ? 1 : 0) + (swatches ? swatches.length : 0)
+    readonly property real naturalWidth: (swatchCount + 1) * (Theme.settingsSwatchSize + 4) + swatchCount * 8
+    readonly property real targetWidth: availableWidth > 0 ? Math.min(availableWidth, naturalWidth) : naturalWidth
+
+    width: targetWidth
     spacing: 8
 
     Flow {
         id: swatchFlow
-        width: parent.width
+        width: swatchesRoot.targetWidth
         spacing: 8
 
         // System swatch (half-filled circle showing RavelConfig.osAccent)
@@ -60,22 +67,46 @@ Column {
                 border.color: parent.activeFocus ? Theme.focusRing : Theme.textPrimary
             }
 
-            Rectangle {
+            Canvas {
+                id: systemSwatchCanvas
                 anchors.centerIn: parent
                 width: Theme.settingsSwatchSize
                 height: Theme.settingsSwatchSize
-                radius: width / 2
-                color: Theme.fillStrong
-                border.width: 1
-                border.color: Theme.inkA(0.22)
-                clip: true
+                antialiasing: true
+                readonly property color leftColor: swatchesRoot.systemPreviewColor
+                readonly property color rightColor: Theme.fillStrong
+                readonly property color strokeColor: Theme.inkA(0.22)
+                onLeftColorChanged: requestPaint()
+                onRightColorChanged: requestPaint()
+                onStrokeColorChanged: requestPaint()
+                onWidthChanged: requestPaint()
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+                    var cx = width / 2
+                    var cy = height / 2
+                    var r = Math.max(1, Math.min(width, height) / 2 - 0.75)
 
-                Rectangle {
-                    anchors.left: parent.left
-                    anchors.top: parent.top
-                    anchors.bottom: parent.bottom
-                    width: parent.width / 2
-                    color: swatchesRoot.systemPreviewColor
+                    // Right half
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, r, -Math.PI / 2, Math.PI / 2, false)
+                    ctx.closePath()
+                    ctx.fillStyle = rightColor.toString()
+                    ctx.fill()
+
+                    // Left half
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, r, Math.PI / 2, 3 * Math.PI / 2, false)
+                    ctx.closePath()
+                    ctx.fillStyle = leftColor.toString()
+                    ctx.fill()
+
+                    // Outer crisp hairline
+                    ctx.beginPath()
+                    ctx.arc(cx, cy, r, 0, 2 * Math.PI, false)
+                    ctx.strokeStyle = strokeColor.toString()
+                    ctx.lineWidth = 1
+                    ctx.stroke()
                 }
             }
 

@@ -485,7 +485,7 @@ void testAllFiveLaunchFormsAndBackgroundThread()
         QStringLiteral("stub received exact argv with URL as one argument and zero shell expansion"));
 
     // Background discovery thread assertion (§4.2)
-    FallbackLauncher launcher;
+    FallbackLauncher launcher(nullptr);
     launcher.setDiscoveryEnvForTesting(env);
     std::atomic<bool> ranOffGuiThread { false };
     std::atomic<bool> hookCalled { false };

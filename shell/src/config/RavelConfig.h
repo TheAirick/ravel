@@ -98,7 +98,7 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool glassRestartRequired READ glassRestartRequired NOTIFY configChanged)
 
 public:
-    explicit RavelConfig(bool autoLoadFromDisk = true, QObject* parent = nullptr);
+    explicit RavelConfig(bool autoLoadFromDisk, QObject* parent = nullptr);
     ~RavelConfig() override = default;
 
     static RavelConfig* instance();

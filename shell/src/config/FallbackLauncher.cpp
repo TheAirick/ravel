@@ -41,7 +41,7 @@ FallbackLauncher::FallbackLauncher(QObject* parent)
 
 FallbackLauncher* FallbackLauncher::instance()
 {
-    static FallbackLauncher* s_instance = new FallbackLauncher();
+    static FallbackLauncher* s_instance = new FallbackLauncher(nullptr);
     return s_instance;
 }
 
