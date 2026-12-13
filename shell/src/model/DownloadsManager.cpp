@@ -231,11 +231,13 @@ QString DownloadsManager::sanitizeFilename(QString const& rawName)
     QString base = (lastSlash >= 0) ? stripped.mid(lastSlash + 1) : stripped;
     base = base.trimmed();
 
-    // Reject traversal tokens and strip leading dots so hidden files can never be written unexpectedly.
-    while (base.contains(QStringLiteral("..")))
-        base.replace(QStringLiteral(".."), QStringLiteral("_"));
+    // Reject dot-only names before replacement, then strip leading dots and any embedded '..'.
+    if (base.isEmpty() || base == QStringLiteral(".") || base == QStringLiteral(".."))
+        return QStringLiteral("download");
     while (base.startsWith(QLatin1Char('.')))
         base.remove(0, 1);
+    while (base.contains(QStringLiteral("..")))
+        base.replace(QStringLiteral(".."), QStringLiteral("_"));
     base = base.trimmed();
 
     // Remove any remaining unsafe filename characters.

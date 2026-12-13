@@ -1,4 +1,5 @@
 #include "config/RavelConfig.h"
+#include "model/HistoryStore.h"
 #include "model/TabManager.h"
 #include "palette/LauncherDiscovery.h"
 #include "palette/PaletteProvider.h"
@@ -206,6 +207,27 @@ void testFuzzyRankingAndKindFiltering()
     // Invalid kind returns empty
     expect(provider.searchItems(QString(), QStringLiteral("bogus"), 40).isEmpty(),
         QStringLiteral("invalid kind returns empty"));
+
+    // History integration (RAV-35)
+    Ravel::HistoryStore history(/*standaloneForTesting=*/true);
+    history.recordVisit(QStringLiteral("https://wiki.nixos.org/wiki/Wayland"), QStringLiteral("NixOS Wayland Wiki"), {}, QStringLiteral("default"), 1700000001000LL);
+    provider.setHistoryStoreForTesting(&history);
+    auto const histOnly = provider.searchItems(QStringLiteral("wayland"), QStringLiteral("history"), 20);
+    expect(histOnly.size() == 1
+            && histOnly.first().id == QStringLiteral("history:0")
+            && histOnly.first().kind == QStringLiteral("history")
+            && histOnly.first().badges.contains(QStringLiteral("History")),
+        QStringLiteral("history kind surfaces history:<index> items with History badge"));
+    int const tabsBeforeHist = mgr.rowCount();
+    QVariantMap const resHist = provider.execute(QStringLiteral("history:0"));
+    expect(resHist.value(QStringLiteral("ok")).toBool()
+            && mgr.rowCount() == tabsBeforeHist + 1
+            && mgr.activeUrl() == QStringLiteral("https://wiki.nixos.org/wiki/Wayland"),
+        QStringLiteral("execute history:0 opens the history URL in a new active tab"));
+    expect(!provider.execute(QStringLiteral("history:-1")).value(QStringLiteral("ok")).toBool()
+            && !provider.execute(QStringLiteral("history:999")).value(QStringLiteral("ok")).toBool(),
+        QStringLiteral("invalid history indices are rejected"));
+    provider.setHistoryStoreForTesting(nullptr);
 }
 
 void testExecuteAndAllowListSecurity()

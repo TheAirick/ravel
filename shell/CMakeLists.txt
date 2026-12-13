@@ -48,7 +48,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 ShaderTools)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Qml Quick QuickControls2 ShaderTools)
 find_package(Qt6 QUIET COMPONENTS DBus WaylandClient)
 find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
@@ -547,6 +547,7 @@ target_compile_options(ravel-shell PRIVATE
 target_link_libraries(ravel-shell PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::Widgets
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
@@ -765,6 +766,7 @@ target_compile_options(ravel-presentation-tests PRIVATE
 target_link_libraries(ravel-presentation-tests PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::Widgets
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
@@ -924,6 +926,7 @@ target_compile_options(ravel-tabmodel-tests PRIVATE
 target_link_libraries(ravel-tabmodel-tests PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::Widgets
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
@@ -1158,6 +1161,7 @@ target_compile_options(ravel-lifecycle-tests PRIVATE
 target_link_libraries(ravel-lifecycle-tests PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::Widgets
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
@@ -1286,6 +1290,7 @@ target_compile_options(ravel-palette-tests PRIVATE
 target_link_libraries(ravel-palette-tests PRIVATE
     Qt6::Core
     Qt6::Gui
+    Qt6::Widgets
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
@@ -1455,3 +1460,111 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-credentials-tests COMMAND ravel-credentials-tests)
+
+add_executable(ravel-essentials-tests
+    tests/test_essentials.cpp
+    src/config/BrowserDiscovery.h
+    src/config/BrowserDiscovery.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    src/config/FallbackLauncher.h
+    src/config/FallbackLauncher.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/engine/BackingStoreRelease.h
+    src/engine/DmaBufTextureImporter.h
+    src/engine/DmaBufTextureImporter.cpp
+    src/engine/EventLoopManagerQt.h
+    src/engine/EventLoopManagerQt.cpp
+    src/engine/FaviconPalette.h
+    src/engine/FaviconPalette.cpp
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/HoverOverlayRenderer.h
+    src/engine/HoverOverlayRenderer.cpp
+    src/engine/RavelWebApplication.h
+    src/engine/RavelWebApplication.cpp
+    src/engine/RavelWebViewItem.h
+    src/engine/RavelWebViewItem.cpp
+    src/engine/RoundedWebViewNode.h
+    src/engine/RoundedWebViewNode.cpp
+    src/engine/ViewportResizeCoalescer.h
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+    src/engine/WaylandPageSurface.h
+    src/engine/WaylandPageSurface.cpp
+    src/lifecycle/DiscardSnapshot.h
+    src/lifecycle/DiscardSnapshot.cpp
+    src/model/DownloadsManager.h
+    src/model/DownloadsManager.cpp
+    src/model/HistoryStore.h
+    src/model/HistoryStore.cpp
+    src/model/SessionStore.h
+    src/model/SessionStore.cpp
+    src/model/SitePrefsStore.h
+    src/model/SitePrefsStore.cpp
+    src/model/TabManager.h
+    src/model/TabManager.cpp
+    src/palette/LauncherDiscovery.h
+    src/palette/LauncherDiscovery.cpp
+)
+
+set_target_properties(ravel-essentials-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-essentials-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+)
+
+target_compile_options(ravel-essentials-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-essentials-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Qml
+    Qt6::Quick
+    Qt6::QuickControls2
+    Ravel::Ladybird
+    ravel-shaders
+    ${RAVEL_WAYLAND_LINK_LIBS}
+    ${RAVEL_EGL_LINK_LIBS}
+)
+
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-essentials-tests PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_DMABUF)
+    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EGL_DMABUF)
+    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-essentials-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-essentials-tests COMMAND ravel-essentials-tests)

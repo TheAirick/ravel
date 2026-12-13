@@ -6679,6 +6679,170 @@ void test_hover_overlay_and_qml_policy()
                 check(warnings.size() == warningsBeforeActions,
                     "RAV-10: web context menu & Settings Right-Click Actions emit 0 QML warnings");
             }
+
+            // RAV-35: Daily-Driver Browser Essentials QML presentation & overlayCovered checks
+            if (!engine.rootObjects().isEmpty()) {
+                int const warningsBeforeRav35 = static_cast<int>(warnings.size());
+                auto* root = engine.rootObjects().first();
+                auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* ravelCfg = Ravel::RavelConfig::instance();
+                QString const prevMotion = ravelCfg->motionMode();
+                ravelCfg->setMotionMode(QStringLiteral("reduced"));
+                QCoreApplication::processEvents();
+
+                auto* findBar = root->findChild<QQuickItem*>(QStringLiteral("findBar"));
+                auto* historyPopover = root->findChild<QObject*>(QStringLiteral("historyPopover"));
+                auto* bottomStrip = root->findChild<QQuickItem*>(QStringLiteral("bottomStrip"));
+                auto* actionToast = root->findChild<QQuickItem*>(QStringLiteral("actionToastBanner"));
+                auto* topUtilityRow = root->findChild<QQuickItem*>(QStringLiteral("topUtilityRow"));
+                check(tabMgr != nullptr && findBar != nullptr && historyPopover != nullptr && bottomStrip != nullptr
+                        && actionToast != nullptr && topUtilityRow != nullptr,
+                    "RAV-35: Main.qml exposes tabManager, findBar, historyPopover, bottomStrip, actionToastBanner, and topUtilityRow");
+
+                if (tabMgr && findBar && historyPopover && bottomStrip && actionToast && topUtilityRow) {
+                    int const essTab = tabMgr->createTab(QStringLiteral("https://essentials.ravel.test/page"), true);
+                    QCoreApplication::processEvents();
+                    auto* webView = tabMgr->activeWebView();
+                    check(webView != nullptr, "RAV-35: active tab provides live RavelWebViewItem");
+
+                    if (webView) {
+                        webView->setUsesWaylandSubsurfaceForTesting(true);
+                        QCoreApplication::processEvents();
+
+                        // 1. FindBar open/query/no-matches/overlayCovered/close
+                        QMetaObject::invokeMethod(root, "openFindBar");
+                        QCoreApplication::processEvents();
+                        check(findBar->property("open").toBool() && findBar->isVisible(),
+                            "RAV-35: openFindBar opens visible floating FindBar capsule");
+                        check(webView->overlayCovered(),
+                            "RAV-35: open FindBar sets webView.overlayCovered == true for Wayland subsurface safety");
+
+                        QMetaObject::invokeMethod(findBar, "setQueryText", Q_ARG(QVariant, QStringLiteral("needle")));
+                        QCoreApplication::processEvents();
+                        check(findBar->property("query").toString() == QStringLiteral("needle")
+                                && findBar->property("matchCounterText").toString() == QStringLiteral("No matches"),
+                            "RAV-35: FindBar updates query and shows 'No matches' when matchCount == 0");
+
+                        QMetaObject::invokeMethod(root, "closeFindBar");
+                        QCoreApplication::processEvents();
+                        check(!findBar->property("open").toBool() && !webView->overlayCovered(),
+                            "RAV-35: closing FindBar clears open state and webView.overlayCovered");
+
+                        // 2. HistoryPopover + TopUtilityRow App Menu + two-click Clear History
+                        QVariant menuItemsVar;
+                        QMetaObject::invokeMethod(topUtilityRow, "buildAppMenuItems", Q_RETURN_ARG(QVariant, menuItemsVar));
+                        bool appMenuHasHistory = false;
+                        for (QVariant const& itemVar : menuItemsVar.toList()) {
+                            QVariantMap const m = itemVar.toMap();
+                            if (m.value(QStringLiteral("id")).toString() == QStringLiteral("history")
+                                && m.value(QStringLiteral("shortcut")).toString() == QStringLiteral("Ctrl+H")) {
+                                appMenuHasHistory = true;
+                            }
+                        }
+                        check(appMenuHasHistory,
+                            "RAV-35: TopUtilityRow app menu includes History (Ctrl+H) alongside Archive & Downloads");
+
+                        auto* historyStore = Ravel::HistoryStore::instance();
+                        historyStore->clearForTesting();
+                        historyStore->recordVisit(
+                            QStringLiteral("https://archlinux.org/packages/"),
+                            QStringLiteral("Arch Linux Packages"),
+                            {},
+                            QStringLiteral("default"),
+                            1700000010000LL);
+                        QMetaObject::invokeMethod(root, "openHistoryPopover");
+                        QCoreApplication::processEvents();
+                        check(historyPopover->property("isOpen").toBool() && webView->overlayCovered(),
+                            "RAV-35: HistoryPopover opens and sets webView.overlayCovered == true");
+                        check(historyPopover->property("entries").toList().size() == 1,
+                            "RAV-35: HistoryPopover lists recorded HistoryStore visits");
+
+                        // Two-click clear confirm: first click arms confirmClearArmed without deleting; second clears!
+                        QMetaObject::invokeMethod(historyPopover, "handleClearClicked");
+                        QCoreApplication::processEvents();
+                        check(historyPopover->property("confirmClearArmed").toBool() && historyStore->count() == 1,
+                            "RAV-35: HistoryPopover Clear History requires two-click confirmation (first click arms)");
+                        QMetaObject::invokeMethod(historyPopover, "handleClearClicked");
+                        QCoreApplication::processEvents();
+                        check(!historyPopover->property("confirmClearArmed").toBool() && historyStore->count() == 0,
+                            "RAV-35: HistoryPopover second click clears HistoryStore cleanly");
+                        QMetaObject::invokeMethod(root, "closeHistoryPopover");
+                        QCoreApplication::processEvents();
+                        check(!historyPopover->property("isOpen").toBool() && !webView->overlayCovered(),
+                            "RAV-35: closing HistoryPopover clears overlayCovered");
+
+                        // 3. BottomStrip real DownloadsManager untouched badge & popover
+                        auto* dlMgr = Ravel::DownloadsManager::instance();
+                        dlMgr->clearForTesting();
+                        QTemporaryDir dlTmp;
+                        dlMgr->setDownloadsDirectoryForTesting(dlTmp.path());
+                        QCoreApplication::processEvents();
+                        check(!dlMgr->hasUntouched(), "RAV-35: DownloadsManager starts with hasUntouched == false");
+
+                        QString const sampleFile = dlTmp.filePath(QStringLiteral("archive.tar.zst"));
+                        {
+                            QFile f(sampleFile);
+                            if (f.open(QIODevice::WriteOnly)) {
+                                f.write("sample-download-bytes");
+                                f.close();
+                            }
+                        }
+                        dlMgr->upsertDownloadForTesting(
+                            QStringLiteral("dl-pres-1"),
+                            QStringLiteral("archive.tar.zst"),
+                            QStringLiteral("https://essentials.ravel.test/archive.tar.zst"),
+                            sampleFile,
+                            21,
+                            21,
+                            QStringLiteral("completed"));
+                        QCoreApplication::processEvents();
+
+                        auto* dlBadge = bottomStrip->findChild<QQuickItem*>(QStringLiteral("downloadsUntouchedBadge"));
+                        check(dlMgr->hasUntouched()
+                                && bottomStrip->property("hasUntouchedDownloads").toBool()
+                                && bottomStrip->property("downloadsRevealed").toBool()
+                                && dlBadge != nullptr && dlBadge->isVisible(),
+                            "RAV-35: new download flips hasUntouched, reveals BottomStrip Downloads button, and shows accent badge");
+
+                        QMetaObject::invokeMethod(bottomStrip, "openDownloadsPopover");
+                        QCoreApplication::processEvents();
+                        auto* dlPopup = root->findChild<QObject*>(QStringLiteral("downloadsPopover"));
+                        check(!dlMgr->hasUntouched()
+                                && dlPopup != nullptr
+                                && dlPopup->property("visible").toBool()
+                                && dlPopup->property("downloadItems").toList().size() == 1,
+                            "RAV-35: opening BottomStrip Downloads popover clears hasUntouched and displays real download row");
+                        if (dlPopup)
+                            QMetaObject::invokeMethod(dlPopup, "close");
+                        dlMgr->clearForTesting();
+                        QCoreApplication::processEvents();
+
+                        // 4. Quick Copy URL (Ctrl+Shift+C) toast & clipboard feedback
+                        QVariant copyOk;
+                        QMetaObject::invokeMethod(root, "copyActiveUrlWithToast", Q_RETURN_ARG(QVariant, copyOk));
+                        QCoreApplication::processEvents();
+                        auto* clipboard = QGuiApplication::clipboard();
+                        check(copyOk.toBool()
+                                && clipboard != nullptr
+                                && clipboard->text(QClipboard::Clipboard) == QStringLiteral("https://essentials.ravel.test/page")
+                                && actionToast->property("showing").toBool()
+                                && actionToast->property("message").toString() == QStringLiteral("Copied URL")
+                                && actionToast->property("iconName").toString() == QStringLiteral("check"),
+                            "RAV-35: Ctrl+Shift+C copies active URL to clipboard and shows 'Copied URL' toast with check icon");
+                        QMetaObject::invokeMethod(actionToast, "dismiss");
+
+                        webView->setUsesWaylandSubsurfaceForTesting(false);
+                    }
+
+                    tabMgr->closeTab(essTab);
+                    tabMgr->clearClosedTabsForTesting();
+                }
+
+                ravelCfg->setMotionMode(prevMotion);
+                QCoreApplication::processEvents();
+                check(warnings.size() == warningsBeforeRav35,
+                    "RAV-35: FindBar, HistoryPopover, BottomStrip Downloads, and Copy URL toast emit 0 QML warnings");
+            }
         }
     }
 

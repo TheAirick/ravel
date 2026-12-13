@@ -33,6 +33,8 @@
 #include <LibCore/EventLoop.h>
 #include <LibMain/Main.h>
 
+#include <QApplication>
+#include <QClipboard>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -226,6 +228,19 @@ private:
         static constexpr char kContextLinkedPage[] =
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Linked Destination</title>"
             "</head><body><h1>Linked Destination</h1><p>Opened in new tab.</p></body></html>";
+        static constexpr char kEssentialsPage[] =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel Essentials Probe</title>"
+            "<style>html,body{margin:0;padding:24px;background:#111318;color:#f8fafc;font:500 18px sans-serif}"
+            "#upload-input{position:fixed;left:0;top:0;width:240px;height:80px;display:block;font-size:20px}"
+            "</style></head><body>"
+            "<input id=\"upload-input\" type=\"file\" accept=\".txt,text/plain\">"
+            "<div style=\"margin-top:100px\">"
+            "<p>First ravelfindneedle occurrence.</p>"
+            "<p>Second ravelfindneedle occurrence.</p>"
+            "<p>Third ravelfindneedle occurrence.</p>"
+            "<a id=\"dl-link\" href=\"/essentials-download\" download=\"ravel-sample.txt\">Download Sample</a>"
+            "</div></body></html>";
+        static constexpr char kEssentialsDownloadBody[] = "RAVEL-DOWNLOAD-PAYLOAD-35\n";
 
         while (!m_stop.load(std::memory_order_acquire)) {
             struct pollfd pfd {};
@@ -240,35 +255,50 @@ private:
             char reqBuf[1024];
             ssize_t const n = ::recv(clientFd, reqBuf, sizeof(reqBuf) - 1, 0);
             QByteArray req(n > 0 ? reqBuf : "", n > 0 ? static_cast<qsizetype>(n) : 0);
-            QByteArray bodyBytes;
-            if (req.contains("/context-actions") && !m_contextActionsHtml.isEmpty()) {
-                bodyBytes = m_contextActionsHtml;
-            } else if (req.contains("/autofill-login") && !m_autofillLoginHtml.isEmpty()) {
-                bodyBytes = m_autofillLoginHtml;
-            } else if (req.contains("/autofill-other") && !m_autofillOtherHtml.isEmpty()) {
-                bodyBytes = m_autofillOtherHtml;
-            } else if (req.contains("/context-linked")) {
-                bodyBytes = QByteArray(kContextLinkedPage);
+            QByteArray resp;
+            if (req.contains("/essentials-download")) {
+                QByteArray const dlBody(kEssentialsDownloadBody);
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\n"
+                                         "Content-Type: application/octet-stream\r\n"
+                                         "Content-Disposition: attachment; filename=\"ravel-sample.txt\"\r\n"
+                                         "Connection: close\r\n"
+                                         "Content-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(dlBody.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + dlBody;
             } else {
-                char const* body = kPageOne;
-                if (req.contains("/lifecycle-spin"))
-                    body = kLifecycleSpinPage;
-                else if (req.contains("/lifecycle-form"))
-                    body = kLifecycleFormPage;
-                else if (req.contains("/lifecycle-plain"))
-                    body = kLifecyclePlainPage;
-                else if (req.contains("/theme-sync"))
-                    body = kThemeSyncPage;
-                else if (req.contains("/video-1"))
-                    body = kVideoOnePage;
-                else if (req.contains("/peek-2"))
-                    body = kPageTwo;
-                bodyBytes = QByteArray(body);
+                QByteArray bodyBytes;
+                if (req.contains("/context-actions") && !m_contextActionsHtml.isEmpty()) {
+                    bodyBytes = m_contextActionsHtml;
+                } else if (req.contains("/autofill-login") && !m_autofillLoginHtml.isEmpty()) {
+                    bodyBytes = m_autofillLoginHtml;
+                } else if (req.contains("/autofill-other") && !m_autofillOtherHtml.isEmpty()) {
+                    bodyBytes = m_autofillOtherHtml;
+                } else if (req.contains("/context-linked")) {
+                    bodyBytes = QByteArray(kContextLinkedPage);
+                } else if (req.contains("/essentials")) {
+                    bodyBytes = QByteArray(kEssentialsPage);
+                } else {
+                    char const* body = kPageOne;
+                    if (req.contains("/lifecycle-spin"))
+                        body = kLifecycleSpinPage;
+                    else if (req.contains("/lifecycle-form"))
+                        body = kLifecycleFormPage;
+                    else if (req.contains("/lifecycle-plain"))
+                        body = kLifecyclePlainPage;
+                    else if (req.contains("/theme-sync"))
+                        body = kThemeSyncPage;
+                    else if (req.contains("/video-1"))
+                        body = kVideoOnePage;
+                    else if (req.contains("/peek-2"))
+                        body = kPageTwo;
+                    bodyBytes = QByteArray(body);
+                }
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             }
-            QByteArray const resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
-                + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
-                + QByteArrayLiteral("\r\n\r\n")
-                + bodyBytes;
             qsizetype off = 0;
             while (off < resp.size()) {
                 ssize_t const w = ::send(clientFd, resp.constData() + off, static_cast<size_t>(resp.size() - off), MSG_NOSIGNAL);
@@ -367,7 +397,7 @@ int main(int argc, char* argv[])
         break;
     }
 
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
     QGuiApplication::setApplicationName(QStringLiteral("Ravel"));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("Ravel"));
     QGuiApplication::setOrganizationName(QStringLiteral("Ravel"));
@@ -443,6 +473,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyAutofillOption(
         QStringLiteral("verify-autofill"),
         QStringLiteral("Verify native login/password/OTP field detection, frosted AutofillPopup, React-compatible credential & TOTP fill, navigation-race abort, plain HTTP refusal, and zero disk/log secret leakage."));
+    const QCommandLineOption verifyEssentialsOption(
+        QStringLiteral("verify-essentials"),
+        QStringLiteral("Verify RAV-35 daily-driver essentials end-to-end: Find-in-Page, Per-Site Zoom, Real Downloads, History & Reopen Closed Tab, Quick Copy URL, and Native File Picker."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
@@ -481,6 +514,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyIconsOption);
     parser.addOption(verifyContextActionsOption);
     parser.addOption(verifyAutofillOption);
+    parser.addOption(verifyEssentialsOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
     parser.addOption(paletteSocketOption);
@@ -520,6 +554,7 @@ int main(int argc, char* argv[])
     const bool verifyIcons = parser.isSet(verifyIconsOption);
     const bool verifyContextActions = parser.isSet(verifyContextActionsOption);
     const bool verifyAutofill = parser.isSet(verifyAutofillOption);
+    const bool verifyEssentials = parser.isSet(verifyEssentialsOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
     const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
@@ -533,7 +568,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill;
+        || verifyAutofill || verifyEssentials;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -616,6 +651,20 @@ int main(int argc, char* argv[])
         ? realUserRavelDirBefore.lastModified().toMSecsSinceEpoch()
         : -1;
 
+    QString const realUserRavelStateDir = QDir::homePath() + QStringLiteral("/.local/state/ravel");
+    QFileInfo const realUserRavelStateBefore(realUserRavelStateDir);
+    bool const realUserStateExistedBefore = realUserRavelStateBefore.exists();
+    qint64 const realUserStateMtimeBefore = realUserStateExistedBefore
+        ? realUserRavelStateBefore.lastModified().toMSecsSinceEpoch()
+        : -1;
+
+    QString const realUserDownloadsDir = QDir::homePath() + QStringLiteral("/Downloads");
+    QFileInfo const realUserDownloadsBefore(realUserDownloadsDir);
+    bool const realUserDownloadsExistedBefore = realUserDownloadsBefore.exists();
+    qint64 const realUserDownloadsMtimeBefore = realUserDownloadsExistedBefore
+        ? realUserDownloadsBefore.lastModified().toMSecsSinceEpoch()
+        : -1;
+
     QString const realRuntimeBase = qEnvironmentVariable("XDG_RUNTIME_DIR").trimmed();
     QString const realUserRavelRuntimeDir = (!realRuntimeBase.isEmpty() && realRuntimeBase.startsWith(QLatin1Char('/')))
         ? QDir(realRuntimeBase).filePath(QStringLiteral("ravel"))
@@ -633,7 +682,8 @@ int main(int argc, char* argv[])
     QString verifySandboxConfigPath;
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill) {
+    QString verifySandboxDownloadsDir;
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -642,12 +692,15 @@ int main(int argc, char* argv[])
         QString const cfgHome = verifyConfigSandboxDir->filePath(QStringLiteral("config"));
         QString const stateHome = verifyConfigSandboxDir->filePath(QStringLiteral("state"));
         QString const dataHome = verifyConfigSandboxDir->filePath(QStringLiteral("data"));
+        verifySandboxDownloadsDir = verifyConfigSandboxDir->filePath(QStringLiteral("downloads"));
         QDir().mkpath(cfgHome);
         QDir().mkpath(stateHome);
         QDir().mkpath(dataHome);
+        QDir().mkpath(verifySandboxDownloadsDir);
         qputenv("XDG_CONFIG_HOME", QFile::encodeName(cfgHome));
         qputenv("XDG_STATE_HOME", QFile::encodeName(stateHome));
         qputenv("XDG_DATA_HOME", QFile::encodeName(dataHome));
+        qputenv("RAVEL_DOWNLOADS_DIR", QFile::encodeName(verifySandboxDownloadsDir));
         qputenv("RAVEL_TEST_SANDBOX", "1");
         verifySandboxConfigPath = QDir(cfgHome).filePath(QStringLiteral("ravel/config.toml"));
         verifySandboxThemePath = QDir(cfgHome).filePath(QStringLiteral("ravel/theme.toml"));
@@ -655,7 +708,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -5421,6 +5474,334 @@ Window {
             });
         }
 
+        // End-to-end RAV-35 offscreen verification (`--verify-essentials`):
+        // Find-in-Page, Per-Site Page Zoom, Real Downloads, History & Reopen Closed Tab,
+        // Quick Copy URL, Native File Picker (<input type="file">), and strict XDG/Downloads isolation.
+        if (verifyEssentials && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(150, &app, [&, rootWindow = engine.rootObjects().first()]() {
+                int essFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    std::cout << "ravel-shell: verify-essentials [" << name.toStdString() << "] "
+                              << (ok ? "PASS" : "FAIL")
+                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
+                              << std::flush;
+                    if (!ok)
+                        ++essFailures;
+                };
+                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        if (pred())
+                            return true;
+                        QThread::msleep(10);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    return pred();
+                };
+                auto evalJs = [&](Ravel::RavelWebViewItem* view, QString const& js) -> QString {
+                    if (!view)
+                        return {};
+                    bool done = false;
+                    QString out;
+                    view->evaluateJavaScript(js, [&](QString const& res) {
+                        out = res;
+                        done = true;
+                    });
+                    waitUntil([&]() { return done; }, 4000);
+                    return out;
+                };
+
+                auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* sitePrefs = rootWindow->findChild<Ravel::SitePrefsStore*>(QStringLiteral("sitePrefsStore"));
+                auto* webCanvas = rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                auto* findBar = rootWindow->findChild<QQuickItem*>(QStringLiteral("findBar"));
+                auto* bottomStrip = rootWindow->findChild<QQuickItem*>(QStringLiteral("bottomStrip"));
+                auto* actionToast = rootWindow->findChild<QQuickItem*>(QStringLiteral("actionToastBanner"));
+                auto* dlMgr = Ravel::DownloadsManager::instance();
+                auto* historyStore = Ravel::HistoryStore::instance();
+                auto* pal = Ravel::PaletteProvider::instance();
+
+                if (!tabMgr || !sitePrefs || !webCanvas || !findBar || !bottomStrip || !actionToast || !verifyConfigSandboxDir.has_value()) {
+                    std::cerr << "ravel-shell: verify-essentials FAILED: missing shell components or sandbox\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                // Point all persistence stores strictly inside the temp sandbox!
+                QString const sandboxSitePrefsPath = verifyConfigSandboxDir->filePath(QStringLiteral("state/ravel/site-prefs.json"));
+                QString const sandboxHistoryPath = verifyConfigSandboxDir->filePath(QStringLiteral("state/ravel/history.json"));
+                sitePrefs->setPrefsPathForTesting(sandboxSitePrefsPath);
+                sitePrefs->setPersistenceEnabled(true);
+                historyStore->clearForTesting();
+                historyStore->setHistoryPathForTesting(sandboxHistoryPath);
+                historyStore->setPersistenceEnabled(true);
+                dlMgr->clearForTesting();
+                dlMgr->setDownloadsDirectoryForTesting(verifySandboxDownloadsDir);
+                dlMgr->attachToWebApplication();
+
+                if (!verifyPeekHttpServer.start()) {
+                    std::cerr << "ravel-shell: verify-essentials FAILED: could not start local HTTP server\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                QString const baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
+                QString const essUrl = baseUrl + QStringLiteral("/essentials");
+                QString const dlUrl = baseUrl + QStringLiteral("/essentials-download");
+
+                int const essTabId = tabMgr->createTab(essUrl, true);
+                Ravel::RavelWebViewItem* view = nullptr;
+                bool const pageReady = waitUntil([&]() {
+                    view = tabMgr->activeWebView();
+                    return view != nullptr
+                        && view->hasLivePageView()
+                        && view->url() == essUrl
+                        && !view->isLoading()
+                        && view->title() == QStringLiteral("Ravel Essentials Probe");
+                }, 12000);
+
+                // Step 1: Find in Page (Ctrl+F, exact match count == 3, Next/Prev, Esc close)
+                bool step1Ok = false;
+                QString step1Detail;
+                if (pageReady && view) {
+                    QMetaObject::invokeMethod(rootWindow, "openFindBar");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    QMetaObject::invokeMethod(findBar, "setQueryText", Q_ARG(QVariant, QStringLiteral("ravelfindneedle")));
+                    bool const foundAll = waitUntil([&]() {
+                        return view->findMatchCount() == 3 && view->findMatchIndex() == 0;
+                    }, 4000);
+                    int const initialCount = view->findMatchCount();
+                    int const initialIdx = view->findMatchIndex();
+
+                    QMetaObject::invokeMethod(rootWindow, "findNextInPage");
+                    bool const nextMoved = waitUntil([&]() {
+                        return view->findMatchIndex() == 1;
+                    }, 3000);
+                    int const afterNextIdx = view->findMatchIndex();
+
+                    QMetaObject::invokeMethod(rootWindow, "findPreviousInPage");
+                    bool const prevMoved = waitUntil([&]() {
+                        return view->findMatchIndex() == 0;
+                    }, 3000);
+                    int const afterPrevIdx = view->findMatchIndex();
+
+                    QMetaObject::invokeMethod(rootWindow, "handleEscapeAction");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    bool const closedCleanly = !findBar->property("open").toBool() && view->findMatchCount() == 0;
+
+                    step1Ok = foundAll && nextMoved && prevMoved && closedCleanly;
+                    step1Detail = QStringLiteral("count=%1 idx0=%2 next=%3 prev=%4 closed=%5")
+                        .arg(initialCount)
+                        .arg(initialIdx)
+                        .arg(afterNextIdx)
+                        .arg(afterPrevIdx)
+                        .arg(closedCleanly ? "true" : "false");
+                } else {
+                    step1Detail = QStringLiteral("page did not finish loading");
+                }
+                reportStep(QStringLiteral("1.find-in-page"), step1Ok, step1Detail);
+
+                // Step 2: Per-Site Page Zoom (zoomIn -> persisted in sandboxed SitePrefsStore -> auto-applied -> resetZoom)
+                bool step2Ok = false;
+                QString step2Detail;
+                if (pageReady && view) {
+                    QVariant zoomedInVar;
+                    QMetaObject::invokeMethod(rootWindow, "zoomInActiveTab", Q_RETURN_ARG(QVariant, zoomedInVar));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    double const zoomedIn = view->zoomLevel();
+                    double const storedZoom = sitePrefs->zoomForUrl(essUrl);
+                    bool const savedPrefs = sitePrefs->saveNow() && QFileInfo::exists(sandboxSitePrefsPath);
+
+                    // Reload in a fresh tab on the same host and verify saved host zoom auto-applies!
+                    int const tab2 = tabMgr->createTab(essUrl, true);
+                    Ravel::RavelWebViewItem* view2 = nullptr;
+                    waitUntil([&]() {
+                        view2 = tabMgr->activeWebView();
+                        return view2 != nullptr && view2->hasLivePageView()
+                            && view2->url() == essUrl && !view2->isLoading()
+                            && std::abs(view2->zoomLevel() - storedZoom) < 0.01;
+                    }, 10000);
+                    double const autoAppliedZoom = view2 ? view2->zoomLevel() : 0.0;
+                    tabMgr->closeTab(tab2);
+                    tabMgr->activateTab(essTabId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    QVariant resetVar;
+                    QMetaObject::invokeMethod(rootWindow, "resetZoomActiveTab", Q_RETURN_ARG(QVariant, resetVar));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    double const afterReset = view->zoomLevel();
+                    double const storedAfterReset = sitePrefs->zoomForUrl(essUrl);
+
+                    step2Ok = (zoomedIn > 1.05)
+                        && (std::abs(storedZoom - zoomedIn) < 0.01)
+                        && savedPrefs
+                        && (std::abs(autoAppliedZoom - storedZoom) < 0.01)
+                        && (std::abs(afterReset - 1.0) < 0.01)
+                        && (std::abs(storedAfterReset - 1.0) < 0.01);
+                    step2Detail = QStringLiteral("zoomIn=%1 stored=%2 autoApplied=%3 reset=%4")
+                        .arg(zoomedIn, 0, 'f', 2)
+                        .arg(storedZoom, 0, 'f', 2)
+                        .arg(autoAppliedZoom, 0, 'f', 2)
+                        .arg(afterReset, 0, 'f', 2);
+                }
+                reportStep(QStringLiteral("2.per-site-zoom"), step2Ok, step2Detail);
+
+                // Step 3: Real Downloads wired to Ladybird FileDownloader + BottomStrip untouched indicator
+                bool step3Ok = false;
+                QString step3Detail;
+                if (pageReady && view) {
+                    bool const triggered = view->downloadContextUrl(dlUrl);
+                    bool const dlDone = triggered && waitUntil([&]() {
+                        QVariantList const items = dlMgr->items();
+                        for (QVariant const& itemVar : items) {
+                            QVariantMap const m = itemVar.toMap();
+                            if (m.value(QStringLiteral("state")).toString() == QStringLiteral("completed"))
+                                return true;
+                        }
+                        return false;
+                    }, 10000);
+
+                    QString destPath;
+                    if (dlDone && !dlMgr->items().isEmpty())
+                        destPath = dlMgr->items().first().toMap().value(QStringLiteral("destinationPath")).toString();
+
+                    QByteArray downloadedBytes;
+                    if (!destPath.isEmpty()) {
+                        QFile f(destPath);
+                        if (f.open(QIODevice::ReadOnly))
+                            downloadedBytes = f.readAll();
+                    }
+                    bool const insideSandbox = Ravel::DownloadsManager::isPathInsideDirectory(destPath, verifySandboxDownloadsDir);
+                    bool const untouchedBeforeOpen = dlMgr->hasUntouched() && bottomStrip->property("downloadsRevealed").toBool();
+                    QMetaObject::invokeMethod(bottomStrip, "openDownloadsPopover");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    bool const untouchedAfterOpen = dlMgr->hasUntouched();
+                    if (auto* dlPopup = rootWindow->findChild<QObject*>(QStringLiteral("downloadsPopover")))
+                        QMetaObject::invokeMethod(dlPopup, "close");
+
+                    step3Ok = dlDone
+                        && insideSandbox
+                        && (downloadedBytes == QByteArrayLiteral("RAVEL-DOWNLOAD-PAYLOAD-35\n"))
+                        && untouchedBeforeOpen
+                        && !untouchedAfterOpen;
+                    step3Detail = QStringLiteral("done=%1 insideSandbox=%2 bytes=%3 untouchedBefore=%4 untouchedAfter=%5")
+                        .arg(dlDone ? "true" : "false")
+                        .arg(insideSandbox ? "true" : "false")
+                        .arg(downloadedBytes.size())
+                        .arg(untouchedBeforeOpen ? "true" : "false")
+                        .arg(untouchedAfterOpen ? "true" : "false");
+                }
+                reportStep(QStringLiteral("3.real-downloads"), step3Ok, step3Detail);
+
+                // Step 4: History recording + Palette search + Quick Copy URL + Reopen Closed Tab
+                bool step4Ok = false;
+                QString step4Detail;
+                if (pageReady) {
+                    bool const histRecorded = waitUntil([&]() {
+                        return !historyStore->search(QStringLiteral("Essentials Probe"), 10).isEmpty();
+                    }, 3000);
+                    bool const histSaved = historyStore->saveNow() && QFileInfo::exists(sandboxHistoryPath);
+                    auto const palHist = pal->searchItems(QStringLiteral("Essentials Probe"), QStringLiteral("history"), 10);
+                    bool const palFoundHist = !palHist.isEmpty() && palHist.first().kind == QStringLiteral("history");
+
+                    // Quick Copy URL (Ctrl+Shift+C)
+                    QVariant copyOk;
+                    QMetaObject::invokeMethod(rootWindow, "copyActiveUrlWithToast", Q_RETURN_ARG(QVariant, copyOk));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    auto* clipboard = QGuiApplication::clipboard();
+                    bool const copiedOk = copyOk.toBool()
+                        && clipboard != nullptr
+                        && clipboard->text(QClipboard::Clipboard) == essUrl
+                        && actionToast->property("message").toString() == QStringLiteral("Copied URL");
+
+                    // Reopen Closed Tab (Ctrl+Shift+T)
+                    int const extraTab = tabMgr->createTab(baseUrl + QStringLiteral("/video-1"), true);
+                    waitUntil([&]() {
+                        auto* v = tabMgr->activeWebView();
+                        return v != nullptr && v->url() == (baseUrl + QStringLiteral("/video-1")) && !v->isLoading();
+                    }, 8000);
+                    tabMgr->closeTab(extraTab);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    int const reopenedId = tabMgr->reopenLastClosedTab();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    bool const reopenedOk = (reopenedId >= 0)
+                        && (tabMgr->activeTabId() == reopenedId)
+                        && (tabMgr->activeUrl() == (baseUrl + QStringLiteral("/video-1")));
+                    if (reopenedId >= 0)
+                        tabMgr->closeTab(reopenedId);
+                    tabMgr->activateTab(essTabId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    step4Ok = histRecorded && histSaved && palFoundHist && copiedOk && reopenedOk;
+                    step4Detail = QStringLiteral("hist=%1 saved=%2 paletteHist=%3 copied=%4 reopened=%5")
+                        .arg(histRecorded ? "true" : "false")
+                        .arg(histSaved ? "true" : "false")
+                        .arg(palFoundHist ? "true" : "false")
+                        .arg(copiedOk ? "true" : "false")
+                        .arg(reopenedOk ? "true" : "false");
+                }
+                reportStep(QStringLiteral("4.history-reopen-copy"), step4Ok, step4Detail);
+
+                // Step 5: Native Linux File Picker (<input type="file">) end-to-end with test override
+                bool step5Ok = false;
+                QString step5Detail;
+                if (pageReady && view) {
+                    QString const uploadPath = verifyConfigSandboxDir->filePath(QStringLiteral("ravel-upload-probe.txt"));
+                    {
+                        QFile uf(uploadPath);
+                        if (uf.open(QIODevice::WriteOnly)) {
+                            uf.write("upload-probe-content\n");
+                            uf.close();
+                        }
+                    }
+                    view->setFilePickerOverrideForTesting({ uploadPath });
+                    // Trigger real user click on the <input id="upload-input" type="file"> element at (40, 30)
+                    view->sendSyntheticClickForTesting(40.0, 30.0, Qt::LeftButton, Qt::NoModifier);
+                    QString pickedName;
+                    bool const filePicked = waitUntil([&]() {
+                        pickedName = evalJs(
+                            view,
+                            QStringLiteral("(function(){ var i=document.getElementById('upload-input'); return (i && i.files && i.files.length > 0) ? i.files[0].name : ''; })()"));
+                        return pickedName == QStringLiteral("ravel-upload-probe.txt");
+                    }, 6000);
+                    view->clearFilePickerOverrideForTesting();
+                    step5Ok = filePicked;
+                    step5Detail = QStringLiteral("pickedName='%1'").arg(pickedName);
+                }
+                reportStep(QStringLiteral("5.native-file-picker"), step5Ok, step5Detail);
+
+                // Step 6: Zero QML warnings & zero touches to real ~/.config/ravel, ~/.local/state/ravel, or ~/Downloads
+                QFileInfo const cfgAfter(realUserRavelConfigDir);
+                bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
+                    && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
+                QFileInfo const stateAfter(realUserRavelStateDir);
+                bool const stateUntouched = (stateAfter.exists() == realUserStateExistedBefore)
+                    && ((!stateAfter.exists()) || stateAfter.lastModified().toMSecsSinceEpoch() == realUserStateMtimeBefore);
+                QFileInfo const dlAfter(realUserDownloadsDir);
+                bool const downloadsUntouched = (dlAfter.exists() == realUserDownloadsExistedBefore)
+                    && ((!dlAfter.exists()) || dlAfter.lastModified().toMSecsSinceEpoch() == realUserDownloadsMtimeBefore);
+                bool const step6Ok = qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && downloadsUntouched;
+                reportStep(
+                    QStringLiteral("6.warnings-and-sandboxing"),
+                    step6Ok,
+                    QStringLiteral("qmlWarnings=%1 configUntouched=%2 stateUntouched=%3 downloadsUntouched=%4")
+                        .arg(qmlWarnings.size())
+                        .arg(cfgUntouched ? "true" : "false")
+                        .arg(stateUntouched ? "true" : "false")
+                        .arg(downloadsUntouched ? "true" : "false"));
+
+                if (essFailures > 0) {
+                    std::cerr << "ravel-shell: verify-essentials FAILED (" << essFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-essentials OK (6/6 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
         exitCode = app.exec();
         verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
@@ -5431,7 +5812,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

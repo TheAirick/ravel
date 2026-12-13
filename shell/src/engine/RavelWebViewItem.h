@@ -23,10 +23,12 @@ struct ContextMenuRequest;
 #include <QJSValue>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QQmlEngine>
 #include <QQuickItem>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 #include <QTimer>
 #include <QVariantMap>
 
@@ -35,6 +37,9 @@ struct ContextMenuRequest;
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
+
+class QFileDialog;
 
 namespace Ravel {
 
@@ -212,6 +217,8 @@ public:
     // Simulates the pre-commit window after loadUrl() where m_url names a new origin
     // while the previous document is still active in WebContent (M1 navigation-race test).
     void setPendingUrlForNavigationRaceTesting(QString const& pendingUrl);
+    Q_INVOKABLE void setFilePickerOverrideForTesting(QStringList const& paths);
+    Q_INVOKABLE void clearFilePickerOverrideForTesting();
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
     Q_INVOKABLE void runJavaScript(QString const& script);
     void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
@@ -335,6 +342,7 @@ private:
     void handleContextMenuRequest(WebView::ContextMenuRequest const& request);
     void scheduleAutofillFocusProbe();
     void runSensitiveJavaScript(QString& script);
+    void closeActiveFileDialog();
     void dispatchNextJsEvaluation();
     void cancelPendingJsEvaluations();
     void updateWebContentPid();
@@ -482,6 +490,8 @@ private:
     int m_findMatchIndex { -1 };
     int m_findMatchCount { 0 };
     QString m_findQuery;
+    QPointer<QFileDialog> m_activeFileDialog;
+    std::optional<QStringList> m_filePickerOverrideForTesting;
 };
 
 }

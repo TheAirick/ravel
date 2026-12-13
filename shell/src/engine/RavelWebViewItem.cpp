@@ -22,18 +22,24 @@
 #include <LibGfx/VulkanImage.h>
 #include <LibWebCommon/CSS/PreferredColorScheme.h>
 #include <LibWebCommon/Clipboard/SystemClipboard.h>
+#include <LibWebCommon/HTML/FileFilter.h>
+#include <LibWebCommon/HTML/SelectedFile.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/Page/ViewportIsFullscreen.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
 #include <LibWebView/ContextMenuRequest.h>
+#include <LibWebView/Utilities.h>
 #include <LibWebView/ViewImplementation.h>
 
+#include <QApplication>
 #include <QBuffer>
 #include <QByteArray>
 #include <QClipboard>
 #include <QCoreApplication>
 #include <QCursor>
+#include <QFile>
+#include <QFileDialog>
 #include <QGuiApplication>
 #include <QHoverEvent>
 #include <QInputDevice>
@@ -44,6 +50,8 @@
 #include <QKeyEvent>
 #include <QMetaObject>
 #include <QMimeData>
+#include <QMimeDatabase>
+#include <QMimeType>
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QPointer>
@@ -838,6 +846,7 @@ void RavelWebViewItem::unloadPageView()
     m_hasLastHoverPosition = false;
     resetHiddenCursor();
     resetFindState();
+    closeActiveFileDialog();
 
     if (!m_url.isEmpty() && !m_showingStartPage) {
         if (m_initialUrl != m_url) {
@@ -1110,6 +1119,7 @@ RavelWebViewItem::~RavelWebViewItem()
 
 void RavelWebViewItem::shutdown()
 {
+    closeActiveFileDialog();
     cancelPendingJsEvaluations();
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
@@ -1896,6 +1906,125 @@ void RavelWebViewItem::ensurePageView()
             safeThis->m_findMatchIndex = nextIndex;
             emit safeThis->findInPageChanged();
         }
+    };
+
+    m_pageView->on_request_file_picker = [safeThis](Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
+        if (!safeThis || !safeThis->m_pageView)
+            return;
+
+        auto deliverPaths = [safeThis, allow_multiple](QStringList const& rawPaths) {
+            if (!safeThis || !safeThis->m_pageView)
+                return;
+            Vector<Web::HTML::SelectedFile> selected;
+            qsizetype const limit = (allow_multiple == Web::HTML::AllowMultipleFiles::Yes)
+                ? rawPaths.size()
+                : std::min<qsizetype>(rawPaths.size(), 1);
+            for (qsizetype i = 0; i < limit; ++i) {
+                QByteArray const encoded = QFile::encodeName(rawPaths.at(i));
+                if (encoded.isEmpty())
+                    continue;
+                auto created = WebView::create_selected_file(ByteString(encoded.constData(), static_cast<size_t>(encoded.size())));
+                if (!created.is_error())
+                    selected.append(created.release_value());
+            }
+            safeThis->m_pageView->file_picker_closed(move(selected));
+        };
+
+        if (safeThis->m_filePickerOverrideForTesting.has_value()) {
+            QStringList const overridePaths = *safeThis->m_filePickerOverrideForTesting;
+            QTimer::singleShot(0, safeThis, [deliverPaths, overridePaths]() {
+                deliverPaths(overridePaths);
+            });
+            return;
+        }
+
+        if (!qobject_cast<QApplication*>(QCoreApplication::instance())) {
+            safeThis->m_pageView->file_picker_closed({});
+            return;
+        }
+
+        safeThis->closeActiveFileDialog();
+
+        QStringList filters;
+        QMimeDatabase mimeDb;
+        for (auto const& filter : accepted_file_types.filters) {
+            filter.visit(
+                [&](Web::HTML::FileFilter::FileType fileType) {
+                    switch (fileType) {
+                    case Web::HTML::FileFilter::FileType::Audio:
+                        filters.append(QStringLiteral("Audio Files (*.mp3 *.wav *.ogg *.flac *.m4a *.aac *.opus *.webm)"));
+                        break;
+                    case Web::HTML::FileFilter::FileType::Image:
+                        filters.append(QStringLiteral("Image Files (*.png *.jpg *.jpeg *.gif *.webp *.svg *.bmp *.avif *.ico)"));
+                        break;
+                    case Web::HTML::FileFilter::FileType::Video:
+                        filters.append(QStringLiteral("Video Files (*.mp4 *.webm *.mkv *.mov *.avi *.ogv *.m4v)"));
+                        break;
+                    }
+                },
+                [&](Web::HTML::FileFilter::MimeType const& mime) {
+                    QString const mimeName = qstring_from_ak_string(mime.value.to_utf8()).trimmed();
+                    QMimeType const mt = mimeDb.mimeTypeForName(mimeName);
+                    if (mt.isValid() && !mt.filterString().isEmpty())
+                        filters.append(mt.filterString());
+                },
+                [&](Web::HTML::FileFilter::Extension const& ext) {
+                    QString cleaned = qstring_from_ak_string(ext.value.to_utf8()).trimmed();
+                    while (cleaned.startsWith(QLatin1Char('.')))
+                        cleaned.remove(0, 1);
+                    if (!cleaned.isEmpty() && !cleaned.contains(QLatin1Char('*')) && !cleaned.contains(QLatin1Char(' ')))
+                        filters.append(QStringLiteral("%1 Files (*.%2)").arg(cleaned.toUpper(), cleaned));
+                });
+        }
+        filters.append(QStringLiteral("All Files (*)"));
+        filters.removeDuplicates();
+
+        auto* dialog = new QFileDialog();
+        dialog->setAttribute(Qt::WA_DeleteOnClose, true);
+        dialog->setAcceptMode(QFileDialog::AcceptOpen);
+        dialog->setFileMode(allow_multiple == Web::HTML::AllowMultipleFiles::Yes
+                ? QFileDialog::ExistingFiles
+                : QFileDialog::ExistingFile);
+        dialog->setNameFilters(filters);
+        dialog->setWindowTitle(allow_multiple == Web::HTML::AllowMultipleFiles::Yes
+                ? QStringLiteral("Select Files")
+                : QStringLiteral("Select File"));
+
+        safeThis->m_activeFileDialog = dialog;
+        auto completed = std::make_shared<bool>(false);
+
+        QObject::connect(dialog, &QFileDialog::filesSelected, dialog, [safeThis, deliverPaths, completed](QStringList const& selectedPaths) {
+            if (*completed)
+                return;
+            *completed = true;
+            if (safeThis)
+                safeThis->m_activeFileDialog = nullptr;
+            deliverPaths(selectedPaths);
+        });
+
+        QObject::connect(dialog, &QDialog::rejected, dialog, [safeThis, completed]() {
+            if (*completed)
+                return;
+            *completed = true;
+            if (safeThis) {
+                safeThis->m_activeFileDialog = nullptr;
+                if (safeThis->m_pageView)
+                    safeThis->m_pageView->file_picker_closed({});
+            }
+        });
+
+        QObject::connect(dialog, &QObject::destroyed, dialog, [safeThis, completed]() {
+            if (*completed)
+                return;
+            *completed = true;
+            if (safeThis) {
+                safeThis->m_activeFileDialog = nullptr;
+                if (safeThis->m_pageView)
+                    safeThis->m_pageView->file_picker_closed({});
+            }
+        });
+
+        dialog->open();
     };
 
     updateWebContentPid();
@@ -2709,6 +2838,26 @@ void RavelWebViewItem::triggerContextMenuForTesting(QVariantMap const& context)
     m_lastContextSelectedText = normalized.value(QStringLiteral("selectedText")).toString();
     m_lastContextImageMimeType = normalized.value(QStringLiteral("imageMimeType")).toString();
     emit contextMenuRequested(normalized);
+}
+
+void RavelWebViewItem::setFilePickerOverrideForTesting(QStringList const& paths)
+{
+    m_filePickerOverrideForTesting = paths;
+}
+
+void RavelWebViewItem::clearFilePickerOverrideForTesting()
+{
+    m_filePickerOverrideForTesting.reset();
+}
+
+void RavelWebViewItem::closeActiveFileDialog()
+{
+    if (!m_activeFileDialog)
+        return;
+    QFileDialog* dlg = m_activeFileDialog.data();
+    m_activeFileDialog = nullptr;
+    dlg->close();
+    dlg->deleteLater();
 }
 
 void RavelWebViewItem::extractReadabilityPayload(QJSValue callback, qreal contextX, qreal contextY)
