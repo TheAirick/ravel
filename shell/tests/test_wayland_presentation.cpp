@@ -837,6 +837,8 @@ void test_hover_overlay_and_qml_policy()
             0,
             "CoreShortcuts");
         for (char const* comp : {
+                 "AnimatedNavArrow",
+                 "AnimatedReloadIcon",
                  "ArchiveDrawer",
                  "ArchiveNoticeRow",
                  "BottomStrip",

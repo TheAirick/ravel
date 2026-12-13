@@ -561,12 +561,21 @@ Window {
                         implicitWidth: 28
                         implicitHeight: 28
                         buttonRadius: 7
-                        glyph: "\u2190"
-                        glyphSize: 14
                         enabled: peekWin.canGoBack
                         onClicked: {
+                            peekBackIcon.impulse()
                             if (peekWin.activeWebView)
                                 peekWin.activeWebView.goBack()
+                        }
+
+                        AnimatedNavArrow {
+                            id: peekBackIcon
+                            objectName: "peekBackButtonIcon"
+                            direction: "back"
+                            enabled: backBtn.enabled
+                            hovered: backBtn.hovered
+                            pressed: backBtn.pressed
+                            color: backBtn.resolvedIconColor
                         }
                     }
 
@@ -576,12 +585,21 @@ Window {
                         implicitWidth: 28
                         implicitHeight: 28
                         buttonRadius: 7
-                        glyph: "\u2192"
-                        glyphSize: 14
                         enabled: peekWin.canGoForward
                         onClicked: {
+                            peekForwardIcon.impulse()
                             if (peekWin.activeWebView)
                                 peekWin.activeWebView.goForward()
+                        }
+
+                        AnimatedNavArrow {
+                            id: peekForwardIcon
+                            objectName: "peekForwardButtonIcon"
+                            direction: "forward"
+                            enabled: forwardBtn.enabled
+                            hovered: forwardBtn.hovered
+                            pressed: forwardBtn.pressed
+                            color: forwardBtn.resolvedIconColor
                         }
                     }
 
@@ -591,16 +609,25 @@ Window {
                         implicitWidth: 28
                         implicitHeight: 28
                         buttonRadius: 7
-                        glyph: peekWin.isLoading ? "\u00D7" : "\u21BB"
-                        glyphSize: 14
                         enabled: peekWin.activeWebView !== null
                         onClicked: {
                             if (!peekWin.activeWebView)
                                 return
-                            if (peekWin.isLoading)
+                            if (peekWin.isLoading) {
                                 peekWin.activeWebView.stopLoading()
-                            else
+                            } else {
+                                peekReloadIcon.impulse()
                                 peekWin.activeWebView.reload()
+                            }
+                        }
+
+                        AnimatedReloadIcon {
+                            id: peekReloadIcon
+                            objectName: "peekReloadButtonIcon"
+                            loading: peekWin.isLoading
+                            hovered: reloadBtn.hovered
+                            pressed: reloadBtn.pressed
+                            color: reloadBtn.resolvedIconColor
                         }
                     }
                 }

@@ -79,33 +79,65 @@ Item {
             IconButton {
                 id: backBtn
                 objectName: "backButton"
-                glyph: "\u2039"
                 enabled: utilityRow.canGoBack
                 tooltipText: qsTr("Back")
-                onClicked: utilityRow.back()
+                onClicked: {
+                    backBtnIcon.impulse()
+                    utilityRow.back()
+                }
+
+                AnimatedNavArrow {
+                    id: backBtnIcon
+                    objectName: "backButtonIcon"
+                    direction: "back"
+                    enabled: backBtn.enabled
+                    hovered: backBtn.hovered
+                    pressed: backBtn.pressed
+                    color: backBtn.resolvedIconColor
+                }
             }
 
             IconButton {
                 id: forwardBtn
                 objectName: "forwardButton"
-                glyph: "\u203A"
                 enabled: utilityRow.canGoForward
                 tooltipText: qsTr("Forward")
-                onClicked: utilityRow.forward()
+                onClicked: {
+                    forwardBtnIcon.impulse()
+                    utilityRow.forward()
+                }
+
+                AnimatedNavArrow {
+                    id: forwardBtnIcon
+                    objectName: "forwardButtonIcon"
+                    direction: "forward"
+                    enabled: forwardBtn.enabled
+                    hovered: forwardBtn.hovered
+                    pressed: forwardBtn.pressed
+                    color: forwardBtn.resolvedIconColor
+                }
             }
 
             IconButton {
                 id: reloadBtn
                 objectName: "reloadButton"
-                glyph: "\u21BB"
-                secondaryGlyph: "\u00D7"
-                showSecondary: utilityRow.isLoading
                 tooltipText: utilityRow.isLoading ? qsTr("Stop") : qsTr("Reload")
                 onClicked: {
-                    if (utilityRow.isLoading)
+                    if (utilityRow.isLoading) {
                         utilityRow.stop()
-                    else
+                    } else {
+                        reloadBtnIcon.impulse()
                         utilityRow.reload()
+                    }
+                }
+
+                AnimatedReloadIcon {
+                    id: reloadBtnIcon
+                    objectName: "reloadButtonIcon"
+                    loading: utilityRow.isLoading
+                    hovered: reloadBtn.hovered
+                    pressed: reloadBtn.pressed
+                    color: reloadBtn.resolvedIconColor
                 }
             }
         }
