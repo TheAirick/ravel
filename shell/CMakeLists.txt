@@ -13,7 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 ShaderTools)
-find_package(Qt6 QUIET COMPONENTS WaylandClient)
+find_package(Qt6 QUIET COMPONENTS DBus WaylandClient)
 find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
 
@@ -269,6 +269,8 @@ qt_add_qml_module(ravel-shell
         src/engine/WindowPointerTracker.cpp
         src/media/MediaController.h
         src/media/MediaController.cpp
+        src/media/MprisService.h
+        src/media/MprisService.cpp
         src/media/PipGeometryStore.h
         src/media/PipGeometryStore.cpp
         src/model/EssentialsModel.h
@@ -348,6 +350,11 @@ target_link_libraries(ravel-shell PRIVATE
     ${RAVEL_EGL_LINK_LIBS}
 )
 
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-shell PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
+
 if(Qt6WaylandClient_FOUND)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_QT_WAYLAND=1)
 endif()
@@ -423,6 +430,8 @@ add_executable(ravel-presentation-tests
     src/engine/WindowPointerTracker.cpp
     src/media/MediaController.h
     src/media/MediaController.cpp
+    src/media/MprisService.h
+    src/media/MprisService.cpp
     src/media/PipGeometryStore.h
     src/media/PipGeometryStore.cpp
     src/model/EssentialsModel.h
@@ -469,6 +478,11 @@ target_link_libraries(ravel-presentation-tests PRIVATE
     ${RAVEL_WAYLAND_LINK_LIBS}
     ${RAVEL_EGL_LINK_LIBS}
 )
+
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-presentation-tests PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
 
 if(Qt6WaylandClient_FOUND)
     target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
@@ -524,6 +538,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/WindowPointerTracker.cpp
     src/media/MediaController.h
     src/media/MediaController.cpp
+    src/media/MprisService.h
+    src/media/MprisService.cpp
     src/media/PipGeometryStore.h
     src/media/PipGeometryStore.cpp
     src/model/EssentialsModel.h
@@ -570,6 +586,11 @@ target_link_libraries(ravel-tabmodel-tests PRIVATE
     ${RAVEL_WAYLAND_LINK_LIBS}
     ${RAVEL_EGL_LINK_LIBS}
 )
+
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-tabmodel-tests PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
 
 if(Qt6WaylandClient_FOUND)
     target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)

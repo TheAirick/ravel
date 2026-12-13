@@ -299,6 +299,11 @@ void MediaController::connectConfigSignals()
     }
 }
 
+TabManager* MediaController::tabManager() const
+{
+    return m_tabManager.data();
+}
+
 void MediaController::setTabManager(TabManager* manager)
 {
     if (m_tabManager == manager)

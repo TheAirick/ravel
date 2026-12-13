@@ -66,7 +66,7 @@ public:
     explicit MediaController(QObject* parent = nullptr);
     ~MediaController() override;
 
-    TabManager* tabManager() const { return m_tabManager.data(); }
+    TabManager* tabManager() const;
     void setTabManager(TabManager* manager);
 
     RavelConfig* effectiveConfig() const;
