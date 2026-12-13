@@ -26,6 +26,7 @@ Item {
     signal miniRavelRequested()
     signal newSpaceRequested()
     signal archiveRequested()
+    signal historyRequested()
     signal downloadsRequested()
 
     implicitHeight: Theme.utilityRowH
@@ -66,6 +67,7 @@ Item {
         items.push({ id: "new-space", label: qsTr("New Space") })
         items.push({ separator: true })
         items.push({ id: "archive", label: qsTr("Archive") })
+        items.push({ id: "history", label: qsTr("History"), shortcut: "Ctrl+H" })
         items.push({ id: "downloads", label: qsTr("Downloads") })
         return items
     }
@@ -290,6 +292,8 @@ Item {
                 utilityRow.newSpaceRequested()
             } else if (actionId === "archive") {
                 utilityRow.archiveRequested()
+            } else if (actionId === "history") {
+                utilityRow.historyRequested()
             } else if (actionId === "downloads") {
                 utilityRow.downloadsRequested()
             }

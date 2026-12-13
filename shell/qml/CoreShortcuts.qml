@@ -26,6 +26,12 @@ Item {
         onActivated: shortcutsRoot.tabManager.closeTab(shortcutsRoot.tabManager.activeTabId)
     }
 
+    // Reopen Closed Tab (RAV-35)
+    Shortcut {
+        sequence: "Ctrl+Shift+T"
+        onActivated: shortcutsRoot.tabManager.reopenLastClosedTab()
+    }
+
     Shortcut {
         sequence: "Alt+Left"
         onActivated: shortcutsRoot.tabManager.goBack()
@@ -142,6 +148,12 @@ Item {
     Shortcut {
         sequence: "Ctrl+Shift+C"
         onActivated: shortcutsRoot.targetRoot.copyActiveUrlWithToast()
+    }
+
+    // Browsing History popover (RAV-35)
+    Shortcut {
+        sequence: "Ctrl+H"
+        onActivated: shortcutsRoot.targetRoot.toggleHistoryPopover()
     }
 
     // Built-in Command Palette (RAV-8 — auto-disables when external OS launcher is active)

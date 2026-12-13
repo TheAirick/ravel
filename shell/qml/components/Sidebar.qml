@@ -39,6 +39,7 @@ Item {
     signal moveSettingsToPeekRequested(int tabId)
     signal commandPaletteRequested()
     signal miniRavelRequested()
+    signal historyRequested()
 
     function focusUrlBar() {
         urlPill.focusAndSelect()
@@ -639,6 +640,7 @@ Item {
             onMiniRavelRequested: sidebar.miniRavelRequested()
             onNewSpaceRequested: bottomStrip.openCreateWorkspacePopover()
             onArchiveRequested: sidebar.openArchiveDrawer()
+            onHistoryRequested: sidebar.historyRequested()
             onDownloadsRequested: bottomStrip.openDownloadsPopover()
         }
 

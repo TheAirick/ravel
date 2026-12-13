@@ -1421,6 +1421,30 @@ bool TabManager::closeTab(int tabId)
     QString const tabWorkspace = m_tabs.at(row).workspaceId;
     QString const activeSplitBefore = activeSplitGroupId();
 
+    // Capture a Reopen Closed Tab record (Ctrl+Shift+T, RAV-35) for real non-internal web tabs.
+    std::optional<ClosedTabRecord> closedRecord;
+    {
+        TabEntry const& closing = m_tabs.at(row);
+        QString const trimmedUrl = closing.url.trimmed();
+        if (closing.internalPage.isEmpty()
+            && !trimmedUrl.isEmpty()
+            && !isInternalUrl(trimmedUrl)
+            && trimmedUrl != QStringLiteral("about:blank")
+            && !trimmedUrl.startsWith(QStringLiteral("about:"), Qt::CaseInsensitive)
+            && !trimmedUrl.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive)) {
+            ClosedTabRecord rec;
+            rec.url = trimmedUrl;
+            rec.title = closing.title;
+            rec.faviconSource = closing.faviconSource;
+            rec.workspaceId = closing.workspaceId;
+            rec.groupId = closing.groupId;
+            rec.isPinned = closing.isPinned;
+            rec.isEssential = closing.isEssential;
+            rec.index = row;
+            closedRecord = std::move(rec);
+        }
+    }
+
     exitTabHtmlFullscreen(tabId);
     int const refreshedRow = findIndexById(tabId);
     if (refreshedRow < 0)
@@ -1460,6 +1484,13 @@ bool TabManager::closeTab(int tabId)
     beginRemoveRows(QModelIndex(), removeRow, removeRow);
     m_tabs.remove(removeRow);
     endRemoveRows();
+
+    if (closedRecord.has_value()) {
+        m_closedTabs.append(std::move(*closedRecord));
+        while (m_closedTabs.size() > kMaxClosedTabs)
+            m_closedTabs.removeFirst();
+        emit closedTabsChanged();
+    }
 
     for (auto& ws : m_workspaces) {
         if (ws.lastActiveTabId == tabId)
@@ -1518,6 +1549,49 @@ bool TabManager::closeTab(int tabId)
     }
 
     return true;
+}
+
+int TabManager::reopenLastClosedTab()
+{
+    if (m_closedTabs.isEmpty())
+        return -1;
+
+    ClosedTabRecord const rec = m_closedTabs.takeLast();
+    emit closedTabsChanged();
+
+    QString targetWorkspace = workspaceById(rec.workspaceId) ? rec.workspaceId : m_currentWorkspaceId;
+    if (targetWorkspace.isEmpty())
+        targetWorkspace = QStringLiteral("default");
+
+    QString targetGroup;
+    if (!rec.groupId.isEmpty()) {
+        if (auto const* grp = groupById(rec.groupId); grp && grp->workspaceId == targetWorkspace)
+            targetGroup = rec.groupId;
+    }
+
+    if (!rec.isEssential && targetWorkspace != m_currentWorkspaceId)
+        switchWorkspace(targetWorkspace);
+
+    CreateTabOptions opts;
+    opts.url = rec.url;
+    opts.activate = true;
+    opts.insertIndex = (rec.index >= 0 && rec.index <= m_tabs.size()) ? rec.index : -1;
+    opts.skipStartPage = true;
+    opts.isPinned = rec.isPinned && !rec.isEssential;
+    opts.isEssential = rec.isEssential;
+    opts.groupId = rec.isEssential ? QString() : targetGroup;
+    opts.workspaceId = targetWorkspace;
+    opts.titleOverride = rec.title;
+    opts.faviconOverride = rec.faviconSource;
+    return createTabInternal(opts);
+}
+
+void TabManager::clearClosedTabsForTesting()
+{
+    if (m_closedTabs.isEmpty())
+        return;
+    m_closedTabs.clear();
+    emit closedTabsChanged();
 }
 
 void TabManager::cycleNextTab()

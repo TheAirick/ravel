@@ -993,6 +993,12 @@ Item {
                         if (host.targetWindow && host.targetWindow.openPeekWindow)
                             host.targetWindow.openPeekWindow("", true)
                     }
+                    function onHistoryRequested() {
+                        if (host.sidebarPeeking)
+                            host.dismissSidebarPeek()
+                        if (host.targetWindow && host.targetWindow.openHistoryPopover)
+                            host.targetWindow.openHistoryPopover()
+                    }
                 }
             }
         }

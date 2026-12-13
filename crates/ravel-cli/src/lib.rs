@@ -129,7 +129,7 @@ pub enum PaletteCommand {
         #[arg(long, default_value = "")]
         query: String,
 
-        /// Filter by item kind (`all`, `tabs`, `spaces`, `actions`, `archive`).
+        /// Filter by item kind (`all`, `tabs`, `history`, `spaces`, `actions`, `archive`).
         #[arg(long, default_value = "all")]
         kind: String,
 

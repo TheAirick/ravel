@@ -3,6 +3,7 @@
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "model/HistoryStore.h"
 #include "model/TabManager.h"
 #include "model/WorkspacesModel.h"
 
@@ -56,6 +57,22 @@ bool hasControlChars(QString const& s)
             return true;
     }
     return false;
+}
+
+bool parseStrictNonNegativeInt(QString const& text, int& out)
+{
+    if (text.isEmpty() || text.size() > 10)
+        return false;
+    for (QChar const ch : text) {
+        if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+            return false;
+    }
+    bool ok = false;
+    int const value = text.toInt(&ok);
+    if (!ok || value < 0)
+        return false;
+    out = value;
+    return true;
 }
 
 bool parseStrictPositiveInt(QString const& text, int& out)
@@ -148,12 +165,14 @@ void PaletteProvider::bind(
     RavelConfig* config,
     TabLifecycleManager* lifecycleManager,
     FallbackLauncher* fallbackLauncher,
-    WorkspacesModel* workspacesModel)
+    WorkspacesModel* workspacesModel,
+    HistoryStore* historyStore)
 {
     m_tabManager = tabManager;
     m_lifecycleManager = lifecycleManager;
     m_fallbackLauncher = fallbackLauncher;
     m_workspacesModel = workspacesModel;
+    m_historyStore = historyStore;
 
     if (m_configConn)
         disconnect(m_configConn);
@@ -168,6 +187,11 @@ void PaletteProvider::bind(
 RavelConfig* PaletteProvider::effectiveConfig() const
 {
     return m_configOverride ? m_configOverride.data() : RavelConfig::instance();
+}
+
+HistoryStore* PaletteProvider::effectiveHistoryStore() const
+{
+    return m_historyStore ? m_historyStore.data() : HistoryStore::instance();
 }
 
 void PaletteProvider::syncTopLauncherToConfig()
@@ -253,6 +277,11 @@ void PaletteProvider::setLauncherSearchDirsForTesting(QStringList const& pathDir
     refreshLaunchers();
 }
 
+void PaletteProvider::setHistoryStoreForTesting(HistoryStore* store)
+{
+    m_historyStore = store;
+}
+
 void PaletteProvider::clearTestingOverrides()
 {
     m_hasTestSearchDirs = false;
@@ -283,6 +312,8 @@ QString PaletteProvider::normalizeKindFilter(QString const& kind)
         return QStringLiteral("all");
     if (lower == QStringLiteral("tab") || lower == QStringLiteral("tabs"))
         return QStringLiteral("tab");
+    if (lower == QStringLiteral("history"))
+        return QStringLiteral("history");
     if (lower == QStringLiteral("space") || lower == QStringLiteral("spaces"))
         return QStringLiteral("space");
     if (lower == QStringLiteral("archive") || lower == QStringLiteral("archived"))
@@ -450,6 +481,51 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
                 .favicon = tab.faviconSource,
                 .shortcut = QString(),
                 .badges = badges,
+                .score = score,
+            });
+        }
+    }
+
+    // 1b. Recent Browsing History (ranked right below open tabs)
+    if (HistoryStore const* history = effectiveHistoryStore();
+        history && (normalizedKind == QStringLiteral("all") || normalizedKind == QStringLiteral("history"))) {
+        auto const& entries = history->entries();
+        int const scanLimit = emptyQuery ? std::min<int>(static_cast<int>(entries.size()), 12) : static_cast<int>(entries.size());
+        for (int i = 0; i < scanLimit; ++i) {
+            HistoryEntry const& entry = entries.at(i);
+            QString subtitle = HistoryStore::displayHostForUrl(entry.url);
+            if (subtitle.isEmpty())
+                subtitle = entry.url;
+            QString title = entry.title.trimmed();
+            if (title.isEmpty())
+                title = subtitle;
+
+            QString wsName;
+            QString wsAccent;
+            if (m_tabManager && !entry.workspaceId.isEmpty()) {
+                if (WorkspaceEntry const* ws = m_tabManager->workspaceById(entry.workspaceId)) {
+                    wsName = ws->name;
+                    wsAccent = ws->accent.isValid() ? ws->accent.name() : QStringLiteral("#7AA2F7");
+                }
+            }
+
+            int const recencyBoost = std::max(0, 24 - i);
+            int score = scoreItem(title, subtitle, wsName, 620, recencyBoost);
+            if (score <= 0)
+                continue;
+            if (!emptyQuery)
+                score = std::max(1, score - 25);
+
+            results.append(PaletteItemResult {
+                .id = QStringLiteral("history:%1").arg(i),
+                .kind = QStringLiteral("history"),
+                .title = title,
+                .subtitle = subtitle,
+                .workspace = wsName,
+                .workspaceAccent = wsAccent,
+                .favicon = entry.faviconSource,
+                .shortcut = QString(),
+                .badges = { QStringLiteral("History") },
                 .score = score,
             });
         }
@@ -626,6 +702,28 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
             trimmed,
             QStringLiteral("activate_tab"),
             ok ? QStringLiteral("Switched to tab %1").arg(tabId) : QStringLiteral("Failed to switch tab"));
+    }
+
+    if (prefix == QStringLiteral("history")) {
+        int historyIdx = -1;
+        if (!parseStrictNonNegativeInt(target, historyIdx))
+            return makeExecResult(false, itemId, {}, QStringLiteral("Invalid history index"));
+        HistoryStore const* history = effectiveHistoryStore();
+        QString const url = history ? history->urlAt(historyIdx) : QString();
+        if (!HistoryStore::isRecordableUrl(url))
+            return makeExecResult(false, itemId, {}, QStringLiteral("History entry not found"));
+        if (!m_tabManager)
+            return makeExecResult(false, itemId, {}, QStringLiteral("Tab manager unavailable"));
+        int const createdId = m_tabManager->createTab(url, true);
+        bool const ok = createdId >= 0;
+        if (ok)
+            emit raiseMainWindowRequested();
+        return makeExecResult(
+            ok,
+            trimmed,
+            QStringLiteral("open_history"),
+            ok ? QStringLiteral("Opened history entry in tab %1").arg(createdId)
+               : QStringLiteral("Failed to open history entry"));
     }
 
     if (prefix == QStringLiteral("space")) {

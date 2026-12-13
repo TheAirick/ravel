@@ -16,12 +16,14 @@
 Q_MOC_INCLUDE("config/FallbackLauncher.h")
 Q_MOC_INCLUDE("config/RavelConfig.h")
 Q_MOC_INCLUDE("lifecycle/TabLifecycleManager.h")
+Q_MOC_INCLUDE("model/HistoryStore.h")
 Q_MOC_INCLUDE("model/TabManager.h")
 Q_MOC_INCLUDE("model/WorkspacesModel.h")
 
 namespace Ravel {
 
 class FallbackLauncher;
+class HistoryStore;
 class RavelConfig;
 class TabLifecycleManager;
 class TabManager;
@@ -29,7 +31,7 @@ class WorkspacesModel;
 
 struct PaletteItemResult {
     QString id;
-    QString kind; // "tab" | "space" | "archive" | "action"
+    QString kind; // "tab" | "history" | "space" | "archive" | "action"
     QString title;
     QString subtitle;
     QString workspace;
@@ -74,7 +76,8 @@ public:
         Ravel::RavelConfig* config = nullptr,
         Ravel::TabLifecycleManager* lifecycleManager = nullptr,
         Ravel::FallbackLauncher* fallbackLauncher = nullptr,
-        Ravel::WorkspacesModel* workspacesModel = nullptr);
+        Ravel::WorkspacesModel* workspacesModel = nullptr,
+        Ravel::HistoryStore* historyStore = nullptr);
 
     QVariantList detectedLaunchers() const;
     QVector<DetectedLauncher> const& detectedLauncherList() const { return m_detectedLaunchers; }
@@ -113,6 +116,7 @@ public:
     static int scoreFuzzyMatch(QString const& queryLower, QString const& candidate);
 
     void setLauncherSearchDirsForTesting(QStringList const& pathDirs, QStringList const& dataDirs = {});
+    void setHistoryStoreForTesting(HistoryStore* store);
     void clearTestingOverrides();
 
 signals:
@@ -128,6 +132,7 @@ signals:
 
 private:
     RavelConfig* effectiveConfig() const;
+    HistoryStore* effectiveHistoryStore() const;
     void syncTopLauncherToConfig();
 
     QPointer<TabManager> m_tabManager;
@@ -135,6 +140,7 @@ private:
     QPointer<TabLifecycleManager> m_lifecycleManager;
     QPointer<FallbackLauncher> m_fallbackLauncher;
     QPointer<WorkspacesModel> m_workspacesModel;
+    QPointer<HistoryStore> m_historyStore;
     QMetaObject::Connection m_configConn;
 
     bool m_hasTestSearchDirs { false };

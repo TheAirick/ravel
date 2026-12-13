@@ -254,6 +254,7 @@ foreach(_comp
     FrostedBackdrop.qml
     FullscreenToast.qml
     HexColorField.qml
+    HistoryPopover.qml
     IconButton.qml
     LoadingLine.qml
     MicroFolderGlyph.qml
@@ -404,6 +405,8 @@ qt_add_qml_module(ravel-shell
         src/model/DownloadsManager.cpp
         src/model/EssentialsModel.h
         src/model/EssentialsModel.cpp
+        src/model/HistoryStore.h
+        src/model/HistoryStore.cpp
         src/model/PeekGeometryStore.h
         src/model/PeekGeometryStore.cpp
         src/model/SessionStore.h
@@ -455,6 +458,7 @@ qt_add_qml_module(ravel-shell
         qml/components/FrostedBackdrop.qml
         qml/components/FullscreenToast.qml
         qml/components/HexColorField.qml
+        qml/components/HistoryPopover.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
         qml/components/MicroFolderGlyph.qml
@@ -698,6 +702,8 @@ add_executable(ravel-presentation-tests
     src/model/DownloadsManager.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
+    src/model/HistoryStore.h
+    src/model/HistoryStore.cpp
     src/model/PeekGeometryStore.h
     src/model/PeekGeometryStore.cpp
     src/model/SessionStore.h
@@ -869,6 +875,8 @@ add_executable(ravel-tabmodel-tests
     src/model/DownloadsManager.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
+    src/model/HistoryStore.h
+    src/model/HistoryStore.cpp
     src/model/PeekGeometryStore.h
     src/model/PeekGeometryStore.cpp
     src/model/SessionStore.h
@@ -1120,6 +1128,8 @@ add_executable(ravel-lifecycle-tests
     src/lifecycle/TabLifecycleManager.cpp
     src/media/MediaController.h
     src/media/MediaController.cpp
+    src/model/HistoryStore.h
+    src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
     src/model/TabManager.h
@@ -1238,6 +1248,8 @@ add_executable(ravel-palette-tests
     src/lifecycle/TabLifecycleManager.cpp
     src/media/MediaController.h
     src/media/MediaController.cpp
+    src/model/HistoryStore.h
+    src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
     src/model/TabManager.h

@@ -64,6 +64,11 @@ function shortcutGroups(config) {
                     covered: ["Ctrl+Shift+C"]
                 },
                 {
+                    label: "History",
+                    sequences: ["Ctrl+H"],
+                    covered: ["Ctrl+H"]
+                },
+                {
                     label: "Back",
                     sequences: ["Alt+Left"],
                     covered: ["Alt+Left"]
@@ -107,6 +112,11 @@ function shortcutGroups(config) {
                     label: "Close tab",
                     sequences: ["Ctrl+W"],
                     covered: ["Ctrl+W"]
+                },
+                {
+                    label: "Reopen closed tab",
+                    sequences: ["Ctrl+Shift+T"],
+                    covered: ["Ctrl+Shift+T"]
                 },
                 {
                     label: "Next tab",

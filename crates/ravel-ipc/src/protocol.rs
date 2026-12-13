@@ -185,6 +185,7 @@ fn default_palette_limit() -> usize {
 #[serde(rename_all = "snake_case")]
 pub enum PaletteItemKind {
     Tab,
+    History,
     Space,
     Archive,
     Action,
@@ -195,6 +196,7 @@ impl PaletteItemKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Tab => "tab",
+            Self::History => "history",
             Self::Space => "space",
             Self::Archive => "archive",
             Self::Action => "action",

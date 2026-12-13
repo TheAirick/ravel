@@ -192,11 +192,13 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int archivedCount READ archivedCount NOTIFY archiveChanged)
     Q_PROPERTY(QString tidyNoticeText READ tidyNoticeText NOTIFY tidyNoticeChanged)
     Q_PROPERTY(bool hasTidyUndo READ hasTidyUndo NOTIFY tidyNoticeChanged)
+    Q_PROPERTY(int closedTabCount READ closedTabCount NOTIFY closedTabsChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
     static constexpr int kMaxSplitPanes = 3;
     static constexpr qreal kMinSplitPaneRatio = 0.18;
+    static constexpr int kMaxClosedTabs = 25;
 
     enum Roles {
         TabIdRole = Qt::UserRole + 1,
@@ -277,6 +279,7 @@ public:
     int archivedCount() const { return static_cast<int>(m_archivedTabs.size()); }
     QString tidyNoticeText() const { return m_tidyUndoState.summaryText; }
     bool hasTidyUndo() const { return !m_tidyUndoState.summaryText.isEmpty() && m_tidyUndoState.affectedCount > 0; }
+    int closedTabCount() const { return static_cast<int>(m_closedTabs.size()); }
 
     Q_INVOKABLE int createTab(
         QString const& url = QString(),
@@ -302,6 +305,8 @@ public:
     Q_INVOKABLE bool activateTab(int tabId);
     Q_INVOKABLE bool activateTabAt(int index);
     Q_INVOKABLE bool closeTab(int tabId);
+    Q_INVOKABLE int reopenLastClosedTab();
+    Q_INVOKABLE void clearClosedTabsForTesting();
     Q_INVOKABLE void cycleNextTab();
     Q_INVOKABLE void cyclePreviousTab();
 
@@ -498,6 +503,7 @@ signals:
     void archiveNoticeChanged();
     void archiveChanged();
     void tidyNoticeChanged();
+    void closedTabsChanged();
     void tabCreated(int tabId, bool activated);
     void tabClosed(int tabId);
     void tabUnloaded(int tabId);
@@ -576,6 +582,17 @@ private:
         int affectedCount { 0 };
     };
 
+    struct ClosedTabRecord {
+        QString url;
+        QString title;
+        QString faviconSource;
+        QString workspaceId;
+        QString groupId;
+        bool isPinned { false };
+        bool isEssential { false };
+        int index { -1 };
+    };
+
     QVector<TabEntry> m_tabs;
     QVector<TabGroupEntry> m_groups;
     QVector<TabStackEntry> m_stacks;
@@ -583,6 +600,7 @@ private:
     QStringList m_essentialSlots;
     QVector<WorkspaceEntry> m_workspaces;
     QVector<ArchivedTabEntry> m_archivedTabs;
+    QVector<ClosedTabRecord> m_closedTabs;
     QStringList m_lastArchivedIds;
     QString m_lastArchiveReason { QStringLiteral("archived") };
     TidyUndoState m_tidyUndoState;

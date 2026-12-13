@@ -22,6 +22,7 @@
 #include "media/PipGeometryStore.h"
 #include "model/DownloadsManager.h"
 #include "model/EssentialsModel.h"
+#include "model/HistoryStore.h"
 #include "model/PeekGeometryStore.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
@@ -819,6 +820,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "TabLifecycleManager", Ravel::TabLifecycleManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "PaletteProvider", Ravel::PaletteProvider::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "DownloadsManager", Ravel::DownloadsManager::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "HistoryStore", Ravel::HistoryStore::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ContextActionsManager", Ravel::ContextActionsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "UpdateWatcher", Ravel::UpdateWatcher::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "CredentialManager", Ravel::CredentialManager::instance());
@@ -877,6 +879,7 @@ void test_hover_overlay_and_qml_policy()
                  "FindBar",
                  "FrostedBackdrop",
                  "HexColorField",
+                 "HistoryPopover",
                  "IconButton",
                  "LoadingLine",
                  "MicroFolderGlyph",

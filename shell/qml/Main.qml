@@ -195,6 +195,27 @@ Window {
             openCommandPalette()
     }
 
+    function openHistoryPopover() {
+        if (root.isHtmlFullscreen) {
+            tabManager.exitActiveHtmlFullscreen()
+            root.exitHtmlFullscreenUi(true)
+        }
+        if (commandPalette.isOpen)
+            commandPalette.closePalette()
+        historyPopover.openHistory()
+    }
+
+    function closeHistoryPopover() {
+        historyPopover.closeHistory()
+    }
+
+    function toggleHistoryPopover() {
+        if (historyPopover.isOpen)
+            historyPopover.closeHistory()
+        else
+            openHistoryPopover()
+    }
+
     function openFindBar() {
         if (!tabManager || tabManager.activeInternalPage.length > 0)
             return
@@ -471,6 +492,8 @@ Window {
             return true
         if (webCanvas.findBarOpen)
             return true
+        if (historyPopover.isOpen)
+            return true
         if (commandPalette.isOpen)
             return true
         if (tabManager.activeHtmlFullscreen)
@@ -498,6 +521,10 @@ Window {
         }
         if (webCanvas.findBarOpen) {
             webCanvas.closeFindBar(true)
+            return
+        }
+        if (historyPopover.isOpen) {
+            historyPopover.closeHistory()
             return
         }
         if (commandPalette.isOpen) {
@@ -611,6 +638,7 @@ Window {
             pipGeometryStore.saveNow()
             peekGeometryStore.saveNow()
             sitePrefsStore.saveNow()
+            HistoryStore.saveNow()
         }
         pipWindow.close()
         peekWindow.close()
@@ -633,15 +661,18 @@ Window {
     }
 
     Component.onCompleted: {
+        HistoryStore.persistenceEnabled = root.sessionPersistenceEnabled
         if (root.sessionPersistenceEnabled) {
             pipGeometryStore.load()
             peekGeometryStore.load()
             sitePrefsStore.load()
+            HistoryStore.load()
         }
         tabManager.bindToWebApplication()
         DownloadsManager.attachToWebApplication()
+        HistoryStore.bindTabManager(tabManager)
         TabLifecycleManager.bind(tabManager, mediaController)
-        PaletteProvider.bind(tabManager, RavelConfig, TabLifecycleManager, FallbackLauncher)
+        PaletteProvider.bind(tabManager, RavelConfig, TabLifecycleManager, FallbackLauncher, null, HistoryStore)
         var restored = false
         var startPeek = root.startInPeekMode && RavelConfig.peekEnabled
         if (root.sessionPersistenceEnabled && !root.resetSession)
@@ -730,7 +761,7 @@ Window {
                 resizeThrottleActive: chromeHost && chromeHost.sidebarResizing !== undefined ? Boolean(chromeHost.sidebarResizing) : false
                 sidebarPeeking: root.sidebarPeeking
                 sidebarHasOpenOverlay: chromeHost && chromeHost.canvasHasOpenOverlay !== undefined ? Boolean(chromeHost.canvasHasOpenOverlay) : false
-                externalOverlayOpen: commandPalette.isOpen
+                externalOverlayOpen: commandPalette.isOpen || historyPopover.isOpen
                 onMoveSettingsToPeekRequested: function(tid) {
                     root.moveSettingsToPeek(tid)
                 }
@@ -1061,6 +1092,16 @@ Window {
         id: commandPalette
         objectName: "commandPalette"
         parent: root.contentItem
+        backdropSourceItem: windowContentLayer
+        onClosed: tabManager.focusActiveWebView()
+    }
+
+    // Sleek frosted Browsing History popover (Ctrl+H, RAV-35).
+    HistoryPopover {
+        id: historyPopover
+        objectName: "historyPopover"
+        parent: root.contentItem
+        tabManager: tabManager
         backdropSourceItem: windowContentLayer
         onClosed: tabManager.focusActiveWebView()
     }
