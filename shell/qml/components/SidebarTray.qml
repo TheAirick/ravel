@@ -9,12 +9,15 @@ Item {
     id: trayRoot
 
     property var tabManager: null
+    property var mediaController: null
     property string chromeErrorMessage: ""
 
     readonly property bool showArchiveBanner: tabManager !== null && tabManager.lastArchivedCount > 0
     readonly property bool showTidyBanner: tabManager !== null && tabManager.hasTidyUndo
     readonly property bool showChromeErrorBanner: chromeErrorMessage.length > 0
-    readonly property bool hasAnyBanner: showArchiveBanner || showTidyBanner || showChromeErrorBanner
+    readonly property bool showMiniPlayer: mediaController !== null && mediaController.visibleInTray
+    readonly property bool hasAnyBanner: showArchiveBanner || showTidyBanner || showChromeErrorBanner || showMiniPlayer
+    readonly property bool hasOpenOverlay: miniMediaPlayer.hasOpenOverlay
 
     function showChromeError(msg) {
         if (!msg || msg.length === 0)
@@ -320,6 +323,14 @@ Item {
                     }
                 }
             }
+        }
+
+        // 4. Ardia-style Mini Media Player card directly above BottomStrip (RAV-30)
+        MiniMediaPlayer {
+            id: miniMediaPlayer
+            Layout.fillWidth: true
+            Layout.preferredHeight: implicitHeight
+            mediaController: trayRoot.mediaController
         }
     }
 }

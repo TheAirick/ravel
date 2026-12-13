@@ -7,6 +7,7 @@ Item {
     id: sidebar
 
     property var tabManager: null
+    property var mediaController: null
     property var targetWindow: null
     property bool collapsed: false
     property bool peekMode: false
@@ -23,6 +24,7 @@ Item {
         || stackPopover.visible
         || stackPopover.hasSubmenuOpen
         || archiveDrawer.open
+        || sidebarTray.hasOpenOverlay
         || bottomStrip.hasOpenOverlay
         || dragState.active
 
@@ -703,13 +705,14 @@ Item {
             }
         }
 
-        // Bottom-of-sidebar Notification & Media Tray (Clear/Archive/Tidy Undo banners & future RAV-5 mini player)
+        // Bottom-of-sidebar Notification & Media Tray (Clear/Archive/Tidy Undo banners & RAV-30 Mini Media Player)
         SidebarTray {
             id: sidebarTray
             objectName: "sidebarTray"
             Layout.fillWidth: true
             Layout.preferredHeight: implicitHeight
             tabManager: sidebar.tabManager
+            mediaController: sidebar.mediaController
         }
 
         // Bottom Strip: Downloads · SpaceSwitcher · New Workspace (§2.10 & §4.3)

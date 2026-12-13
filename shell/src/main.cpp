@@ -7,6 +7,9 @@
 #include "engine/RavelWebViewItem.h"
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
+#include "media/MediaController.h"
+#include "media/MprisService.h"
+#include "media/PipGeometryStore.h"
 #include "model/SessionStore.h"
 #include "model/TabManager.h"
 
@@ -402,6 +405,18 @@ int main(int argc, char* argv[])
         if (engine.rootObjects().isEmpty()) {
             std::cerr << "ravel-shell: failed to instantiate Main.qml\n";
             return 1;
+        }
+
+        if (auto* mediaCtrl = engine.rootObjects().first()->findChild<Ravel::MediaController*>(QStringLiteral("mediaController"))) {
+            QPointer<Ravel::MediaController> safeMedia(mediaCtrl);
+            QPointer<Ravel::PipGeometryStore> safePipStore(
+                engine.rootObjects().first()->findChild<Ravel::PipGeometryStore*>(QStringLiteral("pipGeometryStore")));
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [safeMedia, safePipStore, sessionPersistenceEnabled]() {
+                if (safeMedia)
+                    safeMedia->exitPip(false);
+                if (sessionPersistenceEnabled && safePipStore)
+                    safePipStore->saveNow();
+            });
         }
 
         if (sessionPersistenceEnabled) {

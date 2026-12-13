@@ -275,6 +275,45 @@ Window {
         objectName: "tabManager"
     }
 
+    MediaController {
+        id: mediaController
+        objectName: "mediaController"
+        tabManager: tabManager
+        onRaiseWindowRequested: {
+            root.raise()
+            root.requestActivate()
+        }
+    }
+
+    MprisService {
+        id: mprisService
+        objectName: "mprisService"
+        mediaController: mediaController
+    }
+
+    PipGeometryStore {
+        id: pipGeometryStore
+        objectName: "pipGeometryStore"
+        persistenceEnabled: root.sessionPersistenceEnabled
+    }
+
+    PipWindow {
+        id: pipWindow
+        mediaController: mediaController
+        geometryStore: pipGeometryStore
+        mainWindow: root
+    }
+
+    onClosing: {
+        mediaController.exitPip(false)
+        if (root.sessionPersistenceEnabled)
+            pipGeometryStore.saveNow()
+    }
+
+    Component.onDestruction: {
+        mediaController.exitPip(false)
+    }
+
     // Bind Theme.workspaceAccent dynamically so switching Spaces smoothly cross-fades glass tint,
     // loading line, focus ring, and active tile rings (§4.3).
     Binding {
@@ -284,6 +323,8 @@ Window {
     }
 
     Component.onCompleted: {
+        if (root.sessionPersistenceEnabled)
+            pipGeometryStore.load()
         tabManager.bindToWebApplication()
         var restored = false
         if (root.sessionPersistenceEnabled && !root.resetSession)
@@ -309,6 +350,7 @@ Window {
         objectName: "coreShortcuts"
         targetRoot: root
         tabManager: tabManager
+        mediaController: mediaController
     }
 
     // Unified content layer sitting beneath Overlay.overlay popups so PopoverCard,
@@ -351,6 +393,8 @@ Window {
                 objectName: "webCanvasFrame"
                 z: 10
                 tabManager: tabManager
+                mediaController: mediaController
+                pipVideoHost: pipWindow.videoHost
                 inset: chromeHost && chromeHost.effectiveInset !== undefined ? Number(chromeHost.effectiveInset) : root.fallbackInset
                 cornerRadius: chromeHost && chromeHost.effectiveRadius !== undefined ? Number(chromeHost.effectiveRadius) : root.fallbackRadius
                 rimVisible: chromeHost && chromeHost.canvasRimVisible !== undefined ? Boolean(chromeHost.canvasRimVisible) : (!root.isZeroChrome && !root.isAnyFullscreen)
@@ -506,6 +550,12 @@ Window {
                 property: "tabManager"
                 value: tabManager
                 when: chromeHostLoader.item !== null
+            }
+            Binding {
+                target: chromeHostLoader.item
+                property: "mediaController"
+                value: mediaController
+                when: chromeHostLoader.item !== null && chromeHostLoader.item.mediaController !== undefined
             }
             Binding {
                 target: chromeHostLoader.item

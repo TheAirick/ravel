@@ -202,7 +202,9 @@ foreach(_comp
     FullscreenToast.qml
     IconButton.qml
     LoadingLine.qml
+    MiniMediaPlayer.qml
     NewTabRow.qml
+    PipWindow.qml
     PopoverCard.qml
     SectionDivider.qml
     Sidebar.qml
@@ -300,7 +302,9 @@ qt_add_qml_module(ravel-shell
         qml/components/FullscreenToast.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
+        qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
+        qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
         qml/components/SectionDivider.qml
         qml/components/Sidebar.qml

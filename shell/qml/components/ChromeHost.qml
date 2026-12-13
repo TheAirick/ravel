@@ -14,6 +14,7 @@ Item {
     id: host
 
     property var tabManager: null
+    property var mediaController: null
     property var targetWindow: null
     property Item webCanvas: null
     property bool externalCanvasAnimating: false
@@ -886,6 +887,12 @@ Item {
                     property: "tabManager"
                     value: host.tabManager
                     when: sidebarLoader.item !== null
+                }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "mediaController"
+                    value: host.mediaController
+                    when: sidebarLoader.item !== null && sidebarLoader.item.mediaController !== undefined
                 }
                 Binding {
                     target: sidebarLoader.item

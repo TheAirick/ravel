@@ -9,6 +9,9 @@
 #include "engine/ViewportResizeCoalescer.h"
 #include "engine/WaylandGpu.h"
 #include "engine/WindowPointerTracker.h"
+#include "media/MediaController.h"
+#include "media/MprisService.h"
+#include "media/PipGeometryStore.h"
 #include "model/EssentialsModel.h"
 #include "model/SidebarListModel.h"
 #include "model/TabManager.h"
@@ -536,6 +539,9 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::RavelWebViewItem>("Ravel.Shell", 1, 0, "RavelWebViewItem");
         qmlRegisterType<Ravel::WindowPointerTracker>("Ravel.Shell", 1, 0, "WindowPointerTracker");
         qmlRegisterType<Ravel::TabManager>("Ravel.Shell", 1, 0, "TabManager");
+        qmlRegisterType<Ravel::MediaController>("Ravel.Shell", 1, 0, "MediaController");
+        qmlRegisterType<Ravel::MprisService>("Ravel.Shell", 1, 0, "MprisService");
+        qmlRegisterType<Ravel::PipGeometryStore>("Ravel.Shell", 1, 0, "PipGeometryStore");
         qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
         qmlRegisterType<Ravel::EssentialsModel>("Ravel.Shell", 1, 0, "EssentialsModel");
         qmlRegisterType<Ravel::WorkspacesModel>("Ravel.Shell", 1, 0, "WorkspacesModel");
@@ -575,7 +581,9 @@ void test_hover_overlay_and_qml_policy()
                  "FrostedBackdrop",
                  "IconButton",
                  "LoadingLine",
+                 "MiniMediaPlayer",
                  "NewTabRow",
+                 "PipWindow",
                  "PopoverCard",
                  "SectionDivider",
                  "Sidebar",

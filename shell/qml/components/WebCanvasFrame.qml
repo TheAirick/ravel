@@ -7,6 +7,8 @@ Item {
     id: canvasFrame
 
     property var tabManager: null
+    property var mediaController: null
+    property Item pipVideoHost: null
     property real inset: Theme.canvasInset
     property real cornerRadius: Theme.canvasRadius
     property bool rimVisible: true
@@ -136,10 +138,36 @@ Item {
 
                 readonly property int paneIndex: canvasFrame.paneIndexForTab(tabSlot.tabId)
                 readonly property bool paneVisible: paneIndex >= 0
+                readonly property bool isInPip: canvasFrame.mediaController !== null
+                    && canvasFrame.mediaController.pipActive
+                    && canvasFrame.mediaController.pipTabId === tabSlot.tabId
                 readonly property var paneGeom: paneVisible
                     ? canvasFrame.paneLayoutForIndex(paneIndex, viewStack.width)
                     : ({ x: 0, width: Math.max(2, viewStack.width) })
                 readonly property Item webViewItem: tabWebView
+
+                function syncPipHosting() {
+                    if (tabSlot.isInPip && canvasFrame.pipVideoHost !== null) {
+                        if (tabWebView.parent !== canvasFrame.pipVideoHost)
+                            tabWebView.parent = canvasFrame.pipVideoHost
+                    } else {
+                        if (tabWebView.parent !== tabSlot)
+                            tabWebView.parent = tabSlot
+                    }
+                }
+
+                onIsInPipChanged: syncPipHosting()
+                Component.onDestruction: {
+                    if (tabWebView.parent !== tabSlot)
+                        tabWebView.parent = tabSlot
+                }
+
+                Connections {
+                    target: canvasFrame
+                    function onPipVideoHostChanged() {
+                        tabSlot.syncPipHosting()
+                    }
+                }
 
                 x: paneGeom.x
                 y: 0
@@ -181,12 +209,14 @@ Item {
                     initialUrl: tabSlot.initialUrl
                     skipInitialStartPage: tabSlot.skipStartPage
                     deferredLoad: !tabSlot.isLoaded
-                    visible: tabSlot.paneVisible
-                    viewportLocked: canvasFrame.viewportLocked
-                    resizeThrottleActive: canvasFrame.resizeThrottleActive || canvasFrame.splitResizing
+                    pipHosted: tabSlot.isInPip
+                    visible: tabSlot.paneVisible || tabSlot.isInPip
+                    viewportLocked: canvasFrame.viewportLocked && !tabSlot.isInPip
+                    resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !tabSlot.isInPip
                     edgeFillColor: Theme.canvasBackdrop
-                    cornerRadius: canvasFrame.cornerRadius
-                    overlayCovered: (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay || canvasFrame.isSplitView)
+                    cornerRadius: tabSlot.isInPip ? 12 : canvasFrame.cornerRadius
+                    overlayCovered: !tabSlot.isInPip
+                        && (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay || canvasFrame.isSplitView)
                         && tabWebView.usesWaylandSubsurface
 
                     Component.onCompleted: {
@@ -247,6 +277,109 @@ Item {
                         onClicked: {
                             if (canvasFrame.tabManager)
                                 canvasFrame.tabManager.activateTab(tabSlot.tabId)
+                        }
+                    }
+                }
+
+                // Sleek glass placeholder when this tab's live video is currently playing in floating PiP (RAV-30)
+                Rectangle {
+                    id: pipSourcePlaceholder
+                    objectName: "pipSourcePlaceholder_" + tabSlot.tabId
+                    anchors.fill: parent
+                    z: 4
+                    visible: tabSlot.paneVisible && tabSlot.isLoaded && tabSlot.isInPip
+                    radius: canvasFrame.cornerRadius
+                    color: Theme.canvasBackdrop
+
+                    Column {
+                        anchors.centerIn: parent
+                        spacing: 12
+                        width: Math.min(340, Math.max(160, parent.width - 32))
+
+                        Item {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 44
+                            height: 34
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: 6
+                                color: Theme.withA(Theme.workspaceAccent, 0.14)
+                                border.width: 1.5
+                                border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+                            }
+                            Rectangle {
+                                width: 18
+                                height: 12
+                                radius: 3
+                                anchors.right: parent.right
+                                anchors.bottom: parent.bottom
+                                anchors.rightMargin: 5
+                                anchors.bottomMargin: 5
+                                color: Theme.workspaceAccent
+                            }
+                        }
+
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: qsTr("Playing in Picture-in-Picture")
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBody + 2
+                            font.weight: Theme.fontWeightSemiBold
+                            font.hintingPreference: Font.PreferNoHinting
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            visible: tabSlot.title.length > 0
+                            text: tabSlot.title
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall + 1
+                            font.hintingPreference: Font.PreferNoHinting
+                            elide: Text.ElideRight
+                        }
+
+                        Rectangle {
+                            id: returnFromPipBtn
+                            objectName: "pipReturnToTabButton_" + tabSlot.tabId
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: returnFromPipLabel.implicitWidth + 24
+                            height: 30
+                            radius: Theme.radiusButton
+                            color: returnFromPipMouse.containsMouse
+                                ? Theme.withA(Theme.workspaceAccent, 0.26)
+                                : Theme.withA(Theme.workspaceAccent, 0.16)
+                            border.width: 1
+                            border.color: Theme.withA(Theme.workspaceAccent, 0.50)
+
+                            Text {
+                                id: returnFromPipLabel
+                                anchors.centerIn: parent
+                                text: qsTr("Return to tab")
+                                color: Theme.workspaceAccent
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSmall + 1
+                                font.weight: Theme.fontWeightSemiBold
+                                font.hintingPreference: Font.PreferNoHinting
+                            }
+
+                            MouseArea {
+                                id: returnFromPipMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (canvasFrame.mediaController)
+                                        canvasFrame.mediaController.returnToPipTab()
+                                }
+                            }
                         }
                     }
                 }

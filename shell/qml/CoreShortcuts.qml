@@ -7,6 +7,7 @@ Item {
 
     required property var targetRoot
     required property var tabManager
+    property var mediaController: null
 
     visible: false
 
@@ -74,6 +75,13 @@ Item {
     Shortcut {
         sequence: "F11"
         onActivated: shortcutsRoot.targetRoot.toggleBrowserFullscreen()
+    }
+
+    // Picture-in-Picture toggle (RAV-30)
+    Shortcut {
+        sequence: "Ctrl+Shift+P"
+        enabled: shortcutsRoot.mediaController !== null
+        onActivated: shortcutsRoot.mediaController.togglePip()
     }
 
     // Multi-Pane Split View shortcuts (RAV-29 — never steal Ctrl+Shift+V!)
