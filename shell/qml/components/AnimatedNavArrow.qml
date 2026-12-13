@@ -21,7 +21,7 @@ Item {
         : (pressed ? sign * Motion.iconPressNudgePx
             : (hovered ? sign * Motion.iconHoverNudgePx : 0))
 
-    readonly property real offsetX: inner.x
+    readonly property real offsetX: hoverShift.x + impulseShift.x
     readonly property bool animating: impulseAnim.running || xBehaviorAnim.running
     readonly property string visualState: !enabled
         ? "disabled"
@@ -41,7 +41,7 @@ Item {
 
     function snapToRest() {
         impulseAnim.stop()
-        inner.x = 0
+        impulseShift.x = 0
     }
 
     Connections {
@@ -58,13 +58,13 @@ Item {
     }
 
     Item {
-        id: inner
+        id: hoverShift
         width: root.opticalSize
         height: root.opticalSize
-        x: impulseAnim.running ? x : root.restOffsetX
+        x: root.restOffsetX
 
         Behavior on x {
-            enabled: !Motion.reducedMotion && !impulseAnim.running
+            enabled: !Motion.reducedMotion
             XAnimator {
                 id: xBehaviorAnim
                 duration: root.pressed
@@ -75,26 +75,34 @@ Item {
             }
         }
 
-        WonderIcon {
-            anchors.centerIn: parent
-            name: root.resolvedGlyphName
-            opticalSize: root.opticalSize
-            color: root.enabled ? root.color : Theme.iconDisabled
+        Item {
+            id: impulseShift
+            width: root.opticalSize
+            height: root.opticalSize
+            x: 0
+
+            WonderIcon {
+                anchors.centerIn: parent
+                name: root.resolvedGlyphName
+                opticalSize: root.opticalSize
+                color: root.enabled ? root.color : Theme.iconDisabled
+            }
         }
     }
 
     SequentialAnimation {
         id: impulseAnim
         XAnimator {
-            target: inner
-            to: root.sign * Motion.iconImpulseNudgePx
+            target: impulseShift
+            from: 0
+            to: root.sign * (Motion.iconImpulseNudgePx - (root.hovered ? Motion.iconHoverNudgePx : 0))
             duration: Motion.iconImpulseOut
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.emilEaseOut
         }
         XAnimator {
-            target: inner
-            to: root.restOffsetX
+            target: impulseShift
+            to: 0
             duration: Motion.iconImpulseBack
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.springCurve

@@ -839,6 +839,7 @@ void test_hover_overlay_and_qml_policy()
         for (char const* comp : {
                  "AnimatedNavArrow",
                  "AnimatedReloadIcon",
+                 "AnimatedSidebarIcon",
                  "ArchiveDrawer",
                  "ArchiveNoticeRow",
                  "BottomStrip",

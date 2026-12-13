@@ -41,9 +41,18 @@ Item {
             id: sidebarToggleBtn
             objectName: "sidebarToggleButton"
             Layout.alignment: Qt.AlignVCenter
-            glyph: "\u25EB"
             tooltipText: utilityRow.sidebarCollapsed ? qsTr("Pin Sidebar") : qsTr("Hide Sidebar")
             onClicked: utilityRow.toggleSidebar()
+
+            AnimatedSidebarIcon {
+                id: sidebarToggleIcon
+                objectName: "sidebarToggleButtonIcon"
+                side: RavelConfig.sidebarSide
+                collapsed: utilityRow.sidebarCollapsed
+                hovered: sidebarToggleBtn.hovered
+                pressed: sidebarToggleBtn.pressed
+                color: sidebarToggleBtn.resolvedIconColor
+            }
         }
 
         // Window drag + double-click maximize spacer (§1.3)

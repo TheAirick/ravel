@@ -51,10 +51,10 @@ Item {
         impulseAnim.stop()
         loopAnim.stop()
         settleAnim.stop()
+        spinnerOpacityAnim.complete()
+        stopOpacityAnim.complete()
+        stopScaleAnim.complete()
         spinner.rotation = 0
-        spinner.opacity = showingStop ? 0.0 : 1.0
-        stopGlyph.opacity = showingStop ? 1.0 : 0.0
-        stopGlyph.scale = showingStop ? 1.0 : 0.7
     }
 
     function _startLoadLoop() {
