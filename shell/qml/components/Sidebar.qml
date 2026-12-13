@@ -19,7 +19,8 @@ Item {
     readonly property bool resizing: resizeMouse.resizeDragging
     readonly property bool collapseSnapPending: resizeMouse.collapseSnapActive
     readonly property bool dragActive: dragState.active
-    readonly property bool hasOpenOverlay: sidebarList.hasOpenOverlay
+    readonly property bool hasOpenOverlay: utilityRow.hasOpenOverlay
+        || sidebarList.hasOpenOverlay
         || essentialsGrid.hasOpenMenu
         || urlPill.hasOpenMenu
         || stackPopover.visible
@@ -36,6 +37,8 @@ Item {
     signal focusWebViewRequested()
     signal settingsRequested(string section)
     signal moveSettingsToPeekRequested(int tabId)
+    signal commandPaletteRequested()
+    signal miniRavelRequested()
 
     function focusUrlBar() {
         urlPill.focusAndSelect()
@@ -51,6 +54,7 @@ Item {
     }
 
     function closeTransientPopovers() {
+        utilityRow.closeAppMenu()
         stackPopover.close()
         if (archiveDrawer.open)
             archiveDrawer.closeDrawer()
@@ -70,6 +74,7 @@ Item {
 
     onCollapsedChanged: {
         if (collapsed) {
+            utilityRow.closeAppMenu()
             stackPopover.close()
             if (archiveDrawer.open)
                 archiveDrawer.closeDrawer()
@@ -603,6 +608,7 @@ Item {
 
         TopUtilityRow {
             id: utilityRow
+            objectName: "topUtilityRow"
             Layout.fillWidth: true
             canGoBack: sidebar.tabManager ? sidebar.tabManager.activeCanGoBack : false
             canGoForward: sidebar.tabManager ? sidebar.tabManager.activeCanGoForward : false
@@ -626,6 +632,14 @@ Item {
                 if (sidebar.tabManager)
                     sidebar.tabManager.stop()
             }
+            onSettingsRequested: function(section) {
+                sidebar.settingsRequested(section)
+            }
+            onCommandPaletteRequested: sidebar.commandPaletteRequested()
+            onMiniRavelRequested: sidebar.miniRavelRequested()
+            onNewSpaceRequested: bottomStrip.openCreateWorkspacePopover()
+            onArchiveRequested: sidebar.openArchiveDrawer()
+            onDownloadsRequested: bottomStrip.openDownloadsPopover()
         }
 
         UrlPill {
@@ -760,15 +774,12 @@ Item {
             mediaController: sidebar.mediaController
         }
 
-        // Bottom Strip: Downloads · Theme · SpaceSwitcher · Settings · New Workspace (§2.10 & §4.3)
+        // Minimal Bottom Strip: centered SpaceSwitcher dots with hover-reveal Downloads & New Workspace (§2.10, §4.3 & RAV-36)
         BottomStrip {
             id: bottomStrip
             objectName: "bottomStrip"
             Layout.fillWidth: true
             tabManager: sidebar.tabManager
-            onSettingsRequested: function(section) {
-                sidebar.settingsRequested(section)
-            }
         }
     }
 

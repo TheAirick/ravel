@@ -5100,9 +5100,13 @@ void test_hover_overlay_and_qml_policy()
                                                 ravelCfg->loadFromTomlStrings(QString());
                                                 QCoreApplication::processEvents();
 
-                                                // (a) BottomStrip 1-click theme mode toggle button cycles system -> dark -> light -> system.
-                                                auto* themeToggleBtn = root->findChild<QQuickItem*>(QStringLiteral("themeModeToggleButton"));
-                                                check(themeToggleBtn != nullptr, "RAV-6 QML: BottomStrip exposes 1-click themeModeToggleButton");
+                                                // (a) TopUtilityRow App Menu (`···`) replaces permanent BottomStrip theme/settings buttons
+                                                //     and RavelConfig.cycleThemeMode still cycles system -> dark -> light -> system.
+                                                auto* appMenuBtn = root->findChild<QQuickItem*>(QStringLiteral("appMenuButton"));
+                                                check(appMenuBtn != nullptr, "RAV-6 / RAV-36 QML: TopUtilityRow exposes quiet appMenuButton");
+                                                check(root->findChild<QQuickItem*>(QStringLiteral("themeModeToggleButton")) == nullptr
+                                                        && root->findChild<QQuickItem*>(QStringLiteral("settingsButton")) == nullptr,
+                                                    "RAV-36 QML: permanent themeModeToggleButton and settingsButton removed from BottomStrip");
                                                 check(ravelCfg->themeMode() == QStringLiteral("system"),
                                                     "RAV-6 QML: initial themeMode is system");
                                                 ravelCfg->cycleThemeMode();
@@ -5285,13 +5289,12 @@ void test_hover_overlay_and_qml_policy()
                     };
 
                     auto* ravelCfg = Ravel::RavelConfig::instance();
+                    auto* appMenuIcon = root->findChild<QQuickItem*>(QStringLiteral("appMenuButtonIcon"));
                     auto* reloadIcon = root->findChild<QQuickItem*>(QStringLiteral("reloadButtonIcon"));
                     auto* sidebarIcon = root->findChild<QQuickItem*>(QStringLiteral("sidebarToggleButtonIcon"));
                     auto* backIcon = root->findChild<QQuickItem*>(QStringLiteral("backButtonIcon"));
                     auto* forwardIcon = root->findChild<QQuickItem*>(QStringLiteral("forwardButtonIcon"));
                     auto* downloadIcon = root->findChild<QQuickItem*>(QStringLiteral("downloadsButtonIcon"));
-                    auto* themeIcon = root->findChild<QQuickItem*>(QStringLiteral("themeModeToggleButtonIcon"));
-                    auto* settingsIcon = root->findChild<QQuickItem*>(QStringLiteral("settingsButtonIcon"));
                     auto* newWsIcon = root->findChild<QQuickItem*>(QStringLiteral("newWorkspaceButtonIcon"));
                     auto* miniPlayIcon = root->findChild<QQuickItem*>(QStringLiteral("miniPlayerPlayPauseButtonIcon"));
 
@@ -5322,9 +5325,9 @@ void test_hover_overlay_and_qml_policy()
                     auto* folderIcon = findVisualRav34(tabListItem, QStringLiteral("groupFolderIcon_") + rav34GroupId);
 
                     // Check 1: Every host exposes its icon and every WonderIcon in the tree is valid
-                    check(reloadIcon && sidebarIcon && backIcon && forwardIcon && downloadIcon
-                            && themeIcon && settingsIcon && newWsIcon && miniPlayIcon && folderIcon,
-                        "RAV-34 #1: all primary chrome, folder, and media hosts expose their animated icon objectNames");
+                    check(appMenuIcon && reloadIcon && sidebarIcon && backIcon && forwardIcon && downloadIcon
+                            && newWsIcon && miniPlayIcon && folderIcon,
+                        "RAV-34 #1: all primary chrome, folder, and media hosts expose their animated/Wonder icon objectNames");
 
                     int wonderIconCount = 0;
                     int invalidWonderIconCount = 0;
@@ -5358,13 +5361,12 @@ void test_hover_overlay_and_qml_policy()
 
                     // Check 6 baseline: record host button geometries before animations
                     QStringList const hostNames = {
+                        QStringLiteral("appMenuButton"),
                         QStringLiteral("sidebarToggleButton"),
                         QStringLiteral("backButton"),
                         QStringLiteral("forwardButton"),
                         QStringLiteral("reloadButton"),
                         QStringLiteral("downloadsButton"),
-                        QStringLiteral("themeModeToggleButton"),
-                        QStringLiteral("settingsButton"),
                         QStringLiteral("newWorkspaceButton"),
                     };
                     QHash<QString, QRectF> beforeRects;
@@ -5373,8 +5375,8 @@ void test_hover_overlay_and_qml_policy()
                             beforeRects.insert(hn, QRectF(btn->x(), btn->y(), btn->width(), btn->height()));
                     }
 
-                    if (reloadIcon && sidebarIcon && backIcon && forwardIcon && downloadIcon
-                        && themeIcon && settingsIcon && newWsIcon && miniPlayIcon && folderIcon) {
+                    if (appMenuIcon && reloadIcon && sidebarIcon && backIcon && forwardIcon && downloadIcon
+                        && newWsIcon && miniPlayIcon && folderIcon) {
                         // Check 2: Reduced/off snap in 0ms
                         ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
@@ -5384,7 +5386,6 @@ void test_hover_overlay_and_qml_policy()
                         ravelCfg->setSidebarCollapsed(true);
                         reloadIcon->setProperty("loading", true);
                         reloadIcon->setProperty("hovered", false);
-                        ravelCfg->cycleThemeMode();
                         miniPlayIcon->setProperty("playing", true);
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 
@@ -5395,7 +5396,6 @@ void test_hover_overlay_and_qml_policy()
                         bool const offOk = !folderIcon->property("animating").toBool()
                             && !sidebarIcon->property("animating").toBool()
                             && !reloadIcon->property("animating").toBool()
-                            && !themeIcon->property("animating").toBool()
                             && !miniPlayIcon->property("animating").toBool()
                             && (qFuzzyIsNull(offFolderProg) || qFuzzyCompare(offFolderProg + 1.0, 2.0))
                             && (folderIcon->property("open").toBool() != wasExpanded)
@@ -5403,7 +5403,6 @@ void test_hover_overlay_and_qml_policy()
                             && qFuzzyIsNull(reloadIcon->property("angle").toReal())
                             && !reloadIcon->property("spinning").toBool()
                             && reloadIcon->property("showingStop").toBool()
-                            && themeIcon->property("displayedMode").toString() == ravelCfg->themeMode()
                             && qFuzzyCompare(miniPlayIcon->property("progress").toReal() + 1.0, 2.0);
                         check(offOk,
                             "RAV-34 #2: motion.mode=off snaps all animated icons in 0ms to exact rest readouts");
@@ -5415,19 +5414,16 @@ void test_hover_overlay_and_qml_policy()
 
                         backIcon->setProperty("enabled", true);
                         QMetaObject::invokeMethod(backIcon, "impulse");
-                        QMetaObject::invokeMethod(settingsIcon, "impulse");
                         QMetaObject::invokeMethod(downloadIcon, "pulse");
                         QMetaObject::invokeMethod(newWsIcon, "impulse");
                         QMetaObject::invokeMethod(reloadIcon, "impulse");
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
 
                         check(!backIcon->property("animating").toBool()
-                                && !settingsIcon->property("animating").toBool()
                                 && !downloadIcon->property("animating").toBool()
                                 && !newWsIcon->property("animating").toBool()
                                 && !reloadIcon->property("animating").toBool()
                                 && qFuzzyIsNull(backIcon->property("offsetX").toReal())
-                                && qFuzzyIsNull(settingsIcon->property("angle").toReal())
                                 && qFuzzyIsNull(downloadIcon->property("arrowOffsetY").toReal())
                                 && qFuzzyIsNull(newWsIcon->property("angle").toReal())
                                 && qFuzzyIsNull(reloadIcon->property("angle").toReal()),
@@ -5439,18 +5435,14 @@ void test_hover_overlay_and_qml_policy()
 
                         tabMgr->toggleGroupExpanded(rav34GroupId);
                         ravelCfg->setSidebarCollapsed(false);
-                        ravelCfg->cycleThemeMode();
                         miniPlayIcon->setProperty("playing", false);
-                        QMetaObject::invokeMethod(settingsIcon, "impulse");
                         QMetaObject::invokeMethod(newWsIcon, "impulse");
                         QMetaObject::invokeMethod(downloadIcon, "pulse");
 
                         bool const fullCompleted = waitUntilRav34([&]() {
                             return !folderIcon->property("animating").toBool()
                                 && !sidebarIcon->property("animating").toBool()
-                                && !themeIcon->property("animating").toBool()
                                 && !miniPlayIcon->property("animating").toBool()
-                                && !settingsIcon->property("animating").toBool()
                                 && !newWsIcon->property("animating").toBool()
                                 && !downloadIcon->property("animating").toBool();
                         }, 2000);
@@ -5462,9 +5454,7 @@ void test_hover_overlay_and_qml_policy()
                         check(fullCompleted
                                 && (qFuzzyIsNull(fullFolderProg) || qFuzzyCompare(fullFolderProg + 1.0, 2.0))
                                 && fullBarValid
-                                && themeIcon->property("displayedMode").toString() == ravelCfg->themeMode()
                                 && qFuzzyIsNull(miniPlayIcon->property("progress").toReal())
-                                && qFuzzyIsNull(settingsIcon->property("angle").toReal())
                                 && qFuzzyIsNull(newWsIcon->property("angle").toReal())
                                 && qFuzzyIsNull(downloadIcon->property("arrowOffsetY").toReal()),
                             "RAV-34 #3: motion.mode=full completes within deadline to exact rest readouts");
@@ -5502,13 +5492,12 @@ void test_hover_overlay_and_qml_policy()
                                     layoutUnchanged = false;
                             }
                         }
-                        bool const fixedBoxes = qFuzzyCompare(reloadIcon->implicitWidth(), reloadIcon->property("opticalSize").toReal())
+                        bool const fixedBoxes = qFuzzyCompare(appMenuIcon->implicitWidth(), appMenuIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(reloadIcon->implicitWidth(), reloadIcon->property("opticalSize").toReal())
                             && qFuzzyCompare(sidebarIcon->implicitWidth(), sidebarIcon->property("opticalSize").toReal())
                             && qFuzzyCompare(backIcon->implicitWidth(), backIcon->property("opticalSize").toReal())
                             && qFuzzyCompare(forwardIcon->implicitWidth(), forwardIcon->property("opticalSize").toReal())
                             && qFuzzyCompare(downloadIcon->implicitWidth(), downloadIcon->property("opticalSize").toReal())
-                            && qFuzzyCompare(themeIcon->implicitWidth(), themeIcon->property("opticalSize").toReal())
-                            && qFuzzyCompare(settingsIcon->implicitWidth(), settingsIcon->property("opticalSize").toReal())
                             && qFuzzyCompare(newWsIcon->implicitWidth(), newWsIcon->property("opticalSize").toReal())
                             && qFuzzyCompare(folderIcon->implicitWidth(), folderIcon->property("opticalSize").toReal())
                             && qFuzzyCompare(miniPlayIcon->implicitWidth(), miniPlayIcon->property("opticalSize").toReal());
@@ -5523,6 +5512,145 @@ void test_hover_overlay_and_qml_policy()
                     tabMgr->deleteWorkspace(rav34WsId);
                     ravelCfg->loadFromTomlStrings(QString());
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                    // RAV-36: Minimal BottomStrip hover-reveal & TopUtilityRow App Menu (`···`) verification
+                    {
+                        auto* bottomStripItem = root->findChild<QQuickItem*>(QStringLiteral("bottomStrip"));
+                        auto* dlBtn = root->findChild<QQuickItem*>(QStringLiteral("downloadsButton"));
+                        auto* newWsBtn = root->findChild<QQuickItem*>(QStringLiteral("newWorkspaceButton"));
+                        auto* spaceSw = root->findChild<QQuickItem*>(QStringLiteral("spaceSwitcher"));
+                        auto* topUtil = root->findChild<QQuickItem*>(QStringLiteral("topUtilityRow"));
+                        auto* appMenuBtnItem = root->findChild<QQuickItem*>(QStringLiteral("appMenuButton"));
+                        auto* appMenuPopup = root->findChild<QObject*>(QStringLiteral("appMenuPopover"));
+                        auto* sidebarItemObj = root->findChild<QQuickItem*>(QStringLiteral("sidebar"));
+                        auto* chromeHostObj = root->findChild<QQuickItem*>(QStringLiteral("chromeHost"));
+
+                        check(bottomStripItem && dlBtn && newWsBtn && spaceSw && topUtil && appMenuBtnItem && appMenuPopup,
+                            "RAV-36: minimal BottomStrip and TopUtilityRow app menu controls exist");
+
+                        if (bottomStripItem && dlBtn && newWsBtn && spaceSw && topUtil && appMenuBtnItem && appMenuPopup) {
+                            // Use reduced motion for crisp deterministic opacity assertions first, then full motion
+                            ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                            // At rest: only SpaceSwitcher is visible; downloads & newWorkspace are hidden & disabled
+                            QRectF const spaceRestRect(spaceSw->x(), spaceSw->y(), spaceSw->width(), spaceSw->height());
+                            check(!dlBtn->isVisible() && !dlBtn->isEnabled() && qFuzzyIsNull(dlBtn->opacity())
+                                    && !newWsBtn->isVisible() && !newWsBtn->isEnabled() && qFuzzyIsNull(newWsBtn->opacity())
+                                    && spaceSw->isVisible(),
+                                "RAV-36: BottomStrip at rest hides downloadsButton and newWorkspaceButton while showing centered SpaceSwitcher");
+
+                            // Hover BottomStrip -> reveals both buttons with ZERO shift of SpaceSwitcher
+                            bottomStripItem->setProperty("hoveredForTesting", true);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            QRectF const spaceHoverRect(spaceSw->x(), spaceSw->y(), spaceSw->width(), spaceSw->height());
+                            check(dlBtn->isVisible() && dlBtn->isEnabled() && qFuzzyCompare(dlBtn->opacity(), 1.0)
+                                    && newWsBtn->isVisible() && newWsBtn->isEnabled() && qFuzzyCompare(newWsBtn->opacity(), 1.0)
+                                    && spaceHoverRect == spaceRestRect,
+                                "RAV-36: hovering BottomStrip reveals downloads & newWorkspace without shifting SpaceSwitcher");
+
+                            // Unhover + untouched downloads -> only downloadsButton stays revealed
+                            bottomStripItem->setProperty("hoveredForTesting", false);
+                            bottomStripItem->setProperty("hasUntouchedDownloads", true);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            check(dlBtn->isVisible() && dlBtn->isEnabled()
+                                    && !newWsBtn->isVisible() && !newWsBtn->isEnabled(),
+                                "RAV-36: hasUntouchedDownloads keeps downloadsButton revealed at rest while newWorkspaceButton stays hidden");
+                            bottomStripItem->setProperty("hasUntouchedDownloads", false);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            check(!dlBtn->isVisible() && !newWsBtn->isVisible(),
+                                "RAV-36: clearing hasUntouchedDownloads returns BottomStrip to clean rest state");
+
+                            // Top-left `···` App Menu opens PopoverCard, sets hasOpenOverlay chain, supports live Theme submenu keepOpen
+                            ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            QMetaObject::invokeMethod(topUtil, "openAppMenu");
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                            bool const menuOpen = appMenuPopup->property("visible").toBool();
+                            bool const overlayChain = topUtil->property("hasOpenOverlay").toBool()
+                                && (!sidebarItemObj || sidebarItemObj->property("hasOpenOverlay").toBool())
+                                && (!chromeHostObj || chromeHostObj->property("canvasHasOpenOverlay").toBool());
+                            QVariantList const menuItems = appMenuPopup->property("menuItems").toList();
+                            bool hasSettings = false, hasThemeSub = false, hasPalette = false, hasPeek = false;
+                            bool hasNewSpace = false, hasArchive = false, hasDownloads = false;
+                            QVariantMap themeEntry;
+                            for (QVariant const& v : menuItems) {
+                                QVariantMap const m = v.toMap();
+                                QString const id = m.value(QStringLiteral("id")).toString();
+                                if (id == QStringLiteral("settings")) hasSettings = true;
+                                if (id == QStringLiteral("theme")) {
+                                    hasThemeSub = m.value(QStringLiteral("submenu")).toList().size() == 3;
+                                    themeEntry = m;
+                                }
+                                if (id == QStringLiteral("command-palette")) hasPalette = true;
+                                if (id == QStringLiteral("mini-ravel")) hasPeek = true;
+                                if (id == QStringLiteral("new-space")) hasNewSpace = true;
+                                if (id == QStringLiteral("archive")) hasArchive = true;
+                                if (id == QStringLiteral("downloads")) hasDownloads = true;
+                            }
+                            check(menuOpen && overlayChain && hasSettings && hasThemeSub && hasPalette && hasPeek
+                                    && hasNewSpace && hasArchive && hasDownloads,
+                                "RAV-36: appMenuPopover opens with all expected entries and sets TopUtilityRow/Sidebar/ChromeHost hasOpenOverlay");
+
+                            // Trigger Theme -> Dark (keepOpen: true) -> menu stays open, label updates to "Theme · Dark", checkmark moves
+                            QVariant themeRowVar;
+                            QMetaObject::invokeMethod(appMenuPopup, "findRowById",
+                                Q_RETURN_ARG(QVariant, themeRowVar), Q_ARG(QVariant, QStringLiteral("theme")));
+                            QObject* themeRowObj = themeRowVar.value<QObject*>();
+                            if (themeRowObj) {
+                                QMetaObject::invokeMethod(appMenuPopup, "openSubmenuForRow",
+                                    Q_ARG(QVariant, themeEntry), Q_ARG(QVariant, QVariant::fromValue(themeRowObj)));
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            }
+                            QMetaObject::invokeMethod(appMenuPopup, "menuItemTriggered", Q_ARG(QString, QStringLiteral("theme-dark")));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            QString updatedThemeLabel;
+                            bool darkCheckedInSub = false;
+                            for (QVariant const& v : appMenuPopup->property("menuItems").toList()) {
+                                QVariantMap const m = v.toMap();
+                                if (m.value(QStringLiteral("id")).toString() == QStringLiteral("theme")) {
+                                    updatedThemeLabel = m.value(QStringLiteral("label")).toString();
+                                    for (QVariant const& sv : m.value(QStringLiteral("submenu")).toList()) {
+                                        QVariantMap const sm = sv.toMap();
+                                        if (sm.value(QStringLiteral("id")).toString() == QStringLiteral("theme-dark"))
+                                            darkCheckedInSub = sm.value(QStringLiteral("checked")).toBool();
+                                    }
+                                }
+                            }
+                            check(ravelCfg->themeMode() == QStringLiteral("dark")
+                                    && appMenuPopup->property("visible").toBool()
+                                    && updatedThemeLabel.contains(QStringLiteral("Dark"))
+                                    && darkCheckedInSub,
+                                "RAV-36: Theme submenu switches mode live with keepOpen=true, updated label, and active checkmark");
+
+                            // Close menu and verify hasOpenOverlay clears cleanly after exit transition
+                            QMetaObject::invokeMethod(topUtil, "closeAppMenu");
+                            bool const menuClosed = waitUntilRav34([&]() {
+                                return !appMenuPopup->property("visible").toBool()
+                                    && !topUtil->property("hasOpenOverlay").toBool();
+                            }, 800);
+                            bool const overlayCleared = !topUtil->property("hasOpenOverlay").toBool()
+                                && (!sidebarItemObj || !sidebarItemObj->property("hasOpenOverlay").toBool())
+                                && (!chromeHostObj || !chromeHostObj->property("canvasHasOpenOverlay").toBool());
+                            check(menuClosed && overlayCleared,
+                                "RAV-36: closing appMenuPopover clears hasOpenOverlay cleanly");
+
+                            // Trigger Downloads & Archive & New Space from App Menu -> opens respective UI cleanly
+                            QMetaObject::invokeMethod(appMenuPopup, "menuItemTriggered", Q_ARG(QString, QStringLiteral("downloads")));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                            auto* dlPopup = root->findChild<QObject*>(QStringLiteral("downloadsPopover"));
+                            check(dlPopup && dlPopup->property("visible").toBool() && dlBtn->isVisible(),
+                                "RAV-36: Downloads action in App Menu opens Downloads popover and reveals downloadsButton");
+                            if (dlPopup) {
+                                QMetaObject::invokeMethod(dlPopup, "close");
+                                waitUntilRav34([&]() { return !dlPopup->property("visible").toBool(); }, 600);
+                            }
+
+                            ravelCfg->loadFromTomlStrings(QString());
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        }
+                    }
 
                     // Check 7: Zero QML warnings matching WonderIcon/Animated/Shape/PathSvg/Animator
                     bool hasIconWarning = false;

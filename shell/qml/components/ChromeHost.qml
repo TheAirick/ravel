@@ -981,6 +981,18 @@ Item {
                         if (host.targetWindow && host.targetWindow.moveSettingsToPeek)
                             host.targetWindow.moveSettingsToPeek(tabId)
                     }
+                    function onCommandPaletteRequested() {
+                        if (host.sidebarPeeking)
+                            host.dismissSidebarPeek()
+                        if (host.targetWindow && host.targetWindow.openCommandPalette)
+                            host.targetWindow.openCommandPalette()
+                    }
+                    function onMiniRavelRequested() {
+                        if (host.sidebarPeeking)
+                            host.dismissSidebarPeek()
+                        if (host.targetWindow && host.targetWindow.openPeekWindow)
+                            host.targetWindow.openPeekWindow("", true)
+                    }
                 }
             }
         }

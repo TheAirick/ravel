@@ -14,10 +14,13 @@ Item {
     property color hoverFillColor: Theme.fillButtonHover
     property color pressedFillColor: Theme.fillPressed
     property color hoverGlyphColor: activeGlyphColor
+    property bool active: false
+    property bool acceptRightClick: false
 
     default property alias iconContent: customIconSlot.data
 
     signal clicked()
+    signal rightClicked(real localX, real localY)
 
     implicitWidth: Theme.utilityBtn
     implicitHeight: Theme.utilityBtn
@@ -28,7 +31,7 @@ Item {
     readonly property bool pressed: mouseArea.pressed && control.enabled
     readonly property color resolvedIconColor: !control.enabled
         ? Theme.iconDisabled
-        : (control.hovered ? control.hoverGlyphColor : control.activeGlyphColor)
+        : ((control.hovered || control.active) ? control.hoverGlyphColor : control.activeGlyphColor)
     readonly property bool hasCustomIcon: customIconSlot.children.length > 0
     readonly property bool useWonderIcon: !hasCustomIcon && control.iconName.length > 0
 
@@ -38,7 +41,7 @@ Item {
         radius: control.buttonRadius
         color: control.pressed
             ? control.pressedFillColor
-            : (control.hovered ? control.hoverFillColor : "transparent")
+            : ((control.hovered || control.active) ? control.hoverFillColor : "transparent")
         scale: control.pressed ? 0.96 : 1.0
 
         Behavior on color {
@@ -115,7 +118,13 @@ Item {
         anchors.fill: parent
         hoverEnabled: true
         enabled: control.enabled
+        acceptedButtons: control.acceptRightClick ? (Qt.LeftButton | Qt.RightButton) : Qt.LeftButton
         cursorShape: control.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-        onClicked: control.clicked()
+        onClicked: function(mouse) {
+            if (mouse.button === Qt.RightButton)
+                control.rightClicked(mouse.x, mouse.y)
+            else
+                control.clicked()
+        }
     }
 }

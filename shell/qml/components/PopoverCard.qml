@@ -75,6 +75,15 @@ Popup {
         closedInternally = false
     }
 
+    onAboutToHide: {
+        submenuOpenTimer.stop()
+        submenuCloseTimer.stop()
+        if (submenuPopup.visible) {
+            submenuPopup.closedBySelection = true
+            submenuPopup.close()
+        }
+    }
+
     onClosed: {
         submenuOpenTimer.stop()
         submenuCloseTimer.stop()
