@@ -1588,3 +1588,61 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-essentials-tests COMMAND ravel-essentials-tests)
+
+add_executable(ravel-auth-read-tests
+    tests/test_auth_read.cpp
+    src/automation/AuthReadPolicy.h
+    src/automation/AuthReadPolicy.cpp
+    src/automation/AutomationServer.h
+    src/automation/AutomationServer.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+)
+
+set_target_properties(ravel-auth-read-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-auth-read-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/automation"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+)
+
+target_compile_options(ravel-auth-read-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-auth-read-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-auth-read-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-auth-read-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-auth-read-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-auth-read-tests COMMAND ravel-auth-read-tests)

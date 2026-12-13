@@ -16,8 +16,27 @@
 
 namespace Ravel {
 
-class AuthReadService;
 class RavelConfig;
+
+struct AuthReadRequestParams {
+    QString space;
+    QString url;
+    bool includeEmbedded { false };
+    bool surfaceOnAuth { false };
+    int maxChars { 0 };       // 0 = unbounded (up to response cap)
+    int timeoutMs { 15000 };  // clamped to 2000..30000
+};
+
+class AuthReadBackend {
+public:
+    using CompletionCallback = std::function<void(QJsonObject const& result)>;
+    virtual ~AuthReadBackend() = default;
+
+    virtual void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback) = 0;
+    virtual QJsonObject handleOpenVisible(QString const& spaceQuery, QString const& rawUrl) = 0;
+    virtual QJsonObject handleSpaceAction(QString const& spaceQuery, QString const& action) = 0;
+    virtual void cancelAll() = 0;
+};
 
 // Local Unix domain socket server (`$XDG_RUNTIME_DIR/ravel/automation.sock`) for live-shell
 // opt-in signed-in background reads and visible reconnect tabs (RAV-37).
@@ -44,7 +63,7 @@ public:
     static QString defaultSocketPath();
 
     void setConfig(RavelConfig* config);
-    void setAuthReadService(AuthReadService* service);
+    void setAuthReadService(AuthReadBackend* service);
 
     // Dynamically binds/unbinds `socketPath` as RavelConfig::automationEnabled changes.
     // Never binds when automationEnabled() == false.
@@ -85,7 +104,7 @@ private:
     PendingClient* findClientById(quint64 clientId) const;
 
     QPointer<RavelConfig> m_config;
-    QPointer<AuthReadService> m_authReadService;
+    AuthReadBackend* m_authReadService { nullptr };
     QMetaObject::Connection m_configConn;
     QString m_dynamicSocketPath;
     bool m_dynamicBound { false };

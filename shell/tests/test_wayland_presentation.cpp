@@ -890,6 +890,7 @@ void test_hover_overlay_and_qml_policy()
                  "PopoverCard",
                  "SectionDivider",
                  "SettingsAppearance",
+                 "SettingsAutomation",
                  "SettingsBanner",
                  "SettingsCard",
                  "SettingsDomainChips",

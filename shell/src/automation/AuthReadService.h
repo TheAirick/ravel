@@ -1,5 +1,7 @@
 #pragma once
 
+#include "automation/AutomationServer.h"
+
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
@@ -15,21 +17,12 @@ namespace Ravel {
 class RavelConfig;
 class TabManager;
 
-struct AuthReadRequestParams {
-    QString space;
-    QString url;
-    bool includeEmbedded { false };
-    bool surfaceOnAuth { false };
-    int maxChars { 0 };       // 0 = unbounded (up to response cap)
-    int timeoutMs { 15000 };  // clamped to 2000..30000
-};
-
 // Live-shell offscreen signed-in read engine (RAV-37).
 // Creates short-lived offscreen HeadlessWebView instances bound to the live
 // RavelWebApplication BrowsingSession (sharing real Space cookies/storage, never
 // mapping any window, never stealing focus), enforces redirect & allowlist rules
 // BEFORE body extraction, and destroys each view immediately after reading.
-class AuthReadService final : public QObject {
+class AuthReadService final : public QObject, public AuthReadBackend {
     Q_OBJECT
 
 public:
@@ -38,19 +31,17 @@ public:
     static constexpr int kMaxTimeoutMs = 30000;
     static constexpr int kMaxConcurrentJobs = 4;
 
-    using CompletionCallback = std::function<void(QJsonObject const& result)>;
-
     explicit AuthReadService(QObject* parent = nullptr);
     ~AuthReadService() override;
 
     void setConfig(RavelConfig* config);
     void setTabManager(TabManager* tabManager);
 
-    void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback);
-    QJsonObject handleOpenVisible(QString const& spaceQuery, QString const& rawUrl);
-    QJsonObject handleSpaceAction(QString const& spaceQuery, QString const& action);
+    void startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback) override;
+    QJsonObject handleOpenVisible(QString const& spaceQuery, QString const& rawUrl) override;
+    QJsonObject handleSpaceAction(QString const& spaceQuery, QString const& action) override;
 
-    void cancelAll();
+    void cancelAll() override;
     int activeJobCount() const { return static_cast<int>(m_jobs.size()); }
 
     static QString buildAuthReadExtractScript(bool includeEmbedded);

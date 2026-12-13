@@ -1,7 +1,6 @@
 #include "automation/AutomationServer.h"
 
 #include "automation/AuthReadPolicy.h"
-#include "automation/AuthReadService.h"
 #include "config/RavelConfig.h"
 
 #include <QDir>
@@ -269,7 +268,7 @@ void AutomationServer::setConfig(RavelConfig* config)
     m_config = config;
 }
 
-void AutomationServer::setAuthReadService(AuthReadService* service)
+void AutomationServer::setAuthReadService(AuthReadBackend* service)
 {
     m_authReadService = service;
 }
@@ -649,7 +648,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         params.includeEmbedded = cmdObj.value(QStringLiteral("include_embedded")).toBool(false);
         params.surfaceOnAuth = cmdObj.value(QStringLiteral("surface_on_auth")).toBool(false);
         params.maxChars = cmdObj.value(QStringLiteral("max_chars")).toInt(0);
-        params.timeoutMs = cmdObj.value(QStringLiteral("timeout_ms")).toInt(AuthReadService::kDefaultTimeoutMs);
+        params.timeoutMs = cmdObj.value(QStringLiteral("timeout_ms")).toInt(15000);
 
         if (!m_authReadService) {
             QJsonObject errObj = AuthReadPolicy::buildDeniedOrErrorJson(
@@ -670,7 +669,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         if (client->timeoutTimer) {
             int const opTimeout = std::clamp(
                 params.timeoutMs + 2000,
-                AuthReadService::kMinTimeoutMs + 2000,
+                4000,
                 kMaxOperationTimeoutMs);
             client->timeoutTimer->start(opTimeout);
         }
