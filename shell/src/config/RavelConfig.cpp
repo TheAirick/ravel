@@ -249,6 +249,8 @@ void RavelConfig::resetToDefaults()
     m_stackPopoverTrigger = QStringLiteral("click");
     m_collapsedGroupShows = QStringLiteral("active");
     m_archiveAfter = QStringLiteral("12h");
+    m_closeButtonBehavior = QStringLiteral("unload-then-close");
+    m_showCloseOnActive = false;
 
     m_windowControls = QStringLiteral("auto");
     m_windowInset = 6;
@@ -396,6 +398,24 @@ void RavelConfig::setArchiveAfter(QString const& value)
     if (m_archiveAfter == value)
         return;
     m_archiveAfter = value;
+    emit configChanged();
+}
+
+void RavelConfig::setCloseButtonBehavior(QString const& value)
+{
+    if (value != QStringLiteral("unload-then-close") && value != QStringLiteral("close"))
+        return;
+    if (m_closeButtonBehavior == value)
+        return;
+    m_closeButtonBehavior = value;
+    emit configChanged();
+}
+
+void RavelConfig::setShowCloseOnActive(bool show)
+{
+    if (m_showCloseOnActive == show)
+        return;
+    m_showCloseOnActive = show;
     emit configChanged();
 }
 
@@ -559,6 +579,18 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                 }
             } else if (key == QStringLiteral("middle_click")) {
                 // Validated/owned by tabs schema; stored in raveld.
+            } else if (key == QStringLiteral("close_button_behavior")) {
+                QString const v = unquote_toml_string(rawValue);
+                if (v == QStringLiteral("unload-then-close") || v == QStringLiteral("close"))
+                    m_closeButtonBehavior = v;
+                else
+                    fail(QStringLiteral("invalid tabs.close_button_behavior '%1'").arg(v));
+            } else if (key == QStringLiteral("show_close_on_active")) {
+                bool show = false;
+                if (!parse_toml_bool(rawValue, show))
+                    fail(QStringLiteral("tabs.show_close_on_active must be a boolean"));
+                else
+                    m_showCloseOnActive = show;
             } else {
                 fail(QStringLiteral("unknown field '%1' in [tabs]").arg(key));
             }

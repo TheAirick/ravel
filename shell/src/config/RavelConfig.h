@@ -38,6 +38,8 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString stackPopoverTrigger READ stackPopoverTrigger NOTIFY configChanged)
     Q_PROPERTY(QString collapsedGroupShows READ collapsedGroupShows NOTIFY configChanged)
     Q_PROPERTY(QString archiveAfter READ archiveAfter WRITE setArchiveAfter NOTIFY configChanged)
+    Q_PROPERTY(QString closeButtonBehavior READ closeButtonBehavior WRITE setCloseButtonBehavior NOTIFY configChanged)
+    Q_PROPERTY(bool showCloseOnActive READ showCloseOnActive WRITE setShowCloseOnActive NOTIFY configChanged)
 
     Q_PROPERTY(QString windowControls READ windowControls NOTIFY configChanged)
     Q_PROPERTY(QString effectiveWindowControls READ effectiveWindowControls NOTIFY configChanged)
@@ -101,6 +103,10 @@ public:
     QString collapsedGroupShows() const { return m_collapsedGroupShows; }
     QString archiveAfter() const { return m_archiveAfter; }
     void setArchiveAfter(QString const& value);
+    QString closeButtonBehavior() const { return m_closeButtonBehavior; }
+    void setCloseButtonBehavior(QString const& value);
+    bool showCloseOnActive() const { return m_showCloseOnActive; }
+    void setShowCloseOnActive(bool show);
 
     QString windowControls() const { return m_windowControls; }
     QString effectiveWindowControls() const { return m_effectiveWindowControls; }
@@ -174,6 +180,8 @@ private:
     QString m_stackPopoverTrigger { QStringLiteral("click") };
     QString m_collapsedGroupShows { QStringLiteral("active") };
     QString m_archiveAfter { QStringLiteral("12h") };
+    QString m_closeButtonBehavior { QStringLiteral("unload-then-close") };
+    bool m_showCloseOnActive { false };
 
     QString m_windowControls { QStringLiteral("auto") };
     QString m_effectiveWindowControls { QStringLiteral("none") };

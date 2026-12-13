@@ -123,6 +123,8 @@ public:
     void setSkipInitialStartPage(bool skip);
     bool deferredLoad() const { return m_deferredLoad; }
     void setDeferredLoad(bool deferred);
+    bool hasLivePageView() const { return m_pageView != nullptr; }
+    Q_INVOKABLE void unloadPageView();
     WebView::ViewImplementation const* pageViewPtr() const;
     String pageViewHandle() const;
     static void setPendingParentTraversable(WebView::CanonicalTraversable* traversable);

@@ -85,6 +85,7 @@ struct TabEntry {
     QString presentationMode { QStringLiteral("none") };
     bool isActive { false };
     bool isLoaded { true };
+    bool explicitlyUnloaded { false };
     bool isAudible { false };
     bool isMuted { false };
     bool htmlFullscreen { false };
@@ -117,6 +118,7 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int activeIndex READ activeIndex NOTIFY activeTabChanged)
     Q_PROPERTY(QString activeTitle READ activeTitle NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeUrl READ activeUrl NOTIFY activeTabStateChanged)
+    Q_PROPERTY(bool activeIsLoaded READ activeIsLoaded NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeIsLoading READ activeIsLoading NOTIFY activeTabStateChanged)
     Q_PROPERTY(qreal activeLoadProgress READ activeLoadProgress NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeCanGoBack READ activeCanGoBack NOTIFY activeTabStateChanged)
@@ -193,6 +195,7 @@ public:
     int activeIndex() const;
     QString activeTitle() const;
     QString activeUrl() const;
+    bool activeIsLoaded() const;
     bool activeIsLoading() const;
     qreal activeLoadProgress() const;
     bool activeCanGoBack() const;
@@ -258,6 +261,8 @@ public:
     Q_INVOKABLE void setTabPinned(int tabId, bool pinned);
     Q_INVOKABLE void setTabGroup(int tabId, QString const& groupId);
     Q_INVOKABLE void setTabLoaded(int tabId, bool loaded);
+    Q_INVOKABLE bool unloadTab(int tabId);
+    Q_INVOKABLE bool isTabUnloaded(int tabId) const;
     Q_INVOKABLE bool toggleTabMuted(int tabId);
     Q_INVOKABLE void setTabAudibleForTesting(int tabId, bool audible);
     Q_INVOKABLE void setTabHtmlFullscreenForTesting(int tabId, bool fullscreen);

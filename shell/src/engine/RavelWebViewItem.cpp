@@ -748,8 +748,79 @@ void RavelWebViewItem::setDeferredLoad(bool deferred)
         return;
     m_deferredLoad = deferred;
     emit deferredLoadChanged();
-    if (!m_deferredLoad && isComponentComplete() && !m_pageView)
+    if (m_deferredLoad) {
+        unloadPageView();
+    } else if (isComponentComplete() && !m_pageView) {
         ensurePageView();
+    }
+}
+
+void RavelWebViewItem::unloadPageView()
+{
+    m_resizeWatchdogTimer.stop();
+    m_dragResizeThrottleTimer.stop();
+    m_resizeCoalescer.reset();
+    m_viewportSyncDeferred = false;
+    m_pointerHovered = false;
+    m_hasLastHoverPosition = false;
+    resetHiddenCursor();
+
+    if (!m_url.isEmpty() && !m_showingStartPage) {
+        if (m_initialUrl != m_url) {
+            m_initialUrl = m_url;
+            emit initialUrlChanged();
+        }
+    }
+
+    if (!m_hoveredUrl.isEmpty()) {
+        m_hoveredUrl.clear();
+        emit hoveredUrlChanged();
+    }
+    if (m_isLoading) {
+        m_isLoading = false;
+        emit isLoadingChanged();
+    }
+    setLoadProgress(0.0);
+    if (m_isAudible) {
+        m_isAudible = false;
+        emit isAudibleChanged();
+    }
+    if (m_hasFrame) {
+        m_hasFrame = false;
+        emit hasFrameChanged();
+    }
+
+    m_overlayUrl.clear();
+    m_pendingQtDmaBufFrame = {};
+    m_frameImage = {};
+    m_frameDirty = true;
+    if (m_qtDmaBufLeaseTracker)
+        m_qtDmaBufLeaseTracker->clear_pending_store();
+
+    destroyWaylandPageSurface();
+    releaseAllRetiredBackingStores();
+
+    if (m_pageView) {
+        m_pageView->on_fullscreen_window = nullptr;
+        m_pageView->on_exit_fullscreen_window = nullptr;
+        if (m_htmlFullscreen) {
+            m_htmlFullscreen = false;
+            if (m_pageView->has_traversable()) {
+                m_pageView->exit_fullscreen();
+                m_pageView->set_is_fullscreen(Web::ViewportIsFullscreen::No);
+            }
+            emit htmlFullscreenChanged();
+        }
+        if (WebView::Application::is_initialized())
+            RavelWebApplication::the().clear_active_view(m_pageView.ptr());
+        m_pageView.clear();
+    } else if (m_htmlFullscreen) {
+        m_htmlFullscreen = false;
+        emit htmlFullscreenChanged();
+    }
+
+    setPresentationMode(QStringLiteral("none"));
+    update();
 }
 
 void RavelWebViewItem::setViewportLocked(bool locked)

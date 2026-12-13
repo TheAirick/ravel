@@ -23,6 +23,8 @@ radius = 12
 collapsed_group_shows = "active"
 archive_after = "24h"
 middle_click = "below-source"
+close_button_behavior = "close"
+show_close_on_active = true
 
 [motion]
 mode = "reduced"

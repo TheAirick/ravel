@@ -651,6 +651,8 @@ family = "Inter Variable"
     check(cfg.windowInset() == 8 && cfg.windowRadius() == 12, "shared fixture parses [window] inset and radius");
     check(cfg.collapsedGroupShows() == QStringLiteral("active"), "shared fixture parses [tabs] collapsed_group_shows");
     check(cfg.archiveAfter() == QStringLiteral("24h"), "shared fixture parses [tabs] archive_after");
+    check(cfg.closeButtonBehavior() == QStringLiteral("close"), "shared fixture parses [tabs] close_button_behavior");
+    check(cfg.showCloseOnActive(), "shared fixture parses [tabs] show_close_on_active");
     check(cfg.motionMode() == QStringLiteral("reduced"), "shared fixture parses [motion] mode");
     check(cfg.workspacePrevKey() == QStringLiteral("Ctrl+Alt+Left")
             && cfg.workspaceNextKey() == QStringLiteral("Ctrl+Alt+Right"),
@@ -698,6 +700,20 @@ family = "Inter Variable"
         "RavelConfig rejects uppercase window.glass enum Off");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"2h\"\n")),
         "RavelConfig rejects unsupported tabs.archive_after value");
+    check(cfg.loadFromTomlStrings(QStringLiteral(""))
+            && cfg.closeButtonBehavior() == QStringLiteral("unload-then-close")
+            && !cfg.showCloseOnActive(),
+        "RAV-32: RavelConfig defaults tabs.close_button_behavior to unload-then-close and show_close_on_active to false");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[tabs]\nclose_button_behavior = \"close\"\nshow_close_on_active = true\n"))
+            && cfg.closeButtonBehavior() == QStringLiteral("close")
+            && cfg.showCloseOnActive(),
+        "RAV-32: RavelConfig parses valid tabs.close_button_behavior and show_close_on_active");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\nclose_button_behavior = \"unload\"\n")),
+        "RAV-32: RavelConfig rejects invalid tabs.close_button_behavior");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\nclose_button_behavior = \"Close\"\n")),
+        "RAV-32: RavelConfig rejects uppercase tabs.close_button_behavior");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\nshow_close_on_active = TRUE\n")),
+        "RAV-32: RavelConfig rejects uppercase boolean tabs.show_close_on_active");
 
     // RAV-28: [zero_chrome] command_bar strict lowercase parity with Rust ravel-ipc
     check(cfg.loadFromTomlStrings(QStringLiteral("[chrome]\nmode = \"none\"\n[zero_chrome]\ncommand_bar = false\n"))
@@ -781,60 +797,73 @@ QString encode_test_png_data_url(QImage const& img)
 
 void test_favicon_palette()
 {
-    // 1. Solid single-hue (NullBee gold style) + low-contrast lightSilhouette check (§2.5)
+    // 1. Single-hue chromatic favicon (e.g. NullBee gold / YouTube red) -> translucent frosted tint + refined jewel ring
     QImage goldImg(16, 16, QImage::Format_ARGB32);
     goldImg.fill(QColor(QStringLiteral("#E0A81E")));
     auto const goldRes = Ravel::FaviconPalette::sampleImage(goldImg);
     check(goldRes.mode == Ravel::FaviconPalette::Mode::Solid
             && goldRes.modeString() == QStringLiteral("solid"),
-        "FaviconPalette detects solid single-hue favicon (NullBee gold)");
-    check(goldRes.fillA == goldRes.fillB && goldRes.fillA.alpha() == 255
+        "FaviconPalette detects single-hue favicon (NullBee gold)");
+    check(goldRes.fillA.alphaF() >= 0.16f && goldRes.fillA.alphaF() <= 0.25f
             && goldRes.fillA.hslSaturationF() <= 0.66f
-            && goldRes.fillA.lightnessF() >= 0.44f && goldRes.fillA.lightnessF() <= 0.71f,
-        "FaviconPalette clamps solid fill saturation <= 0.65 and lightness in [0.45, 0.70]");
-    check(goldRes.ringA == goldRes.ringB
-            && goldRes.ringA.lightnessF() > goldRes.fillA.lightnessF() + 0.08f,
-        "FaviconPalette derives solid ring at lightness +0.12");
-    check(goldRes.lightSilhouette,
-        "FaviconPalette sets lightSilhouette when favicon-to-fill WCAG contrast is < 3.0");
+            && !goldRes.lightSilhouette,
+        "RAV-32: single-hue Essential fill uses translucent frosted tint (<= 0.25 alpha, never opaque slab) without flattening favicon");
+    check(goldRes.ringTL.isValid() && goldRes.ringTR.isValid() && goldRes.ringBR.isValid() && goldRes.ringBL.isValid()
+            && goldRes.ringTL.alphaF() >= 0.85f
+            && goldRes.ringTL != goldRes.ringBR,
+        "RAV-32: single-hue Essential produces refined 4-corner jewel shimmer around extracted hue");
 
-    // 2. Dual-hue >= 60° gradient (Gmail red -> green ring + α0.22 glass tint, §2.5)
-    QImage gmailImg(16, 16, QImage::Format_ARGB32);
+    // 2. 4-color multi-quadrant favicon (Gmail-style red TL / yellow TR / green BR / blue BL) -> 4 distinct jewel corners!
+    QImage quadImg(16, 16, QImage::Format_ARGB32);
     for (int y = 0; y < 16; ++y) {
         for (int x = 0; x < 16; ++x) {
-            gmailImg.setPixelColor(x, y, x < 8 ? QColor(QStringLiteral("#EA4335")) : QColor(QStringLiteral("#34A853")));
+            if (y < 8 && x < 8)
+                quadImg.setPixelColor(x, y, QColor(QStringLiteral("#EA4335"))); // Red TL
+            else if (y < 8 && x >= 8)
+                quadImg.setPixelColor(x, y, QColor(QStringLiteral("#FBBC05"))); // Yellow TR
+            else if (y >= 8 && x >= 8)
+                quadImg.setPixelColor(x, y, QColor(QStringLiteral("#34A853"))); // Green BR
+            else
+                quadImg.setPixelColor(x, y, QColor(QStringLiteral("#4285F4"))); // Blue BL
         }
     }
-    auto const gmailRes = Ravel::FaviconPalette::sampleImage(gmailImg);
-    check(gmailRes.mode == Ravel::FaviconPalette::Mode::Gradient
-            && gmailRes.modeString() == QStringLiteral("gradient"),
-        "FaviconPalette detects dual-hue >= 60° gradient (Gmail red->green)");
-    check(std::abs(gmailRes.fillA.alphaF() - 0.22f) < 0.02f
-            && std::abs(gmailRes.fillB.alphaF() - 0.22f) < 0.02f
-            && gmailRes.fillA != gmailRes.fillB,
-        "FaviconPalette gradient fill uses c1 α0.22 -> c2 α0.22");
-    check(gmailRes.ringA.alpha() == 255 && gmailRes.ringB.alpha() == 255
-            && std::abs(gmailRes.ringA.lightnessF() - 0.30f) < 0.03f
-            && std::abs(gmailRes.ringB.lightnessF() - 0.30f) < 0.03f
-            && !gmailRes.lightSilhouette,
-        "FaviconPalette gradient ring uses L=0.30 α1.0 without silhouette override");
+    auto const quadRes = Ravel::FaviconPalette::sampleImage(quadImg);
+    check(quadRes.mode == Ravel::FaviconPalette::Mode::Gradient
+            && quadRes.modeString() == QStringLiteral("gradient"),
+        "RAV-32: FaviconPalette detects 4-color multi-quadrant favicon as Gradient jewel mode");
+    auto hueDist = [](QColor const& a, QColor const& b) {
+        int d = std::abs(a.hslHue() - b.hslHue());
+        return d > 180 ? (360 - d) : d;
+    };
+    check(hueDist(quadRes.ringTL, quadRes.ringTR) >= 25
+            && hueDist(quadRes.ringTR, quadRes.ringBR) >= 50
+            && hueDist(quadRes.ringBR, quadRes.ringBL) >= 50
+            && hueDist(quadRes.ringBL, quadRes.ringTL) >= 90,
+        "RAV-32: 4-quadrant favicon extracts 4 distinct real hues (red TL, yellow TR, green BR, blue BL)");
+    check(std::abs(quadRes.fillA.alphaF() - 0.22f) < 0.03f
+            && std::abs(quadRes.fillB.alphaF() - 0.22f) < 0.03f
+            && quadRes.ringTL.alphaF() >= 0.88f
+            && !quadRes.lightSilhouette,
+        "RAV-32: 4-quadrant jewel fill stays translucent (~0.22 alpha) with luminous border ring");
 
-    // 3. <meta name="theme-color"> beats favicon pixels (§2.5)
-    auto const themeRes = Ravel::FaviconPalette::sampleImage(gmailImg, QColor(QStringLiteral("#4C6EF5")));
-    check(themeRes.mode == Ravel::FaviconPalette::Mode::Solid
-            && themeRes.fillA.hslHue() >= 200 && themeRes.fillA.hslHue() <= 250,
-        "FaviconPalette prefers valid chromatic theme-color over favicon histogram");
-
-    // 4. Low-saturation / near-black / near-white fallback -> None mode
+    // 3. Multi-color favicon preserves its 4-quadrant hues even when page supplies a single theme-color,
+    // while monochrome favicon uses chromatic <meta name="theme-color">.
     QImage monoImg(16, 16, QImage::Format_ARGB32);
     monoImg.fill(QColor(QStringLiteral("#121212")));
+    auto const themeRes = Ravel::FaviconPalette::sampleImage(monoImg, QColor(QStringLiteral("#4C6EF5")));
+    check(themeRes.mode == Ravel::FaviconPalette::Mode::Solid
+            && themeRes.fillA.hslHue() >= 200 && themeRes.fillA.hslHue() <= 250
+            && themeRes.fillA.alphaF() <= 0.25f,
+        "RAV-32: monochrome favicon falls back to chromatic theme-color with translucent tint");
+
+    // 4. Low-saturation / near-black / near-white fallback -> None mode with refined workspaceAccent jewel
     QColor const fallbackAccent(QStringLiteral("#9ECE6A"));
     auto const noneRes = Ravel::FaviconPalette::sampleImage(monoImg, QColor(QStringLiteral("#050505")), fallbackAccent);
     check(noneRes.mode == Ravel::FaviconPalette::Mode::None
             && noneRes.modeString() == QStringLiteral("none")
-            && std::abs(noneRes.fillA.alphaF() - 0.85f) < 0.02f
-            && noneRes.fillA.red() == fallbackAccent.red(),
-        "FaviconPalette falls back to None mode (workspaceAccent α0.85) for monochrome/near-black inputs");
+            && noneRes.fillA.alphaF() >= 0.15f && noneRes.fillA.alphaF() <= 0.24f
+            && noneRes.ringTL.isValid() && noneRes.ringTL.alphaF() >= 0.84f,
+        "RAV-32: monochrome/fallback None mode uses subtle translucent workspaceAccent jewel instead of solid slab");
 
     // 5. Data-URL decoding & per-origin cache
     QString const encodedGold = encode_test_png_data_url(goldImg);
@@ -2073,6 +2102,95 @@ void test_split_view_model_and_persistence()
     }
 }
 
+void test_tab_unloading_and_session_persistence()
+{
+    Ravel::TabManager mgr;
+    Ravel::SidebarListModel listModel;
+    listModel.setTabManager(&mgr);
+
+    int const t1 = mgr.createTab(QStringLiteral("https://alpha.example.com"), true);
+    int const t2 = mgr.createTab(QStringLiteral("https://beta.example.com"), false);
+    int const t3 = mgr.createTab(QStringLiteral("https://gamma.example.com"), false);
+
+    Ravel::RavelWebViewItem view1;
+    Ravel::RavelWebViewItem view2;
+    Ravel::RavelWebViewItem view3;
+    mgr.attachWebView(t1, &view1);
+    mgr.attachWebView(t2, &view2);
+    mgr.attachWebView(t3, &view3);
+
+    check(!mgr.isTabUnloaded(t1) && !mgr.isTabUnloaded(t2) && !mgr.isTabUnloaded(t3) && mgr.activeIsLoaded(),
+        "RAV-32: newly created tabs start loaded");
+
+    // 1. Unload background tab t2 -> stays in list, metadata intact, WebView deferred, active stays t1
+    check(mgr.unloadTab(t2)
+            && mgr.isTabUnloaded(t2)
+            && !mgr.tabById(t2)->isLoaded
+            && view2.deferredLoad()
+            && !view2.hasLivePageView()
+            && mgr.activeTabId() == t1
+            && mgr.tabById(t2)->url == QStringLiteral("https://beta.example.com"),
+        "RAV-32: unloadTab on background tab unloads WebView cleanly without changing active tab");
+    check(!mgr.unloadTab(t2),
+        "RAV-32: calling unloadTab twice on an already-unloaded tab returns false");
+
+    // SidebarListModel reflects isLoaded == false on unloaded tab
+    int const row2 = listModel.rowIndexForTab(t2);
+    check(row2 >= 0 && !listModel.data(listModel.index(row2, 0), Ravel::SidebarListModel::IsLoadedRole).toBool(),
+        "RAV-32: SidebarListModel projects isLoaded=false for unloaded tab");
+
+    // 2. Unload active tab t1 -> switches focus cleanly to nearest loaded sibling (t3)
+    check(mgr.unloadTab(t1)
+            && mgr.isTabUnloaded(t1)
+            && view1.deferredLoad()
+            && mgr.activeTabId() == t3
+            && !mgr.isTabUnloaded(t3),
+        "RAV-32: unloadTab on active tab switches focus to nearest loaded sibling without waking unloaded tabs");
+
+    // 3. Clicking / activating unloaded tab t2 wakes it immediately
+    check(mgr.activateTab(t2)
+            && mgr.activeTabId() == t2
+            && !mgr.isTabUnloaded(t2)
+            && !view2.deferredLoad()
+            && mgr.activeIsLoaded(),
+        "RAV-32: activating an unloaded tab wakes it immediately");
+
+    // 4. Unload individual pane in a Split View (t2 + t3) -> unloaded pane stays asleep while sibling stays active
+    QString const sgId = mgr.splitTabs(t2, t3);
+    check(!sgId.isEmpty() && mgr.activeTabId() == t3 && mgr.activeTabIsSplit(),
+        "RAV-32: split group active before pane unload");
+    check(mgr.unloadTab(t3)
+            && mgr.isTabUnloaded(t3)
+            && mgr.activeTabId() == t2
+            && !mgr.isTabUnloaded(t2),
+        "RAV-32: unloading active split pane switches focus to loaded sibling pane without waking unloaded pane");
+
+    // 5. Session persistence preserves unloaded state cleanly
+    QJsonObject const saved = mgr.serializeSessionToJson();
+    Ravel::TabManager restored;
+    check(restored.restoreSessionFromJson(saved, false),
+        "RAV-32: session with unloaded tabs restores cleanly");
+    check(restored.activeTabId() == t2 && !restored.isTabUnloaded(t2) && restored.isTabUnloaded(t3) && restored.isTabUnloaded(t1),
+        "RAV-32: restored session keeps unloaded split pane and unloaded background tabs sleeping");
+
+    // 6. Sole loaded tab in workspace -> unloading keeps it selected as unloaded safely, then wakes on click
+    Ravel::TabManager soloMgr;
+    int const solo = soloMgr.createTab(QStringLiteral("https://solo.example.com"), true);
+    Ravel::RavelWebViewItem soloView;
+    soloMgr.attachWebView(solo, &soloView);
+    check(soloMgr.unloadTab(solo)
+            && soloMgr.activeTabId() == solo
+            && soloMgr.isTabUnloaded(solo)
+            && !soloMgr.activeIsLoaded()
+            && soloView.deferredLoad(),
+        "RAV-32: unloading sole tab in workspace enters safe unloaded state without crashing");
+    check(soloMgr.activateTab(solo)
+            && !soloMgr.isTabUnloaded(solo)
+            && soloMgr.activeIsLoaded()
+            && !soloView.deferredLoad(),
+        "RAV-32: clicking unloaded sole tab wakes it cleanly");
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -2097,6 +2215,7 @@ int main(int argc, char* argv[])
     test_session_persistence_and_lazy_restore();
     test_html5_fullscreen_tab_lifecycle();
     test_split_view_model_and_persistence();
+    test_tab_unloading_and_session_persistence();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

@@ -505,6 +505,12 @@ QString TabManager::activeUrl() const
     return tab ? tab->url : QString();
 }
 
+bool TabManager::activeIsLoaded() const
+{
+    auto const* tab = tabById(m_activeTabId);
+    return tab ? tab->isLoaded : false;
+}
+
 bool TabManager::activeIsLoading() const
 {
     auto const* tab = tabById(m_activeTabId);
@@ -624,6 +630,7 @@ QVariantList TabManager::activeSplitPanes() const
         m.insert(QStringLiteral("url"), tab.url);
         m.insert(QStringLiteral("faviconSource"), tab.faviconSource);
         m.insert(QStringLiteral("isLoading"), tab.isLoading);
+        m.insert(QStringLiteral("isLoaded"), tab.isLoaded);
         return m;
     };
 
@@ -932,6 +939,7 @@ bool TabManager::activateTab(int tabId)
     if (m_activeTabId == tabId) {
         bool const wasDeferred = !m_tabs[targetRow].isLoaded;
         m_tabs[targetRow].isLoaded = true;
+        m_tabs[targetRow].explicitlyUnloaded = false;
         m_tabs[targetRow].lastActivatedMs = nextActivationTimestamp();
         m_tabs[targetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
         if (!m_tabs[targetRow].stackId.isEmpty()) {
@@ -940,8 +948,11 @@ bool TabManager::activateTab(int tabId)
         }
         if (m_tabs[targetRow].webView && m_tabs[targetRow].webView->deferredLoad())
             m_tabs[targetRow].webView->setDeferredLoad(false);
-        if (wasDeferred)
+        if (wasDeferred) {
             emitRowDataChanged(targetRow, { IsLoadedRole });
+            emit activeTabStateChanged();
+            emit structureChanged();
+        }
         if (!m_tabs[targetRow].splitGroupId.isEmpty())
             wakeSplitGroupPanes(m_tabs[targetRow].splitGroupId);
         return true;
@@ -962,6 +973,7 @@ bool TabManager::activateTab(int tabId)
 
     m_tabs[resolvedTargetRow].isActive = true;
     m_tabs[resolvedTargetRow].isLoaded = true;
+    m_tabs[resolvedTargetRow].explicitlyUnloaded = false;
     m_tabs[resolvedTargetRow].lastActivatedMs = nextActivationTimestamp();
     m_tabs[resolvedTargetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     m_activeTabId = tabId;
@@ -1113,6 +1125,8 @@ void TabManager::wakeSplitGroupPanes(QString const& splitGroupId)
     for (int paneId : paneIds) {
         int const pRow = findIndexById(paneId);
         if (pRow < 0)
+            continue;
+        if (m_tabs[pRow].explicitlyUnloaded)
             continue;
         bool const wasDeferred = !m_tabs[pRow].isLoaded;
         m_tabs[pRow].isLoaded = true;
@@ -1328,7 +1342,17 @@ void TabManager::navigateActive(QString const& rawUrl)
         createTab(trimmed, true);
         return;
     }
+    int const activeRow = activeIndex();
+    if (activeRow >= 0 && !m_tabs[activeRow].isLoaded) {
+        m_tabs[activeRow].isLoaded = true;
+        m_tabs[activeRow].explicitlyUnloaded = false;
+        emitRowDataChanged(activeRow, { IsLoadedRole });
+        emit activeTabStateChanged();
+        emit structureChanged();
+    }
     if (auto* view = activeWebView()) {
+        if (view->deferredLoad())
+            view->setDeferredLoad(false);
         view->loadUrl(trimmed);
         return;
     }
@@ -1365,6 +1389,11 @@ void TabManager::goForward()
 
 void TabManager::reload()
 {
+    int const activeRow = activeIndex();
+    if (activeRow >= 0 && !m_tabs[activeRow].isLoaded) {
+        activateTab(m_tabs[activeRow].id);
+        return;
+    }
     if (auto* view = activeWebView())
         view->reload();
 }
@@ -1492,8 +1521,122 @@ void TabManager::setTabLoaded(int tabId, bool loaded)
     if (row < 0 || m_tabs[row].isLoaded == loaded)
         return;
     m_tabs[row].isLoaded = loaded;
+    if (loaded)
+        m_tabs[row].explicitlyUnloaded = false;
+    if (m_tabs[row].webView)
+        m_tabs[row].webView->setDeferredLoad(!loaded);
     emitRowDataChanged(row, { IsLoadedRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
     emit structureChanged();
+}
+
+bool TabManager::isTabUnloaded(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? !tab->isLoaded : false;
+}
+
+bool TabManager::unloadTab(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || !m_tabs[row].isLoaded)
+        return false;
+
+    exitTabHtmlFullscreen(tabId);
+
+    int const resolvedRow = findIndexById(tabId);
+    if (resolvedRow < 0 || !m_tabs[resolvedRow].isLoaded)
+        return false;
+
+    TabEntry& target = m_tabs[resolvedRow];
+    bool const wasActive = (m_activeTabId == tabId);
+    QString const targetWorkspaceId = target.workspaceId;
+    QString const targetSplitGroupId = target.splitGroupId;
+
+    if (!target.url.isEmpty())
+        target.initialUrl = target.url;
+    target.isLoaded = false;
+    target.explicitlyUnloaded = true;
+    target.isLoading = false;
+    target.loadProgress = 0.0;
+    target.isAudible = false;
+    target.hoveredUrl.clear();
+
+    if (target.webView)
+        target.webView->setDeferredLoad(true);
+
+    emitRowDataChanged(resolvedRow, {
+        IsLoadedRole,
+        IsLoadingRole,
+        LoadProgressRole,
+        IsAudibleRole,
+        HoveredUrlRole,
+        InitialUrlRole,
+    });
+
+    if (wasActive) {
+        int nextLoadedTabId = -1;
+
+        // 1. If in a split group, prefer another already-loaded sibling pane in the same split group.
+        if (!targetSplitGroupId.isEmpty()) {
+            if (auto const* sg = splitGroupById(targetSplitGroupId)) {
+                for (int paneId : sg->paneTabIds) {
+                    if (paneId == tabId)
+                        continue;
+                    if (auto const* p = tabById(paneId); p && p->isLoaded) {
+                        nextLoadedTabId = paneId;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 2. Otherwise pick the nearest loaded sibling tab in the same workspace (visible order).
+        if (nextLoadedTabId < 0) {
+            QVector<int> const visibleOrder = visibleTabOrderForActiveWorkspace();
+            int const pos = visibleOrder.indexOf(tabId);
+            if (pos >= 0) {
+                for (int dist = 1; dist < visibleOrder.size(); ++dist) {
+                    if (pos + dist < visibleOrder.size()) {
+                        int const candId = visibleOrder.at(pos + dist);
+                        if (auto const* c = tabById(candId); c && c->isLoaded) {
+                            nextLoadedTabId = candId;
+                            break;
+                        }
+                    }
+                    if (pos - dist >= 0) {
+                        int const candId = visibleOrder.at(pos - dist);
+                        if (auto const* c = tabById(candId); c && c->isLoaded) {
+                            nextLoadedTabId = candId;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Fallback: scan any loaded tab in the same workspace.
+        if (nextLoadedTabId < 0) {
+            for (auto const& cand : m_tabs) {
+                if (cand.id != tabId && cand.isLoaded && !cand.isEssential && cand.workspaceId == targetWorkspaceId) {
+                    nextLoadedTabId = cand.id;
+                    break;
+                }
+            }
+        }
+
+        if (nextLoadedTabId >= 0) {
+            activateTab(nextLoadedTabId);
+        } else {
+            emit activeTabStateChanged();
+            emit structureChanged();
+        }
+    } else {
+        emit structureChanged();
+    }
+
+    return true;
 }
 
 bool TabManager::toggleTabMuted(int tabId)
@@ -3948,7 +4091,8 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     disconnectTabConnections(*entry);
     entry->webView = view;
     QString const curActiveSplitId = activeSplitGroupId();
-    if (!curActiveSplitId.isEmpty() && entry->splitGroupId == curActiveSplitId && view->deferredLoad()) {
+    if (!curActiveSplitId.isEmpty() && entry->splitGroupId == curActiveSplitId
+        && !entry->explicitlyUnloaded && view->deferredLoad()) {
         view->setDeferredLoad(false);
         entry->isLoaded = true;
     } else if (!view->deferredLoad()) {
@@ -4424,6 +4568,7 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(QStringLiteral("splitGroupId"), tab.splitGroupId);
         obj.insert(QStringLiteral("workspaceId"), tab.workspaceId);
         obj.insert(QStringLiteral("lastActiveMs"), tab.lastActiveMs);
+        obj.insert(QStringLiteral("unloaded"), !tab.isLoaded);
         tabsArr.append(obj);
     }
     root.insert(QStringLiteral("tabs"), tabsArr);
@@ -4572,6 +4717,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         tab.lastActivatedMs = tab.lastActiveMs;
         tab.isActive = false;
         tab.isLoaded = false;
+        tab.explicitlyUnloaded = obj.value(QStringLiteral("unloaded")).toBool(false);
         nextTabs.append(tab);
     }
 
@@ -4778,9 +4924,10 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         bool const active = (tab.id == nextActiveTabId);
         bool const inActiveSplit = !activeSplitId.isEmpty() && tab.splitGroupId == activeSplitId;
         tab.isActive = active;
-        // Active tab (and all panes of an active split group!) load immediately (unless caller defers
-        // all because a CLI URL will be activated next); all other restored tabs start lazily deferred.
-        tab.isLoaded = (active || inActiveSplit) && !deferAllTabs;
+        // Active tab (and all non-unloaded panes of an active split group!) load immediately
+        // (unless caller defers all because a CLI URL will be activated next, or the tab was
+        // explicitly unloaded before saving); all other restored tabs start lazily deferred.
+        tab.isLoaded = (active || inActiveSplit) && !deferAllTabs && !tab.explicitlyUnloaded;
     }
 
     // 7. Archived tabs

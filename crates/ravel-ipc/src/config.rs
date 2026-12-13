@@ -236,6 +236,8 @@ pub struct TabsConfig {
     pub collapsed_group_shows: CollapsedGroupShows,
     pub archive_after: String,
     pub middle_click: String,
+    pub close_button_behavior: CloseButtonBehavior,
+    pub show_close_on_active: bool,
 }
 
 impl Default for TabsConfig {
@@ -244,8 +246,19 @@ impl Default for TabsConfig {
             collapsed_group_shows: CollapsedGroupShows::Active,
             archive_after: "12h".to_owned(),
             middle_click: "below-source".to_owned(),
+            close_button_behavior: CloseButtonBehavior::UnloadThenClose,
+            show_close_on_active: false,
         }
     }
+}
+
+/// Hover action button behavior on tab rows (`[tabs] close_button_behavior`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CloseButtonBehavior {
+    #[default]
+    UnloadThenClose,
+    Close,
 }
 
 /// Which child tabs stay visible under a collapsed Tab Group.
@@ -383,6 +396,11 @@ mod tests {
             StackPopoverTrigger::Click
         );
         assert_eq!(cfg.tabs.collapsed_group_shows, CollapsedGroupShows::Active);
+        assert_eq!(
+            cfg.tabs.close_button_behavior,
+            CloseButtonBehavior::UnloadThenClose
+        );
+        assert!(!cfg.tabs.show_close_on_active);
         assert_eq!(cfg.window.controls, WindowControlsMode::Auto);
         assert_eq!(cfg.window.glass, GlassMode::Auto);
         assert_eq!(cfg.window.inset, 6);
@@ -413,6 +431,8 @@ mod tests {
             collapsed_group_shows = "active"
             archive_after = "24h"
             middle_click = "below-source"
+            close_button_behavior = "close"
+            show_close_on_active = true
 
             [motion]
             mode = "reduced"
@@ -434,6 +454,8 @@ mod tests {
         assert_eq!(cfg.window.inset, 8);
         assert_eq!(cfg.window.radius, 12);
         assert_eq!(cfg.tabs.collapsed_group_shows, CollapsedGroupShows::Active);
+        assert_eq!(cfg.tabs.close_button_behavior, CloseButtonBehavior::Close);
+        assert!(cfg.tabs.show_close_on_active);
         assert_eq!(cfg.motion.mode, MotionMode::Reduced);
     }
 
@@ -566,6 +588,11 @@ mod tests {
             valid.config.tabs.collapsed_group_shows,
             CollapsedGroupShows::Active
         );
+        assert_eq!(
+            valid.config.tabs.close_button_behavior,
+            CloseButtonBehavior::Close
+        );
+        assert!(valid.config.tabs.show_close_on_active);
         assert_eq!(valid.config.motion.mode, MotionMode::Reduced);
         assert_eq!(valid.config.workspaces.default_workspace, "Work");
         assert!(!valid.config.automation.enabled);
@@ -631,5 +658,19 @@ mod tests {
         let bad_archive = RavelConfig::from_toml_str("[tabs]\narchive_after = \"2h\"\n")
             .expect_err("must reject unsupported tabs.archive_after value");
         assert!(matches!(bad_archive, ConfigError::Validation(_)));
+
+        let bad_close_behavior =
+            RavelConfig::from_toml_str("[tabs]\nclose_button_behavior = \"unload\"\n")
+                .expect_err("must reject invalid tabs.close_button_behavior");
+        assert!(matches!(bad_close_behavior, ConfigError::Parse(_)));
+
+        let upper_close_behavior =
+            RavelConfig::from_toml_str("[tabs]\nclose_button_behavior = \"Close\"\n")
+                .expect_err("must reject uppercase tabs.close_button_behavior");
+        assert!(matches!(upper_close_behavior, ConfigError::Parse(_)));
+
+        let upper_show_close = RavelConfig::from_toml_str("[tabs]\nshow_close_on_active = TRUE\n")
+            .expect_err("must reject uppercase tabs.show_close_on_active");
+        assert!(matches!(upper_show_close, ConfigError::Parse(_)));
     }
 }

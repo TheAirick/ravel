@@ -31,6 +31,10 @@ struct EssentialSlotRow {
     QColor fillB;
     QColor ringA;
     QColor ringB;
+    QColor ringTL;
+    QColor ringTR;
+    QColor ringBR;
+    QColor ringBL;
     bool lightSilhouette { false };
 
     bool operator==(EssentialSlotRow const& other) const = default;
@@ -63,6 +67,10 @@ public:
         FillBRole,
         RingARole,
         RingBRole,
+        RingTLRole,
+        RingTRRole,
+        RingBRRole,
+        RingBLRole,
         LightSilhouetteRole,
     };
     Q_ENUM(Roles)

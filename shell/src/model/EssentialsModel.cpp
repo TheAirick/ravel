@@ -62,6 +62,14 @@ QVariant EssentialsModel::data(QModelIndex const& index, int role) const
         return slot.ringA;
     case RingBRole:
         return slot.ringB;
+    case RingTLRole:
+        return slot.ringTL;
+    case RingTRRole:
+        return slot.ringTR;
+    case RingBRRole:
+        return slot.ringBR;
+    case RingBLRole:
+        return slot.ringBL;
     case LightSilhouetteRole:
         return slot.lightSilhouette;
     default:
@@ -88,6 +96,10 @@ QHash<int, QByteArray> EssentialsModel::roleNames() const
         { FillBRole, QByteArrayLiteral("fillB") },
         { RingARole, QByteArrayLiteral("ringA") },
         { RingBRole, QByteArrayLiteral("ringB") },
+        { RingTLRole, QByteArrayLiteral("ringTL") },
+        { RingTRRole, QByteArrayLiteral("ringTR") },
+        { RingBRRole, QByteArrayLiteral("ringBR") },
+        { RingBLRole, QByteArrayLiteral("ringBL") },
         { LightSilhouetteRole, QByteArrayLiteral("lightSilhouette") },
     };
 }
@@ -196,6 +208,10 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
             row.fillB = palette.fillB;
             row.ringA = palette.ringA;
             row.ringB = palette.ringB;
+            row.ringTL = palette.ringTL;
+            row.ringTR = palette.ringTR;
+            row.ringBR = palette.ringBR;
+            row.ringBL = palette.ringBL;
             row.lightSilhouette = palette.lightSilhouette;
             result.append(row);
         } else if (slotKey.startsWith(QStringLiteral("stack:"))) {
@@ -247,6 +263,10 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
             row.fillB = palette.fillB;
             row.ringA = palette.ringA;
             row.ringB = palette.ringB;
+            row.ringTL = palette.ringTL;
+            row.ringTR = palette.ringTR;
+            row.ringBR = palette.ringBR;
+            row.ringBL = palette.ringBL;
             row.lightSilhouette = palette.lightSilhouette;
             result.append(row);
         }
@@ -288,6 +308,14 @@ QList<int> EssentialsModel::changedRolesBetween(EssentialSlotRow const& a, Essen
         roles.append(RingARole);
     if (a.ringB != b.ringB)
         roles.append(RingBRole);
+    if (a.ringTL != b.ringTL)
+        roles.append(RingTLRole);
+    if (a.ringTR != b.ringTR)
+        roles.append(RingTRRole);
+    if (a.ringBR != b.ringBR)
+        roles.append(RingBRRole);
+    if (a.ringBL != b.ringBL)
+        roles.append(RingBLRole);
     if (a.lightSilhouette != b.lightSilhouette)
         roles.append(LightSilhouetteRole);
     return roles;

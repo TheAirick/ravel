@@ -19,59 +19,80 @@ double srgb_to_linear(double c)
     return (c <= 0.03928) ? (c / 12.92) : std::pow((c + 0.055) / 1.055, 2.4);
 }
 
+double wrap_hue_deg(double deg)
+{
+    double wrapped = std::fmod(deg, 360.0);
+    if (wrapped < 0.0)
+        wrapped += 360.0;
+    return wrapped;
+}
+
 double hue_distance_degrees(double h1, double h2)
 {
     double diff = std::fmod(std::abs(h1 - h2), 360.0);
     return diff > 180.0 ? (360.0 - diff) : diff;
 }
 
-QColor make_solid_fill(double hueDeg, double sat, double light)
+QColor make_translucent_tint(double hueDeg, double sat, double light, float alpha)
 {
-    double const clampedH = std::fmod(hueDeg + 360.0, 360.0) / 360.0;
-    double const clampedS = std::clamp(sat, 0.0, 0.65);
-    double const clampedL = std::clamp(light, 0.45, 0.70);
+    double const h = wrap_hue_deg(hueDeg) / 360.0;
+    double const s = std::clamp(sat, 0.28, 0.65);
+    double const l = std::clamp(light, 0.38, 0.58);
     return QColor::fromHslF(
-        static_cast<float>(clampedH),
-        static_cast<float>(clampedS),
-        static_cast<float>(clampedL),
-        1.0f)
+        static_cast<float>(h),
+        static_cast<float>(s),
+        static_cast<float>(l),
+        alpha)
         .toRgb();
 }
 
-QColor make_ring_from_solid(QColor const& solid)
+QColor make_jewel_ring_color(double hueDeg, double sat, double light, float alpha)
 {
-    float h = 0.0f;
-    float s = 0.0f;
-    float l = 0.0f;
-    solid.getHslF(&h, &s, &l);
-    if (h < 0.0f)
-        h = 0.0f;
-    float const ringL = std::min(l + 0.12f, 0.92f);
-    return QColor::fromHslF(h, s, ringL, 1.0f).toRgb();
+    double const h = wrap_hue_deg(hueDeg) / 360.0;
+    double const s = std::clamp(sat, 0.45, 0.88);
+    double const l = std::clamp(light, 0.42, 0.62);
+    return QColor::fromHslF(
+        static_cast<float>(h),
+        static_cast<float>(s),
+        static_cast<float>(l),
+        alpha)
+        .toRgb();
 }
 
-bool compute_average_opaque_luminance(QImage const& img, double& outLum)
+void fill_refined_single_hue_corners(
+    FaviconPalette::PaletteResult& result,
+    double hueDeg,
+    double sat,
+    double light,
+    float ringAlpha)
 {
-    if (img.isNull() || img.width() <= 0 || img.height() <= 0)
-        return false;
+    double const refinedS = std::clamp(sat, 0.36, 0.64);
+    double const baseL = std::clamp(light, 0.42, 0.56);
+    result.ringTL = make_jewel_ring_color(hueDeg - 10.0, refinedS, std::clamp(baseL + 0.04, 0.44, 0.62), ringAlpha);
+    result.ringTR = make_jewel_ring_color(hueDeg + 10.0, refinedS * 0.95, std::clamp(baseL + 0.08, 0.46, 0.64), ringAlpha);
+    result.ringBR = make_jewel_ring_color(hueDeg + 16.0, refinedS, std::clamp(baseL - 0.04, 0.40, 0.58), ringAlpha);
+    result.ringBL = make_jewel_ring_color(hueDeg - 6.0, refinedS * 0.92, std::clamp(baseL + 0.01, 0.42, 0.60), ringAlpha);
+    result.ringA = result.ringTL;
+    result.ringB = result.ringBR;
+}
 
-    double lumSum = 0.0;
-    int count = 0;
-    for (int y = 0; y < img.height(); ++y) {
-        auto const* line = reinterpret_cast<QRgb const*>(img.constScanLine(y));
-        for (int x = 0; x < img.width(); ++x) {
-            QRgb const px = line[x];
-            if (qAlpha(px) < 128)
-                continue;
-            lumSum += FaviconPalette::relativeLuminance(QColor::fromRgba(px));
-            ++count;
-        }
+struct QuadrantAccum {
+    double weightSum { 0.0 };
+    double cosSum { 0.0 };
+    double sinSum { 0.0 };
+    double satSum { 0.0 };
+    double lightSum { 0.0 };
+
+    bool valid() const { return weightSum > 0.0; }
+
+    double meanHueDeg() const
+    {
+        return wrap_hue_deg(std::atan2(sinSum, cosSum) * 180.0 / kPi);
     }
-    if (count == 0)
-        return false;
-    outLum = lumSum / static_cast<double>(count);
-    return true;
-}
+
+    double meanSat() const { return weightSum > 0.0 ? (satSum / weightSum) : 0.0; }
+    double meanLight() const { return weightSum > 0.0 ? (lightSum / weightSum) : 0.5; }
+};
 
 }
 
@@ -155,30 +176,8 @@ FaviconPalette::PaletteResult FaviconPalette::sampleImage(
             : scaled.convertToFormat(QImage::Format_ARGB32);
     }
 
-    double avgFaviconLum = 0.5;
-    bool const hasAvgFaviconLum = compute_average_opaque_luminance(normalized, avgFaviconLum);
-
-    // 1. Page <meta name="theme-color"> beats favicon when valid and chromatic (§2.5).
-    if (themeColor.isValid() && themeColor.alpha() >= 128) {
-        float h = 0.0f;
-        float s = 0.0f;
-        float l = 0.0f;
-        themeColor.toRgb().getHslF(&h, &s, &l);
-        if (h >= 0.0f && l >= 0.12f && l <= 0.92f && s >= 0.20f) {
-            PaletteResult result;
-            result.mode = Mode::Solid;
-            QColor const c1 = make_solid_fill(static_cast<double>(h) * 360.0, s, l);
-            result.fillA = c1;
-            result.fillB = c1;
-            result.ringA = make_ring_from_solid(c1);
-            result.ringB = result.ringA;
-            if (hasAvgFaviconLum)
-                result.lightSilhouette = contrastRatio(avgFaviconLum, relativeLuminance(c1)) < 3.0;
-            return result;
-        }
-    }
-
-    // 2. 12-bin hue histogram over favicon pixels (§2.5).
+    // 1. Sample 4 spatial quadrants (0: TL, 1: TR, 2: BR, 3: BL) + global 12-bin hue histogram.
+    std::array<QuadrantAccum, 4> quads {};
     struct HueBin {
         int count { 0 };
         double cosSum { 0.0 };
@@ -190,23 +189,44 @@ FaviconPalette::PaletteResult FaviconPalette::sampleImage(
     int totalQualifying = 0;
 
     if (!normalized.isNull()) {
-        for (int y = 0; y < normalized.height(); ++y) {
+        int const w = normalized.width();
+        int const hImg = normalized.height();
+        int const midX = std::max(1, w / 2);
+        int const midY = std::max(1, hImg / 2);
+
+        for (int y = 0; y < hImg; ++y) {
             auto const* line = reinterpret_cast<QRgb const*>(normalized.constScanLine(y));
-            for (int x = 0; x < normalized.width(); ++x) {
+            for (int x = 0; x < w; ++x) {
                 QRgb const px = line[x];
-                if (qAlpha(px) < 128)
+                int const alpha = qAlpha(px);
+                if (alpha < 128)
                     continue;
                 QColor const c = QColor::fromRgba(px);
                 float h = 0.0f;
                 float s = 0.0f;
                 float l = 0.0f;
                 c.getHslF(&h, &s, &l);
-                if (h < 0.0f || l < 0.12f || l > 0.92f || s < 0.20f)
+                if (h < 0.0f || l < 0.10f || l > 0.92f || s < 0.18f)
                     continue;
 
-                double const hueDeg = std::fmod(static_cast<double>(h) * 360.0 + 360.0, 360.0);
-                int const binIdx = std::clamp(static_cast<int>(hueDeg / 30.0), 0, 11);
+                double const hueDeg = wrap_hue_deg(static_cast<double>(h) * 360.0);
                 double const rad = hueDeg * kPi / 180.0;
+                double const weight = (static_cast<double>(alpha) / 255.0) * (0.35 + static_cast<double>(s));
+
+                int quadIdx = 0;
+                if (y < midY)
+                    quadIdx = (x < midX) ? 0 : 1; // TL, TR
+                else
+                    quadIdx = (x < midX) ? 3 : 2; // BL, BR
+
+                auto& qa = quads[static_cast<size_t>(quadIdx)];
+                qa.weightSum += weight;
+                qa.cosSum += std::cos(rad) * weight;
+                qa.sinSum += std::sin(rad) * weight;
+                qa.satSum += static_cast<double>(s) * weight;
+                qa.lightSum += static_cast<double>(l) * weight;
+
+                int const binIdx = std::clamp(static_cast<int>(hueDeg / 30.0), 0, 11);
                 auto& bin = bins[static_cast<size_t>(binIdx)];
                 ++bin.count;
                 bin.cosSum += std::cos(rad);
@@ -218,6 +238,73 @@ FaviconPalette::PaletteResult FaviconPalette::sampleImage(
         }
     }
 
+    // Check if the favicon itself has distinct multi-hue quadrants (e.g. Gmail red/yellow/green/blue).
+    int validQuadCount = 0;
+    double maxQuadHueSpread = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        if (!quads[static_cast<size_t>(i)].valid())
+            continue;
+        ++validQuadCount;
+        for (int j = i + 1; j < 4; ++j) {
+            if (!quads[static_cast<size_t>(j)].valid())
+                continue;
+            maxQuadHueSpread = std::max(
+                maxQuadHueSpread,
+                hue_distance_degrees(
+                    quads[static_cast<size_t>(i)].meanHueDeg(),
+                    quads[static_cast<size_t>(j)].meanHueDeg()));
+        }
+    }
+
+    if (validQuadCount >= 2 && maxQuadHueSpread >= 35.0) {
+        // Multi-color favicon -> 4-quadrant jewel ring preserving every quadrant's real hue!
+        // Fill any missing quadrant from its nearest clockwise/counter-clockwise populated neighbor.
+        std::array<QuadrantAccum, 4> resolved = quads;
+        for (int i = 0; i < 4; ++i) {
+            if (resolved[static_cast<size_t>(i)].valid())
+                continue;
+            for (int step : { 1, 3, 2 }) {
+                int const neighbor = (i + step) % 4;
+                if (quads[static_cast<size_t>(neighbor)].valid()) {
+                    resolved[static_cast<size_t>(i)] = quads[static_cast<size_t>(neighbor)];
+                    break;
+                }
+            }
+        }
+
+        PaletteResult result;
+        result.mode = Mode::Gradient;
+        result.ringTL = make_jewel_ring_color(resolved[0].meanHueDeg(), resolved[0].meanSat() * 1.12, resolved[0].meanLight(), 0.92f);
+        result.ringTR = make_jewel_ring_color(resolved[1].meanHueDeg(), resolved[1].meanSat() * 1.12, resolved[1].meanLight(), 0.92f);
+        result.ringBR = make_jewel_ring_color(resolved[2].meanHueDeg(), resolved[2].meanSat() * 1.12, resolved[2].meanLight(), 0.92f);
+        result.ringBL = make_jewel_ring_color(resolved[3].meanHueDeg(), resolved[3].meanSat() * 1.12, resolved[3].meanLight(), 0.92f);
+        result.ringA = result.ringTL;
+        result.ringB = result.ringBR;
+        result.fillA = make_translucent_tint(resolved[0].meanHueDeg(), resolved[0].meanSat(), resolved[0].meanLight(), 0.22f);
+        result.fillB = make_translucent_tint(resolved[2].meanHueDeg(), resolved[2].meanSat(), resolved[2].meanLight(), 0.22f);
+        result.lightSilhouette = false;
+        return result;
+    }
+
+    // 2. Valid chromatic <meta name="theme-color"> for non-multicolor icons -> refined translucent jewel.
+    if (themeColor.isValid() && themeColor.alpha() >= 128) {
+        float h = 0.0f;
+        float s = 0.0f;
+        float l = 0.0f;
+        themeColor.toRgb().getHslF(&h, &s, &l);
+        if (h >= 0.0f && l >= 0.12f && l <= 0.92f && s >= 0.20f) {
+            double const hueDeg = wrap_hue_deg(static_cast<double>(h) * 360.0);
+            PaletteResult result;
+            result.mode = Mode::Solid;
+            result.fillA = make_translucent_tint(hueDeg, s, l, 0.20f);
+            result.fillB = make_translucent_tint(hueDeg + 12.0, s * 0.95, l, 0.20f);
+            fill_refined_single_hue_corners(result, hueDeg, s, l, 0.90f);
+            result.lightSilhouette = false;
+            return result;
+        }
+    }
+
+    // 3. Single dominant chromatic hue from favicon histogram (e.g. YouTube, NullBee, Discord).
     struct QualifyingBin {
         int index;
         int count;
@@ -232,9 +319,7 @@ FaviconPalette::PaletteResult FaviconPalette::sampleImage(
         for (int i = 0; i < 12; ++i) {
             auto const& b = bins[static_cast<size_t>(i)];
             if (b.count > 0 && static_cast<double>(b.count) >= threshold) {
-                double meanHue = std::atan2(b.sinSum, b.cosSum) * 180.0 / kPi;
-                if (meanHue < 0.0)
-                    meanHue += 360.0;
+                double const meanHue = wrap_hue_deg(std::atan2(b.sinSum, b.cosSum) * 180.0 / kPi);
                 qualifying.push_back({
                     .index = i,
                     .count = b.count,
@@ -253,7 +338,6 @@ FaviconPalette::PaletteResult FaviconPalette::sampleImage(
 
     if (!qualifying.empty()) {
         auto const& primary = qualifying.front();
-        // Look for a strong secondary hue separated by at least 60° (e.g. Gmail red -> green).
         QualifyingBin const* secondary = nullptr;
         for (size_t i = 1; i < qualifying.size(); ++i) {
             if (hue_distance_degrees(primary.hueDeg, qualifying[i].hueDeg) >= 60.0) {
@@ -265,50 +349,41 @@ FaviconPalette::PaletteResult FaviconPalette::sampleImage(
         if (secondary != nullptr) {
             PaletteResult result;
             result.mode = Mode::Gradient;
-
-            auto make_grad_fill = [](QualifyingBin const& b) -> QColor {
-                double const h = std::fmod(b.hueDeg + 360.0, 360.0) / 360.0;
-                double const s = std::clamp(b.sat, 0.35, 0.85);
-                double const l = std::clamp(b.light, 0.45, 0.65);
-                return QColor::fromHslF(static_cast<float>(h), static_cast<float>(s), static_cast<float>(l), 0.22f).toRgb();
-            };
-            auto make_grad_ring = [](QualifyingBin const& b) -> QColor {
-                double const h = std::fmod(b.hueDeg + 360.0, 360.0) / 360.0;
-                double const s = std::clamp(b.sat, 0.45, 0.90);
-                return QColor::fromHslF(static_cast<float>(h), static_cast<float>(s), 0.30f, 1.0f).toRgb();
-            };
-
-            result.fillA = make_grad_fill(primary);
-            result.fillB = make_grad_fill(*secondary);
-            result.ringA = make_grad_ring(primary);
-            result.ringB = make_grad_ring(*secondary);
+            result.ringTL = make_jewel_ring_color(primary.hueDeg, primary.sat * 1.1, primary.light, 0.92f);
+            result.ringTR = make_jewel_ring_color(secondary->hueDeg, secondary->sat * 1.1, secondary->light, 0.92f);
+            result.ringBR = make_jewel_ring_color(secondary->hueDeg + 10.0, secondary->sat, std::max(0.40, secondary->light - 0.04), 0.92f);
+            result.ringBL = make_jewel_ring_color(primary.hueDeg - 8.0, primary.sat, std::min(0.62, primary.light + 0.04), 0.92f);
+            result.ringA = result.ringTL;
+            result.ringB = result.ringBR;
+            result.fillA = make_translucent_tint(primary.hueDeg, primary.sat, primary.light, 0.22f);
+            result.fillB = make_translucent_tint(secondary->hueDeg, secondary->sat, secondary->light, 0.22f);
             result.lightSilhouette = false;
             return result;
         }
 
-        // Single dominant hue -> Solid mode (§2.5, e.g. NullBee gold).
         PaletteResult result;
         result.mode = Mode::Solid;
-        QColor const c1 = make_solid_fill(primary.hueDeg, primary.sat, primary.light);
-        result.fillA = c1;
-        result.fillB = c1;
-        result.ringA = make_ring_from_solid(c1);
-        result.ringB = result.ringA;
-        if (hasAvgFaviconLum)
-            result.lightSilhouette = contrastRatio(avgFaviconLum, relativeLuminance(c1)) < 3.0;
+        result.fillA = make_translucent_tint(primary.hueDeg, primary.sat, primary.light, 0.20f);
+        result.fillB = make_translucent_tint(primary.hueDeg + 12.0, primary.sat * 0.95, primary.light, 0.20f);
+        fill_refined_single_hue_corners(result, primary.hueDeg, primary.sat, primary.light, 0.90f);
+        result.lightSilhouette = false;
         return result;
     }
 
-    // 3. Fallback None mode: workspaceAccent α0.85 + ring L+0.12.
+    // 4. Monochrome / fallback None mode: refined subtle jewel gradient around workspace accent.
     PaletteResult fallback;
     fallback.mode = Mode::None;
     QColor const accent = fallbackAccent.isValid() ? fallbackAccent.toRgb() : QColor(QStringLiteral("#7AA2F7"));
-    QColor fill = accent;
-    fill.setAlphaF(0.85f);
-    fallback.fillA = fill;
-    fallback.fillB = fill;
-    fallback.ringA = make_ring_from_solid(accent);
-    fallback.ringB = fallback.ringA;
+    float ah = 0.0f;
+    float as = 0.0f;
+    float al = 0.0f;
+    accent.getHslF(&ah, &as, &al);
+    double const accentHue = ah >= 0.0f ? wrap_hue_deg(static_cast<double>(ah) * 360.0) : 220.0;
+    double const accentSat = std::clamp(static_cast<double>(as), 0.35, 0.65);
+    double const accentLight = std::clamp(static_cast<double>(al), 0.46, 0.60);
+    fallback.fillA = make_translucent_tint(accentHue, accentSat, accentLight, 0.18f);
+    fallback.fillB = make_translucent_tint(accentHue + 10.0, accentSat * 0.9, accentLight, 0.18f);
+    fill_refined_single_hue_corners(fallback, accentHue, accentSat, accentLight, 0.88f);
     fallback.lightSilhouette = false;
     return fallback;
 }

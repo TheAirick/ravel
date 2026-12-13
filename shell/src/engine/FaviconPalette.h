@@ -7,8 +7,8 @@
 
 namespace Ravel {
 
-// Samples dominant site colors from a favicon image or page <meta name="theme-color">
-// for active Essential tile surfaces and 3px rings (§2.5).
+// Samples dominant site colors and 4-quadrant jewel ring hues from a favicon image
+// or page <meta name="theme-color"> for translucent frosted Essential tiles (§2.5, RAV-32).
 class FaviconPalette {
 public:
     enum class Mode {
@@ -23,6 +23,10 @@ public:
         QColor fillB;
         QColor ringA;
         QColor ringB;
+        QColor ringTL;
+        QColor ringTR;
+        QColor ringBR;
+        QColor ringBL;
         bool lightSilhouette { false };
 
         QString modeString() const;
