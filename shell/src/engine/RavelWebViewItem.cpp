@@ -6,6 +6,7 @@
 #include "StringUtils.h"
 #include "WaylandGpu.h"
 #include "WaylandPageSurface.h"
+#include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 
 #include <AK/ByteString.h>
@@ -18,22 +19,29 @@
 #include <LibGfx/VulkanContext.h>
 #include <LibGfx/VulkanImage.h>
 #include <LibWebCommon/CSS/PreferredColorScheme.h>
+#include <LibWebCommon/Clipboard/SystemClipboard.h>
 #include <LibWebCommon/Page/InputEvent.h>
 #include <LibWebCommon/Page/ViewportIsFullscreen.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
+#include <LibWebView/ContextMenuRequest.h>
 #include <LibWebView/ViewImplementation.h>
 
 #include <QBuffer>
 #include <QByteArray>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QCursor>
 #include <QGuiApplication>
 #include <QHoverEvent>
 #include <QInputDevice>
 #include <QInputMethodEvent>
+#include <QJSEngine>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QMetaObject>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QOpenGLContext>
 #include <QPointer>
@@ -606,6 +614,40 @@ private:
         m_owner.setCanGoBack(can_navigate_back());
         m_owner.setCanGoForward(can_navigate_forward());
     }
+
+    void did_request_context_menu(WebView::ContextMenuRequest request) override
+    {
+        m_owner.handleContextMenuRequest(request);
+    }
+
+    void insert_clipboard_item(Web::Clipboard::SystemClipboardItem item) override
+    {
+        auto* clipboard = QGuiApplication::clipboard();
+        if (!clipboard)
+            return;
+
+        auto* mime = new QMimeData();
+        bool addedAny = false;
+        for (auto const& rep : item.system_clipboard_representations) {
+            if (!rep.data.has<ByteString>())
+                continue;
+            auto const& bytes = rep.data.get<ByteString>();
+            QString const mimeType = qstring_from_ak_string(rep.name);
+            if (mimeType.isEmpty())
+                continue;
+            QByteArray raw(bytes.characters(), static_cast<qsizetype>(bytes.length()));
+            if (mimeType == QStringLiteral("text/plain"))
+                mime->setText(QString::fromUtf8(raw));
+            else
+                mime->setData(mimeType, raw);
+            addedAny = true;
+        }
+        if (addedAny)
+            clipboard->setMimeData(mime);
+        else
+            delete mime;
+    }
+
     Core::AnonymousBuffer system_theme() override
     {
         return m_theme;
@@ -641,12 +683,20 @@ private:
 
     Gfx::IntPoint to_content_position(Gfx::IntPoint widget_position) const override
     {
-        return widget_position;
+        double const zoom = m_zoom_level > 0.0 ? m_zoom_level : 1.0;
+        return {
+            static_cast<int>(std::lround(widget_position.x() / zoom)),
+            static_cast<int>(std::lround(widget_position.y() / zoom)),
+        };
     }
 
     Gfx::IntPoint to_widget_position(Gfx::IntPoint content_position) const override
     {
-        return content_position;
+        double const zoom = m_zoom_level > 0.0 ? m_zoom_level : 1.0;
+        return {
+            static_cast<int>(std::lround(content_position.x() * zoom)),
+            static_cast<int>(std::lround(content_position.y() * zoom)),
+        };
     }
 
     RavelWebViewItem& m_owner;
@@ -1939,6 +1989,337 @@ void RavelWebViewItem::stopLoading()
 {
     if (m_pageView)
         m_pageView->stop_loading();
+}
+
+void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest const& request)
+{
+    qreal const maxW = std::max<qreal>(1.0, width());
+    qreal const maxH = std::max<qreal>(1.0, height());
+    qreal const localX = std::clamp<qreal>(static_cast<qreal>(request.widget_position.x()), 0.0, maxW);
+    qreal const localY = std::clamp<qreal>(static_cast<qreal>(request.widget_position.y()), 0.0, maxH);
+
+    QString kind = QStringLiteral("page");
+    QString linkUrl;
+    QString imageUrl;
+    QString mediaUrl;
+    bool isVideo = false;
+    bool mediaPlaying = false;
+    bool mediaMuted = false;
+
+    switch (request.kind) {
+    case WebView::ContextMenuKind::Page:
+        kind = QStringLiteral("page");
+        break;
+    case WebView::ContextMenuKind::Link:
+        kind = QStringLiteral("link");
+        if (request.navigation.has_value())
+            linkUrl = qstring_from_ak_string(request.navigation->url.serialize());
+        break;
+    case WebView::ContextMenuKind::Image:
+        kind = QStringLiteral("image");
+        if (request.navigation.has_value())
+            imageUrl = qstring_from_ak_string(request.navigation->url.serialize());
+        if (request.link_navigation.has_value())
+            linkUrl = qstring_from_ak_string(request.link_navigation->url.serialize());
+        break;
+    case WebView::ContextMenuKind::Media:
+        kind = QStringLiteral("media");
+        if (request.media.has_value()) {
+            isVideo = request.media->is_video;
+            mediaPlaying = request.media->is_playing;
+            mediaMuted = request.media->is_muted;
+            if (request.media->media_url.has_value())
+                mediaUrl = qstring_from_ak_string(request.media->media_url->serialize());
+        }
+        if (request.link_navigation.has_value())
+            linkUrl = qstring_from_ak_string(request.link_navigation->url.serialize());
+        else if (request.navigation.has_value() && request.navigation->url.serialize() != ak_string_from_qstring(mediaUrl))
+            linkUrl = qstring_from_ak_string(request.navigation->url.serialize());
+        break;
+    }
+
+    if (linkUrl.isEmpty() && request.link_navigation.has_value())
+        linkUrl = qstring_from_ak_string(request.link_navigation->url.serialize());
+
+    QString const selectedText = request.selected_text.has_value()
+        ? qstring_from_ak_string(*request.selected_text)
+        : QString();
+    bool const hasSelection = !selectedText.isEmpty();
+    QString const imageMimeType = request.image_mime_type.has_value()
+        ? qstring_from_ak_string(*request.image_mime_type)
+        : QString();
+
+    m_lastContextSelectedText = selectedText;
+    m_lastContextImageMimeType = imageMimeType;
+
+    QStringList scopes;
+    if (!linkUrl.isEmpty())
+        scopes.append(QStringLiteral("link"));
+    if (!imageUrl.isEmpty())
+        scopes.append(QStringLiteral("image"));
+    if (isVideo || (request.kind == WebView::ContextMenuKind::Media && !mediaUrl.isEmpty()))
+        scopes.append(QStringLiteral("video"));
+    if (hasSelection)
+        scopes.append(QStringLiteral("selection"));
+    scopes.append(QStringLiteral("page"));
+
+    QVariantMap ctx;
+    ctx.insert(QStringLiteral("x"), localX);
+    ctx.insert(QStringLiteral("y"), localY);
+    ctx.insert(QStringLiteral("tabId"), m_tabId);
+    ctx.insert(QStringLiteral("kind"), kind);
+    ctx.insert(QStringLiteral("scopes"), scopes);
+    ctx.insert(QStringLiteral("pageUrl"), m_url);
+    ctx.insert(QStringLiteral("pageTitle"), m_title);
+    ctx.insert(QStringLiteral("linkUrl"), linkUrl);
+    ctx.insert(QStringLiteral("linkText"), QString());
+    ctx.insert(QStringLiteral("imageUrl"), imageUrl);
+    ctx.insert(QStringLiteral("imageCanBeCopied"), request.image_can_be_copied);
+    ctx.insert(QStringLiteral("imageMimeType"), imageMimeType);
+    ctx.insert(QStringLiteral("mediaUrl"), mediaUrl);
+    ctx.insert(QStringLiteral("isVideo"), isVideo);
+    ctx.insert(QStringLiteral("mediaPlaying"), mediaPlaying);
+    ctx.insert(QStringLiteral("mediaMuted"), mediaMuted);
+    ctx.insert(QStringLiteral("hasSelection"), hasSelection);
+    ctx.insert(QStringLiteral("selectedText"), selectedText);
+    ctx.insert(QStringLiteral("isEditable"), request.is_editable);
+    ctx.insert(QStringLiteral("canGoBack"), m_canGoBack);
+    ctx.insert(QStringLiteral("canGoForward"), m_canGoForward);
+
+    emit contextMenuRequested(ctx);
+}
+
+void RavelWebViewItem::copySelection()
+{
+    if (!m_lastContextSelectedText.isEmpty()) {
+        if (auto* clipboard = QGuiApplication::clipboard())
+            clipboard->setText(m_lastContextSelectedText, QClipboard::Clipboard);
+    }
+    if (!m_pageView)
+        return;
+    auto promise = m_pageView->selected_text();
+    promise->when_resolved([](ByteString const& text) {
+        if (text.is_empty())
+            return;
+        if (auto* clipboard = QGuiApplication::clipboard())
+            clipboard->setText(QString::fromUtf8(text.characters(), static_cast<qsizetype>(text.length())), QClipboard::Clipboard);
+    });
+}
+
+void RavelWebViewItem::copyContextMenuImage()
+{
+    if (!m_pageView)
+        return;
+    m_pageView->copy_context_menu_image();
+}
+
+bool RavelWebViewItem::downloadContextUrl(QString const& rawUrl)
+{
+    if (!m_pageView)
+        return false;
+    QString normalized;
+    if (!FallbackLauncher::isLaunchableHttpUrl(rawUrl, normalized))
+        return false;
+    auto parsed = parse_user_url(normalized);
+    if (!parsed.has_value())
+        return false;
+    Optional<AK::String> mime;
+    if (!m_lastContextImageMimeType.isEmpty())
+        mime = ak_string_from_qstring(m_lastContextImageMimeType);
+    m_pageView->download_url(*parsed, WebView::ViewImplementation::PromptForPath::No, mime);
+    return true;
+}
+
+void RavelWebViewItem::toggleContextMediaPlay()
+{
+    if (!m_pageView)
+        return;
+    m_pageView->do_context_menu_media_action(WebView::ContextMenuMediaAction::TogglePlay);
+}
+
+void RavelWebViewItem::toggleContextMediaMute()
+{
+    if (!m_pageView)
+        return;
+    m_pageView->do_context_menu_media_action(WebView::ContextMenuMediaAction::ToggleMute);
+}
+
+void RavelWebViewItem::triggerContextMenuForTesting(QVariantMap const& context)
+{
+    QVariantMap normalized = context;
+    if (!normalized.contains(QStringLiteral("tabId")))
+        normalized.insert(QStringLiteral("tabId"), m_tabId);
+    if (!normalized.contains(QStringLiteral("pageUrl")))
+        normalized.insert(QStringLiteral("pageUrl"), m_url);
+    if (!normalized.contains(QStringLiteral("pageTitle")))
+        normalized.insert(QStringLiteral("pageTitle"), m_title);
+    if (!normalized.contains(QStringLiteral("canGoBack")))
+        normalized.insert(QStringLiteral("canGoBack"), m_canGoBack);
+    if (!normalized.contains(QStringLiteral("canGoForward")))
+        normalized.insert(QStringLiteral("canGoForward"), m_canGoForward);
+    if (!normalized.contains(QStringLiteral("scopes")))
+        normalized.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("page") }));
+    m_lastContextSelectedText = normalized.value(QStringLiteral("selectedText")).toString();
+    m_lastContextImageMimeType = normalized.value(QStringLiteral("imageMimeType")).toString();
+    emit contextMenuRequested(normalized);
+}
+
+void RavelWebViewItem::extractReadabilityPayload(QJSValue callback, qreal contextX, qreal contextY)
+{
+    if (!callback.isCallable())
+        return;
+    auto jsCb = std::make_shared<QJSValue>(std::move(callback));
+    QPointer<RavelWebViewItem> self(this);
+    extractReadabilityPayload(
+        [self, jsCb](QVariantMap const& data) {
+            if (!self || !jsCb->isCallable())
+                return;
+            if (auto* engine = qjsEngine(self)) {
+                QJSValue arg = engine->toScriptValue(data);
+                jsCb->call(QJSValueList { arg });
+            } else {
+                jsCb->call(QJSValueList {});
+            }
+        },
+        contextX,
+        contextY,
+        250);
+}
+
+void RavelWebViewItem::extractReadabilityPayload(
+    std::function<void(QVariantMap)> callback,
+    qreal contextX,
+    qreal contextY,
+    int timeoutMs)
+{
+    if (!callback)
+        return;
+
+    QVariantMap fallback;
+    fallback.insert(QStringLiteral("selection_text"), m_lastContextSelectedText);
+    fallback.insert(QStringLiteral("selection_markdown"), m_lastContextSelectedText);
+    fallback.insert(QStringLiteral("page_markdown"), QString());
+    fallback.insert(QStringLiteral("link_text"), QString());
+
+    if (!m_pageView || m_showingStartPage || m_url.isEmpty()) {
+        callback(fallback);
+        return;
+    }
+
+    auto completed = std::make_shared<bool>(false);
+    auto cb = std::make_shared<std::function<void(QVariantMap)>>(std::move(callback));
+    int const clampedTimeout = std::clamp(timeoutMs, 50, 1000);
+
+    QTimer::singleShot(clampedTimeout, this, [completed, cb, fallback]() {
+        if (*completed)
+            return;
+        *completed = true;
+        (*cb)(fallback);
+    });
+
+    double const zoom = (m_pageView && m_pageView->zoom_level() > 0.0) ? m_pageView->zoom_level() : 1.0;
+    int const cssX = contextX >= 0 ? static_cast<int>(std::lround(contextX / zoom)) : -1;
+    int const cssY = contextY >= 0 ? static_cast<int>(std::lround(contextY / zoom)) : -1;
+
+    QString const script = QStringLiteral(
+        "(() => {"
+        "  try {"
+        "    const SKIP = new Set(['SCRIPT','STYLE','NOSCRIPT','SVG','TEMPLATE','IFRAME','OBJECT','EMBED','NAV','FOOTER','ASIDE']);"
+        "    const MAX = 65536;"
+        "    const toMd = (node, budget) => {"
+        "      if (!node || budget.len >= MAX) return '';"
+        "      if (node.nodeType === 3) {"
+        "        const t = String(node.nodeValue || '').replace(/\\s+/g, ' ');"
+        "        budget.len += t.length;"
+        "        return t;"
+        "      }"
+        "      if (node.nodeType !== 1) return '';"
+        "      const tag = (node.tagName || '').toUpperCase();"
+        "      if (SKIP.has(tag)) return '';"
+        "      if (tag === 'BR') return '\\n';"
+        "      if (tag === 'HR') return '\\n---\\n';"
+        "      let inner = '';"
+        "      for (let c = node.firstChild; c && budget.len < MAX; c = c.nextSibling) {"
+        "        inner += toMd(c, budget);"
+        "      }"
+        "      const trimmed = inner.trim();"
+        "      if (!trimmed) return '';"
+        "      if (tag === 'H1') return '\\n# ' + trimmed + '\\n\\n';"
+        "      if (tag === 'H2') return '\\n## ' + trimmed + '\\n\\n';"
+        "      if (tag === 'H3') return '\\n### ' + trimmed + '\\n\\n';"
+        "      if (tag === 'H4') return '\\n#### ' + trimmed + '\\n\\n';"
+        "      if (tag === 'H5') return '\\n##### ' + trimmed + '\\n\\n';"
+        "      if (tag === 'H6') return '\\n###### ' + trimmed + '\\n\\n';"
+        "      if (tag === 'P' || tag === 'DIV' || tag === 'SECTION' || tag === 'ARTICLE') return trimmed + '\\n\\n';"
+        "      if (tag === 'LI') return '- ' + trimmed + '\\n';"
+        "      if (tag === 'UL' || tag === 'OL') return '\\n' + inner.trim() + '\\n\\n';"
+        "      if (tag === 'BLOCKQUOTE') return '\\n> ' + trimmed.replace(/\\n/g, '\\n> ') + '\\n\\n';"
+        "      if (tag === 'PRE') return '\\n```\\n' + String(node.textContent || '').trim() + '\\n```\\n\\n';"
+        "      if (tag === 'CODE') return '`' + trimmed + '`';"
+        "      if (tag === 'STRONG' || tag === 'B') return '**' + trimmed + '**';"
+        "      if (tag === 'EM' || tag === 'I') return '*' + trimmed + '*';"
+        "      if (tag === 'A') {"
+        "        const href = String(node.href || '');"
+        "        if (href.startsWith('http://') || href.startsWith('https://')) return '[' + trimmed + '](' + href + ')';"
+        "        return trimmed;"
+        "      }"
+        "      return inner;"
+        "    };"
+        "    const normMd = (s) => String(s || '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, MAX);"
+        "    let selText = '';"
+        "    let selMd = '';"
+        "    const sel = window.getSelection ? window.getSelection() : null;"
+        "    if (sel && sel.rangeCount > 0) {"
+        "      selText = String(sel.toString() || '').trim();"
+        "      if (selText.length > 0) {"
+        "        const box = document.createElement('div');"
+        "        box.appendChild(sel.getRangeAt(0).cloneContents());"
+        "        selMd = normMd(toMd(box, { len: 0 })) || selText;"
+        "      }"
+        "    }"
+        "    const root = document.querySelector('article') || document.querySelector('main') || document.body;"
+        "    const pageMd = root ? normMd(toMd(root, { len: 0 })) : '';"
+        "    let linkText = '';"
+        "    const cx = %1, cy = %2;"
+        "    if (cx >= 0 && cy >= 0 && document.elementFromPoint) {"
+        "      const hit = document.elementFromPoint(cx, cy);"
+        "      const anchor = hit && hit.closest ? hit.closest('a[href]') : null;"
+        "      if (anchor) linkText = String(anchor.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 240);"
+        "    }"
+        "    return JSON.stringify({ selection_text: selText, selection_markdown: selMd, page_markdown: pageMd, link_text: linkText });"
+        "  } catch (_) {"
+        "    return JSON.stringify({ selection_text: '', selection_markdown: '', page_markdown: '', link_text: '' });"
+        "  }"
+        "})()")
+                               .arg(cssX)
+                               .arg(cssY);
+
+    evaluateJavaScript(script, [completed, cb, fallback](QString const& rawResult) {
+        if (*completed)
+            return;
+        *completed = true;
+
+        QVariantMap out = fallback;
+        QJsonParseError err {};
+        QJsonDocument const doc = QJsonDocument::fromJson(rawResult.toUtf8(), &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            QJsonObject const obj = doc.object();
+            QString const selText = obj.value(QStringLiteral("selection_text")).toString();
+            QString const selMd = obj.value(QStringLiteral("selection_markdown")).toString();
+            QString const pageMd = obj.value(QStringLiteral("page_markdown")).toString();
+            QString const linkText = obj.value(QStringLiteral("link_text")).toString();
+            if (!selText.isEmpty())
+                out.insert(QStringLiteral("selection_text"), selText);
+            if (!selMd.isEmpty())
+                out.insert(QStringLiteral("selection_markdown"), selMd);
+            else if (!selText.isEmpty())
+                out.insert(QStringLiteral("selection_markdown"), selText);
+            out.insert(QStringLiteral("page_markdown"), pageMd);
+            if (!linkText.isEmpty())
+                out.insert(QStringLiteral("link_text"), linkText);
+        }
+        (*cb)(out);
+    });
 }
 
 void RavelWebViewItem::applyColorScheme(bool dark)

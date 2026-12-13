@@ -22,8 +22,175 @@ Item {
     property bool sidebarPeeking: false
     property bool sidebarHasOpenOverlay: false
     property bool splitResizing: false
+    readonly property bool webContextMenuOpen: webContextMenu.visible
+    readonly property var webContextMenuPopup: webContextMenu
+    property var _activeContextMenuData: null
+    property Item _activeContextMenuView: null
 
     signal moveSettingsToPeekRequested(int tabId)
+    signal webContextToastRequested(string message, bool isInfo)
+
+    function isHttpUrl(raw) {
+        if (!raw)
+            return false
+        var lower = String(raw).trim().toLowerCase()
+        return lower.indexOf("http://") === 0 || lower.indexOf("https://") === 0
+    }
+
+    function buildWebContextMenuItems(ctx) {
+        if (!ctx)
+            return []
+        var items = []
+        var linkUrl = String(ctx.linkUrl || "").trim()
+        var imageUrl = String(ctx.imageUrl || "").trim()
+        var mediaUrl = String(ctx.mediaUrl || "").trim()
+        var pageUrl = String(ctx.pageUrl || "").trim()
+        var hasSelection = Boolean(ctx.hasSelection)
+        var imageCanBeCopied = Boolean(ctx.imageCanBeCopied)
+        var isVideo = Boolean(ctx.isVideo)
+        var mediaPlaying = Boolean(ctx.mediaPlaying)
+        var mediaMuted = Boolean(ctx.mediaMuted)
+        var canGoBack = Boolean(ctx.canGoBack)
+        var canGoForward = Boolean(ctx.canGoForward)
+
+        if (linkUrl.length > 0) {
+            items.push({ id: "web:open-link-new-tab", label: qsTr("Open Link in New Tab") })
+            if (RavelConfig.peekEnabled && isHttpUrl(linkUrl))
+                items.push({ id: "web:open-link-peek", label: qsTr("Open Link in Mini Ravel") })
+            items.push({ id: "web:copy-link", label: qsTr("Copy Link Address") })
+            items.push({ separator: true })
+        }
+
+        if (imageUrl.length > 0) {
+            items.push({ id: "web:open-image-new-tab", label: qsTr("Open Image in New Tab") })
+            if (imageCanBeCopied)
+                items.push({ id: "web:copy-image", label: qsTr("Copy Image") })
+            items.push({ id: "web:copy-image-address", label: qsTr("Copy Image Address") })
+            items.push({ separator: true })
+        }
+
+        if (isVideo || mediaUrl.length > 0) {
+            items.push({ id: "web:media-toggle-play", label: mediaPlaying ? qsTr("Pause") : qsTr("Play") })
+            items.push({ id: "web:media-toggle-mute", label: mediaMuted ? qsTr("Unmute") : qsTr("Mute") })
+            items.push({ separator: true })
+        }
+
+        if (hasSelection) {
+            items.push({ id: "web:copy-selection", label: qsTr("Copy") })
+            items.push({ separator: true })
+        }
+
+        items.push({ id: "web:back", label: qsTr("Back"), enabled: canGoBack })
+        items.push({ id: "web:forward", label: qsTr("Forward"), enabled: canGoForward })
+        items.push({ id: "web:reload", label: qsTr("Reload") })
+        if (isHttpUrl(pageUrl)) {
+            items.push({
+                id: "web:open-fallback",
+                label: qsTr("Open in Fallback Browser"),
+                shortcut: "Ctrl+Shift+F"
+            })
+        }
+
+        return items
+    }
+
+    function openWebContextMenu(webView, ctx) {
+        if (!webView || !ctx)
+            return
+        var items = buildWebContextMenuItems(ctx)
+        if (!items || items.length === 0)
+            return
+        _activeContextMenuView = webView
+        _activeContextMenuData = ctx
+        webContextMenu.menuItems = items
+        var lx = Number(ctx.x || 0)
+        var ly = Number(ctx.y || 0)
+        webContextMenu.openAt(webView, lx, ly)
+    }
+
+    function handleWebContextMenuAction(actionId) {
+        var ctx = _activeContextMenuData
+        var view = _activeContextMenuView
+        if (!ctx)
+            return
+
+        var tabId = Number(ctx.tabId !== undefined ? ctx.tabId : -1)
+        var linkUrl = String(ctx.linkUrl || "").trim()
+        var imageUrl = String(ctx.imageUrl || "").trim()
+        var pageUrl = String(ctx.pageUrl || "").trim()
+        var selectedText = String(ctx.selectedText || "")
+
+        if (actionId === "web:open-link-new-tab") {
+            if (canvasFrame.tabManager && linkUrl.length > 0)
+                canvasFrame.tabManager.openUrlFromSource(linkUrl, false, tabId, false)
+            return
+        }
+        if (actionId === "web:open-link-peek") {
+            if (canvasFrame.tabManager && linkUrl.length > 0)
+                canvasFrame.tabManager.requestOpenInPeek(linkUrl, false)
+            return
+        }
+        if (actionId === "web:copy-link") {
+            if (canvasFrame.tabManager && linkUrl.length > 0 && canvasFrame.tabManager.copyTextToClipboard(linkUrl))
+                canvasFrame.webContextToastRequested(qsTr("Copied link address"), true)
+            return
+        }
+        if (actionId === "web:open-image-new-tab") {
+            if (canvasFrame.tabManager && imageUrl.length > 0)
+                canvasFrame.tabManager.openUrlFromSource(imageUrl, false, tabId, false)
+            return
+        }
+        if (actionId === "web:copy-image") {
+            if (view && view.copyContextMenuImage) {
+                view.copyContextMenuImage()
+                canvasFrame.webContextToastRequested(qsTr("Copied image"), true)
+            }
+            return
+        }
+        if (actionId === "web:copy-image-address") {
+            if (canvasFrame.tabManager && imageUrl.length > 0 && canvasFrame.tabManager.copyTextToClipboard(imageUrl))
+                canvasFrame.webContextToastRequested(qsTr("Copied image address"), true)
+            return
+        }
+        if (actionId === "web:media-toggle-play") {
+            if (view && view.toggleContextMediaPlay)
+                view.toggleContextMediaPlay()
+            return
+        }
+        if (actionId === "web:media-toggle-mute") {
+            if (view && view.toggleContextMediaMute)
+                view.toggleContextMediaMute()
+            return
+        }
+        if (actionId === "web:copy-selection") {
+            if (view && view.copySelection)
+                view.copySelection()
+            else if (canvasFrame.tabManager && selectedText.length > 0)
+                canvasFrame.tabManager.copyTextToClipboard(selectedText)
+            canvasFrame.webContextToastRequested(qsTr("Copied selection"), true)
+            return
+        }
+        if (actionId === "web:back") {
+            if (view && view.goBack)
+                view.goBack()
+            return
+        }
+        if (actionId === "web:forward") {
+            if (view && view.goForward)
+                view.goForward()
+            return
+        }
+        if (actionId === "web:reload") {
+            if (view && view.reload)
+                view.reload()
+            return
+        }
+        if (actionId === "web:open-fallback") {
+            if (isHttpUrl(pageUrl))
+                FallbackLauncher.openInFallback(pageUrl)
+            return
+        }
+    }
 
     function focusInternalPage(tabId) {
         for (var i = 0; i < tabRepeater.count; ++i) {
@@ -264,8 +431,15 @@ Item {
                             cornerRadius: tabSlot.isInPip ? 12 : canvasFrame.cornerRadius
                             overlayCovered: (tabSlot.isInPip
                                     ? canvasFrame.pipControlsVisible
-                                    : (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay || canvasFrame.isSplitView))
+                                    : (canvasFrame.sidebarPeeking
+                                        || canvasFrame.sidebarHasOpenOverlay
+                                        || canvasFrame.webContextMenuOpen
+                                        || canvasFrame.isSplitView))
                                 && tabWebView.usesWaylandSubsurface
+
+                            onContextMenuRequested: function(ctx) {
+                                canvasFrame.openWebContextMenu(tabWebView, ctx)
+                            }
 
                             Component.onCompleted: {
                                 if (canvasFrame.tabManager)
@@ -636,6 +810,17 @@ Item {
                 font.hintingPreference: Font.PreferNoHinting
                 elide: Text.ElideMiddle
             }
+        }
+    }
+
+    // Native frosted web-page right-click context menu (RAV-10).
+    PopoverCard {
+        id: webContextMenu
+        objectName: "webContextMenu"
+        cardMinWidth: 216
+        cardMaxWidth: 280
+        onMenuItemTriggered: function(actionId) {
+            canvasFrame.handleWebContextMenuAction(actionId)
         }
     }
 }

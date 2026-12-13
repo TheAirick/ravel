@@ -607,6 +607,9 @@ Window {
                 onMoveSettingsToPeekRequested: function(tid) {
                     root.moveSettingsToPeek(tid)
                 }
+                onWebContextToastRequested: function(message, isInfo) {
+                    actionToast.showToast(message, Boolean(isInfo), "", "")
+                }
 
                 x: chromeHost && chromeHost.canvasTargetX !== undefined
                     ? Number(chromeHost.canvasTargetX)
@@ -880,6 +883,13 @@ Window {
     FullscreenToast {
         id: fullscreenExitToast
         objectName: "fullscreenExitToast"
+    }
+
+    // Subtle frosted toast for web context menu & Send-To-Anything actions (RAV-10).
+    ToastBanner {
+        id: actionToast
+        objectName: "actionToastBanner"
+        z: 206
     }
 
     // Built-in Arc-style frosted Command Palette (Ctrl+K, RAV-8).

@@ -13,9 +13,14 @@
 #include <LibWebCommon/PixelUnits.h>
 #include <LibWebView/Forward.h>
 
+namespace WebView {
+struct ContextMenuRequest;
+}
+
 #include <QColor>
 #include <QElapsedTimer>
 #include <QImage>
+#include <QJSValue>
 #include <QPoint>
 #include <QPointF>
 #include <QQmlEngine>
@@ -23,6 +28,7 @@
 #include <QSize>
 #include <QString>
 #include <QTimer>
+#include <QVariantMap>
 
 #include <atomic>
 #include <deque>
@@ -158,6 +164,18 @@ public:
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stopLoading();
+    Q_INVOKABLE void copySelection();
+    Q_INVOKABLE void copyContextMenuImage();
+    Q_INVOKABLE bool downloadContextUrl(QString const& rawUrl);
+    Q_INVOKABLE void toggleContextMediaPlay();
+    Q_INVOKABLE void toggleContextMediaMute();
+    Q_INVOKABLE void extractReadabilityPayload(QJSValue callback, qreal contextX = -1, qreal contextY = -1);
+    void extractReadabilityPayload(
+        std::function<void(QVariantMap)> callback,
+        qreal contextX = -1,
+        qreal contextY = -1,
+        int timeoutMs = 250);
+    Q_INVOKABLE void triggerContextMenuForTesting(QVariantMap const& context);
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
     Q_INVOKABLE void runJavaScript(QString const& script);
     void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
@@ -200,6 +218,7 @@ signals:
     void navigationStarted();
     void loadFinished(QString const& url);
     void framePainted(int width, int height);
+    void contextMenuRequested(QVariantMap context);
 
 protected:
     void componentComplete() override;
@@ -253,6 +272,7 @@ private:
     void resetHiddenCursor();
     void handleEnterHtmlFullscreen();
     void handleExitHtmlFullscreenFromWeb();
+    void handleContextMenuRequest(WebView::ContextMenuRequest const& request);
     void dispatchNextJsEvaluation();
     void cancelPendingJsEvaluations();
     void updateWebContentPid();
@@ -330,6 +350,8 @@ private:
     QString m_url;
     QString m_title;
     QString m_hoveredUrl;
+    QString m_lastContextSelectedText;
+    QString m_lastContextImageMimeType;
     QString m_faviconSource;
     QColor m_themeColor;
     QString m_initialUrl;
