@@ -5,27 +5,61 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Top-level Ravel user configuration (`~/.config/ravel/config.toml`).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RavelConfig {
     pub chrome: ChromeConfig,
     pub zero_chrome: ZeroChromeConfig,
     pub sidebar: SidebarConfig,
     pub window: WindowConfig,
+    pub theme: ThemeConfig,
     pub tabs: TabsConfig,
     pub motion: MotionConfig,
     pub media: MediaConfig,
     pub peek: PeekConfig,
+    pub fallback: FallbackConfig,
     pub keys: KeysConfig,
     pub workspaces: WorkspacesConfig,
     pub automation: AutomationConfig,
 }
 
+fn is_valid_hex_rgb(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
+/// Validates and lowercases a `[fallback] domains` pattern (`"netflix.com"` or `"*.spotify.com"`).
+pub fn normalize_fallback_domain_pattern(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(ConfigError::Validation(
+            "fallback.domains entries must not be empty".to_owned(),
+        ));
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let host = lowered.strip_prefix("*.").unwrap_or(&lowered);
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || host.contains('*')
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return Err(ConfigError::Validation(format!(
+            "invalid fallback.domains pattern '{raw}' (expected domain like 'netflix.com' or '*.spotify.com')"
+        )));
+    }
+    Ok(lowered)
+}
+
 impl RavelConfig {
     /// Parses and validates a [`RavelConfig`] from a TOML string.
     pub fn from_toml_str(input: &str) -> Result<Self, ConfigError> {
-        let config: Self = toml::from_str(input)?;
+        let mut config: Self = toml::from_str(input)?;
         config.validate()?;
+        config.normalize_in_place()?;
         Ok(config)
     }
 
@@ -85,6 +119,52 @@ impl RavelConfig {
                 self.tabs.archive_after
             )));
         }
+        if self.theme.accent != "system" && !is_valid_hex_rgb(&self.theme.accent) {
+            return Err(ConfigError::Validation(format!(
+                "invalid theme.accent '{}' (expected \"system\" or \"#rrggbb\")",
+                self.theme.accent
+            )));
+        }
+        if let Some(opacity) = self.theme.glass_opacity {
+            if !opacity.is_finite() || !(0.0..=1.0).contains(&opacity) {
+                return Err(ConfigError::Validation(
+                    "theme.glass_opacity must be between 0.0 and 1.0".to_owned(),
+                ));
+            }
+        }
+        if !self.theme.glass_tint.is_empty() && !is_valid_hex_rgb(&self.theme.glass_tint) {
+            return Err(ConfigError::Validation(format!(
+                "invalid theme.glass_tint '{}' (expected \"\" or \"#rrggbb\")",
+                self.theme.glass_tint
+            )));
+        }
+        if self.fallback.browser.trim().is_empty()
+            || self
+                .fallback
+                .browser
+                .bytes()
+                .any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Err(ConfigError::Validation(
+                "fallback.browser must be non-empty and contain no control characters".to_owned(),
+            ));
+        }
+        for pattern in &self.fallback.domains {
+            let _ = normalize_fallback_domain_pattern(pattern)?;
+        }
+        Ok(())
+    }
+
+    fn normalize_in_place(&mut self) -> Result<(), ConfigError> {
+        self.fallback.browser = self.fallback.browser.trim().to_owned();
+        let mut normalized = Vec::with_capacity(self.fallback.domains.len());
+        for raw in &self.fallback.domains {
+            let clean = normalize_fallback_domain_pattern(raw)?;
+            if !normalized.contains(&clean) {
+                normalized.push(clean);
+            }
+        }
+        self.fallback.domains = normalized;
         Ok(())
     }
 
@@ -231,6 +311,41 @@ pub enum GlassMode {
     Off,
 }
 
+/// Appearance, OS theme sync, glass overrides, and external `theme.toml` include (`[theme]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ThemeConfig {
+    pub mode: ThemeMode,
+    pub accent: String,
+    pub glass_opacity: Option<f64>,
+    pub glass_tint: String,
+    pub font_family: String,
+    pub include: String,
+}
+
+impl Default for ThemeConfig {
+    fn default() -> Self {
+        Self {
+            mode: ThemeMode::System,
+            accent: "system".to_owned(),
+            glass_opacity: None,
+            glass_tint: String::new(),
+            font_family: String::new(),
+            include: String::new(),
+        }
+    }
+}
+
+/// Active color scheme policy (`[theme] mode`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ThemeMode {
+    #[default]
+    System,
+    Dark,
+    Light,
+}
+
 /// Tab lifecycle and group behavior (`[tabs]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -240,6 +355,9 @@ pub struct TabsConfig {
     pub middle_click: String,
     pub close_button_behavior: CloseButtonBehavior,
     pub show_close_on_active: bool,
+    pub essential_glow: EssentialGlowMode,
+    pub link_open_position: LinkOpenPosition,
+    pub inherit_folder: bool,
 }
 
 impl Default for TabsConfig {
@@ -250,8 +368,32 @@ impl Default for TabsConfig {
             middle_click: "below-source".to_owned(),
             close_button_behavior: CloseButtonBehavior::UnloadThenClose,
             show_close_on_active: false,
+            essential_glow: EssentialGlowMode::Favicon,
+            link_open_position: LinkOpenPosition::BelowActive,
+            inherit_folder: true,
         }
     }
+}
+
+/// Visual ring glow style for active Essential tiles (`[tabs] essential_glow`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum EssentialGlowMode {
+    #[default]
+    Favicon,
+    Workspace,
+    OsTheme,
+    None,
+}
+
+/// Where middle-clicked / Ctrl+clicked links open (`[tabs] link_open_position`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinkOpenPosition {
+    #[default]
+    BelowActive,
+    Bottom,
+    Top,
 }
 
 /// Hover action button behavior on tab rows (`[tabs] close_button_behavior`).
@@ -326,6 +468,25 @@ impl Default for PeekConfig {
     }
 }
 
+/// Per-domain and 1-click fallback browser escape hatch (`[fallback]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FallbackConfig {
+    pub browser: String,
+    pub domains: Vec<String>,
+    pub auto_redirect: bool,
+}
+
+impl Default for FallbackConfig {
+    fn default() -> Self {
+        Self {
+            browser: "auto".to_owned(),
+            domains: Vec::new(),
+            auto_redirect: true,
+        }
+    }
+}
+
 /// Keyboard shortcut overrides (`[keys]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -391,7 +552,7 @@ pub enum ConfigSource {
 }
 
 /// Result of loading configuration from a path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LoadedConfig {
     pub config: RavelConfig,
     pub path: PathBuf,

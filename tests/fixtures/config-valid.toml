@@ -19,12 +19,23 @@ glass = "off"
 inset = 8
 radius = 12
 
+[theme]
+mode = "system"
+accent = "#7AA2F7"
+glass_opacity = 0.82
+glass_tint = "#181926"
+font_family = "Inter"
+include = ""
+
 [tabs]
 collapsed_group_shows = "active"
 archive_after = "24h"
 middle_click = "below-source"
 close_button_behavior = "close"
 show_close_on_active = true
+essential_glow = "os-theme"
+link_open_position = "below-active"
+inherit_folder = true
 
 [motion]
 mode = "reduced"
@@ -37,6 +48,11 @@ mpris = false
 [peek]
 enabled = true
 open_external_links_in_peek = false
+
+[fallback]
+browser = "firefox"
+domains = ["netflix.com", "*.spotify.com"]
+auto_redirect = true
 
 [keys]
 toggle_sidebar = "Ctrl+Shift+S"
