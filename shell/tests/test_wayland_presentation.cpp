@@ -9,18 +9,22 @@
 #include "engine/ViewportResizeCoalescer.h"
 #include "engine/WaylandGpu.h"
 #include "engine/WindowPointerTracker.h"
+#include "ipc/ShellHandoff.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
 #include "model/EssentialsModel.h"
+#include "model/PeekGeometryStore.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 #include "model/WorkspacesModel.h"
 
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
 #include <QHoverEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -50,6 +54,11 @@
 #include <cmath>
 #include <cstring>
 #include <iostream>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <thread>
+#include <unistd.h>
 
 #if defined(RAVEL_HAS_WAYLAND_DMABUF)
 #    include <libdrm/drm_fourcc.h>
@@ -452,6 +461,8 @@ void test_rounded_rect_sdf_and_dmabuf_importer_helpers()
     }
 }
 
+void test_shell_handoff_and_peek_geometry_store();
+
 void test_hover_overlay_and_qml_policy()
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -545,6 +556,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::MediaController>("Ravel.Shell", 1, 0, "MediaController");
         qmlRegisterType<Ravel::MprisService>("Ravel.Shell", 1, 0, "MprisService");
         qmlRegisterType<Ravel::PipGeometryStore>("Ravel.Shell", 1, 0, "PipGeometryStore");
+        qmlRegisterType<Ravel::PeekGeometryStore>("Ravel.Shell", 1, 0, "PeekGeometryStore");
         qmlRegisterType<Ravel::SitePrefsStore>("Ravel.Shell", 1, 0, "SitePrefsStore");
         qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
         qmlRegisterType<Ravel::EssentialsModel>("Ravel.Shell", 1, 0, "EssentialsModel");
@@ -587,6 +599,7 @@ void test_hover_overlay_and_qml_policy()
                  "LoadingLine",
                  "MiniMediaPlayer",
                  "NewTabRow",
+                 "PeekWindow",
                  "PipWindow",
                  "PopoverCard",
                  "SectionDivider",
@@ -3874,6 +3887,246 @@ void test_hover_overlay_and_qml_policy()
                                             QCoreApplication::processEvents();
                                             check(warnings.isEmpty(),
                                                 "RAV-30: MiniMediaPlayer, SidebarTray coexistence, and floating PipWindow emit 0 QML warnings");
+
+                                            // RAV-31: Little Arc Floating Peek Window QML lifecycle, URL nav, Copy URL,
+                                            // Esc blur-then-close, Promote to active/chosen Space, geometry persistence,
+                                            // and Main.qml close lifecycle (never blocks quit!).
+                                            auto* peekWin = root->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
+                                            auto* peekGeomStore = root->findChild<Ravel::PeekGeometryStore*>(QStringLiteral("peekGeometryStore"));
+                                            check(peekWin != nullptr && peekGeomStore != nullptr,
+                                                "RAV-31: Main.qml exposes peekWindow and peekGeometryStore");
+                                            if (peekWin && peekGeomStore) {
+                                                check(!peekWin->isVisible() && !peekWin->property("peekActive").toBool()
+                                                        && peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr,
+                                                    "RAV-31: PeekWindow starts hidden with 0 live PeekWebView instances");
+
+                                                // Open PeekWindow with URL
+                                                QMetaObject::invokeMethod(
+                                                    root,
+                                                    "openPeekWindow",
+                                                    Q_ARG(QVariant, QStringLiteral("https://example.com/peek-demo")),
+                                                    Q_ARG(QVariant, false));
+                                                QCoreApplication::processEvents();
+                                                auto* peekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                                                auto* peekTopBar = peekWin->findChild<QQuickItem*>(QStringLiteral("peekTopBar"));
+                                                auto* peekFrameItem = peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame"));
+                                                auto* peekCanvas = peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer"));
+                                                check(peekWin->isVisible()
+                                                        && peekWin->property("peekActive").toBool()
+                                                        && peekView != nullptr
+                                                        && peekWin->property("hostLabel").toString() == QStringLiteral("example.com")
+                                                        && peekTopBar != nullptr && std::abs(peekTopBar->height() - 40.0) < 0.5
+                                                        && peekFrameItem != nullptr && std::abs(peekFrameItem->property("radius").toReal() - 14.0) < 0.5
+                                                        && peekCanvas != nullptr,
+                                                    "RAV-31: openPeekWindow shows 40px frosted top bar, radius 14 frame, live peekWebView, and hostLabel");
+
+                                                // Navigate inside PeekWindow
+                                                QMetaObject::invokeMethod(
+                                                    peekWin,
+                                                    "navigateTo",
+                                                    Q_ARG(QVariant, QStringLiteral("https://ravelbrowser.com/guide")));
+                                                QCoreApplication::processEvents();
+                                                check(peekWin->property("currentUrl").toString().contains(QStringLiteral("ravelbrowser.com/guide"))
+                                                        && peekWin->property("hostLabel").toString() == QStringLiteral("ravelbrowser.com"),
+                                                    "RAV-31: PeekWindow navigateTo updates currentUrl and hostLabel cleanly");
+
+                                                // Copy URL -> QClipboard + checkmark feedback
+                                                QVariant copiedOk;
+                                                QMetaObject::invokeMethod(peekWin, "copyCurrentUrl", Q_RETURN_ARG(QVariant, copiedOk));
+                                                QCoreApplication::processEvents();
+                                                auto* clipboard = QGuiApplication::clipboard();
+                                                check(copiedOk.toBool()
+                                                        && peekWin->property("copiedFeedback").toBool()
+                                                        && clipboard != nullptr
+                                                        && clipboard->text().contains(QStringLiteral("ravelbrowser.com/guide")),
+                                                    "RAV-31: Copy URL copies current URL to QClipboard and activates checkmark feedback");
+
+                                                // Esc blur-then-close: first Esc blurs focused URL bar without closing Peek; second Esc closes Peek!
+                                                QMetaObject::invokeMethod(peekWin, "focusUrlBar");
+                                                QCoreApplication::processEvents();
+                                                auto* peekUrlInput = peekWin->findChild<QQuickItem*>(QStringLiteral("peekUrlInput"));
+                                                if (peekUrlInput)
+                                                    peekUrlInput->setFocus(true);
+                                                QCoreApplication::processEvents();
+                                                bool const wasUrlFocused = peekWin->property("urlBarFocused").toBool();
+                                                QMetaObject::invokeMethod(peekWin, "handleEscapeAction");
+                                                QCoreApplication::processEvents();
+                                                bool const stayedOpenAfterBlur = peekWin->isVisible() && !peekWin->property("urlBarFocused").toBool();
+                                                QMetaObject::invokeMethod(peekWin, "handleEscapeAction");
+                                                QCoreApplication::processEvents();
+                                                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                                QCoreApplication::processEvents();
+                                                check((!wasUrlFocused || stayedOpenAfterBlur)
+                                                        && !peekWin->isVisible()
+                                                        && !peekWin->property("peekActive").toBool()
+                                                        && peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr,
+                                                    "RAV-31: Esc blurs URL bar before dismissing PeekWindow and destroys peekWebView cleanly");
+
+                                                // Size persistence across reopen (respecting screen's 75% maximumWidth/Height)
+                                                QMetaObject::invokeMethod(
+                                                    root,
+                                                    "openPeekWindow",
+                                                    Q_ARG(QVariant, QStringLiteral("https://example.com/resize")),
+                                                    Q_ARG(QVariant, false));
+                                                QCoreApplication::processEvents();
+                                                int const targetResizeW = std::min(1040, std::max(480, peekWin->maximumWidth() - 20));
+                                                int const targetResizeH = std::min(700, std::max(360, peekWin->maximumHeight() - 20));
+                                                peekWin->setWidth(targetResizeW);
+                                                peekWin->setHeight(targetResizeH);
+                                                QCoreApplication::processEvents();
+                                                QMetaObject::invokeMethod(peekWin, "dismissPeek");
+                                                QCoreApplication::processEvents();
+                                                QMetaObject::invokeMethod(
+                                                    root,
+                                                    "openPeekWindow",
+                                                    Q_ARG(QVariant, QStringLiteral("https://example.com/reopen")),
+                                                    Q_ARG(QVariant, false));
+                                                QCoreApplication::processEvents();
+                                                check(peekWin->isVisible()
+                                                        && peekWin->width() == targetResizeW
+                                                        && peekWin->height() == targetResizeH,
+                                                    "RAV-31: PeekWindow remembers resized geometry across dismiss & reopen");
+
+                                                // Promote to active Space
+                                                int const countBeforePromote = tabMgr->rowCount();
+                                                QString const origSpaceId = tabMgr->activeWorkspaceId();
+                                                QVariant promotedIdVar;
+                                                QMetaObject::invokeMethod(
+                                                    peekWin,
+                                                    "promoteToSpace",
+                                                    Q_RETURN_ARG(QVariant, promotedIdVar),
+                                                    Q_ARG(QVariant, origSpaceId));
+                                                QCoreApplication::processEvents();
+                                                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                                QCoreApplication::processEvents();
+                                                int const promotedId = promotedIdVar.toInt();
+                                                check(promotedId > 0
+                                                        && tabMgr->rowCount() == countBeforePromote + 1
+                                                        && tabMgr->activeTabId() == promotedId
+                                                        && tabMgr->tabById(promotedId) != nullptr
+                                                        && tabMgr->tabById(promotedId)->workspaceId == origSpaceId
+                                                        && tabMgr->tabById(promotedId)->url.contains(QStringLiteral("example.com/reopen"))
+                                                        && !peekWin->isVisible()
+                                                        && !peekWin->property("peekActive").toBool()
+                                                        && peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr,
+                                                    "RAV-31: promoteToSpace moves Peek URL into active Space, activates it, and tears down PeekWindow");
+
+                                                // Promote to a SECOND Space (verifying Space picker chevron appears when > 1 Space)
+                                                QString const peekSpaceId = tabMgr->createWorkspace(
+                                                    QStringLiteral("PeekTarget"), QStringLiteral("P"), QColor(QStringLiteral("#34D399")));
+                                                QCoreApplication::processEvents();
+                                                QMetaObject::invokeMethod(
+                                                    root,
+                                                    "openPeekWindow",
+                                                    Q_ARG(QVariant, QStringLiteral("https://example.com/second-space")),
+                                                    Q_ARG(QVariant, false));
+                                                QCoreApplication::processEvents();
+                                                auto* pickerBtn = peekWin->findChild<QQuickItem*>(QStringLiteral("peekSpacePickerButton"));
+                                                check(pickerBtn != nullptr && pickerBtn->isVisible(),
+                                                    "RAV-31: Space picker chevron becomes visible when > 1 Space exists");
+                                                QVariant promotedSecondVar;
+                                                QMetaObject::invokeMethod(
+                                                    peekWin,
+                                                    "promoteToSpace",
+                                                    Q_RETURN_ARG(QVariant, promotedSecondVar),
+                                                    Q_ARG(QVariant, peekSpaceId));
+                                                QCoreApplication::processEvents();
+                                                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                                QCoreApplication::processEvents();
+                                                int const promotedSecondId = promotedSecondVar.toInt();
+                                                check(promotedSecondId > 0
+                                                        && tabMgr->activeWorkspaceId() == peekSpaceId
+                                                        && tabMgr->activeTabId() == promotedSecondId
+                                                        && tabMgr->tabById(promotedSecondId) != nullptr
+                                                        && tabMgr->tabById(promotedSecondId)->workspaceId == peekSpaceId
+                                                        && !peekWin->isVisible(),
+                                                    "RAV-31: promoteToSpace promotes directly into chosen non-active Space and activates it");
+
+                                                // Main-window close lifecycle safety for PeekWindow (never blocks Qt 6 quit!):
+                                                // (a) Closing PeekWindow while main window is visible intercepts close & dismisses Peek cleanly.
+                                                QMetaObject::invokeMethod(
+                                                    root,
+                                                    "openPeekWindow",
+                                                    Q_ARG(QVariant, QStringLiteral("https://example.com/close-a")),
+                                                    Q_ARG(QVariant, false));
+                                                QCoreApplication::processEvents();
+                                                {
+                                                    QCloseEvent peekCloseEv;
+                                                    QCoreApplication::sendEvent(peekWin, &peekCloseEv);
+                                                    QCoreApplication::processEvents();
+                                                    check(!peekCloseEv.isAccepted()
+                                                            && !peekWin->isVisible()
+                                                            && !peekWin->property("peekActive").toBool()
+                                                            && rootWindow->isVisible(),
+                                                        "RAV-31 close lifecycle (a): WM close on PeekWindow dismisses Peek without closing Main.qml");
+                                                }
+                                                // (b) After a Peek cycle, closing Main.qml lets PeekWindow accept close cleanly.
+                                                {
+                                                    bool const mainClosed = rootWindow->close();
+                                                    QCoreApplication::processEvents();
+                                                    QCloseEvent peekCloseAfterMain;
+                                                    QCoreApplication::sendEvent(peekWin, &peekCloseAfterMain);
+                                                    QCoreApplication::processEvents();
+                                                    check(mainClosed
+                                                            && root->property("mainWindowClosing").toBool()
+                                                            && !rootWindow->isVisible()
+                                                            && peekCloseAfterMain.isAccepted(),
+                                                        "RAV-31 close lifecycle (b): after a Peek cycle, closing Main.qml lets PeekWindow accept close cleanly");
+                                                }
+                                                // (c) Closing Main.qml while PeekWindow is actively open tears down Peek and accepts close cleanly.
+                                                rootWindow->show();
+                                                QCoreApplication::processEvents();
+                                                QMetaObject::invokeMethod(
+                                                    root,
+                                                    "openPeekWindow",
+                                                    Q_ARG(QVariant, QStringLiteral("https://example.com/close-c")),
+                                                    Q_ARG(QVariant, false));
+                                                QCoreApplication::processEvents();
+                                                check(peekWin->isVisible() && peekWin->property("peekActive").toBool(),
+                                                    "RAV-31 close lifecycle (c): PeekWindow is actively open before Main.qml close");
+                                                {
+                                                    bool const mainClosedWhilePeek = rootWindow->close();
+                                                    QCoreApplication::processEvents();
+                                                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                                    QCoreApplication::processEvents();
+                                                    QCloseEvent peekCloseDuringQuit;
+                                                    QCoreApplication::sendEvent(peekWin, &peekCloseDuringQuit);
+                                                    QCoreApplication::processEvents();
+                                                    check(mainClosedWhilePeek
+                                                            && root->property("mainWindowClosing").toBool()
+                                                            && !rootWindow->isVisible()
+                                                            && !peekWin->isVisible()
+                                                            && !peekWin->property("peekActive").toBool()
+                                                            && peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr
+                                                            && peekCloseDuringQuit.isAccepted(),
+                                                        "RAV-31 close lifecycle (c): closing Main.qml while Peek is open tears down Peek and lets PeekWindow accept close");
+                                                }
+                                                rootWindow->show();
+                                                QCoreApplication::processEvents();
+
+                                                // [peek] enabled = false routes openPeekWindow cleanly into a main-window tab instead of PeekWindow.
+                                                Ravel::RavelConfig::instance()->setPeekEnabled(false);
+                                                int const tabsBeforeDisabled = tabMgr->rowCount();
+                                                QMetaObject::invokeMethod(
+                                                    root,
+                                                    "openPeekWindow",
+                                                    Q_ARG(QVariant, QStringLiteral("https://example.com/disabled-fallback")),
+                                                    Q_ARG(QVariant, false));
+                                                QCoreApplication::processEvents();
+                                                check(!peekWin->isVisible()
+                                                        && tabMgr->rowCount() == tabsBeforeDisabled + 1
+                                                        && tabMgr->activeUrl().contains(QStringLiteral("disabled-fallback")),
+                                                    "RAV-31: [peek] enabled = false opens URL in main window tab instead of PeekWindow");
+
+                                                Ravel::RavelConfig::instance()->setPeekEnabled(true);
+                                                peekGeomStore->resetToDefaults();
+                                                tabMgr->closeTab(promotedId);
+                                                tabMgr->switchWorkspace(origSpaceId);
+                                                tabMgr->deleteWorkspace(peekSpaceId);
+                                                QCoreApplication::processEvents();
+                                                check(warnings.isEmpty(),
+                                                    "RAV-31: PeekWindow lifecycle, URL nav, Copy URL, Promote to Space, and close tests emit 0 QML warnings");
+                                            }
                                         }
                                     }
                                 }
@@ -3892,6 +4145,8 @@ void test_hover_overlay_and_qml_policy()
             }
         }
     }
+
+    test_shell_handoff_and_peek_geometry_store();
 }
 
 void test_resize_coalescer_and_uv_anchoring()
@@ -4034,6 +4289,223 @@ void test_resize_coalescer_and_uv_anchoring()
         auto const darkRim = Ravel::compose_frosted_backdrop_premul(opaqueBlack, darkTint, noTint, rimWhite, 1.0f);
         check((darkRim.r - darkUntinted.r) > 0.09f && (darkRim.g - darkUntinted.g) > 0.09f,
             "M2: frosted_backdrop light hairline rim composites brighter than dark card interior");
+    }
+}
+
+void test_shell_handoff_and_peek_geometry_store()
+{
+    // 1. ShellHandoff strict URL validation & request parsing (HTTP(S)/domain/search allowed; unsafe schemes & >8 KiB rejected)
+    {
+        QString norm;
+        QString err;
+        check(Ravel::ShellHandoff::validateHandoffUrl(QStringLiteral("https://example.com/path?a=1"), norm, &err)
+                && norm == QStringLiteral("https://example.com/path?a=1"),
+            "RAV-31: ShellHandoff accepts https:// URL");
+        check(Ravel::ShellHandoff::validateHandoffUrl(QStringLiteral("http://127.0.0.1:8080/peek"), norm, &err)
+                && norm == QStringLiteral("http://127.0.0.1:8080/peek"),
+            "RAV-31: ShellHandoff accepts http:// loopback URL");
+        check(Ravel::ShellHandoff::validateHandoffUrl(QStringLiteral("localhost:8080/api"), norm, &err)
+                && norm == QStringLiteral("http://localhost:8080/api"),
+            "RAV-31: ShellHandoff normalizes localhost:port cleanly");
+        check(Ravel::ShellHandoff::validateHandoffUrl(QStringLiteral("example.com"), norm, &err)
+                && norm == QStringLiteral("https://example.com/"),
+            "RAV-31: ShellHandoff normalizes bare domain to https://");
+        check(Ravel::ShellHandoff::validateHandoffUrl(QStringLiteral("ravel linux browser"), norm, &err)
+                && norm.startsWith(QStringLiteral("https://")),
+            "RAV-31: ShellHandoff normalizes plain search phrase to safe https:// search URL");
+        check(Ravel::ShellHandoff::validateHandoffUrl(QString(), norm, &err) && norm.isEmpty(),
+            "RAV-31: ShellHandoff allows empty URL for empty focused Peek");
+
+        for (char const* unsafe : {
+                 "javascript:alert(1)",
+                 "JaVaScRiPt:alert(1)",
+                 "file:///etc/passwd",
+                 "/etc/passwd",
+                 "data:text/html,<script>alert(1)</script>",
+                 "vbscript:msgbox(1)",
+                 "blob:https://example.com/1234",
+                 "about:blank",
+                 "ftp://example.com/file",
+                 "https://example.com/\r\nInjected: 1",
+             }) {
+            QString rejectedNorm;
+            QString rejectedErr;
+            bool const accepted = Ravel::ShellHandoff::validateHandoffUrl(QString::fromLatin1(unsafe), rejectedNorm, &rejectedErr);
+            check(!accepted && !rejectedErr.isEmpty(),
+                "RAV-31: ShellHandoff rejects unsafe URL scheme / local path / control chars");
+        }
+
+        // Oversized (> 8 KiB) payload rejection
+        QByteArray const hugePayload = QByteArrayLiteral("{\"action\":\"peek\",\"url\":\"https://example.com/")
+            + QByteArray(9000, 'a')
+            + QByteArrayLiteral("\"}");
+        Ravel::ShellHandoff::ParsedRequest parsed;
+        QString parseErr;
+        check(!Ravel::ShellHandoff::parseRequestLine(hugePayload, parsed, &parseErr),
+            "RAV-31: ShellHandoff rejects payloads larger than 8 KiB");
+        check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("{\"action\":\"exec\",\"url\":\"https://example.com\"}"), parsed, &parseErr),
+            "RAV-31: ShellHandoff rejects unknown action");
+        check(!Ravel::ShellHandoff::parseRequestLine(QByteArrayLiteral("not json"), parsed, &parseErr),
+            "RAV-31: ShellHandoff rejects malformed JSON");
+    }
+
+    // 2. Live Unix socket round-trip, 0700/0600 perms, live-peer protection, stale-socket recovery, and non-socket safety
+    {
+        // Use a short temp dir template so the Unix socket path always stays well under sockaddr_un::sun_path (108 bytes).
+        QTemporaryDir tempDir(QStringLiteral("/tmp/rav-ipc-XXXXXX"));
+        check(tempDir.isValid(), "RAV-31: created isolated temp dir for ShellHandoff tests");
+        QString const sockPath = tempDir.filePath(QStringLiteral("ravel/shell-handoff.sock"));
+
+        Ravel::ShellHandoff server;
+        QString listenErr;
+        bool alreadyRunning = false;
+        bool const started = server.startListening(sockPath, &listenErr, &alreadyRunning);
+        check(started && server.isListening() && !alreadyRunning,
+            "RAV-31: ShellHandoff binds isolated Unix socket cleanly");
+
+        struct stat dirSt {};
+        struct stat sockSt {};
+        QByteArray const dirUtf8 = QFile::encodeName(QFileInfo(sockPath).absolutePath());
+        QByteArray const sockUtf8 = QFile::encodeName(sockPath);
+        check(::lstat(dirUtf8.constData(), &dirSt) == 0 && (dirSt.st_mode & 0777) == 0700,
+            "RAV-31: ShellHandoff enforces 0700 permissions on parent socket directory");
+        check(::lstat(sockUtf8.constData(), &sockSt) == 0 && S_ISSOCK(sockSt.st_mode) && (sockSt.st_mode & 0777) == 0600,
+            "RAV-31: ShellHandoff enforces 0600 permissions on Unix socket file");
+
+        // Live-peer protection: a second server MUST detect alreadyRunning and NEVER unlink/overwrite live socket!
+        {
+            Ravel::ShellHandoff rival;
+            QString rivalErr;
+            bool rivalSawRunning = false;
+            bool const rivalStarted = rival.startListening(sockPath, &rivalErr, &rivalSawRunning);
+            check(!rivalStarted && rivalSawRunning && !rival.isListening(),
+                "RAV-31: ShellHandoff detects live running peer and refuses to unlink or steal its socket");
+        }
+
+        // Round-trip valid + rejected requests over live socket using worker thread while main loop services QSocketNotifier
+        QVector<QPair<QString, QString>> received;
+        QObject::connect(&server, &Ravel::ShellHandoff::requestReceived, [&](QString const& action, QString const& url) {
+            received.append({ action, url });
+        });
+
+        std::atomic<bool> clientFinished { false };
+        Ravel::ShellHandoff::SendStatus stPeek = Ravel::ShellHandoff::SendStatus::NoRunningInstance;
+        Ravel::ShellHandoff::SendStatus stOpen = Ravel::ShellHandoff::SendStatus::NoRunningInstance;
+        Ravel::ShellHandoff::SendStatus stJs = Ravel::ShellHandoff::SendStatus::Accepted;
+        Ravel::ShellHandoff::SendStatus stFile = Ravel::ShellHandoff::SendStatus::Accepted;
+        Ravel::ShellHandoff::SendStatus stHuge = Ravel::ShellHandoff::SendStatus::Accepted;
+
+        std::thread clientThread([&]() {
+            stPeek = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("https://example.com/a"));
+            stOpen = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("open"), QStringLiteral("example.org"));
+            stJs = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("javascript:alert(1)"));
+            stFile = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("file:///etc/passwd"));
+            stHuge = Ravel::ShellHandoff::sendRequest(sockPath, QStringLiteral("peek"), QStringLiteral("https://example.com/") + QString(9000, QLatin1Char('x')));
+            clientFinished.store(true, std::memory_order_release);
+        });
+        check(wait_until([&]() { return clientFinished.load(std::memory_order_acquire); }, 3000),
+            "RAV-31: live ShellHandoff client requests completed within timeout");
+        clientThread.join();
+        QCoreApplication::processEvents();
+
+        check(stPeek == Ravel::ShellHandoff::SendStatus::Accepted
+                && stOpen == Ravel::ShellHandoff::SendStatus::Accepted
+                && stJs == Ravel::ShellHandoff::SendStatus::Rejected
+                && stFile == Ravel::ShellHandoff::SendStatus::Rejected
+                && stHuge == Ravel::ShellHandoff::SendStatus::Rejected,
+            "RAV-31: live ShellHandoff accepts valid peek/open and rejects javascript:/file:/oversized payloads");
+        check(received.size() == 2
+                && received.at(0).first == QStringLiteral("peek")
+                && received.at(0).second == QStringLiteral("https://example.com/a")
+                && received.at(1).first == QStringLiteral("open")
+                && received.at(1).second == QStringLiteral("https://example.org/"),
+            "RAV-31: live ShellHandoff emits only validated normalized requests");
+
+        server.stop();
+        check(!QFileInfo::exists(sockPath),
+            "RAV-31: ShellHandoff cleanly unlinks its Unix socket on stop()");
+
+        // Stale-socket recovery: create an orphaned bound socket (closed fd, inode remains), then recover cleanly!
+        QString const staleSockPath = tempDir.filePath(QStringLiteral("ravel/stale.sock"));
+        {
+            int const deadFd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+            sockaddr_un addr {};
+            addr.sun_family = AF_UNIX;
+            QByteArray const utf8 = QFile::encodeName(staleSockPath);
+            std::memcpy(addr.sun_path, utf8.constData(), static_cast<size_t>(utf8.size()));
+            bool const boundDead = deadFd >= 0 && ::bind(deadFd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) == 0;
+            if (deadFd >= 0)
+                ::close(deadFd);
+            check(boundDead && QFileInfo::exists(staleSockPath),
+                "RAV-31: created stale Unix socket fixture for recovery test");
+        }
+        Ravel::ShellHandoff recovered;
+        bool staleSawRunning = false;
+        QString staleErr;
+        check(recovered.startListening(staleSockPath, &staleErr, &staleSawRunning) && !staleSawRunning,
+            "RAV-31: ShellHandoff recovers stale Unix socket cleanly after connect-test");
+        recovered.stop();
+
+        // Refusal to unlink or overwrite a non-socket regular file
+        QString const regularFilePath = tempDir.filePath(QStringLiteral("ravel/not-a-socket"));
+        {
+            QFile f(regularFilePath);
+            if (f.open(QIODevice::WriteOnly)) {
+                f.write("keep me");
+                f.close();
+            }
+        }
+        Ravel::ShellHandoff refuseRegular;
+        QString regErr;
+        check(!refuseRegular.startListening(regularFilePath, &regErr) && QFileInfo::exists(regularFilePath),
+            "RAV-31: ShellHandoff refuses to overwrite or unlink a regular file");
+    }
+
+    // 3. PeekGeometryStore atomic 0700/0600 persistence, clamping, and RAVEL_NO_SESSION / persistenceEnabled=false opt-out
+    {
+        QTemporaryDir tempDir;
+        QString const geomPath = tempDir.filePath(QStringLiteral("ravel/peek-geometry.json"));
+
+        Ravel::PeekGeometryStore defaults;
+        check(defaults.width() == 960 && defaults.height() == 680,
+            "RAV-31: PeekGeometryStore defaults to 960x680");
+        check(Ravel::PeekGeometryStore::clampWidth(200, 1920) == 480
+                && Ravel::PeekGeometryStore::clampHeight(120, 1080) == 360,
+            "RAV-31: PeekGeometryStore clamps below minimum to 480x360");
+        check(Ravel::PeekGeometryStore::clampWidth(2000, 1280) == 960
+                && Ravel::PeekGeometryStore::clampHeight(1200, 800) == 600,
+            "RAV-31: PeekGeometryStore clamps maximum to 75% of screen size");
+        check(Ravel::PeekGeometryStore::clampWidth(3000, 2560) == 1440
+                && Ravel::PeekGeometryStore::clampHeight(2000, 1600) == 1000,
+            "RAV-31: PeekGeometryStore caps maximum at 1440x1000 on large displays");
+
+        // Disabled persistence MUST NOT touch disk (default path protection under RAVEL_NO_SESSION=1)
+        Ravel::PeekGeometryStore disabledStore;
+        disabledStore.setPersistenceEnabled(false);
+        disabledStore.recordSize(1100, 720, 1920, 1080);
+        check(!disabledStore.saveNow(),
+            "RAV-31: PeekGeometryStore suppresses disk writes when persistenceEnabled is false");
+
+        // Atomic 0700/0600 save + load round-trip
+        Ravel::PeekGeometryStore writer;
+        writer.setGeometryPathForTesting(geomPath);
+        writer.setPersistenceEnabled(true);
+        writer.recordSize(1120, 740, 1920, 1080);
+        check(writer.saveNow(), "RAV-31: PeekGeometryStore writes peek-geometry.json atomically");
+
+        QFileInfo const fileInfo(geomPath);
+        QFile::Permissions const fPerms = fileInfo.permissions();
+        QFile::Permissions const dPerms = QFileInfo(fileInfo.absolutePath()).permissions();
+        check((fPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)) == 0
+                && (dPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                               | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0,
+            "RAV-31: PeekGeometryStore enforces 0700 state directory and 0600 JSON file permissions");
+
+        Ravel::PeekGeometryStore reader;
+        reader.setGeometryPathForTesting(geomPath);
+        reader.setPersistenceEnabled(true);
+        check(reader.load() && reader.width() == 1120 && reader.height() == 740,
+            "RAV-31: PeekGeometryStore reloads persisted size cleanly");
     }
 }
 

@@ -561,6 +561,8 @@ void test_ravel_config_defaults_and_toml_loading()
     check(cfg.mediaAutoPip(), "RavelConfig default mediaAutoPip is true");
     check(cfg.mediaMiniPlayer(), "RavelConfig default mediaMiniPlayer is true");
     check(cfg.mediaMpris(), "RavelConfig default mediaMpris is true");
+    check(cfg.peekEnabled(), "RavelConfig default peekEnabled is true");
+    check(cfg.peekOpenExternalLinks(), "RavelConfig default peekOpenExternalLinks is true");
     check(cfg.zeroChromeCommandBar(), "RavelConfig default zeroChromeCommandBar is true");
 
     // Parse full TOML strings including hex colors with '#' inside quotes.
@@ -671,6 +673,8 @@ family = "Inter Variable"
     check(!cfg.mediaAutoPip(), "shared fixture parses [media] auto_pip = false");
     check(cfg.mediaMiniPlayer(), "shared fixture parses [media] mini_player = true");
     check(!cfg.mediaMpris(), "shared fixture parses [media] mpris = false");
+    check(cfg.peekEnabled(), "shared fixture parses [peek] enabled = true");
+    check(!cfg.peekOpenExternalLinks(), "shared fixture parses [peek] open_external_links_in_peek = false");
     check(cfg.workspacePrevKey() == QStringLiteral("Ctrl+Alt+Left")
             && cfg.workspaceNextKey() == QStringLiteral("Ctrl+Alt+Right"),
         "shared fixture parses [keys] workspace_prev and workspace_next");
@@ -756,6 +760,28 @@ family = "Inter Variable"
         "RavelConfig rejects uppercase boolean TRUE in [zero_chrome]");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\nunknown_key = true\n")),
         "RavelConfig rejects unknown key in [zero_chrome]");
+
+    // RAV-31: [peek] strict lowercase parity with Rust ravel-ipc
+    check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\nenabled = false\nopen_external_links_in_peek = false\n"))
+            && !cfg.peekEnabled()
+            && !cfg.peekOpenExternalLinks(),
+        "RAV-31: RavelConfig parses [peek] enabled = false and open_external_links_in_peek = false");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\nenabled = true\nopen_external_links_in_peek = true\n"))
+            && cfg.peekEnabled()
+            && cfg.peekOpenExternalLinks(),
+        "RAV-31: RavelConfig parses [peek] enabled = true and open_external_links_in_peek = true");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[Peek]\nenabled = false\n")),
+        "RAV-31: RavelConfig rejects uppercase section [Peek]");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nEnabled = false\n")),
+        "RAV-31: RavelConfig rejects uppercase key [peek] Enabled");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nOpen_External_Links_In_Peek = false\n")),
+        "RAV-31: RavelConfig rejects uppercase key [peek] Open_External_Links_In_Peek");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nenabled = FALSE\n")),
+        "RAV-31: RavelConfig rejects uppercase boolean FALSE in [peek]");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nopen_external_links_in_peek = TRUE\n")),
+        "RAV-31: RavelConfig rejects uppercase boolean TRUE in [peek]");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nwidth = 960\n")),
+        "RAV-31: RavelConfig rejects unknown key in [peek]");
 }
 
 void test_glass_bridge_policies()
@@ -2743,6 +2769,48 @@ void test_split_sleeping_pane_collapse_and_site_prefs()
     }
 }
 
+void test_peek_promote_to_workspace_and_signal()
+{
+    Ravel::TabManager mgr;
+    int const t1 = mgr.createTab(QStringLiteral("https://example.com/start"), true);
+    check(t1 > 0 && mgr.rowCount() == 1, "RAV-31: initial tab created in default workspace");
+
+    // Promote directly into active workspace
+    int const p1 = mgr.createTabInWorkspace(mgr.activeWorkspaceId(), QStringLiteral("https://ravelbrowser.com/peek1"), true);
+    check(p1 > 0
+            && mgr.rowCount() == 2
+            && mgr.activeTabId() == p1
+            && mgr.tabById(p1) != nullptr
+            && mgr.tabById(p1)->workspaceId == mgr.activeWorkspaceId()
+            && mgr.tabById(p1)->url == QStringLiteral("https://ravelbrowser.com/peek1"),
+        "RAV-31: createTabInWorkspace promotes URL into active Space cleanly");
+
+    // Promote into a brand-new empty Space (must NOT spawn an extra duplicate blank tab!)
+    QString const researchWs = mgr.createWorkspace(QStringLiteral("Research"), QStringLiteral("R"), QColor(QStringLiteral("#A78BFA")));
+    check(!researchWs.isEmpty(), "RAV-31: created secondary Research Space");
+    int const p2 = mgr.createTabInWorkspace(researchWs, QStringLiteral("https://ravelbrowser.com/research"), true);
+    check(p2 > 0
+            && mgr.rowCount() == 3
+            && mgr.workspaceTabCount(researchWs) == 1
+            && mgr.activeWorkspaceId() == researchWs
+            && mgr.activeTabId() == p2
+            && mgr.tabById(p2) != nullptr
+            && mgr.tabById(p2)->workspaceId == researchWs
+            && mgr.tabById(p2)->url == QStringLiteral("https://ravelbrowser.com/research"),
+        "RAV-31: createTabInWorkspace switches to target empty Space with exactly 1 promoted tab and 0 blank duplicates");
+
+    // requestOpenInPeek signal
+    QString emittedUrl;
+    bool emittedFocus = false;
+    QObject::connect(&mgr, &Ravel::TabManager::openInPeekRequested, [&](QString const& u, bool f) {
+        emittedUrl = u;
+        emittedFocus = f;
+    });
+    mgr.requestOpenInPeek(QStringLiteral("https://example.com/from-menu"), true);
+    check(emittedUrl == QStringLiteral("https://example.com/from-menu") && emittedFocus,
+        "RAV-31: TabManager::requestOpenInPeek emits openInPeekRequested with URL and focus flag");
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -2770,6 +2838,7 @@ int main(int argc, char* argv[])
     test_split_view_model_and_persistence();
     test_tab_unloading_and_session_persistence();
     test_split_sleeping_pane_collapse_and_site_prefs();
+    test_peek_promote_to_workspace_and_signal();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";
