@@ -8,6 +8,8 @@
 #include "WaylandPageSurface.h"
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
+#include "credentials/CredentialMatcher.h"
+#include "credentials/CredentialTypes.h"
 
 #include <AK/ByteString.h>
 #include <AK/NeverDestroyed.h>
@@ -829,6 +831,8 @@ void RavelWebViewItem::unloadPageView()
     cancelPendingJsEvaluations();
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
+    m_autofillFocusProbeTimer.stop();
+    m_lastAutofillFieldKind.clear();
     m_resizeCoalescer.reset();
     m_viewportSyncDeferred = false;
     m_pointerHovered = false;
@@ -1023,6 +1027,19 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
         syncViewportGeometry();
     });
 
+    m_autofillFocusProbeTimer.setSingleShot(true);
+    m_autofillFocusProbeTimer.setInterval(65);
+    QObject::connect(&m_autofillFocusProbeTimer, &QTimer::timeout, this, [this]() {
+        if (!m_pageView || m_showingStartPage || !isVisible())
+            return;
+        auto* cfg = RavelConfig::instance();
+        if (!cfg || !cfg->credentialsEnabled() || !cfg->credentialsInlinePopup())
+            return;
+        if (!CredentialMatcher::isOriginEligible(m_url))
+            return;
+        probeAutofillField(false);
+    });
+
     m_jsEvalTimeoutTimer.setSingleShot(true);
     m_jsEvalTimeoutTimer.setInterval(1500);
     QObject::connect(&m_jsEvalTimeoutTimer, &QTimer::timeout, this, [this]() {
@@ -1096,6 +1113,8 @@ void RavelWebViewItem::shutdown()
     cancelPendingJsEvaluations();
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
+    m_autofillFocusProbeTimer.stop();
+    m_lastAutofillFieldKind.clear();
     m_resizeCoalescer.reset();
     if (m_screenChangedConnection) {
         QObject::disconnect(m_screenChangedConnection);
@@ -1738,6 +1757,8 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_start = [this]() {
+        m_autofillFocusProbeTimer.stop();
+        m_lastAutofillFieldKind.clear();
         cancelPendingJsEvaluations();
         resetHiddenCursor();
         setLoadProgress(0.0);
@@ -2005,6 +2026,322 @@ QPoint RavelWebViewItem::mapLogicalItemPointToCss(qreal logicalX, qreal logicalY
     return QPoint(
         static_cast<int>(std::lround(logicalX / zoom)),
         static_cast<int>(std::lround(logicalY / zoom)));
+}
+
+QRectF RavelWebViewItem::mapCssRectToLogicalItem(
+    QRectF cssRect,
+    double zoomLevel,
+    qreal itemWidth,
+    qreal itemHeight)
+{
+    double const zoom = zoomLevel > 0.0 ? zoomLevel : 1.0;
+    qreal const maxW = std::max<qreal>(1.0, itemWidth);
+    qreal const maxH = std::max<qreal>(1.0, itemHeight);
+    qreal const lx = std::clamp<qreal>(cssRect.x() * zoom, 0.0, maxW);
+    qreal const ly = std::clamp<qreal>(cssRect.y() * zoom, 0.0, maxH);
+    qreal const lw = std::clamp<qreal>(cssRect.width() * zoom, 0.0, maxW - lx);
+    qreal const lh = std::clamp<qreal>(cssRect.height() * zoom, 0.0, maxH - ly);
+    return QRectF(lx, ly, lw, lh);
+}
+
+void RavelWebViewItem::scheduleAutofillFocusProbe()
+{
+    if (!m_pageView || m_showingStartPage || m_url.isEmpty())
+        return;
+    auto* cfg = RavelConfig::instance();
+    if (!cfg || !cfg->credentialsEnabled() || !cfg->credentialsInlinePopup())
+        return;
+    if (!CredentialMatcher::isOriginEligible(m_url))
+        return;
+    m_autofillFocusProbeTimer.start();
+}
+
+void RavelWebViewItem::probeAutofillField(bool manualTrigger)
+{
+    QPointer<RavelWebViewItem> self(this);
+    probeAutofillField(
+        manualTrigger,
+        [self](QVariantMap const& ctx) {
+            if (!self)
+                return;
+            if (ctx.value(QStringLiteral("eligible")).toBool())
+                self->m_lastAutofillFieldKind = ctx.value(QStringLiteral("fieldKind")).toString();
+            emit self->autofillFieldDetected(ctx);
+        },
+        200);
+}
+
+void RavelWebViewItem::probeAutofillField(
+    bool manualTrigger,
+    std::function<void(QVariantMap)> callback,
+    int timeoutMs)
+{
+    if (!callback)
+        return;
+
+    ParsedAutofillOrigin const parsedOrigin = CredentialMatcher::parseEligibleOrigin(m_url);
+    QVariantMap fallback;
+    fallback.insert(QStringLiteral("tabId"), m_tabId);
+    fallback.insert(QStringLiteral("url"), m_url);
+    fallback.insert(QStringLiteral("origin"), parsedOrigin.eligible ? parsedOrigin.origin : QString());
+    fallback.insert(QStringLiteral("eligible"), false);
+    fallback.insert(QStringLiteral("fieldKind"), QString());
+    fallback.insert(QStringLiteral("x"), 0.0);
+    fallback.insert(QStringLiteral("y"), 0.0);
+    fallback.insert(QStringLiteral("width"), 0.0);
+    fallback.insert(QStringLiteral("height"), 0.0);
+    fallback.insert(QStringLiteral("hasUsernameField"), false);
+    fallback.insert(QStringLiteral("hasPasswordField"), false);
+    fallback.insert(QStringLiteral("hasOtpField"), false);
+    fallback.insert(QStringLiteral("manualTrigger"), manualTrigger);
+
+    if (!m_pageView || m_showingStartPage || !parsedOrigin.eligible) {
+        callback(fallback);
+        return;
+    }
+
+    auto completed = std::make_shared<bool>(false);
+    auto cb = std::make_shared<std::function<void(QVariantMap)>>(std::move(callback));
+    int const clampedTimeout = std::clamp(timeoutMs, 50, 200);
+
+    auto* timeoutTimer = new QTimer(this);
+    timeoutTimer->setSingleShot(true);
+    QPointer<QTimer> safeTimer(timeoutTimer);
+
+    auto settle = [completed, cb, safeTimer](QVariantMap const& data) {
+        if (*completed)
+            return;
+        *completed = true;
+        if (safeTimer) {
+            safeTimer->stop();
+            safeTimer->deleteLater();
+        }
+        auto fn = std::move(*cb);
+        *cb = nullptr;
+        if (fn)
+            fn(data);
+    };
+
+    connect(timeoutTimer, &QTimer::timeout, this, [settle, fallback]() {
+        settle(fallback);
+    });
+    timeoutTimer->start(clampedTimeout);
+
+    QString const script = QStringLiteral(
+        "(() => {"
+        "  try {"
+        "    const manual = %1;"
+        "    const SKIP_TYPES = new Set(['hidden','checkbox','radio','button','submit','reset','file','image','range','color','date','datetime-local','month','week','time']);"
+        "    const isVisible = (el) => {"
+        "      if (!el || el.disabled || el.readOnly) return false;"
+        "      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;"
+        "      if (!r || r.width < 4 || r.height < 4) return false;"
+        "      const cs = window.getComputedStyle ? window.getComputedStyle(el) : null;"
+        "      if (cs && (cs.visibility === 'hidden' || cs.display === 'none')) return false;"
+        "      return true;"
+        "    };"
+        "    const hasVisiblePassword = (root) => {"
+        "      const list = (root || document).querySelectorAll('input[type=\"password\"]');"
+        "      for (const p of list) { if (isVisible(p)) return true; }"
+        "      return false;"
+        "    };"
+        "    const classify = (el, scopeHasPw) => {"
+        "      if (!el || (el.tagName || '').toUpperCase() !== 'INPUT') return '';"
+        "      if (!isVisible(el)) return '';"
+        "      const t = String(el.type || 'text').toLowerCase();"
+        "      if (SKIP_TYPES.has(t)) return '';"
+        "      const ac = String(el.getAttribute('autocomplete') || '').toLowerCase();"
+        "      const meta = (String(el.name || '') + ' ' + String(el.id || '') + ' ' + String(el.placeholder || '') + ' ' + String(el.getAttribute('aria-label') || '')).toLowerCase();"
+        "      const maxLen = typeof el.maxLength === 'number' ? el.maxLength : -1;"
+        "      const im = String(el.inputMode || el.getAttribute('inputmode') || '').toLowerCase();"
+        "      if (ac.includes('one-time-code') || ((t === 'text' || t === 'tel' || t === 'number') && (/(^|[\\s_-])(otp|totp|2fa|mfa|passcode|auth.?code|verif.*code|one.?time)/.test(meta) || ((maxLen === 6 || maxLen === 8) && im === 'numeric')))) return 'otp';"
+        "      if (t === 'password' || ac.includes('current-password') || ac.includes('new-password')) return 'password';"
+        "      if (t === 'email' || ac.includes('username') || ac.includes('email')) return 'username';"
+        "      if ((t === 'text' || t === 'tel' || t === '') && (scopeHasPw || /(user|login|email|account|identifier)/.test(meta))) return 'username';"
+        "      return '';"
+        "    };"
+        "    const active = document.activeElement;"
+        "    const scope = (active && active.form) ? active.form : document;"
+        "    const scopeHasPw = hasVisiblePassword(scope) || hasVisiblePassword(document);"
+        "    let target = null;"
+        "    let fieldKind = '';"
+        "    const activeKind = classify(active, scopeHasPw);"
+        "    if (activeKind) { target = active; fieldKind = activeKind; }"
+        "    let hasU = false, hasP = false, hasO = false;"
+        "    let firstU = null, firstP = null, firstO = null;"
+        "    const inputs = (target && target.form ? target.form : document).querySelectorAll('input');"
+        "    for (const inp of inputs) {"
+        "      const k = classify(inp, scopeHasPw);"
+        "      if (k === 'username') { hasU = true; if (!firstU) firstU = inp; }"
+        "      else if (k === 'password') { hasP = true; if (!firstP) firstP = inp; }"
+        "      else if (k === 'otp') { hasO = true; if (!firstO) firstO = inp; }"
+        "    }"
+        "    if (!target && manual) {"
+        "      if (firstU) { target = firstU; fieldKind = 'username'; }"
+        "      else if (firstP) { target = firstP; fieldKind = 'password'; }"
+        "      else if (firstO) { target = firstO; fieldKind = 'otp'; }"
+        "    }"
+        "    if (!target) {"
+        "      return JSON.stringify({ eligible: false, fieldKind: '', x: 0, y: 0, width: 0, height: 0, hasUsernameField: hasU, hasPasswordField: hasP, hasOtpField: hasO });"
+        "    }"
+        "    const r = target.getBoundingClientRect();"
+        "    return JSON.stringify({ eligible: true, fieldKind, x: r.left, y: r.top, width: r.width, height: r.height, hasUsernameField: hasU, hasPasswordField: hasP, hasOtpField: hasO });"
+        "  } catch (_) {"
+        "    return JSON.stringify({ eligible: false, fieldKind: '', x: 0, y: 0, width: 0, height: 0, hasUsernameField: false, hasPasswordField: false, hasOtpField: false });"
+        "  }"
+        "})()")
+                               .arg(manualTrigger ? QStringLiteral("true") : QStringLiteral("false"));
+
+    QPointer<RavelWebViewItem> self(this);
+    QString const capturedOrigin = parsedOrigin.origin;
+    evaluateJavaScript(script, [self, completed, settle, fallback, capturedOrigin](QString const& rawResult) {
+        if (*completed)
+            return;
+        if (!self || !CredentialMatcher::originsMatchExactly(self->m_url, capturedOrigin)) {
+            settle(fallback);
+            return;
+        }
+        QVariantMap out = fallback;
+        QJsonParseError err {};
+        QJsonDocument const doc = QJsonDocument::fromJson(rawResult.toUtf8(), &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            QJsonObject const obj = doc.object();
+            bool const eligible = obj.value(QStringLiteral("eligible")).toBool(false);
+            double const zoom = (self->m_pageView && self->m_pageView->zoom_level() > 0.0)
+                ? self->m_pageView->zoom_level()
+                : 1.0;
+            QRectF const cssRect(
+                obj.value(QStringLiteral("x")).toDouble(0.0),
+                obj.value(QStringLiteral("y")).toDouble(0.0),
+                obj.value(QStringLiteral("width")).toDouble(0.0),
+                obj.value(QStringLiteral("height")).toDouble(0.0));
+            QRectF const logicalRect = mapCssRectToLogicalItem(cssRect, zoom, self->width(), self->height());
+            out.insert(QStringLiteral("eligible"), eligible);
+            out.insert(QStringLiteral("fieldKind"), obj.value(QStringLiteral("fieldKind")).toString());
+            out.insert(QStringLiteral("x"), logicalRect.x());
+            out.insert(QStringLiteral("y"), logicalRect.y());
+            out.insert(QStringLiteral("width"), logicalRect.width());
+            out.insert(QStringLiteral("height"), logicalRect.height());
+            out.insert(QStringLiteral("hasUsernameField"), obj.value(QStringLiteral("hasUsernameField")).toBool(false));
+            out.insert(QStringLiteral("hasPasswordField"), obj.value(QStringLiteral("hasPasswordField")).toBool(false));
+            out.insert(QStringLiteral("hasOtpField"), obj.value(QStringLiteral("hasOtpField")).toBool(false));
+        }
+        settle(out);
+    });
+}
+
+QString RavelWebViewItem::buildSafeFillScript(
+    QString const& username,
+    QString const& password,
+    QString const& totp,
+    bool totpOnly,
+    QString const& targetFieldKind)
+{
+    QJsonObject payload;
+    payload.insert(QStringLiteral("username"), totpOnly ? QString() : username);
+    payload.insert(QStringLiteral("password"), totpOnly ? QString() : password);
+    payload.insert(QStringLiteral("totp"), totp);
+    payload.insert(QStringLiteral("totpOnly"), totpOnly);
+    payload.insert(QStringLiteral("fieldKind"), targetFieldKind);
+
+    QByteArray jsonBytes = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    QString jsonStr = QString::fromUtf8(jsonBytes);
+    secureWipeByteArray(jsonBytes);
+    // Escape Unicode line separators for total safety inside JS source text.
+    jsonStr.replace(QChar(0x2028), QStringLiteral("\\u2028"));
+    jsonStr.replace(QChar(0x2029), QStringLiteral("\\u2029"));
+
+    QString script = QStringLiteral(
+        "(() => {"
+        "  try {"
+        "    const p = ")
+        + jsonStr
+        + QStringLiteral(
+            ";"
+            "    const SKIP_TYPES = new Set(['hidden','checkbox','radio','button','submit','reset','file','image','range','color','date','datetime-local','month','week','time']);"
+            "    const isVisible = (el) => {"
+            "      if (!el || el.disabled || el.readOnly) return false;"
+            "      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;"
+            "      if (!r || r.width < 4 || r.height < 4) return false;"
+            "      const cs = window.getComputedStyle ? window.getComputedStyle(el) : null;"
+            "      if (cs && (cs.visibility === 'hidden' || cs.display === 'none')) return false;"
+            "      return true;"
+            "    };"
+            "    const setNative = (el, val) => {"
+            "      if (!el || val === undefined || val === null || String(val).length === 0) return false;"
+            "      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');"
+            "      if (desc && typeof desc.set === 'function') desc.set.call(el, String(val));"
+            "      else el.value = String(val);"
+            "      el.dispatchEvent(new Event('input', { bubbles: true, cancelable: true }));"
+            "      el.dispatchEvent(new Event('change', { bubbles: true, cancelable: true }));"
+            "      return true;"
+            "    };"
+            "    const classify = (el, scopeHasPw) => {"
+            "      if (!el || (el.tagName || '').toUpperCase() !== 'INPUT' || !isVisible(el)) return '';"
+            "      const t = String(el.type || 'text').toLowerCase();"
+            "      if (SKIP_TYPES.has(t)) return '';"
+            "      const ac = String(el.getAttribute('autocomplete') || '').toLowerCase();"
+            "      const meta = (String(el.name || '') + ' ' + String(el.id || '') + ' ' + String(el.placeholder || '') + ' ' + String(el.getAttribute('aria-label') || '')).toLowerCase();"
+            "      const maxLen = typeof el.maxLength === 'number' ? el.maxLength : -1;"
+            "      const im = String(el.inputMode || el.getAttribute('inputmode') || '').toLowerCase();"
+            "      if (ac.includes('one-time-code') || ((t === 'text' || t === 'tel' || t === 'number') && (/(^|[\\s_-])(otp|totp|2fa|mfa|passcode|auth.?code|verif.*code|one.?time)/.test(meta) || ((maxLen === 6 || maxLen === 8) && im === 'numeric')))) return 'otp';"
+            "      if (t === 'password' || ac.includes('current-password') || ac.includes('new-password')) return 'password';"
+            "      if (t === 'email' || ac.includes('username') || ac.includes('email')) return 'username';"
+            "      if ((t === 'text' || t === 'tel' || t === '') && (scopeHasPw || /(user|login|email|account|identifier)/.test(meta))) return 'username';"
+            "      return '';"
+            "    };"
+            "    const active = document.activeElement;"
+            "    const scope = (active && active.form) ? active.form : document;"
+            "    const allInputs = Array.from(scope.querySelectorAll('input'));"
+            "    const scopeHasPw = allInputs.some((i) => isVisible(i) && String(i.type || '').toLowerCase() === 'password');"
+            "    let userEl = null, passEl = null, otpEl = null;"
+            "    const activeKind = classify(active, scopeHasPw);"
+            "    if (activeKind === 'username') userEl = active;"
+            "    else if (activeKind === 'password') passEl = active;"
+            "    else if (activeKind === 'otp') otpEl = active;"
+            "    for (const inp of allInputs) {"
+            "      const k = classify(inp, scopeHasPw);"
+            "      if (k === 'username' && !userEl) userEl = inp;"
+            "      else if (k === 'password' && !passEl) passEl = inp;"
+            "      else if (k === 'otp' && !otpEl) otpEl = inp;"
+            "    }"
+            "    if (p.totpOnly || p.fieldKind === 'otp') {"
+            "      if (!otpEl) {"
+            "        for (const inp of Array.from(document.querySelectorAll('input'))) {"
+            "          if (classify(inp, scopeHasPw) === 'otp') { otpEl = inp; break; }"
+            "        }"
+            "      }"
+            "      if (otpEl && p.totp) setNative(otpEl, p.totp);"
+            "    } else {"
+            "      if (userEl && p.username) setNative(userEl, p.username);"
+            "      if (passEl && p.password) setNative(passEl, p.password);"
+            "    }"
+            "  } catch (_) {}"
+            "})();");
+
+    secureWipeQString(jsonStr);
+    return script;
+}
+
+bool RavelWebViewItem::fillCredentials(
+    QString const& expectedOrigin,
+    QString const& username,
+    QString const& password,
+    QString const& totp,
+    bool totpOnly,
+    QString const& targetFieldKind)
+{
+    if (!m_pageView || m_showingStartPage)
+        return false;
+    // Strict navigation-race origin re-verification right before injecting into page.
+    if (!CredentialMatcher::originsMatchExactly(m_url, expectedOrigin))
+        return false;
+
+    QString const effectiveKind = !targetFieldKind.isEmpty() ? targetFieldKind : m_lastAutofillFieldKind;
+    QString script = buildSafeFillScript(username, password, totp, totpOnly, effectiveKind);
+    runJavaScript(script);
+    secureWipeQString(script);
+    return true;
 }
 
 void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest const& request)
@@ -3494,6 +3831,8 @@ void RavelWebViewItem::mouseReleaseEvent(QMouseEvent* event)
         m_clickCount,
         nullptr,
     });
+    if (event->button() == Qt::LeftButton)
+        scheduleAutofillFocusProbe();
     event->accept();
 }
 
@@ -3756,6 +4095,9 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
             nullptr,
         });
     }
+
+    if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab)
+        scheduleAutofillFocusProbe();
 
     event->accept();
 }

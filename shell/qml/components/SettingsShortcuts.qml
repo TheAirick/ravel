@@ -107,6 +107,7 @@ Column {
         var _k4 = RavelConfig.paletteShortcut
         var _pb = RavelConfig.builtinPaletteActive
         var _p = RavelConfig.peekEnabled
+        var _c = RavelConfig.credentialsEnabled
         return ShortcutCatalog.shortcutGroups(RavelConfig)
     }
 

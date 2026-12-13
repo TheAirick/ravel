@@ -1,4 +1,5 @@
 #include "actions/ContextActionsManager.h"
+#include "credentials/CredentialManager.h"
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
@@ -818,9 +819,12 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "PaletteProvider", Ravel::PaletteProvider::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ContextActionsManager", Ravel::ContextActionsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "UpdateWatcher", Ravel::UpdateWatcher::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "CredentialManager", Ravel::CredentialManager::instance());
         QTemporaryDir cleanActionsDir;
         Ravel::ContextActionsManager::instance()->setActionsDirForTesting(cleanActionsDir.path(), false);
         Ravel::ContextActionsManager::instance()->setSearchPathsForTesting({});
+        Ravel::CredentialManager::instance()->setSearchPathsForTesting({});
+        Ravel::CredentialManager::instance()->setSecretServiceAvailableForTesting(false);
         QTemporaryDir cleanChromeDir;
         Ravel::ChromeResolver::instance()->setBuiltinBaseUrlForTesting(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/")));
@@ -860,6 +864,7 @@ void test_hover_overlay_and_qml_policy()
                  "AnimatedThemeIcon",
                  "ArchiveDrawer",
                  "ArchiveNoticeRow",
+                 "AutofillPopup",
                  "BottomStrip",
                  "ChromeHost",
                  "CommandPalette",
@@ -6425,6 +6430,105 @@ void test_hover_overlay_and_qml_policy()
                                 QMetaObject::invokeMethod(peekMenu, "closeInternally");
                                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                             }
+                        }
+
+                        // RAV-9: Frosted inline AutofillPopup (overlayCovered, keyboard navigation, TOTP action, Escape dismiss, CSS->logical zoom math)
+                        if (auto* autofillPopup = webCanvas->findChild<QObject*>(QStringLiteral("autofillPopup"))) {
+                            activeView->setUsesWaylandSubsurfaceForTesting(true);
+                            QVariantList credEntries;
+                            credEntries.append(QVariantMap {
+                                { QStringLiteral("providerId"), QStringLiteral("1password") },
+                                { QStringLiteral("providerName"), QStringLiteral("1Password") },
+                                { QStringLiteral("itemId"), QStringLiteral("item-alpha") },
+                                { QStringLiteral("title"), QStringLiteral("GitHub Work") },
+                                { QStringLiteral("username"), QStringLiteral("alice@work.example") },
+                                { QStringLiteral("hasTotp"), true },
+                            });
+                            credEntries.append(QVariantMap {
+                                { QStringLiteral("providerId"), QStringLiteral("1password") },
+                                { QStringLiteral("providerName"), QStringLiteral("1Password") },
+                                { QStringLiteral("itemId"), QStringLiteral("item-beta") },
+                                { QStringLiteral("title"), QStringLiteral("GitHub Personal") },
+                                { QStringLiteral("username"), QStringLiteral("alice@home.example") },
+                                { QStringLiteral("hasTotp"), false },
+                            });
+                            QVariantMap fieldRect {
+                                { QStringLiteral("x"), 120.0 },
+                                { QStringLiteral("y"), 160.0 },
+                                { QStringLiteral("width"), 260.0 },
+                                { QStringLiteral("height"), 36.0 },
+                            };
+                            QMetaObject::invokeMethod(
+                                autofillPopup,
+                                "openForField",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                Q_ARG(QVariant, fieldRect),
+                                Q_ARG(QVariant, QStringLiteral("https://github.com")),
+                                Q_ARG(QVariant, QStringLiteral("github.com")),
+                                Q_ARG(QVariant, credEntries),
+                                Q_ARG(QVariant, QStringLiteral("username")),
+                                Q_ARG(QVariant, QString()));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                            bool const afOpen = autofillPopup->property("visible").toBool();
+                            qreal const afX = autofillPopup->property("x").toReal();
+                            qreal const afY = autofillPopup->property("y").toReal();
+                            qreal const afW = autofillPopup->property("width").toReal();
+                            qreal const afH = autofillPopup->property("height").toReal();
+                            check(afOpen, "RAV-9: frosted AutofillPopup opens anchored below login field");
+                            check(afX >= 0 && afY >= 0 && afX + afW <= rootWindow->width() && afY + afH <= rootWindow->height(),
+                                "RAV-9: AutofillPopup clamps strictly inside window bounds");
+                            check(activeView->overlayCovered(),
+                                "RAV-9: opening AutofillPopup sets overlayCovered == true for Wayland subsurface safety");
+
+                            // Keyboard navigation: selectNext moves 0 -> 1, selectPrevious moves 1 -> 0
+                            check(autofillPopup->property("selectedIndex").toInt() == 0,
+                                "RAV-9: AutofillPopup starts with first credential selected");
+                            QMetaObject::invokeMethod(autofillPopup, "selectNext");
+                            check(autofillPopup->property("selectedIndex").toInt() == 1,
+                                "RAV-9: AutofillPopup Down advances selectedIndex to 1");
+                            QMetaObject::invokeMethod(autofillPopup, "selectPrevious");
+                            check(autofillPopup->property("selectedIndex").toInt() == 0,
+                                "RAV-9: AutofillPopup Up returns selectedIndex to 0");
+
+                            // Escape dismisses popup and clears overlayCovered
+                            QMetaObject::invokeMethod(root, "handleEscapeAction");
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                            check(!autofillPopup->property("visible").toBool() && !activeView->overlayCovered(),
+                                "RAV-9: Escape dismisses AutofillPopup and clears overlayCovered back to false");
+
+                            // Re-open and test explicit selection + Fill Code (totpOnly=true)
+                            QMetaObject::invokeMethod(
+                                autofillPopup,
+                                "openForField",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                Q_ARG(QVariant, fieldRect),
+                                Q_ARG(QVariant, QStringLiteral("https://github.com")),
+                                Q_ARG(QVariant, QStringLiteral("github.com")),
+                                Q_ARG(QVariant, credEntries),
+                                Q_ARG(QVariant, QStringLiteral("otp")),
+                                Q_ARG(QVariant, QString()));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                            QVariant actRes;
+                            QMetaObject::invokeMethod(
+                                autofillPopup,
+                                "activateEntry",
+                                Q_RETURN_ARG(QVariant, actRes),
+                                Q_ARG(QVariant, 0),
+                                Q_ARG(QVariant, true));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                            check(actRes.toBool() && !autofillPopup->property("visible").toBool(),
+                                "RAV-9: AutofillPopup explicit TOTP Fill Code selection closes popup cleanly");
+                            activeView->setUsesWaylandSubsurfaceForTesting(false);
+
+                            // CSS rect -> logical item rect zoom scaling & clamping check
+                            QRectF const scaledRect = Ravel::RavelWebViewItem::mapCssRectToLogicalItem(
+                                QRectF(100.0, 80.0, 200.0, 32.0), 1.5, 800.0, 600.0);
+                            check(std::abs(scaledRect.x() - 150.0) < 0.01
+                                    && std::abs(scaledRect.y() - 120.0) < 0.01
+                                    && std::abs(scaledRect.width() - 300.0) < 0.01
+                                    && std::abs(scaledRect.height() - 48.0) < 0.01,
+                                "RAV-9: mapCssRectToLogicalItem scales CSS rect by zoom=1.5 accurately");
                         }
                     }
 

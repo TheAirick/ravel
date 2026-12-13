@@ -24,8 +24,12 @@ Item {
     property bool splitResizing: false
     readonly property bool webContextMenuOpen: webContextMenu.visible
     readonly property var webContextMenuPopup: webContextMenu
+    readonly property bool autofillPopupOpen: autofillPopup.visible
+    readonly property var autofillPopupItem: autofillPopup
     property var _activeContextMenuData: null
     property Item _activeContextMenuView: null
+    property var _activeAutofillContext: null
+    property Item _activeAutofillView: null
 
     signal moveSettingsToPeekRequested(int tabId)
     signal webContextToastRequested(string message, bool isInfo)
@@ -112,6 +116,50 @@ Item {
         }
 
         return items
+    }
+
+    function handleAutofillFieldDetected(webView, ctx) {
+        if (!webView || !ctx)
+            return
+        if (!RavelConfig.credentialsEnabled)
+            return
+        var eligible = Boolean(ctx.eligible)
+        var manual = Boolean(ctx.manualTrigger)
+        var origin = String(ctx.origin || "")
+        if (!eligible || origin.length === 0) {
+            if (manual) {
+                var pageUrl = String(ctx.url || webView.url || "")
+                if (!CredentialManager.isOriginEligible(pageUrl)) {
+                    canvasFrame.webContextToastRequested(qsTr("Password autofill is only available on HTTPS pages."), false)
+                } else {
+                    canvasFrame.webContextToastRequested(qsTr("No login or password field found on this page."), true)
+                }
+            } else if (autofillPopup.visible && _activeAutofillView === webView) {
+                autofillPopup.close()
+            }
+            return
+        }
+        _activeAutofillView = webView
+        _activeAutofillContext = ctx
+        CredentialManager.queryForOrigin(String(ctx.url || webView.url || ""), Number(ctx.tabId !== undefined ? ctx.tabId : -1))
+    }
+
+    function triggerManualAutofill() {
+        if (!RavelConfig.credentialsEnabled) {
+            canvasFrame.webContextToastRequested(qsTr("Password autofill is turned off in Settings."), false)
+            return false
+        }
+        var view = canvasFrame.tabManager ? canvasFrame.tabManager.activeWebView : null
+        if (!view) {
+            canvasFrame.webContextToastRequested(qsTr("Open a web page to autofill logins."), false)
+            return false
+        }
+        if (!CredentialManager.isOriginEligible(String(view.url || ""))) {
+            canvasFrame.webContextToastRequested(qsTr("Password autofill is only available on HTTPS pages."), false)
+            return false
+        }
+        view.probeAutofillField(true)
+        return true
     }
 
     function openWebContextMenu(webView, ctx) {
@@ -491,11 +539,23 @@ Item {
                                     : (canvasFrame.sidebarPeeking
                                         || canvasFrame.sidebarHasOpenOverlay
                                         || canvasFrame.webContextMenuOpen
+                                        || canvasFrame.autofillPopupOpen
                                         || canvasFrame.isSplitView))
                                 && tabWebView.usesWaylandSubsurface
 
                             onContextMenuRequested: function(ctx) {
+                                if (autofillPopup.visible)
+                                    autofillPopup.closeInternally()
                                 canvasFrame.openWebContextMenu(tabWebView, ctx)
+                            }
+
+                            onAutofillFieldDetected: function(ctx) {
+                                canvasFrame.handleAutofillFieldDetected(tabWebView, ctx)
+                            }
+
+                            onNavigationStarted: {
+                                if (canvasFrame._activeAutofillView === tabWebView && autofillPopup.visible)
+                                    autofillPopup.closeInternally()
                             }
 
                             Component.onCompleted: {
@@ -878,6 +938,70 @@ Item {
         cardMaxWidth: 280
         onMenuItemTriggered: function(actionId) {
             canvasFrame.handleWebContextMenuAction(actionId)
+        }
+    }
+
+    // Native frosted inline password & TOTP autofill dropdown (RAV-9).
+    AutofillPopup {
+        id: autofillPopup
+        objectName: "autofillPopup"
+        onCredentialSelected: function(providerId, itemId, totpOnly) {
+            var ctx = canvasFrame._activeAutofillContext
+            if (!ctx)
+                return
+            var tid = Number(ctx.tabId !== undefined ? ctx.tabId : -1)
+            var origin = String(ctx.origin || "")
+            CredentialManager.fillCredential(tid, origin, providerId, itemId, Boolean(totpOnly))
+            if (canvasFrame.tabManager)
+                canvasFrame.tabManager.focusActiveWebView()
+        }
+        onRefreshRequested: {
+            CredentialManager.refreshIndex()
+            var ctx = canvasFrame._activeAutofillContext
+            if (ctx)
+                CredentialManager.queryForOrigin(String(ctx.url || ""), Number(ctx.tabId !== undefined ? ctx.tabId : -1))
+        }
+        onClosed: {
+            if (!closedInternally && !closedBySelection && canvasFrame.tabManager)
+                canvasFrame.tabManager.focusActiveWebView()
+        }
+    }
+
+    Connections {
+        target: canvasFrame.tabManager
+        function onActiveTabChanged() {
+            if (autofillPopup.visible)
+                autofillPopup.closeInternally()
+        }
+    }
+
+    Connections {
+        target: CredentialManager
+        function onOriginQueryReady(tabId, origin, entries, statusMessage) {
+            var ctx = canvasFrame._activeAutofillContext
+            var view = canvasFrame._activeAutofillView
+            if (!ctx || !view)
+                return
+            var ctxTabId = Number(ctx.tabId !== undefined ? ctx.tabId : -1)
+            if (ctxTabId !== tabId || String(ctx.origin || "") !== String(origin || ""))
+                return
+            if (canvasFrame.tabManager && canvasFrame.tabManager.activeTabId !== tabId)
+                return
+            var hasEntries = entries && entries.length > 0
+            var manual = Boolean(ctx.manualTrigger)
+            if (!hasEntries && !manual) {
+                if (autofillPopup.visible)
+                    autofillPopup.closeInternally()
+                return
+            }
+            var rect = {
+                x: Number(ctx.x || 0),
+                y: Number(ctx.y || 0),
+                width: Number(ctx.width || 240),
+                height: Number(ctx.height || 34)
+            }
+            var host = CredentialManager.displayHostForUrl(String(ctx.url || origin))
+            autofillPopup.openForField(view, rect, origin, host, entries, String(ctx.fieldKind || "username"), String(statusMessage || ""))
         }
     }
 }

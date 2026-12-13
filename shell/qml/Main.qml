@@ -170,6 +170,10 @@ Window {
         return FallbackLauncher.openInFallback(activeUrl)
     }
 
+    function triggerAutofill() {
+        return webCanvas.triggerManualAutofill()
+    }
+
     function openCommandPalette() {
         if (!PaletteProvider.builtinPaletteActive)
             return
@@ -392,6 +396,8 @@ Window {
     }
 
     function hasEscapeAction() {
+        if (webCanvas.autofillPopupOpen)
+            return true
         if (webCanvas.webContextMenuOpen)
             return true
         if (commandPalette.isOpen)
@@ -409,6 +415,12 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem) {
+            webCanvas.autofillPopupItem.closedByEscape = true
+            webCanvas.autofillPopupItem.close()
+            tabManager.focusActiveWebView()
+            return
+        }
         if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup) {
             webCanvas.webContextMenuPopup.close()
             return
@@ -512,6 +524,8 @@ Window {
 
     onClosing: function(close) {
         root.mainWindowClosing = true
+        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
+            webCanvas.autofillPopupItem.closeInternally()
         if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup)
             webCanvas.webContextMenuPopup.closeInternally()
         TabLifecycleManager.thawAllAndShutdown()
@@ -933,6 +947,23 @@ Window {
         }
         function onActionFailed(actionId, label, errorMessage) {
             actionToast.showToast(errorMessage, false, "", "")
+        }
+    }
+
+    Connections {
+        target: CredentialManager
+        function onAutofillSucceeded(tabId, displayHost, totpOnly) {
+            var hostText = String(displayHost || "").trim()
+            var msg = totpOnly
+                ? (hostText.length > 0 ? qsTr("Filled one-time code for %1").arg(hostText) : qsTr("Filled one-time code"))
+                : (hostText.length > 0 ? qsTr("Filled login for %1").arg(hostText) : qsTr("Filled login"))
+            actionToast.showToast(msg, true, "", "")
+        }
+        function onAutofillFailed(tabId, errorMessage) {
+            actionToast.showToast(String(errorMessage || qsTr("Could not autofill login.")), false, "", "")
+        }
+        function onAutofillAborted(tabId, reason) {
+            actionToast.showToast(String(reason || qsTr("Autofill canceled because the page changed.")), false, "", "")
         }
     }
 

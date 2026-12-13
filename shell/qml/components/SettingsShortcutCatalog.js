@@ -10,6 +10,7 @@ function shortcutGroups(config) {
     var paletteKey = config ? String(config.paletteShortcut || "Ctrl+K") : "Ctrl+K"
     var paletteBuiltinOn = config ? Boolean(config.builtinPaletteActive) : true
     var peekOn = config ? Boolean(config.peekEnabled) : true
+    var credentialsOn = config ? Boolean(config.credentialsEnabled) : true
 
     return [
         {
@@ -168,6 +169,12 @@ function shortcutGroups(config) {
                     label: "Open page in fallback browser",
                     sequences: ["Ctrl+Shift+F"],
                     covered: ["Ctrl+Shift+F"]
+                },
+                {
+                    label: "Autofill Login",
+                    sequences: ["Ctrl+Shift+\\"],
+                    covered: ["Ctrl+Shift+\\"],
+                    off: !credentialsOn
                 }
             ]
         }

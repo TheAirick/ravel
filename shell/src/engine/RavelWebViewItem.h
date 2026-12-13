@@ -176,6 +176,18 @@ public:
         qreal contextY = -1,
         int timeoutMs = 250);
     Q_INVOKABLE void triggerContextMenuForTesting(QVariantMap const& context);
+    Q_INVOKABLE void probeAutofillField(bool manualTrigger = false);
+    void probeAutofillField(
+        bool manualTrigger,
+        std::function<void(QVariantMap)> callback,
+        int timeoutMs = 200);
+    bool fillCredentials(
+        QString const& expectedOrigin,
+        QString const& username,
+        QString const& password,
+        QString const& totp,
+        bool totpOnly = false,
+        QString const& targetFieldKind = QString());
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
     Q_INVOKABLE void runJavaScript(QString const& script);
     void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
@@ -192,6 +204,17 @@ public:
         qreal itemWidth,
         qreal itemHeight);
     static QPoint mapLogicalItemPointToCss(qreal logicalX, qreal logicalY, double zoomLevel);
+    static QRectF mapCssRectToLogicalItem(
+        QRectF cssRect,
+        double zoomLevel,
+        qreal itemWidth,
+        qreal itemHeight);
+    static QString buildSafeFillScript(
+        QString const& username,
+        QString const& password,
+        QString const& totp,
+        bool totpOnly,
+        QString const& targetFieldKind);
 
 signals:
     void urlChanged();
@@ -227,6 +250,7 @@ signals:
     void loadFinished(QString const& url);
     void framePainted(int width, int height);
     void contextMenuRequested(QVariantMap context);
+    void autofillFieldDetected(QVariantMap context);
 
 protected:
     void componentComplete() override;
@@ -281,6 +305,7 @@ private:
     void handleEnterHtmlFullscreen();
     void handleExitHtmlFullscreenFromWeb();
     void handleContextMenuRequest(WebView::ContextMenuRequest const& request);
+    void scheduleAutofillFocusProbe();
     void dispatchNextJsEvaluation();
     void cancelPendingJsEvaluations();
     void updateWebContentPid();
@@ -388,6 +413,8 @@ private:
     ViewportResizeCoalescer m_resizeCoalescer;
     QTimer m_resizeWatchdogTimer;
     QTimer m_dragResizeThrottleTimer;
+    QTimer m_autofillFocusProbeTimer;
+    QString m_lastAutofillFieldKind;
     QTimer m_jsEvalTimeoutTimer;
     std::deque<PendingJsEvaluation> m_jsEvalQueue;
     bool m_jsEvalInFlight { false };

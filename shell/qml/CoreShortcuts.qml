@@ -97,6 +97,13 @@ Item {
         onActivated: shortcutsRoot.targetRoot.openActiveTabInFallback()
     }
 
+    // Native Password & TOTP Autofill (RAV-9)
+    Shortcut {
+        sequence: "Ctrl+Shift+\\"
+        enabled: RavelConfig.credentialsEnabled
+        onActivated: shortcutsRoot.targetRoot.triggerAutofill()
+    }
+
     // Native Settings page toggle (RAV-33)
     Shortcut {
         sequence: "Ctrl+,"
