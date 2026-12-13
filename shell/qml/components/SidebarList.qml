@@ -278,13 +278,166 @@ Item {
             renamingGroupId = ""
     }
 
+    // Computes the undisplaced layout span and monotonic insertion slot for an expanded folder
+    // in listView.contentItem coordinates (RAV-32). Using undisplaced item.y guarantees zero
+    // oscillation feedback when Translate { y: dragDisplacementY } shifts rows visually.
+    function expandedFolderSpan(gid, isActiveDropTarget) {
+        if (!gid || gid.length === 0)
+            return { valid: false }
+        var startIdx = listModel.rowIndexForGroup(gid)
+        if (startIdx < 0)
+            return { valid: false }
+        var startModelIdx = listModel.index(startIdx, 0)
+        if (!Boolean(listModel.data(startModelIdx, SidebarListModel.IsExpandedRole)))
+            return { valid: false }
+
+        var headerDepth = Number(listModel.data(startModelIdx, SidebarListModel.DepthRole))
+        var headerRowKey = String(listModel.data(startModelIdx, SidebarListModel.RowKeyRole) || "")
+        var headerPinned = Boolean(listModel.data(startModelIdx, SidebarListModel.IsPinnedRole))
+        var endIdx = startIdx
+        for (var i = startIdx + 1; i < listModel.count; ++i) {
+            var d = Number(listModel.data(listModel.index(i, 0), SidebarListModel.DepthRole))
+            if (d <= headerDepth)
+                break
+            endIdx = i
+        }
+
+        var startItem = listView.itemAtIndex(startIdx)
+        var endItem = listView.itemAtIndex(endIdx)
+        var headerTop = startItem ? startItem.y : (startIdx * (Theme.rowH + Theme.rowGap))
+        var headerHeight = (startItem && startItem.height > 1) ? startItem.height : Theme.rowH
+        var undisplacedBottom = endItem
+            ? (endItem.y + endItem.height)
+            : ((endIdx + 1) * (Theme.rowH + Theme.rowGap) - Theme.rowGap)
+
+        var captureTop = headerTop + headerHeight * 0.24
+        var captureBottom = undisplacedBottom + (isActiveDropTarget ? (Theme.rowH + Theme.rowGap + 8) : 6)
+
+        return {
+            valid: true,
+            groupId: gid,
+            headerRowKey: headerRowKey,
+            isPinned: headerPinned,
+            startIdx: startIdx,
+            endIdx: endIdx,
+            headerTop: headerTop,
+            headerHeight: headerHeight,
+            undisplacedBottom: undisplacedBottom,
+            captureTop: captureTop,
+            captureBottom: captureBottom
+        }
+    }
+
+    // Hit-test pointer coordinates against expanded folder containers using undisplaced geometry.
+    // Eliminates inter-row gap dead zones and 60Hz displacement oscillation cleanly (RAV-32).
+    function hitTestExpandedFolderAt(localX, localY, activeDragFolderId) {
+        if (localX < 0 || localY < 0 || localX > width || localY > height)
+            return { valid: false }
+
+        var contentY = localY + listView.contentY
+        var matchedSpan = null
+
+        var trySpan = function(span) {
+            if (span && span.valid && contentY >= span.captureTop && contentY <= span.captureBottom)
+                return span
+            return null
+        }
+
+        // Priority to the currently-targeted folder so moving into its opened bottom drop slot
+        // stays locked smoothly without flickering to adjacent rows beneath the folder.
+        if (activeDragFolderId && activeDragFolderId.length > 0)
+            matchedSpan = trySpan(expandedFolderSpan(activeDragFolderId, true))
+
+        if (!matchedSpan) {
+            for (var i = 0; i < listModel.count; ++i) {
+                var mi = listModel.index(i, 0)
+                if (String(listModel.data(mi, SidebarListModel.KindRole)) !== "group")
+                    continue
+                if (Number(listModel.data(mi, SidebarListModel.DepthRole)) !== 0)
+                    continue
+                if (!Boolean(listModel.data(mi, SidebarListModel.IsExpandedRole)))
+                    continue
+                var gid = String(listModel.data(mi, SidebarListModel.GroupIdRole) || "")
+                var candidate = trySpan(expandedFolderSpan(gid, gid === activeDragFolderId))
+                if (candidate) {
+                    matchedSpan = candidate
+                    break
+                }
+            }
+        }
+
+        if (!matchedSpan)
+            return { valid: false }
+
+        // Compute monotonic insertion slot against undisplaced child midpoints
+        var insertRowIdx = matchedSpan.startIdx + 1
+        var anchorTabId = -1
+        var insertAfter = false
+
+        if (matchedSpan.endIdx > matchedSpan.startIdx) {
+            var placed = false
+            for (var c = matchedSpan.startIdx + 1; c <= matchedSpan.endIdx; ++c) {
+                var cItem = listView.itemAtIndex(c)
+                var cTop = cItem ? cItem.y : (c * (Theme.rowH + Theme.rowGap))
+                var cH = (cItem && cItem.height > 1) ? cItem.height : Theme.rowH
+                var cMid = cTop + cH * 0.5
+                var cTabId = Number(listModel.data(listModel.index(c, 0), SidebarListModel.TabIdRole))
+                if (contentY < cMid) {
+                    insertRowIdx = c
+                    anchorTabId = cTabId
+                    insertAfter = false
+                    placed = true
+                    break
+                }
+            }
+            if (!placed) {
+                insertRowIdx = matchedSpan.endIdx + 1
+                anchorTabId = Number(listModel.data(listModel.index(matchedSpan.endIdx, 0), SidebarListModel.TabIdRole))
+                insertAfter = true
+            }
+        }
+
+        return {
+            valid: true,
+            groupId: matchedSpan.groupId,
+            headerRowKey: matchedSpan.headerRowKey,
+            isPinned: matchedSpan.isPinned,
+            startIdx: matchedSpan.startIdx,
+            endIdx: matchedSpan.endIdx,
+            insertRowIdx: insertRowIdx,
+            anchorTabId: anchorTabId,
+            insertAfter: insertAfter
+        }
+    }
+
     // Hit-test a point in sidebarList local coordinates for drag-and-drop (§3.6, RAV-29, RAV-32).
     function hitTestLocal(localX, localY) {
         if (localX < 0 || localY < 0 || localX > width || localY > height)
             return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", depth: 0, isPinned: false, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, relY: 0.5, zone: "none", aboveDivider: false }
 
         var contentY = localY + listView.contentY
-        var idx = listView.indexAt(Math.max(4, Math.min(localX, listView.width - 4)), contentY)
+        var clampedX = Math.max(4, Math.min(localX, listView.width - 4))
+        var idx = listView.indexAt(clampedX, contentY)
+        // Bridge 2-4px Theme.rowGap spacing between adjacent rows so pointer sweeps never hit a "-1" dead zone!
+        if (idx < 0 && listModel.count > 0) {
+            var bestDist = Theme.rowGap + 2
+            for (var r = 0; r < listModel.count; ++r) {
+                var rItem = listView.itemAtIndex(r)
+                if (!rItem)
+                    continue
+                var rTop = rItem.y
+                var rBot = rItem.y + rItem.height
+                if (contentY >= rTop && contentY <= rBot) {
+                    idx = r
+                    break
+                }
+                var dist = contentY < rTop ? (rTop - contentY) : (contentY - rBot)
+                if (dist <= bestDist) {
+                    bestDist = dist
+                    idx = r
+                }
+            }
+        }
         var dividerIdx = -1
         for (var i = 0; i < listModel.count; ++i) {
             var mi = listModel.index(i, 0)
@@ -1098,7 +1251,19 @@ Item {
                 roleValue: "newTab"
                 NewTabRow {
                     objectName: "newTabRowTop"
+                    required property int index
                     width: listView.width
+                    transform: Translate {
+                        y: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                        Behavior on y {
+                            enabled: Motion.scale > 0.0
+                            NumberAnimation {
+                                duration: Motion.folderDisplacementMs
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.emilEaseOut
+                            }
+                        }
+                    }
                     onNewTabRequested: sidebarList.newTabRequested()
                     onTodayMenuRequested: function(lx, ly, anchor) {
                         sidebarList.openTodayMenu(lx, ly, anchor)
@@ -1114,6 +1279,17 @@ Item {
                 ? (Theme.rowH + Theme.rowGap)
                 : 0
             visible: height > 0
+            transform: Translate {
+                y: sidebarList.displacementForRowIndex(listModel.count, sidebarList._layoutRevision)
+                Behavior on y {
+                    enabled: Motion.scale > 0.0
+                    NumberAnimation {
+                        duration: Motion.folderDisplacementMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+            }
 
             NewTabRow {
                 objectName: "newTabRowInline"

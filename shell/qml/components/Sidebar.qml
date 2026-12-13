@@ -267,43 +267,60 @@ Item {
         var listLocal = sidebarList.mapFromGlobal(gx, gy)
         var lHit = sidebarList.hitTestLocal(listLocal.x, listLocal.y)
 
-        // 2a. Dragging over a folder header:
+        // 2a. Dragging over a COLLAPSED folder header:
         // - Top ~24% edge band stays a clean reorder zone ABOVE the folder (never traps reorder).
-        // - Lower/middle body (>= 24%) highlights the folder container + displaces children live (RAV-32).
-        if (lHit.kind === "group" && lHit.groupId.length > 0) {
+        // - Lower/middle body (>= 24%) highlights the collapsed folder & arms auto-expand timer.
+        if (lHit.kind === "group" && !lHit.isExpanded && lHit.groupId.length > 0) {
             if (lHit.relY < 0.24) {
                 dragState.clearDwell()
                 return
             }
-            var sameFolderHeader = (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId === lHit.groupId)
-            if (!sameFolderHeader) {
+            var sameCollapsedFolder = (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId === lHit.groupId)
+            if (!sameCollapsedFolder) {
                 dragState.clearDwell()
                 dragState.dwellKind = "folder"
                 dragState.dwellTargetGroupId = lHit.groupId
                 dragState.dwellTargetRowKey = lHit.rowKey
                 dragState.dwellReady = true
-                if (!lHit.isExpanded)
-                    folderExpandTimer.restart()
+                folderExpandTimer.restart()
             }
             dragState.dragTargetFolderId = lHit.groupId
-            dragState.dragFolderInsertIndex = lHit.isExpanded ? (lHit.index + 1) : -1
+            dragState.dragFolderInsertIndex = -1
             dragState.dragFolderAnchorTabId = -1
             dragState.dragFolderInsertAfter = false
             return
         }
 
-        // Resolve whether the hovered row belongs to an expanded folder container (RAV-32)
-        var enclosingFolderId = (lHit.index >= 0) ? sidebarList.enclosingExpandedGroupIdForRow(lHit.index) : ""
+        // 2b. Check undisplaced expanded folder container bounds (zero dead zones, zero oscillation, RAV-32).
+        var folderHit = sidebarList.hitTestExpandedFolderAt(listLocal.x, listLocal.y, dragState.dragTargetFolderId)
+        var enclosingFolderId = folderHit.valid
+            ? folderHit.groupId
+            : ((lHit.index >= 0) ? sidebarList.enclosingExpandedGroupIdForRow(lHit.index) : "")
 
-        if (lHit.kind === "tab" && lHit.isPinned && lHit.zone === "center"
+        // Preserve top ~24% reorder strip above an expanded folder header!
+        if (lHit.kind === "group" && lHit.isExpanded && lHit.relY < 0.24 && !folderHit.valid) {
+            dragState.clearDwell()
+            return
+        }
+
+        // Only evaluate child-level stack/split dwell when pointer actually lands on a child row inside
+        // the folder (not on the header or inside the bottom opened drop slot).
+        var pointerOnFolderChild = !folderHit.valid
+            || (lHit.index > folderHit.startIdx && lHit.index <= folderHit.endIdx)
+
+        if (pointerOnFolderChild && lHit.kind === "tab" && lHit.isPinned && lHit.zone === "center"
             && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
             && !dragState.isSplit
             && (dragState.isPinned || dragState.sourceKind === "popoverUnstack")) {
             if (dragState.dwellKind !== "pinnedStack" || dragState.dwellTargetTabId !== lHit.tabId) {
-                dragState.clearDwell()
+                stackDwellTimer.stop()
+                folderExpandTimer.stop()
                 dragState.dwellKind = "pinnedStack"
                 dragState.dwellTargetTabId = lHit.tabId
+                dragState.dwellTargetSlotIndex = -1
+                dragState.dwellTargetGroupId = ""
                 dragState.dwellTargetRowKey = lHit.rowKey
+                dragState.dwellReady = false
                 stackDwellTimer.restart()
             }
             dragState.dragTargetFolderId = enclosingFolderId
@@ -315,7 +332,7 @@ Item {
         // (excluding Pinned-onto-Pinned which stays a Stack) or a 2-pane SplitTabRow!
         var canDragIntoSplit = dragState.sourceKind === "row"
             && !dragState.isStack && !dragState.isSplit && dragState.tabId >= 0
-        if (canDragIntoSplit && lHit.zone === "center") {
+        if (pointerOnFolderChild && canDragIntoSplit && lHit.zone === "center") {
             var validStandaloneTarget = lHit.kind === "tab" && !lHit.isStack
                 && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
                 && (!lHit.isPinned || !dragState.isPinned)
@@ -325,11 +342,15 @@ Item {
             if (validStandaloneTarget || validSplitRowTarget) {
                 dragState.dwellInsertLeft = (lHit.relX < 0.5)
                 if (dragState.dwellKind !== "splitTab" || dragState.dwellTargetRowKey !== lHit.rowKey) {
-                    dragState.clearDwell()
+                    stackDwellTimer.stop()
+                    folderExpandTimer.stop()
                     dragState.dwellKind = "splitTab"
                     dragState.dwellTargetTabId = lHit.tabId
+                    dragState.dwellTargetSlotIndex = -1
+                    dragState.dwellTargetGroupId = ""
                     dragState.dwellTargetRowKey = lHit.rowKey
                     dragState.dwellInsertLeft = (lHit.relX < 0.5)
+                    dragState.dwellReady = false
                     stackDwellTimer.restart()
                 }
                 dragState.dragTargetFolderId = enclosingFolderId
@@ -338,16 +359,21 @@ Item {
             }
         }
 
-        // 2b. Dragging over the interior/child insertion slots of an expanded folder -> highlight
-        // entire folder container and displace children below the insertion point smoothly (RAV-32).
-        if (enclosingFolderId.length > 0 && (lHit.kind === "tab" || lHit.kind === "split")) {
-            var insertAfterChild = (lHit.zone === "bottom")
-            var insertRowIdx = insertAfterChild ? (lHit.index + 1) : lHit.index
-            dragState.clearDwell()
-            dragState.dragTargetFolderId = enclosingFolderId
-            dragState.dragFolderInsertIndex = insertRowIdx
-            dragState.dragFolderAnchorTabId = lHit.tabId
-            dragState.dragFolderInsertAfter = insertAfterChild
+        // 2c. Anywhere inside an expanded folder's undisplaced span (header body, children, gaps,
+        // or opened bottom drop slot) keeps dragTargetFolderId rock-solid with zero clearDwell flicker!
+        if (folderHit.valid) {
+            stackDwellTimer.stop()
+            folderExpandTimer.stop()
+            dragState.dwellKind = "folder"
+            dragState.dwellTargetTabId = -1
+            dragState.dwellTargetSlotIndex = -1
+            dragState.dwellTargetGroupId = folderHit.groupId
+            dragState.dwellTargetRowKey = folderHit.headerRowKey
+            dragState.dwellReady = true
+            dragState.dragTargetFolderId = folderHit.groupId
+            dragState.dragFolderInsertIndex = folderHit.insertRowIdx
+            dragState.dragFolderAnchorTabId = folderHit.anchorTabId
+            dragState.dragFolderInsertAfter = folderHit.insertAfter
             return
         }
 
@@ -395,11 +421,21 @@ Item {
                 } else {
                     if (dragState.sourceKind === "popoverUnstack")
                         sidebar.tabManager.unstackTab(dragState.tabId)
-                    var firstChildId = sidebarList.firstChildTabIdForGroup(dragState.dwellTargetGroupId)
-                    if (firstChildId >= 0 && firstChildId !== dragState.tabId && sidebarList.isGroupExpanded(dragState.dwellTargetGroupId))
-                        sidebar.tabManager.reorderTabRelative(dragState.tabId, firstChildId, false)
-                    else
+                    if (dragState.dragFolderAnchorTabId >= 0 && dragState.dragFolderAnchorTabId !== dragState.tabId) {
+                        sidebar.tabManager.reorderTabRelative(
+                            dragState.tabId,
+                            dragState.dragFolderAnchorTabId,
+                            dragState.dragFolderInsertAfter)
                         sidebar.tabManager.moveTabIntoGroup(dragState.tabId, dragState.dwellTargetGroupId)
+                    } else {
+                        var firstChildId = sidebarList.firstChildTabIdForGroup(dragState.dwellTargetGroupId)
+                        if (firstChildId >= 0 && firstChildId !== dragState.tabId && !dragState.dragFolderInsertAfter && sidebarList.isGroupExpanded(dragState.dwellTargetGroupId)) {
+                            sidebar.tabManager.reorderTabRelative(dragState.tabId, firstChildId, false)
+                            sidebar.tabManager.moveTabIntoGroup(dragState.tabId, dragState.dwellTargetGroupId)
+                        } else {
+                            sidebar.tabManager.moveTabIntoGroup(dragState.tabId, dragState.dwellTargetGroupId)
+                        }
+                    }
                 }
             }
             dragState.reset()

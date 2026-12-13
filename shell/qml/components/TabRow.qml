@@ -230,7 +230,7 @@ Item {
         }
     }
 
-    // Active tab subtle ambient glow (restrained Workspace-accent soft halo, RAV-32)
+    // Active tab subtle ambient glow (clean Workspace-accent soft halo, zero dark shadow bleed, RAV-32)
     Item {
         id: activeAmbientGlow
         objectName: "tabRowActiveGlow"
@@ -242,27 +242,18 @@ Item {
         enabled: false
 
         SoftShadow {
+            objectName: "tabRowActiveAccentHalo"
             anchors.fill: parent
             radius: Theme.radiusRow
-            blurSigma: 7.5
-            spread: 11.0
-            offsetY: 1.0
+            blurSigma: 7.0
+            spread: 10.0
+            offsetY: 0.0
             shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
             active: tabRow.isActive && !tabRow.isSoftwareRenderer
         }
-
-        // Crisp subtle grounding shadow directly under the active glass pill
-        Rectangle {
-            x: 1
-            y: 2
-            width: Math.max(0, parent.width - 2)
-            height: parent.height
-            radius: Theme.radiusRow
-            color: Qt.rgba(0, 0, 0, Theme.dark ? 0.24 : 0.10)
-        }
     }
 
-    // Main row pill: elevated glass when active with delicate luminous rim; unhovered/hovered
+    // Main row pill: luminous frosted glass when active with crisp rim; unhovered/hovered
     // inactive rows remain transparent so SidebarList's shared gliding hover pill renders seamlessly.
     Rectangle {
         id: pillSurface
@@ -272,10 +263,10 @@ Item {
         width: tabRow.pillWidth
         height: parent.height
         radius: Theme.radiusRow
-        color: tabRow.isActive ? Theme.elevated : "transparent"
+        color: tabRow.isActive ? Theme.tabActiveFill : "transparent"
         border.width: tabRow.isActive ? Theme.borderWidth : 0
         border.color: tabRow.isActive
-            ? Qt.tint(Theme.elevatedStroke, Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.22 : 0.18))
+            ? Qt.tint(Theme.tabActiveBorder, Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.22 : 0.18))
             : "transparent"
 
         // Restrained top-edge glass highlight inside active pill
@@ -286,7 +277,7 @@ Item {
             width: Math.max(0, parent.width - 2)
             height: 1
             radius: 1
-            color: Theme.withA(Theme.ink, Theme.dark ? 0.11 : 0.35)
+            color: Theme.withA(Theme.ink, Theme.dark ? 0.12 : 0.35)
             enabled: false
         }
     }
@@ -474,9 +465,9 @@ Item {
                 width: Theme.favicon + 2
                 height: Theme.favicon + 2
                 radius: 5
-                color: tabRow.isActive ? Theme.elevated : Theme.glass
+                color: tabRow.isActive ? Theme.tabActiveFill : Theme.glass
                 border.width: 1.5
-                border.color: tabRow.isActive ? Theme.elevated : Theme.glass
+                border.color: tabRow.isActive ? Theme.tabActiveBorder : Theme.glass
                 z: index
 
                 Image {
