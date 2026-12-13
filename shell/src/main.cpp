@@ -24,6 +24,7 @@
 #include <QCommandLineParser>
 #include <QCoreApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
@@ -50,6 +51,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <atomic>
+#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <functional>
@@ -204,10 +206,66 @@ private:
     std::thread m_thread;
 };
 
+QByteArray filter_existing_colon_paths(char const* raw)
+{
+    if (!raw || raw[0] == '\0')
+        return {};
+    QStringList kept;
+    for (QString const& entry : QString::fromUtf8(raw).split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+        if (QDir(entry).exists() && !kept.contains(entry))
+            kept.append(entry);
+    }
+    return kept.join(QLatin1Char(':')).toUtf8();
+}
+
+// When launched directly outside `nix develop` (e.g. `./build/shell/ravel-shell --peek`),
+// Nix splits Qt6 QML modules and plugins across separate store paths. Seed the build-time
+// search paths ONLY when the corresponding runtime env vars are unset so packaged/distro
+// installs remain 100% relocatable (RAV-31).
+void apply_standalone_qt_env_fallbacks()
+{
+#if defined(RAVEL_DEFAULT_QT_PLUGIN_PATH)
+    if (qEnvironmentVariableIsEmpty("QT_PLUGIN_PATH")) {
+        QByteArray const plugins = filter_existing_colon_paths(RAVEL_DEFAULT_QT_PLUGIN_PATH);
+        if (!plugins.isEmpty())
+            qputenv("QT_PLUGIN_PATH", plugins);
+    }
+#endif
+#if defined(RAVEL_DEFAULT_QML_IMPORT_PATH)
+    if (qEnvironmentVariableIsEmpty("QML_IMPORT_PATH") && qEnvironmentVariableIsEmpty("QML2_IMPORT_PATH")) {
+        QByteArray const qmlPaths = filter_existing_colon_paths(RAVEL_DEFAULT_QML_IMPORT_PATH);
+        if (!qmlPaths.isEmpty()) {
+            qputenv("QML_IMPORT_PATH", qmlPaths);
+            qputenv("QML2_IMPORT_PATH", qmlPaths);
+        }
+    }
+#endif
+    // Preserve host NixOS Vulkan ICD / VA-API / EGL discovery outside `nix develop`.
+    if (QDir(QStringLiteral("/run/opengl-driver/share/vulkan/icd.d")).exists()) {
+        QString const xdg = qEnvironmentVariable("XDG_DATA_DIRS");
+        QStringList parts = xdg.split(QLatin1Char(':'), Qt::SkipEmptyParts);
+        if (!parts.contains(QStringLiteral("/run/opengl-driver/share"))) {
+            parts.append(QStringLiteral("/run/opengl-driver/share"));
+            qputenv("XDG_DATA_DIRS", parts.join(QLatin1Char(':')).toUtf8());
+        }
+    }
+    if (QDir(QStringLiteral("/run/opengl-driver/lib/dri")).exists() && qEnvironmentVariableIsEmpty("LIBVA_DRIVERS_PATH"))
+        qputenv("LIBVA_DRIVERS_PATH", QByteArrayLiteral("/run/opengl-driver/lib/dri"));
+    if (QDir(QStringLiteral("/run/opengl-driver/share/glvnd/egl_vendor.d")).exists()
+        && qEnvironmentVariableIsEmpty("__EGL_VENDOR_LIBRARY_DIRS")) {
+        qputenv("__EGL_VENDOR_LIBRARY_DIRS", QByteArrayLiteral("/run/opengl-driver/share/glvnd/egl_vendor.d"));
+    }
+    if (QDir(QStringLiteral("/run/opengl-driver/share/egl/egl_external_platform.d")).exists()
+        && qEnvironmentVariableIsEmpty("__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS")) {
+        qputenv("__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS", QByteArrayLiteral("/run/opengl-driver/share/egl/egl_external_platform.d"));
+    }
+}
+
 }
 
 int main(int argc, char* argv[])
 {
+    apply_standalone_qt_env_fallbacks();
     // Offscreen headless worker modes never create a QGuiApplication or QQuickWindow,
     // ensuring they cannot steal focus or require a display server.
     QString headlessUrl;
@@ -1482,10 +1540,19 @@ int main(int argc, char* argv[])
                     int const expectedPipW = 600;
                     int const expectedPipH = 338;
                     if (expectedLayerShell) {
-                        // Exercise client-side drag API then place at exact target (184, 112, 600x338)
+                        // Exercise client-side drag API (verifying pointer moves NEVER stall on
+                        // m_waitingForFrameSwap) then place at exact target (184, 112, 600x338).
                         pipLayerBridge->beginDrag(100.0, 60.0);
                         pipLayerBridge->updateDrag(136.0, 84.0);
+                        bool const dragNonBlocking = !pipLayerBridge->waitingForFrameSwapForTesting();
                         pipLayerBridge->endDrag();
+                        if (!dragNonBlocking) {
+                            completed = true;
+                            renderTimeout.stop();
+                            std::cerr << "ravel-shell: verify-media-mpris FAILED (PipLayerBridge drag stalled on waitingForFrameSwap)\n";
+                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                            return;
+                        }
                         pipLayerBridge->setGeometry(expectedPipX, expectedPipY, expectedPipW, expectedPipH);
                     } else {
                         pipWin->setWidth(expectedPipW);
@@ -1496,6 +1563,7 @@ int main(int argc, char* argv[])
                     // Cycle hide/reopen 5 times cleanly to confirm zero lease leaks and exact restore every time
                     for (int cycle = 0; cycle < 5; ++cycle) {
                         mediaCtrl->exitPip(false);
+                        QMetaObject::invokeMethod(pipWin, "finishExitTransitionImmediately");
                         QCoreApplication::processEvents();
                         mediaCtrl->enterPip(videoTabId);
                         QCoreApplication::processEvents();
@@ -1596,9 +1664,40 @@ int main(int argc, char* argv[])
                             }
                         }
 
+                        // Verify live rendered PipWindow keeps all 4 outer corner pixels transparent (alpha == 0)
+                        // even while hover overlay scrims are visible (zero dark square corner bleed, RAV-30).
+                        if (!Ravel::GlassBridge::isOffscreenPlatform()) {
+                            pipWin->setProperty("forceControlsVisibleForTesting", true);
+                            QCoreApplication::processEvents();
+                            QImage const pipGrab = pipWin->grabWindow();
+                            pipWin->setProperty("forceControlsVisibleForTesting", false);
+                            if (!pipGrab.isNull() && pipGrab.width() >= 32 && pipGrab.height() >= 32) {
+                                int const pw = pipGrab.width();
+                                int const ph = pipGrab.height();
+                                int const tlA = qAlpha(pipGrab.pixel(0, 0));
+                                int const trA = qAlpha(pipGrab.pixel(pw - 1, 0));
+                                int const blA = qAlpha(pipGrab.pixel(0, ph - 1));
+                                int const brA = qAlpha(pipGrab.pixel(pw - 1, ph - 1));
+                                if (tlA != 0 || trA != 0 || blA != 0 || brA != 0) {
+                                    completed = true;
+                                    renderTimeout.stop();
+                                    std::cerr << "ravel-shell: verify-media-mpris FAILED (PipWindow hover overlay painted outside 12px rounded corners; alphas="
+                                              << tlA << "," << trA << "," << blA << "," << brA << ")\n";
+                                    QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                                    return;
+                                }
+                            }
+                        }
+
                         tabMgr->activateTab(videoTabId);
                         tabMgr->closeTab(secondTabId);
-                        QCoreApplication::processEvents();
+                        // Allow PipWindow's smooth 130ms OutCubic exit animation to settle deterministically.
+                        QElapsedTimer pipExitWait;
+                        pipExitWait.start();
+                        while ((pipWin->isVisible() || webView->pipHosted()) && pipExitWait.elapsed() < 500) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
                         if (mediaCtrl->pipActive() || pipWin->isVisible() || webView->pipHosted()) {
                             completed = true;
                             renderTimeout.stop();

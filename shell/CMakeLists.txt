@@ -10,6 +10,42 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+option(RAVEL_EMBED_DEV_QT_PATHS
+    "Embed build-time Qt plugin and QML import fallback paths when runtime env vars are unset (for direct runs outside nix develop)"
+    ON)
+
+function(ravel_collect_existing_colon_paths out_var)
+    set(_seen "")
+    foreach(_raw IN LISTS ARGN)
+        if(_raw STREQUAL "")
+            continue()
+        endif()
+        string(REPLACE ":" ";" _entries "${_raw}")
+        foreach(_dir IN LISTS _entries)
+            if(NOT _dir STREQUAL "" AND IS_DIRECTORY "${_dir}")
+                list(FIND _seen "${_dir}" _idx)
+                if(_idx EQUAL -1)
+                    list(APPEND _seen "${_dir}")
+                endif()
+            endif()
+        endforeach()
+    endforeach()
+    string(JOIN ":" _joined ${_seen})
+    set(${out_var} "${_joined}" PARENT_SCOPE)
+endfunction()
+
+set(RAVEL_DEV_QML_IMPORT_PATH "")
+set(RAVEL_DEV_QT_PLUGIN_PATH "")
+if(RAVEL_EMBED_DEV_QT_PATHS)
+    ravel_collect_existing_colon_paths(RAVEL_DEV_QML_IMPORT_PATH
+        "$ENV{QML_IMPORT_PATH}"
+        "$ENV{QML2_IMPORT_PATH}"
+    )
+    ravel_collect_existing_colon_paths(RAVEL_DEV_QT_PLUGIN_PATH
+        "$ENV{QT_PLUGIN_PATH}"
+    )
+endif()
+
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 ShaderTools)
@@ -356,6 +392,18 @@ target_include_directories(ravel-shell PRIVATE
 target_compile_definitions(ravel-shell PRIVATE
     "RAVEL_SHELL_VERSION=\"${PROJECT_VERSION}\""
 )
+if(RAVEL_EMBED_DEV_QT_PATHS)
+    if(NOT RAVEL_DEV_QML_IMPORT_PATH STREQUAL "")
+        target_compile_definitions(ravel-shell PRIVATE
+            "RAVEL_DEFAULT_QML_IMPORT_PATH=\"${RAVEL_DEV_QML_IMPORT_PATH}\""
+        )
+    endif()
+    if(NOT RAVEL_DEV_QT_PLUGIN_PATH STREQUAL "")
+        target_compile_definitions(ravel-shell PRIVATE
+            "RAVEL_DEFAULT_QT_PLUGIN_PATH=\"${RAVEL_DEV_QT_PLUGIN_PATH}\""
+        )
+    endif()
+endif()
 
 target_compile_options(ravel-shell PRIVATE
     -Wall
@@ -499,6 +547,18 @@ target_include_directories(ravel-presentation-tests PRIVATE
 target_compile_definitions(ravel-presentation-tests PRIVATE
     "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
 )
+if(RAVEL_EMBED_DEV_QT_PATHS)
+    if(NOT RAVEL_DEV_QML_IMPORT_PATH STREQUAL "")
+        target_compile_definitions(ravel-presentation-tests PRIVATE
+            "RAVEL_DEFAULT_QML_IMPORT_PATH=\"${RAVEL_DEV_QML_IMPORT_PATH}\""
+        )
+    endif()
+    if(NOT RAVEL_DEV_QT_PLUGIN_PATH STREQUAL "")
+        target_compile_definitions(ravel-presentation-tests PRIVATE
+            "RAVEL_DEFAULT_QT_PLUGIN_PATH=\"${RAVEL_DEV_QT_PLUGIN_PATH}\""
+        )
+    endif()
+endif()
 
 target_compile_options(ravel-presentation-tests PRIVATE
     -Wall
