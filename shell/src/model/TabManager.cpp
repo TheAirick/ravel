@@ -9,7 +9,9 @@
 #include <LibWebView/Application.h>
 
 #include <QDate>
+#include <QClipboard>
 #include <QDateTime>
+#include <QGuiApplication>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -834,6 +836,45 @@ int TabManager::createTab(QString const& url, bool activate, int insertIndex, bo
     opts.skipStartPage = skipStartPage;
     opts.workspaceId = m_currentWorkspaceId;
     return createTabInternal(opts);
+}
+
+int TabManager::createTabInWorkspace(QString const& workspaceId, QString const& url, bool activate)
+{
+    QString targetWorkspaceId = m_currentWorkspaceId;
+    if (!workspaceId.isEmpty() && findWorkspaceIndexById(workspaceId) >= 0)
+        targetWorkspaceId = workspaceId;
+
+    bool const needsSwitch = (targetWorkspaceId != m_currentWorkspaceId);
+    CreateTabOptions opts;
+    opts.url = url;
+    opts.activate = activate && !needsSwitch;
+    opts.skipStartPage = !url.trimmed().isEmpty();
+    opts.workspaceId = targetWorkspaceId;
+
+    int const createdTabId = createTabInternal(opts);
+    if (createdTabId < 0)
+        return -1;
+
+    if (needsSwitch && activate) {
+        if (auto* targetWs = mutableWorkspaceById(targetWorkspaceId))
+            targetWs->lastActiveTabId = createdTabId;
+        switchWorkspace(targetWorkspaceId);
+    }
+    return createdTabId;
+}
+
+bool TabManager::copyTextToClipboard(QString const& text) const
+{
+    auto* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return false;
+    clipboard->setText(text, QClipboard::Clipboard);
+    return true;
+}
+
+void TabManager::requestOpenInPeek(QString const& url, bool focusUrl)
+{
+    emit openInPeekRequested(url, focusUrl);
 }
 
 int TabManager::computeSpawnInsertIndex(int sourceTabId, QString& outGroupId, QString& outWorkspaceId) const

@@ -84,6 +84,13 @@ Item {
         onActivated: shortcutsRoot.mediaController.togglePip()
     }
 
+    // Little Arc floating Peek window (RAV-31)
+    Shortcut {
+        sequence: "Ctrl+Shift+L"
+        enabled: RavelConfig.peekEnabled
+        onActivated: shortcutsRoot.targetRoot.openPeekWindow("", true)
+    }
+
     // Multi-Pane Split View shortcuts (RAV-29 — never steal Ctrl+Shift+V!)
     Shortcut {
         sequence: "Ctrl+Alt+S"

@@ -1,0 +1,1102 @@
+import QtQuick
+import QtQuick.Layouts
+import Ravel.Shell
+
+// Little Arc floating Wayland Peek window (RAV-31).
+// Frameless frosted-glass quick-preview window with compact 40 px top chrome bar,
+// Back/Forward/Reload, editable URL/host pill, Copy URL with checkmark feedback,
+// 1-key Promote to Active/Chosen Space (Ctrl+O), Esc blur-then-dismiss, persistent
+// size via PeekGeometryStore, and strict EGL/WebContent teardown on hide/close.
+Window {
+    id: peekWin
+    objectName: "peekWindow"
+
+    property var tabManager: null
+    property var geometryStore: null
+    property var mainWindow: null
+    property bool mainWindowClosing: false
+    property bool standaloneMode: false
+
+    property bool peekActive: false
+    property string targetUrl: ""
+    property bool focusUrlOnOpen: false
+    property bool copiedFeedback: false
+    property bool spacePickerOpen: false
+    property bool _geometryInitialized: false
+    property int _compactToggleRestoreWidth: 960
+
+    readonly property var activeWebView: webViewLoader.item
+    readonly property string currentUrl: {
+        if (activeWebView && activeWebView.url && activeWebView.url.length > 0)
+            return activeWebView.url
+        return targetUrl
+    }
+    readonly property string currentTitle: activeWebView && activeWebView.title ? activeWebView.title : ""
+    readonly property bool isLoading: activeWebView ? Boolean(activeWebView.isLoading) : false
+    readonly property real loadProgress: activeWebView ? Number(activeWebView.loadProgress) : 0.0
+    readonly property bool canGoBack: activeWebView ? Boolean(activeWebView.canGoBack) : false
+    readonly property bool canGoForward: activeWebView ? Boolean(activeWebView.canGoForward) : false
+    readonly property string hoveredUrl: activeWebView && activeWebView.hoveredUrl ? activeWebView.hoveredUrl : ""
+    readonly property string presentationMode: activeWebView && activeWebView.presentationMode ? activeWebView.presentationMode : "none"
+    readonly property bool urlBarFocused: peekUrlInput.activeFocus
+    readonly property string hostLabel: extractDisplayHost(currentUrl)
+    readonly property bool isInsecure: currentUrl.toLowerCase().startsWith("http://")
+    readonly property string activeSpaceName: tabManager && tabManager.activeWorkspaceName.length > 0
+        ? tabManager.activeWorkspaceName
+        : qsTr("Default")
+    readonly property string activeSpaceId: tabManager ? tabManager.activeWorkspaceId : "default"
+    readonly property color activeSpaceAccent: tabManager ? tabManager.activeWorkspaceAccent : Theme.workspaceAccent
+
+    signal promotedToSpace(string workspaceId, string url, int createdTabId)
+    signal dismissed()
+
+    title: currentTitle.length > 0 ? (currentTitle + " \u2014 Ravel Peek") : qsTr("Ravel \u2014 Peek")
+    flags: Qt.Window | Qt.FramelessWindowHint
+    color: "transparent"
+    visible: false
+
+    minimumWidth: 480
+    minimumHeight: 360
+    maximumWidth: Math.max(minimumWidth, Math.min(1440, (screen && screen.width > 0) ? Math.round(screen.width * 0.75) : 1440))
+    maximumHeight: Math.max(minimumHeight, Math.min(1000, (screen && screen.height > 0) ? Math.round(screen.height * 0.75) : 1000))
+    width: 960
+    height: 680
+
+    WorkspacesModel {
+        id: peekWorkspacesModel
+        objectName: "peekWorkspacesModel"
+        tabManager: peekWin.tabManager
+    }
+
+    function extractDisplayHost(raw) {
+        if (!raw)
+            return ""
+        var s = raw.trim()
+        if (s.length === 0 || s === "about:blank")
+            return ""
+        if (s.toLowerCase().indexOf("data:") === 0)
+            return "data"
+        var schemeEnd = s.indexOf("://")
+        var rest = schemeEnd >= 0 ? s.slice(schemeEnd + 3) : s
+        var slashIdx = rest.indexOf("/")
+        var hostPort = slashIdx >= 0 ? rest.slice(0, slashIdx) : rest
+        var atIdx = hostPort.lastIndexOf("@")
+        if (atIdx >= 0)
+            hostPort = hostPort.slice(atIdx + 1)
+        var colonIdx = hostPort.indexOf(":")
+        var host = colonIdx >= 0 ? hostPort.slice(0, colonIdx) : hostPort
+        if (host.toLowerCase().indexOf("www.") === 0 && host.length > 4)
+            host = host.slice(4)
+        return host.length > 0 ? host : s
+    }
+
+    function applyInitialGeometry() {
+        var rawW = geometryStore ? geometryStore.width : 960
+        var rawH = geometryStore ? geometryStore.height : 680
+        var targetW = Math.max(minimumWidth, Math.min(maximumWidth, rawW))
+        var targetH = Math.max(minimumHeight, Math.min(maximumHeight, rawH))
+        peekWin.width = targetW
+        peekWin.height = targetH
+        if (mainWindow && mainWindow.visible) {
+            peekWin.x = Math.round(mainWindow.x + Math.max(24, (mainWindow.width - targetW) * 0.5))
+            peekWin.y = Math.round(mainWindow.y + Math.max(24, (mainWindow.height - targetH) * 0.5))
+        }
+    }
+
+    function persistCurrentGeometry(saveImmediately) {
+        if (!_geometryInitialized || !geometryStore)
+            return
+        if (peekWin.width < minimumWidth || peekWin.height < minimumHeight)
+            return
+        var sw = (screen && screen.width > 0) ? Math.round(screen.width) : 0
+        var sh = (screen && screen.height > 0) ? Math.round(screen.height) : 0
+        geometryStore.recordSize(peekWin.width, peekWin.height, sw, sh)
+        if (saveImmediately && geometryStore.persistenceEnabled)
+            geometryStore.saveNow()
+    }
+
+    function focusUrlBar() {
+        peekWin.spacePickerOpen = false
+        peekUrlInput.text = peekWin.currentUrl
+        peekUrlInput.forceActiveFocus()
+        peekUrlInput.selectAll()
+    }
+
+    function blurUrlBarToCanvas() {
+        peekUrlInput.text = peekWin.currentUrl
+        if (peekWin.activeWebView)
+            peekWin.activeWebView.forceActiveFocus()
+        else
+            peekFrame.forceActiveFocus()
+    }
+
+    function navigateTo(rawUrl) {
+        var trimmed = rawUrl ? rawUrl.trim() : ""
+        if (trimmed.length === 0)
+            return
+        peekWin.targetUrl = trimmed
+        if (peekWin.activeWebView) {
+            peekWin.activeWebView.loadUrl(trimmed)
+            peekWin.activeWebView.forceActiveFocus()
+        }
+    }
+
+    function copyCurrentUrl() {
+        var textToCopy = peekWin.currentUrl
+        if (!textToCopy || textToCopy.length === 0)
+            return false
+        if (peekWin.tabManager && peekWin.tabManager.copyTextToClipboard(textToCopy)) {
+            peekWin.copiedFeedback = true
+            copiedResetTimer.restart()
+            return true
+        }
+        return false
+    }
+
+    function toggleCompactWidth() {
+        var compactW = Math.max(minimumWidth, Math.min(maximumWidth, 720))
+        var expandedW = Math.max(minimumWidth, Math.min(maximumWidth, 1120))
+        if (Math.abs(peekWin.width - compactW) <= 24) {
+            peekWin.width = expandedW
+        } else {
+            peekWin.width = compactW
+        }
+    }
+
+    function openPeek(url, focusUrl) {
+        var nextUrl = url ? url.trim() : ""
+        var wantFocusUrl = Boolean(focusUrl) || nextUrl.length === 0
+        peekWin.spacePickerOpen = false
+        peekWin.copiedFeedback = false
+        copiedResetTimer.stop()
+
+        if (peekWin.peekActive && peekWin.visible) {
+            // Reuse the single clean Peek WebView cleanly without leaking any WebContent process.
+            if (nextUrl.length > 0) {
+                peekWin.targetUrl = nextUrl
+                if (peekWin.activeWebView)
+                    peekWin.activeWebView.loadUrl(nextUrl)
+            } else if (peekWin.activeWebView && peekWin.currentUrl.length === 0) {
+                peekWin.activeWebView.loadStartPage()
+            }
+            peekWin.raise()
+            peekWin.requestActivate()
+            if (wantFocusUrl)
+                Qt.callLater(peekWin.focusUrlBar)
+            else if (peekWin.activeWebView)
+                Qt.callLater(function() { if (peekWin.activeWebView) peekWin.activeWebView.forceActiveFocus() })
+            return
+        }
+
+        peekWin._geometryInitialized = false
+        peekWin.targetUrl = nextUrl
+        peekWin.focusUrlOnOpen = wantFocusUrl
+        applyInitialGeometry()
+        peekWin.peekActive = true
+        peekWin.visible = true
+        peekWin._geometryInitialized = true
+        peekWin.raise()
+        peekWin.requestActivate()
+        if (wantFocusUrl)
+            Qt.callLater(peekWin.focusUrlBar)
+        else if (peekWin.activeWebView)
+            Qt.callLater(function() { if (peekWin.activeWebView) peekWin.activeWebView.forceActiveFocus() })
+    }
+
+    function teardownWebView() {
+        if (webViewLoader.item) {
+            webViewLoader.item.unloadPageView()
+        }
+        peekWin.peekActive = false
+    }
+
+    function dismissPeek() {
+        geometrySaveDebounce.stop()
+        if (peekWin._geometryInitialized) {
+            persistCurrentGeometry(true)
+            peekWin._geometryInitialized = false
+        }
+        copiedResetTimer.stop()
+        peekWin.copiedFeedback = false
+        peekWin.spacePickerOpen = false
+        var wasStandalone = peekWin.standaloneMode
+        teardownWebView()
+        if (peekWin.visible)
+            peekWin.visible = false
+        peekWin.dismissed()
+        if (wasStandalone && !peekWin.mainWindowClosing && peekWin.mainWindow && !peekWin.mainWindow.visible) {
+            peekWin.mainWindow.close()
+            Qt.quit()
+        }
+    }
+
+    function promoteToSpace(workspaceId) {
+        if (!peekWin.tabManager)
+            return -1
+        var targetSpace = (workspaceId && workspaceId.length > 0)
+            ? workspaceId
+            : peekWin.tabManager.activeWorkspaceId
+        var promoteUrl = peekWin.currentUrl
+        var createdTabId = peekWin.tabManager.createTabInWorkspace(targetSpace, promoteUrl, true)
+
+        // Transition out of standalone mode before dismissing so the main window stays alive!
+        peekWin.standaloneMode = false
+        if (peekWin.mainWindow) {
+            if (!peekWin.mainWindow.visible)
+                peekWin.mainWindow.visible = true
+            peekWin.mainWindow.raise()
+            peekWin.mainWindow.requestActivate()
+        }
+        peekWin.promotedToSpace(targetSpace, promoteUrl, createdTabId)
+        peekWin.dismissPeek()
+        if (peekWin.tabManager)
+            Qt.callLater(function() { if (peekWin.tabManager) peekWin.tabManager.focusActiveWebView() })
+        return createdTabId
+    }
+
+    function handleEscapeAction() {
+        if (peekWin.spacePickerOpen) {
+            peekWin.spacePickerOpen = false
+            return
+        }
+        if (peekWin.urlBarFocused) {
+            peekWin.blurUrlBarToCanvas()
+            return
+        }
+        peekWin.dismissPeek()
+    }
+
+    Timer {
+        id: copiedResetTimer
+        interval: 1400
+        repeat: false
+        onTriggered: peekWin.copiedFeedback = false
+    }
+
+    Timer {
+        id: geometrySaveDebounce
+        interval: 150
+        repeat: false
+        onTriggered: {
+            if (peekWin.visible && peekWin._geometryInitialized)
+                peekWin.persistCurrentGeometry(false)
+        }
+    }
+
+    onVisibleChanged: {
+        if (!visible) {
+            geometrySaveDebounce.stop()
+            if (_geometryInitialized) {
+                persistCurrentGeometry(true)
+                _geometryInitialized = false
+            }
+            peekWin.spacePickerOpen = false
+            if (peekWin.peekActive)
+                teardownWebView()
+        }
+    }
+
+    onWidthChanged: {
+        if (visible && _geometryInitialized)
+            geometrySaveDebounce.restart()
+    }
+
+    onHeightChanged: {
+        if (visible && _geometryInitialized)
+            geometrySaveDebounce.restart()
+    }
+
+    onClosing: function(close) {
+        geometrySaveDebounce.stop()
+        persistCurrentGeometry(true)
+
+        // Only intercept WM-initiated close while Peek is open alongside a visible main window.
+        // When the main window is closing/hidden or in standalone Peek mode, accept close cleanly
+        // so Qt 6 exits with zero lingering WebContent or helper processes.
+        if (!peekWin.mainWindowClosing
+                && !peekWin.standaloneMode
+                && peekWin.mainWindow
+                && peekWin.mainWindow.visible
+                && peekWin.peekActive) {
+            close.accepted = false
+            peekWin.dismissPeek()
+            return
+        }
+        teardownWebView()
+        close.accepted = true
+        if (peekWin.standaloneMode && peekWin.mainWindow && !peekWin.mainWindow.visible) {
+            peekWin.mainWindow.close()
+            Qt.quit()
+        }
+    }
+
+    Component.onDestruction: {
+        teardownWebView()
+    }
+
+    // Window-scoped shortcuts active inside Little Arc Peek
+    Shortcut {
+        sequences: ["Ctrl+L", "Alt+D"]
+        context: Qt.WindowShortcut
+        enabled: peekWin.visible
+        onActivated: peekWin.focusUrlBar()
+    }
+
+    Shortcut {
+        sequence: "Ctrl+O"
+        context: Qt.WindowShortcut
+        enabled: peekWin.visible
+        onActivated: peekWin.promoteToSpace(peekWin.activeSpaceId)
+    }
+
+    Shortcut {
+        sequence: "Ctrl+W"
+        context: Qt.WindowShortcut
+        enabled: peekWin.visible
+        onActivated: peekWin.dismissPeek()
+    }
+
+    Shortcut {
+        sequences: ["Ctrl+R", StandardKey.Refresh, "F5"]
+        context: Qt.WindowShortcut
+        enabled: peekWin.visible && peekWin.activeWebView !== null
+        onActivated: {
+            if (peekWin.activeWebView)
+                peekWin.activeWebView.reload()
+        }
+    }
+
+    Shortcut {
+        sequence: "Alt+Left"
+        context: Qt.WindowShortcut
+        enabled: peekWin.visible && peekWin.canGoBack
+        onActivated: {
+            if (peekWin.activeWebView)
+                peekWin.activeWebView.goBack()
+        }
+    }
+
+    Shortcut {
+        sequence: "Alt+Right"
+        context: Qt.WindowShortcut
+        enabled: peekWin.visible && peekWin.canGoForward
+        onActivated: {
+            if (peekWin.activeWebView)
+                peekWin.activeWebView.goForward()
+        }
+    }
+
+    Shortcut {
+        sequence: "Escape"
+        context: Qt.WindowShortcut
+        enabled: peekWin.visible
+        onActivated: peekWin.handleEscapeAction()
+    }
+
+    Rectangle {
+        id: peekFrame
+        objectName: "peekWindowFrame"
+        anchors.fill: parent
+        radius: 14
+        color: Theme.glass
+        clip: true
+        focus: true
+
+        // Active Space subtle glass tint matching Main.qml
+        Rectangle {
+            anchors.fill: parent
+            radius: 14
+            color: Theme.workspaceTint
+            enabled: false
+        }
+
+        // ---- Compact Frosted Top Chrome Bar (40 px height) ----
+        Item {
+            id: topBar
+            objectName: "peekTopBar"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            height: 40
+            z: 20
+
+            // Draggable empty header area (startSystemMove + double-click compact/expanded toggle)
+            MouseArea {
+                objectName: "peekHeaderDragArea"
+                anchors.fill: parent
+                acceptedButtons: Qt.LeftButton
+                onPressed: peekWin.startSystemMove()
+                onDoubleClicked: peekWin.toggleCompactWidth()
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                spacing: 6
+
+                // Left navigation buttons: Back, Forward, Reload/Stop (28x28, radius 7, gap 2)
+                Row {
+                    spacing: 2
+                    Layout.alignment: Qt.AlignVCenter
+
+                    IconButton {
+                        id: backBtn
+                        objectName: "peekBackButton"
+                        implicitWidth: 28
+                        implicitHeight: 28
+                        buttonRadius: 7
+                        glyph: "\u2190"
+                        glyphSize: 14
+                        enabled: peekWin.canGoBack
+                        onClicked: {
+                            if (peekWin.activeWebView)
+                                peekWin.activeWebView.goBack()
+                        }
+                    }
+
+                    IconButton {
+                        id: forwardBtn
+                        objectName: "peekForwardButton"
+                        implicitWidth: 28
+                        implicitHeight: 28
+                        buttonRadius: 7
+                        glyph: "\u2192"
+                        glyphSize: 14
+                        enabled: peekWin.canGoForward
+                        onClicked: {
+                            if (peekWin.activeWebView)
+                                peekWin.activeWebView.goForward()
+                        }
+                    }
+
+                    IconButton {
+                        id: reloadBtn
+                        objectName: "peekReloadButton"
+                        implicitWidth: 28
+                        implicitHeight: 28
+                        buttonRadius: 7
+                        glyph: peekWin.isLoading ? "\u00D7" : "\u21BB"
+                        glyphSize: 14
+                        enabled: peekWin.activeWebView !== null
+                        onClicked: {
+                            if (!peekWin.activeWebView)
+                                return
+                            if (peekWin.isLoading)
+                                peekWin.activeWebView.stopLoading()
+                            else
+                                peekWin.activeWebView.reload()
+                        }
+                    }
+                }
+
+                // Center interactive URL / Host Pill (28 px tall, radius 8)
+                Rectangle {
+                    id: peekUrlPill
+                    objectName: "peekUrlPill"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 28
+                    Layout.alignment: Qt.AlignVCenter
+                    radius: 8
+                    color: peekWin.urlBarFocused
+                        ? Theme.fillStrong
+                        : (urlPillMouse.containsMouse ? Theme.fillUrlHover : Theme.fillMuted)
+                    border.width: Theme.borderWidth
+                    border.color: peekWin.urlBarFocused
+                        ? Theme.withA(Theme.workspaceAccent, 0.58)
+                        : (urlPillMouse.containsMouse ? Theme.strokeHover : Theme.stroke)
+
+                    Behavior on color {
+                        enabled: Motion.scale > 0.0
+                        ColorAnimation {
+                            duration: Motion.fast
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.easeOutCurve
+                        }
+                    }
+
+                    // Idle host + title display
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 6
+                        opacity: peekWin.urlBarFocused ? 0.0 : 1.0
+                        visible: opacity > 0.001
+
+                        Behavior on opacity {
+                            enabled: Motion.scale > 0.0
+                            OpacityAnimator {
+                                duration: Motion.fast
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.easeOutCurve
+                            }
+                        }
+
+                        Text {
+                            visible: peekWin.isInsecure && peekWin.currentUrl.length > 0
+                            text: "\u26A0"
+                            color: Theme.inkA(0.55)
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+
+                        Text {
+                            id: hostText
+                            objectName: "peekHostLabel"
+                            text: peekWin.hostLabel.length > 0 ? peekWin.hostLabel : qsTr("Search or enter URL")
+                            color: peekWin.hostLabel.length > 0 ? Theme.textPrimary : Theme.textTertiary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            font.weight: peekWin.hostLabel.length > 0 ? Theme.fontWeightSemiBold : Theme.fontWeightRegular
+                            font.hintingPreference: Font.PreferNoHinting
+                            elide: Text.ElideRight
+                            Layout.maximumWidth: peekUrlPill.width * 0.48
+                        }
+
+                        Text {
+                            visible: peekWin.hostLabel.length > 0 && peekWin.currentTitle.length > 0 && peekWin.currentTitle !== peekWin.hostLabel
+                            text: "\u00B7"
+                            color: Theme.textTertiary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+
+                        Text {
+                            id: pageTitleText
+                            objectName: "peekTitleLabel"
+                            visible: peekWin.hostLabel.length > 0 && peekWin.currentTitle.length > 0 && peekWin.currentTitle !== peekWin.hostLabel
+                            Layout.fillWidth: true
+                            text: peekWin.currentTitle
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                            font.weight: Theme.fontWeightRegular
+                            font.hintingPreference: Font.PreferNoHinting
+                            elide: Text.ElideRight
+                        }
+
+                        Item {
+                            Layout.fillWidth: !pageTitleText.visible
+                        }
+                    }
+
+                    MouseArea {
+                        id: urlPillMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        enabled: !peekWin.urlBarFocused
+                        cursorShape: Qt.IBeamCursor
+                        onClicked: peekWin.focusUrlBar()
+                    }
+
+                    TextInput {
+                        id: peekUrlInput
+                        objectName: "peekUrlInput"
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        verticalAlignment: TextInput.AlignVCenter
+                        color: Theme.textPrimary
+                        selectionColor: Theme.workspaceAccent
+                        selectedTextColor: Theme.accentText
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Theme.fontWeightRegular
+                        font.hintingPreference: Font.PreferNoHinting
+                        clip: true
+                        selectByMouse: true
+                        opacity: peekWin.urlBarFocused ? 1.0 : 0.0
+                        text: peekWin.currentUrl
+
+                        Behavior on opacity {
+                            enabled: Motion.scale > 0.0
+                            OpacityAnimator {
+                                duration: Motion.fast
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.easeOutCurve
+                            }
+                        }
+
+                        onActiveFocusChanged: {
+                            if (activeFocus) {
+                                text = peekWin.currentUrl
+                                selectAll()
+                            } else {
+                                text = peekWin.currentUrl
+                            }
+                        }
+
+                        onAccepted: {
+                            var target = text.trim()
+                            if (target.length > 0)
+                                peekWin.navigateTo(target)
+                            else
+                                peekWin.blurUrlBarToCanvas()
+                        }
+
+                        Keys.onEscapePressed: {
+                            peekWin.blurUrlBarToCanvas()
+                        }
+                    }
+
+                    Connections {
+                        target: peekWin
+                        function onCurrentUrlChanged() {
+                            if (!peekUrlInput.activeFocus)
+                                peekUrlInput.text = peekWin.currentUrl
+                        }
+                    }
+                }
+
+                // Right actions: Copy URL · Promote to <Space> (+ Space Picker Chevron) · Close (x)
+                Row {
+                    spacing: 4
+                    Layout.alignment: Qt.AlignVCenter
+
+                    // Copy URL button with checkmark feedback
+                    Rectangle {
+                        id: copyUrlBtn
+                        objectName: "peekCopyUrlButton"
+                        width: peekWin.copiedFeedback ? Math.max(28, copiedRow.implicitWidth + 14) : 28
+                        height: 28
+                        radius: 7
+                        color: peekWin.copiedFeedback
+                            ? Theme.withA(Theme.workspaceAccent, 0.24)
+                            : (copyMouse.pressed
+                                ? Theme.fillPressed
+                                : (copyMouse.containsMouse ? Theme.fillButtonHover : "transparent"))
+                        border.width: peekWin.copiedFeedback ? 1 : 0
+                        border.color: Theme.withA(Theme.workspaceAccent, 0.50)
+
+                        Row {
+                            id: copiedRow
+                            anchors.centerIn: parent
+                            spacing: 4
+
+                            Text {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: peekWin.copiedFeedback ? "\u2713" : "\u2398"
+                                color: peekWin.copiedFeedback ? Theme.workspaceAccent : Theme.iconPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 13
+                                font.weight: Theme.fontWeightSemiBold
+                                font.hintingPreference: Font.PreferNoHinting
+                            }
+
+                            Text {
+                                visible: peekWin.copiedFeedback
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: qsTr("Copied")
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Theme.fontWeightMedium
+                                font.hintingPreference: Font.PreferNoHinting
+                            }
+                        }
+
+                        MouseArea {
+                            id: copyMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            enabled: peekWin.currentUrl.length > 0
+                            cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                            onClicked: peekWin.copyCurrentUrl()
+                        }
+                    }
+
+                    // Promote to Space pill (+ optional Space picker chevron if > 1 Space)
+                    Rectangle {
+                        id: promotePill
+                        objectName: "peekPromoteButton"
+                        height: 28
+                        width: promoteRow.implicitWidth
+                        radius: 7
+                        color: Theme.withA(peekWin.activeSpaceAccent,
+                            promoteMouse.pressed ? 0.34 : (promoteMouse.containsMouse ? 0.26 : 0.18))
+                        border.width: 1
+                        border.color: Theme.withA(peekWin.activeSpaceAccent, 0.50)
+
+                        Row {
+                            id: promoteRow
+                            anchors.top: parent.top
+                            anchors.bottom: parent.bottom
+
+                            Item {
+                                id: promoteMainAction
+                                objectName: "peekPromoteAction"
+                                width: promoteContent.implicitWidth + 16
+                                height: parent.height
+
+                                Row {
+                                    id: promoteContent
+                                    anchors.centerIn: parent
+                                    spacing: 6
+
+                                    Rectangle {
+                                        width: 7
+                                        height: 7
+                                        radius: 3.5
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: peekWin.activeSpaceAccent
+                                    }
+
+                                    Text {
+                                        id: promoteLabel
+                                        objectName: "peekPromoteLabel"
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: qsTr("Open in %1").arg(peekWin.activeSpaceName)
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: 11
+                                        font.weight: Theme.fontWeightSemiBold
+                                        font.hintingPreference: Font.PreferNoHinting
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: promoteMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: peekWin.promoteToSpace(peekWin.activeSpaceId)
+                                }
+                            }
+
+                            // Divider + Space picker chevron when > 1 Space exists
+                            Rectangle {
+                                visible: peekWorkspacesModel.count > 1
+                                width: 1
+                                height: 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                color: Theme.withA(peekWin.activeSpaceAccent, 0.35)
+                            }
+
+                            Item {
+                                id: spacePickerBtn
+                                objectName: "peekSpacePickerButton"
+                                visible: peekWorkspacesModel.count > 1
+                                width: 22
+                                height: parent.height
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 1
+                                    radius: 6
+                                    color: pickerBtnMouse.containsMouse || peekWin.spacePickerOpen
+                                        ? Theme.withA(peekWin.activeSpaceAccent, 0.26)
+                                        : "transparent"
+                                }
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "\u25BE"
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: 11
+                                    font.hintingPreference: Font.PreferNoHinting
+                                }
+
+                                MouseArea {
+                                    id: pickerBtnMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: peekWin.spacePickerOpen = !peekWin.spacePickerOpen
+                                }
+                            }
+                        }
+                    }
+
+                    // Close (x) button
+                    IconButton {
+                        id: closeBtn
+                        objectName: "peekCloseButton"
+                        implicitWidth: 28
+                        implicitHeight: 28
+                        buttonRadius: 7
+                        glyph: "\u00D7"
+                        glyphSize: 15
+                        hoverFillColor: Qt.rgba(0.95, 0.35, 0.35, 0.24)
+                        pressedFillColor: Qt.rgba(0.95, 0.35, 0.35, 0.38)
+                        onClicked: peekWin.dismissPeek()
+                    }
+                }
+            }
+        }
+
+        // ---- Inset Zero-Copy Live Web Canvas (6 px inset, 10 px corner radius) ----
+        Item {
+            id: peekCanvasContainer
+            objectName: "peekCanvasContainer"
+            anchors.top: topBar.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: 6
+            anchors.rightMargin: 6
+            anchors.bottomMargin: 6
+            z: 10
+
+            Rectangle {
+                anchors.fill: parent
+                radius: 10
+                color: Theme.canvasBackdrop
+            }
+
+            Loader {
+                id: webViewLoader
+                objectName: "peekWebViewLoader"
+                anchors.fill: parent
+                active: peekWin.peekActive
+                sourceComponent: peekWebViewComponent
+            }
+
+            Component {
+                id: peekWebViewComponent
+                RavelWebViewItem {
+                    id: peekWebView
+                    objectName: "peekWebView"
+                    anchors.fill: parent
+                    initialUrl: peekWin.targetUrl
+                    skipInitialStartPage: peekWin.targetUrl.length > 0
+                    edgeFillColor: Theme.canvasBackdrop
+                    cornerRadius: 10
+                    workspaceProfileKey: peekWin.tabManager
+                        ? peekWin.tabManager.profileKeyForWorkspace(peekWin.tabManager.activeWorkspaceId)
+                        : "space-default"
+                    overlayCovered: peekWin.spacePickerOpen && usesWaylandSubsurface
+                }
+            }
+
+            // Thin LoadingLine at top edge of the Peek web canvas
+            LoadingLine {
+                id: peekLoadingLine
+                objectName: "peekLoadingLine"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: 10
+                anchors.rightMargin: 10
+                z: 15
+                isLoading: peekWin.isLoading
+                loadProgress: peekWin.loadProgress
+            }
+
+            // Link hover preview pill at bottom-left of Peek web canvas
+            Rectangle {
+                id: peekHoverPill
+                objectName: "peekHoverPreviewPill"
+                anchors.left: parent.left
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: Theme.spaceSm
+                anchors.bottomMargin: Theme.spaceSm
+                z: 18
+                height: Theme.rowHeight - Theme.spaceXs
+                width: Math.min(peekHoverText.implicitWidth + Theme.spaceMd, Math.max(24, parent.width - Theme.spaceMd))
+                radius: Theme.radiusSm
+                color: Theme.popover
+                border.width: Theme.borderWidth
+                border.color: Theme.popoverStroke
+                visible: peekWin.hoveredUrl.length > 0 && peekWin.presentationMode !== "wayland-dmabuf"
+
+                Text {
+                    id: peekHoverText
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Theme.spaceSm
+                    anchors.rightMargin: Theme.spaceSm
+                    text: peekWin.hoveredUrl
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    font.hintingPreference: Font.PreferNoHinting
+                    elide: Text.ElideMiddle
+                }
+            }
+
+            // Crisp non-interactive canvas framing rim
+            Rectangle {
+                anchors.fill: parent
+                z: 20
+                radius: 10
+                color: "transparent"
+                border.width: Theme.borderWidth
+                border.color: Theme.canvasRim
+                enabled: false
+            }
+        }
+
+        // ---- In-Window Space Picker Popover (shown when > 1 Space and chevron clicked) ----
+        MouseArea {
+            visible: peekWin.spacePickerOpen
+            anchors.fill: parent
+            z: 135
+            onClicked: peekWin.spacePickerOpen = false
+        }
+
+        Rectangle {
+            id: spacePickerPopover
+            objectName: "peekSpacePickerPopover"
+            visible: peekWin.spacePickerOpen
+            z: 140
+            anchors.top: topBar.bottom
+            anchors.right: parent.right
+            anchors.topMargin: 2
+            anchors.rightMargin: 40
+            width: 210
+            height: spacePickerCol.implicitHeight + 12
+            radius: 10
+            color: Theme.popover
+            border.width: Theme.borderWidth
+            border.color: Theme.popoverStroke
+
+            Column {
+                id: spacePickerCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 6
+                spacing: 2
+
+                Text {
+                    width: parent.width
+                    leftPadding: 8
+                    topPadding: 2
+                    bottomPadding: 4
+                    text: qsTr("Open in Space")
+                    color: Theme.textTertiary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: 10
+                    font.weight: Theme.fontWeightSemiBold
+                    font.hintingPreference: Font.PreferNoHinting
+                }
+
+                Repeater {
+                    model: peekWorkspacesModel
+
+                    delegate: Rectangle {
+                        id: spaceChoiceRow
+                        objectName: "peekSpaceChoice_" + workspaceId
+                        required property string workspaceId
+                        required property string name
+                        required property color accent
+                        required property bool isActive
+
+                        width: spacePickerCol.width
+                        height: 28
+                        radius: 6
+                        color: choiceMouse.containsMouse ? Theme.fillHover : "transparent"
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            spacing: 8
+
+                            Rectangle {
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: spaceChoiceRow.accent
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: spaceChoiceRow.name
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 12
+                                font.weight: spaceChoiceRow.isActive ? Theme.fontWeightSemiBold : Theme.fontWeightRegular
+                                font.hintingPreference: Font.PreferNoHinting
+                                elide: Text.ElideRight
+                            }
+
+                            Text {
+                                visible: spaceChoiceRow.isActive
+                                text: "\u2713"
+                                color: spaceChoiceRow.accent
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                font.weight: Theme.fontWeightSemiBold
+                                font.hintingPreference: Font.PreferNoHinting
+                            }
+                        }
+
+                        MouseArea {
+                            id: choiceMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                peekWin.spacePickerOpen = false
+                                peekWin.promoteToSpace(spaceChoiceRow.workspaceId)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Subtle outer glass rim (non-interactive)
+        Rectangle {
+            anchors.fill: parent
+            z: 120
+            radius: 14
+            color: "transparent"
+            border.width: 1
+            border.color: Theme.dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.14)
+            enabled: false
+        }
+
+        // ---- Frameless Wayland edge & corner resize handles ----
+        MouseArea {
+            anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
+            anchors.leftMargin: 12; anchors.rightMargin: 12; height: 5; z: 130
+            cursorShape: Qt.SizeVerCursor
+            onPressed: peekWin.startSystemResize(Qt.TopEdge)
+        }
+        MouseArea {
+            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
+            anchors.leftMargin: 12; anchors.rightMargin: 12; height: 5; z: 130
+            cursorShape: Qt.SizeVerCursor
+            onPressed: peekWin.startSystemResize(Qt.BottomEdge)
+        }
+        MouseArea {
+            anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left
+            anchors.topMargin: 12; anchors.bottomMargin: 12; width: 5; z: 130
+            cursorShape: Qt.SizeHorCursor
+            onPressed: peekWin.startSystemResize(Qt.LeftEdge)
+        }
+        MouseArea {
+            anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right
+            anchors.topMargin: 12; anchors.bottomMargin: 12; width: 5; z: 130
+            cursorShape: Qt.SizeHorCursor
+            onPressed: peekWin.startSystemResize(Qt.RightEdge)
+        }
+        MouseArea {
+            anchors.left: parent.left; anchors.top: parent.top; width: 12; height: 12; z: 131
+            cursorShape: Qt.SizeFDiagCursor
+            onPressed: peekWin.startSystemResize(Qt.TopEdge | Qt.LeftEdge)
+        }
+        MouseArea {
+            anchors.right: parent.right; anchors.top: parent.top; width: 12; height: 12; z: 131
+            cursorShape: Qt.SizeBDiagCursor
+            onPressed: peekWin.startSystemResize(Qt.TopEdge | Qt.RightEdge)
+        }
+        MouseArea {
+            anchors.left: parent.left; anchors.bottom: parent.bottom; width: 12; height: 12; z: 131
+            cursorShape: Qt.SizeBDiagCursor
+            onPressed: peekWin.startSystemResize(Qt.BottomEdge | Qt.LeftEdge)
+        }
+        MouseArea {
+            anchors.right: parent.right; anchors.bottom: parent.bottom; width: 12; height: 12; z: 131
+            cursorShape: Qt.SizeFDiagCursor
+            onPressed: peekWin.startSystemResize(Qt.BottomEdge | Qt.RightEdge)
+        }
+    }
+}

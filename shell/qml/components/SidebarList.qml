@@ -544,6 +544,7 @@ Item {
         var isLoadedRow = true
         var isStackedRow = Boolean(isStack)
         var currentGroupId = ""
+        var rowUrl = ""
         if (idx >= 0) {
             var modelIdx = listModel.index(idx, 0)
             isPinned = Boolean(listModel.data(modelIdx, SidebarListModel.IsPinnedRole))
@@ -551,11 +552,14 @@ Item {
             isLoadedRow = Boolean(listModel.data(modelIdx, SidebarListModel.IsLoadedRole))
             isStackedRow = isStackedRow || Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
             currentGroupId = String(listModel.data(modelIdx, SidebarListModel.GroupIdRole) || "")
+            rowUrl = String(listModel.data(modelIdx, SidebarListModel.UrlRole) || "")
         }
 
         var items = []
         if (!isStackedRow) {
             items.push({ id: "split-new", label: qsTr("Split View with new tab"), shortcut: "Ctrl+Alt+S" })
+            if (RavelConfig.peekEnabled)
+                items.push({ id: "open-in-peek", label: qsTr("Open in Peek Window") })
             items.push({ separator: true })
         }
         items.push({ id: "essential", label: qsTr("Add to Essentials") })
@@ -596,6 +600,7 @@ Item {
         tabContextMenu.targetTabId = tabId
         tabContextMenu.targetPinned = isPinned
         tabContextMenu.targetStackId = ""
+        tabContextMenu.targetUrl = rowUrl
         tabContextMenu.targetAnchor = anchorItem
         tabContextMenu.menuItems = items
         tabContextMenu.openAt(anchorItem, localX, localY)
@@ -1324,6 +1329,7 @@ Item {
         property int targetTabId: -1
         property bool targetPinned: false
         property string targetStackId: ""
+        property string targetUrl: ""
         property Item targetAnchor: null
 
         onMenuItemTriggered: function(actionId) {
@@ -1349,6 +1355,8 @@ Item {
                 return
             if (actionId === "split-new") {
                 sidebarList.tabManager.createSplitWithNewTab(targetTabId)
+            } else if (actionId === "open-in-peek") {
+                sidebarList.tabManager.requestOpenInPeek(targetUrl, targetUrl.length === 0)
             } else if (actionId === "essential") {
                 sidebarList.tabManager.setTabEssential(targetTabId, true)
             } else if (actionId === "pin") {

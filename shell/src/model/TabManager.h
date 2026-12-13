@@ -234,6 +234,12 @@ public:
         bool activate = true,
         int insertIndex = -1,
         bool skipStartPage = false);
+    Q_INVOKABLE int createTabInWorkspace(
+        QString const& workspaceId,
+        QString const& url = QString(),
+        bool activate = true);
+    Q_INVOKABLE bool copyTextToClipboard(QString const& text) const;
+    Q_INVOKABLE void requestOpenInPeek(QString const& url = QString(), bool focusUrl = false);
     Q_INVOKABLE int openUrlFromSource(
         QString const& url,
         bool activate,
@@ -414,6 +420,7 @@ signals:
     void tabUnloaded(int tabId);
     void tabWebViewAttached(int tabId, Ravel::RavelWebViewItem* view);
     void tabSpawnedInBackground(int tabId);
+    void openInPeekRequested(QString const& url, bool focusUrl);
 
 private:
     struct CreateTabOptions {

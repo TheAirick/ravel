@@ -6,6 +6,8 @@ Window {
     id: root
 
     property string initialUrl: ""
+    property bool startInPeekMode: false
+    property string initialPeekUrl: ""
     property bool sessionPersistenceEnabled: false
     property bool resetSession: false
 
@@ -52,7 +54,7 @@ Window {
     height: Theme.windowDefaultHeight
     minimumWidth: Theme.windowMinWidth
     minimumHeight: Theme.windowMinHeight
-    visible: true
+    visible: !(startInPeekMode && RavelConfig.peekEnabled)
     flags: Qt.Window | Qt.FramelessWindowHint
     color: isZeroChrome ? Theme.canvasBackdrop : "transparent"
     title: tabManager.activeTitle.length > 0 ? (tabManager.activeTitle + " — Ravel") : qsTr("Ravel")
@@ -82,6 +84,29 @@ Window {
             tabManager.exitActiveHtmlFullscreen()
         if (chromeHost && chromeHost.focusUrlBarAndReveal)
             chromeHost.focusUrlBarAndReveal()
+    }
+
+    function openPeekWindow(url, focusUrl) {
+        if (!RavelConfig.peekEnabled) {
+            if (url && url.length > 0)
+                openExternalUrlInMainWindow(url)
+            return
+        }
+        peekWindow.openPeek(url || "", Boolean(focusUrl))
+    }
+
+    function dismissPeekWindow() {
+        peekWindow.dismissPeek()
+    }
+
+    function openExternalUrlInMainWindow(url) {
+        peekWindow.standaloneMode = false
+        if (!root.visible)
+            root.visible = true
+        if (url && url.trim().length > 0)
+            tabManager.createTab(url.trim(), true)
+        root.raise()
+        root.requestActivate()
     }
 
     function restoreWindowVisibility(targetVis) {
@@ -273,6 +298,9 @@ Window {
     TabManager {
         id: tabManager
         objectName: "tabManager"
+        onOpenInPeekRequested: function(url, focusUrl) {
+            root.openPeekWindow(url, focusUrl)
+        }
     }
 
     MediaController {
@@ -294,6 +322,12 @@ Window {
     PipGeometryStore {
         id: pipGeometryStore
         objectName: "pipGeometryStore"
+        persistenceEnabled: root.sessionPersistenceEnabled
+    }
+
+    PeekGeometryStore {
+        id: peekGeometryStore
+        objectName: "peekGeometryStore"
         persistenceEnabled: root.sessionPersistenceEnabled
     }
 
@@ -319,19 +353,32 @@ Window {
         mainWindowClosing: root.mainWindowClosing
     }
 
+    PeekWindow {
+        id: peekWindow
+        tabManager: tabManager
+        geometryStore: peekGeometryStore
+        mainWindow: root
+        mainWindowClosing: root.mainWindowClosing
+        standaloneMode: root.startInPeekMode
+    }
+
     onClosing: function(close) {
         root.mainWindowClosing = true
         mediaController.exitPip(false)
+        peekWindow.teardownWebView()
         if (root.sessionPersistenceEnabled) {
             pipGeometryStore.saveNow()
+            peekGeometryStore.saveNow()
             sitePrefsStore.saveNow()
         }
         pipWindow.close()
+        peekWindow.close()
         close.accepted = true
     }
 
     Component.onDestruction: {
         mediaController.exitPip(false)
+        peekWindow.teardownWebView()
     }
 
     // Bind Theme.workspaceAccent dynamically so switching Spaces smoothly cross-fades glass tint,
@@ -345,22 +392,30 @@ Window {
     Component.onCompleted: {
         if (root.sessionPersistenceEnabled) {
             pipGeometryStore.load()
+            peekGeometryStore.load()
             sitePrefsStore.load()
         }
         tabManager.bindToWebApplication()
         var restored = false
+        var startPeek = root.startInPeekMode && RavelConfig.peekEnabled
         if (root.sessionPersistenceEnabled && !root.resetSession)
-            restored = tabManager.loadSession(root.initialUrl.length > 0)
-        if (restored) {
-            if (root.initialUrl.length > 0)
+            restored = tabManager.loadSession(startPeek || root.initialUrl.length > 0)
+        if (!startPeek) {
+            if (restored) {
+                if (root.initialUrl.length > 0)
+                    tabManager.createTab(root.initialUrl, true)
+            } else {
                 tabManager.createTab(root.initialUrl, true)
-        } else {
-            tabManager.createTab(root.initialUrl, true)
+            }
         }
         if (root.sessionPersistenceEnabled) {
             tabManager.setAutoSaveEnabled(true)
             if (root.resetSession)
                 tabManager.saveSessionNow()
+        }
+        if (startPeek) {
+            peekWindow.standaloneMode = true
+            peekWindow.openPeek(root.initialPeekUrl, root.initialPeekUrl.length === 0)
         }
         if (Chrome.lastError.length > 0)
             chromeToast.showMessage(Chrome.lastError)

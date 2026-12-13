@@ -204,6 +204,7 @@ foreach(_comp
     LoadingLine.qml
     MiniMediaPlayer.qml
     NewTabRow.qml
+    PeekWindow.qml
     PipWindow.qml
     PopoverCard.qml
     SectionDivider.qml
@@ -255,6 +256,8 @@ qt_add_executable(ravel-shell
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/ipc/ShellHandoff.h
+    src/ipc/ShellHandoff.cpp
 )
 
 qt_add_qml_module(ravel-shell
@@ -277,6 +280,8 @@ qt_add_qml_module(ravel-shell
         src/media/PipGeometryStore.cpp
         src/model/EssentialsModel.h
         src/model/EssentialsModel.cpp
+        src/model/PeekGeometryStore.h
+        src/model/PeekGeometryStore.cpp
         src/model/SessionStore.h
         src/model/SessionStore.cpp
         src/model/SidebarListModel.h
@@ -306,6 +311,7 @@ qt_add_qml_module(ravel-shell
         qml/components/LoadingLine.qml
         qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
+        qml/components/PeekWindow.qml
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
         qml/components/SectionDivider.qml
@@ -331,6 +337,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
@@ -434,6 +441,8 @@ add_executable(ravel-presentation-tests
     src/engine/WaylandPageSurface.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
+    src/ipc/ShellHandoff.h
+    src/ipc/ShellHandoff.cpp
     src/media/MediaController.h
     src/media/MediaController.cpp
     src/media/MprisService.h
@@ -442,6 +451,8 @@ add_executable(ravel-presentation-tests
     src/media/PipGeometryStore.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
+    src/model/PeekGeometryStore.h
+    src/model/PeekGeometryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
     src/model/SidebarListModel.h
@@ -462,6 +473,7 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
@@ -544,6 +556,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/WaylandPageSurface.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
+    src/ipc/ShellHandoff.h
+    src/ipc/ShellHandoff.cpp
     src/media/MediaController.h
     src/media/MediaController.cpp
     src/media/MprisService.h
@@ -552,6 +566,8 @@ add_executable(ravel-tabmodel-tests
     src/media/PipGeometryStore.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
+    src/model/PeekGeometryStore.h
+    src/model/PeekGeometryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
     src/model/SidebarListModel.h
@@ -572,6 +588,7 @@ target_include_directories(ravel-tabmodel-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
