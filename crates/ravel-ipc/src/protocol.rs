@@ -116,6 +116,9 @@ pub enum Command {
     Snapshot(SnapshotRequest),
     ListTabs,
     CloseTab(CloseTabRequest),
+    PaletteList(PaletteListRequest),
+    PaletteExec(PaletteExecRequest),
+    PaletteLaunchers,
 }
 
 /// Parameters for opening a URL in a workspace/tab.
@@ -167,6 +170,94 @@ pub struct SnapshotRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloseTabRequest {
     pub tab_id: String,
+}
+
+fn default_palette_kind() -> String {
+    "all".to_owned()
+}
+
+fn default_palette_limit() -> usize {
+    40
+}
+
+/// Kind of searchable item returned by the Palette Provider API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaletteItemKind {
+    Tab,
+    Space,
+    Archive,
+    Action,
+}
+
+impl PaletteItemKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Tab => "tab",
+            Self::Space => "space",
+            Self::Archive => "archive",
+            Self::Action => "action",
+        }
+    }
+}
+
+/// Single searchable tab, Space, archived tab, or action item returned by `palette_list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteItem {
+    pub id: String,
+    pub kind: PaletteItemKind,
+    pub title: String,
+    #[serde(default)]
+    pub subtitle: String,
+    #[serde(default)]
+    pub workspace: String,
+    #[serde(default)]
+    pub workspace_accent: String,
+    #[serde(default)]
+    pub favicon: String,
+    #[serde(default)]
+    pub shortcut: String,
+    #[serde(default)]
+    pub badges: Vec<String>,
+    #[serde(default)]
+    pub score: i32,
+}
+
+/// Installed external Linux launcher discovered on `$PATH`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DetectedLauncher {
+    pub id: String,
+    pub name: String,
+    pub program: String,
+    pub command_snippet: String,
+}
+
+/// Parameters for querying searchable palette items (`palette_list`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteListRequest {
+    #[serde(default)]
+    pub query: String,
+    #[serde(default = "default_palette_kind")]
+    pub kind: String,
+    #[serde(default = "default_palette_limit")]
+    pub limit: usize,
+}
+
+impl Default for PaletteListRequest {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            kind: default_palette_kind(),
+            limit: default_palette_limit(),
+        }
+    }
+}
+
+/// Parameters for executing an allow-listed palette item (`palette_exec`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteExecRequest {
+    pub item_id: String,
 }
 
 /// Outcome body of a [`ResponseEnvelope`].
@@ -243,6 +334,21 @@ pub enum ResponsePayload {
     Closed {
         tab_id: String,
     },
+    PaletteItems {
+        items: Vec<PaletteItem>,
+    },
+    PaletteExecuted {
+        item_id: String,
+        ok: bool,
+        action: String,
+        message: String,
+    },
+    PaletteLaunchers {
+        configured_provider: String,
+        effective_provider: String,
+        builtin_active: bool,
+        launchers: Vec<DetectedLauncher>,
+    },
 }
 
 /// Single interactive or structural element in a snapshot returned by `snapshot`.
@@ -268,6 +374,7 @@ pub type SnapshotNode = SnapshotElement;
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     AutomationDisabled,
+    PaletteDisabled,
     InvalidUrl,
     TabNotFound,
     EngineError,
@@ -509,6 +616,21 @@ mod tests {
                     tab_id: "tab_1".to_owned(),
                 }),
             ),
+            RequestEnvelope::new(
+                8,
+                Command::PaletteList(PaletteListRequest {
+                    query: "git".to_owned(),
+                    kind: "all".to_owned(),
+                    limit: 20,
+                }),
+            ),
+            RequestEnvelope::new(
+                9,
+                Command::PaletteExec(PaletteExecRequest {
+                    item_id: "tab:3".to_owned(),
+                }),
+            ),
+            RequestEnvelope::new(10, Command::PaletteLaunchers),
         ];
 
         for req in cases {

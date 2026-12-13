@@ -1,9 +1,11 @@
 use crate::engine::{EngineBridge, EngineError, VisibleProcess};
 use ravel_ipc::{
-    ensure_socket_dir, read_bounded_line, validate_url, verify_socket_file, write_ndjson_frame,
-    Command, ErrorCode, FrameError, OpenRequest, PathError, RavelConfig, ReadFormat, ReadRequest,
-    RequestEnvelope, ResponseEnvelope, ResponsePayload, SnapshotRequest, TabInfo, TabMode,
-    MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
+    discover_launchers, ensure_socket_dir, read_bounded_line, resolve_effective_palette_provider,
+    resolve_palette_socket_path, validate_url, verify_socket_file, write_ndjson_frame, Command,
+    ErrorCode, FrameError, OpenRequest, PaletteExecRequest, PaletteItem, PaletteItemKind,
+    PaletteListRequest, PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
+    ResponseEnvelope, ResponsePayload, SnapshotRequest, TabInfo, TabMode, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION, SOCKET_FILE_MODE,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -150,6 +152,19 @@ impl TabRegistry {
                 entry.title = title.to_owned();
             }
         }
+    }
+
+    fn set_active(&mut self, tab_id: &str) -> bool {
+        if self.tabs.contains_key(tab_id) {
+            self.active_tab_id = Some(tab_id.to_owned());
+            true
+        } else {
+            false
+        }
+    }
+
+    fn active_tab_id(&self) -> Option<&str> {
+        self.active_tab_id.as_deref()
     }
 
     fn close(&mut self, tab_id: &str) -> Option<TabEntry> {
@@ -321,6 +336,9 @@ impl DaemonState {
                 }
                 self.handle_close_tab(req.id, &close.tab_id)
             }
+            Command::PaletteList(list_req) => self.handle_palette_list(req.id, list_req, &cfg),
+            Command::PaletteExec(exec_req) => self.handle_palette_exec(req.id, exec_req, &cfg),
+            Command::PaletteLaunchers => self.handle_palette_launchers(req.id, &cfg),
         }
     }
 
@@ -569,6 +587,252 @@ impl DaemonState {
         }
     }
 
+    fn forward_to_live_palette_socket(&self, req: &RequestEnvelope) -> Option<ResponseEnvelope> {
+        let palette_path = resolve_palette_socket_path().ok()?;
+        if verify_socket_file(&palette_path).is_err() {
+            return None;
+        }
+        let stream = UnixStream::connect(&palette_path).ok()?;
+        let timeout = Duration::from_secs(2);
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let write_stream = stream.try_clone().ok()?;
+        let mut writer = BufWriter::new(write_stream);
+        let mut reader = BufReader::new(stream);
+        write_ndjson_frame(&mut writer, req, MAX_FRAME_BYTES).ok()?;
+        let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES).ok()??;
+        let resp: ResponseEnvelope = serde_json::from_str(&line).ok()?;
+        resp.validate_version().ok()?;
+        Some(resp)
+    }
+
+    fn handle_palette_list(
+        &self,
+        id: u64,
+        req: PaletteListRequest,
+        cfg: &RavelConfig,
+    ) -> ResponseEnvelope {
+        if !cfg.palette.enabled {
+            return ResponseEnvelope::error(
+                id,
+                ErrorCode::PaletteDisabled,
+                "palette provider is disabled in config.toml ([palette] enabled = false)"
+                    .to_owned(),
+            );
+        }
+
+        let normalized_kind = match req.kind.trim().to_ascii_lowercase().as_str() {
+            "" | "all" => "all",
+            "tab" | "tabs" => "tab",
+            "space" | "spaces" => "space",
+            "archive" | "archived" => "archive",
+            "action" | "actions" => "action",
+            other => {
+                return ResponseEnvelope::error(
+                    id,
+                    ErrorCode::InvalidRequest,
+                    format!("invalid palette kind '{other}'"),
+                );
+            }
+        };
+
+        let forward_env = RequestEnvelope::new(id, Command::PaletteList(req.clone()));
+        if let Some(resp) = self.forward_to_live_palette_socket(&forward_env) {
+            return resp;
+        }
+
+        let query_lower = req.query.trim().to_ascii_lowercase();
+        let limit = if req.limit == 0 {
+            40
+        } else {
+            req.limit.min(200)
+        };
+        let mut items = Vec::new();
+
+        if normalized_kind == "all" || normalized_kind == "tab" {
+            let mut reg = self.tabs.lock().expect("tab registry lock poisoned");
+            let active_id = reg.active_tab_id().map(str::to_owned);
+            for tab in reg.list() {
+                let title = if tab.title.trim().is_empty() {
+                    tab.url.clone()
+                } else {
+                    tab.title.clone()
+                };
+                let score = palette_fallback_score(&query_lower, &title, &tab.url, &tab.workspace);
+                if score <= 0 {
+                    continue;
+                }
+                let mut badges = Vec::new();
+                if active_id.as_deref() == Some(tab.tab_id.as_str()) {
+                    badges.push("Active".to_owned());
+                }
+                items.push(PaletteItem {
+                    id: format!("tab:{}", tab.tab_id),
+                    kind: PaletteItemKind::Tab,
+                    title,
+                    subtitle: tab.url,
+                    workspace: tab.workspace,
+                    workspace_accent: "#7AA2F7".to_owned(),
+                    favicon: String::new(),
+                    shortcut: String::new(),
+                    badges,
+                    score: score + 200,
+                });
+            }
+        }
+
+        if normalized_kind == "all" || normalized_kind == "space" {
+            let ws_name = cfg.workspaces.default_workspace.clone();
+            let score = palette_fallback_score(&query_lower, &ws_name, "Space", &ws_name);
+            if score > 0 {
+                items.push(PaletteItem {
+                    id: "space:default".to_owned(),
+                    kind: PaletteItemKind::Space,
+                    title: ws_name.clone(),
+                    subtitle: "Default Space".to_owned(),
+                    workspace: ws_name,
+                    workspace_accent: "#7AA2F7".to_owned(),
+                    favicon: String::new(),
+                    shortcut: String::new(),
+                    badges: vec!["Active".to_owned()],
+                    score: score + 100,
+                });
+            }
+        }
+
+        if normalized_kind == "all" || normalized_kind == "action" {
+            for (slug, title, subtitle, shortcut) in [
+                ("new-tab", "New Tab", "Open a fresh tab", "Ctrl+T"),
+                (
+                    "settings",
+                    "Open Settings",
+                    "Appearance, tabs, shortcuts, and launcher",
+                    "Ctrl+,",
+                ),
+                (
+                    "toggle-sidebar",
+                    "Toggle Sidebar",
+                    "Show or hide the tab sidebar",
+                    cfg.keys.toggle_sidebar.as_str(),
+                ),
+                (
+                    "toggle-theme",
+                    "Switch Theme (Light / Dark / System)",
+                    "Cycle Ravel's color scheme",
+                    "",
+                ),
+                (
+                    "open-peek",
+                    "Open Mini Ravel",
+                    "Open the floating quick-browse window",
+                    "Ctrl+Shift+L",
+                ),
+            ] {
+                let score = palette_fallback_score(&query_lower, title, subtitle, "Action");
+                if score > 0 {
+                    items.push(PaletteItem {
+                        id: format!("action:{slug}"),
+                        kind: PaletteItemKind::Action,
+                        title: title.to_owned(),
+                        subtitle: subtitle.to_owned(),
+                        workspace: String::new(),
+                        workspace_accent: String::new(),
+                        favicon: String::new(),
+                        shortcut: shortcut.to_owned(),
+                        badges: Vec::new(),
+                        score,
+                    });
+                }
+            }
+        }
+
+        items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.title.cmp(&b.title)));
+        items.truncate(limit);
+
+        ResponseEnvelope::ok(id, ResponsePayload::PaletteItems { items })
+    }
+
+    fn handle_palette_exec(
+        &self,
+        id: u64,
+        req: PaletteExecRequest,
+        cfg: &RavelConfig,
+    ) -> ResponseEnvelope {
+        if !cfg.palette.enabled {
+            return ResponseEnvelope::error(
+                id,
+                ErrorCode::PaletteDisabled,
+                "palette provider is disabled in config.toml ([palette] enabled = false)"
+                    .to_owned(),
+            );
+        }
+
+        let item_id = req.item_id.trim();
+        if item_id.is_empty()
+            || item_id.len() > 128
+            || req.item_id.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return ResponseEnvelope::error(
+                id,
+                ErrorCode::InvalidRequest,
+                "invalid palette item_id".to_owned(),
+            );
+        }
+
+        let forward_env = RequestEnvelope::new(id, Command::PaletteExec(req.clone()));
+        if let Some(resp) = self.forward_to_live_palette_socket(&forward_env) {
+            return resp;
+        }
+
+        if let Some(tab_key) = item_id.strip_prefix("tab:") {
+            let mut reg = self.tabs.lock().expect("tab registry lock poisoned");
+            if reg.set_active(tab_key) {
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::PaletteExecuted {
+                        item_id: item_id.to_owned(),
+                        ok: true,
+                        action: "activate_tab".to_owned(),
+                        message: format!("Activated daemon-tracked tab {tab_key}"),
+                    },
+                );
+            }
+            return ResponseEnvelope::error(
+                id,
+                ErrorCode::TabNotFound,
+                format!(
+                    "no tracked tab '{tab_key}' (and ravel-shell palette socket is not running)"
+                ),
+            );
+        }
+
+        ResponseEnvelope::error(
+            id,
+            ErrorCode::InvalidRequest,
+            format!("cannot execute '{item_id}' while ravel-shell is not running"),
+        )
+    }
+
+    fn handle_palette_launchers(&self, id: u64, cfg: &RavelConfig) -> ResponseEnvelope {
+        let forward_env = RequestEnvelope::new(id, Command::PaletteLaunchers);
+        if let Some(resp) = self.forward_to_live_palette_socket(&forward_env) {
+            return resp;
+        }
+
+        let launchers = discover_launchers();
+        let (effective_provider, builtin_active) =
+            resolve_effective_palette_provider(&cfg.palette, &launchers);
+        ResponseEnvelope::ok(
+            id,
+            ResponsePayload::PaletteLaunchers {
+                configured_provider: cfg.palette.provider.as_str().to_owned(),
+                effective_provider,
+                builtin_active,
+                launchers,
+            },
+        )
+    }
+
     fn resolve_url_or_tab(
         &self,
         url: Option<&str>,
@@ -607,6 +871,31 @@ fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {
         Some((byte_idx, _)) => (text[..byte_idx].to_owned(), true),
         None => (text.to_owned(), false),
     }
+}
+
+fn palette_fallback_score(query_lower: &str, title: &str, subtitle: &str, workspace: &str) -> i32 {
+    if query_lower.is_empty() {
+        return 400;
+    }
+    let t = title.to_ascii_lowercase();
+    if t == query_lower {
+        return 1000;
+    }
+    if t.starts_with(query_lower) {
+        return 850;
+    }
+    if t.contains(query_lower) {
+        return 600;
+    }
+    let s = subtitle.to_ascii_lowercase();
+    if s.contains(query_lower) {
+        return 420;
+    }
+    let w = workspace.to_ascii_lowercase();
+    if w.contains(query_lower) {
+        return 320;
+    }
+    0
 }
 
 struct BoundSocket {

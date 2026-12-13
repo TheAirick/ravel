@@ -14,6 +14,8 @@ use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt}
 pub const APP_DIR_NAME: &str = "ravel";
 /// Local Unix domain socket filename.
 pub const SOCKET_FILE_NAME: &str = "socket";
+/// Local Unix domain socket filename for the sub-10ms OS Palette Provider.
+pub const PALETTE_SOCKET_FILE_NAME: &str = "palette.sock";
 /// Primary user configuration filename.
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 /// Required permissions for the local Unix socket parent directory (`rwx------`).
@@ -58,6 +60,32 @@ pub fn resolve_socket_path_from(xdg_runtime_dir: Option<&OsStr>) -> Result<PathB
         return Err(PathError::RelativeRuntimeDir(base));
     }
     Ok(base.join(APP_DIR_NAME).join(SOCKET_FILE_NAME))
+}
+
+/// Resolves the Ravel Palette Provider Unix socket path (`$XDG_RUNTIME_DIR/ravel/palette.sock`,
+/// respecting `RAVEL_PALETTE_SOCKET` override when set).
+pub fn resolve_palette_socket_path() -> Result<PathBuf, PathError> {
+    let palette_env = env::var_os("RAVEL_PALETTE_SOCKET");
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR");
+    resolve_palette_socket_path_from(palette_env.as_deref(), runtime_dir.as_deref())
+}
+
+/// Deterministic helper for resolving the Ravel Palette Provider socket path.
+pub fn resolve_palette_socket_path_from(
+    palette_socket_env: Option<&OsStr>,
+    xdg_runtime_dir: Option<&OsStr>,
+) -> Result<PathBuf, PathError> {
+    if let Some(custom) = non_empty_path(palette_socket_env) {
+        if !custom.is_absolute() {
+            return Err(PathError::InvalidSocketPath(custom));
+        }
+        return Ok(custom);
+    }
+    let base = non_empty_path(xdg_runtime_dir).ok_or(PathError::MissingRuntimeDir)?;
+    if !base.is_absolute() {
+        return Err(PathError::RelativeRuntimeDir(base));
+    }
+    Ok(base.join(APP_DIR_NAME).join(PALETTE_SOCKET_FILE_NAME))
 }
 
 /// Resolves the Ravel config file path (`$XDG_CONFIG_HOME/ravel/config.toml`
@@ -346,5 +374,30 @@ mod tests {
             resolve_config_path_from(None, None),
             Err(PathError::MissingConfigDir)
         ));
+    }
+
+    #[test]
+    fn resolves_palette_socket_path_and_env_override() {
+        let default_path =
+            resolve_palette_socket_path_from(None, Some(OsStr::new("/run/user/1000")))
+                .expect("resolve default palette socket");
+        assert_eq!(
+            default_path,
+            PathBuf::from("/run/user/1000/ravel/palette.sock")
+        );
+
+        let custom = resolve_palette_socket_path_from(
+            Some(OsStr::new("/tmp/custom-palette.sock")),
+            Some(OsStr::new("/run/user/1000")),
+        )
+        .expect("resolve RAVEL_PALETTE_SOCKET override");
+        assert_eq!(custom, PathBuf::from("/tmp/custom-palette.sock"));
+
+        let rel_err = resolve_palette_socket_path_from(
+            Some(OsStr::new("relative/palette.sock")),
+            Some(OsStr::new("/run/user/1000")),
+        )
+        .expect_err("reject relative RAVEL_PALETTE_SOCKET");
+        assert!(matches!(rel_err, PathError::InvalidSocketPath(_)));
     }
 }

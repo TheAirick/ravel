@@ -1,10 +1,13 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use ravel_ipc::{
-    read_bounded_line, resolve_config_path, resolve_socket_path, validate_url, write_ndjson_frame,
-    CloseTabRequest, Command, ConfigError, ErrorCode, FrameError, OpenRequest, PathError,
-    ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
-    ResponsePayload, ResponseResult, SnapshotElement, SnapshotRequest, TabMode, UrlValidationError,
-    MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    discover_launchers, launcher_adapter_snippet, launcher_command_snippet, launcher_display_name,
+    read_bounded_line, resolve_config_path, resolve_effective_palette_provider,
+    resolve_palette_socket_path, resolve_socket_path, supported_launcher_ids, validate_url,
+    write_ndjson_frame, CloseTabRequest, Command, ConfigError, ErrorCode, FrameError, OpenRequest,
+    PaletteExecRequest, PaletteItem, PaletteListRequest, PathError, ProtocolVersionError,
+    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload,
+    ResponseResult, SnapshotElement, SnapshotRequest, TabMode, UrlValidationError, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::io::{self, BufReader, BufWriter, ErrorKind};
@@ -109,6 +112,58 @@ pub enum CliCommand {
         /// Tab ID to close (e.g. `tab_1`).
         tab_id: String,
     },
+
+    /// Query and execute live tabs, Spaces, archived tabs, and actions (<10ms OS Palette Provider).
+    Palette {
+        #[command(subcommand)]
+        command: PaletteCommand,
+    },
+}
+
+/// Subcommands under `ravel palette`.
+#[derive(Debug, Clone, Subcommand, PartialEq, Eq)]
+pub enum PaletteCommand {
+    /// List live tabs, Spaces, archived tabs, and actions.
+    List {
+        /// Optional fuzzy search query.
+        #[arg(long, default_value = "")]
+        query: String,
+
+        /// Filter by item kind (`all`, `tabs`, `spaces`, `actions`, `archive`).
+        #[arg(long, default_value = "all")]
+        kind: String,
+
+        /// Maximum number of items to return (1..=200).
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+
+        /// Emit tab-separated dmenu lines (`<id>\t<kind>  <title> — <subtitle>`).
+        #[arg(long)]
+        dmenu: bool,
+
+        /// Override path to the live palette Unix socket (`$XDG_RUNTIME_DIR/ravel/palette.sock`).
+        #[arg(long, value_name = "PATH")]
+        palette_socket: Option<PathBuf>,
+    },
+
+    /// Execute a chosen palette item by ID (e.g. `tab:3`, `space:default`, `action:settings`).
+    Exec {
+        /// Item ID returned by `ravel palette list`.
+        item_id: String,
+
+        /// Override path to the live palette Unix socket (`$XDG_RUNTIME_DIR/ravel/palette.sock`).
+        #[arg(long, value_name = "PATH")]
+        palette_socket: Option<PathBuf>,
+    },
+
+    /// List detected installed Linux launchers and current `[palette]` provider settings.
+    Launchers,
+
+    /// Print a ready-to-use launcher integration command/snippet.
+    Adapter {
+        /// Supported launcher ID (`runic`, `walker`, `vicinae`, `fuzzel`, `rofi`, `wofi`, `krunner`, `tofi`, `anyrun`).
+        launcher: String,
+    },
 }
 
 /// CLI flag mirror of [`ReadFormat`].
@@ -165,6 +220,14 @@ pub enum CliError {
         "local automation is disabled by default (automation.enabled = false in {config_path}).\nTo opt in, add:\n\n  [automation]\n  enabled = true\n\nto {config_path} and start `raveld` (or run `raveld --enable-automation` for a one-off session)."
     )]
     AutomationDisabled { config_path: PathBuf },
+    #[error(
+        "palette provider is disabled in {config_path} ([palette] enabled = false).\nEnable `Allow Desktop Launcher Search` in Settings -> Shortcuts or set `enabled = true` under `[palette]`."
+    )]
+    PaletteDisabled { config_path: PathBuf },
+    #[error("could not connect to Ravel palette socket at '{socket_path}': Ravel is not running.")]
+    PaletteNotRunning { socket_path: PathBuf },
+    #[error("unknown launcher '{launcher}' (supported: {supported})")]
+    UnknownLauncher { launcher: String, supported: String },
     #[error(
         "could not connect to raveld at '{socket_path}': daemon is not running.\nStart it with `raveld` (or `raveld --enable-automation` for a one-off session)."
     )]
@@ -245,6 +308,19 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
         CliCommand::Close { tab_id } => Command::CloseTab(CloseTabRequest {
             tab_id: tab_id.clone(),
         }),
+        CliCommand::Palette { command } => match command {
+            PaletteCommand::List {
+                query, kind, limit, ..
+            } => Command::PaletteList(PaletteListRequest {
+                query: query.clone(),
+                kind: kind.clone(),
+                limit: *limit,
+            }),
+            PaletteCommand::Exec { item_id, .. } => Command::PaletteExec(PaletteExecRequest {
+                item_id: item_id.clone(),
+            }),
+            PaletteCommand::Launchers | PaletteCommand::Adapter { .. } => Command::PaletteLaunchers,
+        },
     };
 
     Ok(RequestEnvelope::new(1, ipc_command))
@@ -267,6 +343,16 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
             &loaded.config,
             &loaded.path,
             socket_path_result.ok().as_deref(),
+            args.json,
+        );
+    }
+
+    if let CliCommand::Palette { command } = args.command {
+        return run_palette(
+            command,
+            &loaded.config,
+            &loaded.path,
+            socket_path_result.ok(),
             args.json,
         );
     }
@@ -511,8 +597,255 @@ fn format_payload(payload: &ResponsePayload) -> Result<String, CliError> {
         ResponsePayload::Closed { tab_id } => {
             Ok(format!("closed {}", sanitize_terminal_single_line(tab_id)))
         }
+        ResponsePayload::PaletteItems { items } => Ok(format_palette_items_plain(items)),
+        ResponsePayload::PaletteExecuted { message, .. } => {
+            Ok(sanitize_terminal_single_line(message))
+        }
+        ResponsePayload::PaletteLaunchers {
+            configured_provider,
+            effective_provider,
+            builtin_active,
+            launchers,
+        } => {
+            let mut lines = vec![
+                format!(
+                    "configured_provider: {}",
+                    sanitize_terminal_single_line(configured_provider)
+                ),
+                format!(
+                    "effective_provider: {}",
+                    sanitize_terminal_single_line(effective_provider)
+                ),
+                format!("builtin_palette_active: {builtin_active}"),
+            ];
+            if launchers.is_empty() {
+                lines.push("detected_launchers: (none found on PATH)".to_owned());
+            } else {
+                lines.push("detected_launchers:".to_owned());
+                for l in launchers {
+                    lines.push(format!(
+                        "  {}  {}  ({})",
+                        sanitize_terminal_single_line(&l.id),
+                        sanitize_terminal_single_line(&l.name),
+                        sanitize_terminal_single_line(&l.program),
+                    ));
+                }
+            }
+            Ok(lines.join("\n"))
+        }
         _ => Err(CliError::UnexpectedPayload),
     }
+}
+
+#[derive(Debug, Serialize)]
+struct AdapterReport {
+    launcher: String,
+    name: String,
+    command_snippet: String,
+    adapter: String,
+}
+
+fn run_palette(
+    command: PaletteCommand,
+    config: &RavelConfig,
+    config_path: &Path,
+    daemon_socket_path: Option<PathBuf>,
+    json: bool,
+) -> Result<String, CliError> {
+    match command {
+        PaletteCommand::Launchers => {
+            let launchers = discover_launchers();
+            let (effective_provider, builtin_active) =
+                resolve_effective_palette_provider(&config.palette, &launchers);
+            let payload = ResponsePayload::PaletteLaunchers {
+                configured_provider: config.palette.provider.as_str().to_owned(),
+                effective_provider,
+                builtin_active,
+                launchers,
+            };
+            if json {
+                return Ok(serde_json::to_string_pretty(&payload)?);
+            }
+            format_payload(&payload)
+        }
+        PaletteCommand::Adapter { launcher } => {
+            let id = launcher.trim().to_ascii_lowercase();
+            let Some(adapter) = launcher_adapter_snippet(&id) else {
+                return Err(CliError::UnknownLauncher {
+                    launcher,
+                    supported: supported_launcher_ids().join(", "),
+                });
+            };
+            let name = launcher_display_name(&id).unwrap_or(&id).to_owned();
+            let snippet = launcher_command_snippet(&id).unwrap_or(adapter).to_owned();
+            if json {
+                let report = AdapterReport {
+                    launcher: id,
+                    name,
+                    command_snippet: snippet,
+                    adapter: adapter.to_owned(),
+                };
+                return Ok(serde_json::to_string_pretty(&report)?);
+            }
+            Ok(adapter.to_owned())
+        }
+        PaletteCommand::List {
+            query,
+            kind,
+            limit,
+            dmenu,
+            palette_socket,
+        } => {
+            if !config.palette.enabled {
+                return Err(CliError::PaletteDisabled {
+                    config_path: config_path.to_path_buf(),
+                });
+            }
+            let envelope = RequestEnvelope::new(
+                1,
+                Command::PaletteList(PaletteListRequest { query, kind, limit }),
+            );
+            let response = send_palette_request(
+                palette_socket.as_deref(),
+                daemon_socket_path.as_deref(),
+                &envelope,
+            )?;
+            let payload = unwrap_response(response)?;
+            if json {
+                return Ok(serde_json::to_string_pretty(&payload)?);
+            }
+            if dmenu {
+                if let ResponsePayload::PaletteItems { ref items } = payload {
+                    return Ok(format_palette_items_dmenu(items));
+                }
+                return Err(CliError::UnexpectedPayload);
+            }
+            format_payload(&payload)
+        }
+        PaletteCommand::Exec {
+            item_id,
+            palette_socket,
+        } => {
+            if !config.palette.enabled {
+                return Err(CliError::PaletteDisabled {
+                    config_path: config_path.to_path_buf(),
+                });
+            }
+            let envelope =
+                RequestEnvelope::new(1, Command::PaletteExec(PaletteExecRequest { item_id }));
+            let response = send_palette_request(
+                palette_socket.as_deref(),
+                daemon_socket_path.as_deref(),
+                &envelope,
+            )?;
+            let payload = unwrap_response(response)?;
+            if json {
+                return Ok(serde_json::to_string_pretty(&payload)?);
+            }
+            format_payload(&payload)
+        }
+    }
+}
+
+fn send_palette_request(
+    explicit_palette_socket: Option<&Path>,
+    daemon_socket_path: Option<&Path>,
+    envelope: &RequestEnvelope,
+) -> Result<ResponseEnvelope, CliError> {
+    let palette_path_res = match explicit_palette_socket {
+        Some(custom) => Ok(custom.to_path_buf()),
+        None => resolve_palette_socket_path(),
+    };
+
+    if let Ok(ref palette_path) = palette_path_res {
+        match send_request_raw(palette_path, envelope) {
+            Ok(resp) => return Ok(resp),
+            Err(CliError::SocketConnect { source, .. })
+                if matches!(
+                    source.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                // Fall back to raveld socket when live palette.sock is unavailable.
+                if explicit_palette_socket.is_none() {
+                    if let Some(daemon_path) = daemon_socket_path {
+                        if let Ok(resp) = send_request_raw(daemon_path, envelope) {
+                            return Ok(resp);
+                        }
+                    }
+                }
+                return Err(CliError::PaletteNotRunning {
+                    socket_path: palette_path.clone(),
+                });
+            }
+            Err(other) => return Err(other),
+        }
+    }
+
+    if let Some(daemon_path) = daemon_socket_path {
+        match send_request_raw(daemon_path, envelope) {
+            Ok(resp) => return Ok(resp),
+            Err(CliError::SocketConnect { source, .. })
+                if matches!(
+                    source.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) =>
+            {
+                return Err(CliError::PaletteNotRunning {
+                    socket_path: daemon_path.to_path_buf(),
+                });
+            }
+            Err(other) => return Err(other),
+        }
+    }
+
+    Err(CliError::Path(palette_path_res.unwrap_err()))
+}
+
+/// Formats palette items as tab-separated dmenu lines (`<id>\t<kind>  <title> — <subtitle>`),
+/// sanitizing all untrusted fields against tabs, newlines, and ANSI escape sequences.
+#[must_use]
+pub fn format_palette_items_dmenu(items: &[PaletteItem]) -> String {
+    items
+        .iter()
+        .map(|item| {
+            let safe_id = sanitize_terminal_single_line(&item.id);
+            let safe_title = sanitize_terminal_single_line(&item.title);
+            let safe_sub = sanitize_terminal_single_line(&item.subtitle);
+            if safe_sub.is_empty() {
+                format!("{safe_id}\t{}  {safe_title}", item.kind.as_str())
+            } else {
+                format!(
+                    "{safe_id}\t{}  {safe_title} \u{2014} {safe_sub}",
+                    item.kind.as_str()
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn format_palette_items_plain(items: &[PaletteItem]) -> String {
+    if items.is_empty() {
+        return "(no matching palette items)".to_owned();
+    }
+    items
+        .iter()
+        .map(|item| {
+            let safe_id = sanitize_terminal_single_line(&item.id);
+            let safe_title = sanitize_terminal_single_line(&item.title);
+            let safe_sub = sanitize_terminal_single_line(&item.subtitle);
+            if safe_sub.is_empty() {
+                format!("{safe_id}  [{}]  {safe_title}", item.kind.as_str())
+            } else {
+                format!(
+                    "{safe_id}  [{}]  {safe_title} \u{2014} {safe_sub}",
+                    item.kind.as_str()
+                )
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Sanitizes untrusted page text for safe multiline terminal output by stripping
@@ -856,5 +1189,188 @@ mod tests {
         assert!(!opened_out
             .chars()
             .any(|c| c <= '\u{001F}' || ('\u{007F}'..='\u{009F}').contains(&c)));
+    }
+
+    #[test]
+    fn palette_launchers_and_adapter_work_offline() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_cfg = dir.path().join("config.toml");
+
+        let launchers_json = run(CliArgs {
+            config: Some(missing_cfg.clone()),
+            socket: None,
+            json: true,
+            command: CliCommand::Palette {
+                command: PaletteCommand::Launchers,
+            },
+        })
+        .expect("palette launchers should succeed without running daemon");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&launchers_json).expect("valid launchers json");
+        assert_eq!(parsed["type"], "palette_launchers");
+        assert_eq!(parsed["configured_provider"], "builtin");
+        assert_eq!(parsed["builtin_active"], true);
+
+        for launcher in [
+            "runic", "walker", "vicinae", "fuzzel", "rofi", "wofi", "krunner", "tofi", "anyrun",
+        ] {
+            let snippet = run(CliArgs {
+                config: Some(missing_cfg.clone()),
+                socket: None,
+                json: false,
+                command: CliCommand::Palette {
+                    command: PaletteCommand::Adapter {
+                        launcher: launcher.to_owned(),
+                    },
+                },
+            })
+            .unwrap_or_else(|e| panic!("adapter for {launcher} failed: {e}"));
+            assert!(
+                snippet.contains("ravel palette"),
+                "adapter snippet for {launcher} must invoke ravel palette"
+            );
+        }
+
+        let err = run(CliArgs {
+            config: Some(missing_cfg),
+            socket: None,
+            json: false,
+            command: CliCommand::Palette {
+                command: PaletteCommand::Adapter {
+                    launcher: "bogus".to_owned(),
+                },
+            },
+        })
+        .expect_err("unknown launcher must error");
+        assert!(matches!(err, CliError::UnknownLauncher { .. }));
+    }
+
+    #[test]
+    fn palette_list_and_exec_work_directly_over_palette_socket() {
+        use ravel_ipc::PaletteItemKind;
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let sock_path = dir.path().join("palette.sock");
+
+        let listener = UnixListener::bind(&sock_path).expect("bind mock palette.sock");
+        let server_thread = thread::spawn(move || {
+            for _ in 0..3 {
+                let (stream, _) = listener.accept().expect("accept client");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut writer = BufWriter::new(stream);
+                let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
+                    .expect("read line")
+                    .expect("non-empty");
+                let req: RequestEnvelope = serde_json::from_str(&line).expect("parse req");
+                let resp = match req.command {
+                    Command::PaletteList(_) => ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::PaletteItems {
+                            items: vec![
+                                PaletteItem {
+                                    id: "tab:3".to_owned(),
+                                    kind: PaletteItemKind::Tab,
+                                    title: "\x1b[31mGitHub\x1b[0m\tRepo".to_owned(),
+                                    subtitle: "github.com".to_owned(),
+                                    workspace: "Work".to_owned(),
+                                    workspace_accent: "#7AA2F7".to_owned(),
+                                    favicon: String::new(),
+                                    shortcut: String::new(),
+                                    badges: vec!["Active".to_owned()],
+                                    score: 950,
+                                },
+                                PaletteItem {
+                                    id: "action:settings".to_owned(),
+                                    kind: PaletteItemKind::Action,
+                                    title: "Open Settings".to_owned(),
+                                    subtitle: String::new(),
+                                    workspace: String::new(),
+                                    workspace_accent: String::new(),
+                                    favicon: String::new(),
+                                    shortcut: "Ctrl+,".to_owned(),
+                                    badges: vec![],
+                                    score: 500,
+                                },
+                            ],
+                        },
+                    ),
+                    Command::PaletteExec(exec) => ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::PaletteExecuted {
+                            item_id: exec.item_id.clone(),
+                            ok: true,
+                            action: "activate_tab".to_owned(),
+                            message: format!("Switched to {}", exec.item_id),
+                        },
+                    ),
+                    _ => ResponseEnvelope::error(req.id, ErrorCode::InvalidRequest, "unexpected"),
+                };
+                write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write resp");
+            }
+        });
+
+        // 1. --dmenu format sanitizes untrusted title & emits exact `<id>\t<kind>  <title> — <subtitle>`
+        let dmenu_out = run(CliArgs {
+            config: Some(cfg_path.clone()),
+            socket: None,
+            json: false,
+            command: CliCommand::Palette {
+                command: PaletteCommand::List {
+                    query: "git".to_owned(),
+                    kind: "all".to_owned(),
+                    limit: 20,
+                    dmenu: true,
+                    palette_socket: Some(sock_path.clone()),
+                },
+            },
+        })
+        .expect("palette list --dmenu");
+        let dmenu_lines: Vec<&str> = dmenu_out.lines().collect();
+        assert_eq!(dmenu_lines.len(), 2);
+        assert_eq!(
+            dmenu_lines[0],
+            "tab:3\ttab  GitHub Repo \u{2014} github.com"
+        );
+        assert_eq!(dmenu_lines[1], "action:settings\taction  Open Settings");
+
+        // 2. --json format
+        let json_out = run(CliArgs {
+            config: Some(cfg_path.clone()),
+            socket: None,
+            json: true,
+            command: CliCommand::Palette {
+                command: PaletteCommand::List {
+                    query: String::new(),
+                    kind: "all".to_owned(),
+                    limit: 40,
+                    dmenu: false,
+                    palette_socket: Some(sock_path.clone()),
+                },
+            },
+        })
+        .expect("palette list --json");
+        let parsed: serde_json::Value = serde_json::from_str(&json_out).expect("parse json");
+        assert_eq!(parsed["type"], "palette_items");
+        assert_eq!(parsed["items"][0]["id"], "tab:3");
+
+        // 3. palette exec
+        let exec_out = run(CliArgs {
+            config: Some(cfg_path),
+            socket: None,
+            json: false,
+            command: CliCommand::Palette {
+                command: PaletteCommand::Exec {
+                    item_id: "tab:3".to_owned(),
+                    palette_socket: Some(sock_path),
+                },
+            },
+        })
+        .expect("palette exec");
+        assert_eq!(exec_out, "Switched to tab:3");
+
+        server_thread.join().expect("join mock palette server");
     }
 }

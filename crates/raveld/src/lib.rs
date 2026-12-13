@@ -686,4 +686,114 @@ mod tests {
         shutdown.trigger();
         handle.join().expect("join server");
     }
+
+    #[test]
+    fn palette_ipc_works_without_automation_and_respects_palette_enabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket_path = dir.path().join("ravel").join("socket");
+
+        let mut cfg = RavelConfig::default();
+        cfg.automation.enabled = false;
+        cfg.palette.enabled = true;
+
+        let server = DaemonServer::bind_with_config_watch(
+            socket_path.clone(),
+            cfg,
+            None,
+            false,
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind server");
+        let shutdown = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("server run"));
+
+        // Automation commands remain blocked when automation.enabled = false.
+        let open_resp = send_ipc(
+            &socket_path,
+            &RequestEnvelope::new(
+                1,
+                Command::Open(OpenRequest {
+                    url: "https://example.com".to_owned(),
+                    mode: TabMode::Offscreen,
+                    workspace: None,
+                }),
+            ),
+        );
+        assert!(matches!(
+            open_resp.result,
+            ResponseResult::Error {
+                code: ravel_ipc::ErrorCode::AutomationDisabled,
+                ..
+            }
+        ));
+
+        // Palette list & launchers still work when palette.enabled = true!
+        let list_resp = send_ipc(
+            &socket_path,
+            &RequestEnvelope::new(
+                2,
+                Command::PaletteList(ravel_ipc::PaletteListRequest {
+                    query: "settings".to_owned(),
+                    kind: "actions".to_owned(),
+                    limit: 10,
+                }),
+            ),
+        );
+        match list_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::PaletteItems { items },
+            } => {
+                assert!(
+                    items.iter().any(|i| i.id == "action:settings"),
+                    "expected action:settings in daemon fallback palette items"
+                );
+            }
+            other => panic!("unexpected palette list response: {other:?}"),
+        }
+
+        let launchers_resp = send_ipc(
+            &socket_path,
+            &RequestEnvelope::new(3, Command::PaletteLaunchers),
+        );
+        assert!(matches!(
+            launchers_resp.result,
+            ResponseResult::Ok {
+                payload: ResponsePayload::PaletteLaunchers { .. }
+            }
+        ));
+
+        shutdown.trigger();
+        handle.join().expect("join server");
+
+        // Now verify palette.enabled = false returns PaletteDisabled.
+        let mut disabled_cfg = RavelConfig::default();
+        disabled_cfg.palette.enabled = false;
+        let server2 = DaemonServer::bind_with_config_watch(
+            socket_path.clone(),
+            disabled_cfg,
+            None,
+            false,
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind server2");
+        let shutdown2 = server2.shutdown_handle();
+        let handle2 = thread::spawn(move || server2.run().expect("server2 run"));
+
+        let disabled_resp = send_ipc(
+            &socket_path,
+            &RequestEnvelope::new(4, Command::PaletteList(Default::default())),
+        );
+        assert!(matches!(
+            disabled_resp.result,
+            ResponseResult::Error {
+                code: ravel_ipc::ErrorCode::PaletteDisabled,
+                ..
+            }
+        ));
+
+        shutdown2.trigger();
+        handle2.join().expect("join server2");
+    }
 }
