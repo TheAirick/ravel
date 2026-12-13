@@ -17,6 +17,7 @@ Item {
     property bool isActive: false
     property bool isLoaded: true
     property bool isLoading: false
+    property string lifecycleState: "awake"
     property bool isAudible: false
     property bool isMuted: false
     property bool isPinned: false
@@ -67,6 +68,7 @@ Item {
         && RavelConfig.closeButtonBehavior === "unload-then-close"
     readonly property bool showStackChip: tabRow.isStack && tabRow.stackCount > 1 && !tabRow.rowHovered
     readonly property bool showAudio: !tabRow.isStack && (tabRow.isAudible || tabRow.isMuted)
+    readonly property bool isFrozen: !tabRow.isStack && tabRow.isLoaded && tabRow.lifecycleState === "frozen"
     readonly property bool archiveSoon: !tabRow.isPinned && !tabRow.isActive && tabRow.archiveSoonFraction > 0.0
     readonly property int faviconX: depth > 0
         ? Math.round(pillLeftInset + Theme.rowPadL)
@@ -438,7 +440,7 @@ Item {
         }
     }
 
-    // Standard single favicon (16x16 logical, 32x32 HiDPI sourceSize, dimmed when unloaded/asleep)
+    // Standard single favicon (16x16 logical, 32x32 HiDPI sourceSize, dimmed when frozen/unloaded)
     Item {
         id: faviconSlot
         visible: !tabRow.isStack
@@ -446,7 +448,7 @@ Item {
         width: Theme.favicon
         height: Theme.favicon
         anchors.verticalCenter: parent.verticalCenter
-        opacity: !tabRow.isLoaded ? 0.55 : (tabRow.archiveSoon ? 0.60 : 1.0)
+        opacity: !tabRow.isLoaded ? 0.55 : (tabRow.isFrozen ? 0.78 : (tabRow.archiveSoon ? 0.60 : 1.0))
 
         Behavior on opacity {
             enabled: Motion.scale > 0.0
@@ -486,6 +488,22 @@ Item {
                 font.weight: Theme.fontWeightSemiBold
                 font.hintingPreference: Font.PreferNoHinting
             }
+        }
+
+        // Quiet frost indicator when tab WebContent is kernel-frozen (RAV-7)
+        Rectangle {
+            id: frozenDot
+            objectName: "tabFrozenDot"
+            visible: tabRow.isFrozen
+            width: 5
+            height: 5
+            radius: 2.5
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.rightMargin: -1
+            anchors.bottomMargin: -1
+            color: "#7DCFFF"
+            opacity: 0.65
         }
     }
 

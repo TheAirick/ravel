@@ -569,6 +569,8 @@ Item {
         var isPinned = false
         var isMuted = false
         var isLoadedRow = true
+        var isActiveRow = false
+        var rowLifecycleState = "awake"
         var isStackedRow = Boolean(isStack)
         var currentGroupId = ""
         var rowUrl = ""
@@ -577,6 +579,8 @@ Item {
             isPinned = Boolean(listModel.data(modelIdx, SidebarListModel.IsPinnedRole))
             isMuted = Boolean(listModel.data(modelIdx, SidebarListModel.IsMutedRole))
             isLoadedRow = Boolean(listModel.data(modelIdx, SidebarListModel.IsLoadedRole))
+            isActiveRow = Boolean(listModel.data(modelIdx, SidebarListModel.IsActiveRole))
+            rowLifecycleState = String(listModel.data(modelIdx, SidebarListModel.LifecycleStateRole) || "awake")
             isStackedRow = isStackedRow || Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
             currentGroupId = String(listModel.data(modelIdx, SidebarListModel.GroupIdRole) || "")
             rowUrl = String(listModel.data(modelIdx, SidebarListModel.UrlRole) || "")
@@ -640,6 +644,12 @@ Item {
             items.push({ id: "mute", label: isMuted ? qsTr("Unmute tab") : qsTr("Mute tab") })
         }
         items.push({ separator: true })
+        if (!isStackedRow && isLoadedRow && !isInternalRow && !isActiveRow) {
+            if (rowLifecycleState === "frozen")
+                items.push({ id: "thaw", label: qsTr("Thaw Tab") })
+            else if (TabLifecycleManager.freezeAvailable)
+                items.push({ id: "freeze", label: qsTr("Freeze Tab") })
+        }
         if (!isStackedRow && isLoadedRow && !isInternalRow)
             items.push({ id: "unload", label: qsTr("Unload tab") })
         items.push({ id: "close", label: qsTr("Close tab"), destructive: true })
@@ -1022,6 +1032,7 @@ Item {
                     required isActive
                     required isLoaded
                     required isLoading
+                    required lifecycleState
                     required isAudible
                     required isMuted
                     required isPinned
@@ -1369,6 +1380,10 @@ Item {
                 sidebarList.tabManager.duplicateTab(targetTabId)
             } else if (actionId === "mute") {
                 sidebarList.tabManager.toggleTabMuted(targetTabId)
+            } else if (actionId === "freeze") {
+                TabLifecycleManager.freezeTabNow(targetTabId)
+            } else if (actionId === "thaw") {
+                TabLifecycleManager.thawTabNow(targetTabId)
             } else if (actionId === "unload") {
                 sidebarList.tabManager.unloadTab(targetTabId)
             } else if (actionId === "close") {
