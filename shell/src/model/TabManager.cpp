@@ -1636,6 +1636,7 @@ bool TabManager::unloadTab(int tabId)
         emit structureChanged();
     }
 
+    emit tabUnloaded(tabId);
     return true;
 }
 
@@ -1644,13 +1645,31 @@ bool TabManager::toggleTabMuted(int tabId)
     int const row = findIndexById(tabId);
     if (row < 0)
         return false;
-    bool const nextMuted = !m_tabs[row].isMuted;
-    m_tabs[row].isMuted = nextMuted;
+    return setTabMuted(tabId, !m_tabs[row].isMuted);
+}
+
+bool TabManager::setTabMuted(int tabId, bool muted)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return false;
+    if (m_tabs[row].isMuted == muted) {
+        if (m_tabs[row].webView)
+            m_tabs[row].webView->setMuted(muted);
+        return muted;
+    }
+    m_tabs[row].isMuted = muted;
     if (m_tabs[row].webView)
-        m_tabs[row].webView->setMuted(nextMuted);
+        m_tabs[row].webView->setMuted(muted);
     emitRowDataChanged(row, { IsMutedRole });
     emit structureChanged();
-    return nextMuted;
+    return muted;
+}
+
+RavelWebViewItem* TabManager::webViewForTab(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? tab->webView.data() : nullptr;
 }
 
 void TabManager::setTabAudibleForTesting(int tabId, bool audible)
@@ -4285,6 +4304,7 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     });
 
     syncTabFromWebView(tabId, view);
+    emit tabWebViewAttached(tabId, view);
     if (m_activeTabId == tabId)
         emit activeTabChanged();
 }

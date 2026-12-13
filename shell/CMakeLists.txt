@@ -267,6 +267,10 @@ qt_add_qml_module(ravel-shell
         src/engine/RavelWebViewItem.cpp
         src/engine/WindowPointerTracker.h
         src/engine/WindowPointerTracker.cpp
+        src/media/MediaController.h
+        src/media/MediaController.cpp
+        src/media/PipGeometryStore.h
+        src/media/PipGeometryStore.cpp
         src/model/EssentialsModel.h
         src/model/EssentialsModel.cpp
         src/model/SessionStore.h
@@ -319,6 +323,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
 
@@ -416,6 +421,10 @@ add_executable(ravel-presentation-tests
     src/engine/WaylandPageSurface.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
+    src/media/MediaController.h
+    src/media/MediaController.cpp
+    src/media/PipGeometryStore.h
+    src/media/PipGeometryStore.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
     src/model/SessionStore.h
@@ -436,6 +445,7 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
 
@@ -512,6 +522,10 @@ add_executable(ravel-tabmodel-tests
     src/engine/WaylandPageSurface.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
+    src/media/MediaController.h
+    src/media/MediaController.cpp
+    src/media/PipGeometryStore.h
+    src/media/PipGeometryStore.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
     src/model/SessionStore.h
@@ -532,6 +546,7 @@ target_include_directories(ravel-tabmodel-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
 )
 

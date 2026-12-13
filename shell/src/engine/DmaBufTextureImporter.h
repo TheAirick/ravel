@@ -62,10 +62,10 @@ public:
     void set_pending_store(BackingStoreId store);
     void clear_pending_store();
 
-    void mark_bound_store(BackingStoreId store);
-    void add_in_flight_store(BackingStoreId store);
-    void remove_in_flight_stores(ReadonlySpan<BackingStoreId> completed);
-    void clear_all_render_thread_stores();
+    void mark_bound_store(BackingStoreId store, void const* owner = nullptr);
+    void add_in_flight_store(BackingStoreId store, void const* owner = nullptr);
+    void remove_in_flight_stores(ReadonlySpan<BackingStoreId> completed, void const* owner = nullptr);
+    void clear_all_render_thread_stores(void const* owner = nullptr);
 
     bool holds(u64 page_id, i32 bitmap_id) const;
     Vector<BackingStoreId> all_held_stores() const;
@@ -74,10 +74,15 @@ public:
     std::atomic<u64> cache_hit_count { 0 };
 
 private:
+    struct OwnedStore {
+        void const* owner { nullptr };
+        BackingStoreId store;
+    };
+
     mutable std::mutex m_mutex;
     BackingStoreId m_pending_store;
-    BackingStoreId m_bound_store;
-    Vector<BackingStoreId> m_in_flight_stores;
+    Vector<OwnedStore> m_bound_stores;
+    Vector<OwnedStore> m_in_flight_stores;
 };
 
 // Pure helpers (unit-tested in ravel-presentation-tests without requiring a live GPU).

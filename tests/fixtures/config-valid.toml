@@ -29,6 +29,11 @@ show_close_on_active = true
 [motion]
 mode = "reduced"
 
+[media]
+auto_pip = false
+mini_player = true
+mpris = false
+
 [keys]
 toggle_sidebar = "Ctrl+Shift+S"
 workspace_prev = "Ctrl+Alt+Left"

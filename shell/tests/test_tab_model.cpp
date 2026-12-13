@@ -547,6 +547,9 @@ void test_ravel_config_defaults_and_toml_loading()
     check(cfg.windowInset() == 6, "RavelConfig default windowInset is 6");
     check(cfg.windowRadius() == 10, "RavelConfig default windowRadius is 10");
     check(cfg.motionMode() == QStringLiteral("full"), "RavelConfig default motionMode is full");
+    check(cfg.mediaAutoPip(), "RavelConfig default mediaAutoPip is true");
+    check(cfg.mediaMiniPlayer(), "RavelConfig default mediaMiniPlayer is true");
+    check(cfg.mediaMpris(), "RavelConfig default mediaMpris is true");
     check(cfg.zeroChromeCommandBar(), "RavelConfig default zeroChromeCommandBar is true");
 
     // Parse full TOML strings including hex colors with '#' inside quotes.
@@ -654,6 +657,9 @@ family = "Inter Variable"
     check(cfg.closeButtonBehavior() == QStringLiteral("close"), "shared fixture parses [tabs] close_button_behavior");
     check(cfg.showCloseOnActive(), "shared fixture parses [tabs] show_close_on_active");
     check(cfg.motionMode() == QStringLiteral("reduced"), "shared fixture parses [motion] mode");
+    check(!cfg.mediaAutoPip(), "shared fixture parses [media] auto_pip = false");
+    check(cfg.mediaMiniPlayer(), "shared fixture parses [media] mini_player = true");
+    check(!cfg.mediaMpris(), "shared fixture parses [media] mpris = false");
     check(cfg.workspacePrevKey() == QStringLiteral("Ctrl+Alt+Left")
             && cfg.workspaceNextKey() == QStringLiteral("Ctrl+Alt+Right"),
         "shared fixture parses [keys] workspace_prev and workspace_next");
@@ -698,6 +704,14 @@ family = "Inter Variable"
         "RavelConfig rejects uppercase boolean TRUE");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[window]\nglass = \"Off\"\n")),
         "RavelConfig rejects uppercase window.glass enum Off");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[Media]\nauto_pip = false\n")),
+        "RavelConfig rejects uppercase section [Media]");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[media]\nAuto_Pip = false\n")),
+        "RavelConfig rejects uppercase key [media] Auto_Pip");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[media]\nauto_pip = TRUE\n")),
+        "RavelConfig rejects uppercase boolean [media] auto_pip = TRUE");
+    check(!cfg.loadFromTomlStrings(QStringLiteral("[media]\nunknown_key = true\n")),
+        "RavelConfig rejects unknown field in [media]");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"2h\"\n")),
         "RavelConfig rejects unsupported tabs.archive_after value");
     check(cfg.loadFromTomlStrings(QStringLiteral(""))

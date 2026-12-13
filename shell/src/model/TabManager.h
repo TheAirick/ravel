@@ -264,6 +264,8 @@ public:
     Q_INVOKABLE bool unloadTab(int tabId);
     Q_INVOKABLE bool isTabUnloaded(int tabId) const;
     Q_INVOKABLE bool toggleTabMuted(int tabId);
+    Q_INVOKABLE bool setTabMuted(int tabId, bool muted);
+    Q_INVOKABLE Ravel::RavelWebViewItem* webViewForTab(int tabId) const;
     Q_INVOKABLE void setTabAudibleForTesting(int tabId, bool audible);
     Q_INVOKABLE void setTabHtmlFullscreenForTesting(int tabId, bool fullscreen);
     Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
@@ -404,6 +406,8 @@ signals:
     void tidyNoticeChanged();
     void tabCreated(int tabId, bool activated);
     void tabClosed(int tabId);
+    void tabUnloaded(int tabId);
+    void tabWebViewAttached(int tabId, Ravel::RavelWebViewItem* view);
     void tabSpawnedInBackground(int tabId);
 
 private:

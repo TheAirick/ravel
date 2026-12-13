@@ -14,6 +14,7 @@ pub struct RavelConfig {
     pub window: WindowConfig,
     pub tabs: TabsConfig,
     pub motion: MotionConfig,
+    pub media: MediaConfig,
     pub keys: KeysConfig,
     pub workspaces: WorkspacesConfig,
     pub automation: AutomationConfig,
@@ -288,6 +289,25 @@ pub enum MotionMode {
     Off,
 }
 
+/// Media playback, mini player, MPRIS D-Bus, and Auto-PiP configuration (`[media]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MediaConfig {
+    pub auto_pip: bool,
+    pub mini_player: bool,
+    pub mpris: bool,
+}
+
+impl Default for MediaConfig {
+    fn default() -> Self {
+        Self {
+            auto_pip: true,
+            mini_player: true,
+            mpris: true,
+        }
+    }
+}
+
 /// Keyboard shortcut overrides (`[keys]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -406,6 +426,9 @@ mod tests {
         assert_eq!(cfg.window.inset, 6);
         assert_eq!(cfg.window.radius, 10);
         assert_eq!(cfg.motion.mode, MotionMode::Full);
+        assert!(cfg.media.auto_pip);
+        assert!(cfg.media.mini_player);
+        assert!(cfg.media.mpris);
         assert_eq!(cfg.workspaces.default_workspace, "Default");
     }
 
@@ -594,6 +617,9 @@ mod tests {
         );
         assert!(valid.config.tabs.show_close_on_active);
         assert_eq!(valid.config.motion.mode, MotionMode::Reduced);
+        assert!(!valid.config.media.auto_pip);
+        assert!(valid.config.media.mini_player);
+        assert!(!valid.config.media.mpris);
         assert_eq!(valid.config.workspaces.default_workspace, "Work");
         assert!(!valid.config.automation.enabled);
 
@@ -672,5 +698,29 @@ mod tests {
         let upper_show_close = RavelConfig::from_toml_str("[tabs]\nshow_close_on_active = TRUE\n")
             .expect_err("must reject uppercase tabs.show_close_on_active");
         assert!(matches!(upper_show_close, ConfigError::Parse(_)));
+
+        for (label, toml_str) in [
+            ("uppercase media section", "[Media]\nauto_pip = false\n"),
+            ("uppercase media key", "[media]\nAuto_Pip = false\n"),
+            ("uppercase media bool", "[media]\nauto_pip = FALSE\n"),
+            ("unknown media field", "[media]\npip_size = 420\n"),
+        ] {
+            let err = RavelConfig::from_toml_str(toml_str)
+                .expect_err(&format!("must reject {label} strictly"));
+            assert!(matches!(err, ConfigError::Parse(_)));
+        }
+
+        let media_cfg = RavelConfig::from_toml_str(
+            r#"
+            [media]
+            auto_pip = false
+            mini_player = false
+            mpris = true
+            "#,
+        )
+        .expect("parse [media] config");
+        assert!(!media_cfg.media.auto_pip);
+        assert!(!media_cfg.media.mini_player);
+        assert!(media_cfg.media.mpris);
     }
 }

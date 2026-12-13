@@ -374,12 +374,13 @@ public:
         if (!importer)
             return;
 
-        auto released = importer->destroy_all_resources();
-        importer.reset();
+        auto oldImporter = std::move(importer);
+        auto released = oldImporter->destroy_all_resources();
         if (m_renderState) {
             {
                 std::lock_guard<std::mutex> lock(m_renderState->mutex);
-                m_renderState->importer.reset();
+                if (m_renderState->importer.lock() == oldImporter)
+                    m_renderState->importer.reset();
             }
             RavelWebViewItem::postQtDmaBufReleasesToGui(m_renderState, move(released), false);
         }
@@ -755,8 +756,27 @@ void RavelWebViewItem::setDeferredLoad(bool deferred)
     }
 }
 
+void RavelWebViewItem::setPipHosted(bool hosted)
+{
+    if (m_pipHosted == hosted)
+        return;
+    m_pipHosted = hosted;
+    emit pipHostedChanged();
+    if (m_pageView) {
+        if (m_pipHosted || isVisible()) {
+            m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+            syncViewportGeometry();
+            presentCurrentFrame(false);
+        } else {
+            m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+        }
+    }
+    update();
+}
+
 void RavelWebViewItem::unloadPageView()
 {
+    cancelPendingJsEvaluations();
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_resizeCoalescer.reset();
@@ -950,6 +970,19 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
         syncViewportGeometry();
     });
 
+    m_jsEvalTimeoutTimer.setSingleShot(true);
+    m_jsEvalTimeoutTimer.setInterval(1500);
+    QObject::connect(&m_jsEvalTimeoutTimer, &QTimer::timeout, this, [this]() {
+        if (!m_jsEvalInFlight || m_jsEvalQueue.empty())
+            return;
+        auto timedOut = std::move(m_jsEvalQueue.front());
+        m_jsEvalQueue.pop_front();
+        m_jsEvalInFlight = false;
+        if (timedOut.callback)
+            timedOut.callback(QString());
+        dispatchNextJsEvaluation();
+    });
+
     QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool focused) {
         if (m_pageView)
             m_pageView->set_has_system_focus(focused);
@@ -999,6 +1032,7 @@ RavelWebViewItem::~RavelWebViewItem()
 
 void RavelWebViewItem::shutdown()
 {
+    cancelPendingJsEvaluations();
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_resizeCoalescer.reset();
@@ -1626,8 +1660,10 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_start = [this]() {
+        cancelPendingJsEvaluations();
         resetHiddenCursor();
         setLoadProgress(0.0);
+        emit navigationStarted();
     };
 
     m_pageView->on_loading_state_change = [this](bool loading) {
@@ -1718,6 +1754,23 @@ void RavelWebViewItem::ensurePageView()
         if (!safeThis)
             return;
         safeThis->handleExitHtmlFullscreenFromWeb();
+    };
+
+    m_pageView->on_received_js_console_result = [safeThis](WebView::DebuggerValue value) {
+        if (!safeThis || !safeThis->m_jsEvalInFlight || safeThis->m_jsEvalQueue.empty())
+            return;
+        safeThis->m_jsEvalTimeoutTimer.stop();
+        auto current = std::move(safeThis->m_jsEvalQueue.front());
+        safeThis->m_jsEvalQueue.pop_front();
+        safeThis->m_jsEvalInFlight = false;
+        if (current.generation == safeThis->m_jsEvalGeneration && current.callback) {
+            if (value.type == WebView::DebuggerValueType::String)
+                current.callback(qstring_from_ak_string(value.text.to_utf8()));
+            else
+                current.callback(QString());
+        }
+        if (safeThis)
+            safeThis->dispatchNextJsEvaluation();
     };
 
     if (m_isMuted)
@@ -1835,6 +1888,70 @@ void RavelWebViewItem::stopLoading()
 {
     if (m_pageView)
         m_pageView->stop_loading();
+}
+
+void RavelWebViewItem::runJavaScript(QString const& script)
+{
+    if (!m_pageView || script.isEmpty())
+        return;
+    auto const utf8 = ak_byte_string_from_qstring(script);
+    auto akScript = AK::String::from_utf8(utf8.view());
+    if (akScript.is_error())
+        return;
+    m_pageView->run_javascript(akScript.release_value());
+}
+
+void RavelWebViewItem::evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback)
+{
+    if (!m_pageView || script.isEmpty()) {
+        if (callback)
+            callback(QString());
+        return;
+    }
+    if (m_jsEvalQueue.size() >= 8) {
+        if (callback)
+            callback(QString());
+        return;
+    }
+    m_jsEvalQueue.push_back(PendingJsEvaluation {
+        .generation = m_jsEvalGeneration,
+        .script = script,
+        .callback = std::move(callback),
+    });
+    if (!m_jsEvalInFlight)
+        dispatchNextJsEvaluation();
+}
+
+void RavelWebViewItem::dispatchNextJsEvaluation()
+{
+    if (m_jsEvalInFlight || m_jsEvalQueue.empty())
+        return;
+    if (!m_pageView) {
+        cancelPendingJsEvaluations();
+        return;
+    }
+    auto const& next = m_jsEvalQueue.front();
+    auto const utf8 = ak_byte_string_from_qstring(next.script);
+    auto akScript = AK::String::from_utf8(utf8.view());
+    if (akScript.is_error()) {
+        auto bad = std::move(m_jsEvalQueue.front());
+        m_jsEvalQueue.pop_front();
+        if (bad.callback)
+            bad.callback(QString());
+        dispatchNextJsEvaluation();
+        return;
+    }
+    m_jsEvalInFlight = true;
+    m_jsEvalTimeoutTimer.start();
+    m_pageView->js_console_input(akScript.release_value());
+}
+
+void RavelWebViewItem::cancelPendingJsEvaluations()
+{
+    ++m_jsEvalGeneration;
+    m_jsEvalTimeoutTimer.stop();
+    m_jsEvalInFlight = false;
+    m_jsEvalQueue.clear();
 }
 
 void RavelWebViewItem::setMuted(bool muted)
@@ -2648,7 +2765,10 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
 {
     QQuickItem::itemChange(change, value);
     if (change == ItemSceneChange) {
+        if (!m_frameImage.isNull())
+            m_frameDirty = true;
         syncWindowConnections(value.window);
+        update();
     } else if (change == ItemDevicePixelRatioHasChanged) {
         syncViewportGeometry();
         syncHoverOverlay();

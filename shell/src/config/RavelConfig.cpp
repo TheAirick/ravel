@@ -256,6 +256,9 @@ void RavelConfig::resetToDefaults()
     m_windowInset = 6;
     m_windowRadius = 10;
     m_motionMode = QStringLiteral("full");
+    m_mediaAutoPip = true;
+    m_mediaMiniPlayer = true;
+    m_mediaMpris = true;
     m_toggleSidebarKey = QStringLiteral("Ctrl+Shift+S");
     m_workspacePrevKey = QStringLiteral("Ctrl+Alt+Left");
     m_workspaceNextKey = QStringLiteral("Ctrl+Alt+Right");
@@ -416,6 +419,30 @@ void RavelConfig::setShowCloseOnActive(bool show)
     if (m_showCloseOnActive == show)
         return;
     m_showCloseOnActive = show;
+    emit configChanged();
+}
+
+void RavelConfig::setMediaAutoPip(bool enabled)
+{
+    if (m_mediaAutoPip == enabled)
+        return;
+    m_mediaAutoPip = enabled;
+    emit configChanged();
+}
+
+void RavelConfig::setMediaMiniPlayer(bool enabled)
+{
+    if (m_mediaMiniPlayer == enabled)
+        return;
+    m_mediaMiniPlayer = enabled;
+    emit configChanged();
+}
+
+void RavelConfig::setMediaMpris(bool enabled)
+{
+    if (m_mediaMpris == enabled)
+        return;
+    m_mediaMpris = enabled;
     emit configChanged();
 }
 
@@ -606,6 +633,31 @@ bool RavelConfig::applyConfigToml(QString const& content, QString& errorOut)
                     fail(QStringLiteral("invalid motion.mode '%1'").arg(v));
             } else {
                 fail(QStringLiteral("unknown field '%1' in [motion]").arg(key));
+            }
+            return;
+        }
+
+        if (section == QStringLiteral("media")) {
+            if (key == QStringLiteral("auto_pip")) {
+                bool enabled = true;
+                if (!parse_toml_bool(rawValue, enabled))
+                    fail(QStringLiteral("media.auto_pip must be a boolean"));
+                else
+                    m_mediaAutoPip = enabled;
+            } else if (key == QStringLiteral("mini_player")) {
+                bool enabled = true;
+                if (!parse_toml_bool(rawValue, enabled))
+                    fail(QStringLiteral("media.mini_player must be a boolean"));
+                else
+                    m_mediaMiniPlayer = enabled;
+            } else if (key == QStringLiteral("mpris")) {
+                bool enabled = true;
+                if (!parse_toml_bool(rawValue, enabled))
+                    fail(QStringLiteral("media.mpris must be a boolean"));
+                else
+                    m_mediaMpris = enabled;
+            } else {
+                fail(QStringLiteral("unknown field '%1' in [media]").arg(key));
             }
             return;
         }

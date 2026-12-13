@@ -1,0 +1,1374 @@
+#include "media/MediaController.h"
+
+#include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
+#include "model/TabManager.h"
+
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QUrl>
+
+#include <algorithm>
+#include <cmath>
+
+namespace Ravel {
+
+namespace {
+
+QString build_media_probe_script(quint64 seq)
+{
+    return QStringLiteral(R"RAVEL_JS(
+(() => {
+    try {
+        const elems = [];
+        const collect = (root, depth) => {
+            if (!root || depth > 2) return;
+            try {
+                const list = root.querySelectorAll('video, audio');
+                for (let i = 0; i < list.length; ++i) elems.push(list[i]);
+            } catch (_) {}
+            try {
+                const all = root.querySelectorAll('*');
+                for (let i = 0; i < all.length && elems.length < 32; ++i) {
+                    if (all[i].shadowRoot) collect(all[i].shadowRoot, depth + 1);
+                }
+            } catch (_) {}
+        };
+        collect(document, 0);
+
+        let best = null;
+        let bestScore = -1;
+        for (const el of elems) {
+            const playing = !el.paused && !el.ended;
+            const ready = Number(el.readyState || 0);
+            const isVideo = el.tagName === 'VIDEO';
+            let area = 0;
+            if (isVideo) {
+                const vw = Number(el.videoWidth || 0);
+                const vh = Number(el.videoHeight || 0);
+                if (vw > 0 && vh > 0) {
+                    area = vw * vh;
+                } else {
+                    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+                    area = Math.max(0, r.width * r.height);
+                }
+            }
+            const hasSrc = Boolean(el.currentSrc || el.src || el.querySelector('source'));
+            if (!playing && !hasSrc && ready === 0) continue;
+            let score = 0;
+            if (playing) score += 1000000;
+            if (isVideo && area > 256) score += 10000 + Math.min(50000, area / 100);
+            score += ready * 100;
+            if (Number.isFinite(el.duration) && el.duration > 0) score += 50;
+            if (score > bestScore) {
+                bestScore = score;
+                best = el;
+            }
+        }
+
+        const ms = (navigator && navigator.mediaSession) ? navigator.mediaSession : null;
+        const meta = (ms && ms.metadata) ? ms.metadata : null;
+        let title = (meta && typeof meta.title === 'string') ? meta.title.trim() : '';
+        let artist = (meta && typeof meta.artist === 'string') ? meta.artist.trim() : '';
+        if (!artist && meta && typeof meta.album === 'string') artist = meta.album.trim();
+        let artworkUrl = '';
+        if (meta && Array.isArray(meta.artwork) && meta.artwork.length > 0) {
+            let bestArt = null;
+            let bestArtSize = -1;
+            for (const a of meta.artwork) {
+                if (!a || typeof a.src !== 'string' || !a.src.trim()) continue;
+                let s = 0;
+                if (typeof a.sizes === 'string') {
+                    const m = a.sizes.match(/(\d+)\s*x\s*(\d+)/i);
+                    if (m) s = Number(m[1]) * Number(m[2]);
+                }
+                if (s >= bestArtSize) {
+                    bestArtSize = s;
+                    bestArt = a.src.trim();
+                }
+            }
+            if (bestArt) {
+                try {
+                    const u = new URL(bestArt, document.baseURI);
+                    if (u.protocol === 'http:' || u.protocol === 'https:' || u.protocol === 'data:')
+                        artworkUrl = u.href;
+                } catch (_) {}
+            }
+        }
+
+        const hasNextBtn = Boolean(document.querySelector('.ytp-next-button, [data-testid="control-button-skip-forward"], button[aria-label*="Next" i]'));
+        const hasPrevBtn = Boolean(document.querySelector('.ytp-prev-button, [data-testid="control-button-skip-back"], button[aria-label*="Previous" i]'));
+
+        if (!best) {
+            return JSON.stringify({
+                __ravelMediaProbe: %1,
+                found: false
+            });
+        }
+
+        const isVideo = best.tagName === 'VIDEO';
+        const r = isVideo && best.getBoundingClientRect ? best.getBoundingClientRect() : { width: 0, height: 0 };
+        const vw = isVideo ? Math.round(Number(best.videoWidth || r.width || 0)) : 0;
+        const vh = isVideo ? Math.round(Number(best.videoHeight || r.height || 0)) : 0;
+        const rawDur = Number(best.duration);
+        const isLive = rawDur === Infinity || (!Number.isFinite(rawDur) && best.seekable && best.seekable.length > 0);
+        const durationSec = (Number.isFinite(rawDur) && rawDur > 0) ? rawDur : 0;
+        const pos = (Number.isFinite(best.currentTime) && best.currentTime > 0) ? Number(best.currentTime) : 0;
+        const vol = Number.isFinite(best.volume) ? Math.max(0, Math.min(1, Number(best.volume))) : 1;
+        const canSeek = !isLive && durationSec > 0 && (!best.seekable || best.seekable.length > 0);
+
+        return JSON.stringify({
+            __ravelMediaProbe: %1,
+            found: true,
+            isPlaying: !best.paused && !best.ended,
+            isMuted: Boolean(best.muted),
+            volume: vol,
+            positionSec: pos,
+            durationSec: durationSec,
+            isLiveStream: Boolean(isLive),
+            hasVideo: Boolean(isVideo && (vw > 16 && vh > 16)),
+            canSeek: Boolean(canSeek),
+            videoWidth: vw,
+            videoHeight: vh,
+            canGoNext: Boolean(hasNextBtn),
+            canGoPrevious: Boolean(hasPrevBtn),
+            title: title,
+            artist: artist,
+            artworkUrl: artworkUrl
+        });
+    } catch (_) {
+        return JSON.stringify({ __ravelMediaProbe: %1, found: false });
+    }
+})()
+)RAVEL_JS")
+        .arg(seq);
+}
+
+QString build_media_select_helper_js()
+{
+    return QStringLiteral(R"RAVEL_JS(
+const __ravelPickMedia = () => {
+    const elems = Array.from(document.querySelectorAll('video, audio'));
+    let best = null;
+    let bestScore = -1;
+    for (const el of elems) {
+        const playing = !el.paused && !el.ended;
+        const ready = Number(el.readyState || 0);
+        const isVideo = el.tagName === 'VIDEO';
+        const hasSrc = Boolean(el.currentSrc || el.src || el.querySelector('source'));
+        if (!playing && !hasSrc && ready === 0) continue;
+        let score = (playing ? 1000000 : 0) + (isVideo ? 10000 : 0) + ready * 100;
+        if (score > bestScore) { bestScore = score; best = el; }
+    }
+    return best;
+};
+)RAVEL_JS");
+}
+
+QString build_pip_css_script(bool enable)
+{
+    if (!enable) {
+        return QStringLiteral(R"RAVEL_JS(
+(() => {
+    try {
+        const style = document.getElementById('__ravel_pip_style');
+        if (style) style.remove();
+        document.querySelectorAll('[data-ravel-pip-video]').forEach(el => el.removeAttribute('data-ravel-pip-video'));
+        document.querySelectorAll('[data-ravel-pip-ancestor]').forEach(el => el.removeAttribute('data-ravel-pip-ancestor'));
+    } catch (_) {}
+})();
+)RAVEL_JS");
+    }
+
+    return QStringLiteral(R"RAVEL_JS(
+(() => {
+    try {
+        const videos = Array.from(document.querySelectorAll('video'));
+        let best = null;
+        let bestScore = -1;
+        for (const v of videos) {
+            const playing = !v.paused && !v.ended;
+            const area = (v.videoWidth || 0) * (v.videoHeight || 0);
+            const score = (playing ? 1000000 : 0) + area + Number(v.readyState || 0) * 100;
+            if (score > bestScore) { bestScore = score; best = v; }
+        }
+        if (!best) return;
+        document.querySelectorAll('[data-ravel-pip-video]').forEach(el => el.removeAttribute('data-ravel-pip-video'));
+        document.querySelectorAll('[data-ravel-pip-ancestor]').forEach(el => el.removeAttribute('data-ravel-pip-ancestor'));
+        best.setAttribute('data-ravel-pip-video', '1');
+        let cur = best.parentElement;
+        while (cur && cur !== document.documentElement) {
+            cur.setAttribute('data-ravel-pip-ancestor', '1');
+            cur = cur.parentElement;
+        }
+        let style = document.getElementById('__ravel_pip_style');
+        if (!style) {
+            style = document.createElement('style');
+            style.id = '__ravel_pip_style';
+            (document.head || document.documentElement).appendChild(style);
+        }
+        style.textContent = `
+            html, body {
+                overflow: hidden !important;
+                background: #000 !important;
+            }
+            [data-ravel-pip-ancestor="1"] {
+                transform: none !important;
+                filter: none !important;
+                clip-path: none !important;
+                overflow: visible !important;
+                z-index: 2147483646 !important;
+            }
+            video[data-ravel-pip-video="1"] {
+                position: fixed !important;
+                inset: 0 !important;
+                top: 0 !important;
+                left: 0 !important;
+                width: 100vw !important;
+                height: 100vh !important;
+                max-width: 100vw !important;
+                max-height: 100vh !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                object-fit: contain !important;
+                background: #000 !important;
+                z-index: 2147483647 !important;
+                visibility: visible !important;
+                opacity: 1 !important;
+            }
+        `;
+    } catch (_) {}
+})();
+)RAVEL_JS");
+}
+
+}
+
+MediaController::MediaController(QObject* parent)
+    : QObject(parent)
+{
+    m_pollTimer.setSingleShot(false);
+    m_pollTimer.setInterval(500);
+    connect(&m_pollTimer, &QTimer::timeout, this, &MediaController::onPollTimerTick);
+    connectConfigSignals();
+}
+
+MediaController::~MediaController()
+{
+    m_pollTimer.stop();
+    if (m_pipActive && m_pipTabId >= 0)
+        applyPipVideoCss(m_pipTabId, false);
+    for (auto const& c : m_tabManagerConns)
+        disconnect(c);
+    for (auto const& list : m_webViewConns) {
+        for (auto const& c : list)
+            disconnect(c);
+    }
+    if (m_configConn)
+        disconnect(m_configConn);
+}
+
+RavelConfig* MediaController::effectiveConfig() const
+{
+    return m_configOverride ? m_configOverride.data() : RavelConfig::instance();
+}
+
+void MediaController::setConfigForTesting(RavelConfig* cfg)
+{
+    m_configOverride = cfg;
+    connectConfigSignals();
+    recomputePrimaryMedia();
+    emit autoPipEnabledChanged();
+}
+
+void MediaController::connectConfigSignals()
+{
+    if (m_configConn) {
+        disconnect(m_configConn);
+        m_configConn = {};
+    }
+    if (auto* cfg = effectiveConfig()) {
+        m_configConn = connect(cfg, &RavelConfig::configChanged, this, [this]() {
+            emit autoPipEnabledChanged();
+            bool const nowVisible = visibleInTray();
+            if (nowVisible != m_lastVisibleInTray) {
+                m_lastVisibleInTray = nowVisible;
+                emit visibleInTrayChanged();
+            }
+        });
+    }
+}
+
+void MediaController::setTabManager(TabManager* manager)
+{
+    if (m_tabManager == manager)
+        return;
+
+    for (auto const& c : m_tabManagerConns)
+        disconnect(c);
+    m_tabManagerConns.clear();
+    for (auto const& list : m_webViewConns) {
+        for (auto const& c : list)
+            disconnect(c);
+    }
+    m_webViewConns.clear();
+    m_tabStates.clear();
+    m_previousActiveTabId = -1;
+    m_pipActive = false;
+    m_pipTabId = -1;
+    m_autoPipSuppressedTabId = -1;
+
+    m_tabManager = manager;
+    connectTabManagerSignals();
+    if (m_tabManager) {
+        m_previousActiveTabId = m_tabManager->activeTabId();
+        for (auto const& tab : m_tabManager->tabs()) {
+            if (tab.webView)
+                attachToWebView(tab.id, tab.webView);
+        }
+    }
+    emit tabManagerChanged();
+    recomputePrimaryMedia();
+    emit pipStateChanged();
+}
+
+void MediaController::connectTabManagerSignals()
+{
+    if (!m_tabManager)
+        return;
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::activeTabChanged, this, &MediaController::handleActiveTabChanged));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabClosed, this, &MediaController::handleTabClosed));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabUnloaded, this, &MediaController::handleTabUnloaded));
+    m_tabManagerConns.append(connect(m_tabManager, &TabManager::tabWebViewAttached, this, &MediaController::attachToWebView));
+    m_tabManagerConns.append(connect(m_tabManager, &QAbstractItemModel::dataChanged, this, &MediaController::handleTabDataChanged));
+}
+
+void MediaController::attachToWebView(int tabId, RavelWebViewItem* view)
+{
+    if (!view || tabId < 0)
+        return;
+    if (auto it = m_webViewConns.find(tabId); it != m_webViewConns.end()) {
+        for (auto const& c : it.value())
+            disconnect(c);
+        m_webViewConns.erase(it);
+    }
+
+    QVector<QMetaObject::Connection> conns;
+    QPointer<RavelWebViewItem> safeView(view);
+
+    conns.append(connect(view, &RavelWebViewItem::isAudibleChanged, this, [this, tabId, safeView]() {
+        if (!safeView)
+            return;
+        bool const audible = safeView->isAudible();
+        if (audible) {
+            auto& st = m_tabStates[tabId];
+            st.tabId = tabId;
+            st.isAudible = true;
+            st.isPlaying = true;
+            st.isMuted = safeView->isMuted();
+            st.lastActiveStamp = ++m_monotonicStamp;
+            m_dismissed = false;
+            recomputePrimaryMedia();
+            probeTab(tabId, false);
+            updatePollTimer();
+        } else if (m_tabStates.contains(tabId)) {
+            m_tabStates[tabId].isAudible = false;
+            probeTab(tabId, false);
+            recomputePrimaryMedia();
+            updatePollTimer();
+        }
+    }));
+
+    conns.append(connect(view, &RavelWebViewItem::isMutedChanged, this, [this, tabId, safeView]() {
+        if (!safeView || !m_tabStates.contains(tabId))
+            return;
+        m_tabStates[tabId].isMuted = safeView->isMuted();
+        recomputePrimaryMedia();
+        if (m_pipActive && m_pipTabId == tabId)
+            emit pipStateChanged();
+    }));
+
+    conns.append(connect(view, &RavelWebViewItem::navigationStarted, this, [this, tabId]() {
+        if (m_pipActive && m_pipTabId == tabId)
+            exitPip(false);
+        removeTabState(tabId);
+    }));
+
+    conns.append(connect(view, &RavelWebViewItem::destroyed, this, [this, tabId]() {
+        m_webViewConns.remove(tabId);
+    }));
+
+    m_webViewConns.insert(tabId, conns);
+}
+
+void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelIndex const& bottomRight, QList<int> const& roles)
+{
+    if (!m_tabManager || !topLeft.isValid() || !bottomRight.isValid())
+        return;
+
+    bool const relevant = roles.isEmpty()
+        || roles.contains(TabManager::IsAudibleRole)
+        || roles.contains(TabManager::IsMutedRole)
+        || roles.contains(TabManager::IsLoadedRole)
+        || roles.contains(TabManager::TitleRole)
+        || roles.contains(TabManager::UrlRole)
+        || roles.contains(TabManager::FaviconSourceRole);
+    if (!relevant)
+        return;
+
+    bool changed = false;
+    for (int row = topLeft.row(); row <= bottomRight.row(); ++row) {
+        auto const* tab = m_tabManager->tabAt(row);
+        if (!tab)
+            continue;
+        if (!tab->isLoaded) {
+            if (m_pipActive && m_pipTabId == tab->id)
+                exitPip(false);
+            if (m_tabStates.remove(tab->id) > 0)
+                changed = true;
+            continue;
+        }
+        if (tab->isAudible) {
+            auto& st = m_tabStates[tab->id];
+            st.tabId = tab->id;
+            if (!st.isAudible) {
+                st.isAudible = true;
+                st.isPlaying = true;
+                st.lastActiveStamp = ++m_monotonicStamp;
+                m_dismissed = false;
+                if (tab->webView && !st.injectedForTesting)
+                    probeTab(tab->id, false);
+            }
+            st.isMuted = tab->isMuted;
+            changed = true;
+        } else if (m_tabStates.contains(tab->id)) {
+            auto& st = m_tabStates[tab->id];
+            st.isAudible = false;
+            st.isMuted = tab->isMuted;
+            changed = true;
+        }
+    }
+
+    if (changed) {
+        recomputePrimaryMedia();
+        updatePollTimer();
+    }
+}
+
+bool MediaController::tabsShareSplitGroup(int tabA, int tabB) const
+{
+    if (!m_tabManager || tabA < 0 || tabB < 0)
+        return false;
+    auto const* a = m_tabManager->tabById(tabA);
+    auto const* b = m_tabManager->tabById(tabB);
+    return a && b && !a->splitGroupId.isEmpty() && a->splitGroupId == b->splitGroupId;
+}
+
+void MediaController::handleActiveTabChanged()
+{
+    if (!m_tabManager)
+        return;
+    int const oldId = m_previousActiveTabId;
+    int const newId = m_tabManager->activeTabId();
+    m_previousActiveTabId = newId;
+
+    if (oldId == newId)
+        return;
+
+    // Switching back to the suppressed tab re-arms Auto-PiP for future switches.
+    if (newId >= 0 && newId == m_autoPipSuppressedTabId)
+        m_autoPipSuppressedTabId = -1;
+
+    // Switching back to the PiP tab automatically closes PiP and restores the video into the canvas.
+    if (m_pipActive && newId >= 0 && newId == m_pipTabId) {
+        exitPip(false);
+        return;
+    }
+
+    // Auto-PiP: if enabled and the tab we just left has an actively playing video (and isn't
+    // still visible beside the newly active tab in Split View), automatically open PiP!
+    if (autoPipEnabled()
+        && oldId >= 0
+        && oldId != m_autoPipSuppressedTabId
+        && !tabsShareSplitGroup(oldId, newId)) {
+        auto const* oldTab = m_tabManager->tabById(oldId);
+        auto it = m_tabStates.constFind(oldId);
+        if (oldTab && oldTab->isLoaded && it != m_tabStates.constEnd()) {
+            TabMediaState const& st = it.value();
+            if (st.hasVideo && st.isPlaying) {
+                enterPip(oldId);
+                return;
+            }
+        }
+    }
+}
+
+void MediaController::handleTabClosed(int tabId)
+{
+    if (m_autoPipSuppressedTabId == tabId)
+        m_autoPipSuppressedTabId = -1;
+    if (m_pipActive && m_pipTabId == tabId)
+        exitPip(false);
+    if (auto it = m_webViewConns.find(tabId); it != m_webViewConns.end()) {
+        for (auto const& c : it.value())
+            disconnect(c);
+        m_webViewConns.erase(it);
+    }
+    removeTabState(tabId);
+}
+
+void MediaController::handleTabUnloaded(int tabId)
+{
+    if (m_pipActive && m_pipTabId == tabId)
+        exitPip(false);
+    removeTabState(tabId);
+}
+
+void MediaController::removeTabState(int tabId)
+{
+    if (m_tabStates.remove(tabId) > 0) {
+        recomputePrimaryMedia();
+        updatePollTimer();
+    }
+}
+
+void MediaController::updatePollTimer()
+{
+    bool anyLiveProbeable = false;
+    bool anyPlaying = false;
+    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+        if (it.value().injectedForTesting)
+            continue;
+        auto const* tab = m_tabManager ? m_tabManager->tabById(it.key()) : nullptr;
+        if (!tab || !tab->isLoaded || !tab->webView || !tab->webView->hasLivePageView())
+            continue;
+        anyLiveProbeable = true;
+        if (it.value().isPlaying || it.value().isAudible)
+            anyPlaying = true;
+    }
+
+    if (!anyLiveProbeable) {
+        m_pollTimer.stop();
+        return;
+    }
+
+    int const desiredInterval = anyPlaying ? 500 : 1500;
+    if (m_pollTimer.interval() != desiredInterval)
+        m_pollTimer.setInterval(desiredInterval);
+    if (!m_pollTimer.isActive())
+        m_pollTimer.start();
+}
+
+void MediaController::onPollTimerTick()
+{
+    if (!m_tabManager) {
+        m_pollTimer.stop();
+        return;
+    }
+
+    QVector<int> toProbe;
+    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+        if (it.value().injectedForTesting || it.value().probeInFlight)
+            continue;
+        auto const* tab = m_tabManager->tabById(it.key());
+        if (!tab || !tab->isLoaded || !tab->webView || !tab->webView->hasLivePageView())
+            continue;
+        toProbe.append(it.key());
+    }
+
+    for (int tid : toProbe)
+        probeTab(tid, false);
+}
+
+void MediaController::probeTabNow(int tabId)
+{
+    probeTab(tabId, false);
+}
+
+void MediaController::probeTab(int tabId, bool openPipIfVideoFound)
+{
+    if (!m_tabManager || tabId < 0)
+        return;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->isLoaded || !tab->webView || !tab->webView->hasLivePageView())
+        return;
+
+    auto& st = m_tabStates[tabId];
+    st.tabId = tabId;
+    if (st.probeInFlight)
+        return;
+    st.probeInFlight = true;
+
+    quint64 const seq = m_nextProbeSeq++;
+    QPointer<MediaController> safeThis(this);
+    tab->webView->evaluateJavaScript(
+        build_media_probe_script(seq),
+        [safeThis, tabId, seq, openPipIfVideoFound](QString const& jsonStr) {
+            if (!safeThis)
+                return;
+            safeThis->applyProbeResult(tabId, jsonStr, seq, openPipIfVideoFound);
+        });
+}
+
+void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint64 probeSeq, bool openPipIfVideoFound)
+{
+    auto it = m_tabStates.find(tabId);
+    if (it == m_tabStates.end())
+        return;
+    it->probeInFlight = false;
+
+    if (jsonStr.isEmpty())
+        return;
+
+    QJsonParseError err {};
+    QJsonDocument const doc = QJsonDocument::fromJson(jsonStr.toUtf8(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return;
+
+    QJsonObject const obj = doc.object();
+    if (static_cast<quint64>(obj.value(QStringLiteral("__ravelMediaProbe")).toDouble(0)) != probeSeq)
+        return;
+
+    bool const found = obj.value(QStringLiteral("found")).toBool(false);
+    if (!found) {
+        if (!it->isAudible) {
+            if (m_pipActive && m_pipTabId == tabId)
+                exitPip(false);
+            m_tabStates.erase(it);
+        } else {
+            it->hasMediaElement = false;
+        }
+        recomputePrimaryMedia();
+        updatePollTimer();
+        return;
+    }
+
+    bool const wasPlaying = it->isPlaying;
+    it->hasMediaElement = true;
+    it->isPlaying = obj.value(QStringLiteral("isPlaying")).toBool(false);
+    bool const jsMuted = obj.value(QStringLiteral("isMuted")).toBool(false);
+    auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
+    it->isMuted = jsMuted || (tab && tab->isMuted);
+    it->volume = std::clamp(obj.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 1.0);
+    it->positionSec = std::max(0.0, obj.value(QStringLiteral("positionSec")).toDouble(0.0));
+    it->durationSec = std::max(0.0, obj.value(QStringLiteral("durationSec")).toDouble(0.0));
+    it->isLiveStream = obj.value(QStringLiteral("isLiveStream")).toBool(false);
+    it->hasVideo = obj.value(QStringLiteral("hasVideo")).toBool(false);
+    it->canSeek = obj.value(QStringLiteral("canSeek")).toBool(false);
+    it->videoWidth = std::max(0, obj.value(QStringLiteral("videoWidth")).toInt(0));
+    it->videoHeight = std::max(0, obj.value(QStringLiteral("videoHeight")).toInt(0));
+    it->canGoNext = obj.value(QStringLiteral("canGoNext")).toBool(false);
+    it->canGoPrevious = obj.value(QStringLiteral("canGoPrevious")).toBool(false);
+    it->mediaTitle = obj.value(QStringLiteral("title")).toString().trimmed();
+    it->mediaArtist = obj.value(QStringLiteral("artist")).toString().trimmed();
+    it->mediaArtworkUrl = obj.value(QStringLiteral("artworkUrl")).toString().trimmed();
+
+    if (it->isPlaying && !wasPlaying) {
+        it->lastActiveStamp = ++m_monotonicStamp;
+        m_dismissed = false;
+    } else if (it->lastActiveStamp == 0) {
+        it->lastActiveStamp = ++m_monotonicStamp;
+    }
+
+    recomputePrimaryMedia();
+    updatePollTimer();
+    if (m_pipActive && m_pipTabId == tabId)
+        emit pipStateChanged();
+
+    if (openPipIfVideoFound && it->hasVideo && !m_pipActive)
+        enterPip(tabId);
+}
+
+QString MediaController::resolvedTitleForState(TabMediaState const& st) const
+{
+    if (!st.mediaTitle.isEmpty())
+        return st.mediaTitle;
+    if (auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr) {
+        if (!tab->title.trimmed().isEmpty())
+            return tab->title.trimmed();
+        QString const host = TabManager::displayHostForUrl(tab->url);
+        if (!host.isEmpty())
+            return host;
+    }
+    return QStringLiteral("Media");
+}
+
+QString MediaController::resolvedArtistForState(TabMediaState const& st) const
+{
+    if (!st.mediaArtist.isEmpty())
+        return st.mediaArtist;
+    if (auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr) {
+        QString const host = TabManager::displayHostForUrl(tab->url);
+        if (!host.isEmpty())
+            return host;
+    }
+    return {};
+}
+
+QString MediaController::resolvedArtworkForState(TabMediaState const& st) const
+{
+    if (!st.mediaArtworkUrl.isEmpty())
+        return st.mediaArtworkUrl;
+    return resolvedFaviconForTab(st.tabId);
+}
+
+QString MediaController::resolvedFaviconForTab(int tabId) const
+{
+    if (auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr)
+        return tab->faviconSource;
+    return {};
+}
+
+void MediaController::recomputePrimaryMedia()
+{
+    int bestTabId = -1;
+    bool bestPlaying = false;
+    qint64 bestStamp = -1;
+    int const activeId = m_tabManager ? m_tabManager->activeTabId() : -1;
+
+    for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+        TabMediaState const& st = it.value();
+        auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
+        if (m_tabManager && (!tab || !tab->isLoaded))
+            continue;
+        if (!st.hasMediaElement && !st.isAudible && !st.injectedForTesting)
+            continue;
+
+        bool const playing = st.isPlaying || st.isAudible;
+        bool take = false;
+        if (bestTabId < 0) {
+            take = true;
+        } else if (playing && !bestPlaying) {
+            take = true;
+        } else if (playing == bestPlaying) {
+            if (st.lastActiveStamp > bestStamp) {
+                take = true;
+            } else if (st.lastActiveStamp == bestStamp && st.tabId == activeId) {
+                take = true;
+            }
+        }
+        if (take) {
+            bestTabId = st.tabId;
+            bestPlaying = playing;
+            bestStamp = st.lastActiveStamp;
+        }
+    }
+
+    bool nextHasMedia = (bestTabId >= 0);
+    int nextTabId = bestTabId;
+    QString nextTitle;
+    QString nextArtist;
+    QString nextArtwork;
+    QString nextFavicon;
+    bool nextPlaying = false;
+    bool nextMuted = false;
+    qreal nextVolume = 1.0;
+    qreal nextPos = 0.0;
+    qreal nextDur = 0.0;
+    bool nextLive = false;
+    bool nextHasVideo = false;
+    bool nextCanSeek = false;
+    int nextVW = 0;
+    int nextVH = 0;
+    bool nextCanNext = false;
+    bool nextCanPrev = false;
+
+    if (nextHasMedia) {
+        TabMediaState const& st = m_tabStates[bestTabId];
+        nextTitle = resolvedTitleForState(st);
+        nextArtist = resolvedArtistForState(st);
+        nextArtwork = resolvedArtworkForState(st);
+        nextFavicon = resolvedFaviconForTab(bestTabId);
+        nextPlaying = st.isPlaying || st.isAudible;
+        nextMuted = st.isMuted;
+        nextVolume = st.volume;
+        nextPos = st.positionSec;
+        nextDur = st.durationSec;
+        nextLive = st.isLiveStream;
+        nextHasVideo = st.hasVideo;
+        nextCanSeek = st.canSeek;
+        nextVW = st.videoWidth;
+        nextVH = st.videoHeight;
+        nextCanNext = st.canGoNext;
+        nextCanPrev = st.canGoPrevious;
+    } else {
+        m_dismissed = false;
+    }
+
+    bool const playbackChanged = (m_hasMedia != nextHasMedia || m_mediaTabId != nextTabId || m_isPlaying != nextPlaying);
+    bool const metaChanged = (m_title != nextTitle || m_artist != nextArtist || m_artworkUrl != nextArtwork
+        || m_faviconSource != nextFavicon || std::abs(m_durationSec - nextDur) > 0.01
+        || m_isLiveStream != nextLive);
+    bool const volChanged = (m_isMuted != nextMuted || std::abs(m_volume - nextVolume) > 0.001);
+    bool const posChanged = (std::abs(m_positionSec - nextPos) > 0.05);
+    bool const generalChanged = playbackChanged || metaChanged || volChanged
+        || m_hasVideo != nextHasVideo || m_canSeek != nextCanSeek
+        || m_videoWidth != nextVW || m_videoHeight != nextVH
+        || m_canGoNext != nextCanNext || m_canGoPrevious != nextCanPrev;
+
+    m_hasMedia = nextHasMedia;
+    m_mediaTabId = nextTabId;
+    m_title = nextTitle;
+    m_artist = nextArtist;
+    m_artworkUrl = nextArtwork;
+    m_faviconSource = nextFavicon;
+    m_isPlaying = nextPlaying;
+    m_isMuted = nextMuted;
+    m_volume = nextVolume;
+    m_positionSec = nextPos;
+    m_durationSec = nextDur;
+    m_isLiveStream = nextLive;
+    m_hasVideo = nextHasVideo;
+    m_canSeek = nextCanSeek;
+    m_videoWidth = nextVW;
+    m_videoHeight = nextVH;
+    m_canGoNext = nextCanNext;
+    m_canGoPrevious = nextCanPrev;
+
+    if (metaChanged)
+        emit metadataChanged();
+    if (volChanged)
+        emit volumeChanged();
+    if (posChanged)
+        emit positionChanged();
+    if (playbackChanged)
+        emit playbackStateChanged();
+    if (generalChanged)
+        emit mediaChanged();
+
+    bool const nextVisibleInTray = visibleInTray();
+    if (nextVisibleInTray != m_lastVisibleInTray) {
+        m_lastVisibleInTray = nextVisibleInTray;
+        emit visibleInTrayChanged();
+    }
+}
+
+bool MediaController::visibleInTray() const
+{
+    auto* cfg = effectiveConfig();
+    bool const enabled = cfg ? cfg->mediaMiniPlayer() : true;
+    return enabled && m_hasMedia && !m_dismissed;
+}
+
+bool MediaController::autoPipEnabled() const
+{
+    auto* cfg = effectiveConfig();
+    return cfg ? cfg->mediaAutoPip() : true;
+}
+
+void MediaController::setAutoPipEnabled(bool enabled)
+{
+    if (auto* cfg = effectiveConfig()) {
+        if (cfg->mediaAutoPip() != enabled)
+            cfg->setMediaAutoPip(enabled);
+    }
+}
+
+void MediaController::executeMediaCommandOnTab(int tabId, QString const& jsBody)
+{
+    if (!m_tabManager || tabId < 0)
+        return;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->isLoaded || !tab->webView || !tab->webView->hasLivePageView())
+        return;
+    QString const script = QStringLiteral("(() => { try { %1 %2 } catch (_) {} })();")
+                               .arg(build_media_select_helper_js(), jsBody);
+    tab->webView->runJavaScript(script);
+}
+
+void MediaController::togglePlayPauseOnTab(int tabId)
+{
+    if (tabId < 0 || !m_tabStates.contains(tabId))
+        return;
+    auto& st = m_tabStates[tabId];
+    bool const nextPlaying = !st.isPlaying;
+    st.isPlaying = nextPlaying;
+    if (nextPlaying) {
+        st.lastActiveStamp = ++m_monotonicStamp;
+        m_dismissed = false;
+    }
+    executeMediaCommandOnTab(
+        tabId,
+        QStringLiteral("const el = __ravelPickMedia(); if (!el) return; if (el.paused || el.ended) { el.play().catch(()=>{}); } else { el.pause(); }"));
+    recomputePrimaryMedia();
+    if (m_pipActive && m_pipTabId == tabId)
+        emit pipStateChanged();
+    updatePollTimer();
+}
+
+void MediaController::playOnTab(int tabId)
+{
+    if (tabId < 0 || !m_tabStates.contains(tabId))
+        return;
+    auto& st = m_tabStates[tabId];
+    st.isPlaying = true;
+    st.lastActiveStamp = ++m_monotonicStamp;
+    m_dismissed = false;
+    executeMediaCommandOnTab(
+        tabId,
+        QStringLiteral("const el = __ravelPickMedia(); if (el) el.play().catch(()=>{});"));
+    recomputePrimaryMedia();
+    if (m_pipActive && m_pipTabId == tabId)
+        emit pipStateChanged();
+    updatePollTimer();
+}
+
+void MediaController::pauseOnTab(int tabId)
+{
+    if (tabId < 0 || !m_tabStates.contains(tabId))
+        return;
+    auto& st = m_tabStates[tabId];
+    st.isPlaying = false;
+    executeMediaCommandOnTab(
+        tabId,
+        QStringLiteral("const el = __ravelPickMedia(); if (el) el.pause();"));
+    recomputePrimaryMedia();
+    if (m_pipActive && m_pipTabId == tabId)
+        emit pipStateChanged();
+    updatePollTimer();
+}
+
+void MediaController::seekByOnTab(int tabId, double deltaSec)
+{
+    if (tabId < 0 || !m_tabStates.contains(tabId) || !std::isfinite(deltaSec))
+        return;
+    auto& st = m_tabStates[tabId];
+    if (st.isLiveStream)
+        return;
+    double target = st.positionSec + deltaSec;
+    if (st.durationSec > 0.0)
+        target = std::clamp(target, 0.0, st.durationSec);
+    else
+        target = std::max(0.0, target);
+    seekToOnTab(tabId, target);
+}
+
+void MediaController::seekToOnTab(int tabId, double positionSec)
+{
+    if (tabId < 0 || !m_tabStates.contains(tabId) || !std::isfinite(positionSec))
+        return;
+    auto& st = m_tabStates[tabId];
+    if (st.isLiveStream)
+        return;
+    double target = std::max(0.0, positionSec);
+    if (st.durationSec > 0.0)
+        target = std::min(target, st.durationSec);
+    st.positionSec = target;
+    executeMediaCommandOnTab(
+        tabId,
+        QStringLiteral("const el = __ravelPickMedia(); if (el && Number.isFinite(%1)) { el.currentTime = %1; }")
+            .arg(target, 0, 'f', 3));
+    recomputePrimaryMedia();
+    if (tabId == m_mediaTabId)
+        emit seeked(target);
+    if (m_pipActive && m_pipTabId == tabId)
+        emit pipStateChanged();
+}
+
+void MediaController::setMutedOnTab(int tabId, bool muted)
+{
+    if (tabId < 0 || !m_tabStates.contains(tabId))
+        return;
+    auto& st = m_tabStates[tabId];
+    st.isMuted = muted;
+    if (m_tabManager)
+        m_tabManager->setTabMuted(tabId, muted);
+    executeMediaCommandOnTab(
+        tabId,
+        QStringLiteral("const el = __ravelPickMedia(); if (el) { el.muted = %1; }")
+            .arg(muted ? QStringLiteral("true") : QStringLiteral("false")));
+    recomputePrimaryMedia();
+    if (m_pipActive && m_pipTabId == tabId)
+        emit pipStateChanged();
+}
+
+void MediaController::togglePlayPause()
+{
+    togglePlayPauseOnTab(m_mediaTabId);
+}
+
+void MediaController::play()
+{
+    playOnTab(m_mediaTabId);
+}
+
+void MediaController::pause()
+{
+    pauseOnTab(m_mediaTabId);
+}
+
+void MediaController::stop()
+{
+    if (m_mediaTabId < 0 || !m_tabStates.contains(m_mediaTabId))
+        return;
+    int const tid = m_mediaTabId;
+    auto& st = m_tabStates[tid];
+    st.isPlaying = false;
+    st.positionSec = 0.0;
+    executeMediaCommandOnTab(
+        tid,
+        QStringLiteral("const el = __ravelPickMedia(); if (el) { el.pause(); try { el.currentTime = 0; } catch (_) {} }"));
+    recomputePrimaryMedia();
+    if (m_pipActive && m_pipTabId == tid)
+        emit pipStateChanged();
+    updatePollTimer();
+}
+
+void MediaController::seekBy(double deltaSec)
+{
+    seekByOnTab(m_mediaTabId, deltaSec);
+}
+
+void MediaController::seekTo(double positionSec)
+{
+    seekToOnTab(m_mediaTabId, positionSec);
+}
+
+void MediaController::toggleMute()
+{
+    if (m_mediaTabId < 0)
+        return;
+    setMutedOnTab(m_mediaTabId, !m_isMuted);
+}
+
+void MediaController::setMuted(bool muted)
+{
+    setMutedOnTab(m_mediaTabId, muted);
+}
+
+void MediaController::setVolume(double vol)
+{
+    if (m_mediaTabId < 0 || !m_tabStates.contains(m_mediaTabId) || !std::isfinite(vol))
+        return;
+    double const clamped = std::clamp(vol, 0.0, 1.0);
+    auto& st = m_tabStates[m_mediaTabId];
+    st.volume = clamped;
+    if (clamped > 0.0 && st.isMuted) {
+        st.isMuted = false;
+        if (m_tabManager)
+            m_tabManager->setTabMuted(m_mediaTabId, false);
+    }
+    executeMediaCommandOnTab(
+        m_mediaTabId,
+        QStringLiteral("const el = __ravelPickMedia(); if (el) { el.volume = %1; if (%1 > 0 && el.muted) el.muted = false; }")
+            .arg(clamped, 0, 'f', 3));
+    recomputePrimaryMedia();
+}
+
+void MediaController::previousTrack()
+{
+    if (m_mediaTabId < 0)
+        return;
+    executeMediaCommandOnTab(
+        m_mediaTabId,
+        QStringLiteral(R"RAVEL_JS(
+            const prevBtn = document.querySelector('.ytp-prev-button, [data-testid="control-button-skip-back"], button[aria-label*="Previous" i]');
+            if (prevBtn && !prevBtn.disabled) {
+                prevBtn.click();
+            } else {
+                const el = __ravelPickMedia();
+                if (el && Number.isFinite(el.currentTime)) el.currentTime = 0;
+            }
+        )RAVEL_JS"));
+}
+
+void MediaController::nextTrack()
+{
+    if (m_mediaTabId < 0)
+        return;
+    executeMediaCommandOnTab(
+        m_mediaTabId,
+        QStringLiteral(R"RAVEL_JS(
+            const nextBtn = document.querySelector('.ytp-next-button, [data-testid="control-button-skip-forward"], button[aria-label*="Next" i]');
+            if (nextBtn && !nextBtn.disabled) nextBtn.click();
+        )RAVEL_JS"));
+}
+
+void MediaController::focusMediaTab()
+{
+    if (!m_tabManager || m_mediaTabId < 0)
+        return;
+    m_tabManager->activateTab(m_mediaTabId);
+    emit raiseWindowRequested();
+}
+
+void MediaController::dismissMiniPlayer()
+{
+    if (m_dismissed)
+        return;
+    m_dismissed = true;
+    bool const nowVisible = visibleInTray();
+    if (nowVisible != m_lastVisibleInTray) {
+        m_lastVisibleInTray = nowVisible;
+        emit visibleInTrayChanged();
+    }
+}
+
+void MediaController::applyPipVideoCss(int tabId, bool enable)
+{
+    if (!m_tabManager || tabId < 0)
+        return;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->isLoaded || !tab->webView || !tab->webView->hasLivePageView())
+        return;
+    tab->webView->runJavaScript(build_pip_css_script(enable));
+}
+
+bool MediaController::enterPip(int tabId)
+{
+    if (!m_tabManager)
+        return false;
+
+    int targetTabId = tabId;
+    if (targetTabId < 0) {
+        if (m_hasMedia && m_hasVideo && m_mediaTabId >= 0) {
+            targetTabId = m_mediaTabId;
+        } else {
+            // Find any tracked video tab
+            for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
+                if (it.value().hasVideo) {
+                    targetTabId = it.key();
+                    break;
+                }
+            }
+        }
+    }
+
+    if (targetTabId < 0) {
+        // Probe active tab asynchronously in case a muted/paused video is present.
+        int const activeId = m_tabManager->activeTabId();
+        if (activeId >= 0)
+            probeTab(activeId, /*openPipIfVideoFound=*/true);
+        return false;
+    }
+
+    auto const* tab = m_tabManager->tabById(targetTabId);
+    if (!tab || !tab->isLoaded)
+        return false;
+
+    if (m_pipActive && m_pipTabId == targetTabId)
+        return true;
+
+    if (m_pipActive && m_pipTabId >= 0 && m_pipTabId != targetTabId)
+        applyPipVideoCss(m_pipTabId, false);
+
+    m_pipTabId = targetTabId;
+    m_pipActive = true;
+    if (m_autoPipSuppressedTabId == targetTabId)
+        m_autoPipSuppressedTabId = -1;
+
+    applyPipVideoCss(targetTabId, true);
+    emit pipStateChanged();
+    return true;
+}
+
+void MediaController::exitPip(bool focusSourceTab)
+{
+    if (!m_pipActive)
+        return;
+    int const prevTabId = m_pipTabId;
+    m_pipActive = false;
+    m_pipTabId = -1;
+    if (prevTabId >= 0)
+        applyPipVideoCss(prevTabId, false);
+    emit pipStateChanged();
+
+    if (focusSourceTab && prevTabId >= 0 && m_tabManager) {
+        m_tabManager->activateTab(prevTabId);
+        emit raiseWindowRequested();
+    }
+}
+
+bool MediaController::togglePip()
+{
+    if (m_pipActive) {
+        exitPip(false);
+        return false;
+    }
+    return enterPip(-1);
+}
+
+void MediaController::dismissPipManually()
+{
+    if (!m_pipActive)
+        return;
+    int const prevTabId = m_pipTabId;
+    m_autoPipSuppressedTabId = prevTabId;
+    exitPip(false);
+}
+
+void MediaController::returnToPipTab()
+{
+    if (!m_pipActive)
+        return;
+    m_autoPipSuppressedTabId = -1;
+    exitPip(true);
+}
+
+void MediaController::pipTogglePlayPause()
+{
+    if (m_pipActive && m_pipTabId >= 0)
+        togglePlayPauseOnTab(m_pipTabId);
+}
+
+void MediaController::pipSeekBy(double deltaSec)
+{
+    if (m_pipActive && m_pipTabId >= 0)
+        seekByOnTab(m_pipTabId, deltaSec);
+}
+
+void MediaController::pipToggleMute()
+{
+    if (m_pipActive && m_pipTabId >= 0) {
+        bool const currentlyMuted = pipIsMuted();
+        setMutedOnTab(m_pipTabId, !currentlyMuted);
+    }
+}
+
+QString MediaController::pipTitle() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return {};
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return resolvedTitleForState(it.value());
+    if (auto const* tab = m_tabManager ? m_tabManager->tabById(m_pipTabId) : nullptr)
+        return tab->title;
+    return {};
+}
+
+QString MediaController::pipArtist() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return {};
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return resolvedArtistForState(it.value());
+    return {};
+}
+
+bool MediaController::pipIsPlaying() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return false;
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return it->isPlaying || it->isAudible;
+    return false;
+}
+
+bool MediaController::pipIsMuted() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return false;
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return it->isMuted;
+    return false;
+}
+
+qreal MediaController::pipPositionSec() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return 0.0;
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return it->positionSec;
+    return 0.0;
+}
+
+qreal MediaController::pipDurationSec() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return 0.0;
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return it->durationSec;
+    return 0.0;
+}
+
+bool MediaController::pipIsLiveStream() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return false;
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return it->isLiveStream;
+    return false;
+}
+
+bool MediaController::pipCanSeek() const
+{
+    if (!m_pipActive || m_pipTabId < 0)
+        return false;
+    if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd())
+        return it->canSeek;
+    return false;
+}
+
+qreal MediaController::pipVideoAspectRatio() const
+{
+    if (m_pipActive && m_pipTabId >= 0) {
+        if (auto it = m_tabStates.constFind(m_pipTabId); it != m_tabStates.constEnd()) {
+            if (it->videoWidth > 0 && it->videoHeight > 0)
+                return std::clamp(static_cast<qreal>(it->videoWidth) / static_cast<qreal>(it->videoHeight), 0.5, 3.0);
+        }
+    }
+    return 16.0 / 9.0;
+}
+
+void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& state)
+{
+    if (tabId < 0)
+        return;
+    auto& st = m_tabStates[tabId];
+    st.tabId = tabId;
+    st.injectedForTesting = true;
+    st.hasMediaElement = state.value(QStringLiteral("hasMediaElement"), true).toBool();
+    st.isPlaying = state.value(QStringLiteral("isPlaying"), true).toBool();
+    st.isAudible = state.value(QStringLiteral("isAudible"), st.isPlaying).toBool();
+    st.isMuted = state.value(QStringLiteral("isMuted"), false).toBool();
+    st.volume = std::clamp(state.value(QStringLiteral("volume"), 1.0).toDouble(), 0.0, 1.0);
+    st.positionSec = std::max(0.0, state.value(QStringLiteral("positionSec"), 0.0).toDouble());
+    st.durationSec = std::max(0.0, state.value(QStringLiteral("durationSec"), 0.0).toDouble());
+    st.isLiveStream = state.value(QStringLiteral("isLiveStream"), false).toBool();
+    st.hasVideo = state.value(QStringLiteral("hasVideo"), false).toBool();
+    st.canSeek = state.value(QStringLiteral("canSeek"), !st.isLiveStream && st.durationSec > 0.0).toBool();
+    st.videoWidth = state.value(QStringLiteral("videoWidth"), st.hasVideo ? 1920 : 0).toInt();
+    st.videoHeight = state.value(QStringLiteral("videoHeight"), st.hasVideo ? 1080 : 0).toInt();
+    st.canGoNext = state.value(QStringLiteral("canGoNext"), false).toBool();
+    st.canGoPrevious = state.value(QStringLiteral("canGoPrevious"), false).toBool();
+    st.mediaTitle = state.value(QStringLiteral("title")).toString();
+    st.mediaArtist = state.value(QStringLiteral("artist")).toString();
+    st.mediaArtworkUrl = state.value(QStringLiteral("artworkUrl")).toString();
+    st.lastActiveStamp = ++m_monotonicStamp;
+    if (st.isPlaying)
+        m_dismissed = false;
+    recomputePrimaryMedia();
+    if (m_pipActive && m_pipTabId == tabId)
+        emit pipStateChanged();
+}
+
+void MediaController::clearMediaStateForTesting()
+{
+    if (m_pipActive)
+        exitPip(false);
+    m_tabStates.clear();
+    m_dismissed = false;
+    m_autoPipSuppressedTabId = -1;
+    recomputePrimaryMedia();
+}
+
+QString MediaController::formatDuration(double seconds)
+{
+    if (!std::isfinite(seconds) || seconds < 0.0)
+        seconds = 0.0;
+    qint64 const total = static_cast<qint64>(std::floor(seconds + 0.0001));
+    qint64 const hrs = total / 3600;
+    qint64 const mins = (total % 3600) / 60;
+    qint64 const secs = total % 60;
+    if (hrs > 0) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(hrs)
+            .arg(mins, 2, 10, QLatin1Char('0'))
+            .arg(secs, 2, 10, QLatin1Char('0'));
+    }
+    return QStringLiteral("%1:%2")
+        .arg(mins)
+        .arg(secs, 2, 10, QLatin1Char('0'));
+}
+
+}

@@ -46,6 +46,9 @@ class RavelConfig : public QObject {
     Q_PROPERTY(int windowInset READ windowInset NOTIFY configChanged)
     Q_PROPERTY(int windowRadius READ windowRadius NOTIFY configChanged)
     Q_PROPERTY(QString motionMode READ motionMode NOTIFY configChanged)
+    Q_PROPERTY(bool mediaAutoPip READ mediaAutoPip WRITE setMediaAutoPip NOTIFY configChanged)
+    Q_PROPERTY(bool mediaMiniPlayer READ mediaMiniPlayer WRITE setMediaMiniPlayer NOTIFY configChanged)
+    Q_PROPERTY(bool mediaMpris READ mediaMpris WRITE setMediaMpris NOTIFY configChanged)
 
     Q_PROPERTY(QString toggleSidebarKey READ toggleSidebarKey NOTIFY configChanged)
     Q_PROPERTY(QString workspacePrevKey READ workspacePrevKey NOTIFY configChanged)
@@ -113,6 +116,12 @@ public:
     int windowInset() const { return m_windowInset; }
     int windowRadius() const { return m_windowRadius; }
     QString motionMode() const { return m_motionMode; }
+    bool mediaAutoPip() const { return m_mediaAutoPip; }
+    void setMediaAutoPip(bool enabled);
+    bool mediaMiniPlayer() const { return m_mediaMiniPlayer; }
+    void setMediaMiniPlayer(bool enabled);
+    bool mediaMpris() const { return m_mediaMpris; }
+    void setMediaMpris(bool enabled);
     QString toggleSidebarKey() const { return m_toggleSidebarKey; }
     QString workspacePrevKey() const { return m_workspacePrevKey; }
     QString workspaceNextKey() const { return m_workspaceNextKey; }
@@ -188,6 +197,9 @@ private:
     int m_windowInset { 6 };
     int m_windowRadius { 10 };
     QString m_motionMode { QStringLiteral("full") };
+    bool m_mediaAutoPip { true };
+    bool m_mediaMiniPlayer { true };
+    bool m_mediaMpris { true };
     QString m_toggleSidebarKey { QStringLiteral("Ctrl+Shift+S") };
     QString m_workspacePrevKey { QStringLiteral("Ctrl+Alt+Left") };
     QString m_workspaceNextKey { QStringLiteral("Ctrl+Alt+Right") };

@@ -1,0 +1,248 @@
+#pragma once
+
+#include <QHash>
+#include <QMetaObject>
+#include <QObject>
+#include <QPointer>
+#include <QQmlEngine>
+#include <QString>
+#include <QTimer>
+#include <QVariantMap>
+
+Q_MOC_INCLUDE("config/RavelConfig.h")
+Q_MOC_INCLUDE("model/TabManager.h")
+
+namespace Ravel {
+
+class RavelConfig;
+class RavelWebViewItem;
+class TabManager;
+
+// Engine-agnostic multi-tab media playback controller & Auto-PiP coordinator.
+// Observes audio/media activity across live tabs in TabManager without forking LibWeb:
+// listens to Ladybird's PlayingAudio tab indicator and runs lightweight JSON media probes
+// ONLY on tabs with active or recent media (zero overhead on idle or unloaded tabs).
+class MediaController : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+
+    Q_PROPERTY(Ravel::TabManager* tabManager READ tabManager WRITE setTabManager NOTIFY tabManagerChanged)
+    Q_PROPERTY(bool hasMedia READ hasMedia NOTIFY mediaChanged)
+    Q_PROPERTY(bool visibleInTray READ visibleInTray NOTIFY visibleInTrayChanged)
+    Q_PROPERTY(int mediaTabId READ mediaTabId NOTIFY mediaChanged)
+    Q_PROPERTY(QString title READ title NOTIFY metadataChanged)
+    Q_PROPERTY(QString artist READ artist NOTIFY metadataChanged)
+    Q_PROPERTY(QString artworkUrl READ artworkUrl NOTIFY metadataChanged)
+    Q_PROPERTY(QString faviconSource READ faviconSource NOTIFY metadataChanged)
+    Q_PROPERTY(bool isPlaying READ isPlaying NOTIFY playbackStateChanged)
+    Q_PROPERTY(bool isMuted READ isMuted NOTIFY volumeChanged)
+    Q_PROPERTY(qreal volume READ volume NOTIFY volumeChanged)
+    Q_PROPERTY(qreal positionSec READ positionSec NOTIFY positionChanged)
+    Q_PROPERTY(qreal durationSec READ durationSec NOTIFY metadataChanged)
+    Q_PROPERTY(bool isLiveStream READ isLiveStream NOTIFY metadataChanged)
+    Q_PROPERTY(bool hasVideo READ hasVideo NOTIFY mediaChanged)
+    Q_PROPERTY(bool canSeek READ canSeek NOTIFY mediaChanged)
+    Q_PROPERTY(int videoWidth READ videoWidth NOTIFY mediaChanged)
+    Q_PROPERTY(int videoHeight READ videoHeight NOTIFY mediaChanged)
+    Q_PROPERTY(bool canGoNext READ canGoNext NOTIFY mediaChanged)
+    Q_PROPERTY(bool canGoPrevious READ canGoPrevious NOTIFY mediaChanged)
+    Q_PROPERTY(bool dismissed READ dismissed NOTIFY visibleInTrayChanged)
+
+    // Picture-in-Picture & Auto-PiP state
+    Q_PROPERTY(bool pipActive READ pipActive NOTIFY pipStateChanged)
+    Q_PROPERTY(int pipTabId READ pipTabId NOTIFY pipStateChanged)
+    Q_PROPERTY(QString pipTitle READ pipTitle NOTIFY pipStateChanged)
+    Q_PROPERTY(QString pipArtist READ pipArtist NOTIFY pipStateChanged)
+    Q_PROPERTY(bool pipIsPlaying READ pipIsPlaying NOTIFY pipStateChanged)
+    Q_PROPERTY(bool pipIsMuted READ pipIsMuted NOTIFY pipStateChanged)
+    Q_PROPERTY(qreal pipPositionSec READ pipPositionSec NOTIFY pipStateChanged)
+    Q_PROPERTY(qreal pipDurationSec READ pipDurationSec NOTIFY pipStateChanged)
+    Q_PROPERTY(bool pipIsLiveStream READ pipIsLiveStream NOTIFY pipStateChanged)
+    Q_PROPERTY(bool pipCanSeek READ pipCanSeek NOTIFY pipStateChanged)
+    Q_PROPERTY(qreal pipVideoAspectRatio READ pipVideoAspectRatio NOTIFY pipStateChanged)
+    Q_PROPERTY(bool autoPipEnabled READ autoPipEnabled WRITE setAutoPipEnabled NOTIFY autoPipEnabledChanged)
+
+public:
+    explicit MediaController(QObject* parent = nullptr);
+    ~MediaController() override;
+
+    TabManager* tabManager() const { return m_tabManager.data(); }
+    void setTabManager(TabManager* manager);
+
+    RavelConfig* effectiveConfig() const;
+    Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
+
+    bool hasMedia() const { return m_hasMedia; }
+    bool visibleInTray() const;
+    int mediaTabId() const { return m_mediaTabId; }
+    QString title() const { return m_title; }
+    QString artist() const { return m_artist; }
+    QString artworkUrl() const { return m_artworkUrl; }
+    QString faviconSource() const { return m_faviconSource; }
+    bool isPlaying() const { return m_isPlaying; }
+    bool isMuted() const { return m_isMuted; }
+    qreal volume() const { return m_volume; }
+    qreal positionSec() const { return m_positionSec; }
+    qreal durationSec() const { return m_durationSec; }
+    bool isLiveStream() const { return m_isLiveStream; }
+    bool hasVideo() const { return m_hasVideo; }
+    bool canSeek() const { return m_canSeek; }
+    int videoWidth() const { return m_videoWidth; }
+    int videoHeight() const { return m_videoHeight; }
+    bool canGoNext() const { return m_canGoNext; }
+    bool canGoPrevious() const { return m_canGoPrevious; }
+    bool dismissed() const { return m_dismissed; }
+
+    bool pipActive() const { return m_pipActive; }
+    int pipTabId() const { return m_pipTabId; }
+    QString pipTitle() const;
+    QString pipArtist() const;
+    bool pipIsPlaying() const;
+    bool pipIsMuted() const;
+    qreal pipPositionSec() const;
+    qreal pipDurationSec() const;
+    bool pipIsLiveStream() const;
+    bool pipCanSeek() const;
+    qreal pipVideoAspectRatio() const;
+    bool autoPipEnabled() const;
+    void setAutoPipEnabled(bool enabled);
+
+    // Primary media transport controls (Mini Media Player + MPRIS)
+    Q_INVOKABLE void togglePlayPause();
+    Q_INVOKABLE void play();
+    Q_INVOKABLE void pause();
+    Q_INVOKABLE void stop();
+    Q_INVOKABLE void seekBy(double deltaSec);
+    Q_INVOKABLE void seekTo(double positionSec);
+    Q_INVOKABLE void toggleMute();
+    Q_INVOKABLE void setMuted(bool muted);
+    Q_INVOKABLE void setVolume(double vol);
+    Q_INVOKABLE void previousTrack();
+    Q_INVOKABLE void nextTrack();
+    Q_INVOKABLE void focusMediaTab();
+    Q_INVOKABLE void dismissMiniPlayer();
+
+    // Picture-in-Picture controls
+    Q_INVOKABLE bool enterPip(int tabId = -1);
+    Q_INVOKABLE void exitPip(bool focusSourceTab = false);
+    Q_INVOKABLE bool togglePip();
+    Q_INVOKABLE void dismissPipManually();
+    Q_INVOKABLE void returnToPipTab();
+    Q_INVOKABLE void pipTogglePlayPause();
+    Q_INVOKABLE void pipSeekBy(double deltaSec);
+    Q_INVOKABLE void pipToggleMute();
+
+    // Explicit probe & test hooks
+    Q_INVOKABLE void probeTabNow(int tabId);
+    Q_INVOKABLE void setMediaStateForTesting(int tabId, QVariantMap const& state);
+    Q_INVOKABLE void clearMediaStateForTesting();
+
+    // Pure formatting helper for MiniMediaPlayer & tests
+    Q_INVOKABLE static QString formatDuration(double seconds);
+
+signals:
+    void tabManagerChanged();
+    void mediaChanged();
+    void playbackStateChanged();
+    void metadataChanged();
+    void volumeChanged();
+    void positionChanged();
+    void seeked(double positionSec);
+    void visibleInTrayChanged();
+    void pipStateChanged();
+    void autoPipEnabledChanged();
+    void raiseWindowRequested();
+
+private:
+    struct TabMediaState {
+        int tabId { -1 };
+        bool hasMediaElement { false };
+        bool isPlaying { false };
+        bool isAudible { false };
+        bool isMuted { false };
+        double volume { 1.0 };
+        double positionSec { 0.0 };
+        double durationSec { 0.0 };
+        bool isLiveStream { false };
+        bool hasVideo { false };
+        bool canSeek { false };
+        int videoWidth { 0 };
+        int videoHeight { 0 };
+        bool canGoNext { false };
+        bool canGoPrevious { false };
+        QString mediaTitle;
+        QString mediaArtist;
+        QString mediaArtworkUrl;
+        qint64 lastActiveStamp { 0 };
+        bool probeInFlight { false };
+        bool injectedForTesting { false };
+    };
+
+    void connectConfigSignals();
+    void connectTabManagerSignals();
+    void attachToWebView(int tabId, RavelWebViewItem* view);
+    void handleActiveTabChanged();
+    void handleTabClosed(int tabId);
+    void handleTabUnloaded(int tabId);
+    void handleTabDataChanged(QModelIndex const& topLeft, QModelIndex const& bottomRight, QList<int> const& roles);
+    void onPollTimerTick();
+    void updatePollTimer();
+    void probeTab(int tabId, bool openPipIfVideoFound = false);
+    void applyProbeResult(int tabId, QString const& jsonStr, quint64 probeSeq, bool openPipIfVideoFound);
+    void removeTabState(int tabId);
+    void recomputePrimaryMedia();
+    void applyPipVideoCss(int tabId, bool enable);
+    void executeMediaCommandOnTab(int tabId, QString const& jsBody);
+    void togglePlayPauseOnTab(int tabId);
+    void playOnTab(int tabId);
+    void pauseOnTab(int tabId);
+    void seekByOnTab(int tabId, double deltaSec);
+    void seekToOnTab(int tabId, double positionSec);
+    void setMutedOnTab(int tabId, bool muted);
+    bool tabsShareSplitGroup(int tabA, int tabB) const;
+    QString resolvedTitleForState(TabMediaState const& st) const;
+    QString resolvedArtistForState(TabMediaState const& st) const;
+    QString resolvedArtworkForState(TabMediaState const& st) const;
+    QString resolvedFaviconForTab(int tabId) const;
+
+    QPointer<TabManager> m_tabManager;
+    QPointer<RavelConfig> m_configOverride;
+    QMetaObject::Connection m_configConn;
+    QVector<QMetaObject::Connection> m_tabManagerConns;
+    QHash<int, QVector<QMetaObject::Connection>> m_webViewConns;
+
+    QHash<int, TabMediaState> m_tabStates;
+    QTimer m_pollTimer;
+    quint64 m_nextProbeSeq { 1 };
+    qint64 m_monotonicStamp { 1 };
+    int m_previousActiveTabId { -1 };
+
+    // Primary Mini Media Player / MPRIS snapshot
+    bool m_hasMedia { false };
+    int m_mediaTabId { -1 };
+    QString m_title;
+    QString m_artist;
+    QString m_artworkUrl;
+    QString m_faviconSource;
+    bool m_isPlaying { false };
+    bool m_isMuted { false };
+    qreal m_volume { 1.0 };
+    qreal m_positionSec { 0.0 };
+    qreal m_durationSec { 0.0 };
+    bool m_isLiveStream { false };
+    bool m_hasVideo { false };
+    bool m_canSeek { false };
+    int m_videoWidth { 0 };
+    int m_videoHeight { 0 };
+    bool m_canGoNext { false };
+    bool m_canGoPrevious { false };
+    bool m_dismissed { false };
+    bool m_lastVisibleInTray { false };
+
+    // Picture-in-Picture state
+    bool m_pipActive { false };
+    int m_pipTabId { -1 };
+    int m_autoPipSuppressedTabId { -1 };
+};
+
+}

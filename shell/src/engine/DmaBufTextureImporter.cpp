@@ -149,38 +149,57 @@ void QtDmaBufLeaseTracker::clear_pending_store()
     m_pending_store = {};
 }
 
-void QtDmaBufLeaseTracker::mark_bound_store(BackingStoreId store)
+void QtDmaBufLeaseTracker::mark_bound_store(BackingStoreId store, void const* owner)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_bound_store = store;
+    for (auto& entry : m_bound_stores) {
+        if (entry.owner == owner) {
+            entry.store = store;
+            return;
+        }
+    }
+    if (store.bitmap_id >= 0)
+        m_bound_stores.append({ owner, store });
 }
 
-void QtDmaBufLeaseTracker::add_in_flight_store(BackingStoreId store)
+void QtDmaBufLeaseTracker::add_in_flight_store(BackingStoreId store, void const* owner)
 {
     if (store.bitmap_id < 0)
         return;
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (!m_in_flight_stores.contains_slow(store))
-        m_in_flight_stores.append(store);
+    bool const exists = m_in_flight_stores.contains([&](OwnedStore const& entry) {
+        return entry.owner == owner && entry.store == store;
+    });
+    if (!exists)
+        m_in_flight_stores.append({ owner, store });
 }
 
-void QtDmaBufLeaseTracker::remove_in_flight_stores(ReadonlySpan<BackingStoreId> completed)
+void QtDmaBufLeaseTracker::remove_in_flight_stores(ReadonlySpan<BackingStoreId> completed, void const* owner)
 {
     if (completed.is_empty())
         return;
     std::lock_guard<std::mutex> lock(m_mutex);
     for (auto const& done : completed) {
-        m_in_flight_stores.remove_all_matching([&](BackingStoreId const& entry) {
-            return entry == done;
+        m_in_flight_stores.remove_all_matching([&](OwnedStore const& entry) {
+            return (owner == nullptr || entry.owner == owner) && entry.store == done;
         });
     }
 }
 
-void QtDmaBufLeaseTracker::clear_all_render_thread_stores()
+void QtDmaBufLeaseTracker::clear_all_render_thread_stores(void const* owner)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_bound_store = {};
-    m_in_flight_stores.clear();
+    if (owner == nullptr) {
+        m_bound_stores.clear();
+        m_in_flight_stores.clear();
+        return;
+    }
+    m_bound_stores.remove_all_matching([&](OwnedStore const& entry) {
+        return entry.owner == owner;
+    });
+    m_in_flight_stores.remove_all_matching([&](OwnedStore const& entry) {
+        return entry.owner == owner;
+    });
 }
 
 bool QtDmaBufLeaseTracker::holds(u64 page_id, i32 bitmap_id) const
@@ -189,9 +208,17 @@ bool QtDmaBufLeaseTracker::holds(u64 page_id, i32 bitmap_id) const
         return false;
     std::lock_guard<std::mutex> lock(m_mutex);
     BackingStoreId const target { page_id, bitmap_id };
-    if (m_pending_store == target || m_bound_store == target)
+    if (m_pending_store == target)
         return true;
-    return m_in_flight_stores.contains_slow(target);
+    for (auto const& entry : m_bound_stores) {
+        if (entry.store == target)
+            return true;
+    }
+    for (auto const& entry : m_in_flight_stores) {
+        if (entry.store == target)
+            return true;
+    }
+    return false;
 }
 
 Vector<BackingStoreId> QtDmaBufLeaseTracker::all_held_stores() const
@@ -203,9 +230,10 @@ Vector<BackingStoreId> QtDmaBufLeaseTracker::all_held_stores() const
             result.append(id);
     };
     append_unique(m_pending_store);
-    append_unique(m_bound_store);
-    for (auto const& id : m_in_flight_stores)
-        append_unique(id);
+    for (auto const& entry : m_bound_stores)
+        append_unique(entry.store);
+    for (auto const& entry : m_in_flight_stores)
+        append_unique(entry.store);
     return result;
 }
 
@@ -547,13 +575,13 @@ void DmaBufTextureImporter::set_active_binding(QSGTexture* texture, BackingStore
         void* fence = create_gpu_fence();
         m_in_flight_stores.push_back({ m_active_store, fence });
         if (m_lease_tracker)
-            m_lease_tracker->add_in_flight_store(m_active_store);
+            m_lease_tracker->add_in_flight_store(m_active_store, this);
     }
 
     m_active_texture = texture;
     m_active_store = store;
     if (m_lease_tracker)
-        m_lease_tracker->mark_bound_store(store);
+        m_lease_tracker->mark_bound_store(store, this);
 }
 
 void DmaBufTextureImporter::prune_except(ReadonlySpan<void const*> live_shared_image_buffers)
@@ -586,7 +614,7 @@ Vector<BackingStoreId> DmaBufTextureImporter::poll_completed_releases(bool flush
     }
 
     if (!completed.is_empty() && m_lease_tracker)
-        m_lease_tracker->remove_in_flight_stores(completed.span());
+        m_lease_tracker->remove_in_flight_stores(completed.span(), this);
 
     for (size_t i = m_retired_textures.size(); i-- > 0;) {
         auto& item = m_retired_textures[i];
@@ -640,7 +668,7 @@ Vector<BackingStoreId> DmaBufTextureImporter::destroy_all_resources()
     m_cache.clear();
 
     if (m_lease_tracker)
-        m_lease_tracker->clear_all_render_thread_stores();
+        m_lease_tracker->clear_all_render_thread_stores(this);
 
     return released;
 }

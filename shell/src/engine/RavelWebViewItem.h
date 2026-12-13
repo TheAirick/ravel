@@ -24,6 +24,8 @@
 #include <QTimer>
 
 #include <atomic>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 
@@ -62,6 +64,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QString workspaceProfileKey READ workspaceProfileKey WRITE setWorkspaceProfileKey NOTIFY workspaceProfileKeyChanged)
     Q_PROPERTY(bool skipInitialStartPage READ skipInitialStartPage WRITE setSkipInitialStartPage NOTIFY skipInitialStartPageChanged)
     Q_PROPERTY(bool deferredLoad READ deferredLoad WRITE setDeferredLoad NOTIFY deferredLoadChanged)
+    Q_PROPERTY(bool pipHosted READ pipHosted WRITE setPipHosted NOTIFY pipHostedChanged)
 
 public:
     explicit RavelWebViewItem(QQuickItem* parent = nullptr);
@@ -123,6 +126,8 @@ public:
     void setSkipInitialStartPage(bool skip);
     bool deferredLoad() const { return m_deferredLoad; }
     void setDeferredLoad(bool deferred);
+    bool pipHosted() const { return m_pipHosted; }
+    void setPipHosted(bool hosted);
     bool hasLivePageView() const { return m_pageView != nullptr; }
     Q_INVOKABLE void unloadPageView();
     WebView::ViewImplementation const* pageViewPtr() const;
@@ -145,6 +150,8 @@ public:
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stopLoading();
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
+    Q_INVOKABLE void runJavaScript(QString const& script);
+    void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
 
     void shutdown();
 
@@ -176,8 +183,10 @@ signals:
     void workspaceProfileKeyChanged();
     void skipInitialStartPageChanged();
     void deferredLoadChanged();
+    void pipHostedChanged();
     void activateRequested();
     void closeRequested();
+    void navigationStarted();
     void loadFinished(QString const& url);
     void framePainted(int width, int height);
 
@@ -233,6 +242,14 @@ private:
     void resetHiddenCursor();
     void handleEnterHtmlFullscreen();
     void handleExitHtmlFullscreenFromWeb();
+    void dispatchNextJsEvaluation();
+    void cancelPendingJsEvaluations();
+
+    struct PendingJsEvaluation {
+        quint64 generation { 0 };
+        QString script;
+        std::function<void(QString const&)> callback;
+    };
 
     struct PendingBackingStoreRelease {
         u64 page_id { 0 };
@@ -321,12 +338,17 @@ private:
     bool m_showingStartPage { false };
     bool m_skipInitialStartPage { false };
     bool m_deferredLoad { false };
+    bool m_pipHosted { false };
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };
     bool m_resizeThrottleActive { false };
     ViewportResizeCoalescer m_resizeCoalescer;
     QTimer m_resizeWatchdogTimer;
     QTimer m_dragResizeThrottleTimer;
+    QTimer m_jsEvalTimeoutTimer;
+    std::deque<PendingJsEvaluation> m_jsEvalQueue;
+    bool m_jsEvalInFlight { false };
+    quint64 m_jsEvalGeneration { 0 };
 
     QColor m_edgeFillColor { QColor(0x11, 0x13, 0x18) };
     QColor m_backgroundColor { QColor(0x11, 0x13, 0x18) };
