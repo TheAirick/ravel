@@ -16,6 +16,7 @@ pub struct RavelConfig {
     pub tabs: TabsConfig,
     pub lifecycle: LifecycleConfig,
     pub palette: PaletteConfig,
+    pub actions: ActionsConfig,
     pub motion: MotionConfig,
     pub media: MediaConfig,
     pub peek: PeekConfig,
@@ -151,6 +152,13 @@ impl RavelConfig {
                 "palette.shortcut must be non-empty and contain no control characters".to_owned(),
             ));
         }
+        for action_id in &self.actions.disabled {
+            if action_id.trim().is_empty() || action_id.bytes().any(|b| b < 0x20 || b == 0x7f) {
+                return Err(ConfigError::Validation(format!(
+                    "actions.disabled entry '{action_id}' must be non-empty and contain no control characters"
+                )));
+            }
+        }
         if self.theme.accent != "system" && !is_valid_hex_rgb(&self.theme.accent) {
             return Err(ConfigError::Validation(format!(
                 "invalid theme.accent '{}' (expected \"system\" or \"#rrggbb\")",
@@ -185,6 +193,14 @@ impl RavelConfig {
 
     fn normalize_in_place(&mut self) -> Result<(), ConfigError> {
         self.palette.shortcut = self.palette.shortcut.trim().to_owned();
+        let mut normalized_disabled = Vec::with_capacity(self.actions.disabled.len());
+        for raw in &self.actions.disabled {
+            let clean = raw.trim().to_owned();
+            if !normalized_disabled.contains(&clean) {
+                normalized_disabled.push(clean);
+            }
+        }
+        self.actions.disabled = normalized_disabled;
         self.fallback.browser = self.fallback.browser.trim().to_owned();
         let mut normalized = Vec::with_capacity(self.fallback.domains.len());
         for raw in &self.fallback.domains {
@@ -542,6 +558,23 @@ impl PaletteProviderMode {
     }
 }
 
+/// Right-click "Send To Anything" context actions configuration (`[actions]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ActionsConfig {
+    pub enabled: bool,
+    pub disabled: Vec<String>,
+}
+
+impl Default for ActionsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            disabled: Vec::new(),
+        }
+    }
+}
+
 /// Motion / animation scaling configuration (`[motion]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -767,6 +800,8 @@ mod tests {
         assert_eq!(cfg.palette.provider, PaletteProviderMode::Builtin);
         assert!(cfg.palette.disable_builtin_when_external);
         assert_eq!(cfg.palette.shortcut, "Ctrl+K");
+        assert!(cfg.actions.enabled);
+        assert!(cfg.actions.disabled.is_empty());
         assert_eq!(cfg.fallback.browser, "auto");
         assert!(cfg.fallback.domains.is_empty());
         assert!(cfg.fallback.auto_redirect);
@@ -1253,6 +1288,8 @@ mod tests {
         assert_eq!(cfg.palette.provider, PaletteProviderMode::Runic);
         assert!(!cfg.palette.disable_builtin_when_external);
         assert_eq!(cfg.palette.shortcut, "Ctrl+Space");
+        assert!(!cfg.actions.enabled);
+        assert_eq!(cfg.actions.disabled, vec!["builtin:play-mpv".to_owned()]);
         assert_eq!(cfg.motion.mode, MotionMode::Reduced);
         assert!(!cfg.media.auto_pip);
         assert!(!cfg.media.mini_player);
@@ -1365,6 +1402,39 @@ mod tests {
             (
                 "control char shortcut",
                 "[palette]\nshortcut = \"Ctrl+K\\n\"\n",
+            ),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str(toml_str).is_err(),
+                "must reject {label} strictly"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_and_validates_rav10_actions_section_strictly() {
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [actions]
+            enabled = false
+            disabled = ["builtin:play-mpv", "builtin:play-mpv", "custom-id"]
+            "#,
+        )
+        .expect("parse valid [actions] config");
+        assert!(!cfg.actions.enabled);
+        assert_eq!(
+            cfg.actions.disabled,
+            vec!["builtin:play-mpv".to_owned(), "custom-id".to_owned()]
+        );
+
+        for (label, toml_str) in [
+            ("uppercase actions section", "[Actions]\nenabled = false\n"),
+            ("unknown actions field", "[actions]\nunknown = true\n"),
+            ("uppercase actions bool", "[actions]\nenabled = FALSE\n"),
+            ("blank disabled id", "[actions]\ndisabled = [\"   \"]\n"),
+            (
+                "control char disabled id",
+                "[actions]\ndisabled = [\"foo\\nbar\"]\n",
             ),
         ] {
             assert!(

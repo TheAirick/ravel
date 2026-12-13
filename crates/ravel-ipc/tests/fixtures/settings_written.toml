@@ -47,6 +47,10 @@ enabled = false
 provider = "runic"
 shortcut = "Ctrl+Space"
 
+[actions]
+disabled = ["builtin:play-mpv"]
+enabled = false
+
 [motion]
 mode = "reduced"
 

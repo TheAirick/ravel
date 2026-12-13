@@ -1659,6 +1659,47 @@ void RavelConfig::setPaletteShortcut(QString const& shortcut)
         [trimmed](ConfigState& s) { s.paletteShortcut = trimmed; });
 }
 
+void RavelConfig::setActionsEnabled(bool enabled)
+{
+    if (m_state.actionsEnabled == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("actions"),
+        QStringLiteral("enabled"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.actionsEnabled = enabled; });
+}
+
+bool RavelConfig::setActionDisabled(QString const& actionId, bool disabled)
+{
+    QString const trimmed = actionId.trimmed();
+    if (trimmed.isEmpty() || TomlLite::hasAsciiControlChars(trimmed))
+        return false;
+
+    bool const currentlyDisabled = m_state.actionsDisabled.contains(trimmed);
+    if (currentlyDisabled == disabled)
+        return false;
+
+    QStringList updated = m_state.actionsDisabled;
+    if (disabled)
+        updated.append(trimmed);
+    else
+        updated.removeAll(trimmed);
+
+    commitSetting(
+        QStringLiteral("actions"),
+        QStringLiteral("disabled"),
+        ConfigTomlValue::fromStringArray(updated),
+        [updated](ConfigState& s) { s.actionsDisabled = updated; });
+    return true;
+}
+
+bool RavelConfig::isActionDisabled(QString const& actionId) const
+{
+    QString const trimmed = actionId.trimmed();
+    return !trimmed.isEmpty() && m_state.actionsDisabled.contains(trimmed);
+}
+
 void RavelConfig::setWindowControls(QString const& controls)
 {
     if (controls != QStringLiteral("auto")
@@ -2019,6 +2060,17 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("actions")) {
+        if (key == QStringLiteral("enabled")) {
+            s.actionsEnabled = true;
+            return true;
+        }
+        if (key == QStringLiteral("disabled")) {
+            s.actionsDisabled.clear();
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("motion") && key == QStringLiteral("mode")) {
         s.motionMode = QStringLiteral("full");
         return true;
@@ -2147,6 +2199,13 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("palette"), QStringLiteral("provider") },
             { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
             { QStringLiteral("palette"), QStringLiteral("shortcut") },
+            { QStringLiteral("actions"), QStringLiteral("enabled") },
+            { QStringLiteral("actions"), QStringLiteral("disabled") },
+        };
+    } else if (category == QStringLiteral("actions")) {
+        keys = {
+            { QStringLiteral("actions"), QStringLiteral("enabled") },
+            { QStringLiteral("actions"), QStringLiteral("disabled") },
         };
     } else {
         return;
@@ -2547,6 +2606,37 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         target.paletteShortcut = v.trimmed();
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [palette]").arg(key));
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("actions")) {
+                if (key == QStringLiteral("enabled")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("actions.enabled must be a boolean"));
+                    else
+                        target.actionsEnabled = enabled;
+                } else if (key == QStringLiteral("disabled")) {
+                    QStringList rawIds;
+                    if (!parse_toml_string_array(rawValue, rawIds)) {
+                        fail(QStringLiteral("actions.disabled must be a string array"));
+                    } else {
+                        QStringList normalized;
+                        normalized.reserve(rawIds.size());
+                        for (QString const& item : rawIds) {
+                            QString const trimmed = item.trimmed();
+                            if (trimmed.isEmpty() || TomlLite::hasAsciiControlChars(trimmed)) {
+                                fail(QStringLiteral("invalid actions.disabled entry '%1'").arg(item));
+                                return;
+                            }
+                            if (!normalized.contains(trimmed))
+                                normalized.append(trimmed);
+                        }
+                        target.actionsDisabled = normalized;
+                    }
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [actions]").arg(key));
                 }
                 return;
             }

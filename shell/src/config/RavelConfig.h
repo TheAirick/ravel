@@ -77,6 +77,9 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString effectivePaletteProvider READ effectivePaletteProvider NOTIFY configChanged)
     Q_PROPERTY(bool builtinPaletteActive READ builtinPaletteActive NOTIFY configChanged)
 
+    Q_PROPERTY(bool actionsEnabled READ actionsEnabled WRITE setActionsEnabled NOTIFY configChanged)
+    Q_PROPERTY(QStringList actionsDisabled READ actionsDisabled NOTIFY configChanged)
+
     Q_PROPERTY(QString windowControls READ windowControls WRITE setWindowControls NOTIFY configChanged)
     Q_PROPERTY(QString effectiveWindowControls READ effectiveWindowControls NOTIFY configChanged)
     Q_PROPERTY(int windowInset READ windowInset WRITE setWindowInset NOTIFY configChanged)
@@ -237,6 +240,12 @@ public:
     QString effectivePaletteProvider() const { return m_state.effectivePaletteProvider; }
     bool builtinPaletteActive() const { return m_state.builtinPaletteActive; }
 
+    bool actionsEnabled() const { return m_state.actionsEnabled; }
+    Q_INVOKABLE void setActionsEnabled(bool enabled);
+    QStringList actionsDisabled() const { return m_state.actionsDisabled; }
+    Q_INVOKABLE bool setActionDisabled(QString const& actionId, bool disabled);
+    Q_INVOKABLE bool isActionDisabled(QString const& actionId) const;
+
     QString windowControls() const { return m_state.windowControls; }
     Q_INVOKABLE void setWindowControls(QString const& controls);
     QString effectiveWindowControls() const { return m_state.effectiveWindowControls; }
@@ -379,6 +388,9 @@ private:
         QString paletteShortcut { QStringLiteral("Ctrl+K") };
         QString effectivePaletteProvider { QStringLiteral("builtin") };
         bool builtinPaletteActive { true };
+
+        bool actionsEnabled { true };
+        QStringList actionsDisabled;
 
         QString windowControls { QStringLiteral("auto") };
         QString effectiveWindowControls { QStringLiteral("none") };

@@ -347,6 +347,10 @@ qt_add_qml_module(ravel-shell
     URI Ravel.Shell
     VERSION 1.0
     SOURCES
+        src/actions/ContextActionParser.h
+        src/actions/ContextActionParser.cpp
+        src/actions/ContextActionsManager.h
+        src/actions/ContextActionsManager.cpp
         src/config/BrowserDiscovery.h
         src/config/BrowserDiscovery.cpp
         src/config/ChromeResolver.h
@@ -485,6 +489,7 @@ qt_add_qml_module(ravel-shell
 
 target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
@@ -597,6 +602,10 @@ add_test(NAME ravel-wonder-icons-tests COMMAND ravel-wonder-icons-tests)
 
 add_executable(ravel-presentation-tests
     tests/test_wayland_presentation.cpp
+    src/actions/ContextActionParser.h
+    src/actions/ContextActionParser.cpp
+    src/actions/ContextActionsManager.h
+    src/actions/ContextActionsManager.cpp
     src/config/BrowserDiscovery.h
     src/config/BrowserDiscovery.cpp
     src/config/ChromeResolver.h
@@ -682,6 +691,7 @@ set_target_properties(ravel-presentation-tests PROPERTIES
 
 target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
@@ -1234,3 +1244,68 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-palette-tests COMMAND ravel-palette-tests)
+
+add_executable(ravel-actions-tests
+    tests/test_context_actions.cpp
+    src/actions/ContextActionParser.h
+    src/actions/ContextActionParser.cpp
+    src/actions/ContextActionsManager.h
+    src/actions/ContextActionsManager.cpp
+    src/config/BrowserDiscovery.h
+    src/config/BrowserDiscovery.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    src/config/FallbackLauncher.h
+    src/config/FallbackLauncher.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+    src/palette/LauncherDiscovery.h
+    src/palette/LauncherDiscovery.cpp
+)
+
+set_target_properties(ravel-actions-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-actions-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+)
+
+target_compile_options(ravel-actions-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-actions-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-actions-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-actions-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-actions-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-actions-tests COMMAND ravel-actions-tests)

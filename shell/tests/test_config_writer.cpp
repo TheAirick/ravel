@@ -253,6 +253,8 @@ void testGoldenFixtureParity()
     cfg.setPaletteProvider(QStringLiteral("runic"));
     cfg.setPaletteDisableBuiltinWhenExternal(false);
     cfg.setPaletteShortcut(QStringLiteral("Ctrl+Space"));
+    cfg.setActionsEnabled(false);
+    cfg.setActionDisabled(QStringLiteral("builtin:play-mpv"), true);
     cfg.setMotionMode(QStringLiteral("reduced"));
     cfg.setMediaAutoPip(false);
     cfg.setMediaMiniPlayer(false);
@@ -302,6 +304,9 @@ void testGoldenFixtureParity()
     expect(parsed.paletteShortcut() == QStringLiteral("Ctrl+Space"), QStringLiteral("golden paletteShortcut"));
     expect(parsed.effectivePaletteProvider() == QStringLiteral("runic"), QStringLiteral("golden effectivePaletteProvider"));
     expect(parsed.builtinPaletteActive(), QStringLiteral("golden builtinPaletteActive when disable_builtin=false"));
+    expect(!parsed.actionsEnabled(), QStringLiteral("golden actionsEnabled"));
+    expect(parsed.actionsDisabled() == QStringList { QStringLiteral("builtin:play-mpv") }, QStringLiteral("golden actionsDisabled"));
+    expect(parsed.isActionDisabled(QStringLiteral("builtin:play-mpv")), QStringLiteral("golden isActionDisabled"));
 
     // Verify derived effectivePaletteProvider & builtinPaletteActive rules.
     RavelConfig derived(false);
@@ -491,6 +496,14 @@ void testEscapingAndTableDrivenSetters()
             [](RavelConfig& c) { c.setPaletteShortcut(QStringLiteral("  ")); },
             [](RavelConfig& c) { c.setPaletteShortcut(QStringLiteral("Ctrl+P")); },
             QStringLiteral("[palette]"), QStringLiteral("shortcut = \"Ctrl+P\"") },
+        { QStringLiteral("actions.enabled"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setActionsEnabled(false); },
+            QStringLiteral("[actions]"), QStringLiteral("enabled = false") },
+        { QStringLiteral("actions.disabled"),
+            [](RavelConfig& c) { c.setActionDisabled(QStringLiteral("  \n"), true); },
+            [](RavelConfig& c) { c.setActionDisabled(QStringLiteral("builtin:play-mpv"), true); },
+            QStringLiteral("[actions]"), QStringLiteral("disabled = [\"builtin:play-mpv\"]") },
         { QStringLiteral("motion.mode"),
             [](RavelConfig& c) { c.setMotionMode(QStringLiteral("fast")); },
             [](RavelConfig& c) { c.setMotionMode(QStringLiteral("reduced")); },
