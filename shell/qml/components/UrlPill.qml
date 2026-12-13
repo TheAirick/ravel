@@ -15,6 +15,7 @@ Rectangle {
 
     readonly property bool editing: urlInput.activeFocus
     readonly property bool hovered: pillMouse.containsMouse && !editing
+    readonly property bool hasOpenMenu: urlContextMenu.visible
     readonly property string hostLabel: extractDisplayHost(url)
 
     function extractDisplayHost(raw) {
@@ -115,13 +116,59 @@ Rectangle {
         }
     }
 
+    function openUrlContextMenu(localX, localY) {
+        var items = []
+        var host = FallbackLauncher.hostForUrl(pill.url)
+        if (host.length > 0) {
+            items.push({ id: "open-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
+            var matched = FallbackLauncher.matchesConfiguredDomain(pill.url)
+            items.push({
+                id: "toggle-fallback-domain",
+                label: matched
+                    ? qsTr("Stop opening %1 in Fallback").arg(host)
+                    : qsTr("Always open %1 in Fallback").arg(host)
+            })
+            items.push({ separator: true })
+        }
+        items.push({ header: qsTr("Appearance") })
+        items.push({ id: "theme-system", label: qsTr("Theme: Follow System"), checked: RavelConfig.themeMode === "system" })
+        items.push({ id: "theme-dark", label: qsTr("Theme: Dark"), checked: RavelConfig.themeMode === "dark" })
+        items.push({ id: "theme-light", label: qsTr("Theme: Light"), checked: RavelConfig.themeMode === "light" })
+        urlContextMenu.menuItems = items
+        urlContextMenu.openAt(pill, localX, localY)
+    }
+
     MouseArea {
         id: pillMouse
         anchors.fill: parent
         hoverEnabled: true
         enabled: !pill.editing
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: Qt.IBeamCursor
-        onClicked: pill.focusAndSelect()
+        onClicked: function(mouse) {
+            if (mouse.button === Qt.RightButton)
+                pill.openUrlContextMenu(mouse.x, mouse.y)
+            else
+                pill.focusAndSelect()
+        }
+    }
+
+    PopoverCard {
+        id: urlContextMenu
+        objectName: "urlPillContextMenu"
+        onMenuItemTriggered: function(actionId) {
+            if (actionId === "open-fallback") {
+                FallbackLauncher.openInFallback(pill.url)
+            } else if (actionId === "toggle-fallback-domain") {
+                FallbackLauncher.toggleDomainFallback(pill.url)
+            } else if (actionId === "theme-system") {
+                RavelConfig.setThemeMode("system")
+            } else if (actionId === "theme-dark") {
+                RavelConfig.setThemeMode("dark")
+            } else if (actionId === "theme-light") {
+                RavelConfig.setThemeMode("light")
+            }
+        }
     }
 
     // Focused full-URL editor

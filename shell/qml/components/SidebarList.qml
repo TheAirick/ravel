@@ -586,6 +586,17 @@ Item {
             items.push({ id: "split-new", label: qsTr("Split View with new tab"), shortcut: "Ctrl+Alt+S" })
             if (RavelConfig.peekEnabled)
                 items.push({ id: "open-in-peek", label: qsTr("Open in Peek Window") })
+            var rowHost = FallbackLauncher.hostForUrl(rowUrl)
+            if (rowHost.length > 0) {
+                items.push({ id: "open-in-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
+                var alreadyFallback = FallbackLauncher.matchesConfiguredDomain(rowUrl)
+                items.push({
+                    id: "toggle-fallback-domain",
+                    label: alreadyFallback
+                        ? qsTr("Stop opening %1 in Fallback").arg(rowHost)
+                        : qsTr("Always open %1 in Fallback").arg(rowHost)
+                })
+            }
             items.push({ separator: true })
         }
         items.push({ id: "essential", label: qsTr("Add to Essentials") })
@@ -1326,6 +1337,10 @@ Item {
                 sidebarList.tabManager.createSplitWithNewTab(targetTabId)
             } else if (actionId === "open-in-peek") {
                 sidebarList.tabManager.requestOpenInPeek(targetUrl, targetUrl.length === 0)
+            } else if (actionId === "open-in-fallback") {
+                FallbackLauncher.openInFallback(targetUrl)
+            } else if (actionId === "toggle-fallback-domain") {
+                FallbackLauncher.toggleDomainFallback(targetUrl)
             } else if (actionId === "essential") {
                 sidebarList.tabManager.setTabEssential(targetTabId, true)
             } else if (actionId === "pin") {

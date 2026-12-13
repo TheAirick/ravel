@@ -21,6 +21,7 @@ Item {
     readonly property bool dragActive: dragState.active
     readonly property bool hasOpenOverlay: sidebarList.hasOpenOverlay
         || essentialsGrid.hasOpenMenu
+        || urlPill.hasOpenMenu
         || stackPopover.visible
         || stackPopover.hasSubmenuOpen
         || archiveDrawer.open

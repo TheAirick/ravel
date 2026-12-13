@@ -1,5 +1,6 @@
 #include "model/TabManager.h"
 
+#include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/RavelWebViewItem.h"
@@ -989,6 +990,9 @@ int TabManager::computeSpawnInsertIndex(
 
 int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceTabId, bool skipStartPage)
 {
+    if (!url.trimmed().isEmpty() && FallbackLauncher::instance()->tryAutoRedirect(url))
+        return -1;
+
     QString groupId;
     bool isPinned = false;
     QString workspaceId;
@@ -1461,6 +1465,9 @@ void TabManager::navigateActive(QString const& rawUrl)
 {
     QString const trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty())
+        return;
+    QString const fallbackCandidate = FallbackLauncher::candidateHttpUrlFromInput(trimmed);
+    if (!fallbackCandidate.isEmpty() && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate))
         return;
     if (m_tabs.isEmpty()) {
         createTab(trimmed, true);

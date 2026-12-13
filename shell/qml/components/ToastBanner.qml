@@ -2,18 +2,39 @@ import QtQuick
 import QtQuick.Layouts
 import Ravel.Shell
 
-// Non-blocking dark-glass fallback toast banner anchored at bottom-center (§6.2).
-// Surfaces custom QML chrome compilation errors without blocking browsing; auto-dismisses after 6 s.
+// Non-blocking frosted-glass toast banner anchored at bottom-center (§6.2, RAV-6).
+// Surfaces custom QML chrome errors, live config reload warnings, and fallback browser
+// notifications with optional inline action buttons; auto-dismisses after 6 s.
 Item {
     id: toastRoot
 
     property string message: ""
     property bool showing: false
     property bool suppressVisual: false
+    property bool isInfo: false
+    property string primaryActionLabel: ""
+    property string secondaryActionLabel: ""
+
+    signal primaryActionClicked()
+    signal secondaryActionClicked()
 
     function showMessage(text) {
         if (!text || text.length === 0)
             return
+        isInfo = false
+        primaryActionLabel = ""
+        secondaryActionLabel = ""
+        message = text
+        showing = true
+        autoDismissTimer.restart()
+    }
+
+    function showToast(text, infoMode, primaryLabel, secondaryLabel) {
+        if (!text || text.length === 0)
+            return
+        isInfo = Boolean(infoMode)
+        primaryActionLabel = primaryLabel ? String(primaryLabel) : ""
+        secondaryActionLabel = secondaryLabel ? String(secondaryLabel) : ""
         message = text
         showing = true
         autoDismissTimer.restart()
@@ -29,7 +50,7 @@ Item {
     anchors.bottomMargin: 16
     z: 200
 
-    width: Math.min(540, parent ? Math.max(240, parent.width - 32) : 540)
+    width: Math.min(580, parent ? Math.max(260, parent.width - 32) : 580)
     height: cardRow.implicitHeight + 18
     visible: !suppressVisual && (showing || toastOpacityAnim.running)
     opacity: showing ? 1.0 : 0.0
@@ -80,13 +101,13 @@ Item {
             anchors.rightMargin: 8
             anchors.topMargin: 9
             anchors.bottomMargin: 9
-            spacing: 10
+            spacing: 8
 
             Rectangle {
                 width: 8
                 height: 8
                 radius: 4
-                color: Theme.danger
+                color: toastRoot.isInfo ? Theme.workspaceAccent : Theme.danger
                 Layout.alignment: Qt.AlignVCenter
             }
 
@@ -102,6 +123,74 @@ Item {
                 font.hintingPreference: Font.PreferNoHinting
                 wrapMode: Text.Wrap
                 textFormat: Text.PlainText
+            }
+
+            Rectangle {
+                id: primaryActionBtn
+                objectName: "toastPrimaryActionButton"
+                visible: toastRoot.primaryActionLabel.length > 0
+                Layout.preferredWidth: primaryActionText.implicitWidth + 14
+                Layout.preferredHeight: 24
+                Layout.alignment: Qt.AlignVCenter
+                radius: Theme.radiusClose + 1
+                color: primaryActionMouse.containsMouse
+                    ? Theme.withA(Theme.workspaceAccent, 0.24)
+                    : Theme.withA(Theme.workspaceAccent, 0.14)
+
+                Text {
+                    id: primaryActionText
+                    anchors.centerIn: parent
+                    text: toastRoot.primaryActionLabel
+                    color: Theme.workspaceAccent
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    font.weight: Theme.fontWeightSemiBold
+                    font.hintingPreference: Font.PreferNoHinting
+                }
+
+                MouseArea {
+                    id: primaryActionMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        toastRoot.primaryActionClicked()
+                        toastRoot.dismiss()
+                    }
+                }
+            }
+
+            Rectangle {
+                id: secondaryActionBtn
+                objectName: "toastSecondaryActionButton"
+                visible: toastRoot.secondaryActionLabel.length > 0
+                Layout.preferredWidth: secondaryActionText.implicitWidth + 14
+                Layout.preferredHeight: 24
+                Layout.alignment: Qt.AlignVCenter
+                radius: Theme.radiusClose + 1
+                color: secondaryActionMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted
+
+                Text {
+                    id: secondaryActionText
+                    anchors.centerIn: parent
+                    text: toastRoot.secondaryActionLabel
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    font.weight: Theme.fontWeightMedium
+                    font.hintingPreference: Font.PreferNoHinting
+                }
+
+                MouseArea {
+                    id: secondaryActionMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        toastRoot.secondaryActionClicked()
+                        toastRoot.dismiss()
+                    }
+                }
             }
 
             Rectangle {

@@ -302,6 +302,8 @@ qt_add_qml_module(ravel-shell
     SOURCES
         src/config/ChromeResolver.h
         src/config/ChromeResolver.cpp
+        src/config/FallbackLauncher.h
+        src/config/FallbackLauncher.cpp
         src/config/RavelConfig.h
         src/config/RavelConfig.cpp
         src/config/SystemThemeBridge.h
@@ -467,6 +469,8 @@ add_executable(ravel-presentation-tests
     tests/test_wayland_presentation.cpp
     src/config/ChromeResolver.h
     src/config/ChromeResolver.cpp
+    src/config/FallbackLauncher.h
+    src/config/FallbackLauncher.cpp
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
     src/config/SystemThemeBridge.h
@@ -598,6 +602,8 @@ add_executable(ravel-tabmodel-tests
     tests/test_tab_model.cpp
     src/config/ChromeResolver.h
     src/config/ChromeResolver.cpp
+    src/config/FallbackLauncher.h
+    src/config/FallbackLauncher.cpp
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
     src/config/SystemThemeBridge.h

@@ -147,6 +147,42 @@ Item {
             }
         }
 
+        // 1-click Light / Dark / System theme toggle (RAV-6)
+        Rectangle {
+            id: themeToggleBtn
+            objectName: "themeModeToggleButton"
+            Layout.preferredWidth: Theme.utilityBtn
+            Layout.preferredHeight: Theme.utilityBtn
+            radius: Theme.radiusButton
+            color: themeMouse.pressed
+                ? Theme.fillPressed
+                : (themeMouse.containsMouse ? Theme.fillButtonHover : "transparent")
+
+            readonly property string modeLabel: RavelConfig.themeMode === "dark"
+                ? qsTr("Dark")
+                : (RavelConfig.themeMode === "light" ? qsTr("Light") : qsTr("System"))
+
+            Text {
+                anchors.centerIn: parent
+                text: RavelConfig.themeMode === "dark"
+                    ? "\u263E"
+                    : (RavelConfig.themeMode === "light" ? "\u2600" : "\u25D0")
+                color: themeMouse.containsMouse ? Theme.iconPrimary : Theme.iconMuted
+                font.family: Theme.fontFamily
+                font.pixelSize: 13
+                font.weight: Theme.fontWeightMedium
+                font.hintingPreference: Font.PreferNoHinting
+            }
+
+            MouseArea {
+                id: themeMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: RavelConfig.cycleThemeMode()
+            }
+        }
+
         // Centered SpaceSwitcher (§4.3)
         SpaceSwitcher {
             id: spaceSwitcher

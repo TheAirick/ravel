@@ -1,4 +1,5 @@
 #include "config/ChromeResolver.h"
+#include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "engine/BackingStoreRelease.h"
 #include "engine/DmaBufTextureImporter.h"
@@ -807,6 +808,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::WorkspacesModel>("Ravel.Shell", 1, 0, "WorkspacesModel");
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RavelConfig", Ravel::RavelConfig::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "Chrome", Ravel::ChromeResolver::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "FallbackLauncher", Ravel::FallbackLauncher::instance());
         QTemporaryDir cleanChromeDir;
         Ravel::ChromeResolver::instance()->setBuiltinBaseUrlForTesting(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/")));

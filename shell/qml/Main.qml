@@ -99,6 +99,15 @@ Window {
         peekWindow.dismissPeek()
     }
 
+    function openActiveTabInFallback() {
+        var activeUrl = tabManager ? String(tabManager.activeUrl || "").trim() : ""
+        if (activeUrl.length === 0) {
+            fallbackToast.showToast(qsTr("No web page open to launch in fallback browser."), false, "", "")
+            return false
+        }
+        return FallbackLauncher.openInFallback(activeUrl)
+    }
+
     function openExternalUrlInMainWindow(url) {
         peekWindow.standaloneMode = false
         if (!root.visible)
@@ -697,6 +706,25 @@ Window {
         }
     }
 
+    Connections {
+        target: FallbackLauncher
+        function onFallbackLaunched(host, browserName, url, wasAutoRedirect) {
+            fallbackToast.lastFallbackHost = host
+            fallbackToast.lastFallbackUrl = url
+            var text = qsTr("Opened %1 in %2").arg(host).arg(browserName)
+            if (wasAutoRedirect) {
+                fallbackToast.showToast(text, true, qsTr("Keep in Ravel"), qsTr("Disable for site"))
+            } else {
+                fallbackToast.showToast(text, true, "", "")
+            }
+        }
+        function onFallbackFailed(message) {
+            fallbackToast.lastFallbackHost = ""
+            fallbackToast.lastFallbackUrl = ""
+            fallbackToast.showToast(message, false, "", "")
+        }
+    }
+
     // Non-blocking dark-glass fallback toast banner for custom chrome compile errors (§6.2).
     // In sidebar mode, SidebarTray hosts the visible banner cleanly; ToastBanner remains
     // visually shown in Zero-Chrome or when sidebar is collapsed while still tracking state.
@@ -704,6 +732,28 @@ Window {
         id: chromeToast
         objectName: "chromeToastBanner"
         suppressVisual: !root.isZeroChrome && !root.sidebarCollapsed
+    }
+
+    // Fallback browser confirmation & auto-redirect action toast (RAV-6).
+    ToastBanner {
+        id: fallbackToast
+        objectName: "fallbackToastBanner"
+        property string lastFallbackHost: ""
+        property string lastFallbackUrl: ""
+        z: 205
+        onPrimaryActionClicked: {
+            if (lastFallbackUrl.length > 0) {
+                FallbackLauncher.allowUrlOnce(lastFallbackUrl)
+                tabManager.navigateActive(lastFallbackUrl)
+            }
+        }
+        onSecondaryActionClicked: {
+            if (lastFallbackHost.length > 0) {
+                FallbackLauncher.disableDomainForSite(lastFallbackHost)
+                if (lastFallbackUrl.length > 0)
+                    tabManager.navigateActive(lastFallbackUrl)
+            }
+        }
     }
 
     // Brief top-center frosted dark-glass pill for HTML5 fullscreen exit hint (RAV-24).

@@ -91,6 +91,12 @@ Item {
         onActivated: shortcutsRoot.targetRoot.openPeekWindow("", true)
     }
 
+    // 1-Click Fallback Browser Escape Hatch (RAV-6)
+    Shortcut {
+        sequence: "Ctrl+Shift+F"
+        onActivated: shortcutsRoot.targetRoot.openActiveTabInFallback()
+    }
+
     // Multi-Pane Split View shortcuts (RAV-29 — never steal Ctrl+Shift+V!)
     Shortcut {
         sequence: "Ctrl+Alt+S"
