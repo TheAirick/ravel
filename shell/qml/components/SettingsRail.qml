@@ -18,6 +18,7 @@ Item {
         { id: "media",      label: qsTr("Media & Mini Ravel"), shortLabel: qsTr("Media") },
         { id: "passwords",  label: qsTr("Passwords & Autofill"), shortLabel: qsTr("Passwords") },
         { id: "fallback",   label: qsTr("Fallback Browser"),   shortLabel: qsTr("Fallback") },
+        { id: "automation", label: qsTr("Automation"),         shortLabel: qsTr("Automation") },
         { id: "shortcuts",  label: qsTr("Shortcuts"),          shortLabel: qsTr("Shortcuts") }
     ]
 
@@ -37,7 +38,8 @@ Item {
             : (kind === "tabs" ? "collapsed-tabs"
             : (kind === "media" ? "app-window-play"
             : (kind === "passwords" ? "lightning-bolt"
-            : (kind === "fallback" ? "external-link" : "keyboard-shortcuts"))))
+            : (kind === "fallback" ? "external-link"
+            : (kind === "automation" ? "sparkle" : "keyboard-shortcuts")))))
         color: Theme.iconSecondary
     }
 

@@ -265,6 +265,7 @@ foreach(_comp
     PopoverCard.qml
     SectionDivider.qml
     SettingsAppearance.qml
+    SettingsAutomation.qml
     SettingsBanner.qml
     SettingsCard.qml
     SettingsDomainChips.qml
@@ -476,6 +477,7 @@ qt_add_qml_module(ravel-shell
         qml/components/PopoverCard.qml
         qml/components/SectionDivider.qml
         qml/components/SettingsAppearance.qml
+        qml/components/SettingsAutomation.qml
         qml/components/SettingsBanner.qml
         qml/components/SettingsCard.qml
         qml/components/SettingsDomainChips.qml

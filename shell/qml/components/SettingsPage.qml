@@ -20,7 +20,7 @@ Rectangle {
 
     readonly property string effectiveSection: {
         var s = (section || "").trim().toLowerCase()
-        if (s === "appearance" || s === "tabs" || s === "media" || s === "passwords" || s === "fallback" || s === "shortcuts")
+        if (s === "appearance" || s === "tabs" || s === "media" || s === "passwords" || s === "fallback" || s === "automation" || s === "shortcuts")
             return s
         return "appearance"
     }
@@ -55,6 +55,10 @@ Rectangle {
             title: qsTr("Fallback Browser"),
             subtitle: qsTr("For the odd site that doesn't work in Ravel yet. Ctrl+Shift+F opens the current page there.")
         },
+        "automation": {
+            title: qsTr("Automation"),
+            subtitle: qsTr("Choose whether local scripts and assistants can read pages from specific spaces.")
+        },
         "shortcuts": {
             title: qsTr("Shortcuts"),
             subtitle: qsTr("Keyboard shortcuts. Ones marked \u2018custom\u2019 can be changed in config.toml.")
@@ -66,7 +70,7 @@ Rectangle {
     function selectCategory(nextId) {
         var clean = String(nextId || "").trim().toLowerCase()
         if (clean !== "appearance" && clean !== "tabs" && clean !== "media"
-            && clean !== "passwords" && clean !== "fallback" && clean !== "shortcuts") {
+            && clean !== "passwords" && clean !== "fallback" && clean !== "automation" && clean !== "shortcuts") {
             return
         }
         if (activeCategory === clean)
@@ -363,6 +367,8 @@ Rectangle {
                                     return passwordsLoader.item.implicitHeight
                                 if (settingsPage.activeCategory === "fallback" && fallbackLoader.item)
                                     return fallbackLoader.item.implicitHeight
+                                if (settingsPage.activeCategory === "automation" && automationLoader.item)
+                                    return automationLoader.item.implicitHeight
                                 if (settingsPage.activeCategory === "shortcuts" && shortcutsLoader.item)
                                     return shortcutsLoader.item.implicitHeight
                                 return 0
@@ -376,6 +382,7 @@ Rectangle {
                             property bool mediaVisited: false
                             property bool passwordsVisited: false
                             property bool fallbackVisited: false
+                            property bool automationVisited: false
                             property bool shortcutsVisited: false
 
                             function markVisited(cat) {
@@ -384,6 +391,7 @@ Rectangle {
                                 else if (cat === "media") mediaVisited = true
                                 else if (cat === "passwords") passwordsVisited = true
                                 else if (cat === "fallback") fallbackVisited = true
+                                else if (cat === "automation") automationVisited = true
                                 else if (cat === "shortcuts") shortcutsVisited = true
                             }
 
@@ -466,6 +474,22 @@ Rectangle {
                                         stacked: settingsPage.isNarrow
                                         controlsEnabled: settingsPage.controlsEditable
                                         clampContainer: settingsPage
+                                    }
+                                }
+                            }
+
+                            Loader {
+                                id: automationLoader
+                                width: parent.width
+                                active: categoryHost.automationVisited || settingsPage.activeCategory === "automation"
+                                visible: settingsPage.activeCategory === "automation"
+                                sourceComponent: Component {
+                                    SettingsAutomation {
+                                        objectName: "settingsCategory_automation"
+                                        stacked: settingsPage.isNarrow
+                                        controlsEnabled: settingsPage.controlsEditable
+                                        clampContainer: settingsPage
+                                        tabManager: settingsPage.tabManager
                                     }
                                 }
                             }

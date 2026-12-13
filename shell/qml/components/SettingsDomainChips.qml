@@ -8,6 +8,10 @@ Column {
 
     property var domains: []
     property string errorMessage: ""
+    property bool strictAutomationMode: false
+    property string placeholderText: qsTr("netflix.com or *.spotify.com")
+    property string emptyText: qsTr("No sites yet. Add one here, or right-click the address bar on any site.")
+    property string invalidErrorText: qsTr("Use a domain like netflix.com or *.spotify.com")
 
     signal domainAdded(string normalizedDomain)
     signal domainRemoved(string exactPattern)
@@ -18,9 +22,11 @@ Column {
             errorMessage = ""
             return
         }
-        var normalized = RavelConfig.normalizeFallbackDomain(raw)
+        var normalized = strictAutomationMode
+            ? RavelConfig.normalizeAutomationDomain(raw)
+            : RavelConfig.normalizeFallbackDomain(raw)
         if (normalized.length === 0) {
-            errorMessage = qsTr("Use a domain like netflix.com or *.spotify.com")
+            errorMessage = invalidErrorText
             return
         }
         if (domains && domains.indexOf(normalized) >= 0) {
@@ -39,7 +45,7 @@ Column {
     Text {
         visible: !chipsRoot.domains || chipsRoot.domains.length === 0
         width: parent.width
-        text: qsTr("No sites yet. Add one here, or right-click the address bar on any site.")
+        text: chipsRoot.emptyText
         color: Theme.textTertiary
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSmall + 1
@@ -135,7 +141,7 @@ Column {
                 anchors.right: parent.right
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
-                text: qsTr("netflix.com or *.spotify.com")
+                text: chipsRoot.placeholderText
                 color: Theme.textTertiary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall + 1
