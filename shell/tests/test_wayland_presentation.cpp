@@ -14,6 +14,7 @@
 #include "media/PipGeometryStore.h"
 #include "model/EssentialsModel.h"
 #include "model/SidebarListModel.h"
+#include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 #include "model/WorkspacesModel.h"
 
@@ -543,6 +544,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::MediaController>("Ravel.Shell", 1, 0, "MediaController");
         qmlRegisterType<Ravel::MprisService>("Ravel.Shell", 1, 0, "MprisService");
         qmlRegisterType<Ravel::PipGeometryStore>("Ravel.Shell", 1, 0, "PipGeometryStore");
+        qmlRegisterType<Ravel::SitePrefsStore>("Ravel.Shell", 1, 0, "SitePrefsStore");
         qmlRegisterType<Ravel::SidebarListModel>("Ravel.Shell", 1, 0, "SidebarListModel");
         qmlRegisterType<Ravel::EssentialsModel>("Ravel.Shell", 1, 0, "EssentialsModel");
         qmlRegisterType<Ravel::WorkspacesModel>("Ravel.Shell", 1, 0, "WorkspacesModel");
@@ -2984,6 +2986,106 @@ void test_hover_overlay_and_qml_policy()
                                             QCoreApplication::processEvents();
                                         }
 
+                                        // 7. RAV-29 Live-Test Polish: Split View sleeping pane lets awake pane fill 100%,
+                                        //    waking sleeping pane re-splits, AND horizontal drag-to-swap inside SplitTabRow!
+                                        {
+                                            // Drop down to 2-pane split [spA, spB] for clean 100% collapse + swap test
+                                            tabMgr->unsplitTab(spC);
+                                            tabMgr->activateTab(spA);
+                                            QCoreApplication::processEvents();
+                                            QString const sg2Id = tabMgr->activeSplitGroupId();
+                                            auto* spRow2 = findVisualItem(curSidebarList, QStringLiteral("splitTabRow_%1").arg(sg2Id));
+                                            auto* spCapsule = spRow2 ? findVisualItem(spRow2, QStringLiteral("splitCapsule_%1").arg(sg2Id)) : nullptr;
+                                            auto* spMiniA = spRow2 ? findVisualItem(spRow2, QStringLiteral("splitMiniTab_%1").arg(spA)) : nullptr;
+                                            auto* spMiniB = spRow2 ? findVisualItem(spRow2, QStringLiteral("splitMiniTab_%1").arg(spB)) : nullptr;
+                                            check(spRow2 != nullptr && spCapsule != nullptr && spMiniA != nullptr && spMiniB != nullptr,
+                                                "RAV-29 Polish: 2-pane SplitTabRow capsule and both mini-tabs exist");
+
+                                            // Verify active SplitTabRow uses lighter translucent frosted fill (zero dark slab, zero dark shadow bleed)
+                                            if (spCapsule && spMiniA) {
+                                                QColor const capCol = spCapsule->property("color").value<QColor>();
+                                                QColor const activeChipCol = spMiniA->property("color").value<QColor>();
+                                                auto* splitGlow = findVisualItem(spRow2, QStringLiteral("splitRowActiveGlow"));
+                                                bool hasDarkShadowSlab = false;
+                                                if (splitGlow) {
+                                                    for (auto* ch : splitGlow->childItems()) {
+                                                        if (ch->metaObject()->className() == QByteArray("QQuickRectangle"))
+                                                            hasDarkShadowSlab = true;
+                                                    }
+                                                }
+                                                check(capCol.red() > 200 && capCol.alphaF() < 0.30
+                                                        && activeChipCol.red() > 200 && activeChipCol.alphaF() < 0.30
+                                                        && !hasDarkShadowSlab,
+                                                    "RAV-32 Polish: active SplitTabRow uses translucent frosted fill with zero dark shadow bleed");
+                                            }
+
+                                            // Unloading spB collapses canvas to spA at 100% width while keeping spB paired in SplitTabRow!
+                                            tabMgr->unloadTab(spB);
+                                            QCoreApplication::processEvents();
+                                            auto* paneACollapsed = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(spA));
+                                            auto* paneBCollapsed = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(spB));
+                                            auto* divCollapsed = findVisualItem(webCanvas, QStringLiteral("splitDivider_0"));
+                                            check(paneACollapsed != nullptr && paneACollapsed->isVisible()
+                                                    && std::abs(paneACollapsed->width() - webCanvas->width()) < 1.5
+                                                    && (!paneBCollapsed || !paneBCollapsed->isVisible())
+                                                    && divCollapsed == nullptr
+                                                    && !webCanvas->property("isSplitView").toBool()
+                                                    && findVisualItem(curSidebarList, QStringLiteral("splitMiniTab_%1").arg(spB)) != nullptr,
+                                                "RAV-29 Polish: unloading a split sibling lets awake pane fill 100% width while keeping sleeping pane in SplitTabRow");
+
+                                            // Waking sleeping spB immediately re-splits the canvas!
+                                            tabMgr->activateTab(spB);
+                                            QCoreApplication::processEvents();
+                                            auto* paneARewoken = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(spA));
+                                            auto* paneBRewoken = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(spB));
+                                            auto* divRewoken = findVisualItem(webCanvas, QStringLiteral("splitDivider_0"));
+                                            check(webCanvas->property("isSplitView").toBool()
+                                                    && paneARewoken != nullptr && paneARewoken->isVisible()
+                                                    && paneBRewoken != nullptr && paneBRewoken->isVisible()
+                                                    && divRewoken != nullptr,
+                                                "RAV-29 Polish: activating sleeping split pane wakes it and smoothly re-splits the canvas");
+
+                                            // Horizontal drag-to-swap inside SplitTabRow swaps spA and spB order!
+                                            auto const* sgBeforeSwap = tabMgr->splitGroupById(sg2Id);
+                                            QVector<int> const orderBefore = sgBeforeSwap ? sgBeforeSwap->paneTabIds : QVector<int>();
+                                            // Flush Qt Quick Row layout polish synchronously so splitMiniTab positions reflect 2-pane widths
+                                            (void)rootWindow->grabWindow();
+                                            QCoreApplication::processEvents();
+                                            spRow2 = findVisualItem(curSidebarList, QStringLiteral("splitTabRow_%1").arg(sg2Id));
+                                            spMiniA = spRow2 ? findVisualItem(spRow2, QStringLiteral("splitMiniTab_%1").arg(orderBefore.value(0, -1))) : nullptr;
+                                            spMiniB = spRow2 ? findVisualItem(spRow2, QStringLiteral("splitMiniTab_%1").arg(orderBefore.value(1, -1))) : nullptr;
+                                            if (spMiniA && spMiniB && orderBefore.size() == 2) {
+                                                QPointF const startPt = spMiniA->mapToScene(QPointF(spMiniA->width() * 0.4, spMiniA->height() * 0.5));
+                                                QPointF const endPt = spMiniB->mapToScene(QPointF(spMiniB->width() * 0.6, spMiniB->height() * 0.5));
+                                                QMouseEvent pEv(QEvent::MouseButtonPress, startPt, rootWindow->mapToGlobal(startPt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent mEv1(QEvent::MouseMove, (startPt + endPt) * 0.5, rootWindow->mapToGlobal((startPt + endPt) * 0.5), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent mEv2(QEvent::MouseMove, endPt, rootWindow->mapToGlobal(endPt), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent rEv(QEvent::MouseButtonRelease, endPt, rootWindow->mapToGlobal(endPt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &pEv);
+                                                QCoreApplication::sendEvent(rootWindow, &mEv1);
+                                                QCoreApplication::sendEvent(rootWindow, &mEv2);
+                                                QCoreApplication::processEvents();
+                                                bool const intraDragActive = spRow2->property("intraDragPaneIndex").toInt() == 0
+                                                    && spRow2->property("intraDragTargetIndex").toInt() == 1;
+                                                QCoreApplication::sendEvent(rootWindow, &rEv);
+                                                QCoreApplication::processEvents();
+                                                auto const* sgAfterSwap = tabMgr->splitGroupById(sg2Id);
+                                                check(intraDragActive
+                                                        && sgAfterSwap != nullptr
+                                                        && sgAfterSwap->paneTabIds.size() == 2
+                                                        && sgAfterSwap->paneTabIds.at(0) == orderBefore.at(1)
+                                                        && sgAfterSwap->paneTabIds.at(1) == orderBefore.at(0),
+                                                    "RAV-29 Polish: horizontal drag inside SplitTabRow cleanly swaps pane order");
+                                                // Park cursor back on canvas so subsequent sidebar hover tests start cleanly unhovered
+                                                QPointF const parkAfterSwap(rootWindow->width() * 0.75, rootWindow->height() * 0.5);
+                                                QMouseEvent parkEv(QEvent::MouseMove, parkAfterSwap, rootWindow->mapToGlobal(parkAfterSwap), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &parkEv);
+                                                QCoreApplication::processEvents();
+                                            }
+                                            tabMgr->closeTab(spC);
+                                            QCoreApplication::processEvents();
+                                        }
+
                                         // Clean up test split group
                                         if (tabMgr->activeTabIsSplit())
                                             tabMgr->closeSplitGroup(tabMgr->activeSplitGroupId());
@@ -3214,7 +3316,8 @@ void test_hover_overlay_and_qml_policy()
                                         childARow = qobject_cast<QQuickItem*>(childAItemVar.value<QObject*>());
                                         childBRow = qobject_cast<QQuickItem*>(childBItemVar.value<QObject*>());
 
-                                        // 2b. Drag-into-folder container highlight & live child displacement (middle/lower body of header)
+                                        // 2b. Drag-into-folder container highlight, live child displacement, AND full Y-sweep
+                                        //     stability check across header, children, inter-row gaps, and bottom drop slot (zero dead zone / zero flicker!)
                                         QPointF const grpGlobal = grpRow->mapToGlobal(QPointF(grpRow->width() * 0.5, grpRow->height() * 0.5));
                                         QMetaObject::invokeMethod(curSidebar, "beginDrag",
                                             Q_ARG(QVariant, QStringLiteral("row")),
@@ -3234,6 +3337,46 @@ void test_hover_overlay_and_qml_policy()
                                                 && childARow->property("dragDisplacementY").toReal() >= 30.0
                                                 && childBRow->property("dragDisplacementY").toReal() >= 30.0,
                                             "RAV-32: dragging tab over expanded folder highlights container halo, opens indented drop gap, and displaces children down");
+
+                                        // Sweep smoothly in 2px steps from header body (30% down) all the way through
+                                        // childA, inter-row gaps, childB, and the opened bottom drop slot!
+                                        {
+                                            qreal const sweepStartY = grpRow->y() + grpRow->height() * 0.30;
+                                            qreal const sweepEndY = childBRow->y() + childBRow->height() + 34.0;
+                                            int sweepSteps = 0;
+                                            int droppedSteps = 0;
+                                            for (qreal sy = sweepStartY; sy <= sweepEndY; sy += 2.0) {
+                                                QPointF const ptGlobal = curSidebarList->mapToGlobal(QPointF(curSidebarList->width() * 0.5, sy));
+                                                QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                    Q_ARG(QVariant, ptGlobal.x()),
+                                                    Q_ARG(QVariant, ptGlobal.y()));
+                                                QCoreApplication::processEvents();
+                                                ++sweepSteps;
+                                                if (curSidebarList->property("dragTargetFolderId").toString() != aiGrpId)
+                                                    ++droppedSteps;
+                                            }
+                                            check(sweepSteps >= 40 && droppedSteps == 0,
+                                                "RAV-32 Polish: sweeping dragged tab across full expanded folder span + gaps + bottom slot has ZERO dead-zone drops or flicker");
+                                        }
+
+                                        // Verify active TabRow pill uses lighter frosted glass fill with ZERO dark grounding shadow bleed
+                                        {
+                                            auto* activePillSurface = outsideRow->findChild<QQuickItem*>(QStringLiteral("tabRowPillSurface"));
+                                            auto* activeGlow = outsideRow->findChild<QQuickItem*>(QStringLiteral("tabRowActiveGlow"));
+                                            bool hasDarkShadowRect = false;
+                                            if (activeGlow) {
+                                                for (auto* ch : activeGlow->childItems()) {
+                                                    if (ch->metaObject()->className() == QByteArray("QQuickRectangle"))
+                                                        hasDarkShadowRect = true;
+                                                }
+                                            }
+                                            QColor const pillCol = activePillSurface ? activePillSurface->property("color").value<QColor>() : QColor();
+                                            check(activePillSurface != nullptr
+                                                    && pillCol.red() > 220 && pillCol.green() > 220 && pillCol.blue() > 220
+                                                    && pillCol.alphaF() >= 0.08 && pillCol.alphaF() <= 0.25
+                                                    && !hasDarkShadowRect,
+                                                "RAV-32 Polish: active TabRow uses lighter translucent frosted fill with zero dark shadow bleed");
+                                        }
 
                                         QMetaObject::invokeMethod(curSidebar, "finishDrag",
                                             Q_ARG(QVariant, grpGlobal.x()),
@@ -3449,7 +3592,7 @@ void test_hover_overlay_and_qml_policy()
                                             QString const prevWsId2 = tabMgr->activeWorkspaceId();
                                             QString const mediaWsId = tabMgr->createWorkspace(QStringLiteral("MediaTest"), QStringLiteral("M"));
                                             tabMgr->switchWorkspace(mediaWsId);
-                                            int const vidTab = tabMgr->createTab(QStringLiteral("https://video.example.com/demo"), true);
+                                            int const vidTab = tabMgr->createTab(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), true);
                                             int const docTab = tabMgr->createTab(QStringLiteral("https://docs.example.com/ref"), false);
                                             QCoreApplication::processEvents();
 
@@ -3472,25 +3615,62 @@ void test_hover_overlay_and_qml_policy()
                                                     && std::abs(miniCard->height() - 40.0) < 0.5,
                                                 "RAV-30: MiniMediaPlayer appears in SidebarTray at exact 40px compact resting height");
 
+                                            // Verify ZERO stray 1px top line inside miniMediaPlayerCard
+                                            bool hasStrayTopLine = false;
+                                            for (auto* ch : miniCard->childItems()) {
+                                                if (ch->metaObject()->className() == QByteArray("QQuickRectangle")
+                                                    && std::abs(ch->height() - 1.0) < 0.1
+                                                    && std::abs(ch->y()) < 0.5) {
+                                                    hasStrayTopLine = true;
+                                                }
+                                            }
+                                            check(!hasStrayTopLine,
+                                                "RAV-30 Polish: MiniMediaPlayer has zero stray 1px top accent line");
+
+                                            // Verify Mac Ardia compact resting state: thumbnail + single-line title + remaining time, NO decoy buttons!
                                             auto* titleLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerTitle"));
                                             auto* artistLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerArtist"));
+                                            auto* compactTimeLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerCompactTimeLabel"));
                                             auto* elapsedLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerElapsedLabel"));
-                                            auto* remainingLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerRemainingLabel"));
+                                            auto* durationLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerDurationLabel"));
+                                            auto* primaryArtImg = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerPrimaryArtwork"));
+                                            auto* volRow = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerVolumeRow"));
+                                            auto* volMouse = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerVolumeMouse"));
                                             check(titleLbl != nullptr
                                                     && titleLbl->property("text").toString() == QStringLiteral("Hunting Down Michael Myers")
-                                                    && artistLbl != nullptr
-                                                    && artistLbl->property("text").toString() == QStringLiteral("SMii7Yplus")
-                                                    && elapsedLbl != nullptr
-                                                    && elapsedLbl->property("text").toString() == QStringLiteral("4:46")
-                                                    && remainingLbl != nullptr
-                                                    && remainingLbl->property("text").toString() == QStringLiteral("-29:27"),
-                                                "RAV-30: MiniMediaPlayer binds FadeText title/artist and tabular elapsed/remaining timestamps");
+                                                    && artistLbl != nullptr && !artistLbl->isVisible()
+                                                    && compactTimeLbl != nullptr && compactTimeLbl->isVisible()
+                                                    && compactTimeLbl->property("text").toString() == QStringLiteral("-29:27")
+                                                    && miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerCompactPlayPause")) == nullptr
+                                                    && primaryArtImg != nullptr
+                                                    && primaryArtImg->property("source").toString() == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"),
+                                                "RAV-30 Polish: compact MiniMediaPlayer shows YouTube video thumbnail, single-line title, tabular -29:27, and zero decoy buttons");
 
-                                            // Hover-expand expands cleanly to 94px with 0ms under motion=off/reduced
+                                            // Hover-expand expands cleanly to 124px with 2-line header, scrub bar, transport, AND bottom volume slider!
                                             QMetaObject::invokeMethod(miniPlayer, "setExpandedForTesting", Q_ARG(QVariant, true));
                                             QCoreApplication::processEvents();
-                                            check(std::abs(miniCard->height() - 94.0) < 0.5,
-                                                "RAV-30: MiniMediaPlayer expands cleanly to 94px on hover under reducedMotion/off");
+                                            check(std::abs(miniCard->height() - 124.0) < 0.5
+                                                    && artistLbl->isVisible()
+                                                    && artistLbl->property("text").toString() == QStringLiteral("SMii7Yplus")
+                                                    && elapsedLbl != nullptr && elapsedLbl->property("text").toString() == QStringLiteral("4:46")
+                                                    && durationLbl != nullptr && durationLbl->property("text").toString() == QStringLiteral("34:13")
+                                                    && volRow != nullptr && volRow->opacity() > 0.9,
+                                                "RAV-30 Polish: expanded MiniMediaPlayer (124px) shows 2-line title/artist, elapsed/total timestamps, and permanent bottom volume slider");
+
+                                            // Interacting with bottom volume slider updates MediaController.volume directly!
+                                            // Flush Qt Quick ColumnLayout / RowLayout polish so SidebarTray & volMouse reflect 124px expanded geometry.
+                                            (void)rootWindow->grabWindow();
+                                            QCoreApplication::processEvents();
+                                            if (volMouse) {
+                                                QPointF const volMid = volMouse->mapToScene(QPointF(volMouse->width() * 0.4, volMouse->height() * 0.5));
+                                                QMouseEvent vp(QEvent::MouseButtonPress, volMid, rootWindow->mapToGlobal(volMid), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                QMouseEvent vr(QEvent::MouseButtonRelease, volMid, rootWindow->mapToGlobal(volMid), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(rootWindow, &vp);
+                                                QCoreApplication::sendEvent(rootWindow, &vr);
+                                                QCoreApplication::processEvents();
+                                                check(std::abs(mediaCtrl->volume() - 0.4) < 0.08,
+                                                    "RAV-30 Polish: MiniMediaPlayer bottom volume slider updates MediaController.volume");
+                                            }
 
                                             // Collapse returns cleanly to 40px
                                             QMetaObject::invokeMethod(miniPlayer, "setExpandedForTesting", Q_ARG(QVariant, false));
@@ -3510,6 +3690,59 @@ void test_hover_overlay_and_qml_policy()
                                                     && vidWebView->pipHosted()
                                                     && std::abs(vidWebView->cornerRadius() - 12.0) < 0.1,
                                                 "RAV-30: switching away from playing video opens PipWindow and reparents live RavelWebViewItem into pipVideoHost");
+
+                                            // RAV-30 Polish: PipWindow generous max size, passive WindowPointerTracker hover controls, button clicks, and size persistence across reopen!
+                                            {
+                                                check(pipWin->maximumWidth() >= 1280 && pipWin->maximumHeight() >= 720,
+                                                    "RAV-30 Polish: PipWindow supports generous max size (>= 1280x720)");
+
+                                                auto* pipTopOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipTopOverlay"));
+                                                auto* pipBotOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipBottomOverlay"));
+                                                auto* pipPlayBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipPlayPauseButton"));
+                                                auto* pipMuteBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipMuteButton"));
+                                                auto* pipScrub = pipWin->findChild<QQuickItem*>(QStringLiteral("pipScrubBar"));
+                                                check(pipTopOv != nullptr && pipBotOv != nullptr && pipPlayBtn != nullptr && pipMuteBtn != nullptr && pipScrub != nullptr
+                                                        && !pipWin->property("controlsVisible").toBool(),
+                                                    "RAV-30 Polish: PipWindow starts with hover controls hidden and exposes scrub bar + transport buttons");
+
+                                                // Real MouseMove over PipWindow triggers passive WindowPointerTracker -> controlsVisible == true!
+                                                QPointF const pipCenter(pipWin->width() * 0.5, pipWin->height() * 0.5);
+                                                QMouseEvent pipHoverEv(QEvent::MouseMove, pipCenter, pipWin->mapToGlobal(pipCenter), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                                QCoreApplication::sendEvent(pipWin, &pipHoverEv);
+                                                QCoreApplication::processEvents();
+                                                check(pipWin->property("pipHovered").toBool()
+                                                        && pipWin->property("controlsVisible").toBool()
+                                                        && pipTopOv->opacity() > 0.9
+                                                        && pipBotOv->opacity() > 0.9,
+                                                    "RAV-30 Polish: moving pointer inside PipWindow reveals top & bottom controls via passive WindowPointerTracker");
+
+                                                // Clicking Play/Pause & Mute buttons inside PipWindow works cleanly!
+                                                if (pipPlayBtn && pipMuteBtn) {
+                                                    QPointF const playPt = pipPlayBtn->mapToScene(QPointF(pipPlayBtn->width() * 0.5, pipPlayBtn->height() * 0.5));
+                                                    QMouseEvent pp(QEvent::MouseButtonPress, playPt, pipWin->mapToGlobal(playPt), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                    QMouseEvent pr(QEvent::MouseButtonRelease, playPt, pipWin->mapToGlobal(playPt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                    QCoreApplication::sendEvent(pipWin, &pp);
+                                                    QCoreApplication::sendEvent(pipWin, &pr);
+                                                    QCoreApplication::processEvents();
+                                                    bool const pausedFromPip = !mediaCtrl->pipIsPlaying();
+                                                    QCoreApplication::sendEvent(pipWin, &pp);
+                                                    QCoreApplication::sendEvent(pipWin, &pr);
+                                                    QCoreApplication::processEvents();
+                                                    check(pausedFromPip && mediaCtrl->pipIsPlaying(),
+                                                        "RAV-30 Polish: clicking PipWindow Play/Pause button toggles playback cleanly");
+                                                }
+
+                                                // Resizing PipWindow -> close -> reopen restores exact resized size!
+                                                pipWin->setWidth(640);
+                                                pipWin->setHeight(360);
+                                                QCoreApplication::processEvents();
+                                                mediaCtrl->exitPip(false);
+                                                QCoreApplication::processEvents();
+                                                mediaCtrl->enterPip(vidTab);
+                                                QCoreApplication::processEvents();
+                                                check(pipWin->isVisible() && pipWin->width() == 640 && pipWin->height() == 360,
+                                                    "RAV-30 Polish: resizing PipWindow persists and restores 640x360 cleanly across reopen");
+                                            }
 
                                             // Switching back to vidTab closes PipWindow and restores RavelWebViewItem to its WebCanvasFrame slot
                                             tabMgr->activateTab(vidTab);

@@ -10,6 +10,7 @@
 #include "model/EssentialsModel.h"
 #include "model/SessionStore.h"
 #include "model/SidebarListModel.h"
+#include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 #include "model/WorkspacesModel.h"
 
@@ -2274,15 +2275,23 @@ void test_media_controller_mpris_and_pip_geometry()
                 && disabledStore.height() == 236
                 && !disabledStore.userPositioned(),
             "RAV-30: PipGeometryStore starts with 420x236 default and persistence disabled");
-        disabledStore.recordGeometry(120, 80, 1200, 100, true);
-        check(disabledStore.width() == 960
-                && disabledStore.height() == 146
+        disabledStore.recordGeometry(120, 80, 2400, 100, true);
+        check(disabledStore.width() == 1600
+                && disabledStore.height() == 158
                 && disabledStore.x() == 120
                 && disabledStore.y() == 80
                 && disabledStore.userPositioned(),
-            "RAV-30: PipGeometryStore clamps geometry to [260..960] x [146..540]");
+            "RAV-30: PipGeometryStore clamps geometry to [280..1600] x [158..900]");
         check(!QFile::exists(geomPath),
             "RAV-30: PipGeometryStore does not auto-write to disk when persistenceEnabled == false");
+
+        // Wayland xdg-shell reports (0, 0) for top-level window coords: verify size saves cleanly without clobbering userPositioned!
+        Ravel::PipGeometryStore waylandStore;
+        waylandStore.recordGeometry(0, 0, 760, 428, true);
+        check(waylandStore.width() == 760
+                && waylandStore.height() == 428
+                && !waylandStore.userPositioned(),
+            "RAV-30: PipGeometryStore records resized width/height cleanly when Wayland reports (0, 0)");
 
         Ravel::PipGeometryStore writer;
         writer.setGeometryPathForTesting(geomPath);
@@ -2314,13 +2323,29 @@ void test_media_controller_mpris_and_pip_geometry()
             "RAV-30: PipGeometryStore restores saved width, height, x, y, and userPositioned cleanly");
     }
 
-    // 2. MediaController: multi-tab priority, transport controls, duration formatting, and Auto-PiP lifecycle
+    // 2. MediaController: multi-tab priority, transport controls, duration formatting, thumbnail resolution, and Auto-PiP lifecycle
     {
         check(Ravel::MediaController::formatDuration(0.0) == QStringLiteral("0:00")
                 && Ravel::MediaController::formatDuration(84.0) == QStringLiteral("1:24")
                 && Ravel::MediaController::formatDuration(3909.0) == QStringLiteral("1:05:09")
                 && Ravel::MediaController::formatDuration(-5.0) == QStringLiteral("0:00"),
             "RAV-30: MediaController::formatDuration formats mm:ss and h:mm:ss cleanly");
+
+        // Real YouTube video thumbnail resolution & WebP -> JPEG rewrite
+        check(Ravel::MediaController::youtubeVideoIdForUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s")) == QStringLiteral("dQw4w9WgXcQ")
+                && Ravel::MediaController::youtubeVideoIdForUrl(QStringLiteral("https://youtu.be/dQw4w9WgXcQ?si=abc")) == QStringLiteral("dQw4w9WgXcQ")
+                && Ravel::MediaController::youtubeVideoIdForUrl(QStringLiteral("https://www.youtube.com/shorts/dQw4w9WgXcQ")) == QStringLiteral("dQw4w9WgXcQ")
+                && Ravel::MediaController::youtubeThumbnailUrlForUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+                    == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg")
+                && Ravel::MediaController::normalizeArtworkUrl(
+                       QStringLiteral("https://i.ytimg.com/vi_webp/dQw4w9WgXcQ/hqdefault.webp"),
+                       QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+                    == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg")
+                && Ravel::MediaController::normalizeArtworkUrl(
+                       QString(),
+                       QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+                    == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"),
+            "RAV-30: MediaController resolves YouTube watch/youtu.be/shorts thumbnails and rewrites WebP to Qt-native JPEG");
 
         Ravel::RavelConfig cfg(false);
         Ravel::TabManager tabMgr;
@@ -2564,6 +2589,120 @@ void test_media_controller_mpris_and_pip_geometry()
     }
 }
 
+void test_split_sleeping_pane_collapse_and_site_prefs()
+{
+    // 1. RAV-29: Split View sleeping-pane collapse (awake pane fills 100%, 3->2 awake normalized, wake re-splits!)
+    {
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager mgr;
+        mgr.setConfigForTesting(&cfg);
+
+        int const p1 = mgr.createTab(QStringLiteral("https://x.example.com"), true);
+        int const p2 = mgr.createTab(QStringLiteral("https://reddit.example.com"), false);
+        int const p3 = mgr.createTab(QStringLiteral("https://docs.example.com"), false);
+        QString const sg = mgr.splitTabs(p1, p2);
+        mgr.splitTabs(p1, p3);
+        mgr.setSplitPaneRatios(sg, { 0.5, 0.25, 0.25 });
+        mgr.activateTab(p1);
+        check(mgr.activeSplitPanes().size() == 3,
+            "RAV-29 sleep collapse: 3 awake split panes render all 3 panes");
+
+        // Unload p2 (middle pane): p1 and p3 stay awake and share 100% width with normalized ratios!
+        check(mgr.unloadTab(p2) && mgr.isTabUnloaded(p2),
+            "RAV-29 sleep collapse: unloading middle pane marks it unloaded");
+        QVariantList const panesAfter1Sleep = mgr.activeSplitPanes();
+        check(panesAfter1Sleep.size() == 2
+                && panesAfter1Sleep.at(0).toMap().value(QStringLiteral("tabId")).toInt() == p1
+                && panesAfter1Sleep.at(1).toMap().value(QStringLiteral("tabId")).toInt() == p3
+                && std::abs(panesAfter1Sleep.at(0).toMap().value(QStringLiteral("ratio")).toDouble() - (2.0 / 3.0)) < 0.01
+                && std::abs(panesAfter1Sleep.at(1).toMap().value(QStringLiteral("ratio")).toDouble() - (1.0 / 3.0)) < 0.01,
+            "RAV-29 sleep collapse: unloading 1 of 3 panes normalizes remaining 2 awake panes to 100%");
+        check(mgr.splitGroupById(sg) != nullptr && mgr.splitGroupById(sg)->paneTabIds.size() == 3,
+            "RAV-29 sleep collapse: unloaded pane stays paired in the SplitGroupEntry for SplitTabRow");
+
+        // Unload p3 as well -> only p1 is awake, expands to 100% single pane!
+        check(mgr.unloadTab(p3) && mgr.isTabUnloaded(p3),
+            "RAV-29 sleep collapse: unloading second sibling leaves only p1 awake");
+        QVariantList const panesAfter2Sleep = mgr.activeSplitPanes();
+        check(panesAfter2Sleep.size() == 1
+                && panesAfter2Sleep.at(0).toMap().value(QStringLiteral("tabId")).toInt() == p1
+                && std::abs(panesAfter2Sleep.at(0).toMap().value(QStringLiteral("ratio")).toDouble() - 1.0) < 1e-6,
+            "RAV-29 sleep collapse: sole awake pane in split expands to 100% canvas width");
+
+        // Clicking/activating sleeping pane p2 wakes ONLY p2 (keeps p3 explicitly unloaded) and re-splits [p1, p2]!
+        mgr.activateTab(p2);
+        QVariantList const panesAfterWakeP2 = mgr.activeSplitPanes();
+        check(!mgr.isTabUnloaded(p2) && mgr.isTabUnloaded(p3)
+                && panesAfterWakeP2.size() == 2
+                && panesAfterWakeP2.at(0).toMap().value(QStringLiteral("tabId")).toInt() == p1
+                && panesAfterWakeP2.at(1).toMap().value(QStringLiteral("tabId")).toInt() == p2,
+            "RAV-29 sleep collapse: activating sleeping pane wakes it and re-splits smoothly while keeping other unloaded pane asleep");
+
+        // Waking p3 restores all 3 panes at their original saved ratios (0.5 / 0.25 / 0.25)!
+        mgr.activateTab(p3);
+        QVariantList const panesAllAwake = mgr.activeSplitPanes();
+        check(panesAllAwake.size() == 3
+                && std::abs(panesAllAwake.at(0).toMap().value(QStringLiteral("ratio")).toDouble() - 0.5) < 0.01
+                && std::abs(panesAllAwake.at(1).toMap().value(QStringLiteral("ratio")).toDouble() - 0.25) < 0.01
+                && std::abs(panesAllAwake.at(2).toMap().value(QStringLiteral("ratio")).toDouble() - 0.25) < 0.01,
+            "RAV-29 sleep collapse: waking final sleeping pane restores all 3 panes at saved ratios");
+    }
+
+    // 2. RAV-5: SitePrefsStore YouTube Theater mode atomic 0700/0600 persistence & RAVEL_NO_SESSION opt-out
+    {
+        check(Ravel::SitePrefsStore::isYouTubeHost(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+                && Ravel::SitePrefsStore::isYouTubeHost(QStringLiteral("https://m.youtube.com/watch?v=dQw4w9WgXcQ"))
+                && Ravel::SitePrefsStore::isYouTubeHost(QStringLiteral("https://youtube.com/"))
+                && !Ravel::SitePrefsStore::isYouTubeHost(QStringLiteral("https://example.com/youtube.com"))
+                && Ravel::SitePrefsStore::canonicalSiteKey(QStringLiteral("https://m.youtube.com/watch?v=abc")) == QStringLiteral("youtube.com"),
+            "RAV-5: SitePrefsStore identifies YouTube hosts and canonicalizes to youtube.com");
+
+        QTemporaryDir tempDir;
+        QString const prefsPath = tempDir.filePath(QStringLiteral("state/ravel/site-prefs.json"));
+
+        // Disabled persistence must never write to disk automatically
+        Ravel::SitePrefsStore disabledStore;
+        disabledStore.setPrefsPathForTesting(prefsPath);
+        disabledStore.setYoutubeTheater(true);
+        check(!disabledStore.persistenceEnabled()
+                && disabledStore.youtubeTheater()
+                && !QFile::exists(prefsPath),
+            "RAV-5: SitePrefsStore never writes to disk when persistenceEnabled == false");
+
+        // Enabled persistence writes atomically with 0700 dir & 0600 file permissions and round-trips cleanly
+        Ravel::SitePrefsStore writer;
+        writer.setPrefsPathForTesting(prefsPath);
+        writer.setPersistenceEnabled(true);
+        writer.setYoutubeTheater(true);
+        check(writer.saveNow() && QFile::exists(prefsPath),
+            "RAV-5: SitePrefsStore saves site-prefs.json atomically via QSaveFile");
+
+        QFileInfo const fileInfo(prefsPath);
+        QFile::Permissions const fPerms = fileInfo.permissions();
+        QFile::Permissions const dPerms = QFileInfo(fileInfo.absolutePath()).permissions();
+        check((fPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)) == 0
+                && (fPerms & QFileDevice::ReadOwner) != 0
+                && (fPerms & QFileDevice::WriteOwner) != 0
+                && (dPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                              | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0,
+            "RAV-5: site-prefs.json enforces 0700 state dir and 0600 owner-only file permissions");
+
+        Ravel::SitePrefsStore reader;
+        reader.setPrefsPathForTesting(prefsPath);
+        reader.setPersistenceEnabled(true);
+        check(reader.load() && reader.youtubeTheater(),
+            "RAV-5: SitePrefsStore reloads YouTube Theater mode=true across restarts");
+
+        reader.setYoutubeTheater(false);
+        check(reader.saveNow(), "RAV-5: SitePrefsStore saves toggled Theater mode=false");
+        Ravel::SitePrefsStore reader2;
+        reader2.setPrefsPathForTesting(prefsPath);
+        reader2.setPersistenceEnabled(true);
+        check(reader2.load() && !reader2.youtubeTheater(),
+            "RAV-5: SitePrefsStore reloads toggled Theater mode=false cleanly");
+    }
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -2590,6 +2729,7 @@ int main(int argc, char* argv[])
     test_media_controller_mpris_and_pip_geometry();
     test_split_view_model_and_persistence();
     test_tab_unloading_and_session_persistence();
+    test_split_sleeping_pane_collapse_and_site_prefs();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";
