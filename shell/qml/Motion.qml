@@ -53,4 +53,28 @@ QtObject {
     readonly property var easeInOutCurve: [0.4, 0.0, 0.2, 1.0, 1.0, 1.0]
     readonly property var easeInCurve: [0.55, 0.0, 1.0, 0.45, 1.0, 1.0]
     readonly property var popCurve: [0.34, 1.56, 0.64, 1.0, 1.0, 1.0]
+    readonly property var springCurve: [0.3, 1.35, 0.55, 1.0, 1.0, 1.0]   // peak ≈ 1.04 (4% overshoot)
+
+    // Icon micro-motion (RAV-34)
+    readonly property int iconHoverMove:   ms(120)   // nudges/rotations on hover-in
+    readonly property int iconHoverReturn: ms(200)
+    readonly property int iconImpulseOut:  ms(70)
+    readonly property int iconImpulseBack: ms(260)
+    readonly property int iconSpin:        ms(560)
+    readonly property int iconSettleMax:   ms(480)
+    readonly property int iconLoopPeriod:  1200      // NOT scaled: loops are gated by reducedMotion, never 0 ms
+    readonly property int iconMorph:       ms(220)
+    readonly property int iconFadeOut:     ms(120)
+    readonly property int iconFadeIn:      ms(160)
+    readonly property int iconPop:         ms(280)
+    readonly property int folderOpen:      ms(260)
+    readonly property int folderClose:     ms(180)
+    readonly property int themeMorphIn:    ms(300)
+    readonly property int themeMorphOut:   ms(140)
+    readonly property int copyReveal:      ms(200)
+    readonly property real iconHoverNudgePx:   1
+    readonly property real iconPressNudgePx:   2
+    readonly property real iconImpulseNudgePx: 3
+    readonly property real gearHoverDeg: 30
+    readonly property real gearClickDeg: 60      // = hex symmetry period, lands pixel-identical
 }

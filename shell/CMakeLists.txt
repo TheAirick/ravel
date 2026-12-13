@@ -281,6 +281,7 @@ foreach(_comp
     UrlPill.qml
     WebCanvasFrame.qml
     WindowControls.qml
+    WonderIcon.qml
     ZeroChromeCommandBar.qml
 )
     set_source_files_properties("qml/components/${_comp}"
@@ -446,6 +447,7 @@ qt_add_qml_module(ravel-shell
         qml/components/UrlPill.qml
         qml/components/WebCanvasFrame.qml
         qml/components/WindowControls.qml
+        qml/components/WonderIcon.qml
         qml/components/ZeroChromeCommandBar.qml
     RESOURCES
         qml/icons/settings-tab.svg

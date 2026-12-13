@@ -55,8 +55,11 @@ QtObject {
     readonly property color textDisabled: inkA(0.26)
 
     readonly property color iconPrimary: inkA(0.78)
+    readonly property color iconSecondary: inkA(0.58)
     readonly property color iconMuted: inkA(0.45)
     readonly property color iconDisabled: inkA(0.26)
+    readonly property color iconOnMedia: "#F5F7FA"
+    readonly property color iconOnMediaMuted: Qt.rgba(0.96, 0.97, 0.98, 0.72)
 
     readonly property color accent: RavelConfig.accent
     readonly property color accentText: RavelConfig.accentText
