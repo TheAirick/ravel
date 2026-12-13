@@ -19,10 +19,14 @@ Item {
     property string activeFavicon: ""
     property bool isActive: false
     property string paletteMode: "none"
-    property color fillA: Theme.withA(Theme.workspaceAccent, 0.85)
+    property color fillA: Theme.withA(Theme.workspaceAccent, 0.20)
     property color fillB: fillA
-    property color ringA: Theme.workspaceAccent
+    property color ringA: Theme.withA(Theme.workspaceAccent, 0.90)
     property color ringB: ringA
+    property color ringTL: ringA
+    property color ringTR: ringB
+    property color ringBR: ringB
+    property color ringBL: ringA
     property bool lightSilhouette: false
 
     // Popover / drag state driven by EssentialsGrid & Sidebar
@@ -48,7 +52,7 @@ Item {
 
     activeFocusOnTab: true
     opacity: isBeingDragged ? 0.35 : 1.0
-    scale: tileMouse.pressed ? 0.97 : 1.0
+    scale: tileMouse.pressed ? Motion.pressScaleControl : 1.0
 
     Behavior on scale {
         ScaleAnimator {
@@ -177,13 +181,13 @@ Item {
         }
     }
 
-    // Tile SDF surface (idle / hover / active solid or gradient / S3 open, §2.5)
+    // Translucent frosted jewel-ring SDF surface (idle / hover / active 4-quadrant jewel / S3 open, §2.5, RAV-32)
     TileSurface {
         id: tileSurface
         objectName: "tileSurface"
         anchors.fill: parent
         radius: Theme.radiusControl
-        ringWidth: 3.0
+        ringWidth: 2.25
         active: tile.isActive
         hovered: tile.isHovered
         pressed: tileMouse.pressed
@@ -192,6 +196,10 @@ Item {
         fillB: tile.fillB
         ringA: tile.ringA
         ringB: tile.ringB
+        ringTL: tile.ringTL
+        ringTR: tile.ringTR
+        ringBR: tile.ringBR
+        ringBL: tile.ringBL
     }
 
     // Keyboard-only focus ring (§2.12)
@@ -295,20 +303,20 @@ Item {
             smooth: true
             sourceSize: Qt.size(32, 32)
             fillMode: Image.PreserveAspectFit
-            visible: status === Image.Ready && !(tile.isActive && tile.lightSilhouette)
+            visible: status === Image.Ready
         }
 
-        // Low-contrast monochrome white silhouette fallback on solid-color active tile (§2.5)
+        // Clean initial letter badge only when the tab has no favicon image yet
         Rectangle {
             anchors.fill: parent
             radius: 4
-            color: Qt.rgba(1, 1, 1, 0.22)
-            visible: (singleFavImg.status !== Image.Ready) || (tile.isActive && tile.lightSilhouette)
+            color: tile.isActive ? Theme.inkA(0.14) : Theme.inkA(0.10)
+            visible: singleFavImg.status !== Image.Ready
 
             Text {
                 anchors.centerIn: parent
                 text: tile.title.length > 0 ? tile.title.charAt(0).toUpperCase() : "R"
-                color: tile.isActive ? Qt.rgba(1, 1, 1, 0.92) : Theme.textSecondary
+                color: tile.isActive ? Theme.textActive : Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall
                 font.weight: Theme.fontWeightSemiBold

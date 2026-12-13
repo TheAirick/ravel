@@ -121,6 +121,10 @@ Item {
             required fillB
             required ringA
             required ringB
+            required ringTL
+            required ringTR
+            required ringBR
+            required ringBL
             required lightSilhouette
 
             slotIndex: index
