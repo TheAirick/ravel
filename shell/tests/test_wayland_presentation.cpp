@@ -645,7 +645,7 @@ void test_hover_overlay_and_qml_policy()
                 "RAV-30 LayerShell: computeDraggedPosition tracks exact delta without overshoot and clamps to screen bounds");
         }
 
-        // 8-direction edge/corner resize clamping (min 280x158, max 75% / 1600x900, fixed opposite edges)
+        // 8-direction edge/corner resize clamping (min 280x158, max 75% / 1600x900, fixed opposite edges, even-pixel snapping)
         {
             QSize const screen(1920, 1080);
             QRect const start(400, 300, 420, 236); // right=820, bottom=536
@@ -665,6 +665,8 @@ void test_hover_overlay_and_qml_policy()
                 start, start.topLeft(), Qt::TopEdge | Qt::LeftEdge, QPointF(300.0, 200.0), QPointF(2.0, 2.0), screen);
             QRect const rBottomRightMax = Ravel::PipLayerBridge::computeResizedGeometry(
                 QRect(20, 20, 420, 236), QPoint(20, 20), Qt::BottomEdge | Qt::RightEdge, QPointF(2500.0, 2000.0), QPointF(418.0, 234.0), QSize(3440, 1440));
+            QRect const rOddSnap = Ravel::PipLayerBridge::computeResizedGeometry(
+                start, start.topLeft(), Qt::BottomEdge | Qt::RightEdge, QPointF(431.0, 245.0), QPointF(418.0, 234.0), screen);
             check(rRight == QRect(400, 300, 522, 236)
                     && rBottom == QRect(400, 300, 420, 338)
                     && rLeft == QRect(320, 300, 500, 236)
@@ -672,8 +674,21 @@ void test_hover_overlay_and_qml_policy()
                     && rTopLeft == QRect(350, 270, 470, 266)
                     && rBottomRightMin == QRect(400, 300, 280, 158)
                     && rTopLeftMin == QRect(540, 378, 280, 158)
-                    && rBottomRightMax == QRect(20, 20, 1600, 900),
-                "RAV-30 LayerShell: computeResizedGeometry anchors opposite edges cleanly and clamps [280x158 .. 75%/1600x900]");
+                    && rBottomRightMax == QRect(20, 20, 1600, 900)
+                    && (rOddSnap.width() % 2) == 0 && (rOddSnap.height() % 2) == 0,
+                "RAV-30 LayerShell: computeResizedGeometry anchors opposite edges cleanly, snaps to even pixels, and clamps [280x158 .. 75%/1600x900]");
+
+            // RAV-30 Green-edge UV overscan crop helper insets right/bottom by ~2 device px cleanly
+            QRectF const pipUv = Ravel::compute_pip_overscan_uv_rect(420, 236, 420, 236);
+            QRectF const pipUvPadded = Ravel::compute_pip_overscan_uv_rect(420, 236, 512, 256);
+            QRectF const pipUvTiny = Ravel::compute_pip_overscan_uv_rect(4, 4, 4, 4);
+            check(std::abs(pipUv.x()) < 1e-6 && std::abs(pipUv.y()) < 1e-6
+                    && std::abs(pipUv.width() - (418.0 / 420.0)) < 1e-6
+                    && std::abs(pipUv.height() - (234.0 / 236.0)) < 1e-6
+                    && std::abs(pipUvPadded.width() - (418.0 / 512.0)) < 1e-6
+                    && std::abs(pipUvPadded.height() - (234.0 / 256.0)) < 1e-6
+                    && std::abs(pipUvTiny.width() - 1.0) < 1e-6,
+                "RAV-30: compute_pip_overscan_uv_rect crops 2px right/bottom YUV macroblock edge cleanly");
         }
 
         // PipGeometryStore exact (x, y, w, h) round-trip with 0700/0600 perms + suppression when disabled
@@ -3314,14 +3329,14 @@ void test_hover_overlay_and_qml_policy()
                                 auto* dropGap = curSidebarList
                                     ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("folderDropGapIndicator"))
                                     : nullptr;
-                                auto* glidePill = curSidebarList
-                                    ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("glidingHoverPill"))
+                                auto* folderLeaveTimer = curSidebarList
+                                    ? curSidebarList->findChild<QObject*>(QStringLiteral("folderHaloLeaveTimer"))
                                     : nullptr;
                                 check(curSidebar != nullptr && curSidebarList != nullptr
-                                        && folderHalo != nullptr && dropGap != nullptr && glidePill != nullptr,
-                                    "RAV-32: folderHoverHalo, folderDropGapIndicator, and glidingHoverPill exist in SidebarList");
+                                        && folderHalo != nullptr && dropGap != nullptr && folderLeaveTimer != nullptr,
+                                    "RAV-32: folderHoverHalo, folderDropGapIndicator, and sticky folderHaloLeaveTimer exist in SidebarList");
 
-                                if (curSidebar && curSidebarList && folderHalo && dropGap && glidePill) {
+                                if (curSidebar && curSidebarList && folderHalo && dropGap && folderLeaveTimer) {
                                     // Switch to a clean workspace so all test rows sit at the top of ListView with zero scroll offset.
                                     QString const prevWsId = tabMgr->activeWorkspaceId();
                                     QString const craftWsId = tabMgr->createWorkspace(QStringLiteral("Craft"));
@@ -3365,13 +3380,20 @@ void test_hover_overlay_and_qml_policy()
                                                 && std::abs(topPillX) < 0.5 && std::abs(topPillW - outsideRow->width()) < 0.5,
                                             "RAV-32: folder child pill is indented (left >= 14px, right inset) while top-level row stays full width");
 
-                                        // Hovering childA activates whole-folder halo spanning header..childB and indents glidingHoverPill
+                                        // Hovering childA activates whole-folder halo spanning header..childB and indents per-row hover wake pill
                                         int const childAIdx = curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel"))
                                             ? static_cast<Ravel::SidebarListModel*>(curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")))->rowIndexForTab(childA)
+                                            : -1;
+                                        int const childBIdx = curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel"))
+                                            ? static_cast<Ravel::SidebarListModel*>(curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")))->rowIndexForTab(childB)
                                             : -1;
                                         int const outsideIdx = curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel"))
                                             ? static_cast<Ravel::SidebarListModel*>(curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")))->rowIndexForTab(outsideTab)
                                             : -1;
+                                        auto* childAHoverPill = childARow->findChild<QQuickItem*>(QStringLiteral("tabRowHoverPill"));
+                                        auto* childBHoverPill = childBRow->findChild<QQuickItem*>(QStringLiteral("tabRowHoverPill"));
+                                        auto* outsideHoverPill = outsideRow->findChild<QQuickItem*>(QStringLiteral("tabRowHoverPill"));
+                                        childARow->setProperty("forceHoverForTesting", true);
                                         QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
                                             Q_ARG(QVariant, childARow->property("rowKey")),
                                             Q_ARG(QVariant, childAIdx),
@@ -3382,12 +3404,14 @@ void test_hover_overlay_and_qml_policy()
                                                 && folderHalo->opacity() > 0.9
                                                 && folderHalo->y() <= grpRow->y()
                                                 && (folderHalo->y() + folderHalo->height()) >= (childBRow->y() + childBRow->height())
-                                                && glidePill->property("showing").toBool()
-                                                && std::abs(glidePill->x() - childPillX) < 0.5
-                                                && std::abs(glidePill->width() - childPillW) < 0.5,
-                                            "RAV-32: hovering folder child lights unified folderHoverHalo and indents glidingHoverPill");
+                                                && childAHoverPill != nullptr && childBHoverPill != nullptr && outsideHoverPill != nullptr
+                                                && childAHoverPill->opacity() > 0.9
+                                                && std::abs(childAHoverPill->x() - childPillX) < 0.5
+                                                && std::abs(childAHoverPill->width() - childPillW) < 0.5,
+                                            "RAV-32: hovering folder child lights unified folderHoverHalo and indented per-row hoverWakePill");
+                                        childARow->setProperty("forceHoverForTesting", false);
 
-                                        // Gliding hover out to top-level outsideTab clears folder halo and widens glidingHoverPill cleanly
+                                        // Moving hover out to top-level outsideTab clears folder halo cleanly
                                         QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
                                             Q_ARG(QVariant, outsideRow->property("rowKey")),
                                             Q_ARG(QVariant, outsideIdx),
@@ -3396,36 +3420,44 @@ void test_hover_overlay_and_qml_policy()
                                         QCoreApplication::processEvents();
                                         check(curSidebarList->property("hoveredGroupId").toString().isEmpty()
                                                 && folderHalo->opacity() < 0.05
-                                                && glidePill->property("showing").toBool()
-                                                && std::abs(glidePill->x()) < 0.5
-                                                && std::abs(glidePill->width() - outsideRow->width()) < 0.5,
-                                            "RAV-32: moving hover to top-level tab clears folder halo and glides pill to full row width");
+                                                && std::abs(outsideHoverPill->x()) < 0.5
+                                                && std::abs(outsideHoverPill->width() - outsideRow->width()) < 0.5,
+                                            "RAV-32: moving hover to top-level tab clears folder halo and keeps top-level hoverWakePill full width");
 
                                         QMetaObject::invokeMethod(curSidebarList, "clearRowHover");
                                         QCoreApplication::processEvents();
-                                        check(!glidePill->property("showing").toBool()
-                                                && curSidebarList->property("hoveredRowKey").toString().isEmpty(),
-                                            "RAV-32: leaving SidebarList cleanly resets glidingHoverPill and hoveredRowKey");
+                                        check(curSidebarList->property("hoveredRowKey").toString().isEmpty()
+                                                && curSidebarList->property("hoveredGroupId").toString().isEmpty(),
+                                            "RAV-32: leaving SidebarList cleanly resets hoveredRowKey and hoveredGroupId");
 
-                                        // 1b. Must-Fix 2: Crossing 2-4px row gap (rowA hover -> rowA leave -> rowB hover within 30ms)
-                                        // keeps glidingHoverPill.glideEnabled == true (glides instead of snapping), while leaving list clears!
+                                        // 1b. Ardia 50ms-in / 200ms-out multi-row hover wake trail + zero folder-halo flash across row gaps!
                                         {
                                             Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                 QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
                                             QCoreApplication::processEvents();
 
-                                            auto* leaveTimer = curSidebarList->findChild<QObject*>(QStringLiteral("rowHoverLeaveTimer"));
+                                            check(childAHoverPill->property("fadeInDuration").toInt() == 50
+                                                    && childAHoverPill->property("fadeOutDuration").toInt() == 200,
+                                                "RAV-32: per-row hoverWakePill uses Ardia 50ms-in / 200ms-out timings in full motion mode");
+
+                                            // Sweep childA -> leave childA -> enter childB:
+                                            // 1) childA enters (fades in to ~1.0 over 50ms)
+                                            childARow->setProperty("forceHoverForTesting", true);
                                             QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
                                                 Q_ARG(QVariant, childARow->property("rowKey")),
                                                 Q_ARG(QVariant, childAIdx),
                                                 Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(childARow))),
                                                 Q_ARG(QVariant, true));
-                                            QCoreApplication::processEvents();
-                                            check(glidePill->property("glideEnabled").toBool()
-                                                    && curSidebarList->property("hoveredRowKey").toString() == childARow->property("rowKey").toString(),
-                                                "RAV-32 Must-Fix 2: entering row A arms glidingHoverPill.glideEnabled");
+                                            QElapsedTimer wakeTimer;
+                                            wakeTimer.start();
+                                            while (wakeTimer.elapsed() < 75) {
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                QThread::msleep(10);
+                                            }
+                                            qreal const childAPeakOpacity = childAHoverPill->opacity();
 
-                                            // Simulate leaving row A into the 3px gap between rows
+                                            // 2) Leave childA into the 3px inter-row gap -> folderHalo stays sticky (zero flash!)
+                                            childARow->setProperty("forceHoverForTesting", false);
                                             QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
                                                 Q_ARG(QVariant, childARow->property("rowKey")),
                                                 Q_ARG(QVariant, childAIdx),
@@ -3433,42 +3465,52 @@ void test_hover_overlay_and_qml_policy()
                                                 Q_ARG(QVariant, false));
                                             QThread::msleep(20);
                                             QCoreApplication::processEvents();
-                                            check(leaveTimer != nullptr && leaveTimer->property("running").toBool()
-                                                    && glidePill->property("glideEnabled").toBool()
-                                                    && !curSidebarList->property("hoveredRowKey").toString().isEmpty(),
-                                                "RAV-32 Must-Fix 2: row leave arms 60ms gap timer without clearing glideEnabled during gap crossing");
+                                            bool const stickyAcrossGap = folderLeaveTimer->property("running").toBool()
+                                                && curSidebarList->property("hoveredGroupId").toString() == aiGrpId
+                                                && folderHalo->opacity() > 0.9;
 
-                                            // Enter row B within 30ms -> timer cancelled, glide stays enabled (no snap!)
+                                            // Verify continuous folder bounding span hit-test bridges the gap between childA and childB
+                                            QVariant gapHitVar;
+                                            qreal const interRowGapY = childARow->y() + childARow->height() + 1.5;
+                                            QMetaObject::invokeMethod(curSidebarList, "expandedGroupIdAtContentY",
+                                                Q_RETURN_ARG(QVariant, gapHitVar), Q_ARG(QVariant, interRowGapY));
+                                            check(stickyAcrossGap && gapHitVar.toString() == aiGrpId,
+                                                "RAV-32: expanded folder hover halo stays sticky across inter-row gaps with zero flash");
+
+                                            // 3) Enter childB right after leaving childA -> cancels leave timer AND both rows glow simultaneously (Ardia wake trail!)
+                                            childBRow->setProperty("forceHoverForTesting", true);
                                             QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
-                                                Q_ARG(QVariant, outsideRow->property("rowKey")),
-                                                Q_ARG(QVariant, outsideIdx),
-                                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(outsideRow))),
+                                                Q_ARG(QVariant, childBRow->property("rowKey")),
+                                                Q_ARG(QVariant, childBIdx),
+                                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(childBRow))),
                                                 Q_ARG(QVariant, true));
-                                            QCoreApplication::processEvents();
-                                            check(leaveTimer != nullptr && !leaveTimer->property("running").toBool()
-                                                    && glidePill->property("glideEnabled").toBool()
-                                                    && curSidebarList->property("hoveredRowKey").toString() == outsideRow->property("rowKey").toString(),
-                                                "RAV-32 Must-Fix 2: entering next row within 30ms cancels leave timer and keeps glide active (no snap)");
+                                            wakeTimer.restart();
+                                            while (wakeTimer.elapsed() < 60) {
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                                QThread::msleep(10);
+                                            }
+                                            qreal const childATrailingOpacity = childAHoverPill->opacity();
+                                            qreal const childBEnteredOpacity = childBHoverPill->opacity();
+                                            check(!folderLeaveTimer->property("running").toBool()
+                                                    && curSidebarList->property("hoveredGroupId").toString() == aiGrpId
+                                                    && childAPeakOpacity > 0.9
+                                                    && childBEnteredOpacity > 0.7
+                                                    && childATrailingOpacity > 0.05 && childATrailingOpacity < 0.99,
+                                                "RAV-32: Ardia hover wake trail keeps previous row fading out (200ms) while next row fades in (50ms) and cancels folder leave timer");
 
-                                            // Leaving the whole list clears immediately
+                                            childBRow->setProperty("forceHoverForTesting", false);
                                             QMetaObject::invokeMethod(curSidebarList, "clearRowHover");
                                             QCoreApplication::processEvents();
-                                            check(!glidePill->property("showing").toBool()
-                                                    && !glidePill->property("glideEnabled").toBool()
-                                                    && curSidebarList->property("hoveredRowKey").toString().isEmpty(),
-                                                "RAV-32 Must-Fix 2: leaving SidebarList clears glideEnabled and hoveredRowKey immediately");
+                                            check(curSidebarList->property("hoveredRowKey").toString().isEmpty()
+                                                    && curSidebarList->property("hoveredGroupId").toString().isEmpty(),
+                                                "RAV-32: leaving SidebarList clears hoveredRowKey and hoveredGroupId immediately");
 
                                             // Polish 2: motion.mode = "reduced" collapses durations to 0ms (reducedMotion == true)
                                             Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                 QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"reduced\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
                                             QCoreApplication::processEvents();
-                                            QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
-                                                Q_ARG(QVariant, childARow->property("rowKey")),
-                                                Q_ARG(QVariant, childAIdx),
-                                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(childARow))),
-                                                Q_ARG(QVariant, true));
-                                            QCoreApplication::processEvents();
-                                            check(!glidePill->property("glideEnabled").toBool(),
+                                            check(childAHoverPill->property("fadeInDuration").toInt() == 0
+                                                    && childAHoverPill->property("fadeOutDuration").toInt() == 0,
                                                 "RAV-32 Polish 2: motion.mode='reduced' collapses Motion.scale to 0 (0ms durations)");
                                             QMetaObject::invokeMethod(curSidebarList, "clearRowHover");
 
@@ -3628,9 +3670,13 @@ void test_hover_overlay_and_qml_policy()
                                             check(childACloseBtn != nullptr && childAGlyph != nullptr
                                                     && childARow->property("rowHovered").toBool()
                                                     && childARow->property("showClose").toBool()
+                                                    && std::abs(childACloseBtn->width() - 22.0) < 0.5
+                                                    && std::abs(childACloseBtn->height() - 22.0) < 0.5
+                                                    && std::abs(childAGlyph->width() - 14.0) < 0.5
+                                                    && std::abs(childAGlyph->height() - 14.0) < 0.5
                                                     && childACloseBtn->property("actionKind").toString() == QStringLiteral("unload")
                                                     && childAGlyph->property("text").toString() == QStringLiteral("\u2013"),
-                                                "RAV-32: hovering loaded tab reveals '–' (unload) action button");
+                                                "RAV-32: hovering loaded tab reveals crisp 22x22 '–' (unload) action button with 14px vector icon");
 
                                             if (childACloseBtn && childAGlyph) {
                                                 // Click 1 on '–' -> unloads tab (stays in list) and morphs button under pointer to '×' (close)!
@@ -3740,12 +3786,17 @@ void test_hover_overlay_and_qml_policy()
                                                 && webCanvas->property("rimVisible").toBool()
                                                 && !webCanvas->property("viewportLocked").toBool()
                                                 && fsSidebarCont->isVisible()
-                                                && webCanvas->x() >= 220.0,
-                                            "RAV-32: fluid HTML5 fullscreen exit restores inset=6, radius=10, rim=1, docked sidebar cleanly");
+                                                && webCanvas->x() >= 220.0
+                                                && (rootWindow->flags() & Qt::WindowStaysOnTopHint) == 0
+                                                && (rootWindow->windowStates() & Qt::WindowFullScreen) == 0
+                                                && rootWindow->visibility() != QWindow::FullScreen,
+                                            "RAV-32: fluid HTML5 fullscreen exit restores inset=6, radius=10, rim=1, docked sidebar, and never sets WindowStaysOnTopHint or stale FullScreen");
 
                                         // F11 browser fullscreen animated enter & exit cleanly with motion=full
+                                        bool const preF11NoTopHint = (rootWindow->flags() & Qt::WindowStaysOnTopHint) == 0;
                                         QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
                                         QCoreApplication::processEvents();
+                                        bool const duringF11NoTopHint = (rootWindow->flags() & Qt::WindowStaysOnTopHint) == 0;
                                         bool const f11EnterSettled = pumpUntil([&]() {
                                             return !root->property("fullscreenAnimating").toBool()
                                                 && std::abs(webCanvas->property("inset").toReal()) < 0.1
@@ -3753,8 +3804,9 @@ void test_hover_overlay_and_qml_policy()
                                         }, 1200);
                                         check(f11EnterSettled && root->property("browserFullscreen").toBool()
                                                 && !webCanvas->property("rimVisible").toBool()
-                                                && root->property("sidebarCollapsed").toBool(),
-                                            "RAV-32: fluid F11 fullscreen enter settles cleanly at inset=0, radius=0, collapsed sidebar");
+                                                && root->property("sidebarCollapsed").toBool()
+                                                && preF11NoTopHint && duringF11NoTopHint,
+                                            "RAV-32: fluid F11 fullscreen enter settles cleanly at inset=0, radius=0, collapsed sidebar with zero WindowStaysOnTopHint");
 
                                         QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
                                         QCoreApplication::processEvents();
@@ -3765,8 +3817,11 @@ void test_hover_overlay_and_qml_policy()
                                         }, 1200);
                                         check(f11ExitSettled && !root->property("browserFullscreen").toBool()
                                                 && webCanvas->property("rimVisible").toBool()
-                                                && !root->property("sidebarCollapsed").toBool(),
-                                            "RAV-32: fluid F11 fullscreen exit restores inset=6, radius=10, rim=1, docked sidebar");
+                                                && !root->property("sidebarCollapsed").toBool()
+                                                && (rootWindow->flags() & Qt::WindowStaysOnTopHint) == 0
+                                                && (rootWindow->windowStates() & Qt::WindowFullScreen) == 0
+                                                && rootWindow->visibility() != QWindow::FullScreen,
+                                            "RAV-32: fluid F11 fullscreen exit restores inset=6, radius=10, rim=1, docked sidebar with zero WindowStaysOnTopHint or stale FullScreen");
                                     }
 
                                     // Restore previous workspace & motion=off for teardown
@@ -3914,8 +3969,14 @@ void test_hover_overlay_and_qml_policy()
                                                 auto* pipMuteBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipMuteButton"));
                                                 auto* pipScrub = pipWin->findChild<QQuickItem*>(QStringLiteral("pipScrubBar"));
                                                 check(pipTopOv != nullptr && pipBotOv != nullptr && pipPlayBtn != nullptr && pipMuteBtn != nullptr && pipScrub != nullptr
-                                                        && !pipWin->property("controlsVisible").toBool(),
-                                                    "RAV-30 Polish: PipWindow starts with hover controls hidden and exposes scrub bar + transport buttons");
+                                                        && !pipWin->property("controlsVisible").toBool()
+                                                        && std::abs(pipTopOv->property("topLeftRadius").toReal() - 12.0) < 0.1
+                                                        && std::abs(pipTopOv->property("topRightRadius").toReal() - 12.0) < 0.1
+                                                        && std::abs(pipTopOv->property("bottomLeftRadius").toReal()) < 0.1
+                                                        && std::abs(pipBotOv->property("bottomLeftRadius").toReal() - 12.0) < 0.1
+                                                        && std::abs(pipBotOv->property("bottomRightRadius").toReal() - 12.0) < 0.1
+                                                        && std::abs(pipBotOv->property("topLeftRadius").toReal()) < 0.1,
+                                                    "RAV-30 Polish: PipWindow starts with hover controls hidden, rounds top/bottom scrims strictly to 12px, and exposes scrub bar + transport buttons");
 
                                                 // Real MouseMove over PipWindow triggers passive WindowPointerTracker -> controlsVisible == true!
                                                 QPointF const pipCenter(pipWin->width() * 0.5, pipWin->height() * 0.5);
@@ -3986,17 +4047,26 @@ void test_hover_overlay_and_qml_policy()
                                                             && !pipGeomStore->userPositioned(),
                                                         "RAV-30 LayerShell QML: first-time layer-shell PiP opens at clean bottom-right (1476, 820) with default 420x236");
 
-                                                    // Drag PiP via mouse events on pipSurfaceMoveArea -> exact (x, y) persists & restores!
+                                                    // Drag PiP via mouse events on pipSurfaceMoveArea -> exact (x, y) persists & restores,
+                                                    // and rapid multi-step pointer moves NEVER stall on m_waitingForFrameSwap!
                                                     QPointF const dragStart(210.0, 118.0);
+                                                    QPointF const dragStepMid(160.0, 88.0);
                                                     QPointF const dragStep1(110.0, 58.0); // dx=-100, dy=-60 -> (1376, 760)
+                                                    int const commitsBeforeDrag = pipLayerBridge->dragCommitCountForTesting();
                                                     QMouseEvent dp(QEvent::MouseButtonPress, dragStart, pipWin->mapToGlobal(dragStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                    QMouseEvent dmMid(QEvent::MouseMove, dragStepMid, pipWin->mapToGlobal(dragStepMid), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
                                                     QMouseEvent dm(QEvent::MouseMove, dragStep1, pipWin->mapToGlobal(dragStep1), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
                                                     QMouseEvent dr(QEvent::MouseButtonRelease, dragStep1, pipWin->mapToGlobal(dragStep1), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                                                     QCoreApplication::sendEvent(pipWin, &dp);
+                                                    QCoreApplication::sendEvent(pipWin, &dmMid);
+                                                    bool const neverWaitedSwapMid = !pipLayerBridge->waitingForFrameSwapForTesting();
                                                     QCoreApplication::sendEvent(pipWin, &dm);
+                                                    bool const neverWaitedSwapEnd = !pipLayerBridge->waitingForFrameSwapForTesting();
                                                     QCoreApplication::sendEvent(pipWin, &dr);
                                                     QCoreApplication::processEvents();
-                                                    bool const draggedToExpected = pipLayerBridge->marginLeft() == 1376
+                                                    bool const draggedToExpected = neverWaitedSwapMid && neverWaitedSwapEnd
+                                                        && pipLayerBridge->dragCommitCountForTesting() >= commitsBeforeDrag + 2
+                                                        && pipLayerBridge->marginLeft() == 1376
                                                         && pipLayerBridge->marginTop() == 760
                                                         && pipGeomStore->userPositioned()
                                                         && pipGeomStore->x() == 1376
@@ -4130,6 +4200,51 @@ void test_hover_overlay_and_qml_policy()
                                                                 && pipGeomStore->height() == 293,
                                                             "RAV-30 LayerShell QML: pressing/resizing a handle in xdg-Wayland mode keeps userPositioned=false");
                                                         pipLayerBridge->setSimulateWaylandForTesting(false);
+                                                    }
+
+                                                    // Smooth PiP Enter/Exit transition test under motion.mode = "full":
+                                                    // Enter starts at (opacity=0, scale=0.94) and animates smoothly to (1.0, 1.0);
+                                                    // Exit animates smoothly out (pipTransitionExiting=true keeping video hosted)
+                                                    // before hiding PipWindow and restoring tabWebView to WebCanvasFrame!
+                                                    {
+                                                        Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                            QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n"));
+                                                        QCoreApplication::processEvents();
+                                                        mediaCtrl->enterPip(vidTab);
+                                                        QCoreApplication::processEvents();
+                                                        bool const startedHiddenScaled = pipWin->isVisible()
+                                                            && pipWin->property("cardOpacity").toReal() <= 0.05
+                                                            && std::abs(pipWin->property("cardScale").toReal() - 0.94) < 0.02;
+                                                        QElapsedTimer animTimer;
+                                                        animTimer.start();
+                                                        while ((pipWin->property("cardOpacity").toReal() < 0.99 || pipWin->property("cardScale").toReal() < 0.999)
+                                                            && animTimer.elapsed() < 600) {
+                                                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                                            QThread::msleep(10);
+                                                        }
+                                                        bool const enteredSmoothly = pipWin->property("cardOpacity").toReal() >= 0.99
+                                                            && pipWin->property("cardScale").toReal() >= 0.999;
+
+                                                        mediaCtrl->exitPip(false);
+                                                        QCoreApplication::processEvents();
+                                                        bool const exitingKeepsHost = pipWin->isVisible()
+                                                            && pipWin->property("pipTransitionExiting").toBool()
+                                                            && vidWebView != nullptr && vidWebView->pipHosted();
+                                                        animTimer.restart();
+                                                        while ((pipWin->isVisible() || (vidWebView && vidWebView->pipHosted()))
+                                                            && animTimer.elapsed() < 500) {
+                                                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                                            QThread::msleep(10);
+                                                        }
+                                                        bool const exitedCleanly = !pipWin->isVisible()
+                                                            && !pipWin->property("pipTransitionExiting").toBool()
+                                                            && vidWebView != nullptr && !vidWebView->pipHosted();
+                                                        check(startedHiddenScaled && enteredSmoothly && exitingKeepsHost && exitedCleanly,
+                                                            "RAV-30: smooth PiP enter (0->1 opacity, 0.94->1.0 scale) and exit (130ms out before unmap/restore) work cleanly under full motion");
+
+                                                        Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                            QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));
+                                                        QCoreApplication::processEvents();
                                                     }
 
                                                     // Clean up test override and restore default PiP state for remaining tests
