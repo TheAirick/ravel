@@ -161,27 +161,13 @@ Item {
                 spacing: 3
 
                 // Monochrome 4-point sparkle / tidy glyph
-                Shape {
-                    width: 10
-                    height: 10
+                AnimatedSparkleIcon {
+                    id: tidySparkleIcon
+                    objectName: "dividerTidyButtonIcon"
                     anchors.verticalCenter: parent.verticalCenter
-
-                    ShapePath {
-                        strokeWidth: 1.15
-                        strokeColor: tidyMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
-                        fillColor: "transparent"
-                        joinStyle: ShapePath.RoundJoin
-                        capStyle: ShapePath.RoundCap
-                        startX: 5.0; startY: 1.0
-                        PathLine { x: 6.0; y: 4.0 }
-                        PathLine { x: 9.0; y: 5.0 }
-                        PathLine { x: 6.0; y: 6.0 }
-                        PathLine { x: 5.0; y: 9.0 }
-                        PathLine { x: 4.0; y: 6.0 }
-                        PathLine { x: 1.0; y: 5.0 }
-                        PathLine { x: 4.0; y: 4.0 }
-                        PathLine { x: 5.0; y: 1.0 }
-                    }
+                    hovered: tidyMouse.containsMouse
+                    pressed: tidyMouse.pressed
+                    color: tidyMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                 }
 
                 Text {
@@ -201,7 +187,10 @@ Item {
                 enabled: dividerRow.showRightControls
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
-                onClicked: dividerRow.tidyToday()
+                onClicked: {
+                    tidySparkleIcon.impulse()
+                    dividerRow.tidyToday()
+                }
             }
         }
 
@@ -224,30 +213,13 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 3
 
-                Shape {
-                    width: 10
-                    height: 10
+                AnimatedDropArrow {
+                    id: clearDropIcon
+                    objectName: "dividerClearButtonIcon"
                     anchors.verticalCenter: parent.verticalCenter
-
-                    ShapePath {
-                        strokeWidth: 1.25
-                        strokeColor: clearMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
-                        fillColor: "transparent"
-                        joinStyle: ShapePath.RoundJoin
-                        capStyle: ShapePath.RoundCap
-                        startX: 5.0; startY: 1.5
-                        PathLine { x: 5.0; y: 8.2 }
-                    }
-                    ShapePath {
-                        strokeWidth: 1.25
-                        strokeColor: clearMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
-                        fillColor: "transparent"
-                        joinStyle: ShapePath.RoundJoin
-                        capStyle: ShapePath.RoundCap
-                        startX: 2.3; startY: 5.6
-                        PathLine { x: 5.0; y: 8.4 }
-                        PathLine { x: 7.7; y: 5.6 }
-                    }
+                    hovered: clearMouse.containsMouse
+                    pressed: clearMouse.pressed
+                    color: clearMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                 }
 
                 Text {

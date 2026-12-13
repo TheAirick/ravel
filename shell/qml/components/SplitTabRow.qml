@@ -486,40 +486,15 @@ Item {
                         ToolTip.delay: 450
                         ToolTip.text: miniPill.paneUnloadActive ? qsTr("Unload pane") : qsTr("Close pane")
 
-                        Shape {
+                        AnimatedCloseIcon {
                             id: splitActionGlyph
                             objectName: "splitActionGlyph"
-                            readonly property string text: miniPill.paneUnloadActive ? "\u2013" : "\u00D7"
-                            readonly property color strokeCol: closeBtnMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.72)
-
                             anchors.centerIn: parent
-                            width: 13
-                            height: 13
-
-                            ShapePath {
-                                strokeWidth: 1.8
-                                strokeColor: miniPill.paneUnloadActive ? splitActionGlyph.strokeCol : "transparent"
-                                fillColor: "transparent"
-                                capStyle: ShapePath.RoundCap
-                                startX: 2.3; startY: 6.5
-                                PathLine { x: 10.7; y: 6.5 }
-                            }
-                            ShapePath {
-                                strokeWidth: 1.75
-                                strokeColor: miniPill.paneUnloadActive ? "transparent" : splitActionGlyph.strokeCol
-                                fillColor: "transparent"
-                                capStyle: ShapePath.RoundCap
-                                startX: 2.9; startY: 2.9
-                                PathLine { x: 10.1; y: 10.1 }
-                            }
-                            ShapePath {
-                                strokeWidth: 1.75
-                                strokeColor: miniPill.paneUnloadActive ? "transparent" : splitActionGlyph.strokeCol
-                                fillColor: "transparent"
-                                capStyle: ShapePath.RoundCap
-                                startX: 10.1; startY: 2.9
-                                PathLine { x: 2.9; y: 10.1 }
-                            }
+                            mode: miniPill.paneUnloadActive ? "minus" : "close"
+                            opticalSize: 16
+                            color: closeBtnMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.72)
+                            hovered: closeBtnMouse.containsMouse
+                            pressed: closeBtnMouse.pressed
                         }
 
                         MouseArea {
@@ -540,17 +515,25 @@ Item {
         }
 
         // Subtle split badge shown on the right when dragging a 3rd tab over a 2-pane split row
-        Text {
-            visible: splitRow.splitDropTargetActive
+        WonderIcon {
+            visible: opacity > 0.001
+            opacity: splitRow.splitDropTargetActive ? 1.0 : 0.0
             anchors.right: parent.right
             anchors.rightMargin: 7
             anchors.verticalCenter: parent.verticalCenter
-            text: "\u25EB"
+            name: "split-view"
+            opticalSize: 16
             color: Theme.withA(Theme.workspaceAccent, 0.90)
-            font.family: Theme.fontFamily
-            font.pixelSize: 13
-            font.weight: Theme.fontWeightSemiBold
             z: 10
+
+            Behavior on opacity {
+                enabled: !Motion.reducedMotion
+                OpacityAnimator {
+                    duration: Motion.iconFadeIn
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
         }
     }
 }

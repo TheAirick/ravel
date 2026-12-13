@@ -823,14 +823,15 @@ Window {
                             anchors.centerIn: parent
                             spacing: 4
 
-                            Text {
+                            AnimatedCopyIcon {
+                                id: peekCopyIcon
+                                objectName: "peekCopyButtonIcon"
                                 anchors.verticalCenter: parent.verticalCenter
-                                text: peekWin.copiedFeedback ? "\u2713" : "\u2398"
-                                color: peekWin.copiedFeedback ? Theme.workspaceAccent : Theme.iconPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 13
-                                font.weight: Theme.fontWeightSemiBold
-                                font.hintingPreference: Font.PreferNoHinting
+                                copied: peekWin.copiedFeedback
+                                hovered: copyMouse.containsMouse
+                                pressed: copyMouse.pressed
+                                color: Theme.iconPrimary
+                                copiedColor: Theme.workspaceAccent
                             }
 
                             Text {

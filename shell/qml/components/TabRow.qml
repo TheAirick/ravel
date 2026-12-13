@@ -222,15 +222,23 @@ Item {
             }
         }
 
-        Text {
+        WonderIcon {
             anchors.right: parent.right
             anchors.rightMargin: 8
             anchors.verticalCenter: parent.verticalCenter
-            text: "\u25EB"
+            name: "split-view"
+            opticalSize: 16
             color: Theme.withA(Theme.workspaceAccent, 0.92)
-            font.family: Theme.fontFamily
-            font.pixelSize: 13
-            font.weight: Theme.fontWeightSemiBold
+            opacity: tabRow.splitDropTargetActive ? 1.0 : 0.0
+
+            Behavior on opacity {
+                enabled: !Motion.reducedMotion
+                OpacityAnimator {
+                    duration: Motion.iconFadeIn
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
         }
     }
 
@@ -643,47 +651,15 @@ Item {
             }
         }
 
-        Shape {
+        AnimatedSoundIcon {
             anchors.centerIn: parent
-            width: 12
-            height: 12
-
-            ShapePath {
-                strokeWidth: 1.3
-                strokeColor: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.55)
-                fillColor: "transparent"
-                joinStyle: ShapePath.RoundJoin
-                capStyle: ShapePath.RoundCap
-                startX: 1.5; startY: 4.5
-                PathLine { x: 3.8; y: 4.5 }
-                PathLine { x: 6.5; y: 2.2 }
-                PathLine { x: 6.5; y: 9.8 }
-                PathLine { x: 3.8; y: 7.5 }
-                PathLine { x: 1.5; y: 7.5 }
-                PathLine { x: 1.5; y: 4.5 }
-            }
-
-            ShapePath {
-                strokeWidth: 1.3
-                strokeColor: tabRow.isMuted
-                    ? "transparent"
-                    : (audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.55))
-                fillColor: "transparent"
-                capStyle: ShapePath.RoundCap
-                startX: 8.8; startY: 3.8
-                PathQuad { x: 8.8; y: 8.2; controlX: 10.6; controlY: 6.0 }
-            }
-
-            ShapePath {
-                strokeWidth: 1.4
-                strokeColor: tabRow.isMuted
-                    ? (audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.65))
-                    : "transparent"
-                fillColor: "transparent"
-                capStyle: ShapePath.RoundCap
-                startX: 1.5; startY: 1.5
-                PathLine { x: 10.5; y: 10.5 }
-            }
+            muted: tabRow.isMuted
+            opticalSize: 16
+            color: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.58)
+            mutedColor: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.58)
+            crossColor: audioMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.65)
+            hovered: audioMouse.containsMouse
+            pressed: audioMouse.pressed
         }
 
         MouseArea {
@@ -735,43 +711,15 @@ Item {
             ? qsTr("Unload tab")
             : (tabRow.isStack ? qsTr("Close stack") : qsTr("Close tab"))
 
-        Shape {
+        AnimatedCloseIcon {
             id: actionGlyph
             objectName: "tabActionGlyph"
-            readonly property string text: tabRow.unloadActionActive ? "\u2013" : "\u00D7"
-            readonly property color strokeCol: closeMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.72)
-
             anchors.centerIn: parent
-            width: 14
-            height: 14
-
-            // Unload ("–") clean rounded horizontal stroke
-            ShapePath {
-                strokeWidth: 1.9
-                strokeColor: tabRow.unloadActionActive ? actionGlyph.strokeCol : "transparent"
-                fillColor: "transparent"
-                capStyle: ShapePath.RoundCap
-                startX: 2.5; startY: 7.0
-                PathLine { x: 11.5; y: 7.0 }
-            }
-
-            // Close ("×") crisp diagonal strokes
-            ShapePath {
-                strokeWidth: 1.85
-                strokeColor: tabRow.unloadActionActive ? "transparent" : actionGlyph.strokeCol
-                fillColor: "transparent"
-                capStyle: ShapePath.RoundCap
-                startX: 3.1; startY: 3.1
-                PathLine { x: 10.9; y: 10.9 }
-            }
-            ShapePath {
-                strokeWidth: 1.85
-                strokeColor: tabRow.unloadActionActive ? "transparent" : actionGlyph.strokeCol
-                fillColor: "transparent"
-                capStyle: ShapePath.RoundCap
-                startX: 10.9; startY: 3.1
-                PathLine { x: 3.1; y: 10.9 }
-            }
+            mode: tabRow.unloadActionActive ? "minus" : "close"
+            opticalSize: 16
+            color: closeMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.72)
+            hovered: closeMouse.containsMouse
+            pressed: closeMouse.pressed
         }
 
         MouseArea {

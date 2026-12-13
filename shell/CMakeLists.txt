@@ -226,13 +226,19 @@ set_source_files_properties(qml/CoreShortcuts.qml
 )
 
 foreach(_comp
+    AnimatedCloseIcon.qml
+    AnimatedCopyIcon.qml
     AnimatedDownloadIcon.qml
+    AnimatedDropArrow.qml
     AnimatedFolderIcon.qml
     AnimatedGearIcon.qml
+    AnimatedMediaPlayIcon.qml
     AnimatedNavArrow.qml
     AnimatedPlusIcon.qml
     AnimatedReloadIcon.qml
     AnimatedSidebarIcon.qml
+    AnimatedSoundIcon.qml
+    AnimatedSparkleIcon.qml
     AnimatedThemeIcon.qml
     ArchiveDrawer.qml
     ArchiveNoticeRow.qml
@@ -401,13 +407,19 @@ qt_add_qml_module(ravel-shell
         qml/Motion.qml
         qml/CoreShortcuts.qml
         qml/Main.qml
+        qml/components/AnimatedCloseIcon.qml
+        qml/components/AnimatedCopyIcon.qml
         qml/components/AnimatedDownloadIcon.qml
+        qml/components/AnimatedDropArrow.qml
         qml/components/AnimatedFolderIcon.qml
         qml/components/AnimatedGearIcon.qml
+        qml/components/AnimatedMediaPlayIcon.qml
         qml/components/AnimatedNavArrow.qml
         qml/components/AnimatedPlusIcon.qml
         qml/components/AnimatedReloadIcon.qml
         qml/components/AnimatedSidebarIcon.qml
+        qml/components/AnimatedSoundIcon.qml
+        qml/components/AnimatedSparkleIcon.qml
         qml/components/AnimatedThemeIcon.qml
         qml/components/ArchiveDrawer.qml
         qml/components/ArchiveNoticeRow.qml

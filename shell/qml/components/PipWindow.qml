@@ -602,7 +602,7 @@ Window {
                     id: backToTabBtn
                     objectName: "pipBackToTabButton"
                     Layout.preferredHeight: 26
-                    Layout.preferredWidth: backToTabLabel.implicitWidth + 20
+                    Layout.preferredWidth: backToTabRow.implicitWidth + 18
                     radius: 13
                     color: backMouse.pressed
                         ? Qt.rgba(1, 1, 1, 0.28)
@@ -610,15 +610,33 @@ Window {
                     border.width: 1
                     border.color: Qt.rgba(1, 1, 1, backMouse.containsMouse ? 0.30 : 0.18)
 
-                    Text {
-                        id: backToTabLabel
+                    Row {
+                        id: backToTabRow
                         anchors.centerIn: parent
-                        text: qsTr("\u2190 Back to Tab")
-                        color: "#F5F7FA"
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 11
-                        font.weight: Theme.fontWeightSemiBold
-                        font.hintingPreference: Font.PreferNoHinting
+                        spacing: 6
+
+                        AnimatedNavArrow {
+                            id: pipBackArrowIcon
+                            objectName: "pipBackToTabButtonIcon"
+                            anchors.verticalCenter: parent.verticalCenter
+                            direction: "back"
+                            variant: "arrow"
+                            opticalSize: 16
+                            hovered: backMouse.containsMouse
+                            pressed: backMouse.pressed
+                            color: Theme.iconOnMedia
+                        }
+
+                        Text {
+                            id: backToTabLabel
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Back to Tab")
+                            color: Theme.iconOnMedia
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 11
+                            font.weight: Theme.fontWeightSemiBold
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
                     }
 
                     MouseArea {
@@ -626,7 +644,10 @@ Window {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: pipWin.requestAnimatedExit("return")
+                        onClicked: {
+                            pipBackArrowIcon.impulse()
+                            pipWin.requestAnimatedExit("return")
+                        }
                     }
                 }
 
@@ -685,26 +706,20 @@ Window {
                         ? Qt.rgba(1, 0.65, 0.65, 0.45)
                         : Qt.rgba(1, 1, 1, 0.18)
 
-                    Shape {
+                    WonderIcon {
                         anchors.centerIn: parent
-                        width: 12
-                        height: 12
+                        name: "close"
+                        opticalSize: 20
+                        color: Theme.iconOnMedia
+                        scale: (!Motion.reducedMotion && closePipMouse.pressed) ? Motion.pressScaleIcon : 1.0
 
-                        ShapePath {
-                            strokeWidth: 1.7
-                            strokeColor: "#F5F7FA"
-                            fillColor: "transparent"
-                            capStyle: ShapePath.RoundCap
-                            startX: 2.6; startY: 2.6
-                            PathLine { x: 9.4; y: 9.4 }
-                        }
-                        ShapePath {
-                            strokeWidth: 1.7
-                            strokeColor: "#F5F7FA"
-                            fillColor: "transparent"
-                            capStyle: ShapePath.RoundCap
-                            startX: 9.4; startY: 2.6
-                            PathLine { x: 2.6; y: 9.4 }
+                        Behavior on scale {
+                            enabled: !Motion.reducedMotion
+                            ScaleAnimator {
+                                duration: closePipMouse.pressed ? Motion.pressDown : Motion.pressUp
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.emilEaseOut
+                            }
                         }
                     }
 
@@ -974,28 +989,15 @@ Window {
                         border.width: 1
                         border.color: Qt.rgba(1, 1, 1, 0.26)
 
-                        Shape {
+                        AnimatedMediaPlayIcon {
+                            id: pipPlayIcon
+                            objectName: "pipPlayPauseButtonIcon"
                             anchors.centerIn: parent
-                            width: 14
-                            height: 14
-                            visible: !pipWin.isPlaying
-                            ShapePath {
-                                strokeWidth: 0
-                                strokeColor: "transparent"
-                                fillColor: "#FFFFFF"
-                                startX: 3.6; startY: 2.0
-                                PathLine { x: 12.2; y: 7.0 }
-                                PathLine { x: 3.6; y: 12.0 }
-                                PathLine { x: 3.6; y: 2.0 }
-                            }
-                        }
-
-                        Row {
-                            anchors.centerIn: parent
-                            spacing: 3
-                            visible: pipWin.isPlaying
-                            Rectangle { width: 3; height: 12; radius: 1; color: "#FFFFFF" }
-                            Rectangle { width: 3; height: 12; radius: 1; color: "#FFFFFF" }
+                            playing: pipWin.isPlaying
+                            opticalSize: 20
+                            color: Theme.iconOnMedia
+                            hovered: pipPlayMouse.containsMouse
+                            pressed: pipPlayMouse.pressed
                         }
 
                         MouseArea {
@@ -1058,47 +1060,17 @@ Window {
                     border.width: 1
                     border.color: Qt.rgba(1, 1, 1, pipMuteMouse.containsMouse ? 0.28 : 0.16)
 
-                    Shape {
+                    AnimatedSoundIcon {
+                        id: pipMuteIcon
+                        objectName: "pipMuteButtonIcon"
                         anchors.centerIn: parent
-                        width: 14
-                        height: 14
-                        ShapePath {
-                            strokeWidth: 1.3
-                            strokeColor: pipWin.isMuted ? Qt.rgba(1, 1, 1, 0.55) : "#F5F7FA"
-                            fillColor: pipWin.isMuted ? "transparent" : "#F5F7FA"
-                            joinStyle: ShapePath.RoundJoin
-                            startX: 2.0; startY: 5.2
-                            PathLine { x: 4.5; y: 5.2 }
-                            PathLine { x: 7.6; y: 2.8 }
-                            PathLine { x: 7.6; y: 11.2 }
-                            PathLine { x: 4.5; y: 8.8 }
-                            PathLine { x: 2.0; y: 8.8 }
-                            PathLine { x: 2.0; y: 5.2 }
-                        }
-                        ShapePath {
-                            strokeWidth: 1.3
-                            strokeColor: pipWin.isMuted ? "#F26D6D" : "#F5F7FA"
-                            fillColor: "transparent"
-                            capStyle: ShapePath.RoundCap
-                            startX: pipWin.isMuted ? 9.5 : 9.8
-                            startY: pipWin.isMuted ? 5.0 : 4.8
-                            PathLine {
-                                x: pipWin.isMuted ? 12.6 : 11.5
-                                y: pipWin.isMuted ? 9.0 : 7.0
-                            }
-                        }
-                        ShapePath {
-                            strokeWidth: 1.3
-                            strokeColor: pipWin.isMuted ? "#F26D6D" : "#F5F7FA"
-                            fillColor: "transparent"
-                            capStyle: ShapePath.RoundCap
-                            startX: pipWin.isMuted ? 12.6 : 11.5
-                            startY: pipWin.isMuted ? 5.0 : 7.0
-                            PathLine {
-                                x: pipWin.isMuted ? 9.5 : 9.8
-                                y: pipWin.isMuted ? 9.0 : 9.2
-                            }
-                        }
+                        muted: pipWin.isMuted
+                        opticalSize: 20
+                        color: Theme.iconOnMedia
+                        mutedColor: Theme.iconOnMediaMuted
+                        crossColor: "#F26D6D"
+                        hovered: pipMuteMouse.containsMouse
+                        pressed: pipMuteMouse.pressed
                     }
 
                     MouseArea {

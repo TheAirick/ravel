@@ -228,15 +228,13 @@ Item {
                                 visible: primaryArtwork.status !== Image.Ready && status === Image.Ready
                             }
 
-                            // Crisp geometric note fallback when neither artwork nor favicon is loaded
-                            Text {
+                            // Crisp Wonder music note fallback when neither artwork nor favicon is loaded
+                            WonderIcon {
                                 anchors.centerIn: parent
                                 visible: primaryArtwork.status !== Image.Ready && faviconFallback.status !== Image.Ready
-                                text: "\u266B"
-                                color: Theme.iconPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 13
-                                font.hintingPreference: Font.PreferNoHinting
+                                name: "music"
+                                opticalSize: 16
+                                color: Theme.textTertiary
                             }
 
                             // Crisp hairline framing rim above the thumbnail
@@ -366,14 +364,11 @@ Item {
                     radius: Theme.radiusClose + 1
                     color: expDismissMouse.containsMouse ? Theme.fillButtonHover : "transparent"
 
-                    Text {
+                    WonderIcon {
                         anchors.centerIn: parent
-                        text: "\u00D7"
-                        color: expDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                        font.weight: Theme.fontWeightRegular
-                        font.hintingPreference: Font.PreferNoHinting
+                        name: "close"
+                        opticalSize: 16
+                        color: expDismissMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                     }
 
                     MouseArea {
@@ -599,47 +594,17 @@ Item {
                     ? Theme.fillPressed
                     : (muteMouse.containsMouse ? Theme.fillButtonHover : "transparent")
 
-                Shape {
+                AnimatedSoundIcon {
+                    id: miniPlayerMuteIcon
+                    objectName: "miniPlayerMuteButtonIcon"
                     anchors.centerIn: parent
-                    width: 15
-                    height: 15
-                    ShapePath {
-                        strokeWidth: 1.3
-                        strokeColor: playerRoot.isMuted ? Theme.iconMuted : Theme.iconPrimary
-                        fillColor: playerRoot.isMuted ? "transparent" : Theme.iconPrimary
-                        joinStyle: ShapePath.RoundJoin
-                        startX: 2.2; startY: 5.5
-                        PathLine { x: 4.8; y: 5.5 }
-                        PathLine { x: 8.0; y: 3.0 }
-                        PathLine { x: 8.0; y: 12.0 }
-                        PathLine { x: 4.8; y: 9.5 }
-                        PathLine { x: 2.2; y: 9.5 }
-                        PathLine { x: 2.2; y: 5.5 }
-                    }
-                    ShapePath {
-                        strokeWidth: 1.3
-                        strokeColor: playerRoot.isMuted ? Theme.danger : Theme.iconPrimary
-                        fillColor: "transparent"
-                        capStyle: ShapePath.RoundCap
-                        startX: playerRoot.isMuted ? 10.0 : 10.2
-                        startY: playerRoot.isMuted ? 5.2 : 4.8
-                        PathLine {
-                            x: playerRoot.isMuted ? 13.4 : 12.0
-                            y: playerRoot.isMuted ? 9.8 : 7.5
-                        }
-                    }
-                    ShapePath {
-                        strokeWidth: 1.3
-                        strokeColor: playerRoot.isMuted ? Theme.danger : Theme.iconPrimary
-                        fillColor: "transparent"
-                        capStyle: ShapePath.RoundCap
-                        startX: playerRoot.isMuted ? 13.4 : 12.0
-                        startY: playerRoot.isMuted ? 5.2 : 7.5
-                        PathLine {
-                            x: playerRoot.isMuted ? 10.0 : 10.2
-                            y: playerRoot.isMuted ? 9.8 : 10.2
-                        }
-                    }
+                    muted: playerRoot.isMuted
+                    opticalSize: 16
+                    color: Theme.iconPrimary
+                    mutedColor: Theme.iconSecondary
+                    crossColor: Theme.danger
+                    hovered: muteMouse.containsMouse
+                    pressed: muteMouse.pressed
                 }
 
                 MouseArea {
@@ -706,28 +671,15 @@ Item {
                         ? Theme.fillStrong
                         : (playPauseMouse.containsMouse ? Theme.inkA(0.16) : "transparent")
 
-                    Shape {
+                    AnimatedMediaPlayIcon {
+                        id: miniPlayerPlayIcon
+                        objectName: "miniPlayerPlayPauseButtonIcon"
                         anchors.centerIn: parent
-                        width: 13
-                        height: 13
-                        visible: !playerRoot.isPlaying
-                        ShapePath {
-                            strokeWidth: 0
-                            strokeColor: "transparent"
-                            fillColor: Theme.textActive
-                            startX: 3.2; startY: 1.6
-                            PathLine { x: 11.2; y: 6.5 }
-                            PathLine { x: 3.2; y: 11.4 }
-                            PathLine { x: 3.2; y: 1.6 }
-                        }
-                    }
-
-                    Row {
-                        anchors.centerIn: parent
-                        spacing: 3
-                        visible: playerRoot.isPlaying
-                        Rectangle { width: 3; height: 11; radius: 1; color: Theme.textActive }
-                        Rectangle { width: 3; height: 11; radius: 1; color: Theme.textActive }
+                        playing: playerRoot.isPlaying
+                        opticalSize: 16
+                        color: Theme.textActive
+                        hovered: playPauseMouse.containsMouse
+                        pressed: playPauseMouse.pressed
                     }
 
                     MouseArea {
@@ -804,26 +756,35 @@ Item {
 
                 Item {
                     anchors.centerIn: parent
-                    width: 14
-                    height: 11
+                    width: 16
+                    height: 16
+                    scale: (!Motion.reducedMotion && pipMouse.pressed) ? Motion.pressScaleIcon : 1.0
 
-                    Rectangle {
-                        anchors.fill: parent
-                        radius: 2
-                        color: "transparent"
-                        border.width: 1.3
-                        border.color: playerRoot.pipActive ? Theme.workspaceAccent : Theme.iconPrimary
+                    Behavior on scale {
+                        enabled: !Motion.reducedMotion
+                        ScaleAnimator {
+                            duration: pipMouse.pressed ? Motion.pressDown : Motion.pressUp
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
+                        }
                     }
 
-                    Rectangle {
-                        width: 6
-                        height: 4.5
-                        radius: 1
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        anchors.rightMargin: 2
-                        anchors.bottomMargin: 2
-                        color: playerRoot.pipActive ? Theme.workspaceAccent : Theme.iconPrimary
+                    WonderIcon {
+                        anchors.centerIn: parent
+                        name: "pip"
+                        part: "frame"
+                        opticalSize: 16
+                        color: pipMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
+                    }
+
+                    WonderIcon {
+                        anchors.centerIn: parent
+                        name: "pip"
+                        part: "inset"
+                        opticalSize: 16
+                        color: playerRoot.pipActive
+                            ? Theme.workspaceAccent
+                            : (pipMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary)
                     }
                 }
 
@@ -871,23 +832,11 @@ Item {
                 spacing: 8
 
                 // Small speaker-low icon
-                Shape {
-                    Layout.preferredWidth: 12
-                    Layout.preferredHeight: 12
+                WonderIcon {
                     Layout.alignment: Qt.AlignVCenter
-                    ShapePath {
-                        strokeWidth: 1.1
-                        strokeColor: Theme.iconMuted
-                        fillColor: Theme.iconMuted
-                        joinStyle: ShapePath.RoundJoin
-                        startX: 2.0; startY: 4.4
-                        PathLine { x: 4.4; y: 4.4 }
-                        PathLine { x: 7.2; y: 2.2 }
-                        PathLine { x: 7.2; y: 9.8 }
-                        PathLine { x: 4.4; y: 7.6 }
-                        PathLine { x: 2.0; y: 7.6 }
-                        PathLine { x: 2.0; y: 4.4 }
-                    }
+                    name: "sound-low"
+                    opticalSize: 16
+                    color: Theme.iconMuted
                 }
 
                 // Sleek pill 0-100% interactive volume slider bar
@@ -968,39 +917,11 @@ Item {
                 }
 
                 // Small speaker-high icon
-                Shape {
-                    Layout.preferredWidth: 14
-                    Layout.preferredHeight: 12
+                WonderIcon {
                     Layout.alignment: Qt.AlignVCenter
-                    ShapePath {
-                        strokeWidth: 1.1
-                        strokeColor: Theme.iconMuted
-                        fillColor: Theme.iconMuted
-                        joinStyle: ShapePath.RoundJoin
-                        startX: 1.5; startY: 4.4
-                        PathLine { x: 3.9; y: 4.4 }
-                        PathLine { x: 6.7; y: 2.2 }
-                        PathLine { x: 6.7; y: 9.8 }
-                        PathLine { x: 3.9; y: 7.6 }
-                        PathLine { x: 1.5; y: 7.6 }
-                        PathLine { x: 1.5; y: 4.4 }
-                    }
-                    ShapePath {
-                        strokeWidth: 1.1
-                        strokeColor: Theme.iconMuted
-                        fillColor: "transparent"
-                        capStyle: ShapePath.RoundCap
-                        startX: 8.8; startY: 4.0
-                        PathQuad { x: 8.8; y: 8.0; controlX: 10.2; controlY: 6.0 }
-                    }
-                    ShapePath {
-                        strokeWidth: 1.1
-                        strokeColor: Theme.iconMuted
-                        fillColor: "transparent"
-                        capStyle: ShapePath.RoundCap
-                        startX: 10.6; startY: 2.6
-                        PathQuad { x: 10.6; y: 9.4; controlX: 12.8; controlY: 6.0 }
-                    }
+                    name: "sound"
+                    opticalSize: 16
+                    color: Theme.iconMuted
                 }
             }
         }
@@ -1039,14 +960,27 @@ Item {
                 anchors.rightMargin: 10
                 spacing: 8
 
-                Text {
-                    text: (playerRoot.hasController && playerRoot.mediaController.autoPipEnabled) ? "\u2713" : ""
-                    Layout.preferredWidth: 12
-                    color: Theme.workspaceAccent
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 12
-                    font.weight: Theme.fontWeightSemiBold
-                    font.hintingPreference: Font.PreferNoHinting
+                Item {
+                    Layout.preferredWidth: 16
+                    Layout.preferredHeight: 16
+
+                    WonderIcon {
+                        anchors.centerIn: parent
+                        visible: playerRoot.hasController && playerRoot.mediaController.autoPipEnabled
+                        name: "check"
+                        opticalSize: 16
+                        color: Theme.workspaceAccent
+                        scale: visible ? 1.0 : 0.8
+
+                        Behavior on scale {
+                            enabled: !Motion.reducedMotion
+                            ScaleAnimator {
+                                duration: Motion.iconPop
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.popCurve
+                            }
+                        }
+                    }
                 }
 
                 Text {
