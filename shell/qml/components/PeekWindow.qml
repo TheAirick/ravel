@@ -19,6 +19,7 @@ Window {
 
     property bool peekActive: false
     property string targetUrl: ""
+    property string _launchInitialUrl: ""
     property bool focusUrlOnOpen: false
     property bool copiedFeedback: false
     property bool spacePickerOpen: false
@@ -50,8 +51,9 @@ Window {
     signal promotedToSpace(string workspaceId, string url, int createdTabId)
     signal dismissed()
 
-    title: currentTitle.length > 0 ? (currentTitle + " \u2014 Ravel Peek") : qsTr("Ravel \u2014 Peek")
+    title: currentTitle.length > 0 ? (currentTitle + " \u2014 Peek") : qsTr("Peek")
     flags: Qt.Window | Qt.FramelessWindowHint
+    transientParent: peekWin.standaloneMode ? null : peekWin.mainWindow
     color: "transparent"
     visible: false
 
@@ -190,6 +192,7 @@ Window {
 
         peekWin._geometryInitialized = false
         peekWin.targetUrl = nextUrl
+        peekWin._launchInitialUrl = nextUrl
         peekWin.focusUrlOnOpen = wantFocusUrl
         applyInitialGeometry()
         peekWin.peekActive = true
@@ -208,6 +211,7 @@ Window {
             webViewLoader.item.unloadPageView()
         }
         peekWin.peekActive = false
+        peekWin._launchInitialUrl = ""
     }
 
     function dismissPeek() {
@@ -239,14 +243,14 @@ Window {
         var promoteUrl = peekWin.currentUrl
         var createdTabId = peekWin.tabManager.createTabInWorkspace(targetSpace, promoteUrl, true)
 
-        // Transition out of standalone mode before dismissing so the main window stays alive!
-        peekWin.standaloneMode = false
+        // Reveal mainWindow first, then transition out of standalone mode before dismissing Peek.
         if (peekWin.mainWindow) {
             if (!peekWin.mainWindow.visible)
                 peekWin.mainWindow.visible = true
             peekWin.mainWindow.raise()
             peekWin.mainWindow.requestActivate()
         }
+        peekWin.standaloneMode = false
         peekWin.promotedToSpace(targetSpace, promoteUrl, createdTabId)
         peekWin.dismissPeek()
         if (peekWin.tabManager)
@@ -861,8 +865,8 @@ Window {
                     id: peekWebView
                     objectName: "peekWebView"
                     anchors.fill: parent
-                    initialUrl: peekWin.targetUrl
-                    skipInitialStartPage: peekWin.targetUrl.length > 0
+                    initialUrl: peekWin._launchInitialUrl
+                    skipInitialStartPage: peekWin._launchInitialUrl.length > 0
                     edgeFillColor: Theme.canvasBackdrop
                     cornerRadius: 10
                     workspaceProfileKey: peekWin.tabManager

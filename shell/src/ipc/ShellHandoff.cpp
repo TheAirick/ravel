@@ -67,6 +67,7 @@ bool ensure_private_socket_dir(QString const& socketPath, QString* outError)
 
     QByteArray const parentUtf8 = QFile::encodeName(parentDir);
     struct stat st {};
+    bool createdDir = false;
     if (::lstat(parentUtf8.constData(), &st) != 0) {
         if (errno != ENOENT) {
             if (outError)
@@ -78,6 +79,7 @@ bool ensure_private_socket_dir(QString const& socketPath, QString* outError)
                 *outError = QStringLiteral("failed to create socket directory");
             return false;
         }
+        createdDir = true;
         if (::lstat(parentUtf8.constData(), &st) != 0) {
             if (outError)
                 *outError = QStringLiteral("failed to stat created socket directory");
@@ -97,9 +99,18 @@ bool ensure_private_socket_dir(QString const& socketPath, QString* outError)
     }
 
     if ((st.st_mode & 0777) != 0700) {
+        // Only chmod a directory we just created; NEVER mutate permissions on an existing
+        // directory (such as $HOME if someone passes `--handoff-socket ~/x.sock`).
+        if (!createdDir) {
+            if (outError) {
+                *outError = QStringLiteral("refusing to use existing socket directory with insecure permissions %1 (expected 0700)")
+                                .arg(QString::number(st.st_mode & 0777, 8).rightJustified(4, QLatin1Char('0')));
+            }
+            return false;
+        }
         if (::chmod(parentUtf8.constData(), 0700) != 0) {
             if (outError)
-                *outError = QStringLiteral("failed to set 0700 permissions on socket directory");
+                *outError = QStringLiteral("failed to set 0700 permissions on created socket directory");
             return false;
         }
         struct stat recheck {};
@@ -453,16 +464,16 @@ ShellHandoff::SendStatus ShellHandoff::sendRequest(
     if (!write_all_with_timeout(fd, payload, timeoutMs)) {
         ::close(fd);
         if (outError)
-            *outError = QStringLiteral("timed out writing to handoff socket");
-        return SendStatus::NoRunningInstance;
+            *outError = QStringLiteral("timed out or failed writing to running instance handoff socket");
+        return SendStatus::PeerError;
     }
 
     QByteArray replyLine;
     if (!read_line_with_timeout(fd, replyLine, 4096, timeoutMs)) {
         ::close(fd);
         if (outError)
-            *outError = QStringLiteral("timed out reading handoff response");
-        return SendStatus::NoRunningInstance;
+            *outError = QStringLiteral("timed out or disconnected reading response from running instance");
+        return SendStatus::PeerError;
     }
     ::close(fd);
 

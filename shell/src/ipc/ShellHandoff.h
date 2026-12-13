@@ -27,6 +27,7 @@ public:
     enum class SendStatus {
         Accepted,
         Rejected,
+        PeerError,
         NoRunningInstance,
     };
 

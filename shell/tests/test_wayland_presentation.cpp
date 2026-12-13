@@ -3942,25 +3942,27 @@ void test_hover_overlay_and_qml_policy()
                                                     "RAV-31: Copy URL copies current URL to QClipboard and activates checkmark feedback");
 
                                                 // Esc blur-then-close: first Esc blurs focused URL bar without closing Peek; second Esc closes Peek!
-                                                QMetaObject::invokeMethod(peekWin, "focusUrlBar");
-                                                QCoreApplication::processEvents();
-                                                auto* peekUrlInput = peekWin->findChild<QQuickItem*>(QStringLiteral("peekUrlInput"));
-                                                if (peekUrlInput)
-                                                    peekUrlInput->setFocus(true);
-                                                QCoreApplication::processEvents();
-                                                bool const wasUrlFocused = peekWin->property("urlBarFocused").toBool();
-                                                QMetaObject::invokeMethod(peekWin, "handleEscapeAction");
-                                                QCoreApplication::processEvents();
-                                                bool const stayedOpenAfterBlur = peekWin->isVisible() && !peekWin->property("urlBarFocused").toBool();
-                                                QMetaObject::invokeMethod(peekWin, "handleEscapeAction");
-                                                QCoreApplication::processEvents();
-                                                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-                                                QCoreApplication::processEvents();
-                                                check((!wasUrlFocused || stayedOpenAfterBlur)
-                                                        && !peekWin->isVisible()
-                                                        && !peekWin->property("peekActive").toBool()
-                                                        && peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr,
-                                                    "RAV-31: Esc blurs URL bar before dismissing PeekWindow and destroys peekWebView cleanly");
+                                                {
+                                                    QEvent activateEv(QEvent::WindowActivate);
+                                                    QCoreApplication::sendEvent(peekWin, &activateEv);
+                                                    QCoreApplication::processEvents();
+                                                    QMetaObject::invokeMethod(peekWin, "focusUrlBar");
+                                                    QCoreApplication::processEvents();
+                                                    bool const wasUrlFocused = peekWin->property("urlBarFocused").toBool();
+                                                    QMetaObject::invokeMethod(peekWin, "handleEscapeAction");
+                                                    QCoreApplication::processEvents();
+                                                    bool const stayedOpenAfterBlur = peekWin->isVisible() && !peekWin->property("urlBarFocused").toBool();
+                                                    QMetaObject::invokeMethod(peekWin, "handleEscapeAction");
+                                                    QCoreApplication::processEvents();
+                                                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                                    QCoreApplication::processEvents();
+                                                    check(wasUrlFocused
+                                                            && stayedOpenAfterBlur
+                                                            && !peekWin->isVisible()
+                                                            && !peekWin->property("peekActive").toBool()
+                                                            && peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr,
+                                                        "RAV-31: Esc blurs focused URL bar without closing Peek, then second Esc dismisses Peek and destroys peekWebView");
+                                                }
 
                                                 // Size persistence across reopen (respecting screen's 75% maximumWidth/Height)
                                                 QMetaObject::invokeMethod(
@@ -4011,10 +4013,12 @@ void test_hover_overlay_and_qml_policy()
                                                         && peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr,
                                                     "RAV-31: promoteToSpace moves Peek URL into active Space, activates it, and tears down PeekWindow");
 
-                                                // Promote to a SECOND Space (verifying Space picker chevron appears when > 1 Space)
+                                                // Promote to a NON-ACTIVE chosen Space via the Space picker popover UI
                                                 QString const peekSpaceId = tabMgr->createWorkspace(
                                                     QStringLiteral("PeekTarget"), QStringLiteral("P"), QColor(QStringLiteral("#34D399")));
                                                 QCoreApplication::processEvents();
+                                                check(tabMgr->activeWorkspaceId() == origSpaceId && origSpaceId != peekSpaceId,
+                                                    "RAV-31: secondary Space created while original Space stays active");
                                                 QMetaObject::invokeMethod(
                                                     root,
                                                     "openPeekWindow",
@@ -4024,23 +4028,59 @@ void test_hover_overlay_and_qml_policy()
                                                 auto* pickerBtn = peekWin->findChild<QQuickItem*>(QStringLiteral("peekSpacePickerButton"));
                                                 check(pickerBtn != nullptr && pickerBtn->isVisible(),
                                                     "RAV-31: Space picker chevron becomes visible when > 1 Space exists");
-                                                QVariant promotedSecondVar;
-                                                QMetaObject::invokeMethod(
-                                                    peekWin,
-                                                    "promoteToSpace",
-                                                    Q_RETURN_ARG(QVariant, promotedSecondVar),
-                                                    Q_ARG(QVariant, peekSpaceId));
+                                                peekWin->setProperty("spacePickerOpen", true);
                                                 QCoreApplication::processEvents();
-                                                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-                                                QCoreApplication::processEvents();
-                                                int const promotedSecondId = promotedSecondVar.toInt();
+                                                auto* pickerPopover = peekWin->findChild<QQuickItem*>(QStringLiteral("peekSpacePickerPopover"));
+                                                std::function<QQuickItem*(QQuickItem*, QString const&)> findVisualByName =
+                                                    [&](QQuickItem* item, QString const& targetName) -> QQuickItem* {
+                                                    if (!item)
+                                                        return nullptr;
+                                                    if (item->objectName() == targetName)
+                                                        return item;
+                                                    for (auto* child : item->childItems()) {
+                                                        if (auto* found = findVisualByName(child, targetName))
+                                                            return found;
+                                                    }
+                                                    return nullptr;
+                                                };
+                                                auto* secondChoice = findVisualByName(pickerPopover, QStringLiteral("peekSpaceChoice_") + peekSpaceId);
+                                                check(pickerPopover != nullptr && pickerPopover->isVisible()
+                                                        && secondChoice != nullptr && secondChoice->isVisible(),
+                                                    "RAV-31: Space picker popover opens and displays non-active chosen Space item");
+                                                if (secondChoice) {
+                                                    QPointF const choiceCenter = secondChoice->mapToScene(
+                                                        QPointF(secondChoice->width() * 0.5, secondChoice->height() * 0.5));
+                                                    QMouseEvent pressEv(
+                                                        QEvent::MouseButtonPress,
+                                                        choiceCenter,
+                                                        peekWin->mapToGlobal(choiceCenter),
+                                                        Qt::LeftButton,
+                                                        Qt::LeftButton,
+                                                        Qt::NoModifier);
+                                                    QMouseEvent releaseEv(
+                                                        QEvent::MouseButtonRelease,
+                                                        choiceCenter,
+                                                        peekWin->mapToGlobal(choiceCenter),
+                                                        Qt::LeftButton,
+                                                        Qt::NoButton,
+                                                        Qt::NoModifier);
+                                                    QCoreApplication::sendEvent(peekWin, &pressEv);
+                                                    QCoreApplication::sendEvent(peekWin, &releaseEv);
+                                                    QCoreApplication::processEvents();
+                                                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                                    QCoreApplication::processEvents();
+                                                }
+                                                int const promotedSecondId = tabMgr->activeTabId();
                                                 check(promotedSecondId > 0
                                                         && tabMgr->activeWorkspaceId() == peekSpaceId
-                                                        && tabMgr->activeTabId() == promotedSecondId
                                                         && tabMgr->tabById(promotedSecondId) != nullptr
                                                         && tabMgr->tabById(promotedSecondId)->workspaceId == peekSpaceId
-                                                        && !peekWin->isVisible(),
-                                                    "RAV-31: promoteToSpace promotes directly into chosen non-active Space and activates it");
+                                                        && tabMgr->tabById(promotedSecondId)->url.contains(QStringLiteral("example.com/second-space"))
+                                                        && !peekWin->isVisible()
+                                                        && !peekWin->property("peekActive").toBool()
+                                                        && !peekWin->property("spacePickerOpen").toBool()
+                                                        && peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr,
+                                                    "RAV-31: clicking non-active Space in Space picker promotes tab into that Space, switches workspace, and tears down Peek");
 
                                                 // Main-window close lifecycle safety for PeekWindow (never blocks Qt 6 quit!):
                                                 // (a) Closing PeekWindow while main window is visible intercepts close & dismisses Peek cleanly.
@@ -4142,6 +4182,84 @@ void test_hover_overlay_and_qml_policy()
                 check(!webView->overlayCovered(), "explicit setOverlayCovered(false) remains functional");
 
                 webView->shutdown();
+            }
+        }
+
+        // 6. Standalone cold-start `--peek` launch visibility, null transientParent (Qt 6.12 / Wayland fix),
+        //    clean window title (no double "Ravel"), and Promote revealing Main.qml with the promoted tab.
+        {
+            qsizetype const warningsBeforeStandalone = warnings.size();
+            QQmlComponent standaloneComp(&engine, QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/Main.qml")));
+            QScopedPointer<QObject> standaloneObj(standaloneComp.createWithInitialProperties({
+                { QStringLiteral("startInPeekMode"), true },
+                { QStringLiteral("initialPeekUrl"), QStringLiteral("https://example.com/standalone-peek") },
+                { QStringLiteral("sessionPersistenceEnabled"), false },
+            }));
+            QCoreApplication::processEvents();
+
+            check(!standaloneObj.isNull(), "RAV-31 standalone: Main.qml loads cleanly in startInPeekMode");
+            if (!standaloneObj.isNull()) {
+                auto* sRoot = qobject_cast<QQuickWindow*>(standaloneObj.data());
+                auto* sPeek = sRoot ? sRoot->findChild<QQuickWindow*>(QStringLiteral("peekWindow")) : nullptr;
+                auto* sTabs = sRoot ? sRoot->findChild<Ravel::TabManager*>(QStringLiteral("tabManager")) : nullptr;
+                check(sRoot != nullptr && sPeek != nullptr && sTabs != nullptr,
+                    "RAV-31 standalone: exposes hidden Main window, PeekWindow, and TabManager");
+                if (sRoot && sPeek && sTabs) {
+                    auto* sPeekView = sPeek->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                    check(!sRoot->isVisible()
+                            && sPeek->isVisible()
+                            && sPeek->property("standaloneMode").toBool()
+                            && sPeek->property("peekActive").toBool()
+                            && sPeek->transientParent() == nullptr
+                            && !sPeek->title().contains(QStringLiteral("Ravel"))
+                            && sPeekView != nullptr,
+                        "RAV-31 standalone: hidden Main.qml starts PeekWindow visibly with transientParent == null and single non-Ravel title");
+
+                    // Promote from standalone Peek -> reveals Main.qml with the promoted tab and tears down Peek!
+                    QVariant promotedVar;
+                    QMetaObject::invokeMethod(
+                        sPeek,
+                        "promoteToSpace",
+                        Q_RETURN_ARG(QVariant, promotedVar),
+                        Q_ARG(QVariant, sTabs->activeWorkspaceId()));
+                    QCoreApplication::processEvents();
+                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                    QCoreApplication::processEvents();
+                    int const promotedId = promotedVar.toInt();
+                    auto const* promotedTab = sTabs->tabById(promotedId);
+                    check(promotedId > 0
+                            && promotedTab != nullptr
+                            && promotedTab->url.contains(QStringLiteral("example.com/standalone-peek"))
+                            && sRoot->isVisible()
+                            && sTabs->activeTabId() == promotedId
+                            && !sPeek->isVisible()
+                            && !sPeek->property("standaloneMode").toBool()
+                            && !sPeek->property("peekActive").toBool()
+                            && sPeek->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView")) == nullptr,
+                        "RAV-31 standalone: promoteToSpace reveals Main.qml with promoted tab and tears down PeekWindow cleanly");
+
+                    // Re-opening Peek now in normal mode restores transientParent == Main.qml!
+                    QMetaObject::invokeMethod(
+                        sRoot,
+                        "openPeekWindow",
+                        Q_ARG(QVariant, QStringLiteral("https://example.com/after-promote")),
+                        Q_ARG(QVariant, false));
+                    QCoreApplication::processEvents();
+                    check(sPeek->isVisible()
+                            && !sPeek->property("standaloneMode").toBool()
+                            && sPeek->transientParent() == sRoot,
+                        "RAV-31 standalone: reopening Peek after promote binds transientParent back to Main.qml");
+
+                    sRoot->close();
+                    QCoreApplication::processEvents();
+                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                    QCoreApplication::processEvents();
+                    check(!sRoot->isVisible()
+                            && !sPeek->isVisible()
+                            && !sPeek->property("peekActive").toBool()
+                            && warnings.size() == warningsBeforeStandalone,
+                        "RAV-31 standalone: closing revealed Main.qml tears down Peek cleanly with 0 QML warnings");
+                }
             }
         }
     }
@@ -4459,6 +4577,53 @@ void test_shell_handoff_and_peek_geometry_store()
         QString regErr;
         check(!refuseRegular.startListening(regularFilePath, &regErr) && QFileInfo::exists(regularFilePath),
             "RAV-31: ShellHandoff refuses to overwrite or unlink a regular file");
+
+        // Refusal to chmod an existing overly permissive parent directory (e.g. $HOME at 0755)
+        QString const existingLooseDir = tempDir.filePath(QStringLiteral("loose-existing"));
+        check(QDir().mkpath(existingLooseDir), "RAV-31: created existing 0755 directory fixture");
+        QByteArray const looseDirUtf8 = QFile::encodeName(existingLooseDir);
+        ::chmod(looseDirUtf8.constData(), 0755);
+        Ravel::ShellHandoff refuseLooseDir;
+        QString looseErr;
+        bool const boundLoose = refuseLooseDir.startListening(existingLooseDir + QStringLiteral("/handoff.sock"), &looseErr);
+        struct stat looseSt {};
+        check(!boundLoose
+                && !looseErr.isEmpty()
+                && ::lstat(looseDirUtf8.constData(), &looseSt) == 0
+                && (looseSt.st_mode & 0777) == 0755,
+            "RAV-31: ShellHandoff refuses existing 0755 parent dir without mutating its permissions");
+
+        // Connected peer that closes/stalls without replying MUST return PeerError (NEVER NoRunningInstance!)
+        QString const silentSockPath = tempDir.filePath(QStringLiteral("ravel/silent.sock"));
+        int const silentListenFd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        sockaddr_un silentAddr {};
+        silentAddr.sun_family = AF_UNIX;
+        QByteArray const silentUtf8 = QFile::encodeName(silentSockPath);
+        std::memcpy(silentAddr.sun_path, silentUtf8.constData(), static_cast<size_t>(silentUtf8.size()));
+        bool const silentReady = silentListenFd >= 0
+            && ::bind(silentListenFd, reinterpret_cast<sockaddr const*>(&silentAddr), sizeof(silentAddr)) == 0
+            && ::chmod(silentUtf8.constData(), 0600) == 0
+            && ::listen(silentListenFd, 4) == 0;
+        check(silentReady, "RAV-31: created silent connected Unix socket fixture");
+        if (silentReady) {
+            std::thread silentPeer([silentListenFd]() {
+                int const cfd = ::accept(silentListenFd, nullptr, nullptr);
+                if (cfd >= 0) {
+                    // Close immediately without writing a response line (EOF on connected peer).
+                    ::close(cfd);
+                }
+            });
+            QString peerErr;
+            auto const silentStatus = Ravel::ShellHandoff::sendRequest(
+                silentSockPath, QStringLiteral("peek"), QStringLiteral("https://example.com/silent"), &peerErr, 300);
+            silentPeer.join();
+            ::close(silentListenFd);
+            ::unlink(silentUtf8.constData());
+            check(silentStatus == Ravel::ShellHandoff::SendStatus::PeerError && !peerErr.isEmpty(),
+                "RAV-31: ShellHandoff returns PeerError (never NoRunningInstance) when a connected peer disconnects/times out");
+        } else if (silentListenFd >= 0) {
+            ::close(silentListenFd);
+        }
     }
 
     // 3. PeekGeometryStore atomic 0700/0600 persistence, clamping, and RAVEL_NO_SESSION / persistenceEnabled=false opt-out

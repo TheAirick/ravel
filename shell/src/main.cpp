@@ -332,7 +332,7 @@ int main(int argc, char* argv[])
     const bool verifyPeek = parser.isSet(verifyPeekOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
-    const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek;
+    const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris;
     const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
     const bool verifyRoundedCorners = parser.isSet(verifyRoundedCornersOption);
@@ -392,12 +392,6 @@ int main(int argc, char* argv[])
             "}"
             "</script></body></html>");
         renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
-    } else if (verifyPeek && renderCheckUrl.isEmpty()) {
-        QByteArray const html = QByteArrayLiteral(
-            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel Main For Peek</title>"
-            "<style>html,body{margin:0;padding:24px;width:100%;height:100%;background:linear-gradient(135deg,#1e293b,#334155);color:#fff;font:600 24px sans-serif}</style>"
-            "</head><body><h1>Ravel Main Window</h1></body></html>");
-        renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
     }
     const QString initialUrl = renderCheck
         ? renderCheckUrl
@@ -434,9 +428,14 @@ int main(int argc, char* argv[])
             std::cerr << "ravel-shell: handoff rejected: " << handoffErr.toStdString() << '\n';
             return 1;
         }
+        if (status == Ravel::ShellHandoff::SendStatus::PeerError) {
+            std::cerr << "ravel-shell: running instance handoff failed: " << handoffErr.toStdString() << '\n';
+            return 1;
+        }
     }
 
-    const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo && peekFlag && config->peekEnabled();
+    const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
+        && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
 
     QFont defaultFont(config->fontFamily());
@@ -617,11 +616,24 @@ int main(int argc, char* argv[])
             []() { QCoreApplication::exit(1); },
             Qt::QueuedConnection);
 
+        LoopbackVerifyHttpServer verifyPeekHttpServer;
+        QString peekPage1Url;
+        QString peekPage2Url;
+        if (verifyPeek) {
+            if (!verifyPeekHttpServer.start() || verifyPeekHttpServer.port() == 0) {
+                std::cerr << "ravel-shell: verify-peek FAILED (failed to start loopback HTTP server)\n";
+                return 1;
+            }
+            peekPage1Url = QStringLiteral("http://127.0.0.1:%1/peek-1").arg(verifyPeekHttpServer.port());
+            peekPage2Url = QStringLiteral("http://127.0.0.1:%1/peek-2").arg(verifyPeekHttpServer.port());
+        }
+
         QVariantMap initialProps;
         if (startInPeekMode) {
             initialProps.insert(QStringLiteral("startInPeekMode"), true);
-            if (!peekUrl.isEmpty())
-                initialProps.insert(QStringLiteral("initialPeekUrl"), peekUrl);
+            QString const effectivePeekUrl = verifyPeek ? peekPage1Url : peekUrl;
+            if (!effectivePeekUrl.isEmpty())
+                initialProps.insert(QStringLiteral("initialPeekUrl"), effectivePeekUrl);
         } else if (!initialUrl.isEmpty()) {
             initialProps.insert(QStringLiteral("initialUrl"), initialUrl);
         }
@@ -792,7 +804,6 @@ int main(int argc, char* argv[])
         QTimer renderTimeout;
         QTimer htmlFsPollTimer;
         QTimer verifyPeekPollTimer;
-        LoopbackVerifyHttpServer verifyPeekHttpServer;
         std::thread verifyPeekClientThread;
         bool completed = false;
         bool hoverExerciseStarted = false;
@@ -809,17 +820,15 @@ int main(int argc, char* argv[])
         bool mediaExerciseStarted = false;
         int mediaStage = 0;
         bool pipWindowRendered = false;
-        bool peekVerifyStarted = false;
         int peekVerifyStage = 0;
         bool peekIpcDone = false;
         bool peekIpcAllOk = false;
         QString peekIpcError;
-        QString peekPage1Url;
-        QString peekPage2Url;
         QString peekPresentationMode;
         u64 peekDmaBufImports = 0;
-        int peekInitialTabCount = 0;
+        int peekPromotedTabId = -1;
         std::atomic<bool> peekWindowRendered { false };
+        std::atomic<bool> mainWindowRenderedAfterPromote { false };
         std::atomic<uint64_t> requestedRenderGeneration { 0 };
         std::atomic<uint64_t> syncedRenderGeneration { 0 };
         std::atomic<bool> notifiedRendered { false };
@@ -971,18 +980,6 @@ int main(int argc, char* argv[])
                     });
                     return;
                 }
-                if (verifyPeek) {
-                    // Prove live Qt 6 main-window close lifecycle while PeekWindow is open: closing
-                    // Main.qml must tear down PeekWindow cleanly and terminate app.exec() with exit 0.
-                    QTimer::singleShot(3000, &app, []() {
-                        std::cerr << "ravel-shell: verify-peek FAILED (closing main window with Peek open did not quit app cleanly)\n";
-                        QCoreApplication::exit(1);
-                    });
-                    QTimer::singleShot(0, rootWindow, [rootWindow]() {
-                        rootWindow->close();
-                    });
-                    return;
-                }
                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(0); });
             };
 
@@ -992,7 +989,6 @@ int main(int argc, char* argv[])
             auto* mediaCtrl = rootObj->findChild<Ravel::MediaController*>(QStringLiteral("mediaController"));
             auto* mprisSvc = rootObj->findChild<Ravel::MprisService*>(QStringLiteral("mprisService"));
             auto* pipWin = rootObj->findChild<QQuickWindow*>(QStringLiteral("pipWindow"));
-            auto* peekWin = rootObj->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
             auto* webCanvasItem = rootObj->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
             auto* fsToastItem = rootObj->findChild<QQuickItem*>(QStringLiteral("fullscreenExitToast"));
 
@@ -1567,257 +1563,6 @@ int main(int argc, char* argv[])
                     return;
                 }
 
-                if (verifyPeek) {
-                    if (peekVerifyStarted)
-                        return;
-                    if (!tabMgr || !peekWin || !shellHandoff.isListening() || !verifyPeekTempDir.has_value() || !verifyPeekTempDir->isValid()) {
-                        completed = true;
-                        renderTimeout.stop();
-                        std::cerr << "ravel-shell: verify-peek FAILED (missing tabManager, peekWindow, or active ShellHandoff listener)\n";
-                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
-                        return;
-                    }
-                    peekVerifyStarted = true;
-                    peekVerifyStage = 1;
-
-                    auto failPeek = [&](QString const& reason) {
-                        if (completed)
-                            return;
-                        completed = true;
-                        renderTimeout.stop();
-                        verifyPeekPollTimer.stop();
-                        std::cerr << "ravel-shell: verify-peek FAILED (" << reason.toStdString()
-                                  << ", stage=" << peekVerifyStage << ")\n";
-                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
-                    };
-
-                    // 1. Verify isolated PeekGeometryStore 0700/0600 persistence & clamping in temp dir.
-                    {
-                        QString const peekGeomPath = verifyPeekTempDir->filePath(QStringLiteral("ravel/peek-geometry.json"));
-                        Ravel::PeekGeometryStore writer;
-                        writer.setGeometryPathForTesting(peekGeomPath);
-                        writer.setPersistenceEnabled(true);
-                        writer.recordSize(1080, 740, 1920, 1080);
-                        bool const savedGeom = writer.saveNow();
-                        QFileInfo const geomInfo(peekGeomPath);
-                        QFile::Permissions const fPerms = geomInfo.permissions();
-                        QFile::Permissions const dPerms = QFileInfo(geomInfo.absolutePath()).permissions();
-                        bool const permsOk = (fPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)) == 0
-                            && (dPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
-                                           | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0;
-                        Ravel::PeekGeometryStore reader;
-                        reader.setGeometryPathForTesting(peekGeomPath);
-                        reader.setPersistenceEnabled(true);
-                        bool const loadedGeom = reader.load() && reader.width() == 1080 && reader.height() == 740;
-                        if (!savedGeom || !permsOk || !loadedGeom) {
-                            failPeek(QStringLiteral("peek-geometry.json 0700/0600 round-trip failed"));
-                            return;
-                        }
-                    }
-
-                    // 2. Verify ShellHandoff socket 0700 dir & 0600 socket file permissions.
-                    {
-                        struct stat dirSt {};
-                        struct stat sockSt {};
-                        QByteArray const sockPathUtf8 = QFile::encodeName(activeHandoffSocketPath);
-                        QByteArray const dirPathUtf8 = QFile::encodeName(QFileInfo(activeHandoffSocketPath).absolutePath());
-                        bool const sockPermsOk = ::lstat(dirPathUtf8.constData(), &dirSt) == 0
-                            && (dirSt.st_mode & 0777) == 0700
-                            && ::lstat(sockPathUtf8.constData(), &sockSt) == 0
-                            && S_ISSOCK(sockSt.st_mode)
-                            && (sockSt.st_mode & 0777) == 0600;
-                        if (!sockPermsOk) {
-                            failPeek(QStringLiteral("handoff socket 0700/0600 permissions check failed"));
-                            return;
-                        }
-                    }
-
-                    // 3. Start deterministic loopback HTTP server for Page 1 & Page 2.
-                    if (!verifyPeekHttpServer.start() || verifyPeekHttpServer.port() == 0) {
-                        failPeek(QStringLiteral("failed to start loopback HTTP server"));
-                        return;
-                    }
-                    peekPage1Url = QStringLiteral("http://127.0.0.1:%1/peek-1").arg(verifyPeekHttpServer.port());
-                    peekPage2Url = QStringLiteral("http://127.0.0.1:%1/peek-2").arg(verifyPeekHttpServer.port());
-                    peekInitialTabCount = tabMgr->rowCount();
-
-                    QObject::connect(
-                        peekWin,
-                        &QQuickWindow::afterRendering,
-                        &app,
-                        [&peekWindowRendered]() {
-                            peekWindowRendered.store(true, std::memory_order_release);
-                        },
-                        Qt::DirectConnection);
-
-                    // Open Little Arc PeekWindow on Page 1.
-                    QMetaObject::invokeMethod(
-                        rootObj,
-                        "openPeekWindow",
-                        Q_ARG(QVariant, peekPage1Url),
-                        Q_ARG(QVariant, false));
-
-                    auto advancePeekVerify = [&, rootObj, peekWin, tabMgr, failPeek]() {
-                        if (completed)
-                            return;
-                        auto* peekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
-
-                        if (peekVerifyStage == 1) {
-                            if (!peekWin->isVisible() || !peekView || !peekView->hasFrame() || peekView->isLoading())
-                                return;
-                            if (peekView->title() != QStringLiteral("Peek Page One"))
-                                return;
-                            if (qtDmaBufEnabled && peekView->presentationMode() == QStringLiteral("qt-dmabuf") && peekView->qtDmaBufImportCount() == 0) {
-                                peekView->update();
-                                peekWin->update();
-                                return;
-                            }
-                            QImage const p1Frame = peekView->captureDisplayedFrameImage();
-                            bool p1NonUniform = false;
-                            if (!p1Frame.isNull()) {
-                                QRgb const c0 = p1Frame.pixel(0, 0);
-                                int const sx = std::max(1, p1Frame.width() / 32);
-                                int const sy = std::max(1, p1Frame.height() / 32);
-                                for (int y = 0; y < p1Frame.height() && !p1NonUniform; y += sy) {
-                                    for (int x = 0; x < p1Frame.width(); x += sx) {
-                                        if (p1Frame.pixel(x, y) != c0) {
-                                            p1NonUniform = true;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            if (p1Frame.isNull() || !p1NonUniform) {
-                                peekView->update();
-                                peekWin->update();
-                                return;
-                            }
-                            if (qtDmaBufEnabled && peekView->presentationMode() != QStringLiteral("qt-dmabuf")) {
-                                failPeek(QStringLiteral("expected qt-dmabuf on live Wayland, got ") + peekView->presentationMode());
-                                return;
-                            }
-                            if (!qmlWarnings.isEmpty()) {
-                                failPeek(QStringLiteral("QML warnings emitted during Peek open"));
-                                return;
-                            }
-
-                            peekPresentationMode = peekView->presentationMode();
-                            peekDmaBufImports = peekView->qtDmaBufImportCount();
-                            peekVerifyStage = 2;
-
-                            // 4. Exercise live Unix IPC handoff on a worker thread so Qt event loop services it cleanly:
-                            //    reject javascript: & file:, accept http://127.0.0.1:<port>/peek-2!
-                            QString const sockPathCopy = activeHandoffSocketPath;
-                            QString const page2Copy = peekPage2Url;
-                            verifyPeekClientThread = std::thread([&app, &peekIpcDone, &peekIpcAllOk, &peekIpcError, sockPathCopy, page2Copy]() {
-                                QString errJs;
-                                auto const jsStatus = Ravel::ShellHandoff::sendRequest(
-                                    sockPathCopy, QStringLiteral("peek"), QStringLiteral("javascript:alert(1)"), &errJs);
-                                QString errFile;
-                                auto const fileStatus = Ravel::ShellHandoff::sendRequest(
-                                    sockPathCopy, QStringLiteral("peek"), QStringLiteral("file:///etc/passwd"), &errFile);
-                                QString errGood;
-                                auto const goodStatus = Ravel::ShellHandoff::sendRequest(
-                                    sockPathCopy, QStringLiteral("peek"), page2Copy, &errGood);
-
-                                bool const ok = (jsStatus == Ravel::ShellHandoff::SendStatus::Rejected)
-                                    && (fileStatus == Ravel::ShellHandoff::SendStatus::Rejected)
-                                    && (goodStatus == Ravel::ShellHandoff::SendStatus::Accepted);
-                                QString errMsg;
-                                if (!ok) {
-                                    errMsg = QStringLiteral("IPC statuses unexpected (js=%1, file=%2, good=%3, err=%4)")
-                                                 .arg(static_cast<int>(jsStatus))
-                                                 .arg(static_cast<int>(fileStatus))
-                                                 .arg(static_cast<int>(goodStatus))
-                                                 .arg(errGood);
-                                }
-                                QMetaObject::invokeMethod(&app, [&peekIpcDone, &peekIpcAllOk, &peekIpcError, ok, errMsg]() {
-                                    peekIpcAllOk = ok;
-                                    peekIpcError = errMsg;
-                                    peekIpcDone = true;
-                                }, Qt::QueuedConnection);
-                            });
-                            return;
-                        }
-
-                        if (peekVerifyStage == 2) {
-                            if (!peekIpcDone)
-                                return;
-                            if (!peekIpcAllOk) {
-                                failPeek(peekIpcError);
-                                return;
-                            }
-                            if (!peekView || peekView->isLoading() || peekView->title() != QStringLiteral("Peek Page Two") || !peekView->hasFrame())
-                                return;
-
-                            peekVerifyStage = 3;
-                            // 5. Promote to Active Space and assert TabManager update + Peek teardown!
-                            QVariant createdTabVar;
-                            QMetaObject::invokeMethod(
-                                peekWin,
-                                "promoteToSpace",
-                                Q_RETURN_ARG(QVariant, createdTabVar),
-                                Q_ARG(QVariant, tabMgr->activeWorkspaceId()));
-                            QCoreApplication::processEvents();
-                            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-                            QCoreApplication::processEvents();
-                            int const createdTabId = createdTabVar.toInt();
-                            auto const* promotedTab = tabMgr->tabById(createdTabId);
-                            auto* leakedPeekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
-                            if (createdTabId < 0
-                                || !promotedTab
-                                || tabMgr->rowCount() != peekInitialTabCount + 1
-                                || tabMgr->activeTabId() != createdTabId
-                                || promotedTab->workspaceId != tabMgr->activeWorkspaceId()
-                                || !promotedTab->url.contains(QStringLiteral("/peek-2"))
-                                || peekWin->isVisible()
-                                || peekWin->property("peekActive").toBool()
-                                || (leakedPeekView != nullptr && leakedPeekView->hasLivePageView())
-                                || leakedPeekView != nullptr) {
-                                failPeek(QStringLiteral("Promote to Space check failed (createdTabId=%1, count=%2/%3, activeId=%4, url=%5, vis=%6, active=%7, leaked=%8)")
-                                             .arg(createdTabId)
-                                             .arg(tabMgr->rowCount())
-                                             .arg(peekInitialTabCount + 1)
-                                             .arg(tabMgr->activeTabId())
-                                             .arg(promotedTab ? promotedTab->url : QStringLiteral("<null>"))
-                                             .arg(peekWin->isVisible())
-                                             .arg(peekWin->property("peekActive").toBool())
-                                             .arg(leakedPeekView != nullptr));
-                                return;
-                            }
-
-                            // 6. Re-open PeekWindow so closing Main.qml proves live main-window close lifecycle WITH Peek open!
-                            QMetaObject::invokeMethod(
-                                rootObj,
-                                "openPeekWindow",
-                                Q_ARG(QVariant, peekPage1Url),
-                                Q_ARG(QVariant, false));
-                            QCoreApplication::processEvents();
-                            if (!peekWin->isVisible() || !peekWin->property("peekActive").toBool()) {
-                                failPeek(QStringLiteral("failed to re-open PeekWindow before main-window close test"));
-                                return;
-                            }
-
-                            peekVerifyStage = 4;
-                            verifyPeekPollTimer.stop();
-                            std::cout << "ravel-shell: verify-peek OK (peekRendered=true"
-                                      << ", presentationMode=" << peekPresentationMode.toStdString()
-                                      << ", qtDmaBufImports=" << peekDmaBufImports
-                                      << ", ipcHandoffAccepted=true, unsafeSchemesRejected=true"
-                                      << ", promotedToSpace=true, peekTornDownOnPromote=true"
-                                      << ", peekGeom0700_0600=true, sock0700_0600=true"
-                                      << ", warnings=" << qmlWarnings.size() << ")\n"
-                                      << std::flush;
-                            finishRenderCheck();
-                        }
-                    };
-
-                    verifyPeekPollTimer.setInterval(50);
-                    QObject::connect(&verifyPeekPollTimer, &QTimer::timeout, &app, advancePeekVerify);
-                    verifyPeekPollTimer.start();
-                    return;
-                }
-
                 if (verifyUnload) {
                     if (!tabMgr) {
                         completed = true;
@@ -1952,6 +1697,316 @@ int main(int argc, char* argv[])
             renderTimeout.start(15000);
         }
 
+        if (verifyPeek) {
+            auto* rootObj = engine.rootObjects().first();
+            auto* rootWindow = qobject_cast<QQuickWindow*>(rootObj);
+            auto* peekWin = rootObj->findChild<QQuickWindow*>(QStringLiteral("peekWindow"));
+            auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+            if (!rootWindow || !peekWin || !tabMgr || !shellHandoff.isListening()
+                || !verifyPeekTempDir.has_value() || !verifyPeekTempDir->isValid()) {
+                std::cerr << "ravel-shell: verify-peek FAILED (missing rootWindow, peekWindow, tabManager, or active ShellHandoff listener)\n";
+                return 1;
+            }
+
+            auto failPeek = [&](QString const& reason) {
+                if (completed)
+                    return;
+                completed = true;
+                renderTimeout.stop();
+                verifyPeekPollTimer.stop();
+                std::cerr << "ravel-shell: verify-peek FAILED (" << reason.toStdString()
+                          << ", stage=" << peekVerifyStage << ")\n";
+                QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+            };
+
+            // 1. Verify isolated PeekGeometryStore 0700/0600 persistence & clamping in temp dir.
+            {
+                QString const peekGeomPath = verifyPeekTempDir->filePath(QStringLiteral("ravel/peek-geometry.json"));
+                Ravel::PeekGeometryStore writer;
+                writer.setGeometryPathForTesting(peekGeomPath);
+                writer.setPersistenceEnabled(true);
+                writer.recordSize(1080, 740, 1920, 1080);
+                bool const savedGeom = writer.saveNow();
+                QFileInfo const geomInfo(peekGeomPath);
+                QFile::Permissions const fPerms = geomInfo.permissions();
+                QFile::Permissions const dPerms = QFileInfo(geomInfo.absolutePath()).permissions();
+                bool const permsOk = (fPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)) == 0
+                    && (dPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                                   | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0;
+                Ravel::PeekGeometryStore reader;
+                reader.setGeometryPathForTesting(peekGeomPath);
+                reader.setPersistenceEnabled(true);
+                bool const loadedGeom = reader.load() && reader.width() == 1080 && reader.height() == 740;
+                if (!savedGeom || !permsOk || !loadedGeom) {
+                    std::cerr << "ravel-shell: verify-peek FAILED (peek-geometry.json 0700/0600 round-trip failed)\n";
+                    return 1;
+                }
+            }
+
+            // 2. Verify ShellHandoff socket 0700 dir & 0600 socket file permissions.
+            {
+                struct stat dirSt {};
+                struct stat sockSt {};
+                QByteArray const sockPathUtf8 = QFile::encodeName(activeHandoffSocketPath);
+                QByteArray const dirPathUtf8 = QFile::encodeName(QFileInfo(activeHandoffSocketPath).absolutePath());
+                bool const sockPermsOk = ::lstat(dirPathUtf8.constData(), &dirSt) == 0
+                    && (dirSt.st_mode & 0777) == 0700
+                    && ::lstat(sockPathUtf8.constData(), &sockSt) == 0
+                    && S_ISSOCK(sockSt.st_mode)
+                    && (sockSt.st_mode & 0777) == 0600;
+                if (!sockPermsOk) {
+                    std::cerr << "ravel-shell: verify-peek FAILED (handoff socket 0700/0600 permissions check failed)\n";
+                    return 1;
+                }
+            }
+
+            // 3. Verify cold-start standalone Peek state: Main.qml starts hidden, PeekWindow is visible
+            //    with transientParent == nullptr so Qt 6.12 / Wayland maps it visibly!
+            if (rootWindow->isVisible()
+                || !peekWin->isVisible()
+                || !peekWin->property("standaloneMode").toBool()
+                || !peekWin->property("peekActive").toBool()
+                || peekWin->transientParent() != nullptr) {
+                std::cerr << "ravel-shell: verify-peek FAILED (cold-start standalone state invalid: mainVis="
+                          << rootWindow->isVisible() << ", peekVis=" << peekWin->isVisible()
+                          << ", standalone=" << peekWin->property("standaloneMode").toBool()
+                          << ", transientParentNull=" << (peekWin->transientParent() == nullptr) << ")\n";
+                return 1;
+            }
+
+            QObject::connect(
+                peekWin,
+                &QQuickWindow::afterRendering,
+                &app,
+                [&peekWindowRendered]() {
+                    peekWindowRendered.store(true, std::memory_order_release);
+                },
+                Qt::DirectConnection);
+            QObject::connect(
+                rootWindow,
+                &QQuickWindow::afterRendering,
+                &app,
+                [&mainWindowRenderedAfterPromote]() {
+                    mainWindowRenderedAfterPromote.store(true, std::memory_order_release);
+                },
+                Qt::DirectConnection);
+
+            auto frameHasVariance = [](QImage const& img) -> bool {
+                if (img.isNull() || img.width() <= 0 || img.height() <= 0)
+                    return false;
+                QRgb const c0 = img.pixel(0, 0);
+                int const sx = std::max(1, img.width() / 32);
+                int const sy = std::max(1, img.height() / 32);
+                for (int y = 0; y < img.height(); y += sy) {
+                    for (int x = 0; x < img.width(); x += sx) {
+                        if (img.pixel(x, y) != c0)
+                            return true;
+                    }
+                }
+                return false;
+            };
+
+            peekVerifyStage = 1;
+            auto advancePeekVerify = [&, rootObj, rootWindow, peekWin, tabMgr, failPeek, frameHasVariance]() {
+                if (completed)
+                    return;
+
+                // Stage 1: Standalone Peek loads & renders /peek-1 in zero-copy qt-dmabuf (on Wayland).
+                if (peekVerifyStage == 1) {
+                    auto* peekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                    if (!peekWin->isVisible() || !peekView || !peekView->hasFrame() || peekView->isLoading())
+                        return;
+                    if (peekView->title() != QStringLiteral("Peek Page One"))
+                        return;
+                    if (qtDmaBufEnabled && peekView->presentationMode() == QStringLiteral("qt-dmabuf") && peekView->qtDmaBufImportCount() == 0) {
+                        peekView->update();
+                        peekWin->update();
+                        return;
+                    }
+                    if (!peekWindowRendered.load(std::memory_order_acquire)) {
+                        peekView->update();
+                        peekWin->update();
+                        return;
+                    }
+                    if (!frameHasVariance(peekView->captureDisplayedFrameImage())) {
+                        peekView->update();
+                        peekWin->update();
+                        return;
+                    }
+                    if (qtDmaBufEnabled && peekView->presentationMode() != QStringLiteral("qt-dmabuf")) {
+                        failPeek(QStringLiteral("expected qt-dmabuf on live Wayland, got ") + peekView->presentationMode());
+                        return;
+                    }
+                    if (!qmlWarnings.isEmpty()) {
+                        failPeek(QStringLiteral("QML warnings emitted during standalone Peek open"));
+                        return;
+                    }
+
+                    peekPresentationMode = peekView->presentationMode();
+                    peekDmaBufImports = peekView->qtDmaBufImportCount();
+                    peekVerifyStage = 2;
+
+                    // Stage 2: Live Unix IPC handoff on a worker thread (reject javascript: & file:, accept /peek-2).
+                    QString const sockPathCopy = activeHandoffSocketPath;
+                    QString const page2Copy = peekPage2Url;
+                    verifyPeekClientThread = std::thread([&app, &peekIpcDone, &peekIpcAllOk, &peekIpcError, sockPathCopy, page2Copy]() {
+                        QString errJs;
+                        auto const jsStatus = Ravel::ShellHandoff::sendRequest(
+                            sockPathCopy, QStringLiteral("peek"), QStringLiteral("javascript:alert(1)"), &errJs);
+                        QString errFile;
+                        auto const fileStatus = Ravel::ShellHandoff::sendRequest(
+                            sockPathCopy, QStringLiteral("peek"), QStringLiteral("file:///etc/passwd"), &errFile);
+                        QString errGood;
+                        auto const goodStatus = Ravel::ShellHandoff::sendRequest(
+                            sockPathCopy, QStringLiteral("peek"), page2Copy, &errGood);
+
+                        bool const ok = (jsStatus == Ravel::ShellHandoff::SendStatus::Rejected)
+                            && (fileStatus == Ravel::ShellHandoff::SendStatus::Rejected)
+                            && (goodStatus == Ravel::ShellHandoff::SendStatus::Accepted);
+                        QString errMsg;
+                        if (!ok) {
+                            errMsg = QStringLiteral("IPC statuses unexpected (js=%1, file=%2, good=%3, err=%4)")
+                                         .arg(static_cast<int>(jsStatus))
+                                         .arg(static_cast<int>(fileStatus))
+                                         .arg(static_cast<int>(goodStatus))
+                                         .arg(errGood);
+                        }
+                        QMetaObject::invokeMethod(&app, [&peekIpcDone, &peekIpcAllOk, &peekIpcError, ok, errMsg]() {
+                            peekIpcAllOk = ok;
+                            peekIpcError = errMsg;
+                            peekIpcDone = true;
+                        }, Qt::QueuedConnection);
+                    });
+                    return;
+                }
+
+                // Stage 2: Verify IPC delivered /peek-2 into Peek, then Promote to Space from standalone mode!
+                if (peekVerifyStage == 2) {
+                    if (!peekIpcDone)
+                        return;
+                    if (!peekIpcAllOk) {
+                        failPeek(peekIpcError);
+                        return;
+                    }
+                    auto* peekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                    if (!peekView || peekView->isLoading() || peekView->title() != QStringLiteral("Peek Page Two") || !peekView->hasFrame())
+                        return;
+                    if (!frameHasVariance(peekView->captureDisplayedFrameImage())) {
+                        peekView->update();
+                        peekWin->update();
+                        return;
+                    }
+
+                    // Promote from standalone Peek -> reveals Main.qml with the promoted /peek-2 tab and tears down Peek!
+                    QVariant createdTabVar;
+                    QMetaObject::invokeMethod(
+                        peekWin,
+                        "promoteToSpace",
+                        Q_RETURN_ARG(QVariant, createdTabVar),
+                        Q_ARG(QVariant, tabMgr->activeWorkspaceId()));
+                    QCoreApplication::processEvents();
+                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                    QCoreApplication::processEvents();
+                    peekPromotedTabId = createdTabVar.toInt();
+                    auto const* promotedTab = tabMgr->tabById(peekPromotedTabId);
+                    auto* leakedPeekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
+                    if (peekPromotedTabId < 0
+                        || !promotedTab
+                        || !rootWindow->isVisible()
+                        || tabMgr->activeTabId() != peekPromotedTabId
+                        || promotedTab->workspaceId != tabMgr->activeWorkspaceId()
+                        || !promotedTab->url.contains(QStringLiteral("/peek-2"))
+                        || peekWin->isVisible()
+                        || peekWin->property("peekActive").toBool()
+                        || peekWin->property("standaloneMode").toBool()
+                        || leakedPeekView != nullptr) {
+                        failPeek(QStringLiteral("Standalone Promote failed (tabId=%1, mainVis=%2, peekVis=%3, standalone=%4, leaked=%5)")
+                                     .arg(peekPromotedTabId)
+                                     .arg(rootWindow->isVisible())
+                                     .arg(peekWin->isVisible())
+                                     .arg(peekWin->property("standaloneMode").toBool())
+                                     .arg(leakedPeekView != nullptr));
+                        return;
+                    }
+                    peekVerifyStage = 3;
+                    rootWindow->update();
+                    return;
+                }
+
+                // Stage 3: Wait for revealed Main.qml + promoted tab to render cleanly, then verify normal-mode Peek
+                //          (transientParent == rootWindow) and closing Main.qml while Peek is open exits cleanly!
+                if (peekVerifyStage == 3) {
+                    auto* promotedView = tabMgr->webViewForTab(peekPromotedTabId);
+                    if (!rootWindow->isVisible() || !promotedView || !promotedView->hasFrame() || promotedView->isLoading())
+                        return;
+                    if (promotedView->title() != QStringLiteral("Peek Page Two"))
+                        return;
+                    if (!mainWindowRenderedAfterPromote.load(std::memory_order_acquire)
+                        || !frameHasVariance(promotedView->captureDisplayedFrameImage())) {
+                        promotedView->update();
+                        rootWindow->update();
+                        return;
+                    }
+
+                    // Re-open PeekWindow in normal mode (with Main.qml visible) -> transientParent must be rootWindow!
+                    QMetaObject::invokeMethod(
+                        rootObj,
+                        "openPeekWindow",
+                        Q_ARG(QVariant, peekPage1Url),
+                        Q_ARG(QVariant, false));
+                    QCoreApplication::processEvents();
+                    if (!peekWin->isVisible()
+                        || !peekWin->property("peekActive").toBool()
+                        || peekWin->property("standaloneMode").toBool()
+                        || peekWin->transientParent() != rootWindow) {
+                        failPeek(QStringLiteral("Normal-mode Peek reopen failed (vis=%1, active=%2, standalone=%3, transientParentIsMain=%4)")
+                                     .arg(peekWin->isVisible())
+                                     .arg(peekWin->property("peekActive").toBool())
+                                     .arg(peekWin->property("standaloneMode").toBool())
+                                     .arg(peekWin->transientParent() == rootWindow));
+                        return;
+                    }
+
+                    peekVerifyStage = 4;
+                    completed = true;
+                    renderTimeout.stop();
+                    verifyPeekPollTimer.stop();
+                    std::cout << "ravel-shell: verify-peek OK (standaloneOpened=true"
+                              << ", standaloneTransientParentNull=true"
+                              << ", peekRendered=true"
+                              << ", presentationMode=" << peekPresentationMode.toStdString()
+                              << ", qtDmaBufImports=" << peekDmaBufImports
+                              << ", ipcHandoffAccepted=true, unsafeSchemesRejected=true"
+                              << ", promotedRevealedMain=true, mainRenderedPromotedTab=true"
+                              << ", peekTornDownOnPromote=true"
+                              << ", normalTransientParentMain=true"
+                              << ", peekGeom0700_0600=true, sock0700_0600=true"
+                              << ", warnings=" << qmlWarnings.size() << ")\n"
+                              << std::flush;
+
+                    // Prove live Qt 6 main-window close lifecycle while PeekWindow is open: closing
+                    // Main.qml must tear down PeekWindow cleanly and terminate app.exec() with exit 0.
+                    QTimer::singleShot(3000, &app, []() {
+                        std::cerr << "ravel-shell: verify-peek FAILED (closing main window with Peek open did not quit app cleanly)\n";
+                        QCoreApplication::exit(1);
+                    });
+                    QTimer::singleShot(0, rootWindow, [rootWindow]() {
+                        rootWindow->close();
+                    });
+                }
+            };
+
+            verifyPeekPollTimer.setInterval(50);
+            QObject::connect(&verifyPeekPollTimer, &QTimer::timeout, &app, advancePeekVerify);
+            verifyPeekPollTimer.start();
+
+            renderTimeout.setSingleShot(true);
+            QObject::connect(&renderTimeout, &QTimer::timeout, &app, [&, failPeek]() {
+                failPeek(QStringLiteral("timed out waiting for Peek verification stage"));
+            });
+            renderTimeout.start(15000);
+        }
+
         exitCode = app.exec();
         verifyPeekPollTimer.stop();
         if (verifyPeekClientThread.joinable())
@@ -1959,7 +2014,7 @@ int main(int argc, char* argv[])
         verifyPeekHttpServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;
