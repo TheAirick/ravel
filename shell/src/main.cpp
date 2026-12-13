@@ -11,6 +11,7 @@
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
 #include "model/SessionStore.h"
+#include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 
 #include <LibCore/EventLoop.h>
@@ -19,10 +20,13 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QFont>
 #include <QGuiApplication>
 #include <QMetaObject>
+#include <QMouseEvent>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
@@ -292,11 +296,29 @@ int main(int argc, char* argv[])
 
         char arg0_fallback[] = "ravel-shell";
         char temp_profile[] = "--temporary-profile";
-        char* synthetic_argv[2] = {
+        char profile_path_flag[] = "--profile-path";
+        QByteArray persistent_profile_utf8;
+        char* synthetic_argv[3] = {
             argc > 0 ? argv[0] : arg0_fallback,
             temp_profile,
+            nullptr,
         };
-        int const synthetic_argc = 2;
+        int synthetic_argc = 2;
+
+        if (sessionPersistenceEnabled) {
+            QString const profileDirPath = Ravel::SitePrefsStore::defaultLadybirdProfilePath();
+            QDir profileDir;
+            if (profileDir.mkpath(profileDirPath)) {
+                QFile::setPermissions(
+                    profileDirPath,
+                    QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+                persistent_profile_utf8 = profileDirPath.toUtf8();
+                synthetic_argv[1] = profile_path_flag;
+                synthetic_argv[2] = persistent_profile_utf8.data();
+                synthetic_argc = 3;
+            }
+        }
+
         Vector<AK::StringView> arg_views;
         for (int i = 0; i < synthetic_argc; ++i)
             arg_views.append(AK::StringView(synthetic_argv[i], std::strlen(synthetic_argv[i])));
@@ -1049,6 +1071,28 @@ int main(int argc, char* argv[])
                         return;
                     }
 
+                    // 1b. Verify isolated SitePrefsStore 0700/0600 YouTube Theater persistence in temp dir (never touching ~/.local/state/ravel)
+                    QString const sitePrefsPath = tempStateDir.filePath(QStringLiteral("ravel/site-prefs.json"));
+                    Ravel::SitePrefsStore spWriter;
+                    spWriter.setPrefsPathForTesting(sitePrefsPath);
+                    spWriter.setPersistenceEnabled(true);
+                    spWriter.setYoutubeTheater(true);
+                    bool const savedSitePrefs = spWriter.saveNow();
+                    QFileInfo const spInfo(sitePrefsPath);
+                    QFile::Permissions const spFPerms = spInfo.permissions();
+                    bool const spPermsOk = (spFPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)) == 0;
+                    Ravel::SitePrefsStore spReader;
+                    spReader.setPrefsPathForTesting(sitePrefsPath);
+                    spReader.setPersistenceEnabled(true);
+                    bool const loadedSitePrefs = spReader.load() && spReader.youtubeTheater();
+                    if (!savedSitePrefs || !spPermsOk || !loadedSitePrefs) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-media-mpris FAILED (site-prefs.json 0700/0600 round-trip failed)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+
                     // 2. Drive real JS media probe on live Ladybird page + inject playing video state for MPRIS & Auto-PiP verification
                     mediaCtrl->probeTabNow(videoTabId);
                     mediaCtrl->setMediaStateForTesting(videoTabId, {
@@ -1104,13 +1148,45 @@ int main(int argc, char* argv[])
                     }
 #endif
 
-                    // 4. Trigger real Auto-PiP by opening & activating a second tab, let PipWindow render live RavelWebViewItem, then switch back!
+                    // 4. Trigger real Auto-PiP by opening & activating a second tab, verify passive hover controls + size restore, let PipWindow render live RavelWebViewItem, then switch back!
                     int const secondTabId = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
                     QCoreApplication::processEvents();
                     if (!mediaCtrl->pipActive() || mediaCtrl->pipTabId() != videoTabId || !pipWin->isVisible() || !webView->pipHosted()) {
                         completed = true;
                         renderTimeout.stop();
                         std::cerr << "ravel-shell: verify-media-mpris FAILED (Auto-PiP did not open PipWindow or host live RavelWebViewItem)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+
+                    // 4b. Verify passive WindowPointerTracker reveals PiP hover controls cleanly
+                    QPointF const pipCenter(pipWin->width() * 0.5, pipWin->height() * 0.5);
+                    QMouseEvent pipHoverEv(QEvent::MouseMove, pipCenter, pipWin->mapToGlobal(pipCenter), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(pipWin, &pipHoverEv);
+                    QCoreApplication::processEvents();
+                    bool const pipControlsRevealed = pipWin->property("controlsVisible").toBool();
+                    if (!pipControlsRevealed) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-media-mpris FAILED (PipWindow hover controls did not reveal via WindowPointerTracker)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+
+                    // 4c. Verify PipWindow generous max size & resized geometry restore across reopen
+                    pipWin->setWidth(600);
+                    pipWin->setHeight(338);
+                    QCoreApplication::processEvents();
+                    mediaCtrl->exitPip(false);
+                    QCoreApplication::processEvents();
+                    mediaCtrl->enterPip(videoTabId);
+                    QCoreApplication::processEvents();
+                    bool const pipSizeRestored = pipWin->isVisible() && pipWin->width() == 600 && pipWin->height() == 338;
+                    if (!pipSizeRestored) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-media-mpris FAILED (PipWindow did not restore resized 600x338 geometry across reopen; got "
+                                  << pipWin->width() << "x" << pipWin->height() << ")\n";
                         QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                         return;
                     }

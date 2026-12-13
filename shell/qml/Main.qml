@@ -297,6 +297,13 @@ Window {
         persistenceEnabled: root.sessionPersistenceEnabled
     }
 
+    SitePrefsStore {
+        id: sitePrefsStore
+        objectName: "sitePrefsStore"
+        persistenceEnabled: root.sessionPersistenceEnabled
+        tabManager: tabManager
+    }
+
     property bool mainWindowClosing: false
 
     onVisibleChanged: {
@@ -315,8 +322,10 @@ Window {
     onClosing: function(close) {
         root.mainWindowClosing = true
         mediaController.exitPip(false)
-        if (root.sessionPersistenceEnabled)
+        if (root.sessionPersistenceEnabled) {
             pipGeometryStore.saveNow()
+            sitePrefsStore.saveNow()
+        }
         pipWindow.close()
         close.accepted = true
     }
@@ -334,8 +343,10 @@ Window {
     }
 
     Component.onCompleted: {
-        if (root.sessionPersistenceEnabled)
+        if (root.sessionPersistenceEnabled) {
             pipGeometryStore.load()
+            sitePrefsStore.load()
+        }
         tabManager.bindToWebApplication()
         var restored = false
         if (root.sessionPersistenceEnabled && !root.resetSession)
@@ -406,6 +417,7 @@ Window {
                 tabManager: tabManager
                 mediaController: mediaController
                 pipVideoHost: pipWindow.videoHost
+                pipControlsVisible: pipWindow.controlsVisible
                 inset: chromeHost && chromeHost.effectiveInset !== undefined ? Number(chromeHost.effectiveInset) : root.fallbackInset
                 cornerRadius: chromeHost && chromeHost.effectiveRadius !== undefined ? Number(chromeHost.effectiveRadius) : root.fallbackRadius
                 rimVisible: chromeHost && chromeHost.canvasRimVisible !== undefined ? Boolean(chromeHost.canvasRimVisible) : (!root.isZeroChrome && !root.isAnyFullscreen)

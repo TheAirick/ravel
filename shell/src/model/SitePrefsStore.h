@@ -1,0 +1,90 @@
+#pragma once
+
+#include <QHash>
+#include <QMetaObject>
+#include <QObject>
+#include <QPointer>
+#include <QQmlEngine>
+#include <QString>
+#include <QTimer>
+#include <QVariant>
+#include <QVariantMap>
+#include <QVector>
+
+Q_MOC_INCLUDE("model/TabManager.h")
+
+namespace Ravel {
+
+class RavelWebViewItem;
+class TabManager;
+
+// Atomic XDG state persistence for lightweight site-level view preferences that websites
+// store only in ephemeral session cookies (e.g. YouTube Theater mode's session-only `wide=1`
+// cookie). Stored at ~/.local/state/ravel/site-prefs.json (0700 dir / 0600 file).
+// Completely disabled when persistenceEnabled is false (RAVEL_NO_SESSION=1, --temporary-profile,
+// --smoke-test, --render-check) so automated runs never touch the user's live state files.
+class SitePrefsStore : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+
+    Q_PROPERTY(bool persistenceEnabled READ persistenceEnabled WRITE setPersistenceEnabled NOTIFY persistenceEnabledChanged)
+    Q_PROPERTY(Ravel::TabManager* tabManager READ tabManager WRITE setTabManager NOTIFY tabManagerChanged)
+    Q_PROPERTY(bool youtubeTheater READ youtubeTheater WRITE setYoutubeTheater NOTIFY prefsChanged)
+
+public:
+    static constexpr int kSchemaVersion = 1;
+
+    explicit SitePrefsStore(QObject* parent = nullptr);
+    ~SitePrefsStore() override;
+
+    static QString defaultPrefsPath();
+    static QString defaultLadybirdProfilePath();
+    Q_INVOKABLE static bool isYouTubeHost(QString const& rawUrl);
+    Q_INVOKABLE static QString canonicalSiteKey(QString const& rawUrl);
+
+    bool persistenceEnabled() const { return m_persistenceEnabled; }
+    void setPersistenceEnabled(bool enabled);
+
+    TabManager* tabManager() const;
+    void setTabManager(TabManager* manager);
+
+    bool youtubeTheater() const;
+    void setYoutubeTheater(bool enabled);
+
+    Q_INVOKABLE QString prefsPath() const;
+    Q_INVOKABLE void setPrefsPathForTesting(QString const& path);
+    Q_INVOKABLE bool load();
+    Q_INVOKABLE bool saveNow();
+    Q_INVOKABLE QVariant sitePref(QString const& siteKey, QString const& key, QVariant const& defaultValue = QVariant()) const;
+    Q_INVOKABLE void setSitePref(QString const& siteKey, QString const& key, QVariant const& value);
+    Q_INVOKABLE void syncActiveTabNow();
+
+signals:
+    void persistenceEnabledChanged();
+    void tabManagerChanged();
+    void prefsChanged();
+
+private:
+    void connectTabManagerSignals();
+    void attachToWebView(int tabId, RavelWebViewItem* view);
+    void handleTabClosed(int tabId);
+    void handleActiveTabChanged();
+    void applyYouTubePrefsToView(int tabId, RavelWebViewItem* view, QString const& url);
+    void pollYouTubeTab(int tabId);
+    void applyYouTubePollResult(int tabId, QString const& jsonStr);
+    void updatePollTimer();
+
+    QString m_pathOverride;
+    bool m_persistenceEnabled { false };
+    bool m_dirty { false };
+    QHash<QString, QVariantMap> m_sitePrefs;
+
+    QPointer<TabManager> m_tabManager;
+    QVector<QMetaObject::Connection> m_tabManagerConns;
+    QHash<int, QVector<QMetaObject::Connection>> m_webViewConns;
+    QHash<int, bool> m_pollInFlight;
+    QTimer m_saveTimer;
+    QTimer m_pollTimer;
+};
+
+}
