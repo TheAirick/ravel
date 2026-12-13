@@ -1056,11 +1056,41 @@ void test_essentials_and_stacks()
             && essModel.slotAt(0)->stackName == QStringLiteral("Inbox"),
         "renameStack updates stack name and rejects blank names");
 
+    QString const fav1 = QStringLiteral("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='%23ff5555'/></svg>");
+    QString const fav2 = QStringLiteral("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='%2350fa7b'/></svg>");
+    QString const fav3 = QStringLiteral("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='%238be9fd'/></svg>");
+    manager.setTabFaviconForTesting(t1, fav1);
+    manager.setTabFaviconForTesting(t2, fav2);
+    manager.setTabFaviconForTesting(t3, fav3);
+
     manager.activateTab(t3);
     manager.activateTab(tToday);
+    QModelIndex const stackModelIdx = essModel.index(0, 0);
     check(!essModel.slotAt(0)->isActive, "Essential stack becomes inactive (S2) when Today tab activates");
-    check(manager.activateStack(essStack) && manager.activeTabId() == t3 && essModel.slotAt(0)->isActive,
-        "activateStack activates most recently used (MRU) member tab");
+    check(essModel.slotAt(0)->hasLoadedMember
+            && essModel.data(stackModelIdx, Ravel::EssentialsModel::HasLoadedMemberRole).toBool()
+            && essModel.slotAt(0)->activeFavicon == fav3,
+        "RAV-33 Fix 4: inactive Essential stack with loaded member exposes hasLoadedMember=true and front MRU activeFavicon");
+
+    // Unloading MRU member while other members remain loaded falls back to most-recently-active loaded member
+    manager.activateTab(t2);
+    manager.activateTab(t3);
+    manager.activateTab(tToday);
+    manager.unloadTab(t3);
+    check(essModel.slotAt(0)->hasLoadedMember && essModel.slotAt(0)->activeFavicon == fav2,
+        "RAV-33 Fix 4: unloading MRU member keeps hasLoadedMember=true and resolves activeFavicon to most-recently-active loaded member");
+
+    // Unloading ALL remaining members flips hasLoadedMember=false
+    manager.unloadTab(t2);
+    manager.unloadTab(t1);
+    check(!essModel.slotAt(0)->hasLoadedMember
+            && !essModel.data(stackModelIdx, Ravel::EssentialsModel::HasLoadedMemberRole).toBool(),
+        "RAV-33 Fix 4: Essential stack exposes hasLoadedMember=false only when ALL members are unloaded");
+
+    check(manager.activateStack(essStack) && manager.activeTabId() == t3
+            && essModel.slotAt(0)->isActive && essModel.slotAt(0)->hasLoadedMember
+            && essModel.slotAt(0)->activeFavicon == fav3,
+        "activateStack activates most recently used (MRU) member tab and restores hasLoadedMember=true");
 
     // Test 12-member stack cap (§3.6)
     QVector<int> extraEss;

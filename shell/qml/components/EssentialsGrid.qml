@@ -116,6 +116,7 @@ Item {
             required favicons
             required activeFavicon
             required isActive
+            required hasLoadedMember
             required paletteMode
             required fillA
             required fillB

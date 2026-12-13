@@ -23,7 +23,9 @@ Popup {
     property Item backdropSourceItem: null
     property Item _resolvedBackdropSource: null
 
-    readonly property bool pointerHovered: cardHover.hovered
+    property bool _closingSubmenuInternally: false
+
+    readonly property bool pointerHovered: cardHover.hovered || headerMenu.visible || rowContextMenu.visible
     readonly property bool hasSubmenuOpen: headerMenu.visible || rowContextMenu.visible
 
     signal memberActivated(int tabId)
@@ -38,7 +40,7 @@ Popup {
     margins: 6
     clip: false
     z: 110
-    closePolicy: dragOutActive ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+    closePolicy: (dragOutActive || hasSubmenuOpen) ? Popup.NoAutoClose : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
 
     readonly property int headerH: 31
     readonly property int rowPitch: 37
@@ -97,6 +99,7 @@ Popup {
     function openForStack(sid, sname, anchorItem, startInRename) {
         if (!tabManager || sid.length === 0 || !anchorItem)
             return
+        closeSubmenusInternally()
         stackId = sid
         stackName = (sname && sname.length > 0) ? sname : qsTr("Stack")
         lastAnchorItem = anchorItem
@@ -192,7 +195,17 @@ Popup {
         keyScope.forceActiveFocus()
     }
 
+    function closeSubmenusInternally() {
+        _closingSubmenuInternally = true
+        if (headerMenu.visible)
+            headerMenu.close()
+        if (rowContextMenu.visible)
+            rowContextMenu.close()
+        _closingSubmenuInternally = false
+    }
+
     onClosed: {
+        closeSubmenusInternally()
         lastCloseTimestamp = Date.now()
         lastClosedStackId = stackId
         renaming = false
@@ -434,6 +447,11 @@ Popup {
                     hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
+                        if (headerMenu.visible) {
+                            stackPopover.closeSubmenusInternally()
+                            return
+                        }
+                        stackPopover.closeSubmenusInternally()
                         headerMenu.menuItems = [
                             { id: "rename", label: qsTr("Rename"), shortcut: "F2" },
                             { id: "unstack-all", label: qsTr("Unstack all") },
@@ -506,6 +524,8 @@ Popup {
                     property bool draggingOut: false
 
                     onPressed: function(mouse) {
+                        if (stackPopover.hasSubmenuOpen)
+                            stackPopover.closeSubmenusInternally()
                         pressX = mouse.x
                         pressY = mouse.y
                         draggingOut = false
@@ -662,6 +682,15 @@ Popup {
     PopoverCard {
         id: headerMenu
         objectName: "stackHeaderMenu"
+        z: 130
+        hostPopupItem: keyScope
+        onClosed: {
+            var dismissedOutside = !closedByAction && !closedByEscape && !stackPopover._closingSubmenuInternally
+            if (dismissedOutside && stackPopover.visible)
+                stackPopover.close()
+            else if (stackPopover.visible && !stackPopover.renaming)
+                keyScope.forceActiveFocus()
+        }
         onMenuItemTriggered: function(actionId) {
             if (!stackPopover.tabManager || stackPopover.stackId.length === 0)
                 return
@@ -682,7 +711,16 @@ Popup {
     PopoverCard {
         id: rowContextMenu
         objectName: "stackRowContextMenu"
+        z: 130
+        hostPopupItem: keyScope
         property int targetTabId: -1
+        onClosed: {
+            var dismissedOutside = !closedByAction && !closedByEscape && !stackPopover._closingSubmenuInternally
+            if (dismissedOutside && stackPopover.visible)
+                stackPopover.close()
+            else if (stackPopover.visible && !stackPopover.renaming)
+                keyScope.forceActiveFocus()
+        }
         onMenuItemTriggered: function(actionId) {
             if (!stackPopover.tabManager || targetTabId < 0)
                 return

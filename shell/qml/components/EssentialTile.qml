@@ -18,6 +18,7 @@ Item {
     property var favicons: []
     property string activeFavicon: ""
     property bool isActive: false
+    property bool hasLoadedMember: false
     property string paletteMode: "none"
     property color fillA: Theme.withA(Theme.workspaceAccent, 0.20)
     property color fillB: fillA
@@ -45,9 +46,11 @@ Item {
     signal dragEnded(real globalX, real globalY)
 
     // S1: active stack; S2: inactive stack; S3: popover open (§3.1)
+    // Loaded stacks keep showing the front/last-active tab's favicon + small stack corner badge even when inactive;
+    // only stacks with ALL members unloaded show the multi-icon cluster.
     readonly property string stackVisualState: !isStack ? "plain" : (stackOpen ? "S3" : (isActive ? "S1" : "S2"))
-    readonly property bool showSideBySideFavicons: isStack && (stackVisualState === "S2" || stackVisualState === "S3")
-    readonly property bool showStackBadge: isStack && stackVisualState === "S1"
+    readonly property bool showSideBySideFavicons: isStack && !hasLoadedMember
+    readonly property bool showStackBadge: isStack && hasLoadedMember
     readonly property bool isHovered: tileHover.hovered || badgeMouse.containsMouse
 
     activeFocusOnTab: true

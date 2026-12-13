@@ -26,6 +26,7 @@ struct EssentialSlotRow {
     QStringList favicons;
     QString activeFavicon;
     bool isActive { false };
+    bool hasLoadedMember { false };
     QString paletteMode { QStringLiteral("none") };
     QColor fillA;
     QColor fillB;
@@ -62,6 +63,7 @@ public:
         FaviconsRole,
         ActiveFaviconRole,
         IsActiveRole,
+        HasLoadedMemberRole,
         PaletteModeRole,
         FillARole,
         FillBRole,

@@ -1230,6 +1230,12 @@ void test_hover_overlay_and_qml_policy()
                             int const e1 = tabMgr->createTab(QStringLiteral("https://mail.google.com"), false);
                             int const e2 = tabMgr->createTab(QStringLiteral("https://nullbee.com"), false);
                             int const e3 = tabMgr->createTab(QStringLiteral("https://github.com"), false);
+                            QString const e1Fav = QStringLiteral("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='%23ff5555'/></svg>");
+                            QString const e2Fav = QStringLiteral("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='%2350fa7b'/></svg>");
+                            QString const e3Fav = QStringLiteral("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='16' height='16'><rect width='16' height='16' fill='%238be9fd'/></svg>");
+                            tabMgr->setTabFaviconForTesting(e1, e1Fav);
+                            tabMgr->setTabFaviconForTesting(e2, e2Fav);
+                            tabMgr->setTabFaviconForTesting(e3, e3Fav);
                             tabMgr->setTabEssential(e1, true);
                             tabMgr->setTabEssential(e2, true);
                             tabMgr->setTabEssential(e3, true);
@@ -1239,21 +1245,56 @@ void test_hover_overlay_and_qml_policy()
 
                             QString const essStackId = tabMgr->stackTabs(e1, e2);
                             tabMgr->stackTabs(e1, e3);
+                            // Activate e2 as front tab, then switch back to Today so stack is inactive (S2) with loaded members
+                            int const todayAnchor = tabMgr->createTab(QStringLiteral("https://example.com/today-anchor"), true);
+                            tabMgr->activateTab(e2);
+                            tabMgr->activateTab(todayAnchor);
                             QCoreApplication::processEvents();
                             QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
                             QVariant tileVar;
                             QMetaObject::invokeMethod(essentialsGrid, "tileAt", Q_RETURN_ARG(QVariant, tileVar), Q_ARG(QVariant, 0));
                             auto* tile0 = qobject_cast<QQuickItem*>(tileVar.value<QObject*>());
                             check(tile0 != nullptr && tile0->property("isStack").toBool()
-                                    && tile0->property("stackVisualState").toString() == QStringLiteral("S2"),
-                                "Stacked Essential tile starts in S2 (inactive stack) showing side-by-side favicons");
+                                    && tile0->property("stackVisualState").toString() == QStringLiteral("S2")
+                                    && tile0->property("hasLoadedMember").toBool()
+                                    && !tile0->property("showSideBySideFavicons").toBool()
+                                    && tile0->property("showStackBadge").toBool()
+                                    && tile0->property("activeFavicon").toString() == e2Fav,
+                                "RAV-33 Fix 4: inactive stacked Essential tile with loaded member keeps front activeFavicon + stack badge (not cluster)");
 
-                            // S2 -> S1 on stack activation
+                            // Unload ALL members in the stack -> flips to multi-icon cluster (showSideBySideFavicons=true, showStackBadge=false)
+                            tabMgr->unloadTab(e1);
+                            tabMgr->unloadTab(e2);
+                            tabMgr->unloadTab(e3);
+                            QCoreApplication::processEvents();
+                            check(tile0 != nullptr
+                                    && !tile0->property("hasLoadedMember").toBool()
+                                    && tile0->property("showSideBySideFavicons").toBool()
+                                    && !tile0->property("showStackBadge").toBool(),
+                                "RAV-33 Fix 4: inactive stacked Essential tile with ALL members unloaded shows multi-icon cluster");
+
+                            // S2 -> S1 on stack activation (wakes MRU e2 -> single front icon + stack badge + active glow)
                             tabMgr->activateStack(essStackId);
                             QCoreApplication::processEvents();
                             check(tile0 != nullptr && tile0->property("stackVisualState").toString() == QStringLiteral("S1")
-                                    && tile0->property("showStackBadge").toBool(),
-                                "Activating Stacked Essential transitions S2 -> S1 and reveals stack badge");
+                                    && tile0->property("hasLoadedMember").toBool()
+                                    && tile0->property("showStackBadge").toBool()
+                                    && !tile0->property("showSideBySideFavicons").toBool()
+                                    && tile0->property("activeFavicon").toString() == e2Fav,
+                                "Activating Stacked Essential transitions S2 -> S1 and reveals stack badge with MRU favicon");
+
+                            // Switch back to Today tab -> e2 remains loaded so tile keeps e2's favicon + stack badge!
+                            tabMgr->activateTab(todayAnchor);
+                            QCoreApplication::processEvents();
+                            check(tile0 != nullptr && !tile0->property("isActive").toBool()
+                                    && tile0->property("hasLoadedMember").toBool()
+                                    && !tile0->property("showSideBySideFavicons").toBool()
+                                    && tile0->property("showStackBadge").toBool()
+                                    && tile0->property("activeFavicon").toString() == e2Fav,
+                                "RAV-33 Fix 4: clicking away from loaded stack keeps front tab icon + corner badge");
+                            tabMgr->activateStack(essStackId);
+                            tabMgr->closeTab(todayAnchor);
+                            QCoreApplication::processEvents();
 
                             // S1 -> S3 on opening StackPopover; verify hasOpenOverlay == true and clamping
                             QMetaObject::invokeMethod(
@@ -1268,6 +1309,162 @@ void test_hover_overlay_and_qml_policy()
                                     && tile0->property("stackVisualState").toString() == QStringLiteral("S3")
                                     && sidebarItem->property("hasOpenOverlay").toBool(),
                                 "Opening StackPopover transitions tile to S3 and keeps sidebar.hasOpenOverlay == true");
+
+                            // RAV-33 Fix 3: StackPopover headerMenu & rowContextMenu stay ABOVE stackPopover (z > stackPopover.z),
+                            // Rename works without prematurely dismissing stackPopover, Esc/outside-click behave cleanly,
+                            // and closing stackPopover immediately closes both submenus!
+                            {
+                                auto* headerMenu = root->findChild<QObject*>(QStringLiteral("stackHeaderMenu"));
+                                auto* rowContextMenu = root->findChild<QObject*>(QStringLiteral("stackRowContextMenu"));
+                                auto* headerMenuBtn = root->findChild<QQuickItem*>(QStringLiteral("stackHeaderMenuButton"));
+                                check(headerMenu != nullptr && rowContextMenu != nullptr && headerMenuBtn != nullptr,
+                                    "RAV-33 Fix 3: StackPopover exposes stackHeaderMenu, stackRowContextMenu, and stackHeaderMenuButton");
+                                if (headerMenu && rowContextMenu && headerMenuBtn) {
+                                    qreal const popZ = stackPopover->property("z").toReal();
+                                    check(headerMenu->property("z").toReal() > popZ
+                                            && rowContextMenu->property("z").toReal() > popZ,
+                                        "RAV-33 Fix 3: headerMenu.z and rowContextMenu.z are strictly above stackPopover.z");
+
+                                    // Click "..." button to open headerMenu
+                                    QPointF const btnScene = headerMenuBtn->mapToScene(
+                                        QPointF(headerMenuBtn->width() * 0.5, headerMenuBtn->height() * 0.5));
+                                    QPointF const btnGlobal = rootWindow->mapToGlobal(btnScene);
+                                    QMouseEvent btnPress(QEvent::MouseButtonPress, btnScene, btnGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                    QMouseEvent btnRel(QEvent::MouseButtonRelease, btnScene, btnGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &btnPress);
+                                    QCoreApplication::sendEvent(rootWindow, &btnRel);
+                                    QCoreApplication::processEvents();
+                                    check(headerMenu->property("visible").toBool()
+                                            && headerMenu->property("z").toReal() > stackPopover->property("z").toReal(),
+                                        "RAV-33 Fix 3: clicking overflow opens headerMenu above stackPopover");
+
+                                    // Clicking "Rename" inside headerMenu must NOT close stackPopover before startRename() runs!
+                                    QVariant renameRowVar;
+                                    QMetaObject::invokeMethod(
+                                        headerMenu,
+                                        "findRowById",
+                                        Q_RETURN_ARG(QVariant, renameRowVar),
+                                        Q_ARG(QVariant, QStringLiteral("rename")));
+                                    auto* renameRow = qobject_cast<QQuickItem*>(renameRowVar.value<QObject*>());
+                                    check(renameRow != nullptr, "RAV-33 Fix 3: headerMenu exposes Rename row");
+                                    if (renameRow) {
+                                        QPointF const rScene = renameRow->mapToScene(
+                                            QPointF(renameRow->width() * 0.5, renameRow->height() * 0.5));
+                                        QPointF const rGlobal = rootWindow->mapToGlobal(rScene);
+                                        QMouseEvent rPress(QEvent::MouseButtonPress, rScene, rGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                        QMouseEvent rRel(QEvent::MouseButtonRelease, rScene, rGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                        QCoreApplication::sendEvent(rootWindow, &rPress);
+                                        QCoreApplication::sendEvent(rootWindow, &rRel);
+                                        QCoreApplication::processEvents();
+                                        check(wait_until([&]() {
+                                                  return !headerMenu->property("visible").toBool()
+                                                      && stackPopover->property("visible").toBool()
+                                                      && stackPopover->property("renaming").toBool();
+                                              }),
+                                            "RAV-33 Fix 3: clicking Rename in headerMenu closes menu and starts rename without dismissing stackPopover");
+                                        QMetaObject::invokeMethod(stackPopover, "cancelRename");
+                                        QCoreApplication::processEvents();
+                                    }
+
+                                    // Re-open headerMenu and verify Esc closes headerMenu while keeping stackPopover open
+                                    QCoreApplication::sendEvent(rootWindow, &btnPress);
+                                    QCoreApplication::sendEvent(rootWindow, &btnRel);
+                                    QCoreApplication::processEvents();
+                                    check(headerMenu->property("visible").toBool(),
+                                        "RAV-33 Fix 3: headerMenu reopens for Escape check");
+                                    QKeyEvent escPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                                    QKeyEvent escRel(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &escPress);
+                                    QCoreApplication::sendEvent(rootWindow, &escRel);
+                                    check(wait_until([&]() {
+                                              return !headerMenu->property("visible").toBool()
+                                                  && stackPopover->property("visible").toBool();
+                                          }),
+                                        "RAV-33 Fix 3: Escape closes headerMenu cleanly while keeping stackPopover open");
+
+                                    // Re-open headerMenu and verify clicking outside BOTH closes BOTH!
+                                    QCoreApplication::sendEvent(rootWindow, &btnPress);
+                                    QCoreApplication::sendEvent(rootWindow, &btnRel);
+                                    QCoreApplication::processEvents();
+                                    check(headerMenu->property("visible").toBool(),
+                                        "RAV-33 Fix 3: headerMenu reopens for outside-click check");
+                                    QPointF const farScene(rootWindow->width() - 24.0, rootWindow->height() - 24.0);
+                                    QPointF const farGlobal = rootWindow->mapToGlobal(farScene);
+                                    QMouseEvent outPress(QEvent::MouseButtonPress, farScene, farGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                    QMouseEvent outRel(QEvent::MouseButtonRelease, farScene, farGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                    QCoreApplication::sendEvent(rootWindow, &outPress);
+                                    QCoreApplication::sendEvent(rootWindow, &outRel);
+                                    check(wait_until([&]() {
+                                              return !headerMenu->property("visible").toBool()
+                                                  && !stackPopover->property("visible").toBool();
+                                          }),
+                                        "RAV-33 Fix 3: clicking outside both headerMenu and stackPopover closes both cleanly");
+
+                                    // Re-open stackPopover + headerMenu, then close stackPopover -> headerMenu must close immediately!
+                                    QMetaObject::invokeMethod(
+                                        stackPopover,
+                                        "openForStack",
+                                        Q_ARG(QVariant, essStackId),
+                                        Q_ARG(QVariant, QStringLiteral("Mail")),
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                        Q_ARG(QVariant, false));
+                                    QCoreApplication::processEvents();
+                                    QMetaObject::invokeMethod(
+                                        headerMenu,
+                                        "openAt",
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(headerMenuBtn))),
+                                        Q_ARG(QVariant, 0.0),
+                                        Q_ARG(QVariant, 24.0));
+                                    QCoreApplication::processEvents();
+                                    check(headerMenu->property("visible").toBool(),
+                                        "RAV-33 Fix 3: headerMenu opened programmatically for cascade-close check");
+                                    QMetaObject::invokeMethod(stackPopover, "close");
+                                    check(wait_until([&]() {
+                                              return !stackPopover->property("visible").toBool()
+                                                  && !headerMenu->property("visible").toBool();
+                                          }),
+                                        "RAV-33 Fix 3: closing stackPopover immediately closes headerMenu");
+
+                                    // Re-open stackPopover + rowContextMenu, then close stackPopover -> rowContextMenu must close immediately!
+                                    QMetaObject::invokeMethod(
+                                        stackPopover,
+                                        "openForStack",
+                                        Q_ARG(QVariant, essStackId),
+                                        Q_ARG(QVariant, QStringLiteral("Mail")),
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                        Q_ARG(QVariant, false));
+                                    QCoreApplication::processEvents();
+                                    QVariantList rowItems;
+                                    rowItems.append(QVariantMap { { QStringLiteral("id"), QStringLiteral("open") }, { QStringLiteral("label"), QStringLiteral("Open") } });
+                                    rowContextMenu->setProperty("menuItems", rowItems);
+                                    QMetaObject::invokeMethod(
+                                        rowContextMenu,
+                                        "openAt",
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(headerMenuBtn))),
+                                        Q_ARG(QVariant, 0.0),
+                                        Q_ARG(QVariant, 24.0));
+                                    QCoreApplication::processEvents();
+                                    check(rowContextMenu->property("visible").toBool()
+                                            && rowContextMenu->property("z").toReal() > stackPopover->property("z").toReal(),
+                                        "RAV-33 Fix 3: rowContextMenu opens above stackPopover");
+                                    QMetaObject::invokeMethod(stackPopover, "close");
+                                    check(wait_until([&]() {
+                                              return !stackPopover->property("visible").toBool()
+                                                  && !rowContextMenu->property("visible").toBool();
+                                          }),
+                                        "RAV-33 Fix 3: closing stackPopover immediately closes rowContextMenu");
+
+                                    // Re-open stackPopover so the subsequent M1 drag-out test starts from open S3 state
+                                    QMetaObject::invokeMethod(
+                                        stackPopover,
+                                        "openForStack",
+                                        Q_ARG(QVariant, essStackId),
+                                        Q_ARG(QVariant, QStringLiteral("Mail")),
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                        Q_ARG(QVariant, false));
+                                    QCoreApplication::processEvents();
+                                }
+                            }
 
                             // Verify StackPopover rename + Polish 2 S3 click-to-close guard + M1 drag-out regression
                             tabMgr->renameStack(essStackId, QStringLiteral("Work Mail"));
@@ -5040,6 +5237,162 @@ void test_hover_overlay_and_qml_policy()
                         "RAV-31 standalone: closing revealed Main.qml tears down Peek cleanly with 0 QML warnings");
                 }
             }
+        }
+        // 7. RAV-33 Fix 1 & Fix 2 regressions:
+        //    - SettingsDropdown first-click height is exact immediately on click #1 and reacts to dynamic model updates.
+        //    - SettingsPage vertical scrollbar stays hidden (visible=false, opacity=0) when hovered on a non-scrollable pane,
+        //      and appears cleanly inset when contentHeight > height.
+        {
+            qsizetype const warningsBeforeSettingsUi = warnings.size();
+            QQmlComponent ddHostComp(&engine);
+            ddHostComp.setData(
+                "import QtQuick\n"
+                "import QtQuick.Controls\n"
+                "import Ravel.Shell\n"
+                "Window {\n"
+                "    id: testWin\n"
+                "    width: 640\n"
+                "    height: 480\n"
+                "    visible: true\n"
+                "    Item {\n"
+                "        id: clampHost\n"
+                "        objectName: 'clampHost'\n"
+                "        anchors.fill: parent\n"
+                "        SettingsDropdown {\n"
+                "            id: freshDropdown\n"
+                "            objectName: 'freshDropdown'\n"
+                "            x: 40\n"
+                "            y: 40\n"
+                "            clampContainer: clampHost\n"
+                "            currentValue: 'opt2'\n"
+                "            footerActionLabel: 'Custom command…'\n"
+                "            model: [\n"
+                "                { value: 'opt1', label: 'Option 1' },\n"
+                "                { value: 'opt2', label: 'Option 2', detail: '/usr/bin/browser' },\n"
+                "                { value: 'opt3', label: 'Option 3' },\n"
+                "                { value: 'opt4', label: 'Option 4', detail: '/usr/bin/other' },\n"
+                "                { value: 'opt5', label: 'Option 5' },\n"
+                "                { value: 'opt6', label: 'Option 6' }\n"
+                "            ]\n"
+                "        }\n"
+                "    }\n"
+                "}\n",
+                QUrl(QStringLiteral("qrc:/test_settings_dropdown.qml")));
+
+            QScopedPointer<QObject> ddWinObj(ddHostComp.create());
+            check(!ddWinObj.isNull(), "RAV-33 Fix 1: standalone SettingsDropdown test window instantiates cleanly");
+            if (!ddWinObj.isNull()) {
+                auto* ddWin = qobject_cast<QQuickWindow*>(ddWinObj.data());
+                auto* freshDd = ddWinObj->findChild<QQuickItem*>(QStringLiteral("freshDropdown"));
+                auto* ddPopup = ddWinObj->findChild<QObject*>(QStringLiteral("freshDropdown_popup"));
+                check(ddWin != nullptr && freshDd != nullptr && ddPopup != nullptr,
+                    "RAV-33 Fix 1: exposes freshDropdown and its popup before first open");
+                if (ddWin && freshDd && ddPopup) {
+                    QCoreApplication::processEvents();
+                    // Very first click on brand-new SettingsDropdown (never opened/laid out before!)
+                    QPointF const ddCenter = freshDd->mapToScene(QPointF(freshDd->width() * 0.5, freshDd->height() * 0.5));
+                    QPointF const ddGlobal = ddWin->mapToGlobal(ddCenter);
+                    QMouseEvent ddPress(QEvent::MouseButtonPress, ddCenter, ddGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent ddRel(QEvent::MouseButtonRelease, ddCenter, ddGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(ddWin, &ddPress);
+                    QCoreApplication::sendEvent(ddWin, &ddRel);
+                    QCoreApplication::processEvents();
+
+                    // 4 plain rows (4*30=120) + 2 detail rows (2*44=88) + footer (1+30=31) + 7 gaps (7*2=14) + pad (12) = 265 px
+                    qreal const firstOpenH = ddPopup->property("height").toReal();
+                    check(ddPopup->property("visible").toBool() && firstOpenH >= 240.0,
+                        "RAV-33 Fix 1: brand-new SettingsDropdown sizes menuPopup for ALL rows on very first click (not 44px)");
+
+                    // Dynamic model update while open (e.g. Fallback browser discovery finishing): height grows & stays clamped!
+                    freshDd->setY(360.0);
+                    QVariantList expandedModel = freshDd->property("model").toList();
+                    expandedModel.append(QVariantMap {
+                        { QStringLiteral("value"), QStringLiteral("opt7") },
+                        { QStringLiteral("label"), QStringLiteral("Option 7") },
+                        { QStringLiteral("detail"), QStringLiteral("/usr/bin/extra-browser") },
+                    });
+                    expandedModel.append(QVariantMap {
+                        { QStringLiteral("value"), QStringLiteral("opt8") },
+                        { QStringLiteral("label"), QStringLiteral("Option 8") },
+                        { QStringLiteral("detail"), QStringLiteral("/usr/bin/extra-browser-2") },
+                    });
+                    freshDd->setProperty("model", expandedModel);
+                    QCoreApplication::processEvents();
+                    qreal const expandedH = ddPopup->property("height").toReal();
+                    qreal const clampedY = ddPopup->property("y").toReal();
+                    check(expandedH > firstOpenH
+                            && clampedY >= 6.0
+                            && clampedY + expandedH <= ddWin->height() - 6.0 + 0.5,
+                        "RAV-33 Fix 1: dynamic model growth while open updates menuPopup.height and re-clamps menuPopup.y within host bounds");
+
+                    QMetaObject::invokeMethod(ddPopup, "close");
+                    ddWin->close();
+                    QCoreApplication::processEvents();
+                }
+            }
+
+            // Fix 2: SettingsPage vertical scrollbar hidden when hovered on non-scrollable pane, visible when scrollable
+            QQmlComponent spHostComp(&engine);
+            spHostComp.setData(
+                "import QtQuick\n"
+                "import Ravel.Shell\n"
+                "Window {\n"
+                "    id: spWin\n"
+                "    width: 960\n"
+                "    height: 1100\n"
+                "    visible: true\n"
+                "    SettingsPage {\n"
+                "        id: sp\n"
+                "        objectName: 'testSettingsPage'\n"
+                "        anchors.fill: parent\n"
+                "        section: 'media'\n"
+                "        hostMode: 'tab'\n"
+                "    }\n"
+                "}\n",
+                QUrl(QStringLiteral("qrc:/test_settings_scrollbar.qml")));
+
+            QScopedPointer<QObject> spWinObj(spHostComp.create());
+            check(!spWinObj.isNull(), "RAV-33 Fix 2: standalone SettingsPage test window instantiates cleanly");
+            if (!spWinObj.isNull()) {
+                auto* spWin = qobject_cast<QQuickWindow*>(spWinObj.data());
+                auto* flick = spWinObj->findChild<QQuickItem*>(QStringLiteral("settingsContentFlickable"));
+                auto* vScroll = spWinObj->findChild<QQuickItem*>(QStringLiteral("settingsVerticalScrollBar"));
+                check(spWin != nullptr && flick != nullptr && vScroll != nullptr,
+                    "RAV-33 Fix 2: SettingsPage exposes settingsContentFlickable and settingsVerticalScrollBar");
+                if (spWin && flick && vScroll) {
+                    QCoreApplication::processEvents();
+                    check(flick->property("contentHeight").toReal() <= flick->height(),
+                        "RAV-33 Fix 2: tall Media Settings pane does not require scrolling (contentHeight <= height)");
+
+                    // Hover right over the non-scrollable Settings pane
+                    QPointF const hoverPt = flick->mapToScene(QPointF(flick->width() * 0.5, flick->height() * 0.5));
+                    QHoverEvent hoverEv(QEvent::HoverMove, hoverPt, hoverPt, QPointF(0, 0));
+                    QCoreApplication::sendEvent(spWin, &hoverEv);
+                    QCoreApplication::processEvents();
+
+                    check(!vScroll->isVisible() && vScroll->property("opacity").toReal() <= 0.001,
+                        "RAV-33 Fix 2: vertical scrollbar stays hidden (visible=false, opacity=0) when hovered on non-scrollable Settings pane");
+
+                    // Shrink window height so contentHeight > height -> scrollbar becomes visible and cleanly inset!
+                    spWin->resize(960, 220);
+                    QCoreApplication::processEvents();
+                    check(wait_until([&]() {
+                              return flick->property("contentHeight").toReal() > flick->height() + 1.0
+                                  && vScroll->isVisible();
+                          }),
+                        "RAV-33 Fix 2: vertical scrollbar becomes visible when contentHeight > height");
+                    check(vScroll->x() <= flick->width() - vScroll->width() - 2.0
+                            && vScroll->property("topPadding").toReal() >= 6.0
+                            && vScroll->property("bottomPadding").toReal() >= 6.0,
+                        "RAV-33 Fix 2: visible vertical scrollbar is inset from right edge and padded inside rounded corners");
+
+                    spWin->close();
+                    QCoreApplication::processEvents();
+                }
+            }
+
+            check(warnings.size() == warningsBeforeSettingsUi,
+                "RAV-33 Fix 1 & Fix 2: SettingsDropdown and SettingsPage regression tests emit 0 QML warnings");
         }
     }
 

@@ -43,9 +43,7 @@ Item {
     width: parent ? Math.min(parent.width, implicitWidth) : implicitWidth
     height: Theme.settingsDropdownH
 
-    function openMenu() {
-        if (!dropdown.enabled || loadingText.length > 0)
-            return
+    function resolveHost() {
         var host = dropdown.clampContainer
         if (!host) {
             var cur = dropdown.parent
@@ -59,16 +57,45 @@ Item {
             if (!host)
                 host = Overlay.overlay || cur
         }
+        return host
+    }
+
+    function estimatedContentHeight() {
+        var rows = dropdown.model
+        var count = (rows && rows.length) ? rows.length : 0
+        var hasFooter = dropdown.footerActionLabel.length > 0
+        var spacing = 2
+        var colH = 0
+        var visibleItems = 0
+        for (var i = 0; i < count; ++i) {
+            var entry = rows[i]
+            var hasDetail = entry && entry.detail && String(entry.detail).length > 0
+            colH += hasDetail ? 44 : 30
+            visibleItems += 1
+        }
+        if (hasFooter) {
+            colH += 1 + 30
+            visibleItems += 2
+        }
+        if (visibleItems > 1)
+            colH += (visibleItems - 1) * spacing
+        var pad = menuPopup.topPadding + menuPopup.bottomPadding + 4
+        return colH + pad
+    }
+
+    function updatePopupGeometry(host, preferMeasured) {
         if (!host)
             return
-
-        menuPopup.parent = host
         var mapped = dropdown.mapToItem(host, 0, 0)
         var margin = 6
         var maxAllowedW = Math.max(120, host.width - 2 * margin)
         var desiredW = Math.min(maxAllowedW, Math.max(dropdown.width, 210))
         var maxAllowedH = Math.max(80, host.height - 2 * margin)
-        var contentH = menuColumn.implicitHeight + 12
+        var pad = menuPopup.topPadding + menuPopup.bottomPadding + 4
+        var estimatedH = estimatedContentHeight()
+        var contentH = (preferMeasured && menuColumn.implicitHeight > 0)
+            ? Math.max(estimatedH, menuColumn.implicitHeight + pad)
+            : estimatedH
         var desiredH = Math.min(maxAllowedH, Math.max(44, contentH))
 
         var px = Math.max(margin, Math.min(mapped.x, host.width - desiredW - margin))
@@ -82,7 +109,28 @@ Item {
         menuPopup.height = Math.round(desiredH)
         menuPopup.x = Math.round(px)
         menuPopup.y = Math.round(py)
+    }
+
+    function openMenu() {
+        if (!dropdown.enabled || loadingText.length > 0)
+            return
+        var host = resolveHost()
+        if (!host)
+            return
+
+        menuPopup.parent = host
+        updatePopupGeometry(host, false)
         menuPopup.open()
+    }
+
+    onModelChanged: {
+        if (menuPopup.visible && menuPopup.parent)
+            updatePopupGeometry(menuPopup.parent, false)
+    }
+
+    onFooterActionLabelChanged: {
+        if (menuPopup.visible && menuPopup.parent)
+            updatePopupGeometry(menuPopup.parent, false)
     }
 
     Rectangle {
@@ -148,6 +196,7 @@ Item {
 
     Popup {
         id: menuPopup
+        objectName: dropdown.objectName.length > 0 ? (dropdown.objectName + "_popup") : "settingsDropdownPopup"
         popupType: Popup.Item
         modal: false
         focus: true
@@ -174,6 +223,11 @@ Item {
                 id: menuColumn
                 width: parent.width
                 spacing: 2
+
+                onImplicitHeightChanged: {
+                    if (menuPopup.visible && menuPopup.parent)
+                        dropdown.updatePopupGeometry(menuPopup.parent, true)
+                }
 
                 Repeater {
                     model: dropdown.model

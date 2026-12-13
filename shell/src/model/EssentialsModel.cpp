@@ -52,6 +52,8 @@ QVariant EssentialsModel::data(QModelIndex const& index, int role) const
         return slot.activeFavicon;
     case IsActiveRole:
         return slot.isActive;
+    case HasLoadedMemberRole:
+        return slot.hasLoadedMember;
     case PaletteModeRole:
         return slot.paletteMode;
     case FillARole:
@@ -91,6 +93,7 @@ QHash<int, QByteArray> EssentialsModel::roleNames() const
         { FaviconsRole, QByteArrayLiteral("favicons") },
         { ActiveFaviconRole, QByteArrayLiteral("activeFavicon") },
         { IsActiveRole, QByteArrayLiteral("isActive") },
+        { HasLoadedMemberRole, QByteArrayLiteral("hasLoadedMember") },
         { PaletteModeRole, QByteArrayLiteral("paletteMode") },
         { FillARole, QByteArrayLiteral("fillA") },
         { FillBRole, QByteArrayLiteral("fillB") },
@@ -256,6 +259,7 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
             row.favicons = QStringList { tab->faviconSource };
             row.activeFavicon = tab->faviconSource;
             row.isActive = tab->isActive;
+            row.hasLoadedMember = tab->isLoaded && !tab->explicitlyUnloaded;
             row.paletteMode = palette.modeString();
             row.fillA = palette.fillA;
             row.fillB = palette.fillB;
@@ -273,10 +277,13 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
             if (!stack || !stack->isEssential || stack->memberTabIds.isEmpty())
                 continue;
 
-            TabEntry const* repTab = nullptr;
+            TabEntry const* firstTab = nullptr;
+            TabEntry const* mruTab = nullptr;
             TabEntry const* activeTab = nullptr;
+            TabEntry const* bestLoadedTab = nullptr;
             QStringList favicons;
             int validMembers = 0;
+            bool hasLoadedMember = false;
 
             for (int memberId : stack->memberTabIds) {
                 auto const* member = m_tabManager->tabById(memberId);
@@ -284,17 +291,36 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
                     continue;
                 ++validMembers;
                 favicons.append(member->faviconSource);
-                if (!repTab)
-                    repTab = member;
+                if (!firstTab)
+                    firstTab = member;
                 if (member->id == stack->mruTabId)
-                    repTab = member;
+                    mruTab = member;
                 if (member->isActive)
                     activeTab = member;
+                if (member->isLoaded && !member->explicitlyUnloaded) {
+                    hasLoadedMember = true;
+                    if (!bestLoadedTab
+                        || member->lastActivatedMs > bestLoadedTab->lastActivatedMs
+                        || (member->lastActivatedMs == bestLoadedTab->lastActivatedMs
+                            && member->lastActiveMs > bestLoadedTab->lastActiveMs)) {
+                        bestLoadedTab = member;
+                    }
+                }
             }
-            if (!repTab || validMembers == 0)
+            if (!firstTab || validMembers == 0)
                 continue;
+
+            TabEntry const* repTab = nullptr;
             if (activeTab)
                 repTab = activeTab;
+            else if (mruTab && mruTab->isLoaded && !mruTab->explicitlyUnloaded)
+                repTab = mruTab;
+            else if (bestLoadedTab)
+                repTab = bestLoadedTab;
+            else if (mruTab)
+                repTab = mruTab;
+            else
+                repTab = firstTab;
 
             auto const palette = resolvePalette(repTab->url, repTab->faviconSource, repTab->themeColor);
 
@@ -310,6 +336,7 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
             row.favicons = favicons;
             row.activeFavicon = repTab->faviconSource;
             row.isActive = (activeTab != nullptr);
+            row.hasLoadedMember = hasLoadedMember;
             row.paletteMode = palette.modeString();
             row.fillA = palette.fillA;
             row.fillB = palette.fillB;
@@ -350,6 +377,8 @@ QList<int> EssentialsModel::changedRolesBetween(EssentialSlotRow const& a, Essen
         roles.append(ActiveFaviconRole);
     if (a.isActive != b.isActive)
         roles.append(IsActiveRole);
+    if (a.hasLoadedMember != b.hasLoadedMember)
+        roles.append(HasLoadedMemberRole);
     if (a.paletteMode != b.paletteMode)
         roles.append(PaletteModeRole);
     if (a.fillA != b.fillA)

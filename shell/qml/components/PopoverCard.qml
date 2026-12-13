@@ -13,6 +13,11 @@ Popup {
     property int cardMaxWidth: 248
     property Item backdropSourceItem: null
     property Item _resolvedBackdropSource: null
+    property Item hostPopupItem: null
+    property bool closedByAction: false
+    property bool closedByEscape: false
+    property real _backdropOffsetX: 0
+    property real _backdropOffsetY: 0
     property string activeSubmenuId: ""
     property var _pendingSubmenuData: null
     property Item _pendingSubmenuRow: null
@@ -30,7 +35,9 @@ Popup {
     padding: 4
     margins: 6
     clip: false
-    closePolicy: submenuPopup.visible ? Popup.CloseOnEscape : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+    closePolicy: submenuPopup.visible
+        ? Popup.CloseOnEscape
+        : (hostPopupItem ? (Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent) : (Popup.CloseOnEscape | Popup.CloseOnPressOutside))
 
     z: 100
 
@@ -77,27 +84,27 @@ Popup {
             submenuPopup.close()
         }
         activeSubmenuId = ""
+        card.closedByAction = false
+        card.closedByEscape = false
 
         var anchorWin = anchorItem.Window ? anchorItem.Window.window : null
         card._resolvedBackdropSource = card.backdropSourceItem
             ? card.backdropSourceItem
             : (anchorWin && anchorWin.popoverBackdropSource ? anchorWin.popoverBackdropSource : null)
 
-        var targetParent = Overlay.overlay
-        if (!targetParent) {
+        var overlayParent = Overlay.overlay
+        if (!overlayParent) {
             var cur = anchorItem
             while (cur && cur.parent)
                 cur = cur.parent
-            targetParent = cur
+            overlayParent = cur
         }
-        if (targetParent)
-            card.parent = targetParent
-        else
-            targetParent = card.parent
-        if (!targetParent)
+        if (!overlayParent)
+            overlayParent = card.parent
+        if (!overlayParent)
             return
 
-        var mapped = anchorItem.mapToItem(targetParent, localX, localY)
+        var mapped = anchorItem.mapToItem(overlayParent, localX, localY)
         var margin = card.margins
         var itemsH = 0
         if (card.menuItems && card.menuItems.length > 0) {
@@ -108,18 +115,32 @@ Popup {
                 itemsH += m.separator ? 9 : (m.header ? 22 : (m.swatches ? 30 : 28))
             }
         }
-        var maxAllowedH = Math.max(40, targetParent.height - 2 * margin)
+        var maxAllowedH = Math.max(40, overlayParent.height - 2 * margin)
         var naturalW = Math.max(menuColumn.implicitWidth + card.leftPadding + card.rightPadding, card.cardMinWidth)
         var naturalH = Math.max(Math.max(menuColumn.implicitHeight, itemsH) + card.topPadding + card.bottomPadding, 40)
-        var cardW = Math.min(naturalW, Math.max(card.cardMinWidth, targetParent.width - 2 * margin))
+        var cardW = Math.min(naturalW, Math.max(card.cardMinWidth, overlayParent.width - 2 * margin))
         var cardH = Math.min(naturalH, maxAllowedH)
-        var maxX = Math.max(margin, targetParent.width - cardW - margin)
-        var maxY = Math.max(margin, targetParent.height - cardH - margin)
+        var maxX = Math.max(margin, overlayParent.width - cardW - margin)
+        var maxY = Math.max(margin, overlayParent.height - cardH - margin)
+
+        var clampedX = Math.round(Math.max(margin, Math.min(mapped.x, maxX)))
+        var clampedY = Math.round(Math.max(margin, Math.min(mapped.y, maxY)))
+        card._backdropOffsetX = clampedX
+        card._backdropOffsetY = clampedY
+
+        if (card.hostPopupItem) {
+            card.parent = card.hostPopupItem
+            var hostOrigin = card.hostPopupItem.mapToItem(overlayParent, 0, 0)
+            card.x = Math.round(clampedX - hostOrigin.x)
+            card.y = Math.round(clampedY - hostOrigin.y)
+        } else {
+            card.parent = overlayParent
+            card.x = clampedX
+            card.y = clampedY
+        }
 
         card.width = Math.round(cardW)
         card.height = Math.round(cardH)
-        card.x = Math.round(Math.max(margin, Math.min(mapped.x, maxX)))
-        card.y = Math.round(Math.max(margin, Math.min(mapped.y, maxY)))
         card.open()
         menuColumn.forceLayout()
     }
@@ -289,8 +310,8 @@ Popup {
                     ? card._resolvedBackdropSource
                     : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
             active: card.visible && card.opacity > 0.01
-            sourceOffsetX: card.x
-            sourceOffsetY: card.y
+            sourceOffsetX: card.hostPopupItem ? card._backdropOffsetX : card.x
+            sourceOffsetY: card.hostPopupItem ? card._backdropOffsetY : card.y
             radius: Theme.radiusControl
             borderWidth: Theme.borderWidth
         }
@@ -298,12 +319,25 @@ Popup {
 
     contentItem: Flickable {
         id: menuScroll
+        focus: true
         implicitWidth: menuColumn.implicitWidth
         implicitHeight: menuColumn.implicitHeight
         clip: true
         contentWidth: width
         contentHeight: menuColumn.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
+
+        Keys.onEscapePressed: function(event) {
+            if (submenuPopup.visible) {
+                submenuPopup.closedBySelection = true
+                submenuPopup.close()
+                event.accepted = true
+                return
+            }
+            card.closedByEscape = true
+            card.close()
+            event.accepted = true
+        }
 
         HoverHandler {
             id: cardHover
@@ -406,6 +440,7 @@ Popup {
                                     hoverEnabled: true
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
+                                        card.closedByAction = true
                                         card.swatchSelected(swatchBtn.isDefaultSwatch ? Qt.rgba(0, 0, 0, 0) : Qt.color(swatchBtn.modelData.color))
                                         card.close()
                                     }
@@ -529,8 +564,10 @@ Popup {
                                 }
                                 var actionId = menuEntry.modelData.id ? String(menuEntry.modelData.id) : ""
                                 var keepOpen = Boolean(menuEntry.modelData.keepOpen)
-                                if (!keepOpen)
+                                if (!keepOpen) {
+                                    card.closedByAction = true
                                     card.close()
+                                }
                                 if (actionId.length > 0)
                                     card.menuItemTriggered(actionId)
                             }
@@ -702,6 +739,7 @@ Popup {
                                 if (!keepOpen) {
                                     submenuPopup.closedBySelection = true
                                     submenuPopup.close()
+                                    card.closedByAction = true
                                     card.close()
                                 }
                                 if (subActionId.length > 0)

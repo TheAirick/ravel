@@ -159,9 +159,18 @@ Rectangle {
 
                 ScrollBar.vertical: ScrollBar {
                     id: vScroll
+                    objectName: "settingsVerticalScrollBar"
+                    readonly property bool needsScroll: contentFlick.contentHeight > contentFlick.height + 1
+                    anchors.right: parent.right
+                    anchors.rightMargin: 3
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    topPadding: Math.max(6, settingsPage.cornerRadius)
+                    bottomPadding: Math.max(6, settingsPage.cornerRadius)
                     width: 6
                     policy: ScrollBar.AsNeeded
-                    opacity: (flickHover.hovered || active) ? 0.85 : 0.0
+                    visible: needsScroll
+                    opacity: (needsScroll && (flickHover.hovered || active)) ? 0.85 : 0.0
                     Behavior on opacity {
                         OpacityAnimator { duration: Motion.fast }
                     }
