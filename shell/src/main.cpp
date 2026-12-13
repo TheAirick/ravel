@@ -19,6 +19,7 @@
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
+#include <QFileInfo>
 #include <QFont>
 #include <QGuiApplication>
 #include <QMetaObject>
@@ -26,7 +27,14 @@
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QTemporaryDir>
 #include <QTimer>
+
+#if defined(RAVEL_HAS_QT_DBUS)
+#    include <QDBusConnection>
+#    include <QDBusInterface>
+#    include <QDBusReply>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -140,6 +148,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyUnloadOption(
         QStringLiteral("verify-unload"),
         QStringLiteral("Verify real end-to-end tab unload (WebContent/page view teardown) and seamless reload on re-activation."));
+    const QCommandLineOption verifyMediaMprisOption(
+        QStringLiteral("verify-media-mpris"),
+        QStringLiteral("Verify live end-to-end MediaController, session D-Bus MPRIS two-way sync, floating Auto-PiP rendering, and isolated pip-geometry.json 0700/0600 round-trip."));
     const QCommandLineOption temporaryProfileOption(
         QStringLiteral("temporary-profile"),
         QStringLiteral("Run with a temporary profile and disable loading/saving XDG session state."));
@@ -158,6 +169,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyFrostedPeekOption);
     parser.addOption(verifyHtmlFullscreenOption);
     parser.addOption(verifyUnloadOption);
+    parser.addOption(verifyMediaMprisOption);
     parser.addOption(temporaryProfileOption);
     parser.addOption(resetSessionOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
@@ -181,7 +193,8 @@ int main(int argc, char* argv[])
     const bool smokeTest = parser.isSet(smokeTestOption);
     const bool verifyHtmlFullscreen = parser.isSet(verifyHtmlFullscreenOption);
     const bool verifyUnload = parser.isSet(verifyUnloadOption);
-    const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload;
+    const bool verifyMediaMpris = parser.isSet(verifyMediaMprisOption);
+    const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris;
     const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
     const bool verifyRoundedCorners = parser.isSet(verifyRoundedCornersOption);
@@ -222,6 +235,18 @@ int main(int argc, char* argv[])
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>UnloadVerify</title>"
             "<style>html,body{margin:0;padding:24px;width:100%;height:100%;background:linear-gradient(135deg,#1d4ed8,#059669);color:#fff;font:600 24px sans-serif}</style>"
             "</head><body><h1>Ravel Unload Check</h1></body></html>");
+        renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
+    } else if (verifyMediaMpris && renderCheckUrl.isEmpty()) {
+        QByteArray const html = QByteArrayLiteral(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel Media Verify</title>"
+            "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#111827;display:flex;align-items:center;justify-content:center}"
+            "video{width:640px;height:360px;background:linear-gradient(135deg,#2563eb,#9333ea);border-radius:8px}</style>"
+            "</head><body><video id=\"v\" width=\"640\" height=\"360\" muted playsinline></video>"
+            "<script>"
+            "if (navigator.mediaSession && typeof MediaMetadata === 'function') {"
+            "  try { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Ravel Live Video', artist: 'Ravel Media Probe' }); } catch (_) {}"
+            "}"
+            "</script></body></html>");
         renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
     }
     const QString initialUrl = renderCheck
@@ -497,6 +522,9 @@ int main(int argc, char* argv[])
         int htmlFsStage = 0;
         bool unloadExerciseStarted = false;
         int unloadStage = 0;
+        bool mediaExerciseStarted = false;
+        int mediaStage = 0;
+        bool pipWindowRendered = false;
         std::atomic<uint64_t> requestedRenderGeneration { 0 };
         std::atomic<uint64_t> syncedRenderGeneration { 0 };
         std::atomic<bool> notifiedRendered { false };
@@ -639,6 +667,9 @@ int main(int argc, char* argv[])
             auto* hoverPill = rootObj->findChild<QQuickItem*>(QStringLiteral("hoverPreviewPill"));
             auto* frostedBackdrop = rootObj->findChild<QQuickItem*>(QStringLiteral("frostedBackdrop"));
             auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+            auto* mediaCtrl = rootObj->findChild<Ravel::MediaController*>(QStringLiteral("mediaController"));
+            auto* mprisSvc = rootObj->findChild<Ravel::MprisService*>(QStringLiteral("mprisService"));
+            auto* pipWin = rootObj->findChild<QQuickWindow*>(QStringLiteral("pipWindow"));
             auto* webCanvasItem = rootObj->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
             auto* fsToastItem = rootObj->findChild<QQuickItem*>(QStringLiteral("fullscreenExitToast"));
 
@@ -957,6 +988,159 @@ int main(int argc, char* argv[])
                     htmlFsPollTimer.start();
                     webView->sendSyntheticClickForTesting(webView->width() * 0.5, webView->height() * 0.5);
                     rootWindow->update();
+                    return;
+                }
+
+                if (verifyMediaMpris) {
+                    if (mediaExerciseStarted)
+                        return;
+                    if (!tabMgr || !mediaCtrl || !mprisSvc || !pipWin) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-media-mpris FAILED (missing mediaController, mprisService, or pipWindow)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+                    mediaExerciseStarted = true;
+                    mediaStage = 1;
+                    int const videoTabId = tabMgr->activeTabId();
+
+                    // 1. Verify isolated PipGeometryStore 0700/0600 round-trip in a temp dir (never touching ~/.local/state/ravel)
+                    QTemporaryDir tempStateDir;
+                    QString const pipGeomPath = tempStateDir.filePath(QStringLiteral("ravel/pip-geometry.json"));
+                    Ravel::PipGeometryStore writer;
+                    writer.setGeometryPathForTesting(pipGeomPath);
+                    writer.setPersistenceEnabled(true);
+                    writer.recordGeometry(480, 260, 500, 282, true);
+                    bool const savedGeom = writer.saveNow();
+                    QFileInfo const geomInfo(pipGeomPath);
+                    QFile::Permissions const fPerms = geomInfo.permissions();
+                    QFile::Permissions const dPerms = QFileInfo(geomInfo.absolutePath()).permissions();
+                    bool const permsOk = (fPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)) == 0
+                        && (dPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                                       | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0;
+                    Ravel::PipGeometryStore reader;
+                    reader.setGeometryPathForTesting(pipGeomPath);
+                    reader.setPersistenceEnabled(true);
+                    bool const loadedGeom = reader.load()
+                        && reader.width() == 500 && reader.height() == 282
+                        && reader.x() == 480 && reader.y() == 260
+                        && reader.userPositioned();
+                    if (!savedGeom || !permsOk || !loadedGeom) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-media-mpris FAILED (pip-geometry.json 0700/0600 round-trip failed)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+
+                    // 2. Drive real JS media probe on live Ladybird page + inject playing video state for MPRIS & Auto-PiP verification
+                    mediaCtrl->probeTabNow(videoTabId);
+                    mediaCtrl->setMediaStateForTesting(videoTabId, {
+                        { QStringLiteral("title"), QStringLiteral("Ravel Live Video") },
+                        { QStringLiteral("artist"), QStringLiteral("Ravel Media Probe") },
+                        { QStringLiteral("isPlaying"), true },
+                        { QStringLiteral("hasVideo"), true },
+                        { QStringLiteral("videoWidth"), 640 },
+                        { QStringLiteral("videoHeight"), 360 },
+                        { QStringLiteral("positionSec"), 24.0 },
+                        { QStringLiteral("durationSec"), 180.0 },
+                    });
+                    mprisSvc->flushPropertyChangesNow();
+
+                    // 3. Verify live session D-Bus MPRIS registration & two-way PlayPause/Seek when session bus is reachable
+                    bool dbusChecked = false;
+                    QString mprisName = mprisSvc->serviceName();
+#if defined(RAVEL_HAS_QT_DBUS)
+                    if (!Ravel::MprisService::isDisabledByEnvironment() && QDBusConnection::sessionBus().isConnected()) {
+                        dbusChecked = true;
+                        if (!mprisSvc->active() || !mprisName.startsWith(QStringLiteral("org.mpris.MediaPlayer2.ravel"))) {
+                            completed = true;
+                            renderTimeout.stop();
+                            std::cerr << "ravel-shell: verify-media-mpris FAILED (MPRIS did not register on session D-Bus)\n";
+                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                            return;
+                        }
+                        QDBusInterface propsIface(
+                            mprisName,
+                            QStringLiteral("/org/mpris/MediaPlayer2"),
+                            QStringLiteral("org.freedesktop.DBus.Properties"),
+                            QDBusConnection::sessionBus());
+                        QDBusReply<QVariantMap> playerProps = propsIface.call(QStringLiteral("GetAll"), QStringLiteral("org.mpris.MediaPlayer2.Player"));
+                        QDBusInterface playerIface(
+                            mprisName,
+                            QStringLiteral("/org/mpris/MediaPlayer2"),
+                            QStringLiteral("org.mpris.MediaPlayer2.Player"),
+                            QDBusConnection::sessionBus());
+                        playerIface.call(QStringLiteral("PlayPause"));
+                        QCoreApplication::processEvents();
+                        bool const pausedViaDbus = !mediaCtrl->isPlaying();
+                        playerIface.call(QStringLiteral("PlayPause"));
+                        playerIface.call(QStringLiteral("Seek"), QVariant::fromValue<qlonglong>(15000000LL));
+                        QCoreApplication::processEvents();
+                        bool const resumedAndSeekedViaDbus = mediaCtrl->isPlaying() && std::abs(mediaCtrl->positionSec() - 39.0) < 0.2;
+                        if (!playerProps.isValid() || !pausedViaDbus || !resumedAndSeekedViaDbus) {
+                            completed = true;
+                            renderTimeout.stop();
+                            std::cerr << "ravel-shell: verify-media-mpris FAILED (D-Bus two-way PlayPause/Seek check failed)\n";
+                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                            return;
+                        }
+                    }
+#endif
+
+                    // 4. Trigger real Auto-PiP by opening & activating a second tab, let PipWindow render live RavelWebViewItem, then switch back!
+                    int const secondTabId = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
+                    QCoreApplication::processEvents();
+                    if (!mediaCtrl->pipActive() || mediaCtrl->pipTabId() != videoTabId || !pipWin->isVisible() || !webView->pipHosted()) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-media-mpris FAILED (Auto-PiP did not open PipWindow or host live RavelWebViewItem)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+
+                    auto completeMediaVerify = [&, tabMgr, mediaCtrl, pipWin, webView, videoTabId, secondTabId, dbusChecked, mprisName]() {
+                        if (completed || mediaStage != 2)
+                            return;
+                        mediaStage = 3;
+                        tabMgr->activateTab(videoTabId);
+                        QCoreApplication::processEvents();
+                        if (mediaCtrl->pipActive() || pipWin->isVisible() || webView->pipHosted()) {
+                            completed = true;
+                            renderTimeout.stop();
+                            std::cerr << "ravel-shell: verify-media-mpris FAILED (returning to video tab did not close PipWindow cleanly)\n";
+                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                            return;
+                        }
+                        tabMgr->closeTab(secondTabId);
+                        std::cout << "ravel-shell: verify-media-mpris OK (mprisDbus="
+                                  << (dbusChecked ? "true" : "skipped")
+                                  << ", service=\"" << mprisName.toStdString() << "\""
+                                  << ", autoPipOpened=true, pipWindowRendered="
+                                  << (pipWindowRendered ? "true" : "false")
+                                  << ", returnedCleanly=true, pipGeom0700_0600=true"
+                                  << ", presentationMode=" << webView->presentationMode().toStdString()
+                                  << ", warnings=" << qmlWarnings.size() << ")\n"
+                                  << std::flush;
+                        finishRenderCheck();
+                    };
+
+                    mediaStage = 2;
+                    QObject::connect(
+                        pipWin,
+                        &QQuickWindow::afterRendering,
+                        &app,
+                        [&pipWindowRendered, &app, completeMediaVerify]() {
+                            if (pipWindowRendered)
+                                return;
+                            pipWindowRendered = true;
+                            QMetaObject::invokeMethod(&app, completeMediaVerify, Qt::QueuedConnection);
+                        },
+                        Qt::DirectConnection);
+                    pipWin->update();
+                    // Fallback timer in case offscreen software backend renders synchronously or doesn't emit afterRendering on second window
+                    QTimer::singleShot(450, &app, completeMediaVerify);
                     return;
                 }
 

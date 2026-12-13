@@ -4,6 +4,9 @@
 #include "engine/GlassBridge.h"
 #include "engine/HoverOverlayRenderer.h"
 #include "engine/RavelWebViewItem.h"
+#include "media/MediaController.h"
+#include "media/MprisService.h"
+#include "media/PipGeometryStore.h"
 #include "model/EssentialsModel.h"
 #include "model/SessionStore.h"
 #include "model/SidebarListModel.h"
@@ -26,6 +29,13 @@
 #include <QTemporaryDir>
 #include <QThread>
 #include <QVector>
+
+#if defined(RAVEL_HAS_QT_DBUS)
+#    include <QDBusConnection>
+#    include <QDBusInterface>
+#    include <QDBusObjectPath>
+#    include <QDBusReply>
+#endif
 
 #include <cmath>
 #include <iostream>
@@ -2250,6 +2260,310 @@ void test_tab_unloading_and_session_persistence()
         "RAV-32: clicking unloaded sole tab wakes it cleanly");
 }
 
+void test_media_controller_mpris_and_pip_geometry()
+{
+    // 1. PipGeometryStore: defaults, clamping, disabled-persistence safety, and atomic 0700/0600 round-trip
+    {
+        QTemporaryDir tempDir;
+        QString const geomPath = tempDir.filePath(QStringLiteral("state/ravel/pip-geometry.json"));
+
+        Ravel::PipGeometryStore disabledStore;
+        disabledStore.setGeometryPathForTesting(geomPath);
+        check(!disabledStore.persistenceEnabled()
+                && disabledStore.width() == 420
+                && disabledStore.height() == 236
+                && !disabledStore.userPositioned(),
+            "RAV-30: PipGeometryStore starts with 420x236 default and persistence disabled");
+        disabledStore.recordGeometry(120, 80, 1200, 100, true);
+        check(disabledStore.width() == 960
+                && disabledStore.height() == 146
+                && disabledStore.x() == 120
+                && disabledStore.y() == 80
+                && disabledStore.userPositioned(),
+            "RAV-30: PipGeometryStore clamps geometry to [260..960] x [146..540]");
+        check(!QFile::exists(geomPath),
+            "RAV-30: PipGeometryStore does not auto-write to disk when persistenceEnabled == false");
+
+        Ravel::PipGeometryStore writer;
+        writer.setGeometryPathForTesting(geomPath);
+        writer.setPersistenceEnabled(true);
+        writer.recordGeometry(640, 380, 520, 292, true);
+        check(writer.saveNow() && QFile::exists(geomPath),
+            "RAV-30: PipGeometryStore saves pip-geometry.json atomically via QSaveFile");
+
+        QFileInfo const fileInfo(geomPath);
+        QFile::Permissions const filePerms = fileInfo.permissions();
+        QFile::Permissions const dirPerms = QFileInfo(fileInfo.absolutePath()).permissions();
+        check((filePerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ReadOther | QFileDevice::WriteOther)) == 0
+                && (filePerms & QFileDevice::ReadOwner) != 0
+                && (filePerms & QFileDevice::WriteOwner) != 0,
+            "RAV-30: pip-geometry.json enforces 0600 owner-only permissions");
+        check((dirPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup
+                           | QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther)) == 0,
+            "RAV-30: pip-geometry.json state directory enforces 0700 owner-only permissions");
+
+        Ravel::PipGeometryStore reader;
+        reader.setGeometryPathForTesting(geomPath);
+        reader.setPersistenceEnabled(true);
+        check(reader.load()
+                && reader.width() == 520
+                && reader.height() == 292
+                && reader.x() == 640
+                && reader.y() == 380
+                && reader.userPositioned(),
+            "RAV-30: PipGeometryStore restores saved width, height, x, y, and userPositioned cleanly");
+    }
+
+    // 2. MediaController: multi-tab priority, transport controls, duration formatting, and Auto-PiP lifecycle
+    {
+        check(Ravel::MediaController::formatDuration(0.0) == QStringLiteral("0:00")
+                && Ravel::MediaController::formatDuration(84.0) == QStringLiteral("1:24")
+                && Ravel::MediaController::formatDuration(3909.0) == QStringLiteral("1:05:09")
+                && Ravel::MediaController::formatDuration(-5.0) == QStringLiteral("0:00"),
+            "RAV-30: MediaController::formatDuration formats mm:ss and h:mm:ss cleanly");
+
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager tabMgr;
+        tabMgr.setConfigForTesting(&cfg);
+
+        int const tabVideo = tabMgr.createTab(QStringLiteral("https://video.example.com/watch"), true);
+        int const tabAudio = tabMgr.createTab(QStringLiteral("https://music.example.com/track"), false);
+        int const tabDocs = tabMgr.createTab(QStringLiteral("https://docs.example.com/guide"), false);
+
+        Ravel::MediaController media;
+        media.setConfigForTesting(&cfg);
+        media.setTabManager(&tabMgr);
+
+        check(!media.hasMedia() && !media.visibleInTray() && !media.pipActive(),
+            "RAV-30: MediaController starts idle with no media and no PiP");
+
+        media.setMediaStateForTesting(tabVideo, {
+            { QStringLiteral("title"), QStringLiteral("Linux Wayland Deep Dive") },
+            { QStringLiteral("artist"), QStringLiteral("Ravel Channel") },
+            { QStringLiteral("artworkUrl"), QStringLiteral("https://cdn.example.com/thumb.png") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("videoWidth"), 1920 },
+            { QStringLiteral("videoHeight"), 1080 },
+            { QStringLiteral("positionSec"), 45.0 },
+            { QStringLiteral("durationSec"), 300.0 },
+            { QStringLiteral("volume"), 0.8 },
+        });
+        check(media.hasMedia() && media.visibleInTray()
+                && media.mediaTabId() == tabVideo
+                && media.title() == QStringLiteral("Linux Wayland Deep Dive")
+                && media.artist() == QStringLiteral("Ravel Channel")
+                && media.isPlaying()
+                && media.hasVideo()
+                && media.canSeek(),
+            "RAV-30: MediaController tracks active playing video tab metadata and state");
+
+        media.setMediaStateForTesting(tabAudio, {
+            { QStringLiteral("title"), QStringLiteral("Ambient Track") },
+            { QStringLiteral("artist"), QStringLiteral("Synth Artist") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), false },
+            { QStringLiteral("positionSec"), 20.0 },
+            { QStringLiteral("durationSec"), 180.0 },
+        });
+        check(media.mediaTabId() == tabAudio && media.title() == QStringLiteral("Ambient Track"),
+            "RAV-30: newly playing audio tab takes primary focus in MediaController");
+
+        media.pause();
+        check(media.mediaTabId() == tabVideo && media.isPlaying(),
+            "RAV-30: pausing secondary tab falls back to still-playing video tab");
+
+        double lastSeekPos = -1.0;
+        bool raised = false;
+        QObject::connect(&media, &Ravel::MediaController::seeked, [&](double pos) { lastSeekPos = pos; });
+        QObject::connect(&media, &Ravel::MediaController::raiseWindowRequested, [&]() { raised = true; });
+        media.seekBy(15.0);
+        check(std::abs(media.positionSec() - 60.0) < 0.01 && std::abs(lastSeekPos - 60.0) < 0.01,
+            "RAV-30: seekBy(+15s) updates position and emits seeked signal");
+        media.seekBy(-15.0);
+        check(std::abs(media.positionSec() - 45.0) < 0.01,
+            "RAV-30: seekBy(-15s) updates position cleanly");
+        media.toggleMute();
+        check(media.isMuted() && tabMgr.tabById(tabVideo)->isMuted,
+            "RAV-30: toggleMute syncs both MediaController and TabManager");
+        media.setVolume(0.65);
+        check(!media.isMuted() && std::abs(media.volume() - 0.65) < 0.001,
+            "RAV-30: setVolume > 0 updates volume and unmutes cleanly");
+
+        // Auto-PiP lifecycle
+        tabMgr.activateTab(tabVideo);
+        check(!media.pipActive(), "RAV-30: PiP stays closed while viewing the playing video tab");
+        tabMgr.activateTab(tabDocs);
+        check(media.pipActive() && media.pipTabId() == tabVideo,
+            "RAV-30: switching away from actively playing video tab triggers Auto-PiP");
+
+        media.focusMediaTab();
+        check(raised && tabMgr.activeTabId() == tabVideo && !media.pipActive(),
+            "RAV-30: returning to video tab closes Auto-PiP and raises window");
+
+        tabMgr.activateTab(tabDocs);
+        check(media.pipActive() && media.pipTabId() == tabVideo,
+            "RAV-30: Auto-PiP triggers again after having returned to video tab");
+        media.dismissPipManually();
+        check(!media.pipActive(), "RAV-30: dismissPipManually closes PiP immediately");
+        tabMgr.activateTab(tabAudio);
+        check(!media.pipActive(), "RAV-30: Auto-PiP stays suppressed after manual dismiss");
+        tabMgr.activateTab(tabVideo);
+        tabMgr.activateTab(tabDocs);
+        check(media.pipActive() && media.pipTabId() == tabVideo,
+            "RAV-30: visiting the video tab re-arms Auto-PiP for subsequent tab switches");
+
+        tabMgr.unloadTab(tabVideo);
+        check(!media.pipActive() && media.pipTabId() == -1,
+            "RAV-30: unloading the PiP tab immediately closes PiP and clears its media state");
+
+        // Split View guard
+        int const splitVid = tabMgr.createTab(QStringLiteral("https://video.example.com/split"), true);
+        int const splitSide = tabMgr.createSplitWithNewTab(splitVid, QStringLiteral("https://notes.example.com"));
+        tabMgr.activateTab(splitVid);
+        media.setMediaStateForTesting(splitVid, {
+            { QStringLiteral("title"), QStringLiteral("Split Video") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("durationSec"), 120.0 },
+        });
+        tabMgr.activateTab(splitSide);
+        check(!media.pipActive(),
+            "RAV-30: switching focus between panes in the same Split View does not trigger Auto-PiP");
+
+        // [media] auto_pip = false disables Auto-PiP while manual togglePip() still works
+        cfg.setMediaAutoPip(false);
+        tabMgr.activateTab(splitVid);
+        tabMgr.activateTab(tabDocs);
+        check(!media.pipActive(), "RAV-30: [media] auto_pip = false suppresses Auto-PiP on tab switch");
+        check(media.togglePip() && media.pipActive() && media.pipTabId() == splitVid,
+            "RAV-30: manual togglePip() opens PiP even when auto_pip is false");
+        tabMgr.closeTab(splitVid);
+        check(!media.pipActive(), "RAV-30: closing PiP tab exits PiP cleanly");
+
+        // Paused mini player stays visible until dismissed, then reappears on resume
+        media.setMediaStateForTesting(tabAudio, {
+            { QStringLiteral("title"), QStringLiteral("Paused Track") },
+            { QStringLiteral("isPlaying"), false },
+            { QStringLiteral("isAudible"), false },
+            { QStringLiteral("durationSec"), 120.0 },
+        });
+        check(media.hasMedia() && media.visibleInTray() && !media.isPlaying(),
+            "RAV-30: paused media tab stays visible in Mini Media Player");
+        media.dismissMiniPlayer();
+        check(media.hasMedia() && !media.visibleInTray(),
+            "RAV-30: dismissMiniPlayer hides paused mini player until playback resumes");
+        media.play();
+        check(media.visibleInTray() && media.isPlaying(),
+            "RAV-30: resuming playback restores Mini Media Player visibility");
+        cfg.setMediaMiniPlayer(false);
+        check(!media.visibleInTray(),
+            "RAV-30: [media] mini_player = false hides Mini Media Player card");
+    }
+
+    // 3. MprisService: metadata/status contract, two-way commands, kill switches, and live session D-Bus probe
+    {
+        Ravel::RavelConfig cfg(false);
+        Ravel::TabManager tabMgr;
+        tabMgr.setConfigForTesting(&cfg);
+        int const t1 = tabMgr.createTab(QStringLiteral("https://media.example.com/watch"), true);
+
+        Ravel::MediaController media;
+        media.setConfigForTesting(&cfg);
+        media.setTabManager(&tabMgr);
+
+        cfg.setMediaMpris(false);
+        Ravel::MprisService mpris;
+        mpris.setConfigForTesting(&cfg);
+        mpris.setMediaController(&media);
+        check(!mpris.active() && mpris.playbackStatus() == QStringLiteral("Stopped"),
+            "RAV-30: MprisService stays inactive when [media] mpris = false");
+
+        media.setMediaStateForTesting(t1, {
+            { QStringLiteral("title"), QStringLiteral("MPRIS Test Track") },
+            { QStringLiteral("artist"), QStringLiteral("Ravel Orchestra") },
+            { QStringLiteral("artworkUrl"), QStringLiteral("https://media.example.com/cover.jpg") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 30.0 },
+            { QStringLiteral("durationSec"), 240.0 },
+            { QStringLiteral("volume"), 0.75 },
+        });
+
+        QVariantMap const meta = mpris.metadata();
+        check(mpris.playbackStatus() == QStringLiteral("Playing")
+                && meta.value(QStringLiteral("xesam:title")).toString() == QStringLiteral("MPRIS Test Track")
+                && meta.value(QStringLiteral("xesam:artist")).toStringList() == QStringList { QStringLiteral("Ravel Orchestra") }
+                && meta.value(QStringLiteral("mpris:artUrl")).toString() == QStringLiteral("https://media.example.com/cover.jpg")
+                && meta.value(QStringLiteral("mpris:length")).toLongLong() == 240000000LL
+                && mpris.positionMicroseconds() == 30000000LL
+                && std::abs(mpris.volume() - 0.75) < 0.001,
+            "RAV-30: MprisService exposes spec-compliant PlaybackStatus, Metadata, Position, and Volume");
+
+        mpris.handlePlayPause();
+        check(!media.isPlaying() && mpris.playbackStatus() == QStringLiteral("Paused"),
+            "RAV-30: MPRIS PlayPause toggles MediaController to Paused");
+        mpris.handleSeek(15000000LL);
+        check(std::abs(media.positionSec() - 45.0) < 0.01,
+            "RAV-30: MPRIS Seek(+15s) advances MediaController position");
+        mpris.handleSetPosition(QStringLiteral("/org/ravel/track/999999"), 100000000LL);
+        check(std::abs(media.positionSec() - 45.0) < 0.01,
+            "RAV-30: MPRIS SetPosition ignores mismatched trackId per MPRIS spec");
+        mpris.handleSetPosition(mpris.currentTrackIdPath(), 90000000LL);
+        check(std::abs(media.positionSec() - 90.0) < 0.01,
+            "RAV-30: MPRIS SetPosition updates position when trackId matches");
+        mpris.handleSetVolume(0.4);
+        check(std::abs(media.volume() - 0.4) < 0.001,
+            "RAV-30: MPRIS SetVolume updates MediaController volume");
+
+#if defined(RAVEL_HAS_QT_DBUS)
+        if (!Ravel::MprisService::isDisabledByEnvironment() && QDBusConnection::sessionBus().isConnected()) {
+            cfg.setMediaMpris(true);
+            QCoreApplication::processEvents();
+            check(mpris.active() && mpris.serviceName().startsWith(QStringLiteral("org.mpris.MediaPlayer2.ravel")),
+                "RAV-30: MprisService registers org.mpris.MediaPlayer2.ravel* on live session D-Bus");
+
+            QDBusInterface propsIface(
+                mpris.serviceName(),
+                QStringLiteral("/org/mpris/MediaPlayer2"),
+                QStringLiteral("org.freedesktop.DBus.Properties"),
+                QDBusConnection::sessionBus());
+            QDBusReply<QVariantMap> rootProps = propsIface.call(QStringLiteral("GetAll"), QStringLiteral("org.mpris.MediaPlayer2"));
+            QDBusReply<QVariantMap> playerProps = propsIface.call(QStringLiteral("GetAll"), QStringLiteral("org.mpris.MediaPlayer2.Player"));
+            check(rootProps.isValid()
+                    && rootProps.value().value(QStringLiteral("Identity")).toString() == QStringLiteral("Ravel")
+                    && rootProps.value().value(QStringLiteral("DesktopEntry")).toString() == QStringLiteral("com.ravelbrowser.ravel")
+                    && rootProps.value().value(QStringLiteral("CanRaise")).toBool(),
+                "RAV-30: live D-Bus org.mpris.MediaPlayer2 exports Identity='Ravel' and DesktopEntry");
+            check(playerProps.isValid()
+                    && playerProps.value().value(QStringLiteral("PlaybackStatus")).toString() == QStringLiteral("Paused")
+                    && playerProps.value().value(QStringLiteral("CanSeek")).toBool(),
+                "RAV-30: live D-Bus org.mpris.MediaPlayer2.Player exports PlaybackStatus and CanSeek");
+
+            QDBusInterface playerIface(
+                mpris.serviceName(),
+                QStringLiteral("/org/mpris/MediaPlayer2"),
+                QStringLiteral("org.mpris.MediaPlayer2.Player"),
+                QDBusConnection::sessionBus());
+            playerIface.call(QStringLiteral("PlayPause"));
+            QCoreApplication::processEvents();
+            check(media.isPlaying() && mpris.playbackStatus() == QStringLiteral("Playing"),
+                "RAV-30: live D-Bus PlayPause() command resumes playback two-way in MediaController");
+
+            playerIface.call(QStringLiteral("Seek"), QVariant::fromValue<qlonglong>(15000000LL));
+            QCoreApplication::processEvents();
+            check(std::abs(media.positionSec() - 105.0) < 0.05,
+                "RAV-30: live D-Bus Seek() command seeks MediaController two-way");
+
+            cfg.setMediaMpris(false);
+            QCoreApplication::processEvents();
+            check(!mpris.active(),
+                "RAV-30: toggling [media] mpris = false cleanly unregisters D-Bus service");
+        }
+#endif
+    }
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -2273,6 +2587,7 @@ int main(int argc, char* argv[])
     test_chrome_resolver();
     test_session_persistence_and_lazy_restore();
     test_html5_fullscreen_tab_lifecycle();
+    test_media_controller_mpris_and_pip_geometry();
     test_split_view_model_and_persistence();
     test_tab_unloading_and_session_persistence();
 

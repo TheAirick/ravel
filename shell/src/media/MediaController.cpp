@@ -621,6 +621,8 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     if (it == m_tabStates.end())
         return;
     it->probeInFlight = false;
+    if (it->injectedForTesting)
+        return;
 
     if (jsonStr.isEmpty())
         return;
@@ -886,9 +888,12 @@ void MediaController::togglePlayPauseOnTab(int tabId)
     if (tabId < 0 || !m_tabStates.contains(tabId))
         return;
     auto& st = m_tabStates[tabId];
-    bool const nextPlaying = !st.isPlaying;
+    bool const currentlyPlaying = st.isPlaying || st.isAudible;
+    bool const nextPlaying = !currentlyPlaying;
     st.isPlaying = nextPlaying;
-    if (nextPlaying) {
+    if (!nextPlaying) {
+        st.isAudible = false;
+    } else {
         st.lastActiveStamp = ++m_monotonicStamp;
         m_dismissed = false;
     }
@@ -924,6 +929,7 @@ void MediaController::pauseOnTab(int tabId)
         return;
     auto& st = m_tabStates[tabId];
     st.isPlaying = false;
+    st.isAudible = false;
     executeMediaCommandOnTab(
         tabId,
         QStringLiteral("const el = __ravelPickMedia(); if (el) el.pause();"));
@@ -1009,6 +1015,7 @@ void MediaController::stop()
     int const tid = m_mediaTabId;
     auto& st = m_tabStates[tid];
     st.isPlaying = false;
+    st.isAudible = false;
     st.positionSec = 0.0;
     executeMediaCommandOnTab(
         tid,

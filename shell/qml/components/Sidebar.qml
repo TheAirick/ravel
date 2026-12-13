@@ -798,6 +798,7 @@ Item {
             objectName: "sidebarResizeMouse"
             anchors.fill: parent
             hoverEnabled: true
+            preventStealing: true
             cursorShape: Qt.SplitHCursor
             property real startGlobalX: 0
             property int startWidth: Theme.sidebarDefaultWidth

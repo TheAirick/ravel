@@ -2086,12 +2086,26 @@ void test_hover_overlay_and_qml_policy()
                             auto* resizeMouse = root->findChild<QQuickItem*>(QStringLiteral("sidebarResizeMouse"));
                             check(resizeMouse != nullptr, "RAV-28: Sidebar exposes sidebarResizeMouse handle");
                             if (resizeMouse) {
+                                // Ensure any prior workspace/tray/animation state has fully settled before sampling handle geometry.
+                                wait_until([&]() {
+                                    return !root->property("canvasAnimating").toBool()
+                                        && !root->property("sidebarCollapsed").toBool()
+                                        && resizeMouse->width() > 0.0
+                                        && resizeMouse->height() > 0.0;
+                                },
+                                    500);
+                                QCoreApplication::processEvents();
                                 int const initialW = root->property("sidebarWidth").toInt();
-                                QPointF const handleCenter = resizeMouse->mapToScene(QPointF(resizeMouse->width() * 0.5, resizeMouse->height() * 0.5));
+                                // Sample strictly inside the sidebar half of the 8px grip (x=25%) so hit-testing never lands on the exact clip-edge boundary.
+                                QPointF const handleCenter = resizeMouse->mapToScene(QPointF(resizeMouse->width() * 0.25, resizeMouse->height() * 0.5));
+                                QPointF const midScene(handleCenter.x() + 20.0, handleCenter.y());
                                 QPointF const widerScene(handleCenter.x() + 42.0, handleCenter.y());
 
                                 QMouseEvent pDrag(QEvent::MouseButtonPress, handleCenter, rootWindow->mapToGlobal(handleCenter), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                                 QCoreApplication::sendEvent(rootWindow, &pDrag);
+                                QCoreApplication::processEvents();
+                                QMouseEvent mMid(QEvent::MouseMove, midScene, rootWindow->mapToGlobal(midScene), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &mMid);
                                 QCoreApplication::processEvents();
                                 QMouseEvent mDrag(QEvent::MouseMove, widerScene, rootWindow->mapToGlobal(widerScene), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
                                 QCoreApplication::sendEvent(rootWindow, &mDrag);
@@ -3417,6 +3431,139 @@ void test_hover_overlay_and_qml_policy()
                                     QCoreApplication::processEvents();
                                     check(warnings.isEmpty(),
                                         "RAV-32: Ardia sidebar craft, folder halo, displacement, gliding hover, unload-then-close, and fluid fullscreen emit 0 QML warnings");
+
+                                    // ---- 10. RAV-30: MiniMediaPlayer in SidebarTray & Floating Auto-PiP QML integration ----
+                                    {
+                                        auto* mediaCtrl = root->findChild<Ravel::MediaController*>(QStringLiteral("mediaController"));
+                                        auto* miniPlayer = root->findChild<QQuickItem*>(QStringLiteral("miniMediaPlayer"));
+                                        auto* miniCard = root->findChild<QQuickItem*>(QStringLiteral("miniMediaPlayerCard"));
+                                        auto* pipWin = root->findChild<QQuickWindow*>(QStringLiteral("pipWindow"));
+                                        auto* pipVideoHost = pipWin ? pipWin->findChild<QQuickItem*>(QStringLiteral("pipVideoHost")) : nullptr;
+                                        auto* tray = root->findChild<QQuickItem*>(QStringLiteral("sidebarTray"));
+                                        check(mediaCtrl != nullptr && miniPlayer != nullptr && miniCard != nullptr
+                                                && pipWin != nullptr && pipVideoHost != nullptr && tray != nullptr,
+                                            "RAV-30: Main.qml exposes mediaController, MiniMediaPlayer inside SidebarTray, and floating PipWindow");
+
+                                        if (mediaCtrl && miniPlayer && miniCard && pipWin && pipVideoHost && tray) {
+                                            QString const prevWsId2 = tabMgr->activeWorkspaceId();
+                                            QString const mediaWsId = tabMgr->createWorkspace(QStringLiteral("MediaTest"), QStringLiteral("M"));
+                                            tabMgr->switchWorkspace(mediaWsId);
+                                            int const vidTab = tabMgr->createTab(QStringLiteral("https://video.example.com/demo"), true);
+                                            int const docTab = tabMgr->createTab(QStringLiteral("https://docs.example.com/ref"), false);
+                                            QCoreApplication::processEvents();
+
+                                            check(!miniPlayer->isVisible() && !pipWin->isVisible(),
+                                                "RAV-30: MiniMediaPlayer and PipWindow stay hidden when no media is active");
+
+                                            mediaCtrl->setMediaStateForTesting(vidTab, {
+                                                { QStringLiteral("title"), QStringLiteral("Hunting Down Michael Myers") },
+                                                { QStringLiteral("artist"), QStringLiteral("SMii7Yplus") },
+                                                { QStringLiteral("isPlaying"), true },
+                                                { QStringLiteral("hasVideo"), true },
+                                                { QStringLiteral("videoWidth"), 1920 },
+                                                { QStringLiteral("videoHeight"), 1080 },
+                                                { QStringLiteral("positionSec"), 286.0 },
+                                                { QStringLiteral("durationSec"), 2053.0 },
+                                            });
+                                            QCoreApplication::processEvents();
+
+                                            check(tray->isVisible() && miniPlayer->isVisible()
+                                                    && std::abs(miniCard->height() - 40.0) < 0.5,
+                                                "RAV-30: MiniMediaPlayer appears in SidebarTray at exact 40px compact resting height");
+
+                                            auto* titleLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerTitle"));
+                                            auto* artistLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerArtist"));
+                                            auto* elapsedLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerElapsedLabel"));
+                                            auto* remainingLbl = miniPlayer->findChild<QQuickItem*>(QStringLiteral("miniPlayerRemainingLabel"));
+                                            check(titleLbl != nullptr
+                                                    && titleLbl->property("text").toString() == QStringLiteral("Hunting Down Michael Myers")
+                                                    && artistLbl != nullptr
+                                                    && artistLbl->property("text").toString() == QStringLiteral("SMii7Yplus")
+                                                    && elapsedLbl != nullptr
+                                                    && elapsedLbl->property("text").toString() == QStringLiteral("4:46")
+                                                    && remainingLbl != nullptr
+                                                    && remainingLbl->property("text").toString() == QStringLiteral("-29:27"),
+                                                "RAV-30: MiniMediaPlayer binds FadeText title/artist and tabular elapsed/remaining timestamps");
+
+                                            // Hover-expand expands cleanly to 94px with 0ms under motion=off/reduced
+                                            QMetaObject::invokeMethod(miniPlayer, "setExpandedForTesting", Q_ARG(QVariant, true));
+                                            QCoreApplication::processEvents();
+                                            check(std::abs(miniCard->height() - 94.0) < 0.5,
+                                                "RAV-30: MiniMediaPlayer expands cleanly to 94px on hover under reducedMotion/off");
+
+                                            // Collapse returns cleanly to 40px
+                                            QMetaObject::invokeMethod(miniPlayer, "setExpandedForTesting", Q_ARG(QVariant, false));
+                                            QCoreApplication::processEvents();
+                                            check(std::abs(miniCard->height() - 40.0) < 0.5,
+                                                "RAV-30: MiniMediaPlayer collapses cleanly back to 40px");
+
+                                            // Auto-PiP: switching away from playing video tab opens PipWindow and reparents live RavelWebViewItem
+                                            auto* vidWebView = tabMgr->webViewForTab(vidTab);
+                                            QQuickItem* origParent = vidWebView ? vidWebView->parentItem() : nullptr;
+                                            tabMgr->activateTab(docTab);
+                                            QCoreApplication::processEvents();
+                                            check(mediaCtrl->pipActive() && mediaCtrl->pipTabId() == vidTab
+                                                    && pipWin->isVisible()
+                                                    && vidWebView != nullptr
+                                                    && vidWebView->parentItem() == pipVideoHost
+                                                    && vidWebView->pipHosted()
+                                                    && std::abs(vidWebView->cornerRadius() - 12.0) < 0.1,
+                                                "RAV-30: switching away from playing video opens PipWindow and reparents live RavelWebViewItem into pipVideoHost");
+
+                                            // Switching back to vidTab closes PipWindow and restores RavelWebViewItem to its WebCanvasFrame slot
+                                            tabMgr->activateTab(vidTab);
+                                            QCoreApplication::processEvents();
+                                            check(!mediaCtrl->pipActive() && !pipWin->isVisible()
+                                                    && vidWebView != nullptr
+                                                    && vidWebView->parentItem() == origParent
+                                                    && !vidWebView->pipHosted(),
+                                                "RAV-30: returning to video tab closes PipWindow and restores RavelWebViewItem seamlessly");
+
+                                            // Manual PiP while viewing vidTab displays the source placeholder card with Return to tab button
+                                            auto findVisualChild = [](QQuickItem* parent, QString const& name) -> QQuickItem* {
+                                                std::function<QQuickItem*(QQuickItem*)> walk = [&](QQuickItem* node) -> QQuickItem* {
+                                                    if (!node)
+                                                        return nullptr;
+                                                    if (node->objectName() == name)
+                                                        return node;
+                                                    for (auto* child : node->childItems()) {
+                                                        if (auto* found = walk(child))
+                                                            return found;
+                                                    }
+                                                    return nullptr;
+                                                };
+                                                return walk(parent);
+                                            };
+                                            mediaCtrl->togglePip();
+                                            QCoreApplication::processEvents();
+                                            auto* pipPlaceholder = findVisualChild(
+                                                webCanvas,
+                                                QStringLiteral("pipSourcePlaceholder_%1").arg(vidTab));
+                                            check(mediaCtrl->pipActive() && pipWin->isVisible()
+                                                    && pipPlaceholder != nullptr && pipPlaceholder->isVisible(),
+                                                "RAV-30: manual PiP while viewing video tab shows 'Playing in Picture-in-Picture' placeholder card");
+
+                                            mediaCtrl->returnToPipTab();
+                                            QCoreApplication::processEvents();
+                                            check(!mediaCtrl->pipActive() && !pipWin->isVisible()
+                                                    && (!pipPlaceholder || !pipPlaceholder->isVisible()),
+                                                "RAV-30: returnToPipTab closes PipWindow and hides source placeholder card");
+
+                                            // Config toggle hides MiniMediaPlayer cleanly
+                                            Ravel::RavelConfig::instance()->setMediaMiniPlayer(false);
+                                            QCoreApplication::processEvents();
+                                            check(!miniPlayer->isVisible(),
+                                                "RAV-30: [media] mini_player = false hides MiniMediaPlayer in SidebarTray");
+
+                                            Ravel::RavelConfig::instance()->setMediaMiniPlayer(true);
+                                            mediaCtrl->clearMediaStateForTesting();
+                                            tabMgr->switchWorkspace(prevWsId2);
+                                            tabMgr->deleteWorkspace(mediaWsId);
+                                            QCoreApplication::processEvents();
+                                            check(warnings.isEmpty(),
+                                                "RAV-30: MiniMediaPlayer, SidebarTray coexistence, and floating PipWindow emit 0 QML warnings");
+                                        }
+                                    }
                                 }
                             }
                         }
