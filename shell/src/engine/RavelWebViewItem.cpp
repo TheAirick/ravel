@@ -683,20 +683,12 @@ private:
 
     Gfx::IntPoint to_content_position(Gfx::IntPoint widget_position) const override
     {
-        double const zoom = m_zoom_level > 0.0 ? m_zoom_level : 1.0;
-        return {
-            static_cast<int>(std::lround(widget_position.x() / zoom)),
-            static_cast<int>(std::lround(widget_position.y() / zoom)),
-        };
+        return widget_position;
     }
 
     Gfx::IntPoint to_widget_position(Gfx::IntPoint content_position) const override
     {
-        double const zoom = m_zoom_level > 0.0 ? m_zoom_level : 1.0;
-        return {
-            static_cast<int>(std::lround(content_position.x() * zoom)),
-            static_cast<int>(std::lround(content_position.y() * zoom)),
-        };
+        return content_position;
     }
 
     RavelWebViewItem& m_owner;
@@ -1991,12 +1983,40 @@ void RavelWebViewItem::stopLoading()
         m_pageView->stop_loading();
 }
 
+QPointF RavelWebViewItem::mapDevicePointToLogicalItem(
+    QPointF devicePoint,
+    double devicePixelRatio,
+    qreal itemWidth,
+    qreal itemHeight)
+{
+    double const dpr = devicePixelRatio > 0.0 ? devicePixelRatio : 1.0;
+    qreal const maxW = std::max<qreal>(1.0, itemWidth);
+    qreal const maxH = std::max<qreal>(1.0, itemHeight);
+    return QPointF(
+        std::clamp<qreal>(devicePoint.x() / dpr, 0.0, maxW),
+        std::clamp<qreal>(devicePoint.y() / dpr, 0.0, maxH));
+}
+
+QPoint RavelWebViewItem::mapLogicalItemPointToCss(qreal logicalX, qreal logicalY, double zoomLevel)
+{
+    if (logicalX < 0.0 || logicalY < 0.0)
+        return QPoint(-1, -1);
+    double const zoom = zoomLevel > 0.0 ? zoomLevel : 1.0;
+    return QPoint(
+        static_cast<int>(std::lround(logicalX / zoom)),
+        static_cast<int>(std::lround(logicalY / zoom)));
+}
+
 void RavelWebViewItem::handleContextMenuRequest(WebView::ContextMenuRequest const& request)
 {
-    qreal const maxW = std::max<qreal>(1.0, width());
-    qreal const maxH = std::max<qreal>(1.0, height());
-    qreal const localX = std::clamp<qreal>(static_cast<qreal>(request.widget_position.x()), 0.0, maxW);
-    qreal const localY = std::clamp<qreal>(static_cast<qreal>(request.widget_position.y()), 0.0, maxH);
+    double const dpr = m_pageView ? m_pageView->device_pixel_ratio() : 1.0;
+    QPointF const logical = mapDevicePointToLogicalItem(
+        QPointF(static_cast<qreal>(request.widget_position.x()), static_cast<qreal>(request.widget_position.y())),
+        dpr,
+        width(),
+        height());
+    qreal const localX = logical.x();
+    qreal const localY = logical.y();
 
     QString kind = QStringLiteral("page");
     QString linkUrl;
@@ -2234,8 +2254,9 @@ void RavelWebViewItem::extractReadabilityPayload(
     timeoutTimer->start(clampedTimeout);
 
     double const zoom = (m_pageView && m_pageView->zoom_level() > 0.0) ? m_pageView->zoom_level() : 1.0;
-    int const cssX = contextX >= 0 ? static_cast<int>(std::lround(contextX / zoom)) : -1;
-    int const cssY = contextY >= 0 ? static_cast<int>(std::lround(contextY / zoom)) : -1;
+    QPoint const cssPt = mapLogicalItemPointToCss(contextX, contextY, zoom);
+    int const cssX = cssPt.x();
+    int const cssY = cssPt.y();
 
     QString const script = QStringLiteral(
         "(() => {"

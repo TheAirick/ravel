@@ -6003,6 +6003,147 @@ void test_hover_overlay_and_qml_policy()
                         check(!webContextMenu->property("visible").toBool() && !activeView->overlayCovered(),
                             "RAV-10: closing webContextMenu clears overlayCovered back to false");
                         activeView->setUsesWaylandSubsurfaceForTesting(false);
+
+                        // MUST-FIX 1 regression: HiDPI DPR=2.0 + zoom=1.5 device -> logical -> CSS coordinate round-trip
+                        {
+                            // CSS (100, 80) * zoom 1.5 * DPR 2.0 == device (300, 240)
+                            QPointF const logical = Ravel::RavelWebViewItem::mapDevicePointToLogicalItem(
+                                QPointF(300.0, 240.0), 2.0, 800.0, 600.0);
+                            QPoint const css = Ravel::RavelWebViewItem::mapLogicalItemPointToCss(
+                                logical.x(), logical.y(), 1.5);
+                            QPointF const clamped = Ravel::RavelWebViewItem::mapDevicePointToLogicalItem(
+                                QPointF(3000.0, 2000.0), 2.0, 800.0, 600.0);
+                            check(std::abs(logical.x() - 150.0) < 0.01 && std::abs(logical.y() - 120.0) < 0.01
+                                    && css == QPoint(100, 80)
+                                    && std::abs(clamped.x() - 800.0) < 0.01 && std::abs(clamped.y() - 600.0) < 0.01,
+                                "RAV-10 MUST-FIX 1: DPR=2.0 + zoom=1.5 maps device (300,240) -> logical (150,120) -> CSS (100,80) and clamps bounds");
+                        }
+
+                        // MUST-FIX 3 regression: WebCanvasFrame strictly blocks file:// and javascript: for Open Link/Image in New Tab
+                        {
+                            QVariantMap unsafeCtx;
+                            unsafeCtx.insert(QStringLiteral("x"), 60.0);
+                            unsafeCtx.insert(QStringLiteral("y"), 60.0);
+                            unsafeCtx.insert(QStringLiteral("tabId"), ctxTab);
+                            unsafeCtx.insert(QStringLiteral("kind"), QStringLiteral("link"));
+                            unsafeCtx.insert(QStringLiteral("scopes"), QStringList({
+                                QStringLiteral("link"),
+                                QStringLiteral("image"),
+                                QStringLiteral("page"),
+                            }));
+                            unsafeCtx.insert(QStringLiteral("pageUrl"), QStringLiteral("https://ravelbrowser.com/guide"));
+                            unsafeCtx.insert(QStringLiteral("pageTitle"), QStringLiteral("Ravel Guide"));
+                            unsafeCtx.insert(QStringLiteral("linkUrl"), QStringLiteral("file:///etc/passwd"));
+                            unsafeCtx.insert(QStringLiteral("imageUrl"), QStringLiteral("javascript:alert(1)"));
+                            unsafeCtx.insert(QStringLiteral("canGoBack"), false);
+                            unsafeCtx.insert(QStringLiteral("canGoForward"), false);
+
+                            activeView->triggerContextMenuForTesting(unsafeCtx);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            QVariantList const unsafeItems = webContextMenu->property("menuItems").toList();
+                            QStringList unsafeIds;
+                            for (QVariant const& entry : unsafeItems) {
+                                QString const id = entry.toMap().value(QStringLiteral("id")).toString();
+                                if (!id.isEmpty())
+                                    unsafeIds.append(id);
+                            }
+                            check(!unsafeIds.contains(QStringLiteral("web:open-link-new-tab"))
+                                    && !unsafeIds.contains(QStringLiteral("web:open-link-peek"))
+                                    && !unsafeIds.contains(QStringLiteral("web:open-image-new-tab")),
+                                "RAV-10 MUST-FIX 3: WebCanvasFrame hides Open Link/Image in New Tab and Mini Ravel for file:// and javascript: URLs");
+
+                            int const countBeforeUnsafe = tabMgr->rowCount();
+                            QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:open-link-new-tab")));
+                            QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:open-link-peek")));
+                            QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:open-image-new-tab")));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            check(tabMgr->rowCount() == countBeforeUnsafe,
+                                "RAV-10 MUST-FIX 3: WebCanvasFrame rejects file:///etc/passwd and javascript:alert(1) in direct action dispatch");
+                            QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        }
+
+                        // MUST-FIX 3 regression: PeekWindow blocks file://, javascript:, ravel:// and honors link_open_position
+                        if (auto* peekWinObj = root->findChild<QObject*>(QStringLiteral("peekWindow"))) {
+                            QVariantMap peekUnsafe;
+                            peekUnsafe.insert(QStringLiteral("x"), 40.0);
+                            peekUnsafe.insert(QStringLiteral("y"), 40.0);
+                            peekUnsafe.insert(QStringLiteral("pageUrl"), QStringLiteral("https://ravelbrowser.com/peek"));
+                            peekUnsafe.insert(QStringLiteral("pageTitle"), QStringLiteral("Peek Page"));
+                            peekUnsafe.insert(QStringLiteral("linkUrl"), QStringLiteral("file:///etc/passwd"));
+                            peekUnsafe.insert(QStringLiteral("imageUrl"), QStringLiteral("javascript:alert(1)"));
+                            peekUnsafe.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("link"), QStringLiteral("image"), QStringLiteral("page") }));
+
+                            QMetaObject::invokeMethod(
+                                peekWinObj,
+                                "openPeekContextMenu",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                Q_ARG(QVariant, peekUnsafe));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                            auto* peekMenu = peekWinObj->findChild<QObject*>(QStringLiteral("peekWebContextMenu"));
+                            QStringList peekUnsafeIds;
+                            if (peekMenu) {
+                                for (QVariant const& entry : peekMenu->property("menuItems").toList()) {
+                                    QString const id = entry.toMap().value(QStringLiteral("id")).toString();
+                                    if (!id.isEmpty())
+                                        peekUnsafeIds.append(id);
+                                }
+                            }
+                            int const countBeforePeekUnsafe = tabMgr->rowCount();
+                            QMetaObject::invokeMethod(peekWinObj, "handlePeekContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:open-link-new-tab")));
+                            QMetaObject::invokeMethod(peekWinObj, "handlePeekContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:open-image-new-tab")));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            check(!peekUnsafeIds.contains(QStringLiteral("web:open-link-new-tab"))
+                                    && !peekUnsafeIds.contains(QStringLiteral("web:open-image-new-tab"))
+                                    && tabMgr->rowCount() == countBeforePeekUnsafe,
+                                "RAV-10 MUST-FIX 3: PeekWindow hides and rejects file:// and javascript: Open Link/Image in New Tab");
+
+                            // Also reject ravel://settings via openUrlFromPeekInMainWindow
+                            QVariant peekInternalRes;
+                            QMetaObject::invokeMethod(root, "openUrlFromPeekInMainWindow",
+                                Q_RETURN_ARG(QVariant, peekInternalRes),
+                                Q_ARG(QVariant, QStringLiteral("ravel://settings")));
+                            check(peekInternalRes.toInt() == -1 && tabMgr->rowCount() == countBeforePeekUnsafe,
+                                "RAV-10 MUST-FIX 3: PeekWindow rejects ravel://settings in openUrlFromPeekInMainWindow");
+
+                            // Valid https:// link in Peek honors [tabs] link_open_position = "top" via openUrlFromSource
+                            QString const prevLinkPos = cfg->linkOpenPosition();
+                            cfg->setLinkOpenPosition(QStringLiteral("top"));
+                            QVariantMap peekSafe;
+                            peekSafe.insert(QStringLiteral("x"), 40.0);
+                            peekSafe.insert(QStringLiteral("y"), 40.0);
+                            peekSafe.insert(QStringLiteral("pageUrl"), QStringLiteral("https://ravelbrowser.com/peek"));
+                            peekSafe.insert(QStringLiteral("pageTitle"), QStringLiteral("Peek Page"));
+                            peekSafe.insert(QStringLiteral("linkUrl"), QStringLiteral("https://ravelbrowser.com/from-peek"));
+                            peekSafe.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("link"), QStringLiteral("page") }));
+                            QMetaObject::invokeMethod(
+                                peekWinObj,
+                                "openPeekContextMenu",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                Q_ARG(QVariant, peekSafe));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            int const countBeforePeekSafe = tabMgr->rowCount();
+                            QMetaObject::invokeMethod(peekWinObj, "handlePeekContextMenuAction",
+                                Q_ARG(QVariant, QStringLiteral("web:open-link-new-tab")));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            bool const openedAtTop = (tabMgr->rowCount() == countBeforePeekSafe + 1)
+                                && (tabMgr->activeTabId() == ctxTab)
+                                && (tabMgr->tabAt(0) != nullptr)
+                                && (tabMgr->tabAt(0)->url == QStringLiteral("https://ravelbrowser.com/from-peek"));
+                            check(openedAtTop,
+                                "RAV-10 MUST-FIX 3: PeekWindow Open Link in New Tab honors link_open_position='top' via openUrlFromSource");
+                            cfg->setLinkOpenPosition(prevLinkPos);
+                            if (peekMenu) {
+                                QMetaObject::invokeMethod(peekMenu, "closeInternally");
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            }
+                        }
                     }
 
                     // Verify Settings -> Shortcuts Right-Click Actions card renders & toggles cleanly

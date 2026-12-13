@@ -184,6 +184,14 @@ public:
     void shutdown();
 
     static QString startPageHtml();
+    // Maps a Ladybird device-pixel context menu point (already scaled by DPR * zoom)
+    // into clamped QML logical item DIPs, and back to CSS pixels for elementFromPoint().
+    static QPointF mapDevicePointToLogicalItem(
+        QPointF devicePoint,
+        double devicePixelRatio,
+        qreal itemWidth,
+        qreal itemHeight);
+    static QPoint mapLogicalItemPointToCss(qreal logicalX, qreal logicalY, double zoomLevel);
 
 signals:
     void urlChanged();

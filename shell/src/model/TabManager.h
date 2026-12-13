@@ -434,6 +434,7 @@ public:
     Q_INVOKABLE static QString internalPageForUrl(QString const& url);
     Q_INVOKABLE static QString internalSectionForUrl(QString const& url);
     Q_INVOKABLE static bool isInternalUrl(QString const& url);
+    Q_INVOKABLE static bool isWebNavigableUrl(QString const& url);
     Q_INVOKABLE static QString normalizeInternalUrl(QString const& url);
     Q_INVOKABLE int openSettings(QString const& section = QString(), QString const& workspaceId = QString());
     Q_INVOKABLE bool toggleSettings(QString const& section = QString());

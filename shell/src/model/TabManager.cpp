@@ -5023,6 +5023,12 @@ bool TabManager::isInternalUrl(QString const& url)
     return !internalPageForUrl(trimmed).isEmpty();
 }
 
+bool TabManager::isWebNavigableUrl(QString const& url)
+{
+    QString normalized;
+    return FallbackLauncher::isLaunchableHttpUrl(url, normalized);
+}
+
 QString TabManager::normalizeInternalUrl(QString const& url)
 {
     if (internalPageForUrl(url) != QStringLiteral("settings"))

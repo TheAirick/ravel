@@ -201,6 +201,18 @@ Window {
         root.requestActivate()
     }
 
+    function openUrlFromPeekInMainWindow(url) {
+        if (!url || !tabManager || !tabManager.isWebNavigableUrl(url))
+            return -1
+        peekWindow.standaloneMode = false
+        if (!root.visible)
+            root.visible = true
+        var createdId = tabManager.openUrlFromSource(url.trim(), false, tabManager.activeTabId, false)
+        root.raise()
+        root.requestActivate()
+        return createdId
+    }
+
     function restoreWindowVisibility(targetVis) {
         if (targetVis === Window.FullScreen) {
             if (root.visibility !== Window.FullScreen)

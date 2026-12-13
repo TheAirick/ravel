@@ -25,6 +25,7 @@ struct ContextAction {
     bool isBuiltin { false };
     QString sourceFile;
     QString resolvedProgram;
+    QString workingDirectory;
 
     QVariantMap toVariantMap(bool effectivelyEnabled) const;
 };
@@ -90,6 +91,7 @@ public:
         QString& errorOut);
 
     // Builds compact UTF-8 JSON bounded strictly to <= maxBytes (default 256 KiB).
+    // Returns an empty QByteArray if the serialized payload still exceeds maxBytes after truncation.
     static QByteArray buildJsonPayload(
         ContextActionPayload const& payload,
         int maxBytes = kMaxStdinJsonBytes);

@@ -289,6 +289,7 @@ QVariantMap ContextAction::toVariantMap(bool effectivelyEnabled) const
     map.insert(QStringLiteral("isBuiltin"), isBuiltin);
     map.insert(QStringLiteral("sourceFile"), sourceFile);
     map.insert(QStringLiteral("resolvedProgram"), resolvedProgram);
+    map.insert(QStringLiteral("workingDirectory"), workingDirectory);
     return map;
 }
 
@@ -680,7 +681,15 @@ bool ContextActionParser::expandArgvTemplate(
     QString const cleanSpace = sanitizeSingleLineText(payload.space, 128);
 
     static QRegularExpression const kPlaceholderRe(QStringLiteral("\\{([a-z_]+)\\}"));
+    auto isUntrustedTextPlaceholder = [](QString const& key) {
+        return key == QStringLiteral("title")
+            || key == QStringLiteral("link_text")
+            || key == QStringLiteral("selection")
+            || key == QStringLiteral("selection_markdown")
+            || key == QStringLiteral("space");
+    };
 
+    bool seenOptionTerminator = false;
     outArgv.reserve(commandTemplate.size());
     for (qsizetype idx = 0; idx < commandTemplate.size(); ++idx) {
         QString const& rawElem = commandTemplate.at(idx);
@@ -694,6 +703,19 @@ bool ContextActionParser::expandArgvTemplate(
             errorOut = QStringLiteral("Executable path (argv[0]) cannot contain placeholders.");
             outArgv.clear();
             return false;
+        }
+
+        if (idx > 0 && rawElem == QStringLiteral("--")) {
+            seenOptionTerminator = true;
+            outArgv.append(rawElem);
+            continue;
+        }
+
+        bool startsWithUntrustedTextPlaceholder = false;
+        if (auto const firstMatch = kPlaceholderRe.match(rawElem);
+            firstMatch.hasMatch() && firstMatch.capturedStart() == 0
+            && isUntrustedTextPlaceholder(firstMatch.captured(1))) {
+            startsWithUntrustedTextPlaceholder = true;
         }
 
         QString expanded;
@@ -757,6 +779,11 @@ bool ContextActionParser::expandArgvTemplate(
         expanded.append(rawElem.mid(lastPos));
         if (containsNul(expanded)) {
             errorOut = QStringLiteral("Expanded argument contains NUL byte.");
+            outArgv.clear();
+            return false;
+        }
+        if (startsWithUntrustedTextPlaceholder && !seenOptionTerminator && expanded.startsWith(QLatin1Char('-'))) {
+            errorOut = QStringLiteral("Blocked option-like argument starting with '-' from page text (use '--' or a flag prefix).");
             outArgv.clear();
             return false;
         }
@@ -931,6 +958,8 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
     shrinkField(pageMd);
     shrinkField(selMd);
     shrinkField(selText);
+    if (encoded.size() > cap)
+        return {};
     return encoded;
 }
 

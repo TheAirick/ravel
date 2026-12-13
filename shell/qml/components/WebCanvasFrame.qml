@@ -33,6 +33,8 @@ Item {
     function isHttpUrl(raw) {
         if (!raw)
             return false
+        if (canvasFrame.tabManager && canvasFrame.tabManager.isWebNavigableUrl)
+            return canvasFrame.tabManager.isWebNavigableUrl(String(raw))
         var lower = String(raw).trim().toLowerCase()
         return lower.indexOf("http://") === 0 || lower.indexOf("https://") === 0
     }
@@ -54,15 +56,18 @@ Item {
         var canGoForward = Boolean(ctx.canGoForward)
 
         if (linkUrl.length > 0) {
-            items.push({ id: "web:open-link-new-tab", label: qsTr("Open Link in New Tab") })
-            if (RavelConfig.peekEnabled && isHttpUrl(linkUrl))
-                items.push({ id: "web:open-link-peek", label: qsTr("Open Link in Mini Ravel") })
+            if (isHttpUrl(linkUrl)) {
+                items.push({ id: "web:open-link-new-tab", label: qsTr("Open Link in New Tab") })
+                if (RavelConfig.peekEnabled)
+                    items.push({ id: "web:open-link-peek", label: qsTr("Open Link in Mini Ravel") })
+            }
             items.push({ id: "web:copy-link", label: qsTr("Copy Link Address") })
             items.push({ separator: true })
         }
 
         if (imageUrl.length > 0) {
-            items.push({ id: "web:open-image-new-tab", label: qsTr("Open Image in New Tab") })
+            if (isHttpUrl(imageUrl))
+                items.push({ id: "web:open-image-new-tab", label: qsTr("Open Image in New Tab") })
             if (imageCanBeCopied)
                 items.push({ id: "web:copy-image", label: qsTr("Copy Image") })
             items.push({ id: "web:copy-image-address", label: qsTr("Copy Image Address") })
@@ -136,12 +141,12 @@ Item {
         var selectedText = String(ctx.selectedText || "")
 
         if (actionId === "web:open-link-new-tab") {
-            if (canvasFrame.tabManager && linkUrl.length > 0)
+            if (canvasFrame.tabManager && isHttpUrl(linkUrl))
                 canvasFrame.tabManager.openUrlFromSource(linkUrl, false, tabId, false)
             return
         }
         if (actionId === "web:open-link-peek") {
-            if (canvasFrame.tabManager && linkUrl.length > 0)
+            if (canvasFrame.tabManager && isHttpUrl(linkUrl))
                 canvasFrame.tabManager.requestOpenInPeek(linkUrl, false)
             return
         }
@@ -151,7 +156,7 @@ Item {
             return
         }
         if (actionId === "web:open-image-new-tab") {
-            if (canvasFrame.tabManager && imageUrl.length > 0)
+            if (canvasFrame.tabManager && isHttpUrl(imageUrl))
                 canvasFrame.tabManager.openUrlFromSource(imageUrl, false, tabId, false)
             return
         }

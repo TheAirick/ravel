@@ -271,6 +271,45 @@ void testUrlValidationAndJsonSizeCap()
     QJsonObject const obj = QJsonDocument::fromJson(ContextActionParser::buildJsonPayload(huge)).object();
     expect(obj.value(QStringLiteral("link_url")).toString().isEmpty(),
         QStringLiteral("file:// link_url scrubbed from JSON payload"));
+
+    // Post-serialization size cap strictly rejects payloads that still exceed maxBytes after text truncation
+    ContextActionPayload oversizedUrl;
+    oversizedUrl.url = QStringLiteral("https://example.com/") + QString(20000, QLatin1Char('u'));
+    oversizedUrl.title = QStringLiteral("Long URL");
+    QByteArray const tooBigSock = ContextActionParser::buildJsonPayload(oversizedUrl, ContextActionParser::kMaxSocketJsonBytes);
+    expect(tooBigSock.isEmpty(),
+        QStringLiteral("buildJsonPayload returns empty when serialized JSON still exceeds 16 KiB socket cap"));
+
+    // Option-injection guard: leading '-' from untrusted page text blocked unless preceded by '--' or flag prefix
+    ContextActionPayload flagTitle;
+    flagTitle.url = QStringLiteral("https://example.com/page");
+    flagTitle.title = QStringLiteral("--exec=evil");
+    flagTitle.scopes = { QStringLiteral("page") };
+    bool const okBareFlag = ContextActionParser::expandArgvTemplate(
+        { QStringLiteral("/bin/echo"), QStringLiteral("{title}") },
+        flagTitle,
+        { QStringLiteral("page") },
+        argv,
+        err);
+    expect(!okBareFlag, QStringLiteral("blocks leading '-' option injection in bare {title} arg"));
+
+    bool const okAfterDoubleDash = ContextActionParser::expandArgvTemplate(
+        { QStringLiteral("/bin/echo"), QStringLiteral("--"), QStringLiteral("{title}") },
+        flagTitle,
+        { QStringLiteral("page") },
+        argv,
+        err);
+    expect(okAfterDoubleDash && argv.size() == 3 && argv.at(2) == QStringLiteral("--exec=evil"),
+        QStringLiteral("allows leading '-' text after explicit '--' option terminator"));
+
+    bool const okPrefixed = ContextActionParser::expandArgvTemplate(
+        { QStringLiteral("/bin/echo"), QStringLiteral("--title={title}") },
+        flagTitle,
+        { QStringLiteral("page") },
+        argv,
+        err);
+    expect(okPrefixed && argv.size() == 2 && argv.at(1) == QStringLiteral("--title=--exec=evil"),
+        QStringLiteral("allows leading '-' text inside explicit --flag={title} prefix"));
 }
 
 void testFifoAndSizeLimitsAndHotReload()
@@ -348,15 +387,26 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
                                       .toUtf8();
     expect(writeTextFile(stubPath, stubScript, true), QStringLiteral("wrote capture-action stub"));
 
-    // Also create fake mpv / runic in binDir to test auto-detected built-in tools
+    // Also create fake mpv / yt-dlp / runic in binDir to test distro-agnostic auto-detected built-ins
     expect(writeTextFile(binDir + QStringLiteral("/mpv"), "#!/bin/sh\nexit 0\n", true), QStringLiteral("wrote fake mpv"));
+    expect(writeTextFile(binDir + QStringLiteral("/yt-dlp"), "#!/bin/sh\nexit 0\n", true), QStringLiteral("wrote fake yt-dlp"));
     expect(writeTextFile(binDir + QStringLiteral("/runic"), "#!/bin/sh\ncat > /dev/null\n", true), QStringLiteral("wrote fake runic"));
+    // Fast-exit stub that exits 0 immediately without reading stdin (tests >128 KiB SIGPIPE safety!)
+    expect(writeTextFile(binDir + QStringLiteral("/fast-exit"), "#!/bin/sh\nexit 0\n", true), QStringLiteral("wrote fast-exit stub"));
 
     QString const toml = QStringLiteral(
+        "[[action]]\n"
         "id = \"capture-json\"\n"
         "label = \"Capture JSON\"\n"
         "scopes = [\"page\", \"link\"]\n"
         "command = [\"capture-action\", \"--title\", \"{title}\", \"--url\", \"{target_url}\"]\n"
+        "stdin_json = true\n"
+        "\n"
+        "[[action]]\n"
+        "id = \"sigpipe-probe\"\n"
+        "label = \"Fast Exit Probe\"\n"
+        "scopes = [\"page\"]\n"
+        "command = [\"fast-exit\"]\n"
         "stdin_json = true\n");
     expect(writeTextFile(actionsDir + QStringLiteral("/capture.toml"), toml.toUtf8()), QStringLiteral("wrote capture.toml"));
 
@@ -364,18 +414,26 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
     mgr.setActionsDirForTesting(actionsDir, false);
     mgr.setSearchPathsForTesting({ binDir });
 
-    // Verify auto-detected built-ins present
+    // Verify distro-agnostic auto-detected built-ins (mpv & yt-dlp with Download working dir; zero RunicOS hardcoding!)
     bool sawMpv = false;
-    bool sawRunic = false;
+    bool sawYtDlp = false;
+    bool ytDlpHasWorkDir = false;
+    bool sawRunicBuiltin = false;
     for (QVariant const& item : mgr.builtinActions()) {
-        QString const id = item.toMap().value(QStringLiteral("id")).toString();
+        QVariantMap const m = item.toMap();
+        QString const id = m.value(QStringLiteral("id")).toString();
         if (id == QStringLiteral("builtin:play-mpv"))
             sawMpv = true;
+        if (id == QStringLiteral("builtin:download-yt-dlp")) {
+            sawYtDlp = true;
+            ytDlpHasWorkDir = !m.value(QStringLiteral("workingDirectory")).toString().isEmpty();
+        }
         if (id == QStringLiteral("builtin:send-runic-library"))
-            sawRunic = true;
+            sawRunicBuiltin = true;
     }
     expect(sawMpv, QStringLiteral("auto-detected builtin:play-mpv when mpv on PATH"));
-    expect(sawRunic, QStringLiteral("auto-detected builtin:send-runic-library when runic on PATH"));
+    expect(sawYtDlp && ytDlpHasWorkDir, QStringLiteral("auto-detected builtin:download-yt-dlp with Download workingDirectory"));
+    expect(!sawRunicBuiltin, QStringLiteral("core built-ins stay strictly distro-agnostic (no hardcoded RunicOS action)"));
 
     // Malicious shell metacharacters in title & URL — MUST NOT execute shell commands!
     QString const evilTitle = QStringLiteral("Docs $(touch %1) `touch %1` ; touch %1 | cat").arg(pwnMarkerPath);
@@ -437,6 +495,36 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
     expect(stdinObj.value(QStringLiteral("space")).toString() == QStringLiteral("Research"),
         QStringLiteral("stdin JSON space"));
 
+    // MUST-FIX 2 regression: piping >128 KiB stdin JSON to a child that exits immediately without
+    // reading stdin MUST NOT crash the process with SIGPIPE, and completes cleanly with actionSucceeded!
+    bool sigpipeSurvived = false;
+    QObject::connect(&mgr, &ContextActionsManager::actionSucceeded,
+        [&](QString const& id, QString const&, QString const&) {
+            if (id == QStringLiteral("sigpipe-probe"))
+                sigpipeSurvived = true;
+        });
+    QVariantMap hugeStdinPayload;
+    hugeStdinPayload.insert(QStringLiteral("url"), QStringLiteral("https://example.com/long-article"));
+    hugeStdinPayload.insert(QStringLiteral("title"), QStringLiteral("Long Article"));
+    hugeStdinPayload.insert(QStringLiteral("page_markdown"), QString(160 * 1024, QLatin1Char('M')));
+    hugeStdinPayload.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("page") }));
+    expect(mgr.executeAction(QStringLiteral("sigpipe-probe"), hugeStdinPayload),
+        QStringLiteral("executeAction started >128 KiB SIGPIPE regression probe"));
+    expect(waitUntil([&]() { return sigpipeSurvived; }),
+        QStringLiteral("MUST-FIX 2: >128 KiB payload to fast-exit child survived without SIGPIPE crash"));
+
+    // Runtime re-check: disabled action is rejected by executeAction
+    mgr.setActionEnabled(QStringLiteral("capture-json"), false);
+    bool disabledRejected = false;
+    QObject::connect(&mgr, &ContextActionsManager::actionFailed,
+        [&](QString const& id, QString const&, QString const&) {
+            if (id == QStringLiteral("capture-json"))
+                disabledRejected = true;
+        });
+    expect(!mgr.executeAction(QStringLiteral("capture-json"), payload) && disabledRejected,
+        QStringLiteral("executeAction re-checks enabled state and rejects disabled action"));
+    mgr.setActionEnabled(QStringLiteral("capture-json"), true);
+
     // Test built-in Copy Markdown Link & Copy Selection as Markdown
     QString copiedText;
     mgr.setClipboardHookForTesting([&](QString const& text) {
@@ -473,6 +561,9 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
     expect(openedFolder == freshDir, QStringLiteral("openActionsFolder opened sandboxed dir"));
     expect(QFileInfo::exists(freshDir + QStringLiteral("/README.txt")), QStringLiteral("seeded README.txt"));
     expect(QFileInfo::exists(freshDir + QStringLiteral("/example.toml.example")), QStringLiteral("seeded example.toml.example"));
+    QString const exampleBody = QString::fromUtf8(readRawFile(freshDir + QStringLiteral("/example.toml.example")));
+    expect(exampleBody.contains(QStringLiteral("save-to-runic-library")),
+        QStringLiteral("example.toml.example carries optional commented external-library example"));
 
     mgr.clearTestingOverrides();
 }
@@ -569,6 +660,54 @@ void testUnixSocketPayloadDelivery()
     mgr.executeAction(QStringLiteral("bad-sock"), payload);
     expect(waitUntil([&]() { return badSockFailed; }), QStringLiteral("rejects non-socket regular file"));
 
+    // Should-Fix (a): verify symlink to a valid Unix socket is rejected via lstat()
+    QString const liveSock2 = tmp.filePath(QStringLiteral("real-target.sock"));
+    int const serverFd2 = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_un addr2 {};
+    addr2.sun_family = AF_UNIX;
+    QByteArray const pathBytes2 = QFile::encodeName(liveSock2);
+    std::memcpy(addr2.sun_path, pathBytes2.constData(), static_cast<size_t>(pathBytes2.size()) + 1);
+    expect(serverFd2 >= 0 && ::bind(serverFd2, reinterpret_cast<struct sockaddr const*>(&addr2), sizeof(addr2)) == 0
+            && ::listen(serverFd2, 2) == 0,
+        QStringLiteral("created real Unix socket target for symlink test"));
+    QString const symSock = tmp.filePath(QStringLiteral("symlink-to.sock"));
+    expect(::symlink(pathBytes2.constData(), QFile::encodeName(symSock).constData()) == 0,
+        QStringLiteral("created symlink pointing to Unix socket"));
+    expect(writeTextFile(actionsDir + QStringLiteral("/sym-sock.toml"),
+               QStringLiteral("id = \"sym-sock\"\nlabel = \"Symlink Sock\"\nscopes = [\"page\"]\nsocket = \"%1\"\n")
+                   .arg(symSock)
+                   .toUtf8()),
+        QStringLiteral("wrote sym-sock.toml"));
+    mgr.reload();
+
+    bool symSockFailed = false;
+    QObject::connect(&mgr, &ContextActionsManager::actionFailed,
+        [&](QString const& id, QString const&, QString const&) {
+            if (id == QStringLiteral("sym-sock"))
+                symSockFailed = true;
+        });
+    mgr.executeAction(QStringLiteral("sym-sock"), payload);
+    expect(waitUntil([&]() { return symSockFailed; }), QStringLiteral("lstat() rejects symlink pointing to Unix socket"));
+
+    // Should-Fix (b): oversized URL exceeding 16 KiB socket cap fails cleanly
+    expect(writeTextFile(actionsDir + QStringLiteral("/cap-sock.toml"),
+               QStringLiteral("id = \"cap-sock\"\nlabel = \"Cap Sock\"\nscopes = [\"page\"]\nsocket = \"%1\"\n")
+                   .arg(liveSock2)
+                   .toUtf8()),
+        QStringLiteral("wrote cap-sock.toml"));
+    mgr.reload();
+    QVariantMap oversizedSockPayload = payload;
+    oversizedSockPayload.insert(QStringLiteral("url"), QStringLiteral("https://example.com/") + QString(20000, QLatin1Char('z')));
+    bool capSockFailed = false;
+    QObject::connect(&mgr, &ContextActionsManager::actionFailed,
+        [&](QString const& id, QString const&, QString const&) {
+            if (id == QStringLiteral("cap-sock"))
+                capSockFailed = true;
+        });
+    expect(!mgr.executeAction(QStringLiteral("cap-sock"), oversizedSockPayload) && capSockFailed,
+        QStringLiteral("rejects >16 KiB serialized socket payload before writing"));
+
+    ::close(serverFd2);
     mgr.clearTestingOverrides();
 }
 

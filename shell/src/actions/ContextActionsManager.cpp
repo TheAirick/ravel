@@ -15,6 +15,7 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QUrl>
 
 #include <algorithm>
@@ -24,6 +25,7 @@
 #include <fcntl.h>
 #include <memory>
 #include <poll.h>
+#include <spawn.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -31,6 +33,8 @@
 #include <thread>
 #include <unistd.h>
 #include <vector>
+
+extern char** environ;
 
 namespace Ravel {
 
@@ -79,7 +83,7 @@ bool sendPayloadToUnixSocket(QString const& rawSocketPath, QByteArray const& pay
     }
 
     struct stat st {};
-    if (::stat(pathBytes.constData(), &st) != 0) {
+    if (::lstat(pathBytes.constData(), &st) != 0) {
         errorOut = QStringLiteral("Socket not found: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
         return false;
     }
@@ -214,30 +218,67 @@ bool runCommandWithStdinJson(
         return false;
     }
 
-    pid_t const pid = ::fork();
-    if (pid < 0) {
-        errorOut = QStringLiteral("Failed to fork process: %1").arg(QString::fromLocal8Bit(std::strerror(errno)));
+    // Block SIGPIPE on this worker thread so a child exiting before draining stdin never kills the browser.
+    sigset_t sigpipeSet;
+    sigset_t oldSigMask;
+    sigemptyset(&sigpipeSet);
+    sigaddset(&sigpipeSet, SIGPIPE);
+    bool const sigMasked = (::pthread_sigmask(SIG_BLOCK, &sigpipeSet, &oldSigMask) == 0);
+    struct SigPipeGuard {
+        sigset_t set;
+        sigset_t prev;
+        bool active { false };
+        ~SigPipeGuard()
+        {
+            if (!active)
+                return;
+            struct timespec zeroTs { 0, 0 };
+            while (::sigtimedwait(&set, nullptr, &zeroTs) == SIGPIPE) { }
+            ::pthread_sigmask(SIG_SETMASK, &prev, nullptr);
+        }
+    } sigPipeGuard { sigpipeSet, oldSigMask, sigMasked };
+
+    posix_spawn_file_actions_t fileActions;
+    if (::posix_spawn_file_actions_init(&fileActions) != 0) {
+        errorOut = QStringLiteral("Failed to initialize spawn file actions.");
         ::close(stdinPipe[0]);
         ::close(stdinPipe[1]);
         ::close(stderrPipe[0]);
         ::close(stderrPipe[1]);
         return false;
     }
+    ::posix_spawn_file_actions_adddup2(&fileActions, stdinPipe[0], STDIN_FILENO);
+    ::posix_spawn_file_actions_adddup2(&fileActions, stderrPipe[1], STDERR_FILENO);
+    ::posix_spawn_file_actions_addopen(&fileActions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
 
-    if (pid == 0) {
-        ::dup2(stdinPipe[0], STDIN_FILENO);
-        ::dup2(stderrPipe[1], STDERR_FILENO);
-        int const devNull = ::open("/dev/null", O_WRONLY | O_CLOEXEC);
-        if (devNull >= 0) {
-            ::dup2(devNull, STDOUT_FILENO);
-            ::close(devNull);
-        }
+    posix_spawnattr_t spawnAttr;
+    if (::posix_spawnattr_init(&spawnAttr) != 0) {
+        ::posix_spawn_file_actions_destroy(&fileActions);
+        errorOut = QStringLiteral("Failed to initialize spawn attributes.");
         ::close(stdinPipe[0]);
         ::close(stdinPipe[1]);
         ::close(stderrPipe[0]);
         ::close(stderrPipe[1]);
-        ::execv(argvPtrs[0], argvPtrs.data());
-        ::_exit(127);
+        return false;
+    }
+    // Restore default SIGPIPE disposition and unblocked mask in the child process.
+    sigset_t childSigMask;
+    sigemptyset(&childSigMask);
+    ::posix_spawnattr_setsigdefault(&spawnAttr, &sigpipeSet);
+    ::posix_spawnattr_setsigmask(&spawnAttr, &childSigMask);
+    ::posix_spawnattr_setflags(&spawnAttr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+
+    pid_t pid = -1;
+    int const spawnErr = ::posix_spawn(&pid, argvPtrs[0], &fileActions, &spawnAttr, argvPtrs.data(), environ);
+    ::posix_spawnattr_destroy(&spawnAttr);
+    ::posix_spawn_file_actions_destroy(&fileActions);
+    if (spawnErr != 0) {
+        errorOut = QStringLiteral("Failed to spawn process: %1").arg(QString::fromLocal8Bit(std::strerror(spawnErr)));
+        ::close(stdinPipe[0]);
+        ::close(stdinPipe[1]);
+        ::close(stderrPipe[0]);
+        ::close(stderrPipe[1]);
+        return false;
     }
 
     ::close(stdinPipe[0]);
@@ -526,22 +567,11 @@ void ContextActionsManager::rebuildBuiltins()
         ytdlp.enabled = true;
         ytdlp.isBuiltin = true;
         ytdlp.resolvedProgram = ytdlpPath;
+        QString downloadsDir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation).trimmed();
+        if (downloadsDir.isEmpty() || !QDir(downloadsDir).exists())
+            downloadsDir = QDir::homePath();
+        ytdlp.workingDirectory = downloadsDir;
         m_builtinActions.append(ytdlp);
-    }
-
-    if (QString const runicPath = findExecutableInPathDirs(QStringLiteral("runic"), pathDirs); !runicPath.isEmpty()) {
-        ContextAction runic;
-        runic.id = QStringLiteral("builtin:send-runic-library");
-        runic.label = QStringLiteral("Save to Runic Library");
-        runic.kind = QStringLiteral("command");
-        runic.scopes = { QStringLiteral("page"), QStringLiteral("link"), QStringLiteral("selection") };
-        runic.command = { runicPath, QStringLiteral("library"), QStringLiteral("save"), QStringLiteral("--json") };
-        runic.stdinJson = true;
-        runic.toastMessage = QStringLiteral("Saved to Runic Library");
-        runic.enabled = true;
-        runic.isBuiltin = true;
-        runic.resolvedProgram = runicPath;
-        m_builtinActions.append(runic);
     }
 }
 
@@ -725,6 +755,10 @@ bool ContextActionsManager::executeAction(QString const& actionId, QVariantMap c
         return false;
     }
     ContextAction const& action = *optAction;
+    if (!isEffectivelyEnabled(action)) {
+        emit actionFailed(action.id, action.label, QStringLiteral("Action '%1' is disabled.").arg(action.label));
+        return false;
+    }
 
     ContextActionPayload const payload = ContextActionPayload::fromVariantMap(payloadMap);
     if (ContextActionParser::isBlockedInternalPageUrl(payload.url)) {
@@ -796,7 +830,10 @@ bool ContextActionsManager::executeCommandAction(ContextAction const& action, Co
 
     if (!action.stdinJson) {
         // Long-running external tools (e.g. mpv / yt-dlp) launch detached with zero shell interpolation.
-        if (!QProcess::startDetached(program, args)) {
+        QString const workDir = (!action.workingDirectory.isEmpty() && QDir(action.workingDirectory).exists())
+            ? action.workingDirectory
+            : QString();
+        if (!QProcess::startDetached(program, args, workDir)) {
             emit actionFailed(action.id, action.label, QStringLiteral("Failed to launch %1.").arg(action.label));
             return false;
         }
@@ -805,6 +842,10 @@ bool ContextActionsManager::executeCommandAction(ContextAction const& action, Co
     }
 
     QByteArray const jsonBytes = ContextActionParser::buildJsonPayload(payload, ContextActionParser::kMaxStdinJsonBytes);
+    if (jsonBytes.isEmpty() || jsonBytes.size() > ContextActionParser::kMaxStdinJsonBytes) {
+        emit actionFailed(action.id, action.label, QStringLiteral("%1 failed: payload exceeds 256 KiB limit.").arg(action.label));
+        return false;
+    }
     QString const actionId = action.id;
     QString const actionLabel = action.label;
 
@@ -831,7 +872,12 @@ bool ContextActionsManager::executeCommandAction(ContextAction const& action, Co
 
 bool ContextActionsManager::executeSocketAction(ContextAction const& action, ContextActionPayload const& payload)
 {
-    QByteArray const jsonBytes = ContextActionParser::buildJsonPayload(payload, ContextActionParser::kMaxSocketJsonBytes);
+    // Reserve 1 byte for the trailing NDJSON newline so the transmitted frame never exceeds 16 KiB.
+    QByteArray const jsonBytes = ContextActionParser::buildJsonPayload(payload, ContextActionParser::kMaxSocketJsonBytes - 1);
+    if (jsonBytes.isEmpty() || jsonBytes.size() + 1 > ContextActionParser::kMaxSocketJsonBytes) {
+        emit actionFailed(action.id, action.label, QStringLiteral("%1 failed: payload exceeds 16 KiB socket limit.").arg(action.label));
+        return false;
+    }
     QString const sockPath = action.socketPath;
     QString const actionId = action.id;
     QString const actionLabel = action.label;
@@ -875,28 +921,41 @@ bool ContextActionsManager::openActionsFolder()
         QFile readme(dir.filePath(QStringLiteral("README.txt")));
         if (readme.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             readme.write(
-                "Ravel Right-Click Actions (\"Send To Anything\")\n"
-                "================================================\n\n"
-                "Drop any *.toml file in this folder to add custom right-click actions.\n"
-                "Ravel hot-reloads changes automatically. Rename example.toml.example\n"
+                "Ravel Right-Click Actions\n"
+                "=========================\n\n"
+                "Add any *.toml file in this folder to create custom right-click actions.\n"
+                "Ravel reloads changes automatically. Rename example.toml.example\n"
                 "to my-action.toml to try one out.\n\n"
-                "Every command runs directly via argv (no shell interpolation) and receives\n"
-                "a structured JSON payload on stdin (url, title, link_url, link_text,\n"
-                "selection_text, selection_markdown, page_markdown, image_url, media_url, space).\n");
+                "Every command runs directly via argv (no shell interpolation) and can read\n"
+                "page metadata from stdin as JSON (url, title, link_url, link_text,\n"
+                "selection_text, selection_markdown, page_markdown, image_url, media_url, space).\n"
+                "Tip: place \"--\" before text placeholders like \"{title}\" or \"{selection}\"\n"
+                "so page text starting with '-' is never treated as a command flag.\n");
             readme.close();
         }
 
         QFile example(dir.filePath(QStringLiteral("example.toml.example")));
         if (example.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             example.write(
-                "# Rename to *.toml to enable.\n"
+                "# Rename to *.toml to enable. Multiple [[action]] entries are supported.\n"
+                "\n"
+                "[[action]]\n"
                 "id = \"send-to-mpv\"\n"
                 "label = \"Play in mpv\"\n"
                 "scopes = [\"link\", \"video\", \"page\"]\n"
                 "domains = [\"youtube.com\", \"*.youtu.be\"]\n"
                 "command = [\"mpv\", \"--no-terminal\", \"{target_url}\"]\n"
                 "stdin_json = false\n"
-                "enabled = true\n");
+                "enabled = true\n"
+                "\n"
+                "# Example: save pages, links, or selections to an external library CLI or daemon.\n"
+                "# [[action]]\n"
+                "# id = \"save-to-runic-library\"\n"
+                "# label = \"Save to Runic Library\"\n"
+                "# scopes = [\"page\", \"link\", \"selection\"]\n"
+                "# command = [\"runic\", \"library\", \"save\", \"--json\"]\n"
+                "# stdin_json = true\n"
+                "# enabled = true\n");
             example.close();
         }
     }

@@ -442,7 +442,7 @@ Column {
                             ? qsTr("%1 custom action(s) loaded from %2")
                                   .arg(shortcutsRoot.customContextActions.length)
                                   .arg(ContextActionsManager.actionsDirDisplayPath)
-                            : qsTr("Drop *.toml files in %1 to pipe page JSON to any Linux tool.")
+                            : qsTr("Add action files in %1 to send pages, links, text, or videos straight to your favorite apps and scripts.")
                                   .arg(ContextActionsManager.actionsDirDisplayPath)
                         color: Theme.textSecondary
                         font.family: Theme.fontFamily

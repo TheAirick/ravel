@@ -1292,6 +1292,8 @@ Window {
     function _isHttpUrl(raw) {
         if (!raw)
             return false
+        if (peekWin.tabManager && peekWin.tabManager.isWebNavigableUrl)
+            return peekWin.tabManager.isWebNavigableUrl(String(raw))
         var lower = String(raw).trim().toLowerCase()
         return lower.indexOf("http://") === 0 || lower.indexOf("https://") === 0
     }
@@ -1306,12 +1308,14 @@ Window {
         var pageUrl = String(ctx.pageUrl || "").trim()
 
         if (linkUrl.length > 0) {
-            items.push({ id: "web:open-link-new-tab", label: qsTr("Open Link in New Tab") })
+            if (_isHttpUrl(linkUrl))
+                items.push({ id: "web:open-link-new-tab", label: qsTr("Open Link in New Tab") })
             items.push({ id: "web:copy-link", label: qsTr("Copy Link Address") })
             items.push({ separator: true })
         }
         if (imageUrl.length > 0) {
-            items.push({ id: "web:open-image-new-tab", label: qsTr("Open Image in New Tab") })
+            if (_isHttpUrl(imageUrl))
+                items.push({ id: "web:open-image-new-tab", label: qsTr("Open Image in New Tab") })
             if (Boolean(ctx.imageCanBeCopied))
                 items.push({ id: "web:copy-image", label: qsTr("Copy Image") })
             items.push({ id: "web:copy-image-address", label: qsTr("Copy Image Address") })
@@ -1348,76 +1352,90 @@ Window {
         peekWebContextMenu.openAt(webView, Number(ctx.x || 0), Number(ctx.y || 0))
     }
 
+    function handlePeekContextMenuAction(actionId) {
+        var ctx = peekWin._peekContextMenuData
+        var view = peekWin._peekContextMenuView
+        if (!ctx)
+            return
+        var linkUrl = String(ctx.linkUrl || "").trim()
+        var imageUrl = String(ctx.imageUrl || "").trim()
+        var pageUrl = String(ctx.pageUrl || "").trim()
+        if (actionId === "web:open-link-new-tab") {
+            if (!peekWin._isHttpUrl(linkUrl))
+                return
+            if (peekWin.mainWindow && peekWin.mainWindow.openUrlFromPeekInMainWindow)
+                peekWin.mainWindow.openUrlFromPeekInMainWindow(linkUrl)
+            else if (peekWin.tabManager)
+                peekWin.tabManager.openUrlFromSource(linkUrl, false, peekWin.tabManager.activeTabId, false)
+        } else if (actionId === "web:copy-link" && peekWin.tabManager && linkUrl.length > 0) {
+            peekWin.tabManager.copyTextToClipboard(linkUrl)
+        } else if (actionId === "web:open-image-new-tab") {
+            if (!peekWin._isHttpUrl(imageUrl))
+                return
+            if (peekWin.mainWindow && peekWin.mainWindow.openUrlFromPeekInMainWindow)
+                peekWin.mainWindow.openUrlFromPeekInMainWindow(imageUrl)
+            else if (peekWin.tabManager)
+                peekWin.tabManager.openUrlFromSource(imageUrl, false, peekWin.tabManager.activeTabId, false)
+        } else if (actionId === "web:copy-image" && view && view.copyContextMenuImage) {
+            view.copyContextMenuImage()
+        } else if (actionId === "web:copy-image-address" && peekWin.tabManager && imageUrl.length > 0) {
+            peekWin.tabManager.copyTextToClipboard(imageUrl)
+        } else if (actionId === "web:media-toggle-play" && view && view.toggleContextMediaPlay) {
+            view.toggleContextMediaPlay()
+        } else if (actionId === "web:media-toggle-mute" && view && view.toggleContextMediaMute) {
+            view.toggleContextMediaMute()
+        } else if (actionId === "web:copy-selection" && view && view.copySelection) {
+            view.copySelection()
+        } else if (actionId === "web:back" && view && view.goBack) {
+            view.goBack()
+        } else if (actionId === "web:forward" && view && view.goForward) {
+            view.goForward()
+        } else if (actionId === "web:reload" && view && view.reload) {
+            view.reload()
+        } else if (actionId === "web:open-fallback" && peekWin._isHttpUrl(pageUrl)) {
+            FallbackLauncher.openInFallback(pageUrl)
+        } else if (actionId.indexOf("action:") === 0) {
+            var actId = actionId.slice("action:".length)
+            var basePayload = {
+                url: pageUrl,
+                title: String(ctx.pageTitle || ""),
+                link_url: linkUrl,
+                link_text: String(ctx.linkText || ""),
+                selection_text: String(ctx.selectedText || ""),
+                selection_markdown: String(ctx.selectedText || ""),
+                page_markdown: "",
+                image_url: imageUrl,
+                media_url: String(ctx.mediaUrl || "").trim(),
+                space: peekWin.activeSpaceName,
+                scopes: ctx.scopes || ["page"]
+            }
+            if (view && view.extractReadabilityPayload) {
+                view.extractReadabilityPayload(function(extracted) {
+                    if (extracted) {
+                        if (extracted.selection_text && String(extracted.selection_text).length > 0)
+                            basePayload.selection_text = String(extracted.selection_text)
+                        if (extracted.selection_markdown && String(extracted.selection_markdown).length > 0)
+                            basePayload.selection_markdown = String(extracted.selection_markdown)
+                        if (extracted.page_markdown && String(extracted.page_markdown).length > 0)
+                            basePayload.page_markdown = String(extracted.page_markdown)
+                        if (extracted.link_text && String(extracted.link_text).length > 0 && basePayload.link_text.length === 0)
+                            basePayload.link_text = String(extracted.link_text)
+                    }
+                    ContextActionsManager.executeAction(actId, basePayload)
+                }, Number(ctx.x !== undefined ? ctx.x : -1), Number(ctx.y !== undefined ? ctx.y : -1))
+            } else {
+                ContextActionsManager.executeAction(actId, basePayload)
+            }
+        }
+    }
+
     PopoverCard {
         id: peekWebContextMenu
         objectName: "peekWebContextMenu"
         cardMinWidth: 216
         cardMaxWidth: 280
         onMenuItemTriggered: function(actionId) {
-            var ctx = peekWin._peekContextMenuData
-            var view = peekWin._peekContextMenuView
-            if (!ctx)
-                return
-            var linkUrl = String(ctx.linkUrl || "").trim()
-            var imageUrl = String(ctx.imageUrl || "").trim()
-            var pageUrl = String(ctx.pageUrl || "").trim()
-            if (actionId === "web:open-link-new-tab" && peekWin.mainWindow && linkUrl.length > 0) {
-                peekWin.mainWindow.openExternalUrlInMainWindow(linkUrl)
-            } else if (actionId === "web:copy-link" && peekWin.tabManager && linkUrl.length > 0) {
-                peekWin.tabManager.copyTextToClipboard(linkUrl)
-            } else if (actionId === "web:open-image-new-tab" && peekWin.mainWindow && imageUrl.length > 0) {
-                peekWin.mainWindow.openExternalUrlInMainWindow(imageUrl)
-            } else if (actionId === "web:copy-image" && view && view.copyContextMenuImage) {
-                view.copyContextMenuImage()
-            } else if (actionId === "web:copy-image-address" && peekWin.tabManager && imageUrl.length > 0) {
-                peekWin.tabManager.copyTextToClipboard(imageUrl)
-            } else if (actionId === "web:media-toggle-play" && view && view.toggleContextMediaPlay) {
-                view.toggleContextMediaPlay()
-            } else if (actionId === "web:media-toggle-mute" && view && view.toggleContextMediaMute) {
-                view.toggleContextMediaMute()
-            } else if (actionId === "web:copy-selection" && view && view.copySelection) {
-                view.copySelection()
-            } else if (actionId === "web:back" && view && view.goBack) {
-                view.goBack()
-            } else if (actionId === "web:forward" && view && view.goForward) {
-                view.goForward()
-            } else if (actionId === "web:reload" && view && view.reload) {
-                view.reload()
-            } else if (actionId === "web:open-fallback" && peekWin._isHttpUrl(pageUrl)) {
-                FallbackLauncher.openInFallback(pageUrl)
-            } else if (actionId.indexOf("action:") === 0) {
-                var actId = actionId.slice("action:".length)
-                var basePayload = {
-                    url: pageUrl,
-                    title: String(ctx.pageTitle || ""),
-                    link_url: linkUrl,
-                    link_text: String(ctx.linkText || ""),
-                    selection_text: String(ctx.selectedText || ""),
-                    selection_markdown: String(ctx.selectedText || ""),
-                    page_markdown: "",
-                    image_url: imageUrl,
-                    media_url: String(ctx.mediaUrl || "").trim(),
-                    space: peekWin.activeSpaceName,
-                    scopes: ctx.scopes || ["page"]
-                }
-                if (view && view.extractReadabilityPayload) {
-                    view.extractReadabilityPayload(function(extracted) {
-                        if (extracted) {
-                            if (extracted.selection_text && String(extracted.selection_text).length > 0)
-                                basePayload.selection_text = String(extracted.selection_text)
-                            if (extracted.selection_markdown && String(extracted.selection_markdown).length > 0)
-                                basePayload.selection_markdown = String(extracted.selection_markdown)
-                            if (extracted.page_markdown && String(extracted.page_markdown).length > 0)
-                                basePayload.page_markdown = String(extracted.page_markdown)
-                            if (extracted.link_text && String(extracted.link_text).length > 0 && basePayload.link_text.length === 0)
-                                basePayload.link_text = String(extracted.link_text)
-                        }
-                        ContextActionsManager.executeAction(actId, basePayload)
-                    }, Number(ctx.x !== undefined ? ctx.x : -1), Number(ctx.y !== undefined ? ctx.y : -1))
-                } else {
-                    ContextActionsManager.executeAction(actId, basePayload)
-                }
-            }
+            peekWin.handlePeekContextMenuAction(actionId)
         }
     }
 }

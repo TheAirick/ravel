@@ -334,6 +334,8 @@ void apply_standalone_qt_env_fallbacks()
 
 int main(int argc, char* argv[])
 {
+    // Never terminate the browser process on SIGPIPE when an external action or IPC peer closes early.
+    ::signal(SIGPIPE, SIG_IGN);
     apply_standalone_qt_env_fallbacks();
     // Offscreen headless worker modes never create a QGuiApplication or QQuickWindow,
     // ensuring they cannot steal focus or require a display server.
