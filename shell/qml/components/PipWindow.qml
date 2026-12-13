@@ -58,8 +58,8 @@ Window {
 
     minimumWidth: 280
     minimumHeight: 158
-    maximumWidth: (screen && screen.width >= 1280) ? Math.max(1280, Math.min(1600, Math.round(screen.width * 0.85))) : 1600
-    maximumHeight: (screen && screen.height >= 720) ? Math.max(720, Math.min(900, Math.round(screen.height * 0.85))) : 900
+    maximumWidth: Math.max(minimumWidth, Math.min(1600, (screen && screen.width > 0) ? Math.round(screen.width * 0.75) : 1600))
+    maximumHeight: Math.max(minimumHeight, Math.min(900, (screen && screen.height > 0) ? Math.round(screen.height * 0.75) : 900))
     width: 420
     height: 236
 

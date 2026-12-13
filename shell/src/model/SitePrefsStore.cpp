@@ -54,6 +54,12 @@ QString build_youtube_theater_sync_script(bool savedTheater)
                 st.synced = true;
                 return true;
             }
+            // In narrow single-column layouts (narrow Split View pane or PiP) or fullscreen,
+            // leave the cookie set without toggling .ytp-size-button.
+            if ((window.innerWidth > 0 && window.innerWidth < 1000) || document.fullscreenElement) {
+                st.synced = true;
+                return true;
+            }
             const flexy = document.querySelector('ytd-watch-flexy');
             if (!flexy)
                 return false;
@@ -129,19 +135,21 @@ QString build_youtube_theater_poll_script()
         const cookieStr = document.cookie || '';
         const hasWide1 = /(?:^|;\s*)wide=1(?:;|$)/.test(cookieStr);
         const hasWide0 = /(?:^|;\s*)wide=0(?:;|$)/.test(cookieStr);
+        const narrowLayout = Boolean((window.innerWidth > 0 && window.innerWidth < 1000) || document.fullscreenElement);
         if (flexy) {
             return JSON.stringify({
                 known: true,
                 synced: Boolean(st.synced),
                 userToggled: Boolean(st.userToggled),
+                narrowLayout: narrowLayout,
                 theater: Boolean(flexy.hasAttribute('theater'))
             });
         }
         if (hasWide1) {
-            return JSON.stringify({ known: true, synced: Boolean(st.synced), userToggled: Boolean(st.userToggled), theater: true });
+            return JSON.stringify({ known: true, synced: Boolean(st.synced), userToggled: Boolean(st.userToggled), narrowLayout: narrowLayout, theater: true });
         }
         if (hasWide0) {
-            return JSON.stringify({ known: true, synced: Boolean(st.synced), userToggled: Boolean(st.userToggled), theater: false });
+            return JSON.stringify({ known: true, synced: Boolean(st.synced), userToggled: Boolean(st.userToggled), narrowLayout: narrowLayout, theater: false });
         }
         return JSON.stringify({ known: false });
     } catch (_) {
@@ -408,10 +416,12 @@ void SitePrefsStore::applyYouTubePollResult(int tabId, QString const& jsonStr)
 
     bool const synced = obj.value(QStringLiteral("synced")).toBool(false);
     bool const userToggled = obj.value(QStringLiteral("userToggled")).toBool(false);
+    bool const narrowLayout = obj.value(QStringLiteral("narrowLayout")).toBool(false);
     bool const theater = obj.value(QStringLiteral("theater")).toBool(false);
 
-    // Never overwrite a saved `theater: true` before our restore script finishes syncing on load.
-    if (!theater && youtubeTheater() && !synced && !userToggled)
+    // Never overwrite a saved `theater: true` before our restore script finishes syncing on load,
+    // or while YouTube is forced into a narrow single-column layout (narrow Split View / PiP) or fullscreen.
+    if (!theater && youtubeTheater() && (narrowLayout || (!synced && !userToggled)))
         return;
 
     if (theater != youtubeTheater())

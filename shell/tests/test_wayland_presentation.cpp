@@ -42,6 +42,7 @@
 #include <QQmlError>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QScreen>
 #include <QThread>
 #include <QUrl>
 #include <QtQml>
@@ -3691,10 +3692,20 @@ void test_hover_overlay_and_qml_policy()
                                                     && std::abs(vidWebView->cornerRadius() - 12.0) < 0.1,
                                                 "RAV-30: switching away from playing video opens PipWindow and reparents live RavelWebViewItem into pipVideoHost");
 
-                                            // RAV-30 Polish: PipWindow generous max size, passive WindowPointerTracker hover controls, button clicks, and size persistence across reopen!
+                                            // RAV-30 Polish: PipWindow 75% screen-clamped generous max size (capped at 1600x900),
+                                            // passive WindowPointerTracker hover controls, button clicks, and size persistence across reopen!
                                             {
-                                                check(pipWin->maximumWidth() >= 1280 && pipWin->maximumHeight() >= 720,
-                                                    "RAV-30 Polish: PipWindow supports generous max size (>= 1280x720)");
+                                                int const expectedMaxW = (pipWin->screen() && pipWin->screen()->size().width() > 0)
+                                                    ? std::clamp(qRound(pipWin->screen()->size().width() * 0.75), 280, 1600)
+                                                    : 1600;
+                                                int const expectedMaxH = (pipWin->screen() && pipWin->screen()->size().height() > 0)
+                                                    ? std::clamp(qRound(pipWin->screen()->size().height() * 0.75), 158, 900)
+                                                    : 900;
+                                                check(pipWin->maximumWidth() == expectedMaxW
+                                                        && pipWin->maximumHeight() == expectedMaxH
+                                                        && Ravel::PipGeometryStore::kMaxWidth == 1600
+                                                        && Ravel::PipGeometryStore::kMaxHeight == 900,
+                                                    "RAV-30 Polish: PipWindow clamps max size cleanly to 75% of screen up to 1600x900");
 
                                                 auto* pipTopOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipTopOverlay"));
                                                 auto* pipBotOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipBottomOverlay"));
@@ -3733,15 +3744,17 @@ void test_hover_overlay_and_qml_policy()
                                                 }
 
                                                 // Resizing PipWindow -> close -> reopen restores exact resized size!
-                                                pipWin->setWidth(640);
-                                                pipWin->setHeight(360);
+                                                int const targetResizeW = std::min(560, expectedMaxW);
+                                                int const targetResizeH = std::min(315, expectedMaxH);
+                                                pipWin->setWidth(targetResizeW);
+                                                pipWin->setHeight(targetResizeH);
                                                 QCoreApplication::processEvents();
                                                 mediaCtrl->exitPip(false);
                                                 QCoreApplication::processEvents();
                                                 mediaCtrl->enterPip(vidTab);
                                                 QCoreApplication::processEvents();
-                                                check(pipWin->isVisible() && pipWin->width() == 640 && pipWin->height() == 360,
-                                                    "RAV-30 Polish: resizing PipWindow persists and restores 640x360 cleanly across reopen");
+                                                check(pipWin->isVisible() && pipWin->width() == targetResizeW && pipWin->height() == targetResizeH,
+                                                    "RAV-30 Polish: resizing PipWindow persists and restores resized dimensions cleanly across reopen");
                                             }
 
                                             // Switching back to vidTab closes PipWindow and restores RavelWebViewItem to its WebCanvasFrame slot

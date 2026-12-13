@@ -2331,7 +2331,7 @@ void test_media_controller_mpris_and_pip_geometry()
                 && Ravel::MediaController::formatDuration(-5.0) == QStringLiteral("0:00"),
             "RAV-30: MediaController::formatDuration formats mm:ss and h:mm:ss cleanly");
 
-        // Real YouTube video thumbnail resolution & WebP -> JPEG rewrite
+        // Real YouTube video thumbnail resolution, WebP -> JPEG rewrite, and strict scheme allowlist (security)
         check(Ravel::MediaController::youtubeVideoIdForUrl(QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s")) == QStringLiteral("dQw4w9WgXcQ")
                 && Ravel::MediaController::youtubeVideoIdForUrl(QStringLiteral("https://youtu.be/dQw4w9WgXcQ?si=abc")) == QStringLiteral("dQw4w9WgXcQ")
                 && Ravel::MediaController::youtubeVideoIdForUrl(QStringLiteral("https://www.youtube.com/shorts/dQw4w9WgXcQ")) == QStringLiteral("dQw4w9WgXcQ")
@@ -2346,6 +2346,22 @@ void test_media_controller_mpris_and_pip_geometry()
                        QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
                     == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"),
             "RAV-30: MediaController resolves YouTube watch/youtu.be/shorts thumbnails and rewrites WebP to Qt-native JPEG");
+
+        check(Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("file:///etc/passwd"), QStringLiteral("https://evil.example.com")).isEmpty()
+                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("qrc:/x"), QStringLiteral("https://evil.example.com")).isEmpty()
+                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("javascript:alert(1)"), QStringLiteral("https://evil.example.com")).isEmpty()
+                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("relative/thumb.png"), QStringLiteral("https://evil.example.com")).isEmpty()
+                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("/etc/passwd"), QStringLiteral("https://evil.example.com")).isEmpty()
+                && Ravel::MediaController::normalizeArtworkUrl(QStringLiteral("data:text/html,<script>alert(1)</script>"), QStringLiteral("https://evil.example.com")).isEmpty()
+                && Ravel::MediaController::normalizeArtworkUrl(
+                       QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"),
+                       QStringLiteral("https://example.com"))
+                    == QStringLiteral("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg")
+                && Ravel::MediaController::normalizeArtworkUrl(
+                       QStringLiteral("data:image/png;base64,iVBORw0KGgo="),
+                       QStringLiteral("https://example.com"))
+                    == QStringLiteral("data:image/png;base64,iVBORw0KGgo="),
+            "RAV-30 security: normalizeArtworkUrl rejects file://, qrc:/, javascript:, relative paths, and non-image data URIs while allowing https/http/data:image/");
 
         Ravel::RavelConfig cfg(false);
         Ravel::TabManager tabMgr;
@@ -2524,6 +2540,30 @@ void test_media_controller_mpris_and_pip_geometry()
                 && mpris.positionMicroseconds() == 30000000LL
                 && std::abs(mpris.volume() - 0.75) < 0.001,
             "RAV-30: MprisService exposes spec-compliant PlaybackStatus, Metadata, Position, and Volume");
+
+        // Security: MprisService never exports file:// artwork URLs in mpris:artUrl
+        media.setMediaStateForTesting(t1, {
+            { QStringLiteral("title"), QStringLiteral("MPRIS Test Track") },
+            { QStringLiteral("artist"), QStringLiteral("Ravel Orchestra") },
+            { QStringLiteral("artworkUrl"), QStringLiteral("file:///etc/passwd") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 30.0 },
+            { QStringLiteral("durationSec"), 240.0 },
+            { QStringLiteral("volume"), 0.75 },
+        });
+        check(!mpris.metadata().contains(QStringLiteral("mpris:artUrl")),
+            "RAV-30 security: MprisService omits file:// artwork URLs from mpris:artUrl");
+        media.setMediaStateForTesting(t1, {
+            { QStringLiteral("title"), QStringLiteral("MPRIS Test Track") },
+            { QStringLiteral("artist"), QStringLiteral("Ravel Orchestra") },
+            { QStringLiteral("artworkUrl"), QStringLiteral("https://media.example.com/cover.jpg") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("positionSec"), 30.0 },
+            { QStringLiteral("durationSec"), 240.0 },
+            { QStringLiteral("volume"), 0.75 },
+        });
 
         mpris.handlePlayPause();
         check(!media.isPlaying() && mpris.playbackStatus() == QStringLiteral("Paused"),

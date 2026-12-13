@@ -4,6 +4,7 @@
 #include "media/MediaController.h"
 
 #include <QCoreApplication>
+#include <QUrl>
 #include <QStringList>
 
 #if defined(RAVEL_HAS_QT_DBUS)
@@ -297,12 +298,14 @@ QVariantMap MprisService::metadata() const
         map.insert(QStringLiteral("xesam:title"), m_media->title());
     if (!m_media->artist().isEmpty())
         map.insert(QStringLiteral("xesam:artist"), QStringList { m_media->artist() });
-    QString const art = m_media->artworkUrl();
-    if (!art.isEmpty()
-        && (art.startsWith(QStringLiteral("https://"))
-            || art.startsWith(QStringLiteral("http://"))
-            || art.startsWith(QStringLiteral("file://")))) {
-        map.insert(QStringLiteral("mpris:artUrl"), art);
+    QString const art = m_media->artworkUrl().trimmed();
+    if (!art.isEmpty()) {
+        QUrl const artUrl(art);
+        QString const scheme = artUrl.scheme().toLower();
+        if (artUrl.isValid() && !artUrl.isRelative() && !artUrl.host().isEmpty()
+            && (scheme == QStringLiteral("https") || scheme == QStringLiteral("http"))) {
+            map.insert(QStringLiteral("mpris:artUrl"), art);
+        }
     }
     if (!m_media->isLiveStream() && m_media->durationSec() > 0.0) {
         qlonglong const lenUs = static_cast<qlonglong>(std::llround(m_media->durationSec() * 1000000.0));

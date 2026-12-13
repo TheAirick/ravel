@@ -697,7 +697,9 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
     it->canGoPrevious = obj.value(QStringLiteral("canGoPrevious")).toBool(false);
     it->mediaTitle = obj.value(QStringLiteral("title")).toString().trimmed();
     it->mediaArtist = obj.value(QStringLiteral("artist")).toString().trimmed();
-    it->mediaArtworkUrl = obj.value(QStringLiteral("artworkUrl")).toString().trimmed();
+    it->mediaArtworkUrl = normalizeArtworkUrl(
+        obj.value(QStringLiteral("artworkUrl")).toString(),
+        tab ? tab->url : QString());
 
     if (it->isPlaying && !wasPlaying) {
         it->lastActiveStamp = ++m_monotonicStamp;
@@ -801,6 +803,19 @@ QString MediaController::normalizeArtworkUrl(QString const& artworkUrl, QString 
     QString const ytFallback = youtubeThumbnailUrlForUrl(pageUrl);
 
     if (!trimmed.isEmpty()) {
+        // Strictly validate scheme in native C++ so hostile pages cannot smuggle file://,
+        // qrc:/, javascript:, or relative paths into QML Image or MPRIS mpris:artUrl.
+        QUrl const parsed(trimmed);
+        QString const scheme = parsed.scheme().toLower();
+        bool const isSafeHttp = (scheme == QStringLiteral("https") || scheme == QStringLiteral("http"))
+            && parsed.isValid() && !parsed.isRelative() && !parsed.host().isEmpty();
+        bool const isSafeDataImage = (scheme == QStringLiteral("data"))
+            && parsed.isValid()
+            && trimmed.startsWith(QStringLiteral("data:image/"), Qt::CaseInsensitive);
+
+        if (!isSafeHttp && !isSafeDataImage)
+            return ytFallback;
+
         // Rewrite YouTube WebP thumbnails (which qtbase without qtimageformats cannot decode)
         // directly to their guaranteed JPEG equivalent on i.ytimg.com.
         static QRegularExpression const kYtWebpRe(

@@ -309,9 +309,9 @@ int main(int argc, char* argv[])
             QString const profileDirPath = Ravel::SitePrefsStore::defaultLadybirdProfilePath();
             QDir profileDir;
             if (profileDir.mkpath(profileDirPath)) {
-                QFile::setPermissions(
-                    profileDirPath,
-                    QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+                constexpr auto ownerOnlyDirPerms = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
+                QFile::setPermissions(QFileInfo(profileDirPath).absolutePath(), ownerOnlyDirPerms);
+                QFile::setPermissions(profileDirPath, ownerOnlyDirPerms);
                 persistent_profile_utf8 = profileDirPath.toUtf8();
                 synthetic_argv[1] = profile_path_flag;
                 synthetic_argv[2] = persistent_profile_utf8.data();
