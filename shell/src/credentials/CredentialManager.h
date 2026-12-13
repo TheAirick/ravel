@@ -1,0 +1,160 @@
+#pragma once
+
+#include "credentials/CredentialMatcher.h"
+#include "credentials/CredentialTypes.h"
+
+#include <QElapsedTimer>
+#include <QObject>
+#include <QQmlEngine>
+#include <QString>
+#include <QStringList>
+#include <QVariantList>
+#include <QVector>
+
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+
+namespace Ravel {
+
+// Pluggable native password & TOTP autofill manager (QML singleton).
+//
+// Security guarantees:
+// - NEVER writes passwords, TOTP seeds, or tokens to disk.
+// - In-memory origin index stores ONLY non-secret metadata (5-minute TTL).
+// - Actual secrets are fetched strictly on demand off the GUI thread after explicit
+//   user selection, delivered directly to the C++ web view fill callback, and wiped
+//   immediately from memory.
+// - NEVER logs usernames, passwords, TOTP codes, or raw CLI secret stdout.
+class CredentialManager : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+
+    Q_PROPERTY(QVariantList availableProviders READ availableProviders NOTIFY providersChanged)
+    Q_PROPERTY(QString activeProviderId READ activeProviderId NOTIFY providersChanged)
+    Q_PROPERTY(QString activeProviderName READ activeProviderName NOTIFY providersChanged)
+    Q_PROPERTY(QString autoDetectedProviderName READ autoDetectedProviderName NOTIFY providersChanged)
+    Q_PROPERTY(QString providerStatusText READ providerStatusText NOTIFY providersChanged)
+    Q_PROPERTY(bool indexing READ indexing NOTIFY indexingChanged)
+
+public:
+    static constexpr qint64 kDefaultIndexTtlMs = 5 * 60 * 1000; // 5 minutes
+
+    // Callback invoked on the GUI thread right after an on-demand secret fetch completes.
+    // Must re-verify tab active/loaded state and exact origin match before injecting,
+    // returning true on successful fill, or setting abortReason/errorOut and returning false.
+    enum class FillOutcome {
+        Succeeded,
+        AbortedOriginMismatch,
+        Failed,
+    };
+    using FillTabCallback = std::function<FillOutcome(
+        int tabId,
+        QString const& expectedOrigin,
+        CredentialSecret const& secret,
+        bool totpOnly,
+        QString& detailOut)>;
+
+    explicit CredentialManager(QObject* parent = nullptr, bool autoRefreshProviders = true);
+    ~CredentialManager() override;
+
+    static CredentialManager* instance();
+    static CredentialManager* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
+
+    QVariantList availableProviders() const;
+    QString activeProviderId() const { return m_activeProviderId; }
+    QString activeProviderName() const { return m_activeProviderName; }
+    QString autoDetectedProviderName() const { return m_autoDetectedProviderName; }
+    QString providerStatusText() const { return m_providerStatusText; }
+    bool indexing() const { return m_indexing; }
+
+    Q_INVOKABLE void refreshProviders();
+    Q_INVOKABLE void refreshIndex();
+    Q_INVOKABLE void queryForOrigin(QString const& url, int tabId);
+    Q_INVOKABLE void fillCredential(
+        int tabId,
+        QString const& origin,
+        QString const& providerId,
+        QString const& itemId,
+        bool totpOnly = false);
+
+    Q_INVOKABLE static bool isOriginEligible(QString const& url);
+    Q_INVOKABLE static QString eligibleOriginForUrl(QString const& url);
+    Q_INVOKABLE static QString displayHostForUrl(QString const& url);
+    Q_INVOKABLE static QString displayNameForProvider(QString const& providerId);
+
+    // Wired by main.cpp / TabManager so secrets flow strictly in C++ and never enter QML.
+    void setFillTabCallback(FillTabCallback callback);
+
+    // Test & --verify-autofill isolation hooks (never touch real vaults or keyrings).
+    void setTestProviderForTesting(std::shared_ptr<CredentialBackendInterface> provider);
+    void setSearchPathsForTesting(QStringList const& pathDirs);
+    void setSecretServiceAvailableForTesting(std::optional<bool> available);
+    void setIndexTtlMsForTesting(qint64 ttlMs);
+    void clearTestingOverrides();
+    int cachedEntryCountForTesting() const { return static_cast<int>(m_cachedEntries.size()); }
+
+signals:
+    void providersChanged();
+    void indexingChanged();
+    void indexUpdated();
+    void originQueryReady(int tabId, QString const& origin, QVariantList entries, QString const& statusMessage);
+    void autofillSucceeded(int tabId, QString const& displayHost, bool totpOnly);
+    void autofillFailed(int tabId, QString const& errorMessage);
+    void autofillAborted(int tabId, QString const& reason);
+
+private:
+    struct PendingOriginQuery {
+        int tabId { -1 };
+        ParsedAutofillOrigin origin;
+    };
+
+    static QVector<DetectedCredentialProvider> detectProvidersSnapshot(
+        QStringList const& pathDirs,
+        bool secretServiceBusRegistered,
+        QString const& keepassxcDbPath);
+    static bool probeSecretServiceDbus();
+
+    void applyDetectedProviders(QVector<DetectedCredentialProvider> providers);
+    void recomputeActiveProvider();
+    bool isCacheFreshForActiveProvider() const;
+    void answerOriginQueryFromCache(PendingOriginQuery const& query);
+    void flushPendingOriginQueries(QString const& errorStatus);
+    QString programPathForProvider(QString const& providerId) const;
+    void spawnBackgroundWorker(std::function<void()> task);
+
+    QVector<DetectedCredentialProvider> m_providers;
+    QString m_activeProviderId { QStringLiteral("none") };
+    QString m_activeProviderName { QStringLiteral("Off") };
+    QString m_autoDetectedProviderId;
+    QString m_autoDetectedProviderName;
+    QString m_providerStatusText { QStringLiteral("Checking installed password managers...") };
+
+    bool m_indexing { false };
+    bool m_hasIndex { false };
+    QString m_indexedProviderId;
+    QVector<CredentialEntry> m_cachedEntries;
+    QString m_lastIndexError;
+    QElapsedTimer m_indexAgeTimer;
+    qint64 m_indexTtlMs { kDefaultIndexTtlMs };
+    QVector<PendingOriginQuery> m_pendingQueries;
+
+    quint64 m_providerGen { 0 };
+    quint64 m_indexGen { 0 };
+
+    FillTabCallback m_fillTabCallback;
+    std::shared_ptr<CredentialBackendInterface> m_testProvider;
+    std::optional<QStringList> m_searchPathsOverride;
+    std::optional<bool> m_secretServiceAvailableOverride;
+
+    std::shared_ptr<std::atomic<bool>> m_alive { std::make_shared<std::atomic<bool>>(true) };
+    std::mutex m_workerMutex;
+    std::condition_variable m_workerCv;
+    int m_activeWorkers { 0 };
+};
+
+}

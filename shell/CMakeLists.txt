@@ -368,6 +368,13 @@ qt_add_qml_module(ravel-shell
         src/config/TomlLite.h
         src/config/UpdateWatcher.h
         src/config/UpdateWatcher.cpp
+        src/credentials/CredentialBackends.h
+        src/credentials/CredentialBackends.cpp
+        src/credentials/CredentialManager.h
+        src/credentials/CredentialManager.cpp
+        src/credentials/CredentialMatcher.h
+        src/credentials/CredentialMatcher.cpp
+        src/credentials/CredentialTypes.h
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
         src/engine/WindowPointerTracker.h
@@ -493,6 +500,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
@@ -625,6 +633,13 @@ add_executable(ravel-presentation-tests
     src/config/TomlLite.h
     src/config/UpdateWatcher.h
     src/config/UpdateWatcher.cpp
+    src/credentials/CredentialBackends.h
+    src/credentials/CredentialBackends.cpp
+    src/credentials/CredentialManager.h
+    src/credentials/CredentialManager.cpp
+    src/credentials/CredentialMatcher.h
+    src/credentials/CredentialMatcher.cpp
+    src/credentials/CredentialTypes.h
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -697,6 +712,7 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
@@ -784,6 +800,13 @@ add_executable(ravel-tabmodel-tests
     src/config/TomlLite.h
     src/config/UpdateWatcher.h
     src/config/UpdateWatcher.cpp
+    src/credentials/CredentialBackends.h
+    src/credentials/CredentialBackends.cpp
+    src/credentials/CredentialManager.h
+    src/credentials/CredentialManager.cpp
+    src/credentials/CredentialMatcher.h
+    src/credentials/CredentialMatcher.cpp
+    src/credentials/CredentialTypes.h
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -1038,6 +1061,13 @@ add_executable(ravel-lifecycle-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/credentials/CredentialBackends.h
+    src/credentials/CredentialBackends.cpp
+    src/credentials/CredentialManager.h
+    src/credentials/CredentialManager.cpp
+    src/credentials/CredentialMatcher.h
+    src/credentials/CredentialMatcher.cpp
+    src/credentials/CredentialTypes.h
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -1147,6 +1177,13 @@ add_executable(ravel-palette-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/credentials/CredentialBackends.h
+    src/credentials/CredentialBackends.cpp
+    src/credentials/CredentialManager.h
+    src/credentials/CredentialManager.cpp
+    src/credentials/CredentialMatcher.h
+    src/credentials/CredentialMatcher.cpp
+    src/credentials/CredentialTypes.h
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -1284,6 +1321,7 @@ target_include_directories(ravel-actions-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
 )
@@ -1315,3 +1353,72 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-actions-tests COMMAND ravel-actions-tests)
+
+add_executable(ravel-credentials-tests
+    tests/test_credentials.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/credentials/CredentialBackends.h
+    src/credentials/CredentialBackends.cpp
+    src/credentials/CredentialManager.h
+    src/credentials/CredentialManager.cpp
+    src/credentials/CredentialMatcher.h
+    src/credentials/CredentialMatcher.cpp
+    src/credentials/CredentialTypes.h
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+    src/palette/LauncherDiscovery.h
+    src/palette/LauncherDiscovery.cpp
+)
+
+set_target_properties(ravel-credentials-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-credentials-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+)
+
+target_compile_options(ravel-credentials-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-credentials-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-credentials-tests PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-credentials-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-credentials-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-credentials-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-credentials-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-credentials-tests COMMAND ravel-credentials-tests)

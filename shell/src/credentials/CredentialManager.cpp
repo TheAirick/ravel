@@ -1,0 +1,685 @@
+#include "credentials/CredentialManager.h"
+
+#include "config/RavelConfig.h"
+#include "credentials/CredentialBackends.h"
+#include "palette/LauncherDiscovery.h"
+
+#include <QFileInfo>
+#include <QJSEngine>
+#include <QMetaObject>
+#include <QPointer>
+
+#ifdef RAVEL_HAS_QT_DBUS
+#include <QDBusConnection>
+#include <QDBusConnectionInterface>
+#endif
+
+#include <thread>
+
+namespace Ravel {
+
+namespace {
+
+// Auto-detection priority: 1Password > Bitwarden > KeePassXC > Linux Secret Store > pass.
+QStringList const& autoPriorityOrder()
+{
+    static QStringList const kOrder = {
+        QStringLiteral("1password"),
+        QStringLiteral("bitwarden"),
+        QStringLiteral("keepassxc"),
+        QStringLiteral("secret-service"),
+        QStringLiteral("pass"),
+    };
+    return kOrder;
+}
+
+}
+
+CredentialManager::CredentialManager(QObject* parent, bool autoRefreshProviders)
+    : QObject(parent)
+{
+    if (auto* cfg = RavelConfig::instance()) {
+        connect(cfg, &RavelConfig::configChanged, this, [this]() {
+            QString const prevActive = m_activeProviderId;
+            recomputeActiveProvider();
+            if (prevActive != m_activeProviderId) {
+                m_hasIndex = false;
+                m_indexedProviderId.clear();
+                m_cachedEntries.clear();
+                m_lastIndexError.clear();
+            }
+        });
+    }
+
+    if (autoRefreshProviders)
+        refreshProviders();
+    else
+        recomputeActiveProvider();
+}
+
+CredentialManager::~CredentialManager()
+{
+    m_alive->store(false, std::memory_order_release);
+    std::unique_lock<std::mutex> lock(m_workerMutex);
+    m_workerCv.wait(lock, [this]() { return m_activeWorkers == 0; });
+}
+
+CredentialManager* CredentialManager::instance()
+{
+    static CredentialManager* s_instance = new CredentialManager(nullptr, true);
+    return s_instance;
+}
+
+CredentialManager* CredentialManager::create(QQmlEngine* qmlEngine, QJSEngine* jsEngine)
+{
+    Q_UNUSED(qmlEngine);
+    Q_UNUSED(jsEngine);
+    auto* inst = instance();
+    QJSEngine::setObjectOwnership(inst, QJSEngine::CppOwnership);
+    return inst;
+}
+
+bool CredentialManager::isOriginEligible(QString const& url)
+{
+    return CredentialMatcher::isOriginEligible(url);
+}
+
+QString CredentialManager::eligibleOriginForUrl(QString const& url)
+{
+    ParsedAutofillOrigin const parsed = CredentialMatcher::parseEligibleOrigin(url);
+    return parsed.eligible ? parsed.origin : QString();
+}
+
+QString CredentialManager::displayHostForUrl(QString const& url)
+{
+    return CredentialMatcher::displayHostForUrl(url);
+}
+
+QString CredentialManager::displayNameForProvider(QString const& providerId)
+{
+    if (providerId == QStringLiteral("auto"))
+        return QStringLiteral("Auto");
+    if (providerId == QStringLiteral("1password"))
+        return QStringLiteral("1Password");
+    if (providerId == QStringLiteral("secret-service"))
+        return QStringLiteral("Linux Secret Store");
+    if (providerId == QStringLiteral("bitwarden"))
+        return QStringLiteral("Bitwarden");
+    if (providerId == QStringLiteral("keepassxc"))
+        return QStringLiteral("KeePassXC");
+    if (providerId == QStringLiteral("pass"))
+        return QStringLiteral("pass");
+    if (providerId == QStringLiteral("none"))
+        return QStringLiteral("Off");
+    return providerId;
+}
+
+QVariantList CredentialManager::availableProviders() const
+{
+    QVariantList out;
+    out.reserve(m_providers.size());
+    for (DetectedCredentialProvider const& p : m_providers)
+        out.append(p.toVariantMap());
+    return out;
+}
+
+void CredentialManager::setFillTabCallback(FillTabCallback callback)
+{
+    m_fillTabCallback = std::move(callback);
+}
+
+void CredentialManager::setTestProviderForTesting(std::shared_ptr<CredentialBackendInterface> provider)
+{
+    m_testProvider = std::move(provider);
+    ++m_providerGen;
+    ++m_indexGen;
+    m_hasIndex = false;
+    m_indexedProviderId.clear();
+    m_cachedEntries.clear();
+    m_lastIndexError.clear();
+    m_pendingQueries.clear();
+
+    if (m_testProvider) {
+        DetectedCredentialProvider p;
+        p.id = m_testProvider->providerId();
+        p.name = m_testProvider->providerName();
+        p.program = QStringLiteral("test-provider");
+        p.available = true;
+        p.statusText = QStringLiteral("%1 ready").arg(p.name);
+        m_providers = { p };
+    } else {
+        m_providers.clear();
+    }
+    recomputeActiveProvider();
+}
+
+void CredentialManager::setSearchPathsForTesting(QStringList const& pathDirs)
+{
+    m_searchPathsOverride = pathDirs;
+    refreshProviders();
+}
+
+void CredentialManager::setSecretServiceAvailableForTesting(std::optional<bool> available)
+{
+    m_secretServiceAvailableOverride = available;
+    refreshProviders();
+}
+
+void CredentialManager::setIndexTtlMsForTesting(qint64 ttlMs)
+{
+    m_indexTtlMs = ttlMs > 0 ? ttlMs : kDefaultIndexTtlMs;
+}
+
+void CredentialManager::clearTestingOverrides()
+{
+    m_testProvider.reset();
+    m_searchPathsOverride.reset();
+    m_secretServiceAvailableOverride.reset();
+    m_indexTtlMs = kDefaultIndexTtlMs;
+    ++m_providerGen;
+    ++m_indexGen;
+    m_hasIndex = false;
+    m_indexedProviderId.clear();
+    m_cachedEntries.clear();
+    m_lastIndexError.clear();
+    m_pendingQueries.clear();
+    recomputeActiveProvider();
+}
+
+void CredentialManager::spawnBackgroundWorker(std::function<void()> task)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_workerMutex);
+        ++m_activeWorkers;
+    }
+    std::thread([this, fn = std::move(task)]() {
+        try {
+            fn();
+        } catch (...) {
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_workerMutex);
+            --m_activeWorkers;
+        }
+        m_workerCv.notify_all();
+    }).detach();
+}
+
+bool CredentialManager::probeSecretServiceDbus()
+{
+#ifdef RAVEL_HAS_QT_DBUS
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return false;
+    auto* iface = bus.interface();
+    if (!iface)
+        return false;
+    return iface->isServiceRegistered(QStringLiteral("org.freedesktop.secrets"));
+#else
+    return false;
+#endif
+}
+
+QVector<DetectedCredentialProvider> CredentialManager::detectProvidersSnapshot(
+    QStringList const& pathDirs,
+    bool secretServiceBusRegistered,
+    QString const& keepassxcDbPath)
+{
+    QVector<DetectedCredentialProvider> out;
+    out.reserve(5);
+
+    // 1. 1Password (op CLI + Desktop App integration)
+    {
+        QString const opPath = CredentialBackends::findExecutableInPathDirs(QStringLiteral("op"), pathDirs);
+        DetectedCredentialProvider p;
+        p.id = QStringLiteral("1password");
+        p.name = QStringLiteral("1Password");
+        p.program = opPath;
+        p.available = !opPath.isEmpty();
+        p.statusText = p.available
+            ? QStringLiteral("1Password ready")
+            : QStringLiteral("1Password CLI (op) not found \u2014 install op and enable Desktop App integration");
+        out.append(std::move(p));
+    }
+
+    // 2. Linux Secret Store (org.freedesktop.secrets / GNOME Keyring / KWallet + secret-tool)
+    {
+        QString const secretToolPath = CredentialBackends::findExecutableInPathDirs(QStringLiteral("secret-tool"), pathDirs);
+        DetectedCredentialProvider p;
+        p.id = QStringLiteral("secret-service");
+        p.name = QStringLiteral("Linux Secret Store");
+        p.program = secretToolPath;
+        p.available = secretServiceBusRegistered && !secretToolPath.isEmpty();
+        if (p.available)
+            p.statusText = QStringLiteral("Linux Secret Store ready");
+        else if (secretServiceBusRegistered)
+            p.statusText = QStringLiteral("Linux Secret Store detected \u2014 install secret-tool to enable autofill");
+        else
+            p.statusText = QStringLiteral("Linux Secret Store unavailable \u2014 start GNOME Keyring or KWallet");
+        out.append(std::move(p));
+    }
+
+    // 3. Bitwarden (rbw)
+    {
+        QString const rbwPath = CredentialBackends::findExecutableInPathDirs(QStringLiteral("rbw"), pathDirs);
+        DetectedCredentialProvider p;
+        p.id = QStringLiteral("bitwarden");
+        p.name = QStringLiteral("Bitwarden");
+        p.program = rbwPath;
+        p.available = !rbwPath.isEmpty();
+        p.statusText = p.available
+            ? QStringLiteral("Bitwarden ready")
+            : QStringLiteral("Bitwarden CLI (rbw) not found \u2014 install and unlock rbw");
+        out.append(std::move(p));
+    }
+
+    // 4. KeePassXC (keepassxc-cli)
+    {
+        QString const kpPath = CredentialBackends::findExecutableInPathDirs(QStringLiteral("keepassxc-cli"), pathDirs);
+        bool const hasDb = !keepassxcDbPath.isEmpty() && QFileInfo::exists(keepassxcDbPath);
+        DetectedCredentialProvider p;
+        p.id = QStringLiteral("keepassxc");
+        p.name = QStringLiteral("KeePassXC");
+        p.program = kpPath;
+        p.available = !kpPath.isEmpty();
+        if (!p.available)
+            p.statusText = QStringLiteral("KeePassXC CLI (keepassxc-cli) not found");
+        else if (hasDb)
+            p.statusText = QStringLiteral("KeePassXC ready");
+        else
+            p.statusText = QStringLiteral("KeePassXC CLI found \u2014 set KEEPASSXC_DB to your database path");
+        out.append(std::move(p));
+    }
+
+    // 5. pass (Unix password store)
+    {
+        QString const passPath = CredentialBackends::findExecutableInPathDirs(QStringLiteral("pass"), pathDirs);
+        DetectedCredentialProvider p;
+        p.id = QStringLiteral("pass");
+        p.name = QStringLiteral("pass");
+        p.program = passPath;
+        p.available = !passPath.isEmpty();
+        p.statusText = p.available
+            ? QStringLiteral("pass ready")
+            : QStringLiteral("pass not found \u2014 install pass to use your Unix password store");
+        out.append(std::move(p));
+    }
+
+    return out;
+}
+
+void CredentialManager::refreshProviders()
+{
+    if (m_testProvider) {
+        recomputeActiveProvider();
+        return;
+    }
+
+    quint64 const gen = ++m_providerGen;
+    QStringList const pathDirs = m_searchPathsOverride.has_value()
+        ? *m_searchPathsOverride
+        : LauncherDiscovery::systemPathDirs();
+    std::optional<bool> const ssOverride = m_secretServiceAvailableOverride;
+    QString const keepassDb = CredentialBackends::keepassxcDatabasePath();
+    auto alive = m_alive;
+    QPointer<CredentialManager> self(this);
+
+    spawnBackgroundWorker([alive, self, gen, pathDirs, ssOverride, keepassDb]() {
+        bool const secretServiceReady = ssOverride.has_value()
+            ? *ssOverride
+            : probeSecretServiceDbus();
+        QVector<DetectedCredentialProvider> detected = detectProvidersSnapshot(pathDirs, secretServiceReady, keepassDb);
+        if (!alive->load(std::memory_order_acquire))
+            return;
+        QMetaObject::invokeMethod(
+            self,
+            [alive, self, gen, detected = std::move(detected)]() mutable {
+                if (!alive->load(std::memory_order_acquire) || !self || gen != self->m_providerGen)
+                    return;
+                self->applyDetectedProviders(std::move(detected));
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void CredentialManager::applyDetectedProviders(QVector<DetectedCredentialProvider> providers)
+{
+    m_providers = std::move(providers);
+    recomputeActiveProvider();
+}
+
+void CredentialManager::recomputeActiveProvider()
+{
+    QString const prevId = m_activeProviderId;
+    QString const prevName = m_activeProviderName;
+    QString const prevAuto = m_autoDetectedProviderName;
+    QString const prevStatus = m_providerStatusText;
+
+    // Resolve highest-priority available provider for Auto mode.
+    m_autoDetectedProviderId.clear();
+    m_autoDetectedProviderName.clear();
+    if (m_testProvider) {
+        m_autoDetectedProviderId = m_testProvider->providerId();
+        m_autoDetectedProviderName = m_testProvider->providerName();
+    } else {
+        for (QString const& candidateId : autoPriorityOrder()) {
+            for (DetectedCredentialProvider const& p : m_providers) {
+                if (p.id == candidateId && p.available) {
+                    m_autoDetectedProviderId = p.id;
+                    m_autoDetectedProviderName = p.name;
+                    break;
+                }
+            }
+            if (!m_autoDetectedProviderId.isEmpty())
+                break;
+        }
+    }
+
+    auto* cfg = RavelConfig::instance();
+    bool const enabled = cfg ? cfg->credentialsEnabled() : true;
+    QString const configured = cfg ? cfg->credentialsProvider() : QStringLiteral("auto");
+
+    if (!enabled || configured == QStringLiteral("none")) {
+        m_activeProviderId = QStringLiteral("none");
+        m_activeProviderName = QStringLiteral("Off");
+        m_providerStatusText = enabled
+            ? QStringLiteral("Password manager is turned off")
+            : QStringLiteral("Password autofill is turned off");
+    } else if (m_testProvider && (configured == QStringLiteral("auto") || configured == m_testProvider->providerId())) {
+        m_activeProviderId = m_testProvider->providerId();
+        m_activeProviderName = m_testProvider->providerName();
+        m_providerStatusText = QStringLiteral("%1 ready").arg(m_activeProviderName);
+    } else if (configured == QStringLiteral("auto")) {
+        if (!m_autoDetectedProviderId.isEmpty()) {
+            m_activeProviderId = m_autoDetectedProviderId;
+            m_activeProviderName = m_autoDetectedProviderName;
+            for (DetectedCredentialProvider const& p : m_providers) {
+                if (p.id == m_activeProviderId) {
+                    m_providerStatusText = p.statusText;
+                    break;
+                }
+            }
+        } else {
+            m_activeProviderId = QStringLiteral("none");
+            m_activeProviderName = QStringLiteral("None detected");
+            m_providerStatusText = QStringLiteral(
+                "No password manager detected \u2014 install 1Password CLI (op), Bitwarden (rbw), KeePassXC, pass, or GNOME Keyring");
+        }
+    } else {
+        m_activeProviderId = configured;
+        m_activeProviderName = displayNameForProvider(configured);
+        bool found = false;
+        for (DetectedCredentialProvider const& p : m_providers) {
+            if (p.id == configured) {
+                m_providerStatusText = p.statusText;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            m_providerStatusText = QStringLiteral("%1 not detected on this system").arg(m_activeProviderName);
+    }
+
+    if (prevId != m_activeProviderId
+        || prevName != m_activeProviderName
+        || prevAuto != m_autoDetectedProviderName
+        || prevStatus != m_providerStatusText) {
+        emit providersChanged();
+    } else {
+        emit providersChanged();
+    }
+}
+
+QString CredentialManager::programPathForProvider(QString const& providerId) const
+{
+    for (DetectedCredentialProvider const& p : m_providers) {
+        if (p.id == providerId)
+            return p.program;
+    }
+    return {};
+}
+
+bool CredentialManager::isCacheFreshForActiveProvider() const
+{
+    if (!m_hasIndex || m_indexedProviderId != m_activeProviderId)
+        return false;
+    if (!m_indexAgeTimer.isValid())
+        return false;
+    return m_indexAgeTimer.elapsed() < m_indexTtlMs;
+}
+
+void CredentialManager::refreshIndex()
+{
+    auto* cfg = RavelConfig::instance();
+    if ((cfg && !cfg->credentialsEnabled()) || m_activeProviderId.isEmpty() || m_activeProviderId == QStringLiteral("none")) {
+        m_hasIndex = false;
+        m_cachedEntries.clear();
+        m_indexedProviderId.clear();
+        flushPendingOriginQueries(m_providerStatusText);
+        return;
+    }
+
+    QString const targetProviderId = m_activeProviderId;
+    QString const programPath = programPathForProvider(targetProviderId);
+    auto testBackend = m_testProvider;
+
+    if (!testBackend && programPath.isEmpty()) {
+        m_hasIndex = false;
+        m_cachedEntries.clear();
+        m_lastIndexError = m_providerStatusText;
+        flushPendingOriginQueries(m_providerStatusText);
+        return;
+    }
+
+    quint64 const gen = ++m_indexGen;
+    if (!m_indexing) {
+        m_indexing = true;
+        emit indexingChanged();
+    }
+
+    auto alive = m_alive;
+    QPointer<CredentialManager> self(this);
+
+    spawnBackgroundWorker([alive, self, gen, targetProviderId, programPath, testBackend]() {
+        QVector<CredentialEntry> entries;
+        QString err;
+        bool ok = false;
+        if (testBackend)
+            ok = testBackend->listEntries(entries, err);
+        else
+            ok = CredentialBackends::listEntriesForBackend(targetProviderId, programPath, entries, err);
+
+        if (!alive->load(std::memory_order_acquire))
+            return;
+        QMetaObject::invokeMethod(
+            self,
+            [alive, self, gen, targetProviderId, ok, entries = std::move(entries), err]() mutable {
+                if (!alive->load(std::memory_order_acquire) || !self || gen != self->m_indexGen)
+                    return;
+                self->m_indexing = false;
+                emit self->indexingChanged();
+
+                if (ok) {
+                    self->m_cachedEntries = std::move(entries);
+                    self->m_indexedProviderId = targetProviderId;
+                    self->m_hasIndex = true;
+                    self->m_lastIndexError.clear();
+                    self->m_indexAgeTimer.restart();
+                    emit self->indexUpdated();
+                    self->flushPendingOriginQueries(QString());
+                } else {
+                    self->m_lastIndexError = err.isEmpty()
+                        ? QStringLiteral("Could not load logins from %1.").arg(displayNameForProvider(targetProviderId))
+                        : err;
+                    self->flushPendingOriginQueries(self->m_lastIndexError);
+                }
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+void CredentialManager::answerOriginQueryFromCache(PendingOriginQuery const& query)
+{
+    QVector<CredentialEntry> const matched = CredentialMatcher::filterEntriesForOrigin(m_cachedEntries, query.origin);
+    QVariantList out;
+    out.reserve(matched.size());
+    for (CredentialEntry const& entry : matched)
+        out.append(entry.toVariantMap());
+    QString const status = out.isEmpty()
+        ? QStringLiteral("No saved logins for %1").arg(query.origin.host)
+        : QString();
+    emit originQueryReady(query.tabId, query.origin.origin, out, status);
+}
+
+void CredentialManager::flushPendingOriginQueries(QString const& errorStatus)
+{
+    QVector<PendingOriginQuery> queued = std::move(m_pendingQueries);
+    m_pendingQueries.clear();
+    for (PendingOriginQuery const& q : queued) {
+        if (!errorStatus.isEmpty() && !m_hasIndex)
+            emit originQueryReady(q.tabId, q.origin.origin, {}, errorStatus);
+        else
+            answerOriginQueryFromCache(q);
+    }
+}
+
+void CredentialManager::queryForOrigin(QString const& url, int tabId)
+{
+    auto* cfg = RavelConfig::instance();
+    if (cfg && !cfg->credentialsEnabled()) {
+        emit originQueryReady(tabId, QString(), {}, QStringLiteral("Password autofill is turned off."));
+        return;
+    }
+
+    ParsedAutofillOrigin const parsed = CredentialMatcher::parseEligibleOrigin(url);
+    if (!parsed.eligible) {
+        emit originQueryReady(tabId, QString(), {}, QStringLiteral("Autofill is only available on HTTPS pages."));
+        return;
+    }
+
+    if (m_activeProviderId.isEmpty() || m_activeProviderId == QStringLiteral("none")) {
+        emit originQueryReady(tabId, parsed.origin, {}, m_providerStatusText);
+        return;
+    }
+
+    if (isCacheFreshForActiveProvider()) {
+        answerOriginQueryFromCache(PendingOriginQuery { tabId, parsed });
+        return;
+    }
+
+    m_pendingQueries.append(PendingOriginQuery { tabId, parsed });
+    if (!m_indexing)
+        refreshIndex();
+}
+
+void CredentialManager::fillCredential(
+    int tabId,
+    QString const& origin,
+    QString const& providerId,
+    QString const& itemId,
+    bool totpOnly)
+{
+    auto* cfg = RavelConfig::instance();
+    if (cfg && !cfg->credentialsEnabled()) {
+        emit autofillFailed(tabId, QStringLiteral("Password autofill is turned off."));
+        return;
+    }
+
+    ParsedAutofillOrigin const parsedOrigin = CredentialMatcher::parseEligibleOrigin(origin);
+    if (!parsedOrigin.eligible) {
+        emit autofillAborted(tabId, QStringLiteral("Refused autofill on non-HTTPS page."));
+        return;
+    }
+
+    if (!CredentialMatcher::isValidItemId(itemId)) {
+        emit autofillFailed(tabId, QStringLiteral("Invalid credential identifier."));
+        return;
+    }
+
+    QString const effectiveProviderId = providerId.isEmpty() ? m_activeProviderId : providerId;
+    QString const programPath = programPathForProvider(effectiveProviderId);
+    auto testBackend = m_testProvider;
+
+    if (!testBackend && programPath.isEmpty()) {
+        emit autofillFailed(tabId, QStringLiteral("Selected password manager is not available."));
+        return;
+    }
+
+    QString const expectedOrigin = parsedOrigin.origin;
+    QString const displayHost = parsedOrigin.host;
+    auto alive = m_alive;
+    QPointer<CredentialManager> self(this);
+
+    // Fetch secret strictly on demand off the GUI thread.
+    spawnBackgroundWorker([alive, self, tabId, expectedOrigin, displayHost, effectiveProviderId, programPath, itemId, totpOnly, testBackend]() {
+        auto secret = std::make_shared<CredentialSecret>();
+        QString err;
+        bool ok = false;
+        if (testBackend)
+            ok = testBackend->fetchSecret(itemId, totpOnly, *secret, err);
+        else
+            ok = CredentialBackends::fetchSecretForBackend(effectiveProviderId, programPath, itemId, totpOnly, *secret, err);
+
+        if (!alive->load(std::memory_order_acquire)) {
+            secret->wipe();
+            return;
+        }
+
+        QMetaObject::invokeMethod(
+            self,
+            [alive, self, tabId, expectedOrigin, displayHost, totpOnly, ok, secret, err]() {
+                // Always wipe secret immediately upon leaving this scope.
+                struct ScopeWipe {
+                    std::shared_ptr<CredentialSecret> s;
+                    ~ScopeWipe()
+                    {
+                        if (s)
+                            s->wipe();
+                    }
+                } wipeGuard { secret };
+
+                if (!alive->load(std::memory_order_acquire) || !self)
+                    return;
+
+                if (!ok) {
+                    emit self->autofillFailed(
+                        tabId,
+                        err.isEmpty() ? QStringLiteral("Could not retrieve login from password manager.") : err);
+                    return;
+                }
+
+                if (totpOnly && !secret->hasTotpSecret()) {
+                    emit self->autofillFailed(tabId, QStringLiteral("No one-time code available for this login."));
+                    return;
+                }
+                if (!totpOnly && !secret->hasLoginSecret()) {
+                    emit self->autofillFailed(tabId, QStringLiteral("No login details found for this item."));
+                    return;
+                }
+
+                if (!self->m_fillTabCallback) {
+                    emit self->autofillFailed(tabId, QStringLiteral("No active browser tab available for autofill."));
+                    return;
+                }
+
+                QString detail;
+                FillOutcome const outcome = self->m_fillTabCallback(tabId, expectedOrigin, *secret, totpOnly, detail);
+                secret->wipe();
+
+                if (outcome == FillOutcome::Succeeded) {
+                    emit self->autofillSucceeded(tabId, displayHost, totpOnly);
+                } else if (outcome == FillOutcome::AbortedOriginMismatch) {
+                    emit self->autofillAborted(
+                        tabId,
+                        detail.isEmpty() ? QStringLiteral("Page changed before autofill completed.") : detail);
+                } else {
+                    emit self->autofillFailed(
+                        tabId,
+                        detail.isEmpty() ? QStringLiteral("Could not fill login on this page.") : detail);
+                }
+            },
+            Qt::QueuedConnection);
+    });
+}
+
+}

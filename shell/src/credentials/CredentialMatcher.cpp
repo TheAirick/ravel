@@ -1,0 +1,439 @@
+#include "credentials/CredentialMatcher.h"
+
+#include <QSet>
+#include <QUrl>
+
+#include <algorithm>
+
+namespace Ravel {
+
+namespace {
+
+bool hasAsciiControlChars(QString const& value)
+{
+    for (QChar const ch : value) {
+        ushort const u = ch.unicode();
+        if (u < 0x20 || u == 0x7f)
+            return true;
+    }
+    return false;
+}
+
+bool isIpv4Literal(QString const& host)
+{
+    QStringList const parts = host.split(QLatin1Char('.'), Qt::KeepEmptyParts);
+    if (parts.size() != 4)
+        return false;
+    for (QString const& part : parts) {
+        if (part.isEmpty() || part.size() > 3)
+            return false;
+        for (QChar const ch : part) {
+            if (!ch.isDigit())
+                return false;
+        }
+        bool ok = false;
+        int const octet = part.toInt(&ok);
+        if (!ok || octet < 0 || octet > 255)
+            return false;
+    }
+    return true;
+}
+
+bool isIpv6Literal(QString const& host)
+{
+    QString inner = host;
+    if (inner.startsWith(QLatin1Char('[')) && inner.endsWith(QLatin1Char(']')))
+        inner = inner.mid(1, inner.size() - 2);
+    if (!inner.contains(QLatin1Char(':')))
+        return false;
+    for (QChar const ch : inner) {
+        ushort const u = ch.unicode();
+        bool const ok = (u >= '0' && u <= '9')
+            || (u >= 'a' && u <= 'f')
+            || (u >= 'A' && u <= 'F')
+            || u == ':'
+            || u == '.';
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+QSet<QString> const& multiPartPublicSuffixes()
+{
+    static QSet<QString> const kSuffixes = {
+        // Common ccTLD 2nd-level public suffixes
+        QStringLiteral("co.uk"),
+        QStringLiteral("org.uk"),
+        QStringLiteral("ac.uk"),
+        QStringLiteral("gov.uk"),
+        QStringLiteral("me.uk"),
+        QStringLiteral("net.uk"),
+        QStringLiteral("ltd.uk"),
+        QStringLiteral("plc.uk"),
+        QStringLiteral("com.au"),
+        QStringLiteral("net.au"),
+        QStringLiteral("org.au"),
+        QStringLiteral("edu.au"),
+        QStringLiteral("gov.au"),
+        QStringLiteral("co.nz"),
+        QStringLiteral("org.nz"),
+        QStringLiteral("net.nz"),
+        QStringLiteral("govt.nz"),
+        QStringLiteral("co.jp"),
+        QStringLiteral("ne.jp"),
+        QStringLiteral("or.jp"),
+        QStringLiteral("ac.jp"),
+        QStringLiteral("go.jp"),
+        QStringLiteral("com.br"),
+        QStringLiteral("net.br"),
+        QStringLiteral("org.br"),
+        QStringLiteral("gov.br"),
+        QStringLiteral("com.cn"),
+        QStringLiteral("net.cn"),
+        QStringLiteral("org.cn"),
+        QStringLiteral("gov.cn"),
+        QStringLiteral("com.mx"),
+        QStringLiteral("org.mx"),
+        QStringLiteral("gob.mx"),
+        QStringLiteral("com.sg"),
+        QStringLiteral("org.sg"),
+        QStringLiteral("com.hk"),
+        QStringLiteral("org.hk"),
+        QStringLiteral("co.in"),
+        QStringLiteral("net.in"),
+        QStringLiteral("org.in"),
+        QStringLiteral("gov.in"),
+        QStringLiteral("co.kr"),
+        QStringLiteral("or.kr"),
+        QStringLiteral("go.kr"),
+        QStringLiteral("co.za"),
+        QStringLiteral("org.za"),
+        QStringLiteral("gov.za"),
+        QStringLiteral("co.il"),
+        QStringLiteral("org.il"),
+        QStringLiteral("com.tr"),
+        QStringLiteral("org.tr"),
+        QStringLiteral("com.tw"),
+        QStringLiteral("org.tw"),
+        QStringLiteral("com.ar"),
+        QStringLiteral("com.ua"),
+        QStringLiteral("com.pl"),
+        QStringLiteral("co.id"),
+        QStringLiteral("or.id"),
+        QStringLiteral("com.my"),
+        QStringLiteral("com.ph"),
+        QStringLiteral("com.vn"),
+        QStringLiteral("co.th"),
+        QStringLiteral("com.co"),
+        QStringLiteral("com.pe"),
+        QStringLiteral("com.ve"),
+        QStringLiteral("com.eg"),
+        QStringLiteral("com.ng"),
+        QStringLiteral("com.sa"),
+        QStringLiteral("eu.org"),
+        // High-risk multi-tenant hosting suffixes (PSL private section)
+        QStringLiteral("github.io"),
+        QStringLiteral("gitlab.io"),
+        QStringLiteral("pages.dev"),
+        QStringLiteral("workers.dev"),
+        QStringLiteral("netlify.app"),
+        QStringLiteral("vercel.app"),
+        QStringLiteral("herokuapp.com"),
+        QStringLiteral("appspot.com"),
+        QStringLiteral("web.app"),
+        QStringLiteral("firebaseapp.com"),
+        QStringLiteral("cloudfront.net"),
+        QStringLiteral("amazonaws.com"),
+        QStringLiteral("azurewebsites.net"),
+        QStringLiteral("fly.dev"),
+        QStringLiteral("onrender.com"),
+        QStringLiteral("railway.app"),
+        QStringLiteral("s3.amazonaws.com"),
+    };
+    return kSuffixes;
+}
+
+bool isValidHostnameSyntax(QString const& host)
+{
+    if (host.isEmpty() || host.size() > 253)
+        return false;
+    if (host.startsWith(QLatin1Char('.'))
+        || host.endsWith(QLatin1Char('.'))
+        || host.contains(QStringLiteral(".."))) {
+        return false;
+    }
+    QStringList const labels = host.split(QLatin1Char('.'));
+    for (QString const& label : labels) {
+        if (label.isEmpty() || label.size() > 63)
+            return false;
+        if (label.startsWith(QLatin1Char('-')) || label.endsWith(QLatin1Char('-')))
+            return false;
+        for (QChar const ch : label) {
+            ushort const u = ch.unicode();
+            bool const valid = (u >= 'a' && u <= 'z')
+                || (u >= '0' && u <= '9')
+                || u == '-';
+            if (!valid)
+                return false;
+        }
+    }
+    return true;
+}
+
+}
+
+bool CredentialMatcher::isIpAddress(QString const& host)
+{
+    QString const lowered = host.trimmed().toLower();
+    if (lowered.isEmpty())
+        return false;
+    return isIpv4Literal(lowered) || isIpv6Literal(lowered);
+}
+
+QString CredentialMatcher::normalizeHost(QString const& rawHostOrUrl)
+{
+    QString trimmed = rawHostOrUrl.trimmed();
+    if (trimmed.isEmpty() || hasAsciiControlChars(trimmed))
+        return {};
+
+    // Reject wildcard patterns explicitly.
+    if (trimmed.contains(QLatin1Char('*')))
+        return {};
+
+    QString host;
+    if (trimmed.contains(QStringLiteral("://"))) {
+        QUrl const parsed(trimmed, QUrl::StrictMode);
+        if (!parsed.isValid() || !parsed.userInfo().isEmpty())
+            return {};
+        QString const scheme = parsed.scheme().toLower();
+        if (scheme != QStringLiteral("https") && scheme != QStringLiteral("http"))
+            return {};
+        host = parsed.host(QUrl::FullyEncoded).toLower();
+    } else {
+        // Handle bare host or host:port or host/path.
+        qsizetype const slashIdx = trimmed.indexOf(QLatin1Char('/'));
+        if (slashIdx >= 0)
+            trimmed = trimmed.left(slashIdx);
+        qsizetype const qIdx = trimmed.indexOf(QLatin1Char('?'));
+        if (qIdx >= 0)
+            trimmed = trimmed.left(qIdx);
+        if (trimmed.contains(QLatin1Char('@')))
+            return {};
+
+        // Strip trailing :port for non-IPv6 inputs.
+        if (trimmed.startsWith(QLatin1Char('['))) {
+            qsizetype const closeBracket = trimmed.indexOf(QLatin1Char(']'));
+            if (closeBracket > 1)
+                host = trimmed.mid(1, closeBracket - 1).toLower();
+            else
+                return {};
+        } else {
+            qsizetype const colonIdx = trimmed.indexOf(QLatin1Char(':'));
+            if (colonIdx >= 0 && trimmed.indexOf(QLatin1Char(':'), colonIdx + 1) < 0)
+                host = trimmed.left(colonIdx).toLower();
+            else
+                host = trimmed.toLower();
+        }
+    }
+
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+
+    if (host.isEmpty())
+        return {};
+
+    if (isIpAddress(host))
+        return host;
+
+    if (!isValidHostnameSyntax(host))
+        return {};
+
+    return host;
+}
+
+ParsedAutofillOrigin CredentialMatcher::parseEligibleOrigin(QString const& rawUrl)
+{
+    ParsedAutofillOrigin result;
+    QString const trimmed = rawUrl.trimmed();
+    if (trimmed.isEmpty() || hasAsciiControlChars(trimmed))
+        return result;
+
+    QUrl const url(trimmed, QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative())
+        return result;
+    // Reject embedded userinfo (e.g. https://evil.com@github.com) as a phishing defense.
+    if (!url.userInfo().isEmpty())
+        return result;
+
+    QString const scheme = url.scheme().toLower();
+    QString host = url.host(QUrl::FullyEncoded).toLower();
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+
+    if (host.isEmpty())
+        return result;
+    if (!isIpAddress(host) && !isValidHostnameSyntax(host))
+        return result;
+
+    bool const isHttps = (scheme == QStringLiteral("https"));
+    bool const isLocalDevHttp = (scheme == QStringLiteral("http"))
+        && (host == QStringLiteral("localhost") || host == QStringLiteral("127.0.0.1"));
+    if (!isHttps && !isLocalDevHttp)
+        return result;
+
+    int port = url.port(-1);
+    if (isHttps && port == 443)
+        port = -1;
+    else if (!isHttps && port == 80)
+        port = -1;
+
+    result.eligible = true;
+    result.scheme = scheme;
+    result.host = host;
+    result.port = port;
+    if (port > 0)
+        result.origin = QStringLiteral("%1://%2:%3").arg(scheme, host).arg(port);
+    else
+        result.origin = QStringLiteral("%1://%2").arg(scheme, host);
+    return result;
+}
+
+bool CredentialMatcher::isOriginEligible(QString const& rawUrl)
+{
+    return parseEligibleOrigin(rawUrl).eligible;
+}
+
+bool CredentialMatcher::originsMatchExactly(QString const& urlA, QString const& urlB)
+{
+    ParsedAutofillOrigin const a = parseEligibleOrigin(urlA);
+    ParsedAutofillOrigin const b = parseEligibleOrigin(urlB);
+    return a.eligible && b.eligible && a.origin == b.origin;
+}
+
+QString CredentialMatcher::effectiveDomain(QString const& normalizedHost)
+{
+    if (normalizedHost.isEmpty())
+        return {};
+    if (isIpAddress(normalizedHost))
+        return normalizedHost;
+    if (normalizedHost == QStringLiteral("localhost"))
+        return normalizedHost;
+
+    QStringList const labels = normalizedHost.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+    // Reject bare TLDs / single-label domains (e.g. "com", "org", "internal").
+    if (labels.size() < 2)
+        return {};
+
+    QString const lastTwo = labels.at(labels.size() - 2) + QLatin1Char('.') + labels.at(labels.size() - 1);
+    if (multiPartPublicSuffixes().contains(lastTwo)) {
+        // Reject bare multi-part public suffixes (e.g. "co.uk", "github.io").
+        if (labels.size() < 3)
+            return {};
+        return labels.at(labels.size() - 3) + QLatin1Char('.') + lastTwo;
+    }
+
+    return lastTwo;
+}
+
+bool CredentialMatcher::hostsMatch(QString const& pageHostRaw, QString const& entryHostRaw)
+{
+    QString const pageHost = normalizeHost(pageHostRaw);
+    QString const entryHost = normalizeHost(entryHostRaw);
+    if (pageHost.isEmpty() || entryHost.isEmpty())
+        return false;
+
+    bool const pageIsIp = isIpAddress(pageHost);
+    bool const entryIsIp = isIpAddress(entryHost);
+    if (pageIsIp || entryIsIp)
+        return pageIsIp && entryIsIp && pageHost == entryHost;
+
+    if (pageHost == QStringLiteral("localhost") || entryHost == QStringLiteral("localhost"))
+        return pageHost == entryHost;
+
+    QString const pageEtld1 = effectiveDomain(pageHost);
+    QString const entryEtld1 = effectiveDomain(entryHost);
+    if (pageEtld1.isEmpty() || entryEtld1.isEmpty())
+        return false;
+
+    return pageEtld1 == entryEtld1;
+}
+
+bool CredentialMatcher::entryMatchesOrigin(CredentialEntry const& entry, ParsedAutofillOrigin const& origin)
+{
+    if (!origin.eligible || !isValidItemId(entry.itemId))
+        return false;
+    for (QString const& h : entry.hosts) {
+        if (hostsMatch(origin.host, h))
+            return true;
+    }
+    return false;
+}
+
+QVector<CredentialEntry> CredentialMatcher::filterEntriesForOrigin(
+    QVector<CredentialEntry> const& allEntries,
+    ParsedAutofillOrigin const& origin)
+{
+    QVector<CredentialEntry> exactMatches;
+    QVector<CredentialEntry> domainMatches;
+    if (!origin.eligible)
+        return exactMatches;
+
+    for (CredentialEntry const& entry : allEntries) {
+        if (!isValidItemId(entry.itemId))
+            continue;
+        bool isExact = false;
+        bool isMatch = false;
+        for (QString const& rawHost : entry.hosts) {
+            QString const norm = normalizeHost(rawHost);
+            if (norm.isEmpty())
+                continue;
+            if (norm == origin.host) {
+                isExact = true;
+                isMatch = true;
+                break;
+            }
+            if (hostsMatch(origin.host, norm))
+                isMatch = true;
+        }
+        if (isExact)
+            exactMatches.append(entry);
+        else if (isMatch)
+            domainMatches.append(entry);
+    }
+
+    auto byTitleThenUser = [](CredentialEntry const& a, CredentialEntry const& b) {
+        int const cmp = a.title.compare(b.title, Qt::CaseInsensitive);
+        if (cmp != 0)
+            return cmp < 0;
+        return a.username.compare(b.username, Qt::CaseInsensitive) < 0;
+    };
+    std::stable_sort(exactMatches.begin(), exactMatches.end(), byTitleThenUser);
+    std::stable_sort(domainMatches.begin(), domainMatches.end(), byTitleThenUser);
+
+    exactMatches.reserve(exactMatches.size() + domainMatches.size());
+    for (CredentialEntry const& e : domainMatches)
+        exactMatches.append(e);
+    return exactMatches;
+}
+
+bool CredentialMatcher::isValidItemId(QString const& itemId)
+{
+    if (itemId.isEmpty() || itemId.size() > 512)
+        return false;
+    if (itemId.startsWith(QLatin1Char('-')))
+        return false;
+    if (hasAsciiControlChars(itemId))
+        return false;
+    return true;
+}
+
+QString CredentialMatcher::displayHostForUrl(QString const& rawUrl)
+{
+    ParsedAutofillOrigin const parsed = parseEligibleOrigin(rawUrl);
+    if (parsed.eligible)
+        return parsed.host;
+    return {};
+}
+
+}
