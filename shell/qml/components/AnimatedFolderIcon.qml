@@ -12,7 +12,8 @@ Item {
     property bool hovered: false
     property bool pressed: false
 
-    property real progress: open ? 1.0 : 0.0
+    property bool _ready: false
+    property real progress: 0.0
     readonly property bool animating: progressAnim.running || squashAnim.running
     readonly property string visualState: open ? "open" : "closed"
 
@@ -21,14 +22,34 @@ Item {
     implicitWidth: opticalSize
     implicitHeight: opticalSize
 
+    Component.onCompleted: {
+        progress = open ? 1.0 : 0.0
+        _ready = true
+    }
+
     function snapToRest() {
-        progressAnim.complete()
+        progressAnim.stop()
         squashAnim.stop()
+        progress = open ? 1.0 : 0.0
         lidScale.yScale = 1.0
     }
 
     onOpenChanged: {
-        if (open && !Motion.reducedMotion)
+        var dest = open ? 1.0 : 0.0
+        if (!_ready || Motion.reducedMotion) {
+            progressAnim.stop()
+            squashAnim.stop()
+            progress = dest
+            lidScale.yScale = 1.0
+            return
+        }
+        progressAnim.stop()
+        progressAnim.from = progress
+        progressAnim.to = dest
+        progressAnim.duration = open ? Motion.folderOpen : Motion.folderClose
+        progressAnim.easing.bezierCurve = open ? Motion.popCurve : Motion.emilEaseOut
+        progressAnim.restart()
+        if (open)
             squashAnim.restart()
     }
 
@@ -40,14 +61,13 @@ Item {
         }
     }
 
-    Behavior on progress {
-        enabled: !Motion.reducedMotion
-        NumberAnimation {
-            id: progressAnim
-            duration: root.open ? Motion.folderOpen : Motion.folderClose
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: root.open ? Motion.popCurve : Motion.emilEaseOut
-        }
+    NumberAnimation {
+        id: progressAnim
+        target: root
+        property: "progress"
+        duration: Motion.folderOpen
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.popCurve
     }
 
     Behavior on color {

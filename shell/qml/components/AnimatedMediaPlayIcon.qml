@@ -14,7 +14,8 @@ Item {
     property bool hovered: false
     property bool pressed: false
 
-    property real progress: playing ? 1.0 : 0.0
+    property bool _ready: false
+    property real progress: 0.0
     readonly property bool animating: progressAnim.running || pressScaleAnim.running
     readonly property string visualState: playing ? "pause" : "play"
     readonly property bool _showProxy: progressAnim.running || (progress > 0.001 && progress < 0.999)
@@ -58,9 +59,28 @@ Item {
             + "L" + r3x.toFixed(3) + " " + r3y.toFixed(3) + "Z"
     }
 
+    Component.onCompleted: {
+        progress = playing ? 1.0 : 0.0
+        _ready = true
+    }
+
     function snapToRest() {
-        progressAnim.complete()
-        pressScaleAnim.complete()
+        progressAnim.stop()
+        progress = playing ? 1.0 : 0.0
+    }
+
+    onPlayingChanged: {
+        var dest = playing ? 1.0 : 0.0
+        if (!_ready || Motion.reducedMotion) {
+            progressAnim.stop()
+            progress = dest
+            return
+        }
+        progressAnim.stop()
+        progressAnim.from = progress
+        progressAnim.to = dest
+        progressAnim.duration = Motion.iconMorph
+        progressAnim.restart()
     }
 
     Connections {
@@ -71,14 +91,13 @@ Item {
         }
     }
 
-    Behavior on progress {
-        enabled: !Motion.reducedMotion
-        NumberAnimation {
-            id: progressAnim
-            duration: Motion.iconMorph
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeInOutCurve
-        }
+    NumberAnimation {
+        id: progressAnim
+        target: root
+        property: "progress"
+        duration: Motion.iconMorph
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.easeInOutCurve
     }
 
     Item {

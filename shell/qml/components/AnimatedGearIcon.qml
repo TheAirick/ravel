@@ -29,7 +29,6 @@ Item {
 
     function snapToRest() {
         clickAnim.stop()
-        hoverRotAnim.complete()
         clickRotor.rotation = 0
     }
 

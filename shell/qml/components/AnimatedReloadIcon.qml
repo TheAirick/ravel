@@ -51,9 +51,6 @@ Item {
         impulseAnim.stop()
         loopAnim.stop()
         settleAnim.stop()
-        spinnerOpacityAnim.complete()
-        stopOpacityAnim.complete()
-        stopScaleAnim.complete()
         spinner.rotation = 0
     }
 

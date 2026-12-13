@@ -25,10 +25,7 @@ Item {
     implicitHeight: opticalSize
 
     function snapToRest() {
-        wavesOpacityAnim.complete()
-        wavesScaleAnim.complete()
-        crossOpacityAnim.complete()
-        crossScaleAnim.complete()
+        // Behaviors are disabled when Motion.reducedMotion is true; bindings snap directly.
     }
 
     Connections {

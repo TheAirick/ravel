@@ -403,6 +403,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyPaletteOption(
         QStringLiteral("verify-palette"),
         QStringLiteral("Verify built-in Ctrl+K CommandPalette, external launcher auto-disable, sub-10ms isolated palette.sock IPC, and live ravel palette CLI E2E."));
+    const QCommandLineOption verifyIconsOption(
+        QStringLiteral("verify-icons"),
+        QStringLiteral("Verify all Wonder Icons (16/20px, dark/light), CurveRenderer readiness, animated micro-motion components under full & reduced motion, and optional contact-sheet PNG capture via RAVEL_ICON_SHEET_DIR."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
@@ -438,6 +441,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifySettingsOption);
     parser.addOption(verifyLifecycleOption);
     parser.addOption(verifyPaletteOption);
+    parser.addOption(verifyIconsOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
     parser.addOption(paletteSocketOption);
@@ -474,6 +478,7 @@ int main(int argc, char* argv[])
     const bool verifySettings = parser.isSet(verifySettingsOption);
     const bool verifyLifecycle = parser.isSet(verifyLifecycleOption);
     const bool verifyPalette = parser.isSet(verifyPaletteOption);
+    const bool verifyIcons = parser.isSet(verifyIconsOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
     const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
@@ -486,7 +491,7 @@ int main(int argc, char* argv[])
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
-        || verifySettings || verifyLifecycle || verifyPalette;
+        || verifySettings || verifyLifecycle || verifyPalette || verifyIcons;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -584,7 +589,7 @@ int main(int argc, char* argv[])
     QString verifySandboxConfigPath;
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -606,7 +611,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -653,7 +658,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyPalette
+        && !verifySettings && !verifyLifecycle && !verifyPalette && !verifyIcons
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -3713,6 +3718,524 @@ int main(int argc, char* argv[])
             });
         }
 
+        if (verifyIcons) {
+            QTimer::singleShot(0, &app, [&]() {
+                static QStringList* capturedQtWarnings = nullptr;
+                static QtMessageHandler prevHandler = nullptr;
+                QStringList qtMsgWarnings;
+                capturedQtWarnings = &qtMsgWarnings;
+                prevHandler = qInstallMessageHandler([](QtMsgType type, QMessageLogContext const& ctx, QString const& msg) {
+                    if (type == QtWarningMsg || type == QtCriticalMsg) {
+                        QString const cat = ctx.category ? QString::fromLatin1(ctx.category) : QStringLiteral("default");
+                        bool const trackedCat = cat == QLatin1String("default")
+                            || cat.startsWith(QLatin1String("qt.qml"))
+                            || cat.startsWith(QLatin1String("qt.quick.shapes"));
+                        if (trackedCat
+                            && !msg.contains(QLatin1String("This plugin does not support raise()"))
+                            && !msg.contains(QLatin1String("This plugin does not support propagateSizeHints()"))
+                            && capturedQtWarnings) {
+                            capturedQtWarnings->append(cat + QStringLiteral(": ") + msg);
+                        }
+                    }
+                    if (prevHandler)
+                        prevHandler(type, ctx, msg);
+                });
+
+                int iconFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail = QString()) {
+                    if (ok) {
+                        std::cout << "PASS " << name.toStdString();
+                        if (!detail.isEmpty())
+                            std::cout << " (" << detail.toStdString() << ")";
+                        std::cout << "\n" << std::flush;
+                    } else {
+                        ++iconFailures;
+                        std::cerr << "FAIL " << name.toStdString();
+                        if (!detail.isEmpty())
+                            std::cerr << " (" << detail.toStdString() << ")";
+                        std::cerr << "\n" << std::flush;
+                    }
+                };
+
+                auto waitUntil = [](auto&& pred, int timeoutMs) -> bool {
+                    QElapsedTimer timer;
+                    timer.start();
+                    while (timer.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                        if (pred())
+                            return true;
+                        QThread::msleep(8);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                    return pred();
+                };
+
+                static char const* const kHarnessQml = R"QML(
+import QtQuick
+import QtQuick.Shapes
+import Ravel.Shell
+import "qrc:/qt/qml/Ravel/Shell/icons/wonder/WonderPaths.js" as WonderPaths
+
+Window {
+    id: sheetWin
+    width: 960
+    height: 760
+    visible: true
+    color: Theme.dark ? "#161922" : "#F4F6FA"
+
+    readonly property var glyphNames: WonderPaths.names
+    readonly property int glyphCount: WonderPaths.names.length
+
+    function inspectCatalog() {
+        var total = 0
+        var invalid = []
+        var unready = []
+        var emptyRect = []
+        var renderer = -1
+        for (var i = 0; i < grid16Rep.count; ++i) {
+            var c16 = grid16Rep.itemAt(i)
+            var ic16 = c16 ? c16.iconItem : null
+            ++total
+            if (!ic16 || !ic16.valid) invalid.push(glyphNames[i] + "@16")
+            if (ic16 && ic16.shapeStatus !== Shape.Ready) unready.push(glyphNames[i] + "@16")
+            if (ic16 && (ic16.shapeBoundingRect.width <= 0 || ic16.shapeBoundingRect.height <= 0))
+                emptyRect.push(glyphNames[i] + "@16")
+            if (ic16 && renderer < 0) renderer = ic16.rendererType
+        }
+        for (var j = 0; j < grid20Rep.count; ++j) {
+            var c20 = grid20Rep.itemAt(j)
+            var ic20 = c20 ? c20.iconItem : null
+            ++total
+            if (!ic20 || !ic20.valid) invalid.push(glyphNames[j] + "@20")
+            if (ic20 && ic20.shapeStatus !== Shape.Ready) unready.push(glyphNames[j] + "@20")
+            if (ic20 && (ic20.shapeBoundingRect.width <= 0 || ic20.shapeBoundingRect.height <= 0))
+                emptyRect.push(glyphNames[j] + "@20")
+        }
+        return {
+            total: total,
+            invalid: invalid.join(","),
+            unready: unready.join(","),
+            emptyRect: emptyRect.join(","),
+            renderer: renderer
+        }
+    }
+
+    Column {
+        anchors.fill: parent
+        anchors.margins: 16
+        spacing: 12
+
+        Text {
+            text: "Ravel Wonder Icons (" + (Theme.dark ? "Dark" : "Light") + " — " + sheetWin.glyphCount + " glyphs @ 16px & 20px)"
+            color: Theme.textPrimary
+            font.family: Theme.fontFamily
+            font.pixelSize: 13
+            font.weight: Theme.fontWeightSemiBold
+        }
+
+        // 16px catalog grid (primary + secondary contrast pair)
+        Grid {
+            columns: 9
+            columnSpacing: 8
+            rowSpacing: 8
+
+            Repeater {
+                id: grid16Rep
+                model: sheetWin.glyphNames
+                delegate: Rectangle {
+                    required property string modelData
+                    readonly property alias iconItem: ic16
+                    width: 94
+                    height: 44
+                    radius: 6
+                    color: Theme.fillMuted
+                    border.width: 1
+                    border.color: Theme.stroke
+
+                    Row {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        y: 6
+                        spacing: 10
+                        WonderIcon { id: ic16; name: modelData; opticalSize: 16; color: Theme.iconPrimary }
+                        WonderIcon { name: modelData; opticalSize: 16; color: Theme.iconSecondary }
+                    }
+
+                    Text {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        anchors.bottom: parent.bottom
+                        anchors.bottomMargin: 3
+                        width: parent.width - 6
+                        horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
+                        text: modelData
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 9
+                    }
+                }
+            }
+        }
+
+        // 20px catalog row (first 24 + remaining wrapped)
+        Grid {
+            columns: 15
+            columnSpacing: 6
+            rowSpacing: 6
+
+            Repeater {
+                id: grid20Rep
+                model: sheetWin.glyphNames
+                delegate: Rectangle {
+                    required property string modelData
+                    readonly property alias iconItem: ic20
+                    width: 30
+                    height: 30
+                    radius: 6
+                    color: Theme.fillMuted
+                    WonderIcon { id: ic20; anchors.centerIn: parent; name: modelData; opticalSize: 20; color: Theme.iconPrimary }
+                }
+            }
+        }
+
+        // Animated components showcase row
+        Row {
+            spacing: 12
+            AnimatedFolderIcon { id: animFolder; objectName: "vFolder" }
+            AnimatedSidebarIcon { id: animSidebar; objectName: "vSidebar"; side: "left"; collapsed: false }
+            AnimatedReloadIcon { id: animReload; objectName: "vReload" }
+            AnimatedNavArrow { id: animNavBack; objectName: "vNavBack"; direction: "back" }
+            AnimatedNavArrow { id: animNavFwd; objectName: "vNavFwd"; direction: "forward"; variant: "arrow" }
+            AnimatedGearIcon { id: animGear; objectName: "vGear" }
+            AnimatedDownloadIcon { id: animDownload; objectName: "vDownload" }
+            AnimatedThemeIcon { id: animTheme; objectName: "vTheme"; mode: "dark" }
+            AnimatedMediaPlayIcon { id: animPlay; objectName: "vPlay"; opticalSize: 16 }
+            AnimatedMediaPlayIcon { id: animPlay20; objectName: "vPlay20"; opticalSize: 20 }
+            AnimatedCopyIcon { id: animCopy; objectName: "vCopy" }
+            AnimatedCloseIcon { id: animClose; objectName: "vClose" }
+            AnimatedPlusIcon { id: animPlus; objectName: "vPlus" }
+            AnimatedSparkleIcon { id: animSparkle; objectName: "vSparkle" }
+            AnimatedDropArrow { id: animDrop; objectName: "vDrop" }
+            AnimatedSoundIcon { id: animSound; objectName: "vSound" }
+            MicroFolderGlyph { objectName: "vMicroFolder" }
+        }
+    }
+}
+)QML";
+
+                QQmlComponent comp(&engine);
+                comp.setData(QByteArray(kHarnessQml), QUrl(QStringLiteral("qrc:/qt/qml/Ravel/Shell/VerifyIconsHarness.qml")));
+                if (comp.isError()) {
+                    reportStep(QStringLiteral("bootstrap"), false, comp.errorString());
+                    qInstallMessageHandler(prevHandler);
+                    capturedQtWarnings = nullptr;
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                std::unique_ptr<QObject> harnessObj(comp.create());
+                auto* sheetWin = qobject_cast<QQuickWindow*>(harnessObj.get());
+                if (!sheetWin) {
+                    reportStep(QStringLiteral("bootstrap"), false, QStringLiteral("harness did not create QQuickWindow"));
+                    qInstallMessageHandler(prevHandler);
+                    capturedQtWarnings = nullptr;
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                sheetWin->show();
+                QString const sheetDir = qEnvironmentVariable("RAVEL_ICON_SHEET_DIR").trimmed();
+                QString const dprSuffix = sheetWin->devicePixelRatio() >= 1.5
+                    ? QStringLiteral("@2x.png")
+                    : QStringLiteral("@1x.png");
+
+                // ---- Step 1: Catalog validity in Dark & Light + optional contact-sheet export ----
+                {
+                    config->setThemeMode(QStringLiteral("dark"));
+                    config->setMotionMode(QStringLiteral("full"));
+                    waitUntil([&]() {
+                        QVariant res;
+                        QMetaObject::invokeMethod(sheetWin, "inspectCatalog", Q_RETURN_ARG(QVariant, res));
+                        QVariantMap m = res.toMap();
+                        return m.value(QStringLiteral("unready")).toString().isEmpty();
+                    }, 1500);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QVariant darkRes;
+                    QMetaObject::invokeMethod(sheetWin, "inspectCatalog", Q_RETURN_ARG(QVariant, darkRes));
+                    QVariantMap const darkMap = darkRes.toMap();
+
+                    if (!sheetDir.isEmpty()) {
+                        QDir().mkpath(sheetDir);
+                        QImage const darkImg = sheetWin->grabWindow();
+                        darkImg.save(QDir(sheetDir).filePath(QStringLiteral("icons-dark") + dprSuffix));
+                    }
+
+                    config->setThemeMode(QStringLiteral("light"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QThread::msleep(30);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    QVariant lightRes;
+                    QMetaObject::invokeMethod(sheetWin, "inspectCatalog", Q_RETURN_ARG(QVariant, lightRes));
+                    QVariantMap const lightMap = lightRes.toMap();
+
+                    if (!sheetDir.isEmpty()) {
+                        QImage const lightImg = sheetWin->grabWindow();
+                        lightImg.save(QDir(sheetDir).filePath(QStringLiteral("icons-light") + dprSuffix));
+                    }
+
+                    config->setThemeMode(QStringLiteral("dark"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                    int const rendererType = darkMap.value(QStringLiteral("renderer")).toInt();
+                    QString const rendererName = (rendererType == 3)
+                        ? QStringLiteral("CurveRenderer")
+                        : (rendererType == 2
+                            ? QStringLiteral("SoftwareRenderer")
+                            : (rendererType == 1 ? QStringLiteral("GeometryRenderer") : QStringLiteral("UnknownRenderer")));
+
+                    bool const darkOk = darkMap.value(QStringLiteral("invalid")).toString().isEmpty()
+                        && darkMap.value(QStringLiteral("unready")).toString().isEmpty()
+                        && darkMap.value(QStringLiteral("emptyRect")).toString().isEmpty()
+                        && darkMap.value(QStringLiteral("total")).toInt() > 0;
+                    bool const lightOk = lightMap.value(QStringLiteral("invalid")).toString().isEmpty()
+                        && lightMap.value(QStringLiteral("unready")).toString().isEmpty()
+                        && lightMap.value(QStringLiteral("emptyRect")).toString().isEmpty();
+
+                    reportStep(
+                        QStringLiteral("1.catalog-validity"),
+                        darkOk && lightOk,
+                        QStringLiteral("instances=%1 rendererType=%2(%3) darkInvalid=[%4] darkUnready=[%5] darkEmpty=[%6]")
+                            .arg(darkMap.value(QStringLiteral("total")).toInt())
+                            .arg(rendererName)
+                            .arg(rendererType)
+                            .arg(darkMap.value(QStringLiteral("invalid")).toString())
+                            .arg(darkMap.value(QStringLiteral("unready")).toString())
+                            .arg(darkMap.value(QStringLiteral("emptyRect")).toString()));
+                }
+
+                auto* vFolder = sheetWin->findChild<QQuickItem*>(QStringLiteral("vFolder"));
+                auto* vSidebar = sheetWin->findChild<QQuickItem*>(QStringLiteral("vSidebar"));
+                auto* vReload = sheetWin->findChild<QQuickItem*>(QStringLiteral("vReload"));
+                auto* vNavBack = sheetWin->findChild<QQuickItem*>(QStringLiteral("vNavBack"));
+                auto* vGear = sheetWin->findChild<QQuickItem*>(QStringLiteral("vGear"));
+                auto* vDownload = sheetWin->findChild<QQuickItem*>(QStringLiteral("vDownload"));
+                auto* vTheme = sheetWin->findChild<QQuickItem*>(QStringLiteral("vTheme"));
+                auto* vPlay = sheetWin->findChild<QQuickItem*>(QStringLiteral("vPlay"));
+                auto* vCopy = sheetWin->findChild<QQuickItem*>(QStringLiteral("vCopy"));
+                auto* vClose = sheetWin->findChild<QQuickItem*>(QStringLiteral("vClose"));
+                auto* vPlus = sheetWin->findChild<QQuickItem*>(QStringLiteral("vPlus"));
+                auto* vSparkle = sheetWin->findChild<QQuickItem*>(QStringLiteral("vSparkle"));
+                auto* vDrop = sheetWin->findChild<QQuickItem*>(QStringLiteral("vDrop"));
+                auto* vSound = sheetWin->findChild<QQuickItem*>(QStringLiteral("vSound"));
+
+                bool const allAnimatedFound = vFolder && vSidebar && vReload && vNavBack && vGear
+                    && vDownload && vTheme && vPlay && vCopy && vClose && vPlus && vSparkle && vDrop && vSound;
+
+                // ---- Step 2: Full motion completes to pixel-exact rest poses ----
+                {
+                    config->setMotionMode(QStringLiteral("full"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    bool fullOk = allAnimatedFound;
+                    if (allAnimatedFound) {
+                        vFolder->setProperty("open", true);
+                        vSidebar->setProperty("collapsed", true);
+                        vTheme->setProperty("mode", QStringLiteral("light"));
+                        vPlay->setProperty("playing", true);
+                        vCopy->setProperty("copied", true);
+                        vClose->setProperty("mode", QStringLiteral("minus"));
+                        vSound->setProperty("muted", true);
+                        QMetaObject::invokeMethod(vNavBack, "impulse");
+                        QMetaObject::invokeMethod(vGear, "impulse");
+                        QMetaObject::invokeMethod(vDownload, "pulse");
+                        QMetaObject::invokeMethod(vPlus, "impulse");
+                        QMetaObject::invokeMethod(vSparkle, "impulse");
+                        QMetaObject::invokeMethod(vDrop, "impulse");
+                        QMetaObject::invokeMethod(vReload, "impulse");
+
+                        bool const settled = waitUntil([&]() {
+                            return !vFolder->property("animating").toBool()
+                                && !vSidebar->property("animating").toBool()
+                                && !vReload->property("animating").toBool()
+                                && !vNavBack->property("animating").toBool()
+                                && !vGear->property("animating").toBool()
+                                && !vDownload->property("animating").toBool()
+                                && !vTheme->property("animating").toBool()
+                                && !vPlay->property("animating").toBool()
+                                && !vCopy->property("animating").toBool()
+                                && !vClose->property("animating").toBool()
+                                && !vPlus->property("animating").toBool()
+                                && !vSparkle->property("animating").toBool()
+                                && !vDrop->property("animating").toBool()
+                                && !vSound->property("animating").toBool();
+                        }, 2500);
+
+                        fullOk = settled
+                            && qFuzzyCompare(vFolder->property("progress").toReal() + 1.0, 2.0)
+                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 3.0)
+                            && qFuzzyIsNull(vReload->property("angle").toReal())
+                            && qFuzzyIsNull(vNavBack->property("offsetX").toReal())
+                            && qFuzzyIsNull(vGear->property("angle").toReal())
+                            && qFuzzyIsNull(vDownload->property("arrowOffsetY").toReal())
+                            && vTheme->property("displayedMode").toString() == QLatin1String("light")
+                            && qFuzzyCompare(vPlay->property("progress").toReal() + 1.0, 2.0)
+                            && vCopy->property("visualState").toString() == QLatin1String("check")
+                            && qFuzzyCompare(vClose->property("progress").toReal() + 1.0, 2.0)
+                            && qFuzzyIsNull(vPlus->property("angle").toReal())
+                            && qFuzzyIsNull(vSparkle->property("angle").toReal())
+                            && qFuzzyIsNull(vDrop->property("offsetY").toReal())
+                            && vSound->property("visualState").toString() == QLatin1String("muted");
+                    }
+                    reportStep(
+                        QStringLiteral("2.animated-full-motion"),
+                        fullOk,
+                        allAnimatedFound
+                            ? QStringLiteral("folder=%1 barX=%2 reloadAngle=%3 gearAngle=%4 play=%5 copy=%6")
+                                  .arg(vFolder->property("progress").toReal())
+                                  .arg(vSidebar->property("barX").toReal())
+                                  .arg(vReload->property("angle").toReal())
+                                  .arg(vGear->property("angle").toReal())
+                                  .arg(vPlay->property("progress").toReal())
+                                  .arg(vCopy->property("visualState").toString())
+                            : QStringLiteral("missing animated components"));
+                }
+
+                // ---- Step 3: Reduced/off motion snaps in 0ms and suppresses transients ----
+                {
+                    config->setMotionMode(QStringLiteral("off"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    bool offOk = allAnimatedFound;
+                    if (allAnimatedFound) {
+                        vFolder->setProperty("open", false);
+                        vSidebar->setProperty("collapsed", false);
+                        vSidebar->setProperty("side", QStringLiteral("right"));
+                        vTheme->setProperty("mode", QStringLiteral("system"));
+                        vPlay->setProperty("playing", false);
+                        vCopy->setProperty("copied", false);
+                        vClose->setProperty("mode", QStringLiteral("close"));
+                        vSound->setProperty("muted", false);
+                        vReload->setProperty("loading", true);
+                        QMetaObject::invokeMethod(vNavBack, "impulse");
+                        QMetaObject::invokeMethod(vGear, "impulse");
+                        QMetaObject::invokeMethod(vDownload, "pulse");
+                        QMetaObject::invokeMethod(vPlus, "impulse");
+                        QMetaObject::invokeMethod(vSparkle, "impulse");
+                        QMetaObject::invokeMethod(vDrop, "impulse");
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        offOk = !vFolder->property("animating").toBool()
+                            && !vSidebar->property("animating").toBool()
+                            && !vReload->property("animating").toBool()
+                            && !vNavBack->property("animating").toBool()
+                            && !vGear->property("animating").toBool()
+                            && !vDownload->property("animating").toBool()
+                            && !vTheme->property("animating").toBool()
+                            && !vPlay->property("animating").toBool()
+                            && !vCopy->property("animating").toBool()
+                            && !vClose->property("animating").toBool()
+                            && !vPlus->property("animating").toBool()
+                            && !vSparkle->property("animating").toBool()
+                            && !vDrop->property("animating").toBool()
+                            && !vSound->property("animating").toBool()
+                            && qFuzzyIsNull(vFolder->property("progress").toReal())
+                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 10.0)
+                            && !vReload->property("spinning").toBool()
+                            && vReload->property("showingStop").toBool()
+                            && qFuzzyIsNull(vReload->property("angle").toReal())
+                            && vTheme->property("displayedMode").toString() == QLatin1String("system")
+                            && qFuzzyIsNull(vPlay->property("progress").toReal())
+                            && vCopy->property("visualState").toString() == QLatin1String("copy")
+                            && qFuzzyIsNull(vClose->property("progress").toReal())
+                            && vSound->property("visualState").toString() == QLatin1String("unmuted");
+                    }
+                    reportStep(
+                        QStringLiteral("3.animated-reduced-motion"),
+                        offOk,
+                        allAnimatedFound
+                            ? QStringLiteral("folder=%1 barX=%2 reloadSpin=%3 stop=%4 theme=%5")
+                                  .arg(vFolder->property("progress").toReal())
+                                  .arg(vSidebar->property("barX").toReal())
+                                  .arg(vReload->property("spinning").toBool() ? "true" : "false")
+                                  .arg(vReload->property("showingStop").toBool() ? "true" : "false")
+                                  .arg(vTheme->property("displayedMode").toString())
+                            : QStringLiteral("missing animated components"));
+                }
+
+                // ---- Step 4: Reload loop gating under live motion mode switch ----
+                {
+                    bool loopOk = false;
+                    if (vReload) {
+                        vReload->setProperty("loading", false);
+                        vReload->setProperty("hovered", false);
+                        config->setMotionMode(QStringLiteral("full"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        vReload->setProperty("loading", true);
+                        bool const startedSpin = waitUntil([&]() {
+                            return vReload->property("spinning").toBool() && !vReload->property("showingStop").toBool();
+                        }, 1000);
+
+                        config->setMotionMode(QStringLiteral("off"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        bool const stoppedInOff = !vReload->property("spinning").toBool()
+                            && qFuzzyIsNull(vReload->property("angle").toReal())
+                            && vReload->property("showingStop").toBool();
+
+                        config->setMotionMode(QStringLiteral("full"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        vReload->setProperty("loading", false);
+                        bool const settledBack = waitUntil([&]() {
+                            return !vReload->property("animating").toBool() && qFuzzyIsNull(vReload->property("angle").toReal());
+                        }, 1500);
+
+                        loopOk = startedSpin && stoppedInOff && settledBack;
+                    }
+                    reportStep(QStringLiteral("4.reload-loop-gating"), loopOk);
+                }
+
+                sheetWin->close();
+                harnessObj.reset();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                qInstallMessageHandler(prevHandler);
+                capturedQtWarnings = nullptr;
+
+                // ---- Step 5: Zero QML/Shape warnings & zero live user-config/runtime touches ----
+                {
+                    QFileInfo const cfgAfter(realUserRavelConfigDir);
+                    bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
+                        && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
+                    bool runtimeUntouched = true;
+                    if (!realUserRavelRuntimeDir.isEmpty()) {
+                        QFileInfo const rtAfter(realUserRavelRuntimeDir);
+                        runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
+                            && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
+                    }
+                    bool const step5Ok = qmlWarnings.isEmpty() && qtMsgWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
+                    if (!qtMsgWarnings.isEmpty()) {
+                        for (QString const& w : qtMsgWarnings)
+                            std::cerr << "  captured Qt warning: " << w.toStdString() << "\n";
+                    }
+                    reportStep(
+                        QStringLiteral("5.warnings-and-isolation"),
+                        step5Ok,
+                        QStringLiteral("qmlWarnings=%1 qtWarnings=%2 configUntouched=%3 runtimeUntouched=%4")
+                            .arg(qmlWarnings.size())
+                            .arg(qtMsgWarnings.size())
+                            .arg(cfgUntouched ? "true" : "false")
+                            .arg(runtimeUntouched ? "true" : "false"));
+                }
+
+                if (iconFailures > 0) {
+                    std::cerr << "ravel-shell: verify-icons FAILED (" << iconFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-icons OK (5/5 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
         if (verifyPalette) {
             QTimer::singleShot(0, &app, [&]() {
                 auto* rootObj = engine.rootObjects().first();
@@ -4095,7 +4618,7 @@ int main(int argc, char* argv[])
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

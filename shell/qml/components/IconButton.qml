@@ -4,14 +4,11 @@ import Ravel.Shell
 Item {
     id: control
 
-    property string glyph: ""
-    property string secondaryGlyph: ""
     property string iconName: ""
     property string secondaryIconName: ""
     property int iconOpticalSize: 16
     property bool showSecondary: false
     property string tooltipText: ""
-    property int glyphSize: Theme.favicon
     property int buttonRadius: Theme.radiusButton
     property color activeGlyphColor: Theme.iconPrimary
     property color hoverFillColor: Theme.fillButtonHover
@@ -68,78 +65,46 @@ Item {
             visible: control.hasCustomIcon
         }
 
-        WonderIcon {
-            id: primaryIcon
+        Loader {
+            id: primaryIconLoader
             anchors.centerIn: parent
-            visible: control.useWonderIcon
-            name: control.iconName
-            opticalSize: control.iconOpticalSize
-            color: control.resolvedIconColor
-            opacity: control.secondaryIconName.length > 0 && control.showSecondary ? 0.0 : 1.0
+            active: control.useWonderIcon
+            sourceComponent: Component {
+                WonderIcon {
+                    name: control.iconName
+                    opticalSize: control.iconOpticalSize
+                    color: control.resolvedIconColor
+                    opacity: control.secondaryIconName.length > 0 && control.showSecondary ? 0.0 : 1.0
 
-            Behavior on opacity {
-                OpacityAnimator {
-                    duration: Motion.iconFadeOut
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
+                    Behavior on opacity {
+                        OpacityAnimator {
+                            duration: Motion.iconFadeOut
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.easeOutCurve
+                        }
+                    }
                 }
             }
         }
 
-        WonderIcon {
-            id: secondaryIcon
+        Loader {
+            id: secondaryIconLoader
             anchors.centerIn: parent
-            visible: control.useWonderIcon && control.secondaryIconName.length > 0
-            name: control.secondaryIconName
-            opticalSize: control.iconOpticalSize
-            color: control.resolvedIconColor
-            opacity: control.secondaryIconName.length > 0 && control.showSecondary ? 1.0 : 0.0
+            active: control.useWonderIcon && control.secondaryIconName.length > 0
+            sourceComponent: Component {
+                WonderIcon {
+                    name: control.secondaryIconName
+                    opticalSize: control.iconOpticalSize
+                    color: control.resolvedIconColor
+                    opacity: control.showSecondary ? 1.0 : 0.0
 
-            Behavior on opacity {
-                OpacityAnimator {
-                    duration: Motion.iconFadeIn
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
-                }
-            }
-        }
-
-        Text {
-            id: primaryLabel
-            anchors.centerIn: parent
-            visible: !control.hasCustomIcon && !control.useWonderIcon && control.glyph.length > 0
-            text: control.glyph
-            color: control.resolvedIconColor
-            font.family: Theme.fontFamily
-            font.pixelSize: control.glyphSize
-            font.hintingPreference: Font.PreferNoHinting
-            opacity: control.secondaryGlyph.length > 0 && control.showSecondary ? 0.0 : 1.0
-
-            Behavior on opacity {
-                OpacityAnimator {
-                    duration: Motion.ms(120)
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
-                }
-            }
-        }
-
-        Text {
-            id: secondaryLabel
-            anchors.centerIn: parent
-            visible: !control.hasCustomIcon && !control.useWonderIcon && control.secondaryGlyph.length > 0
-            text: control.secondaryGlyph
-            color: control.resolvedIconColor
-            font.family: Theme.fontFamily
-            font.pixelSize: control.glyphSize
-            font.hintingPreference: Font.PreferNoHinting
-            opacity: control.secondaryGlyph.length > 0 && control.showSecondary ? 1.0 : 0.0
-
-            Behavior on opacity {
-                OpacityAnimator {
-                    duration: Motion.ms(120)
-                    easing.type: Easing.BezierSpline
-                    easing.bezierCurve: Motion.easeOutCurve
+                    Behavior on opacity {
+                        OpacityAnimator {
+                            duration: Motion.iconFadeIn
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.easeOutCurve
+                        }
+                    }
                 }
             }
         }

@@ -12,7 +12,8 @@ Item {
     property bool hovered: false
     property bool pressed: false
 
-    property real progress: mode === "minus" ? 1.0 : 0.0
+    property bool _ready: false
+    property real progress: 0.0
     readonly property string text: mode === "minus" ? "\u2013" : "\u00D7"
     readonly property bool animating: progressAnim.running
     readonly property string visualState: mode === "minus" ? "minus" : "close"
@@ -23,8 +24,28 @@ Item {
     implicitWidth: opticalSize
     implicitHeight: opticalSize
 
+    Component.onCompleted: {
+        progress = mode === "minus" ? 1.0 : 0.0
+        _ready = true
+    }
+
     function snapToRest() {
-        progressAnim.complete()
+        progressAnim.stop()
+        progress = mode === "minus" ? 1.0 : 0.0
+    }
+
+    onModeChanged: {
+        var dest = mode === "minus" ? 1.0 : 0.0
+        if (!_ready || Motion.reducedMotion) {
+            progressAnim.stop()
+            progress = dest
+            return
+        }
+        progressAnim.stop()
+        progressAnim.from = progress
+        progressAnim.to = dest
+        progressAnim.duration = Motion.ms(160)
+        progressAnim.restart()
     }
 
     Connections {
@@ -35,14 +56,13 @@ Item {
         }
     }
 
-    Behavior on progress {
-        enabled: !Motion.reducedMotion
-        NumberAnimation {
-            id: progressAnim
-            duration: Motion.ms(160)
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: Motion.easeInOutCurve
-        }
+    NumberAnimation {
+        id: progressAnim
+        target: root
+        property: "progress"
+        duration: Motion.ms(160)
+        easing.type: Easing.BezierSpline
+        easing.bezierCurve: Motion.easeInOutCurve
     }
 
     WonderIcon {

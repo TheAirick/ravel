@@ -30,8 +30,16 @@ Item {
     implicitWidth: opticalSize
     implicitHeight: opticalSize
 
+    function _computeTargetBarX() {
+        var rightSide = (root.side === "right")
+        var rest = rightSide ? (root.collapsed ? 12 : 10) : (root.collapsed ? 3 : 5)
+        if (!root.hovered || Motion.reducedMotion)
+            return rest
+        return rightSide ? 11 : 4
+    }
+
     function _animateBar(durationMs, curve) {
-        var dest = targetBarX - 3
+        var dest = _computeTargetBarX() - 3
         if (Motion.reducedMotion || durationMs <= 0) {
             barAnim.stop()
             bar.x = dest
@@ -52,11 +60,11 @@ Item {
 
     function snapToRest() {
         barAnim.stop()
-        bar.x = targetBarX - 3
+        bar.x = _computeTargetBarX() - 3
     }
 
     Component.onCompleted: {
-        bar.x = targetBarX - 3
+        bar.x = _computeTargetBarX() - 3
     }
 
     onSideChanged: snapToRest()

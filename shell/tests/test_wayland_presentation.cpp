@@ -4046,11 +4046,11 @@ void test_hover_overlay_and_qml_policy()
                                                     && childARow->property("showClose").toBool()
                                                     && std::abs(childACloseBtn->width() - 22.0) < 0.5
                                                     && std::abs(childACloseBtn->height() - 22.0) < 0.5
-                                                    && std::abs(childAGlyph->width() - 14.0) < 0.5
-                                                    && std::abs(childAGlyph->height() - 14.0) < 0.5
+                                                    && std::abs(childAGlyph->width() - 16.0) < 0.5
+                                                    && std::abs(childAGlyph->height() - 16.0) < 0.5
                                                     && childACloseBtn->property("actionKind").toString() == QStringLiteral("unload")
                                                     && childAGlyph->property("text").toString() == QStringLiteral("\u2013"),
-                                                "RAV-32: hovering loaded tab reveals crisp 22x22 '–' (unload) action button with 14px vector icon");
+                                                "RAV-32: hovering loaded tab reveals crisp 22x22 '–' (unload) action button with 16px Wonder vector icon");
 
                                             if (childACloseBtn && childAGlyph) {
                                                 // Click 1 on '–' -> unloads tab (stays in list) and morphs button under pointer to '×' (close)!
@@ -5261,6 +5261,283 @@ void test_hover_overlay_and_qml_policy()
                                 }
                             }
                         }
+                    }
+                }
+
+                // RAV-34: Wonder Icons & 120fps micro-motion verification (§8.2)
+                {
+                    auto waitUntilRav34 = [](auto&& pred, int timeoutMs) -> bool {
+                        QElapsedTimer timer;
+                        timer.start();
+                        while (timer.elapsed() < timeoutMs) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                            if (pred())
+                                return true;
+                            QThread::msleep(8);
+                        }
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                        return pred();
+                    };
+
+                    auto* ravelCfg = Ravel::RavelConfig::instance();
+                    auto* reloadIcon = root->findChild<QQuickItem*>(QStringLiteral("reloadButtonIcon"));
+                    auto* sidebarIcon = root->findChild<QQuickItem*>(QStringLiteral("sidebarToggleButtonIcon"));
+                    auto* backIcon = root->findChild<QQuickItem*>(QStringLiteral("backButtonIcon"));
+                    auto* forwardIcon = root->findChild<QQuickItem*>(QStringLiteral("forwardButtonIcon"));
+                    auto* downloadIcon = root->findChild<QQuickItem*>(QStringLiteral("downloadsButtonIcon"));
+                    auto* themeIcon = root->findChild<QQuickItem*>(QStringLiteral("themeModeToggleButtonIcon"));
+                    auto* settingsIcon = root->findChild<QQuickItem*>(QStringLiteral("settingsButtonIcon"));
+                    auto* newWsIcon = root->findChild<QQuickItem*>(QStringLiteral("newWorkspaceButtonIcon"));
+                    auto* miniPlayIcon = root->findChild<QQuickItem*>(QStringLiteral("miniPlayerPlayPauseButtonIcon"));
+
+                    // Create a folder group in a clean workspace so groupFolderIcon_<id> is materialized at top of SidebarList
+                    QString const prevWsRav34 = tabMgr->activeWorkspaceId();
+                    QString const rav34WsId = tabMgr->createWorkspace(QStringLiteral("WonderSpace"), QStringLiteral("W"));
+                    tabMgr->switchWorkspace(rav34WsId);
+                    QString const rav34GroupId = tabMgr->createGroup(QStringLiteral("WonderGroup"), /*isPinned=*/true);
+                    int const rav34TabId = tabMgr->createTabInGroup(rav34GroupId, QStringLiteral("https://wonder.ravel.test"), true);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    if (auto* lv = root->findChild<QQuickItem*>(QStringLiteral("tabList")))
+                        QMetaObject::invokeMethod(lv, "forceLayout");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    std::function<QQuickItem*(QQuickItem*, QString const&)> findVisualRav34;
+                    findVisualRav34 = [&](QQuickItem* node, QString const& objName) -> QQuickItem* {
+                        if (!node)
+                            return nullptr;
+                        if (node->objectName() == objName)
+                            return node;
+                        for (QQuickItem* child : node->childItems()) {
+                            if (auto* hit = findVisualRav34(child, objName))
+                                return hit;
+                        }
+                        return nullptr;
+                    };
+                    auto* tabListItem = root->findChild<QQuickItem*>(QStringLiteral("tabList"));
+                    auto* folderIcon = findVisualRav34(tabListItem, QStringLiteral("groupFolderIcon_") + rav34GroupId);
+
+                    // Check 1: Every host exposes its icon and every WonderIcon in the tree is valid
+                    check(reloadIcon && sidebarIcon && backIcon && forwardIcon && downloadIcon
+                            && themeIcon && settingsIcon && newWsIcon && miniPlayIcon && folderIcon,
+                        "RAV-34 #1: all primary chrome, folder, and media hosts expose their animated icon objectNames");
+
+                    int wonderIconCount = 0;
+                    int invalidWonderIconCount = 0;
+                    for (auto* item : root->findChildren<QQuickItem*>()) {
+                        QString const cls = QString::fromLatin1(item->metaObject()->className());
+                        if (cls.startsWith(QLatin1String("WonderIcon"))) {
+                            ++wonderIconCount;
+                            if (!item->property("valid").toBool())
+                                ++invalidWonderIconCount;
+                        }
+                    }
+                    check(wonderIconCount >= 10 && invalidWonderIconCount == 0,
+                        "RAV-34 #1: every instantiated WonderIcon in Main.qml tree has valid == true");
+
+                    // Also verify PeekWindow & PipWindow icons directly via QML components
+                    auto* peekCopyIcon = root->findChild<QQuickItem*>(QStringLiteral("peekCopyButtonIcon"));
+                    auto* pipPlayIcon = root->findChild<QQuickItem*>(QStringLiteral("pipPlayPauseButtonIcon"));
+                    // Open/close check if lazily instantiated via Loader
+                    if (!peekCopyIcon) {
+                        QQmlComponent peekComp(&engine, QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/PeekWindow.qml")));
+                        std::unique_ptr<QObject> peekObj(peekComp.create());
+                        check(peekObj != nullptr && peekObj->findChild<QQuickItem*>(QStringLiteral("peekCopyButtonIcon")) != nullptr,
+                            "RAV-34 #1: PeekWindow exposes peekCopyButtonIcon");
+                    }
+                    if (!pipPlayIcon) {
+                        QQmlComponent pipComp(&engine, QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/PipWindow.qml")));
+                        std::unique_ptr<QObject> pipObj(pipComp.create());
+                        check(pipObj != nullptr && pipObj->findChild<QQuickItem*>(QStringLiteral("pipPlayPauseButtonIcon")) != nullptr,
+                            "RAV-34 #1: PipWindow exposes pipPlayPauseButtonIcon");
+                    }
+
+                    // Check 6 baseline: record host button geometries before animations
+                    QStringList const hostNames = {
+                        QStringLiteral("sidebarToggleButton"),
+                        QStringLiteral("backButton"),
+                        QStringLiteral("forwardButton"),
+                        QStringLiteral("reloadButton"),
+                        QStringLiteral("downloadsButton"),
+                        QStringLiteral("themeModeToggleButton"),
+                        QStringLiteral("settingsButton"),
+                        QStringLiteral("newWorkspaceButton"),
+                    };
+                    QHash<QString, QRectF> beforeRects;
+                    for (QString const& hn : hostNames) {
+                        if (auto* btn = root->findChild<QQuickItem*>(hn))
+                            beforeRects.insert(hn, QRectF(btn->x(), btn->y(), btn->width(), btn->height()));
+                    }
+
+                    if (reloadIcon && sidebarIcon && backIcon && forwardIcon && downloadIcon
+                        && themeIcon && settingsIcon && newWsIcon && miniPlayIcon && folderIcon) {
+                        // Check 2: Reduced/off snap in 0ms
+                        ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        bool const wasExpanded = folderIcon->property("open").toBool();
+                        tabMgr->toggleGroupExpanded(rav34GroupId);
+                        ravelCfg->setSidebarCollapsed(true);
+                        reloadIcon->setProperty("loading", true);
+                        reloadIcon->setProperty("hovered", false);
+                        ravelCfg->cycleThemeMode();
+                        miniPlayIcon->setProperty("playing", true);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        qreal const offFolderProg = folderIcon->property("progress").toReal();
+                        qreal const offBarX = sidebarIcon->property("barX").toReal();
+                        bool const offBarValid = qFuzzyCompare(offBarX, 3.0) || qFuzzyCompare(offBarX, 5.0)
+                            || qFuzzyCompare(offBarX, 10.0) || qFuzzyCompare(offBarX, 12.0);
+                        bool const offOk = !folderIcon->property("animating").toBool()
+                            && !sidebarIcon->property("animating").toBool()
+                            && !reloadIcon->property("animating").toBool()
+                            && !themeIcon->property("animating").toBool()
+                            && !miniPlayIcon->property("animating").toBool()
+                            && (qFuzzyIsNull(offFolderProg) || qFuzzyCompare(offFolderProg + 1.0, 2.0))
+                            && (folderIcon->property("open").toBool() != wasExpanded)
+                            && offBarValid
+                            && qFuzzyIsNull(reloadIcon->property("angle").toReal())
+                            && !reloadIcon->property("spinning").toBool()
+                            && reloadIcon->property("showingStop").toBool()
+                            && themeIcon->property("displayedMode").toString() == ravelCfg->themeMode()
+                            && qFuzzyCompare(miniPlayIcon->property("progress").toReal() + 1.0, 2.0);
+                        check(offOk,
+                            "RAV-34 #2: motion.mode=off snaps all animated icons in 0ms to exact rest readouts");
+
+                        // Check 5: Transient suppression under mode = "reduced"
+                        ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
+                        reloadIcon->setProperty("loading", false);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        backIcon->setProperty("enabled", true);
+                        QMetaObject::invokeMethod(backIcon, "impulse");
+                        QMetaObject::invokeMethod(settingsIcon, "impulse");
+                        QMetaObject::invokeMethod(downloadIcon, "pulse");
+                        QMetaObject::invokeMethod(newWsIcon, "impulse");
+                        QMetaObject::invokeMethod(reloadIcon, "impulse");
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        check(!backIcon->property("animating").toBool()
+                                && !settingsIcon->property("animating").toBool()
+                                && !downloadIcon->property("animating").toBool()
+                                && !newWsIcon->property("animating").toBool()
+                                && !reloadIcon->property("animating").toBool()
+                                && qFuzzyIsNull(backIcon->property("offsetX").toReal())
+                                && qFuzzyIsNull(settingsIcon->property("angle").toReal())
+                                && qFuzzyIsNull(downloadIcon->property("arrowOffsetY").toReal())
+                                && qFuzzyIsNull(newWsIcon->property("angle").toReal())
+                                && qFuzzyIsNull(reloadIcon->property("angle").toReal()),
+                            "RAV-34 #5: motion.mode=reduced suppresses all transient impulses/pulses");
+
+                        // Check 3: Full motion completes cleanly to pixel-exact rest poses
+                        ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        tabMgr->toggleGroupExpanded(rav34GroupId);
+                        ravelCfg->setSidebarCollapsed(false);
+                        ravelCfg->cycleThemeMode();
+                        miniPlayIcon->setProperty("playing", false);
+                        QMetaObject::invokeMethod(settingsIcon, "impulse");
+                        QMetaObject::invokeMethod(newWsIcon, "impulse");
+                        QMetaObject::invokeMethod(downloadIcon, "pulse");
+
+                        bool const fullCompleted = waitUntilRav34([&]() {
+                            return !folderIcon->property("animating").toBool()
+                                && !sidebarIcon->property("animating").toBool()
+                                && !themeIcon->property("animating").toBool()
+                                && !miniPlayIcon->property("animating").toBool()
+                                && !settingsIcon->property("animating").toBool()
+                                && !newWsIcon->property("animating").toBool()
+                                && !downloadIcon->property("animating").toBool();
+                        }, 2000);
+
+                        qreal const fullFolderProg = folderIcon->property("progress").toReal();
+                        qreal const fullBarX = sidebarIcon->property("barX").toReal();
+                        bool const fullBarValid = qFuzzyCompare(fullBarX, 3.0) || qFuzzyCompare(fullBarX, 5.0)
+                            || qFuzzyCompare(fullBarX, 10.0) || qFuzzyCompare(fullBarX, 12.0);
+                        check(fullCompleted
+                                && (qFuzzyIsNull(fullFolderProg) || qFuzzyCompare(fullFolderProg + 1.0, 2.0))
+                                && fullBarValid
+                                && themeIcon->property("displayedMode").toString() == ravelCfg->themeMode()
+                                && qFuzzyIsNull(miniPlayIcon->property("progress").toReal())
+                                && qFuzzyIsNull(settingsIcon->property("angle").toReal())
+                                && qFuzzyIsNull(newWsIcon->property("angle").toReal())
+                                && qFuzzyIsNull(downloadIcon->property("arrowOffsetY").toReal()),
+                            "RAV-34 #3: motion.mode=full completes within deadline to exact rest readouts");
+
+                        // Check 4: Reload loop gating under live motion-mode switching
+                        reloadIcon->setProperty("hovered", false);
+                        reloadIcon->setProperty("loading", true);
+                        bool const loopStarted = waitUntilRav34([&]() {
+                            return reloadIcon->property("spinning").toBool()
+                                && !reloadIcon->property("showingStop").toBool();
+                        }, 1000);
+
+                        ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        bool const loopStoppedInOff = !reloadIcon->property("spinning").toBool()
+                            && qFuzzyIsNull(reloadIcon->property("angle").toReal())
+                            && reloadIcon->property("showingStop").toBool();
+
+                        ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        reloadIcon->setProperty("loading", false);
+                        bool const loopSettled = waitUntilRav34([&]() {
+                            return !reloadIcon->property("animating").toBool()
+                                && qFuzzyIsNull(reloadIcon->property("angle").toReal());
+                        }, 1500);
+                        check(loopStarted && loopStoppedInOff && loopSettled,
+                            "RAV-34 #4: AnimatedReloadIcon loop gates cleanly off under reducedMotion and settles upright");
+
+                        // Check 6: Zero layout shift & fixed implicitWidth == opticalSize
+                        bool layoutUnchanged = true;
+                        for (QString const& hn : hostNames) {
+                            if (auto* btn = root->findChild<QQuickItem*>(hn)) {
+                                QRectF const afterRect(btn->x(), btn->y(), btn->width(), btn->height());
+                                if (afterRect != beforeRects.value(hn))
+                                    layoutUnchanged = false;
+                            }
+                        }
+                        bool const fixedBoxes = qFuzzyCompare(reloadIcon->implicitWidth(), reloadIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(sidebarIcon->implicitWidth(), sidebarIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(backIcon->implicitWidth(), backIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(forwardIcon->implicitWidth(), forwardIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(downloadIcon->implicitWidth(), downloadIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(themeIcon->implicitWidth(), themeIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(settingsIcon->implicitWidth(), settingsIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(newWsIcon->implicitWidth(), newWsIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(folderIcon->implicitWidth(), folderIcon->property("opticalSize").toReal())
+                            && qFuzzyCompare(miniPlayIcon->implicitWidth(), miniPlayIcon->property("opticalSize").toReal());
+                        check(layoutUnchanged && fixedBoxes,
+                            "RAV-34 #6: zero layout shift on all host buttons and fixed opticalSize boxes");
+                    }
+
+                    // Cleanup synthetic RAV-34 group/tab/workspace & restore default config
+                    tabMgr->closeTab(rav34TabId);
+                    tabMgr->closeGroup(rav34GroupId);
+                    tabMgr->switchWorkspace(prevWsRav34);
+                    tabMgr->deleteWorkspace(rav34WsId);
+                    ravelCfg->loadFromTomlStrings(QString());
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                    // Check 7: Zero QML warnings matching WonderIcon/Animated/Shape/PathSvg/Animator
+                    bool hasIconWarning = false;
+                    static QRegularExpression const iconWarnRe(QStringLiteral("WonderIcon|Animated|Shape|PathSvg|Animator"));
+                    for (auto const& w : warnings) {
+                        if (iconWarnRe.match(w.toString()).hasMatch())
+                            hasIconWarning = true;
+                    }
+                    check(!hasIconWarning && warnings.isEmpty(),
+                        "RAV-34 #7: zero QML warnings across WonderIcon, Animated*, Shape, PathSvg, and Animators");
+
+                    // Check 8: settings-tab.svg parses as Wonder settings hex nut with fill #8A8A8F
+                    {
+                        QFile f(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/icons/settings-tab.svg"));
+                        bool const opened = f.open(QIODevice::ReadOnly);
+                        QString const svgText = opened ? QString::fromUtf8(f.readAll()) : QString();
+                        check(opened
+                                && svgText.contains(QStringLiteral("fill=\"#8A8A8F\""))
+                                && svgText.contains(QStringLiteral("M12.5 6.34961")),
+                            "RAV-34 #8: settings-tab.svg regenerated as Wonder settings hex nut with #8A8A8F fill");
                     }
                 }
 
