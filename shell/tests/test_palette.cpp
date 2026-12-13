@@ -1,0 +1,532 @@
+#include "config/RavelConfig.h"
+#include "model/TabManager.h"
+#include "palette/LauncherDiscovery.h"
+#include "palette/PaletteProvider.h"
+#include "palette/PaletteServer.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QTemporaryDir>
+#include <QThread>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <iostream>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+using Ravel::DetectedLauncher;
+using Ravel::LauncherDiscovery;
+using Ravel::PaletteItemResult;
+using Ravel::PaletteProvider;
+using Ravel::PaletteServer;
+using Ravel::RavelConfig;
+using Ravel::TabManager;
+
+namespace {
+
+int g_failures = 0;
+
+void expect(bool cond, QString const& msg)
+{
+    if (!cond) {
+        std::cerr << "FAIL: " << msg.toStdString() << "\n";
+        ++g_failures;
+    }
+}
+
+void writeFile(QString const& path, QByteArray const& bytes, bool executable = false)
+{
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(bytes);
+        f.flush();
+        f.close();
+        if (executable)
+            ::chmod(QFile::encodeName(path).constData(), 0755);
+    }
+}
+
+mode_t pathMode(QString const& path)
+{
+    struct stat st {};
+    if (::lstat(QFile::encodeName(path).constData(), &st) != 0)
+        return 0;
+    return st.st_mode & 07777;
+}
+
+void testLauncherDiscoveryAllNineAndSymlinkPreservation()
+{
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid"));
+
+    QString const binDir = tmp.filePath(QStringLiteral("bin"));
+    QString const storeDir = tmp.filePath(QStringLiteral("nix-store"));
+    QDir().mkpath(binDir);
+    QDir().mkpath(storeDir);
+
+    QStringList const binaries = {
+        QStringLiteral("anyrun"),
+        QStringLiteral("tofi"),
+        QStringLiteral("krunner"),
+        QStringLiteral("wofi"),
+        QStringLiteral("rofi"),
+        QStringLiteral("vicinae"),
+        QStringLiteral("walker"),
+        QStringLiteral("runic"),
+    };
+    for (QString const& bin : binaries)
+        writeFile(binDir + QLatin1Char('/') + bin, "#!/bin/sh\nexit 0\n", true);
+
+    // Symlink fuzzel to a store path and verify non-canonical path is preserved!
+    QString const realFuzzel = storeDir + QStringLiteral("/fuzzel-wrapped");
+    writeFile(realFuzzel, "#!/bin/sh\nexit 0\n", true);
+    QString const linkFuzzel = binDir + QStringLiteral("/fuzzel");
+    expect(QFile::link(realFuzzel, linkFuzzel), QStringLiteral("symlink fuzzel"));
+
+    // Non-executable file should be ignored in a separate test dir.
+    QString const nonExecDir = tmp.filePath(QStringLiteral("nonexec"));
+    writeFile(nonExecDir + QStringLiteral("/rofi"), "not executable", false);
+    expect(LauncherDiscovery::discover({ nonExecDir }).isEmpty(),
+        QStringLiteral("non-executable files are ignored"));
+
+    QVector<DetectedLauncher> const found = LauncherDiscovery::discover({ binDir });
+    expect(found.size() == 9, QStringLiteral("discovered all 9 launchers (got %1)").arg(found.size()));
+
+    QStringList const expectedOrder = {
+        QStringLiteral("runic"),
+        QStringLiteral("walker"),
+        QStringLiteral("vicinae"),
+        QStringLiteral("fuzzel"),
+        QStringLiteral("rofi"),
+        QStringLiteral("wofi"),
+        QStringLiteral("krunner"),
+        QStringLiteral("tofi"),
+        QStringLiteral("anyrun"),
+    };
+    for (int i = 0; i < std::min(static_cast<int>(found.size()), static_cast<int>(expectedOrder.size())); ++i) {
+        expect(found.at(i).id == expectedOrder.at(i),
+            QStringLiteral("priority[%1] == %2 (got %3)").arg(i).arg(expectedOrder.at(i), found.at(i).id));
+        expect(!found.at(i).name.isEmpty(), QStringLiteral("launcher %1 has display name").arg(found.at(i).id));
+        expect(!found.at(i).commandSnippet.isEmpty(), QStringLiteral("launcher %1 has command snippet").arg(found.at(i).id));
+    }
+
+    // Verify fuzzel preserves clean non-canonical symlink path.
+    expect(found.at(3).id == QStringLiteral("fuzzel") && found.at(3).program == QDir::cleanPath(linkFuzzel),
+        QStringLiteral("fuzzel keeps non-canonical path: got '%1'").arg(found.at(3).program));
+
+    // Verify runic-palette alternate binary works too.
+    QString const altDir = tmp.filePath(QStringLiteral("alt"));
+    writeFile(altDir + QStringLiteral("/runic-palette"), "#!/bin/sh\nexit 0\n", true);
+    QVector<DetectedLauncher> const altFound = LauncherDiscovery::discover({ altDir });
+    expect(altFound.size() == 1 && altFound.first().id == QStringLiteral("runic"),
+        QStringLiteral("runic-palette alternate binary detected as runic"));
+}
+
+void testFuzzyRankingAndKindFiltering()
+{
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    QString const workId = mgr.createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#9ECE6A")));
+    int const t1 = mgr.createTab(QStringLiteral("https://github.com/ravel-browser/ravel"), true, -1, true);
+    int const t2 = mgr.createTab(QStringLiteral("https://docs.rs/serde/latest/serde/"), false, -1, true);
+    mgr.setTabPinned(t2, true);
+    int const t3 = mgr.createTabInWorkspace(workId, QStringLiteral("https://news.ycombinator.com/"), false);
+    int const t4 = mgr.createTab(QStringLiteral("https://example.org/archive-me"), false, -1, true);
+    mgr.setTabLastActiveMsForTesting(t4, 1); // very old -> archived on pass
+    int const archivedCount = mgr.runAutoArchivePass(1000LL * 60 * 60 * 48);
+    expect(archivedCount >= 1, QStringLiteral("archived old tab for palette archive test"));
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+
+    // Fuzzy ranking: exact prefix > word-boundary > substring > subsequence
+    int const sExact = PaletteProvider::scoreFuzzyMatch(QStringLiteral("github"), QStringLiteral("GitHub"));
+    int const sPrefix = PaletteProvider::scoreFuzzyMatch(QStringLiteral("git"), QStringLiteral("GitHub Repository"));
+    int const sWord = PaletteProvider::scoreFuzzyMatch(QStringLiteral("repo"), QStringLiteral("GitHub Repository"));
+    int const sSubstr = PaletteProvider::scoreFuzzyMatch(QStringLiteral("thub"), QStringLiteral("GitHub Repository"));
+    int const sFuzzy = PaletteProvider::scoreFuzzyMatch(QStringLiteral("ghr"), QStringLiteral("GitHub Repository"));
+    expect(sExact > sPrefix && sPrefix > sWord && sWord > sSubstr && sSubstr > sFuzzy && sFuzzy > 0,
+        QStringLiteral("fuzzy score hierarchy exact(%1)>prefix(%2)>word(%3)>substr(%4)>fuzzy(%5)>0")
+            .arg(sExact)
+            .arg(sPrefix)
+            .arg(sWord)
+            .arg(sSubstr)
+            .arg(sFuzzy));
+
+    // Search tabs across all Spaces
+    auto const allTabs = provider.searchItems(QString(), QStringLiteral("tabs"), 40);
+    expect(allTabs.size() == 3, QStringLiteral("3 open tabs across all Spaces (got %1)").arg(allTabs.size()));
+    bool sawWorkTab = false;
+    bool sawPinnedBadge = false;
+    bool sawActiveBadge = false;
+    for (PaletteItemResult const& item : allTabs) {
+        expect(item.kind == QStringLiteral("tab"), QStringLiteral("tabs filter only returns tabs"));
+        if (item.id == QStringLiteral("tab:%1").arg(t3) && item.workspace == QStringLiteral("Work"))
+            sawWorkTab = true;
+        if (item.id == QStringLiteral("tab:%1").arg(t2) && item.badges.contains(QStringLiteral("Pinned")))
+            sawPinnedBadge = true;
+        if (item.id == QStringLiteral("tab:%1").arg(t1) && item.badges.contains(QStringLiteral("Active")))
+            sawActiveBadge = true;
+    }
+    expect(sawWorkTab, QStringLiteral("search finds tabs in non-active Spaces"));
+    expect(sawPinnedBadge, QStringLiteral("pinned tab carries Pinned badge"));
+    expect(sawActiveBadge, QStringLiteral("active tab carries Active badge"));
+
+    // Kind filters: spaces, actions, archive
+    auto const spaces = provider.searchItems(QString(), QStringLiteral("spaces"), 40);
+    expect(spaces.size() == 2, QStringLiteral("2 spaces returned (got %1)").arg(spaces.size()));
+
+    auto const actions = provider.searchItems(QStringLiteral("set"), QStringLiteral("actions"), 40);
+    expect(!actions.isEmpty() && actions.first().id == QStringLiteral("action:settings"),
+        QStringLiteral("query 'set' ranks action:settings first"));
+
+    auto const archives = provider.searchItems(QStringLiteral("example.org"), QStringLiteral("archive"), 40);
+    expect(archives.size() == 1 && archives.first().kind == QStringLiteral("archive"),
+        QStringLiteral("archived tab searchable by URL/host"));
+
+    // Limit clamping
+    auto const limited = provider.searchItems(QString(), QStringLiteral("all"), 3);
+    expect(limited.size() == 3, QStringLiteral("limit=3 caps output to 3 items"));
+
+    // Invalid kind returns empty
+    expect(provider.searchItems(QString(), QStringLiteral("bogus"), 40).isEmpty(),
+        QStringLiteral("invalid kind returns empty"));
+}
+
+void testExecuteAndAllowListSecurity()
+{
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    QString const workId = mgr.createWorkspace(QStringLiteral("Work"));
+    int const t1 = mgr.createTab(QStringLiteral("https://one.example"), true, -1, true);
+    int const t2 = mgr.createTabInWorkspace(workId, QStringLiteral("https://two.example"), false);
+    int const t3 = mgr.createTab(QStringLiteral("https://arch.example"), false, -1, true);
+    mgr.setTabLastActiveMsForTesting(t3, 1);
+    mgr.runAutoArchivePass(1000LL * 60 * 60 * 48);
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+
+    // 1. Switch tab across Spaces
+    QVariantMap const resTab = provider.execute(QStringLiteral("tab:%1").arg(t2));
+    expect(resTab.value(QStringLiteral("ok")).toBool(), QStringLiteral("execute tab:<id> succeeds"));
+    expect(mgr.activeTabId() == t2 && mgr.activeWorkspaceId() == workId,
+        QStringLiteral("tab:<id> activates tab and switches to its Space"));
+
+    // 2. Switch Space back to default
+    QVariantMap const resSpace = provider.execute(QStringLiteral("space:default"));
+    expect(resSpace.value(QStringLiteral("ok")).toBool(), QStringLiteral("execute space:default succeeds"));
+    expect(mgr.activeWorkspaceId() == QStringLiteral("default"), QStringLiteral("space:default switched workspace"));
+
+    // 3. Restore archived tab
+    auto const archived = provider.searchItems(QString(), QStringLiteral("archive"), 10);
+    expect(!archived.isEmpty(), QStringLiteral("archived tab present"));
+    int const countBeforeRestore = mgr.rowCount();
+    QVariantMap const resArch = provider.execute(archived.first().id);
+    expect(resArch.value(QStringLiteral("ok")).toBool() && mgr.rowCount() == countBeforeRestore + 1,
+        QStringLiteral("archive:<id> restores archived tab"));
+
+    // 4. Actions: toggle-theme, new-tab, open-archive signal, settings signal
+    QString const themeBefore = cfg.themeMode();
+    QVariantMap const resTheme = provider.execute(QStringLiteral("action:toggle-theme"));
+    expect(resTheme.value(QStringLiteral("ok")).toBool() && cfg.themeMode() != themeBefore,
+        QStringLiteral("action:toggle-theme cycles theme mode"));
+
+    int const countBeforeNew = mgr.rowCount();
+    QVariantMap const resNew = provider.execute(QStringLiteral("action:new-tab"));
+    expect(resNew.value(QStringLiteral("ok")).toBool() && mgr.rowCount() == countBeforeNew + 1,
+        QStringLiteral("action:new-tab opens a tab"));
+
+    int archiveSignals = 0;
+    QObject::connect(&provider, &PaletteProvider::openArchiveRequested, [&]() { ++archiveSignals; });
+    expect(provider.execute(QStringLiteral("action:open-archive")).value(QStringLiteral("ok")).toBool()
+            && archiveSignals == 1,
+        QStringLiteral("action:open-archive emits openArchiveRequested"));
+
+    int settingsSignals = 0;
+    QObject::connect(&provider, &PaletteProvider::openSettingsRequested, [&](QString const&) { ++settingsSignals; });
+    expect(provider.execute(QStringLiteral("action:settings")).value(QStringLiteral("ok")).toBool()
+            && settingsSignals == 1,
+        QStringLiteral("action:settings emits openSettingsRequested"));
+
+    // 5. Security: disallow unknown, malformed, shell-injection, or arbitrary URL IDs
+    QStringList const badIds = {
+        QString(),
+        QStringLiteral("tab:0"),
+        QStringLiteral("tab:-1"),
+        QStringLiteral("tab:99999"),
+        QStringLiteral("tab:1;rm -rf /"),
+        QStringLiteral("space:does-not-exist"),
+        QStringLiteral("archive:does-not-exist"),
+        QStringLiteral("action:shell-exec"),
+        QStringLiteral("action:open-url"),
+        QStringLiteral("ravel://settings"),
+        QStringLiteral("javascript:alert(1)"),
+        QStringLiteral("file:///etc/passwd"),
+        QStringLiteral("tab:%1\n").arg(t1),
+    };
+    for (QString const& bad : badIds) {
+        QVariantMap const r = provider.execute(bad);
+        expect(!r.value(QStringLiteral("ok")).toBool(),
+            QStringLiteral("disallowed itemId '%1' rejected").arg(bad));
+    }
+}
+
+void testAutoDisableExternalLauncherLogic()
+{
+    QTemporaryDir tmp;
+    QString const binDir = tmp.filePath(QStringLiteral("bin"));
+    writeFile(binDir + QStringLiteral("/walker"), "#!/bin/sh\nexit 0\n", true);
+    writeFile(binDir + QStringLiteral("/fuzzel"), "#!/bin/sh\nexit 0\n", true);
+
+    RavelConfig cfg(false);
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(nullptr, &cfg);
+    provider.setLauncherSearchDirsForTesting({ binDir });
+
+    expect(provider.topDetectedLauncherId() == QStringLiteral("walker"),
+        QStringLiteral("top detected launcher is walker"));
+    expect(provider.effectivePaletteProvider() == QStringLiteral("builtin"),
+        QStringLiteral("default provider stays builtin"));
+    expect(provider.builtinPaletteActive(), QStringLiteral("builtin active by default"));
+
+    cfg.setPaletteProvider(QStringLiteral("auto"));
+    expect(provider.effectivePaletteProvider() == QStringLiteral("walker"),
+        QStringLiteral("auto resolves to walker"));
+    expect(!provider.builtinPaletteActive(),
+        QStringLiteral("auto->walker disables builtin when disable_builtin_when_external=true"));
+    expect(provider.activeLauncherCommand().contains(QStringLiteral("walker --dmenu")),
+        QStringLiteral("activeLauncherCommand returns walker snippet"));
+
+    cfg.setPaletteDisableBuiltinWhenExternal(false);
+    expect(provider.builtinPaletteActive(),
+        QStringLiteral("builtin stays active when disable_builtin_when_external=false"));
+
+    cfg.setPaletteProvider(QStringLiteral("none"));
+    expect(!provider.builtinPaletteActive(), QStringLiteral("provider=none disables builtin"));
+}
+
+void testPaletteServerSecurityPermissionsAndSub10msLatency()
+{
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid"));
+
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    QString const workId = mgr.createWorkspace(QStringLiteral("Work"));
+    int const t1 = mgr.createTab(QStringLiteral("https://ravelbrowser.com"), true, -1, true);
+    int const t2 = mgr.createTabInWorkspace(workId, QStringLiteral("https://nixos.org"), false);
+    for (int i = 0; i < 20; ++i)
+        mgr.createTab(QStringLiteral("https://tab-%1.example.com/page").arg(i), false, -1, true);
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+
+    PaletteServer server;
+    server.setProvider(&provider);
+    server.setConfig(&cfg);
+
+    // 1. Refuse pre-existing insecure directory (0755) without mutating its permissions.
+    QString const insecureDir = tmp.filePath(QStringLiteral("insecure"));
+    QDir().mkpath(insecureDir);
+    ::chmod(QFile::encodeName(insecureDir).constData(), 0755);
+    QString err;
+    expect(!server.startListening(insecureDir + QStringLiteral("/palette.sock"), &err),
+        QStringLiteral("refuses pre-existing 0755 socket dir"));
+    expect(pathMode(insecureDir) == 0755,
+        QStringLiteral("does not chmod pre-existing insecure dir"));
+
+    // 2. Clean new 0700 dir & 0600 socket perms.
+    QString const sockPath = tmp.filePath(QStringLiteral("priv/palette.sock"));
+    expect(server.startListening(sockPath, &err),
+        QStringLiteral("starts listening cleanly: %1").arg(err));
+    expect(pathMode(tmp.filePath(QStringLiteral("priv"))) == 0700,
+        QStringLiteral("created socket dir has 0700 perms"));
+    expect(pathMode(sockPath) == 0600,
+        QStringLiteral("socket file has 0600 perms"));
+
+    // 3. Stale socket recovery after crash (unbind without unlink).
+    server.stop();
+    expect(!QFileInfo::exists(sockPath), QStringLiteral("stop unlinks owned socket"));
+    {
+        int const staleFd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+        sockaddr_un addr {};
+        addr.sun_family = AF_UNIX;
+        QByteArray const utf8 = QFile::encodeName(sockPath);
+        std::memcpy(addr.sun_path, utf8.constData(), static_cast<size_t>(utf8.size()));
+        expect(::bind(staleFd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) == 0,
+            QStringLiteral("create stale socket"));
+        ::close(staleFd);
+    }
+    expect(server.startListening(sockPath, &err),
+        QStringLiteral("recovers stale socket cleanly: %1").arg(err));
+
+    // 4. 25 consecutive palette_list queries + exec + security error checks from worker thread.
+    std::atomic<bool> workerDone { false };
+    bool workerOk = true;
+    QString workerDiag;
+    std::vector<double> latenciesMs;
+
+    std::thread clientThread([&]() {
+        // 25 latency-measured list queries
+        QByteArray const listReq = R"({"version":1,"id":1,"command":{"type":"palette_list","query":"nix","kind":"all","limit":20}})";
+        for (int i = 0; i < 25; ++i) {
+            auto const t0 = std::chrono::steady_clock::now();
+            QByteArray resp;
+            QString reqErr;
+            bool const sent = PaletteServer::sendRawRequest(sockPath, listReq, resp, &reqErr, 2000);
+            auto const t1c = std::chrono::steady_clock::now();
+            double const ms = std::chrono::duration<double, std::milli>(t1c - t0).count();
+            latenciesMs.push_back(ms);
+            if (!sent) {
+                workerOk = false;
+                workerDiag = QStringLiteral("list query %1 failed: %2").arg(i).arg(reqErr);
+                break;
+            }
+            QJsonObject const doc = QJsonDocument::fromJson(resp).object();
+            QJsonObject const res = doc.value(QStringLiteral("result")).toObject();
+            QJsonArray const items = res.value(QStringLiteral("payload")).toObject().value(QStringLiteral("items")).toArray();
+            if (res.value(QStringLiteral("status")).toString() != QStringLiteral("ok") || items.isEmpty()) {
+                workerOk = false;
+                workerDiag = QStringLiteral("unexpected list response: %1").arg(QString::fromUtf8(resp));
+                break;
+            }
+        }
+
+        // palette_exec valid tab switch
+        if (workerOk) {
+            QByteArray const execReq = QStringLiteral(R"({"version":1,"id":2,"command":{"type":"palette_exec","item_id":"tab:%1"}})")
+                                           .arg(t2)
+                                           .toUtf8();
+            QByteArray resp;
+            QString reqErr;
+            if (!PaletteServer::sendRawRequest(sockPath, execReq, resp, &reqErr, 2000)) {
+                workerOk = false;
+                workerDiag = QStringLiteral("exec failed: %1").arg(reqErr);
+            } else {
+                QJsonObject const res = QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject();
+                if (res.value(QStringLiteral("status")).toString() != QStringLiteral("ok")) {
+                    workerOk = false;
+                    workerDiag = QStringLiteral("exec rejected: %1").arg(QString::fromUtf8(resp));
+                }
+            }
+        }
+
+        // palette_launchers
+        if (workerOk) {
+            QByteArray const launchReq = R"({"version":1,"id":3,"command":{"type":"palette_launchers"}})";
+            QByteArray resp;
+            if (!PaletteServer::sendRawRequest(sockPath, launchReq, resp, nullptr, 2000)) {
+                workerOk = false;
+                workerDiag = QStringLiteral("launchers query failed");
+            } else {
+                QJsonObject const res = QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject();
+                if (res.value(QStringLiteral("status")).toString() != QStringLiteral("ok")
+                    || res.value(QStringLiteral("payload")).toObject().value(QStringLiteral("type")).toString() != QStringLiteral("palette_launchers")) {
+                    workerOk = false;
+                    workerDiag = QStringLiteral("unexpected launchers payload: %1").arg(QString::fromUtf8(resp));
+                }
+            }
+        }
+
+        // Security: protocol mismatch & disallowed exec ID rejected
+        if (workerOk) {
+            QByteArray resp;
+            bool const sentMismatch = PaletteServer::sendRawRequest(
+                sockPath, R"({"version":99,"id":4,"command":{"type":"palette_list"}})", resp, nullptr, 2000);
+            QJsonObject const resM = QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject();
+            if (!sentMismatch || resM.value(QStringLiteral("code")).toString() != QStringLiteral("protocol_mismatch")) {
+                workerOk = false;
+                workerDiag = QStringLiteral("expected protocol_mismatch, got: %1").arg(QString::fromUtf8(resp));
+            }
+        }
+        if (workerOk) {
+            QByteArray resp;
+            bool const sentBadExec = PaletteServer::sendRawRequest(
+                sockPath, R"({"version":1,"id":5,"command":{"type":"palette_exec","item_id":"action:rm-rf"}})", resp, nullptr, 2000);
+            QJsonObject const resB = QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject();
+            if (!sentBadExec || resB.value(QStringLiteral("status")).toString() != QStringLiteral("error")) {
+                workerOk = false;
+                workerDiag = QStringLiteral("expected error for disallowed action, got: %1").arg(QString::fromUtf8(resp));
+            }
+        }
+        workerDone.store(true);
+    });
+
+    QElapsedTimer deadline;
+    deadline.start();
+    while (!workerDone.load() && deadline.elapsed() < 5000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+        QThread::msleep(1);
+    }
+    clientThread.join();
+
+    expect(workerOk, QStringLiteral("socket client checks passed: %1").arg(workerDiag));
+    expect(mgr.activeTabId() == t2 && mgr.activeWorkspaceId() == workId,
+        QStringLiteral("palette_exec over socket switched active tab to %1 (actual %2)").arg(t2).arg(mgr.activeTabId()));
+    Q_UNUSED(t1);
+
+    if (!latenciesMs.empty()) {
+        std::sort(latenciesMs.begin(), latenciesMs.end());
+        double const medianMs = latenciesMs[latenciesMs.size() / 2];
+        double const p95Ms = latenciesMs[(latenciesMs.size() * 95) / 100];
+        std::cout << "palette.sock latency (25 queries): median=" << medianMs
+                  << "ms p95=" << p95Ms << "ms\n";
+        expect(medianMs < 10.0 && p95Ms < 10.0,
+            QStringLiteral("palette_list latency < 10ms (median=%1ms p95=%2ms)").arg(medianMs).arg(p95Ms));
+    }
+
+    // 5. Dynamic config binding toggles listening cleanly.
+    server.stop();
+    QString const dynSock = tmp.filePath(QStringLiteral("dyn/palette.sock"));
+    server.bindDynamicConfig(dynSock, &cfg);
+    expect(server.isListening() && QFileInfo::exists(dynSock),
+        QStringLiteral("dynamic config starts listening when paletteEnabled=true"));
+    cfg.setPaletteEnabled(false);
+    expect(!server.isListening() && !QFileInfo::exists(dynSock),
+        QStringLiteral("dynamic config stops listening and unlinks socket when paletteEnabled=false"));
+    cfg.setPaletteEnabled(true);
+    expect(server.isListening() && QFileInfo::exists(dynSock),
+        QStringLiteral("dynamic config restarts listening when paletteEnabled=true"));
+    server.stop();
+}
+
+}
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("ravel-palette-tests"));
+
+    testLauncherDiscoveryAllNineAndSymlinkPreservation();
+    testFuzzyRankingAndKindFiltering();
+    testExecuteAndAllowListSecurity();
+    testAutoDisableExternalLauncherLogic();
+    testPaletteServerSecurityPermissionsAndSub10msLatency();
+
+    if (g_failures > 0) {
+        std::cerr << g_failures << " palette test(s) failed\n";
+        return 1;
+    }
+    std::cout << "All ravel-palette-tests passed!\n";
+    return 0;
+}

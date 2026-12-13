@@ -1,0 +1,798 @@
+#include "palette/PaletteProvider.h"
+
+#include "config/FallbackLauncher.h"
+#include "config/RavelConfig.h"
+#include "lifecycle/TabLifecycleManager.h"
+#include "model/TabManager.h"
+#include "model/WorkspacesModel.h"
+
+#include <QJsonArray>
+#include <QJSEngine>
+
+#include <algorithm>
+
+namespace Ravel {
+
+namespace {
+
+struct ActionSpec {
+    char const* slug;
+    char const* title;
+    char const* subtitle;
+    char const* defaultShortcut;
+};
+
+constexpr ActionSpec kAllowedActions[] = {
+    { "new-tab", "New Tab", "Open a fresh tab", "Ctrl+T" },
+    { "settings", "Open Settings", "Appearance, tabs, shortcuts, and launcher", "Ctrl+," },
+    { "toggle-sidebar", "Toggle Sidebar", "Show or hide the tab sidebar", "" },
+    { "toggle-theme", "Switch Theme (Light / Dark / System)", "Cycle Ravel's color scheme", "" },
+    { "split-new-tab", "Split View with New Tab", "Open a new pane beside the active tab", "Ctrl+Alt+S" },
+    { "open-peek", "Open Mini Ravel", "Open the floating quick-browse window", "Ctrl+Shift+L" },
+    { "open-fallback", "Open Current Page in Fallback Browser", "Hand off the active page to your fallback browser", "Ctrl+Shift+F" },
+    { "new-space", "New Space", "Create a fresh Space for tabs", "" },
+    { "open-archive", "Open Archive", "Browse and restore archived tabs", "" },
+    { "pause-idle-tabs", "Pause Idle Background Tabs", "Freeze eligible background tabs to save CPU", "" },
+};
+
+bool isWordBoundaryBefore(QString const& text, qsizetype idx)
+{
+    if (idx <= 0)
+        return true;
+    QChar const prev = text.at(idx - 1);
+    return prev.isSpace()
+        || prev == QLatin1Char('-')
+        || prev == QLatin1Char('_')
+        || prev == QLatin1Char('/')
+        || prev == QLatin1Char('.')
+        || prev == QLatin1Char(':');
+}
+
+bool hasControlChars(QString const& s)
+{
+    for (QChar const ch : s) {
+        ushort const u = ch.unicode();
+        if (u < 0x20 || u == 0x7f)
+            return true;
+    }
+    return false;
+}
+
+bool parseStrictPositiveInt(QString const& text, int& out)
+{
+    if (text.isEmpty() || text.size() > 10)
+        return false;
+    for (QChar const ch : text) {
+        if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+            return false;
+    }
+    bool ok = false;
+    int const value = text.toInt(&ok);
+    if (!ok || value <= 0)
+        return false;
+    out = value;
+    return true;
+}
+
+QVariantMap makeExecResult(bool ok, QString const& itemId, QString const& action, QString const& message)
+{
+    return {
+        { QStringLiteral("ok"), ok },
+        { QStringLiteral("itemId"), itemId },
+        { QStringLiteral("action"), action },
+        { QStringLiteral("message"), message },
+    };
+}
+
+}
+
+QVariantMap PaletteItemResult::toVariantMap() const
+{
+    return {
+        { QStringLiteral("id"), id },
+        { QStringLiteral("kind"), kind },
+        { QStringLiteral("title"), title },
+        { QStringLiteral("subtitle"), subtitle },
+        { QStringLiteral("workspace"), workspace },
+        { QStringLiteral("workspaceAccent"), workspaceAccent },
+        { QStringLiteral("favicon"), favicon },
+        { QStringLiteral("shortcut"), shortcut },
+        { QStringLiteral("badges"), badges },
+        { QStringLiteral("score"), score },
+    };
+}
+
+QJsonObject PaletteItemResult::toJsonObject() const
+{
+    QJsonObject obj;
+    obj.insert(QStringLiteral("id"), id);
+    obj.insert(QStringLiteral("kind"), kind);
+    obj.insert(QStringLiteral("title"), title);
+    obj.insert(QStringLiteral("subtitle"), subtitle);
+    obj.insert(QStringLiteral("workspace"), workspace);
+    obj.insert(QStringLiteral("workspace_accent"), workspaceAccent);
+    obj.insert(QStringLiteral("favicon"), favicon);
+    obj.insert(QStringLiteral("shortcut"), shortcut);
+    QJsonArray badgeArr;
+    for (QString const& b : badges)
+        badgeArr.append(b);
+    obj.insert(QStringLiteral("badges"), badgeArr);
+    obj.insert(QStringLiteral("score"), score);
+    return obj;
+}
+
+PaletteProvider::PaletteProvider(bool standaloneForTesting, QObject* parent)
+    : QObject(parent)
+{
+    if (!standaloneForTesting) {
+        m_configConn = connect(RavelConfig::instance(), &RavelConfig::configChanged, this, &PaletteProvider::stateChanged);
+        refreshLaunchers();
+    }
+}
+
+PaletteProvider* PaletteProvider::instance()
+{
+    static PaletteProvider* s_instance = new PaletteProvider(/*standaloneForTesting=*/false);
+    return s_instance;
+}
+
+PaletteProvider* PaletteProvider::create(QQmlEngine*, QJSEngine*)
+{
+    auto* inst = instance();
+    QJSEngine::setObjectOwnership(inst, QJSEngine::CppOwnership);
+    return inst;
+}
+
+void PaletteProvider::bind(
+    TabManager* tabManager,
+    RavelConfig* config,
+    TabLifecycleManager* lifecycleManager,
+    FallbackLauncher* fallbackLauncher,
+    WorkspacesModel* workspacesModel)
+{
+    m_tabManager = tabManager;
+    m_lifecycleManager = lifecycleManager;
+    m_fallbackLauncher = fallbackLauncher;
+    m_workspacesModel = workspacesModel;
+
+    if (m_configConn)
+        disconnect(m_configConn);
+    m_configOverride = config;
+    if (RavelConfig* cfg = effectiveConfig())
+        m_configConn = connect(cfg, &RavelConfig::configChanged, this, &PaletteProvider::stateChanged);
+
+    syncTopLauncherToConfig();
+    emit stateChanged();
+}
+
+RavelConfig* PaletteProvider::effectiveConfig() const
+{
+    return m_configOverride ? m_configOverride.data() : RavelConfig::instance();
+}
+
+void PaletteProvider::syncTopLauncherToConfig()
+{
+    if (RavelConfig* cfg = effectiveConfig())
+        cfg->setTopDetectedPaletteLauncher(topDetectedLauncherId());
+}
+
+QVariantList PaletteProvider::detectedLaunchers() const
+{
+    QVariantList out;
+    out.reserve(m_detectedLaunchers.size());
+    for (DetectedLauncher const& l : m_detectedLaunchers)
+        out.append(l.toVariantMap());
+    return out;
+}
+
+QString PaletteProvider::topDetectedLauncherId() const
+{
+    return m_detectedLaunchers.isEmpty() ? QString() : m_detectedLaunchers.first().id;
+}
+
+QString PaletteProvider::topDetectedLauncherName() const
+{
+    return m_detectedLaunchers.isEmpty() ? QString() : m_detectedLaunchers.first().name;
+}
+
+QString PaletteProvider::effectivePaletteProvider() const
+{
+    RavelConfig* cfg = effectiveConfig();
+    return cfg ? cfg->effectivePaletteProvider() : QStringLiteral("builtin");
+}
+
+bool PaletteProvider::builtinPaletteActive() const
+{
+    RavelConfig* cfg = effectiveConfig();
+    return cfg ? cfg->builtinPaletteActive() : true;
+}
+
+QString PaletteProvider::activeLauncherCommand() const
+{
+    QString const eff = effectivePaletteProvider();
+    if (!RavelConfig::isExternalPaletteProvider(eff))
+        return {};
+    return LauncherDiscovery::commandSnippetForId(eff);
+}
+
+QString PaletteProvider::activeLauncherName() const
+{
+    return LauncherDiscovery::displayNameForId(effectivePaletteProvider());
+}
+
+void PaletteProvider::refreshLaunchers()
+{
+    QVector<DetectedLauncher> const next = m_hasTestSearchDirs
+        ? LauncherDiscovery::discover(m_testPathDirs, m_testDataDirs)
+        : LauncherDiscovery::discover();
+    bool const changed = (next != m_detectedLaunchers);
+    m_detectedLaunchers = next;
+    syncTopLauncherToConfig();
+    if (changed)
+        emit launchersChanged();
+    emit stateChanged();
+}
+
+QString PaletteProvider::commandSnippetForProvider(QString const& providerId) const
+{
+    if (providerId == QStringLiteral("auto"))
+        return LauncherDiscovery::commandSnippetForId(topDetectedLauncherId());
+    return LauncherDiscovery::commandSnippetForId(providerId);
+}
+
+QString PaletteProvider::displayNameForProvider(QString const& providerId) const
+{
+    return LauncherDiscovery::displayNameForId(providerId);
+}
+
+void PaletteProvider::setLauncherSearchDirsForTesting(QStringList const& pathDirs, QStringList const& dataDirs)
+{
+    m_hasTestSearchDirs = true;
+    m_testPathDirs = pathDirs;
+    m_testDataDirs = dataDirs;
+    refreshLaunchers();
+}
+
+void PaletteProvider::clearTestingOverrides()
+{
+    m_hasTestSearchDirs = false;
+    m_testPathDirs.clear();
+    m_testDataDirs.clear();
+    refreshLaunchers();
+}
+
+bool PaletteProvider::isValidKindFilter(QString const& kind)
+{
+    QString const lower = kind.trimmed().toLower();
+    return lower.isEmpty()
+        || lower == QStringLiteral("all")
+        || lower == QStringLiteral("tab")
+        || lower == QStringLiteral("tabs")
+        || lower == QStringLiteral("space")
+        || lower == QStringLiteral("spaces")
+        || lower == QStringLiteral("archive")
+        || lower == QStringLiteral("archived")
+        || lower == QStringLiteral("action")
+        || lower == QStringLiteral("actions");
+}
+
+QString PaletteProvider::normalizeKindFilter(QString const& kind)
+{
+    QString const lower = kind.trimmed().toLower();
+    if (lower.isEmpty() || lower == QStringLiteral("all"))
+        return QStringLiteral("all");
+    if (lower == QStringLiteral("tab") || lower == QStringLiteral("tabs"))
+        return QStringLiteral("tab");
+    if (lower == QStringLiteral("space") || lower == QStringLiteral("spaces"))
+        return QStringLiteral("space");
+    if (lower == QStringLiteral("archive") || lower == QStringLiteral("archived"))
+        return QStringLiteral("archive");
+    if (lower == QStringLiteral("action") || lower == QStringLiteral("actions"))
+        return QStringLiteral("action");
+    return {};
+}
+
+bool PaletteProvider::isAllowedActionSlug(QString const& slug)
+{
+    for (ActionSpec const& spec : kAllowedActions) {
+        if (slug == QLatin1StringView(spec.slug))
+            return true;
+    }
+    return false;
+}
+
+int PaletteProvider::scoreFuzzyMatch(QString const& queryLower, QString const& candidate)
+{
+    if (queryLower.isEmpty() || candidate.isEmpty())
+        return 0;
+
+    QString const candLower = candidate.toLower();
+    if (candLower == queryLower)
+        return 1200;
+
+    if (candLower.startsWith(queryLower))
+        return 920 - static_cast<int>(std::min<qsizetype>(80, candLower.size() - queryLower.size()));
+
+    qsizetype const subIdx = candLower.indexOf(queryLower);
+    if (subIdx >= 0) {
+        if (isWordBoundaryBefore(candLower, subIdx))
+            return 740 - static_cast<int>(std::min<qsizetype>(60, subIdx));
+        return 560 - static_cast<int>(std::min<qsizetype>(80, subIdx));
+    }
+
+    // Subsequence fuzzy match with consecutive and word-boundary bonuses.
+    qsizetype qi = 0;
+    qsizetype firstMatch = -1;
+    qsizetype prevMatch = -2;
+    int consecutiveBonus = 0;
+    int boundaryBonus = 0;
+    for (qsizetype ci = 0; ci < candLower.size() && qi < queryLower.size(); ++ci) {
+        if (candLower.at(ci) == queryLower.at(qi)) {
+            if (firstMatch < 0)
+                firstMatch = ci;
+            if (ci == prevMatch + 1)
+                consecutiveBonus += 18;
+            if (isWordBoundaryBefore(candLower, ci))
+                boundaryBonus += 24;
+            prevMatch = ci;
+            ++qi;
+        }
+    }
+
+    if (qi < queryLower.size())
+        return 0;
+
+    int const span = static_cast<int>(prevMatch - firstMatch + 1);
+    int const gapPenalty = std::min(140, std::max(0, span - static_cast<int>(queryLower.size())) * 4);
+    int const startPenalty = static_cast<int>(std::min<qsizetype>(40, firstMatch));
+    return std::max(80, 320 + std::min(160, consecutiveBonus) + std::min(120, boundaryBonus) - gapPenalty - startPenalty);
+}
+
+QVector<PaletteItemResult> PaletteProvider::searchItems(
+    QString const& query,
+    QString const& kind,
+    int limit) const
+{
+    QString const normalizedKind = normalizeKindFilter(kind);
+    if (normalizedKind.isEmpty())
+        return {};
+
+    int const clampedLimit = std::clamp(limit <= 0 ? kDefaultSearchLimit : limit, 1, kMaxSearchLimit);
+    QString const trimmedQuery = query.trimmed();
+    QString const queryLower = trimmedQuery.toLower();
+    bool const emptyQuery = queryLower.isEmpty();
+
+    QVector<PaletteItemResult> results;
+    RavelConfig const* cfg = effectiveConfig();
+
+    auto scoreItem = [&](QString const& title, QString const& subtitle, QString const& workspace, int baseEmptyScore, int mruBoost) -> int {
+        if (emptyQuery)
+            return baseEmptyScore + mruBoost;
+
+        int const titleScore = scoreFuzzyMatch(queryLower, title);
+        int const subScore = scoreFuzzyMatch(queryLower, subtitle);
+        int const wsScore = scoreFuzzyMatch(queryLower, workspace);
+        int const bestSecondary = std::max(
+            subScore > 0 ? (subScore * 55) / 100 : 0,
+            wsScore > 0 ? (wsScore * 45) / 100 : 0);
+        int const best = std::max(titleScore, bestSecondary);
+        if (best <= 0)
+            return 0;
+        return best + std::min(50, mruBoost);
+    };
+
+    // 1. Open Tabs across all Spaces
+    if (m_tabManager && (normalizedKind == QStringLiteral("all") || normalizedKind == QStringLiteral("tab"))) {
+        auto const& tabs = m_tabManager->tabs();
+        QString const activeWsId = m_tabManager->activeWorkspaceId();
+        int const activeTabId = m_tabManager->activeTabId();
+
+        // Build MRU ranking map for open tabs (higher activation stamp -> higher boost).
+        QVector<qint64> stamps;
+        stamps.reserve(tabs.size());
+        for (TabEntry const& t : tabs)
+            stamps.append(t.lastActivatedMs);
+        std::sort(stamps.begin(), stamps.end());
+
+        for (TabEntry const& tab : tabs) {
+            WorkspaceEntry const* ws = m_tabManager->workspaceById(tab.workspaceId);
+            QString const wsName = ws ? ws->name : QStringLiteral("Default");
+            QString const wsAccent = (ws && ws->accent.isValid()) ? ws->accent.name() : QStringLiteral("#7AA2F7");
+
+            QString cleanSubtitle;
+            if (!tab.internalPage.isEmpty()) {
+                cleanSubtitle = tab.url;
+            } else {
+                cleanSubtitle = TabManager::displayHostForUrl(tab.url);
+                if (cleanSubtitle.isEmpty())
+                    cleanSubtitle = tab.url;
+            }
+
+            QString title = tab.title.trimmed();
+            if (title.isEmpty())
+                title = !cleanSubtitle.isEmpty() ? cleanSubtitle : QStringLiteral("New Tab");
+
+            QStringList badges;
+            bool const isActiveTab = (tab.id == activeTabId && tab.workspaceId == activeWsId);
+            if (isActiveTab)
+                badges.append(QStringLiteral("Active"));
+            if (tab.isEssential)
+                badges.append(QStringLiteral("Essential"));
+            else if (tab.isPinned)
+                badges.append(QStringLiteral("Pinned"));
+            if (tab.lifecycleState == LifecycleState::Frozen)
+                badges.append(QStringLiteral("Paused"));
+            if (!tab.isLoaded || tab.lifecycleState == LifecycleState::Discarded)
+                badges.append(QStringLiteral("Unloaded"));
+
+            int mruBoost = 0;
+            if (!stamps.isEmpty()) {
+                auto it = std::lower_bound(stamps.begin(), stamps.end(), tab.lastActivatedMs);
+                int const rank = static_cast<int>(it - stamps.begin());
+                mruBoost = (stamps.size() > 1) ? ((rank * 40) / static_cast<int>(stamps.size() - 1)) : 40;
+            }
+            if (isActiveTab)
+                mruBoost += 20;
+            else if (tab.workspaceId == activeWsId)
+                mruBoost += 8;
+
+            int const score = scoreItem(title, cleanSubtitle, wsName, 700, mruBoost);
+            if (score <= 0)
+                continue;
+
+            results.append(PaletteItemResult {
+                .id = QStringLiteral("tab:%1").arg(tab.id),
+                .kind = QStringLiteral("tab"),
+                .title = title,
+                .subtitle = cleanSubtitle,
+                .workspace = wsName,
+                .workspaceAccent = wsAccent,
+                .favicon = tab.faviconSource,
+                .shortcut = QString(),
+                .badges = badges,
+                .score = score,
+            });
+        }
+    }
+
+    // 2. Spaces (Workspaces)
+    if (m_tabManager && (normalizedKind == QStringLiteral("all") || normalizedKind == QStringLiteral("space"))) {
+        QString const activeWsId = m_tabManager->activeWorkspaceId();
+        for (WorkspaceEntry const& ws : m_tabManager->workspaces()) {
+            int const count = m_tabManager->workspaceTabCount(ws.id);
+            QString const subtitle = (count == 0)
+                ? QStringLiteral("Empty Space")
+                : (count == 1 ? QStringLiteral("1 tab") : QStringLiteral("%1 tabs").arg(count));
+            QStringList badges;
+            if (ws.id == activeWsId)
+                badges.append(QStringLiteral("Active"));
+
+            int const mruBoost = (ws.id == activeWsId) ? 18 : 6;
+            int const score = scoreItem(ws.name, subtitle, QStringLiteral("Space"), 560, mruBoost);
+            if (score <= 0)
+                continue;
+
+            results.append(PaletteItemResult {
+                .id = QStringLiteral("space:%1").arg(ws.id),
+                .kind = QStringLiteral("space"),
+                .title = ws.name,
+                .subtitle = subtitle,
+                .workspace = ws.name,
+                .workspaceAccent = ws.accent.isValid() ? ws.accent.name() : QStringLiteral("#7AA2F7"),
+                .favicon = QString(),
+                .shortcut = QString(),
+                .badges = badges,
+                .score = score,
+            });
+        }
+    }
+
+    // 3. Archived Tabs
+    if (m_tabManager && (normalizedKind == QStringLiteral("all") || normalizedKind == QStringLiteral("archive"))) {
+        QVariantList const archived = m_tabManager->archivedTabs();
+        for (QVariant const& v : archived) {
+            QVariantMap const m = v.toMap();
+            QString const archiveId = m.value(QStringLiteral("archiveId")).toString();
+            if (archiveId.isEmpty())
+                continue;
+            QString const url = m.value(QStringLiteral("url")).toString();
+            QString subtitle = TabManager::displayHostForUrl(url);
+            if (subtitle.isEmpty())
+                subtitle = url;
+            QString title = m.value(QStringLiteral("title")).toString().trimmed();
+            if (title.isEmpty())
+                title = !subtitle.isEmpty() ? subtitle : QStringLiteral("Archived Tab");
+
+            QString const wsId = m.value(QStringLiteral("workspaceId")).toString();
+            WorkspaceEntry const* ws = m_tabManager->workspaceById(wsId);
+            QString const wsName = ws ? ws->name : QStringLiteral("Default");
+            QString const wsAccent = (ws && ws->accent.isValid()) ? ws->accent.name() : QStringLiteral("#7AA2F7");
+
+            int const score = scoreItem(title, subtitle, wsName, 360, 0);
+            if (score <= 0)
+                continue;
+
+            results.append(PaletteItemResult {
+                .id = QStringLiteral("archive:%1").arg(archiveId),
+                .kind = QStringLiteral("archive"),
+                .title = title,
+                .subtitle = subtitle,
+                .workspace = wsName,
+                .workspaceAccent = wsAccent,
+                .favicon = m.value(QStringLiteral("faviconSource")).toString(),
+                .shortcut = QString(),
+                .badges = { QStringLiteral("Archived") },
+                .score = score,
+            });
+        }
+    }
+
+    // 4. Allow-listed Instant Actions
+    if (normalizedKind == QStringLiteral("all") || normalizedKind == QStringLiteral("action")) {
+        int actionOrderBoost = 20;
+        for (ActionSpec const& spec : kAllowedActions) {
+            QString const slug = QString::fromLatin1(spec.slug);
+            QString const title = QString::fromLatin1(spec.title);
+            QString const subtitle = QString::fromLatin1(spec.subtitle);
+            QString shortcut = QString::fromLatin1(spec.defaultShortcut);
+            if (slug == QStringLiteral("toggle-sidebar") && cfg)
+                shortcut = cfg->toggleSidebarKey();
+
+            int const score = scoreItem(title, subtitle, QStringLiteral("Action"), 480, std::max(0, actionOrderBoost));
+            actionOrderBoost -= 2;
+            if (score <= 0)
+                continue;
+
+            results.append(PaletteItemResult {
+                .id = QStringLiteral("action:%1").arg(slug),
+                .kind = QStringLiteral("action"),
+                .title = title,
+                .subtitle = subtitle,
+                .workspace = QString(),
+                .workspaceAccent = QString(),
+                .favicon = QString(),
+                .shortcut = shortcut,
+                .badges = {},
+                .score = score,
+            });
+        }
+    }
+
+    std::stable_sort(results.begin(), results.end(), [](PaletteItemResult const& a, PaletteItemResult const& b) {
+        if (a.score != b.score)
+            return a.score > b.score;
+        return a.title.compare(b.title, Qt::CaseInsensitive) < 0;
+    });
+
+    if (results.size() > clampedLimit)
+        results.resize(clampedLimit);
+
+    return results;
+}
+
+QVariantList PaletteProvider::search(QString const& query, QString const& kind, int limit) const
+{
+    QVector<PaletteItemResult> const items = searchItems(query, kind, limit);
+    QVariantList out;
+    out.reserve(items.size());
+    for (PaletteItemResult const& item : items)
+        out.append(item.toVariantMap());
+    return out;
+}
+
+QJsonArray PaletteProvider::searchJson(QString const& query, QString const& kind, int limit) const
+{
+    QVector<PaletteItemResult> const items = searchItems(query, kind, limit);
+    QJsonArray out;
+    for (PaletteItemResult const& item : items)
+        out.append(item.toJsonObject());
+    return out;
+}
+
+QVariantMap PaletteProvider::execute(QString const& itemId)
+{
+    if (hasControlChars(itemId))
+        return makeExecResult(false, itemId, {}, QStringLiteral("Invalid palette item ID"));
+
+    QString const trimmed = itemId.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 128)
+        return makeExecResult(false, itemId, {}, QStringLiteral("Invalid palette item ID"));
+
+    qsizetype const colonIdx = trimmed.indexOf(QLatin1Char(':'));
+    if (colonIdx <= 0 || colonIdx + 1 >= trimmed.size())
+        return makeExecResult(false, itemId, {}, QStringLiteral("Malformed palette item ID"));
+
+    QString const prefix = trimmed.left(colonIdx);
+    QString const target = trimmed.mid(colonIdx + 1);
+
+    if (prefix == QStringLiteral("tab")) {
+        int tabId = -1;
+        if (!parseStrictPositiveInt(target, tabId))
+            return makeExecResult(false, itemId, {}, QStringLiteral("Invalid tab ID"));
+        TabEntry const* entry = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
+        if (!entry)
+            return makeExecResult(false, itemId, {}, QStringLiteral("Tab not found"));
+
+        QString const targetWs = entry->workspaceId;
+        bool const isEssential = entry->isEssential;
+        if (!isEssential && !targetWs.isEmpty() && targetWs != m_tabManager->activeWorkspaceId())
+            m_tabManager->switchWorkspace(targetWs);
+
+        bool const ok = m_tabManager->activateTab(tabId);
+        if (ok)
+            emit raiseMainWindowRequested();
+        return makeExecResult(
+            ok,
+            trimmed,
+            QStringLiteral("activate_tab"),
+            ok ? QStringLiteral("Switched to tab %1").arg(tabId) : QStringLiteral("Failed to switch tab"));
+    }
+
+    if (prefix == QStringLiteral("space")) {
+        if (!m_tabManager || !m_tabManager->workspaceById(target))
+            return makeExecResult(false, itemId, {}, QStringLiteral("Space not found"));
+
+        WorkspaceEntry const* ws = m_tabManager->workspaceById(target);
+        QString const wsName = ws ? ws->name : target;
+        bool const ok = m_tabManager->switchWorkspace(target);
+        if (ok)
+            emit raiseMainWindowRequested();
+        return makeExecResult(
+            ok,
+            trimmed,
+            QStringLiteral("switch_space"),
+            ok ? QStringLiteral("Switched to Space '%1'").arg(wsName) : QStringLiteral("Failed to switch Space"));
+    }
+
+    if (prefix == QStringLiteral("archive")) {
+        if (!m_tabManager)
+            return makeExecResult(false, itemId, {}, QStringLiteral("Tab manager unavailable"));
+        bool found = false;
+        for (QVariant const& v : m_tabManager->archivedTabs()) {
+            if (v.toMap().value(QStringLiteral("archiveId")).toString() == target) {
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            return makeExecResult(false, itemId, {}, QStringLiteral("Archived tab not found"));
+
+        int const restoredTabId = m_tabManager->restoreArchivedTab(target);
+        bool const ok = restoredTabId >= 0;
+        if (ok)
+            emit raiseMainWindowRequested();
+        return makeExecResult(
+            ok,
+            trimmed,
+            QStringLiteral("restore_archive"),
+            ok ? QStringLiteral("Restored archived tab as tab %1").arg(restoredTabId)
+               : QStringLiteral("Failed to restore archived tab"));
+    }
+
+    if (prefix == QStringLiteral("action")) {
+        if (!isAllowedActionSlug(target))
+            return makeExecResult(false, itemId, {}, QStringLiteral("Unknown or disallowed action '%1'").arg(target));
+
+        RavelConfig* cfg = effectiveConfig();
+
+        if (target == QStringLiteral("new-tab")) {
+            if (!m_tabManager)
+                return makeExecResult(false, trimmed, target, QStringLiteral("Tab manager unavailable"));
+            int const id = m_tabManager->createTab(QString(), true);
+            emit raiseMainWindowRequested();
+            return makeExecResult(id >= 0, trimmed, target, QStringLiteral("Opened new tab %1").arg(id));
+        }
+        if (target == QStringLiteral("settings")) {
+            if (receivers(SIGNAL(openSettingsRequested(QString))) > 0) {
+                emit openSettingsRequested(QString());
+            } else if (m_tabManager) {
+                m_tabManager->openSettings();
+            }
+            emit raiseMainWindowRequested();
+            return makeExecResult(true, trimmed, target, QStringLiteral("Opened Settings"));
+        }
+        if (target == QStringLiteral("toggle-sidebar")) {
+            if (receivers(SIGNAL(toggleSidebarRequested())) > 0) {
+                emit toggleSidebarRequested();
+            } else if (cfg) {
+                cfg->setSidebarCollapsed(!cfg->sidebarCollapsed());
+            }
+            emit raiseMainWindowRequested();
+            return makeExecResult(true, trimmed, target, QStringLiteral("Toggled sidebar"));
+        }
+        if (target == QStringLiteral("toggle-theme")) {
+            if (!cfg)
+                return makeExecResult(false, trimmed, target, QStringLiteral("Configuration unavailable"));
+            cfg->cycleThemeMode();
+            return makeExecResult(
+                true,
+                trimmed,
+                target,
+                QStringLiteral("Theme switched to %1").arg(cfg->themeMode()));
+        }
+        if (target == QStringLiteral("split-new-tab")) {
+            if (!m_tabManager || m_tabManager->activeTabId() < 0)
+                return makeExecResult(false, trimmed, target, QStringLiteral("No active tab to split"));
+            int const newPaneId = m_tabManager->createSplitWithNewTab(m_tabManager->activeTabId());
+            emit raiseMainWindowRequested();
+            return makeExecResult(
+                newPaneId >= 0,
+                trimmed,
+                target,
+                newPaneId >= 0 ? QStringLiteral("Opened Split View with tab %1").arg(newPaneId)
+                               : QStringLiteral("Could not open Split View"));
+        }
+        if (target == QStringLiteral("open-peek")) {
+            if (receivers(SIGNAL(openPeekRequested())) > 0) {
+                emit openPeekRequested();
+            } else if (m_tabManager) {
+                m_tabManager->requestOpenInPeek(QString(), true);
+            }
+            return makeExecResult(true, trimmed, target, QStringLiteral("Opened Mini Ravel"));
+        }
+        if (target == QStringLiteral("open-fallback")) {
+            if (receivers(SIGNAL(openFallbackRequested())) > 0) {
+                emit openFallbackRequested();
+                return makeExecResult(true, trimmed, target, QStringLiteral("Launched current page in fallback browser"));
+            }
+            FallbackLauncher* fb = m_fallbackLauncher ? m_fallbackLauncher.data() : FallbackLauncher::instance();
+            QString const activeUrl = m_tabManager ? m_tabManager->activeUrl().trimmed() : QString();
+            if (activeUrl.isEmpty())
+                return makeExecResult(false, trimmed, target, QStringLiteral("No active web page to launch"));
+            bool const ok = fb && fb->openInFallback(activeUrl);
+            return makeExecResult(
+                ok,
+                trimmed,
+                target,
+                ok ? QStringLiteral("Opened current page in fallback browser")
+                   : QStringLiteral("No fallback browser available"));
+        }
+        if (target == QStringLiteral("new-space")) {
+            if (receivers(SIGNAL(newSpaceRequested())) > 0) {
+                emit newSpaceRequested();
+                emit raiseMainWindowRequested();
+                return makeExecResult(true, trimmed, target, QStringLiteral("Created new Space"));
+            }
+            if (!m_tabManager)
+                return makeExecResult(false, trimmed, target, QStringLiteral("Tab manager unavailable"));
+            QString const spaceName = QStringLiteral("Space %1").arg(m_tabManager->workspaceCount() + 1);
+            QString const newId = m_tabManager->createWorkspace(spaceName);
+            bool const ok = !newId.isEmpty();
+            if (ok) {
+                m_tabManager->switchWorkspace(newId);
+                emit raiseMainWindowRequested();
+            }
+            return makeExecResult(
+                ok,
+                trimmed,
+                target,
+                ok ? QStringLiteral("Created Space '%1'").arg(spaceName) : QStringLiteral("Failed to create Space"));
+        }
+        if (target == QStringLiteral("open-archive")) {
+            emit openArchiveRequested();
+            emit raiseMainWindowRequested();
+            return makeExecResult(true, trimmed, target, QStringLiteral("Opened Archive"));
+        }
+        if (target == QStringLiteral("pause-idle-tabs")) {
+            TabLifecycleManager* lifecycle = m_lifecycleManager ? m_lifecycleManager.data() : TabLifecycleManager::instance();
+            int paused = 0;
+            if (m_tabManager && lifecycle) {
+                for (TabEntry const& tab : m_tabManager->tabs()) {
+                    if (lifecycle->canFreezeTab(tab.id) && lifecycle->freezeTabNow(tab.id))
+                        ++paused;
+                }
+                lifecycle->runLifecycleSweepNow();
+            }
+            return makeExecResult(
+                true,
+                trimmed,
+                target,
+                paused > 0 ? QStringLiteral("Paused %1 background tab(s)").arg(paused)
+                           : QStringLiteral("No eligible background tabs to pause"));
+        }
+    }
+
+    return makeExecResult(false, itemId, {}, QStringLiteral("Unknown or disallowed palette item"));
+}
+
+}

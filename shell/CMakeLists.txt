@@ -375,6 +375,12 @@ qt_add_qml_module(ravel-shell
         src/model/TabManager.cpp
         src/model/WorkspacesModel.h
         src/model/WorkspacesModel.cpp
+        src/palette/LauncherDiscovery.h
+        src/palette/LauncherDiscovery.cpp
+        src/palette/PaletteProvider.h
+        src/palette/PaletteProvider.cpp
+        src/palette/PaletteServer.h
+        src/palette/PaletteServer.cpp
     QML_FILES
         qml/Theme.qml
         qml/Motion.qml
@@ -447,6 +453,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
 )
 
 target_compile_definitions(ravel-shell PRIVATE
@@ -603,6 +610,12 @@ add_executable(ravel-presentation-tests
     src/model/TabManager.cpp
     src/model/WorkspacesModel.h
     src/model/WorkspacesModel.cpp
+    src/palette/LauncherDiscovery.h
+    src/palette/LauncherDiscovery.cpp
+    src/palette/PaletteProvider.h
+    src/palette/PaletteProvider.cpp
+    src/palette/PaletteServer.h
+    src/palette/PaletteServer.cpp
 )
 
 set_target_properties(ravel-presentation-tests PROPERTIES
@@ -617,6 +630,7 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
 )
 
 target_compile_definitions(ravel-presentation-tests PRIVATE
@@ -752,6 +766,12 @@ add_executable(ravel-tabmodel-tests
     src/model/TabManager.cpp
     src/model/WorkspacesModel.h
     src/model/WorkspacesModel.cpp
+    src/palette/LauncherDiscovery.h
+    src/palette/LauncherDiscovery.cpp
+    src/palette/PaletteProvider.h
+    src/palette/PaletteProvider.cpp
+    src/palette/PaletteServer.h
+    src/palette/PaletteServer.cpp
 )
 
 set_target_properties(ravel-tabmodel-tests PROPERTIES
@@ -766,6 +786,7 @@ target_include_directories(ravel-tabmodel-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
 )
 
 target_compile_definitions(ravel-tabmodel-tests PRIVATE
@@ -992,6 +1013,7 @@ target_include_directories(ravel-lifecycle-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
 )
 
 target_compile_options(ravel-lifecycle-tests PRIVATE
@@ -1037,3 +1059,120 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-lifecycle-tests COMMAND ravel-lifecycle-tests)
+
+add_executable(ravel-palette-tests
+    tests/test_palette.cpp
+    src/config/BrowserDiscovery.h
+    src/config/BrowserDiscovery.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    src/config/FallbackLauncher.h
+    src/config/FallbackLauncher.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/engine/BackingStoreRelease.h
+    src/engine/DmaBufTextureImporter.h
+    src/engine/DmaBufTextureImporter.cpp
+    src/engine/EventLoopManagerQt.h
+    src/engine/EventLoopManagerQt.cpp
+    src/engine/FaviconPalette.h
+    src/engine/FaviconPalette.cpp
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/HoverOverlayRenderer.h
+    src/engine/HoverOverlayRenderer.cpp
+    src/engine/RavelWebApplication.h
+    src/engine/RavelWebApplication.cpp
+    src/engine/RavelWebViewItem.h
+    src/engine/RavelWebViewItem.cpp
+    src/engine/RoundedWebViewNode.h
+    src/engine/RoundedWebViewNode.cpp
+    src/engine/ViewportResizeCoalescer.h
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+    src/engine/WaylandPageSurface.h
+    src/engine/WaylandPageSurface.cpp
+    src/lifecycle/CgroupFreezer.h
+    src/lifecycle/CgroupFreezer.cpp
+    src/lifecycle/DiscardSnapshot.h
+    src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/PsiMemoryMonitor.h
+    src/lifecycle/PsiMemoryMonitor.cpp
+    src/lifecycle/TabLifecycleManager.h
+    src/lifecycle/TabLifecycleManager.cpp
+    src/media/MediaController.h
+    src/media/MediaController.cpp
+    src/model/SessionStore.h
+    src/model/SessionStore.cpp
+    src/model/TabManager.h
+    src/model/TabManager.cpp
+    src/model/WorkspacesModel.h
+    src/model/WorkspacesModel.cpp
+    src/palette/LauncherDiscovery.h
+    src/palette/LauncherDiscovery.cpp
+    src/palette/PaletteProvider.h
+    src/palette/PaletteProvider.cpp
+    src/palette/PaletteServer.h
+    src/palette/PaletteServer.cpp
+)
+
+set_target_properties(ravel-palette-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-palette-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+)
+
+target_compile_options(ravel-palette-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-palette-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+    Qt6::QuickControls2
+    Ravel::Ladybird
+    ravel-shaders
+    ${RAVEL_WAYLAND_LINK_LIBS}
+    ${RAVEL_EGL_LINK_LIBS}
+)
+
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-palette-tests PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_DMABUF)
+    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EGL_DMABUF)
+    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-palette-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-palette-tests COMMAND ravel-palette-tests)
