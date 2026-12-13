@@ -202,6 +202,7 @@ Column {
                     visible: swatchItem.selected || swatchItem.activeFocus
                     anchors.fill: parent
                     radius: width / 2
+                    antialiasing: true
                     color: "transparent"
                     border.width: 2
                     border.color: swatchItem.activeFocus ? Theme.focusRing : Theme.textPrimary
@@ -212,9 +213,12 @@ Column {
                     width: Theme.settingsSwatchSize
                     height: Theme.settingsSwatchSize
                     radius: width / 2
+                    antialiasing: true
                     color: swatchItem.modelData
                     border.width: 1
-                    border.color: Theme.inkA(0.22)
+                    border.color: (Theme.dark && swatchesRoot.showClearSwatch)
+                        ? Qt.rgba(1, 1, 1, 0.26)
+                        : Theme.inkA(0.20)
                 }
 
                 MouseArea {

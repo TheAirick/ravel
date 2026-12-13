@@ -68,6 +68,15 @@ QString createStubExe(QString const& path)
     return path;
 }
 
+BrowserCandidate const* findById(QVector<BrowserCandidate> const& list, QString const& id)
+{
+    for (auto const& c : list) {
+        if (c.id == id)
+            return &c;
+    }
+    return nullptr;
+}
+
 void testErikFixturesAndDedupAndMimeapps()
 {
     QTemporaryDir tmp;
@@ -450,7 +459,7 @@ void testAllFiveLaunchFormsAndBackgroundThread()
 
     // Form 3: Existing executable path with spaces
     auto const s3 = BrowserDiscovery::resolveLaunch(spacedStub, testUrl, discovered, env);
-    expect(s3.has_value() && s3->program == QFileInfo(spacedStub).canonicalFilePath() && s3->args == QStringList { testUrl },
+    expect(s3.has_value() && s3->program == QDir::cleanPath(QFileInfo(spacedStub).absoluteFilePath()) && s3->args == QStringList { testUrl },
         QStringLiteral("resolveLaunch form 3 (executable path with spaces)"));
 
     // Form 4: Multi-token command line (rejects shell, accepts valid command with %u)
@@ -510,6 +519,156 @@ void testAllFiveLaunchFormsAndBackgroundThread()
         QStringLiteral("FallbackLauncher autoBrowserName populated cleanly"));
 }
 
+void testSymlinkMulticallAndShortDetail()
+{
+    QTemporaryDir root;
+    expect(root.isValid(), QStringLiteral("symlink temp dir created"));
+
+    QString const storeDir = root.filePath(QStringLiteral("store"));
+    QString const binDir = root.filePath(QStringLiteral("sw/bin"));
+    QString const dataDir = root.filePath(QStringLiteral("share"));
+    QString const logFile = root.filePath(QStringLiteral("multicall-argv.log"));
+
+    // Multi-call stub recording argv[0] and all args
+    QString const multicallTarget = storeDir + QStringLiteral("/coreutils");
+    QString const appimageBwrapTarget = storeDir + QStringLiteral("/axc8zd0h4kv4bjqkbd767cl0df94rga1-appimage-run-bwrap");
+    QString const realHeliumTarget = storeDir + QStringLiteral("/real-helium-bin");
+    QString const realShTarget = storeDir + QStringLiteral("/sh");
+    QString const realXdgOpenTarget = storeDir + QStringLiteral("/xdg-open");
+
+    QByteArray const argvLoggerScript = QByteArrayLiteral("#!/bin/sh\n{\n  printf 'ARGV0:%s\\n' \"$0\"\n  for a in \"$@\"; do printf 'ARG:%s\\n' \"$a\"; done\n} > ")
+        + QFile::encodeName(logFile) + QByteArrayLiteral("\n");
+    writeFile(multicallTarget, argvLoggerScript, /*executable=*/true);
+    writeFile(appimageBwrapTarget, argvLoggerScript, /*executable=*/true);
+    writeFile(realHeliumTarget, argvLoggerScript, /*executable=*/true);
+    createStubExe(realShTarget);
+    createStubExe(realXdgOpenTarget);
+
+    QDir().mkpath(binDir);
+    QString const envSymlink = binDir + QStringLiteral("/env");
+    QString const appimageSymlink = binDir + QStringLiteral("/appimage-run");
+    QString const heliumSymlink = binDir + QStringLiteral("/helium");
+    QString const heliumAltSymlink = binDir + QStringLiteral("/helium-alt");
+    QString const shSymlink = binDir + QStringLiteral("/sh");
+    QString const disguisedDispatcher = binDir + QStringLiteral("/fake-browser");
+    QString const xdgOpenSymlink = binDir + QStringLiteral("/xdg-open");
+
+    expect(QFile::link(multicallTarget, envSymlink), QStringLiteral("linked env -> coreutils"));
+    expect(QFile::link(appimageBwrapTarget, appimageSymlink), QStringLiteral("linked appimage-run -> hash-appimage-run-bwrap"));
+    expect(QFile::link(realHeliumTarget, heliumSymlink), QStringLiteral("linked helium -> real-helium-bin"));
+    expect(QFile::link(realHeliumTarget, heliumAltSymlink), QStringLiteral("linked helium-alt -> real-helium-bin"));
+    expect(QFile::link(realShTarget, shSymlink), QStringLiteral("linked sh -> real sh"));
+    expect(QFile::link(realXdgOpenTarget, disguisedDispatcher), QStringLiteral("linked fake-browser -> xdg-open"));
+    expect(QFile::link(realHeliumTarget, xdgOpenSymlink), QStringLiteral("linked xdg-open -> real-helium-bin"));
+
+    // Desktop entries:
+    // 1. Valid AppImage via symlinked appimage-run
+    writeFile(dataDir + QStringLiteral("/applications/ardia.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Ardia\nExec=appimage-run /opt/Ardia.AppImage %U\nMimeType=x-scheme-handler/https;\n");
+    // 2. Valid env-wrapped browser via symlinked env -> coreutils
+    writeFile(dataDir + QStringLiteral("/applications/helium-env.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Helium Env\nExec=env OZONE_PLATFORM=wayland helium %U\nMimeType=x-scheme-handler/https;\n");
+    // 3. Malicious/shell env wrapper via symlinked env -> coreutils (MUST be rejected!)
+    writeFile(dataDir + QStringLiteral("/applications/bad-env-shell.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Bad Env Shell\nExec=env FOO=1 sh -c \"echo %u\"\nMimeType=x-scheme-handler/https;\n");
+    // 4. Two desktop entries using different symlinks to the same canonical helium target (MUST dedup!)
+    writeFile(dataDir + QStringLiteral("/applications/helium-a.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Helium A\nExec=helium %U\nMimeType=x-scheme-handler/https;\n");
+    writeFile(dataDir + QStringLiteral("/applications/helium-b.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Helium B\nExec=helium-alt %U\nMimeType=x-scheme-handler/https;\n");
+    // 5. Disguised dispatcher & symlink named xdg-open (MUST be rejected!)
+    writeFile(dataDir + QStringLiteral("/applications/disguised-dispatcher.desktop"),
+        "[Desktop Entry]\nType=Application\nName=Fake\nExec=fake-browser %u\nMimeType=x-scheme-handler/https;\n");
+    writeFile(dataDir + QStringLiteral("/applications/named-xdg.desktop"),
+        "[Desktop Entry]\nType=Application\nName=NamedXdg\nExec=xdg-open %u\nMimeType=x-scheme-handler/https;\n");
+
+    DiscoveryEnv env;
+    env.dataDirs = { dataDir };
+    env.pathDirs = { binDir };
+    env.selfExecutable = QStringLiteral("/usr/bin/ravel-shell");
+
+    auto const discovered = BrowserDiscovery::discoverBrowsers(env);
+
+    // (b) env wrapping shell rejected even when env -> coreutils
+    expect(findById(discovered, QStringLiteral("bad-env-shell.desktop")) == nullptr,
+        QStringLiteral("env -> coreutils wrapping sh is rejected in desktop discovery"));
+    auto const envShellForm4 = BrowserDiscovery::resolveLaunch(
+        QStringLiteral("env FOO=1 sh -c echo"), QStringLiteral("https://example.com"), discovered, env);
+    expect(!envShellForm4.has_value(),
+        QStringLiteral("env -> coreutils wrapping sh is rejected in resolveLaunch form 4"));
+
+    // Dispatcher safety checks both non-canonical and canonical names
+    expect(findById(discovered, QStringLiteral("disguised-dispatcher.desktop")) == nullptr,
+        QStringLiteral("symlink to xdg-open rejected by canonical dispatcher check"));
+    expect(findById(discovered, QStringLiteral("named-xdg.desktop")) == nullptr,
+        QStringLiteral("symlink named xdg-open rejected by non-canonical dispatcher check"));
+
+    // (a) & (c) appimage-run symlink preserved for launch, detail, and preview
+    auto const* ardia = findById(discovered, QStringLiteral("ardia.desktop"));
+    expect(ardia != nullptr, QStringLiteral("ardia.desktop discovered via symlinked appimage-run"));
+    if (ardia) {
+        expect(ardia->program == QDir::cleanPath(appimageSymlink),
+            QStringLiteral("ardia program preserves non-canonical appimage-run symlink"));
+        expect(ardia->detail == QStringLiteral("AppImage"),
+            QStringLiteral("appimage-run symlink still classified as AppImage detail"));
+    }
+    auto const ardiaLaunch = BrowserDiscovery::resolveLaunch(
+        QStringLiteral("ardia.desktop"), QStringLiteral("https://example.com"), discovered, env);
+    expect(ardiaLaunch.has_value()
+            && ardiaLaunch->program == QDir::cleanPath(appimageSymlink)
+            && ardiaLaunch->commandPreview == QStringLiteral("appimage-run /opt/Ardia.AppImage"),
+        QStringLiteral("appimage-run launch preserves symlink program and clean preview"));
+
+    // (a) env-wrapped browser preserves env symlink (not coreutils)
+    auto const* heliumEnv = findById(discovered, QStringLiteral("helium-env.desktop"));
+    expect(heliumEnv != nullptr && heliumEnv->program == QDir::cleanPath(envSymlink),
+        QStringLiteral("env-wrapped desktop entry preserves non-canonical env symlink"));
+
+    // (d) Dedup merges helium-a (helium) and helium-b (helium-alt) sharing canonical target,
+    //     and keeps non-canonical symlink path + clean dir detail
+    auto const* heliumA = findById(discovered, QStringLiteral("helium-a.desktop"));
+    auto const* heliumB = findById(discovered, QStringLiteral("helium-b.desktop"));
+    expect(heliumA != nullptr && heliumB == nullptr,
+        QStringLiteral("dedup merges two symlinks pointing to same canonical target"));
+    if (heliumA) {
+        expect(heliumA->program == QDir::cleanPath(heliumSymlink),
+            QStringLiteral("helium-a preserves non-canonical symlink path"));
+        expect(heliumA->detail == QDir::cleanPath(binDir),
+            QStringLiteral("path-only browser detail shows clean non-canonical directory"));
+    }
+    expect(findById(discovered, QStringLiteral("path:helium")) == nullptr,
+        QStringLiteral("PATH helium shadowed by desktop entry with same canonical target"));
+
+    // (a) Form 3 (direct symlink path) and Form 5 (bare name) preserve symlink path & argv[0]
+    auto const form3 = BrowserDiscovery::resolveLaunch(
+        heliumSymlink, QStringLiteral("https://example.com/test"), discovered, env);
+    expect(form3.has_value()
+            && form3->program == QDir::cleanPath(heliumSymlink)
+            && form3->commandPreview == QStringLiteral("helium"),
+        QStringLiteral("resolveLaunch form 3 preserves symlink path and preview"));
+    auto const form5 = BrowserDiscovery::resolveLaunch(
+        QStringLiteral("helium"), QStringLiteral("https://example.com/test"), discovered, env);
+    expect(form5.has_value() && form5->program == QDir::cleanPath(heliumSymlink),
+        QStringLiteral("resolveLaunch form 5 preserves symlink path"));
+
+    // Actually exec the symlinked stub and prove argv[0] is the symlink path, NOT the canonical target!
+    expect(QProcess::startDetached(form5->program, form5->args), QStringLiteral("startDetached symlinked helium stub"));
+    QElapsedTimer waitLog;
+    waitLog.start();
+    QByteArray logBytes;
+    while (waitLog.elapsed() < 1500) {
+        QFile lf(logFile);
+        if (lf.open(QIODevice::ReadOnly)) {
+            logBytes = lf.readAll();
+            if (logBytes.contains("ARG:https://example.com/test"))
+                break;
+        }
+        ::usleep(15000);
+    }
+    expect(logBytes.contains("ARGV0:" + QFile::encodeName(QDir::cleanPath(heliumSymlink)) + "\n"),
+        QStringLiteral("launched process received symlink path as argv[0], not canonical target"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -520,6 +679,7 @@ int main(int argc, char** argv)
     testErikFixturesAndDedupAndMimeapps();
     testPrecedenceExclusionsExecAndLimits();
     testAllFiveLaunchFormsAndBackgroundThread();
+    testSymlinkMulticallAndShortDetail();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " browser discovery test(s) failed\n";

@@ -496,6 +496,17 @@ int main(int argc, char* argv[])
         ? renderCheckUrl
         : (positionalArgs.isEmpty() ? QString() : positionalArgs.first());
 
+    // Reject internal pages (ravel:// and aliases) from CLI positional URL / --peek arguments
+    // consistently with ShellHandoff so external callers cannot force-open internal pages (RAV-33 §2.1).
+    if (!renderCheck && !headlessAny) {
+        QString const cliTarget = peekFlag ? peekUrl : initialUrl;
+        if (!cliTarget.isEmpty() && Ravel::TabManager::isInternalUrl(cliTarget)) {
+            std::cerr << "ravel-shell: internal URLs cannot be opened from command-line arguments: "
+                      << cliTarget.toStdString() << '\n';
+            return 1;
+        }
+    }
+
     // Snapshot real user ~/.config/ravel before any sandbox override so --verify-settings
     // can assert zero touches to the live user configuration (RAV-33 §3.6 & §4.4).
     QString const realUserRavelConfigDir = QDir::homePath() + QStringLiteral("/.config/ravel");
@@ -3177,18 +3188,36 @@ int main(int argc, char* argv[])
                                  : QStringLiteral("missing: ") + missing.join(QStringLiteral(", ")));
                 }
 
-                // ---- Step 13: Zero QML warnings & untouched real ~/.config/ravel ----
+                // ---- Step 13: CLI internal-URL rejection, zero QML warnings & untouched real ~/.config/ravel ----
                 {
+                    auto runCliReject = [](QStringList const& args) -> bool {
+                        QProcess proc;
+                        QProcessEnvironment procEnv = QProcessEnvironment::systemEnvironment();
+                        procEnv.insert(QStringLiteral("RAVEL_NO_SESSION"), QStringLiteral("1"));
+                        procEnv.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+                        proc.setProcessEnvironment(procEnv);
+                        proc.start(QCoreApplication::applicationFilePath(), args);
+                        if (!proc.waitForFinished(3000)) {
+                            proc.kill();
+                            return false;
+                        }
+                        return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() != 0;
+                    };
+                    bool const cliRejected = runCliReject({ QStringLiteral("--peek"), QStringLiteral("ravel://settings") })
+                        && runCliReject({ QStringLiteral("about:settings") })
+                        && runCliReject({ QStringLiteral("chrome://settings") });
+
                     QFileInfo const afterInfo(realUserRavelConfigDir);
                     bool const existedAfter = afterInfo.exists();
                     qint64 const mtimeAfter = existedAfter ? afterInfo.lastModified().toMSecsSinceEpoch() : -1;
                     bool const userConfigUntouched = (existedAfter == realUserRavelExistedBefore)
                         && (mtimeAfter == realUserRavelMtimeBefore);
-                    bool const step13Ok = qmlWarnings.isEmpty() && userConfigUntouched;
+                    bool const step13Ok = cliRejected && qmlWarnings.isEmpty() && userConfigUntouched;
                     reportStep(
                         QStringLiteral("13.warnings-and-user-config"),
                         step13Ok,
-                        QStringLiteral("qmlWarnings=%1 userConfigUntouched=%2")
+                        QStringLiteral("cliRejected=%1 qmlWarnings=%2 userConfigUntouched=%3")
+                            .arg(cliRejected ? "true" : "false")
                             .arg(qmlWarnings.size())
                             .arg(userConfigUntouched ? "true" : "false"));
                 }

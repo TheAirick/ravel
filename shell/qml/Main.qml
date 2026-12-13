@@ -133,6 +133,19 @@ Window {
         tabManager.openSettings(sec)
     }
 
+    function openSettingsTabInMain(section) {
+        var sec = section ? String(section).trim() : ""
+        if (root.isHtmlFullscreen) {
+            tabManager.exitActiveHtmlFullscreen()
+            root.exitHtmlFullscreenUi(true)
+        }
+        tabManager.openSettings(sec)
+        if (!root.visible)
+            root.visible = true
+        root.raise()
+        root.requestActivate()
+    }
+
     function moveSettingsToPeek(tabId) {
         if (!RavelConfig.peekEnabled)
             return

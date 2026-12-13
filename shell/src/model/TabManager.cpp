@@ -4788,7 +4788,7 @@ bool TabManager::isInternalUrl(QString const& url)
     QString const trimmed = url.trimmed();
     if (trimmed.isEmpty())
         return false;
-    if (trimmed.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive))
+    if (trimmed.startsWith(QStringLiteral("ravel:"), Qt::CaseInsensitive))
         return true;
     return !internalPageForUrl(trimmed).isEmpty();
 }

@@ -496,10 +496,14 @@ Window {
             } else if (peekWin.standaloneMode || (peekWin.mainWindow && !peekWin.mainWindow.visible)) {
                 peekWin.openPeek("ravel://settings", false)
             } else if (peekWin.mainWindow) {
-                if (peekWin.mainWindow.openSettings)
-                    peekWin.mainWindow.openSettings("")
-                peekWin.mainWindow.raise()
-                peekWin.mainWindow.requestActivate()
+                if (peekWin.mainWindow.openSettingsTabInMain) {
+                    peekWin.mainWindow.openSettingsTabInMain("")
+                } else {
+                    if (peekWin.tabManager)
+                        peekWin.tabManager.openSettings("")
+                    peekWin.mainWindow.raise()
+                    peekWin.mainWindow.requestActivate()
+                }
             }
         }
     }

@@ -124,11 +124,15 @@ QString findExecutableInDirs(QString const& name, QStringList const& pathDirs)
     if (name.isEmpty() || hasControlChars(name))
         return {};
 
+    // Preserve the non-canonical absolute path so multi-call symlinks (NixOS `env` -> `coreutils`,
+    // `appimage-run` -> `...-appimage-run-bwrap`, Snap `/snap/bin/firefox` -> `/usr/bin/snap`)
+    // keep their expected argv[0], basename checks, and clean previews while remaining resilient
+    // across nixos-rebuild + GC. Use canonicalOrAbsolute() strictly for dedup & self-exclusion.
     if (name.contains(QLatin1Char('/'))) {
         QFileInfo const info(name);
         if (!info.exists() || !info.isFile() || !info.isExecutable())
             return {};
-        return canonicalOrAbsolute(info.absoluteFilePath());
+        return QDir::cleanPath(info.absoluteFilePath());
     }
 
     for (QString const& dir : pathDirs) {
@@ -137,21 +141,28 @@ QString findExecutableInDirs(QString const& name, QStringList const& pathDirs)
         QString const candidate = QDir(dir).filePath(name);
         QFileInfo const info(candidate);
         if (info.exists() && info.isFile() && info.isExecutable())
-            return canonicalOrAbsolute(info.absoluteFilePath());
+            return QDir::cleanPath(info.absoluteFilePath());
     }
     return {};
 }
 
-bool isEnvWrappingShell(QString const& programBasename, QStringList const& args)
+bool isEnvWrappingShell(QString const& resolvedProgram, QStringList const& args, QStringList const& pathDirs)
 {
-    if (programBasename.toLower() != QStringLiteral("env"))
+    QString const base = QFileInfo(resolvedProgram).fileName().toLower();
+    QString const canonBase = QFileInfo(canonicalOrAbsolute(resolvedProgram)).fileName().toLower();
+    if (base != QStringLiteral("env") && canonBase != QStringLiteral("env"))
         return false;
     for (QString const& tok : args) {
         if (tok.startsWith(QLatin1Char('-')))
             continue;
         if (tok.contains(QLatin1Char('=')) && !tok.contains(QLatin1Char('/')))
             continue;
-        return BrowserDiscovery::isShellProgram(tok);
+        if (BrowserDiscovery::isShellProgram(tok))
+            return true;
+        QString const resolvedWrapped = findExecutableInDirs(tok, pathDirs);
+        if (!resolvedWrapped.isEmpty() && BrowserDiscovery::isShellProgram(resolvedWrapped))
+            return true;
+        return false;
     }
     return false;
 }
@@ -208,6 +219,9 @@ bool candidateIsLadybird(QString const& desktopId, QString const& program, QStri
     QString const base = QFileInfo(program).fileName().toLower();
     if (base == QStringLiteral("ladybird"))
         return true;
+    QString const canonBase = QFileInfo(canonicalOrAbsolute(program)).fileName().toLower();
+    if (canonBase == QStringLiteral("ladybird"))
+        return true;
     for (QString const& arg : args) {
         if (tokenIsFieldCode(arg))
             continue;
@@ -232,6 +246,37 @@ QString shortPathLabel(QString const& path)
     return path;
 }
 
+QString shortDetailPath(QString const& programPath)
+{
+    // Avoid exposing raw 32-char /nix/store/<hash>-<pkg> hashes in dropdown detail lines.
+    static QString const kNixStorePrefix = QStringLiteral("/nix/store/");
+    if (programPath.startsWith(kNixStorePrefix)) {
+        QString const rest = programPath.mid(kNixStorePrefix.size());
+        qsizetype const slashIdx = rest.indexOf(QLatin1Char('/'));
+        QString const storeEntry = slashIdx >= 0 ? rest.left(slashIdx) : rest;
+        if (storeEntry.size() > 33 && storeEntry.at(32) == QLatin1Char('-')) {
+            bool hashOk = true;
+            for (int i = 0; i < 32; ++i) {
+                QChar const ch = storeEntry.at(i);
+                if (!ch.isLetterOrNumber()) {
+                    hashOk = false;
+                    break;
+                }
+            }
+            if (hashOk) {
+                QString const pkgName = storeEntry.mid(33);
+                if (!pkgName.isEmpty())
+                    return QStringLiteral("nix/") + pkgName;
+            }
+        }
+    }
+
+    QString const dirPath = QFileInfo(programPath).path();
+    if (dirPath.isEmpty() || dirPath == QStringLiteral("."))
+        return shortPathLabel(programPath);
+    return shortPathLabel(dirPath);
+}
+
 QString detailForCandidate(QString const& program, QStringList const& argTemplate)
 {
     QString const base = QFileInfo(program).fileName().toLower();
@@ -243,7 +288,7 @@ QString detailForCandidate(QString const& program, QStringList const& argTemplat
         if (arg.toLower().endsWith(QStringLiteral(".appimage")))
             return QStringLiteral("AppImage");
     }
-    return shortPathLabel(program);
+    return shortDetailPath(program);
 }
 
 QString disambiguatorSuffix(BrowserCandidate const& cand)
@@ -579,7 +624,7 @@ ParsedDesktopEntry parseDesktopFile(
         return res;
 
     if (BrowserDiscovery::isShellProgram(resolvedProg)
-        || isEnvWrappingShell(QFileInfo(resolvedProg).fileName(), argTemplate)) {
+        || isEnvWrappingShell(resolvedProg, argTemplate, env.pathDirs)) {
         return res;
     }
 
@@ -973,9 +1018,9 @@ QVector<BrowserCandidate> BrowserDiscovery::discoverBrowsers(DiscoveryEnv const&
             cand.id = QStringLiteral("path:") + alias;
             cand.name = spec.displayName;
             cand.configValue = alias;
-            cand.program = canon;
+            cand.program = found;
             cand.kind = QStringLiteral("path");
-            cand.detail = shortPathLabel(canon);
+            cand.detail = shortDetailPath(found);
             cand.autoEligible = spec.autoEligible;
 
             QString const key = identityKey(cand);
@@ -1103,14 +1148,14 @@ std::optional<LaunchSpec> BrowserDiscovery::resolveLaunch(
     {
         QFileInfo const directInfo(val);
         if (val.contains(QLatin1Char('/')) && directInfo.exists() && directInfo.isFile() && directInfo.isExecutable()) {
-            QString const canon = canonicalOrAbsolute(directInfo.absoluteFilePath());
-            if (isSelfOrDispatcherProgram(canon, env.selfExecutable) || isShellProgram(canon))
+            QString const resolvedPath = QDir::cleanPath(directInfo.absoluteFilePath());
+            if (isSelfOrDispatcherProgram(resolvedPath, env.selfExecutable) || isShellProgram(resolvedPath))
                 return std::nullopt;
             LaunchSpec spec;
-            spec.program = canon;
+            spec.program = resolvedPath;
             spec.args = { url };
-            spec.displayName = displayNameForProgram(canon);
-            spec.commandPreview = formatCommandPreview(canon, {});
+            spec.displayName = displayNameForProgram(resolvedPath);
+            spec.commandPreview = formatCommandPreview(resolvedPath, {});
             return spec;
         }
     }
@@ -1131,7 +1176,7 @@ std::optional<LaunchSpec> BrowserDiscovery::resolveLaunch(
         if (prog.isEmpty()
             || isSelfOrDispatcherProgram(prog, env.selfExecutable)
             || isShellProgram(prog)
-            || isEnvWrappingShell(QFileInfo(prog).fileName(), tokens.mid(1))) {
+            || isEnvWrappingShell(prog, tokens.mid(1), env.pathDirs)) {
             return std::nullopt;
         }
         QStringList const rawArgs = tokens.mid(1);
