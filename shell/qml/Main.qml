@@ -297,17 +297,28 @@ Window {
         persistenceEnabled: root.sessionPersistenceEnabled
     }
 
+    property bool mainWindowClosing: false
+
+    onVisibleChanged: {
+        if (visible)
+            root.mainWindowClosing = false
+    }
+
     PipWindow {
         id: pipWindow
         mediaController: mediaController
         geometryStore: pipGeometryStore
         mainWindow: root
+        mainWindowClosing: root.mainWindowClosing
     }
 
-    onClosing: {
+    onClosing: function(close) {
+        root.mainWindowClosing = true
         mediaController.exitPip(false)
         if (root.sessionPersistenceEnabled)
             pipGeometryStore.saveNow()
+        pipWindow.close()
+        close.accepted = true
     }
 
     Component.onDestruction: {

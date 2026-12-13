@@ -17,6 +17,7 @@
 #include "model/TabManager.h"
 #include "model/WorkspacesModel.h"
 
+#include <QCloseEvent>
 #include <QDateTime>
 #include <QFile>
 #include <QHoverEvent>
@@ -3548,6 +3549,71 @@ void test_hover_overlay_and_qml_policy()
                                             check(!mediaCtrl->pipActive() && !pipWin->isVisible()
                                                     && (!pipPlaceholder || !pipPlaceholder->isVisible()),
                                                 "RAV-30: returnToPipTab closes PipWindow and hides source placeholder card");
+
+                                            // Must-Fix 1 regression: PipWindow close lifecycle vs Main.qml close/quit!
+                                            // (a) Closing PipWindow directly while PiP is active & Main.qml is visible rejects close
+                                            //     and dismisses PiP cleanly without quitting the main browser window.
+                                            mediaCtrl->togglePip();
+                                            QCoreApplication::processEvents();
+                                            check(mediaCtrl->pipActive() && pipWin->isVisible() && rootWindow->isVisible(),
+                                                "RAV-30 close lifecycle (a): PiP re-opened cleanly while Main.qml is visible");
+                                            {
+                                                QCloseEvent pipDirectClose;
+                                                QCoreApplication::sendEvent(pipWin, &pipDirectClose);
+                                                QCoreApplication::processEvents();
+                                                check(!pipDirectClose.isAccepted()
+                                                        && !mediaCtrl->pipActive()
+                                                        && !pipWin->isVisible()
+                                                        && rootWindow->isVisible()
+                                                        && vidWebView != nullptr
+                                                        && vidWebView->parentItem() == origParent,
+                                                    "RAV-30 close lifecycle (a): WM-closing PipWindow while active rejects close, dismisses PiP, and keeps Main.qml open");
+                                            }
+
+                                            // (b) After opening & closing PiP once, closing Main.qml sets mainWindowClosing and
+                                            //     allows PipWindow to accept close (never aborting Qt 6 quit!).
+                                            {
+                                                bool const mainClosed = rootWindow->close();
+                                                QCoreApplication::processEvents();
+                                                QCloseEvent pipCloseAfterMain;
+                                                QCoreApplication::sendEvent(pipWin, &pipCloseAfterMain);
+                                                QCoreApplication::processEvents();
+                                                check(mainClosed
+                                                        && root->property("mainWindowClosing").toBool()
+                                                        && !rootWindow->isVisible()
+                                                        && pipCloseAfterMain.isAccepted(),
+                                                    "RAV-30 close lifecycle (b): after a PiP cycle, closing Main.qml lets PipWindow accept close so Qt 6 quits cleanly");
+                                            }
+
+                                            // (c) While PiP is actively open, closing Main.qml exits PiP, restores RavelWebViewItem,
+                                            //     and allows PipWindow to accept close cleanly!
+                                            rootWindow->show();
+                                            QCoreApplication::processEvents();
+                                            check(rootWindow->isVisible() && !root->property("mainWindowClosing").toBool(),
+                                                "RAV-30 close lifecycle (c): re-showing Main.qml resets mainWindowClosing to false");
+                                            mediaCtrl->togglePip();
+                                            QCoreApplication::processEvents();
+                                            check(mediaCtrl->pipActive() && pipWin->isVisible()
+                                                    && vidWebView != nullptr && vidWebView->parentItem() == pipVideoHost,
+                                                "RAV-30 close lifecycle (c): PiP is actively open before Main.qml close");
+                                            {
+                                                bool const mainClosedWhilePip = rootWindow->close();
+                                                QCoreApplication::processEvents();
+                                                QCloseEvent pipCloseDuringMainQuit;
+                                                QCoreApplication::sendEvent(pipWin, &pipCloseDuringMainQuit);
+                                                QCoreApplication::processEvents();
+                                                check(mainClosedWhilePip
+                                                        && root->property("mainWindowClosing").toBool()
+                                                        && !rootWindow->isVisible()
+                                                        && !mediaCtrl->pipActive()
+                                                        && !pipWin->isVisible()
+                                                        && vidWebView != nullptr
+                                                        && vidWebView->parentItem() == origParent
+                                                        && pipCloseDuringMainQuit.isAccepted(),
+                                                    "RAV-30 close lifecycle (c): closing Main.qml while PiP is open exits PiP, restores view, and lets PipWindow accept close");
+                                            }
+                                            rootWindow->show();
+                                            QCoreApplication::processEvents();
 
                                             // Config toggle hides MiniMediaPlayer cleanly
                                             Ravel::RavelConfig::instance()->setMediaMiniPlayer(false);

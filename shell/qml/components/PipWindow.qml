@@ -14,6 +14,7 @@ Window {
     property var mediaController: null
     property var geometryStore: null
     property var mainWindow: null
+    property bool mainWindowClosing: false
 
     readonly property Item videoHost: pipVideoHost
     readonly property bool isPlaying: mediaController !== null && mediaController.pipIsPlaying
@@ -105,11 +106,19 @@ Window {
     }
 
     onClosing: function(close) {
-        // Intercept WM-initiated close so the hosted RavelWebViewItem cleanly returns to Main.qml
-        // instead of killing the main application.
-        close.accepted = false
-        if (pipWin.mediaController && pipWin.mediaController.pipActive)
+        // Only intercept WM-initiated close of the floating PiP window while PiP is actively open
+        // and the main browser window is still open/visible. When the main window is closing/hidden
+        // or PiP is inactive, accept close so Qt 6 exits cleanly with zero lingering processes.
+        if (!pipWin.mainWindowClosing
+                && pipWin.mainWindow
+                && pipWin.mainWindow.visible
+                && pipWin.mediaController
+                && pipWin.mediaController.pipActive) {
+            close.accepted = false
             pipWin.mediaController.dismissPipManually()
+            return
+        }
+        close.accepted = true
     }
 
     Rectangle {

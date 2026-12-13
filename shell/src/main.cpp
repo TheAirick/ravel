@@ -664,6 +664,18 @@ int main(int argc, char* argv[])
                           << ", nonUniform=" << (hasVariance ? "true" : "false")
                           << ", title=\"" << webView->title().toStdString() << "\")\n"
                           << std::flush;
+                if (verifyMediaMpris) {
+                    // Prove live Qt 6 main-window close lifecycle after a PiP cycle: closing Main.qml
+                    // must allow PipWindow to accept close and terminate app.exec() cleanly with exit 0.
+                    QTimer::singleShot(3000, &app, []() {
+                        std::cerr << "ravel-shell: verify-media-mpris FAILED (closing main window after PiP cycle did not quit app cleanly)\n";
+                        QCoreApplication::exit(1);
+                    });
+                    QTimer::singleShot(0, rootWindow, [rootWindow]() {
+                        rootWindow->close();
+                    });
+                    return;
+                }
                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(0); });
             };
 
@@ -1117,23 +1129,51 @@ int main(int argc, char* argv[])
                             QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                             return;
                         }
-                        // Wait for Main.qml to paint a fresh post-PiP frame (proving __ravel_pip_style was stripped
-                        // and WebContent repainted cleanly into Main.qml's qt-dmabuf context).
-                        auto finishAfterReturn = [&, rootWindow, webView, dbusChecked, mprisName](bool force) {
+                        // Wait for Main.qml to paint a fresh post-PiP frame at the restored full main canvas size
+                        // (proving __ravel_pip_style was stripped and WebContent repainted at full restored dimensions
+                        // rather than accepting a stale 420x236 PiP-sized frame).
+                        auto finishAfterReturn = [&, rootWindow, webView, dbusChecked, mprisName](bool timedOut) {
                             if (completed || mediaStage != 3)
                                 return;
-                            if (!force) {
-                                QImage const checkFrame = webView->captureDisplayedFrameImage();
-                                if (checkFrame.isNull() || (checkFrame.pixel(0, 0) & 0xFFFFFFu) == 0u)
+                            double const dpr = rootWindow->effectiveDevicePixelRatio() > 0.0
+                                ? rootWindow->effectiveDevicePixelRatio()
+                                : 1.0;
+                            int const expectedW = static_cast<int>(std::lround(webView->width() * dpr));
+                            int const expectedH = static_cast<int>(std::lround(webView->height() * dpr));
+                            QImage const checkFrame = webView->captureDisplayedFrameImage();
+                            bool const sizeMatches = expectedW > 600
+                                && expectedH > 300
+                                && !checkFrame.isNull()
+                                && std::abs(checkFrame.width() - expectedW) <= 4
+                                && std::abs(checkFrame.height() - expectedH) <= 4;
+                            bool const pixelNonBlack = !checkFrame.isNull()
+                                && (checkFrame.pixel(0, 0) & 0xFFFFFFu) != 0u;
+                            if (!sizeMatches || !pixelNonBlack) {
+                                if (!timedOut)
                                     return;
+                                completed = true;
+                                renderTimeout.stop();
+                                std::cerr << "ravel-shell: verify-media-mpris FAILED (restored frame size "
+                                          << checkFrame.width() << "x" << checkFrame.height()
+                                          << " did not match main canvas " << expectedW << "x" << expectedH
+                                          << ", corner=#" << std::hex
+                                          << (checkFrame.isNull() ? 0u : (checkFrame.pixel(0, 0) & 0xFFFFFFu))
+                                          << std::dec << ")\n";
+                                QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                                return;
                             }
                             mediaStage = 4;
+                            lastWidth = checkFrame.width();
+                            lastHeight = checkFrame.height();
                             std::cout << "ravel-shell: verify-media-mpris OK (mprisDbus="
                                       << (dbusChecked ? "true" : "skipped")
                                       << ", service=\"" << mprisName.toStdString() << "\""
                                       << ", autoPipOpened=true, pipWindowRendered="
                                       << (pipWindowRendered ? "true" : "false")
-                                      << ", returnedCleanly=true, pipGeom0700_0600=true"
+                                      << ", returnedCleanly=true"
+                                      << ", restoredFrame=" << checkFrame.width() << "x" << checkFrame.height()
+                                      << ", expectedFrame=" << expectedW << "x" << expectedH
+                                      << ", pipGeom0700_0600=true"
                                       << ", presentationMode=" << webView->presentationMode().toStdString()
                                       << ", warnings=" << qmlWarnings.size() << ")\n"
                                       << std::flush;
@@ -1144,7 +1184,7 @@ int main(int argc, char* argv[])
                         });
                         webView->update();
                         rootWindow->update();
-                        QTimer::singleShot(1500, &app, [finishAfterReturn]() { finishAfterReturn(true); });
+                        QTimer::singleShot(3500, &app, [finishAfterReturn]() { finishAfterReturn(true); });
                     };
 
                     mediaStage = 2;
