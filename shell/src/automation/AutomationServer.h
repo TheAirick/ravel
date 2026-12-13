@@ -1,0 +1,103 @@
+#pragma once
+
+#include <QByteArray>
+#include <QJsonObject>
+#include <QMetaObject>
+#include <QObject>
+#include <QPointer>
+#include <QSocketNotifier>
+#include <QString>
+#include <QTimer>
+
+#include <cstddef>
+#include <functional>
+#include <sys/types.h>
+#include <vector>
+
+namespace Ravel {
+
+class AuthReadService;
+class RavelConfig;
+
+// Local Unix domain socket server (`$XDG_RUNTIME_DIR/ravel/automation.sock`) for live-shell
+// opt-in signed-in background reads and visible reconnect tabs (RAV-37).
+// Strictly mirrors PaletteServer/ShellHandoff security hardening:
+//   - 0700 parent directory (refuses pre-existing insecure dir or symlink)
+//   - 0600 socket file owned by effective UID
+//   - stale-socket connect probe (never clobbers a live peer)
+//   - bounded <= 64 KiB single-line NDJSON v1 request frames, 4 MiB response cap
+//   - 2s initial request handshake timeout + bounded total operation timeout
+//   - ONLY bound when RavelConfig::automationEnabled() == true; immediately unbound when false.
+class AutomationServer final : public QObject {
+    Q_OBJECT
+
+public:
+    static constexpr size_t kMaxPayloadBytes = 64 * 1024;
+    static constexpr size_t kMaxResponseBytes = 4 * 1024 * 1024;
+    static constexpr int kHandshakeTimeoutMs = 2000;
+    static constexpr int kMaxOperationTimeoutMs = 35000;
+    static constexpr int kProtocolVersion = 1;
+
+    explicit AutomationServer(QObject* parent = nullptr);
+    ~AutomationServer() override;
+
+    static QString defaultSocketPath();
+
+    void setConfig(RavelConfig* config);
+    void setAuthReadService(AuthReadService* service);
+
+    // Dynamically binds/unbinds `socketPath` as RavelConfig::automationEnabled changes.
+    // Never binds when automationEnabled() == false.
+    void bindDynamicConfig(QString const& socketPath, RavelConfig* config);
+
+    bool startListening(QString const& socketPath, QString* outError = nullptr, bool* outAlreadyRunning = nullptr);
+    void stop();
+
+    bool isListening() const { return m_listenFd >= 0; }
+    QString socketPath() const { return m_boundPath; }
+
+    // Synchronous test/verification client helper for sending one NDJSON request line
+    // and reading the single-line JSON response.
+    static bool sendRawRequest(
+        QString const& socketPath,
+        QByteArray const& requestJsonLine,
+        QByteArray& outResponseLine,
+        QString* outError = nullptr,
+        int timeoutMs = 20000);
+
+private:
+    struct PendingClient {
+        quint64 clientId { 0 };
+        int fd { -1 };
+        QSocketNotifier* notifier { nullptr };
+        QTimer* timeoutTimer { nullptr };
+        QByteArray buffer;
+        bool inFlight { false };
+    };
+
+    void syncListeningToConfig();
+    void handleNewConnection();
+    void handleClientReadable(PendingClient* client);
+    void dispatchRequestLine(PendingClient* client, QByteArray const& line);
+    void respondToClientId(quint64 clientId, QByteArray const& responseJsonLine);
+    void writeResponseAndDestroy(PendingClient* client, QByteArray const& responseJsonLine);
+    void destroyClient(PendingClient* client);
+    PendingClient* findClientById(quint64 clientId) const;
+
+    QPointer<RavelConfig> m_config;
+    QPointer<AuthReadService> m_authReadService;
+    QMetaObject::Connection m_configConn;
+    QString m_dynamicSocketPath;
+    bool m_dynamicBound { false };
+
+    int m_listenFd { -1 };
+    QSocketNotifier* m_acceptNotifier { nullptr };
+    QString m_boundPath;
+    dev_t m_boundDev { 0 };
+    ino_t m_boundIno { 0 };
+    bool m_hasBoundStat { false };
+    quint64 m_nextClientId { 1 };
+    std::vector<PendingClient*> m_clients;
+};
+
+}

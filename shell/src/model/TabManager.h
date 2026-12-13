@@ -407,6 +407,8 @@ public:
     Q_INVOKABLE void nextWorkspace();
     Q_INVOKABLE void previousWorkspace();
     Q_INVOKABLE QString profileKeyForWorkspace(QString const& workspaceId) const;
+    Q_INVOKABLE bool hasAutomationSpace() const;
+    Q_INVOKABLE QString ensureAutomationSpace();
 
     // Today Tab Auto-Archive (§4.4)
     Q_INVOKABLE int runAutoArchivePass(qint64 nowMs = -1);

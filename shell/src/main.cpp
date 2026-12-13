@@ -1,4 +1,7 @@
 #include "actions/ContextActionsManager.h"
+#include "automation/AuthReadPolicy.h"
+#include "automation/AuthReadService.h"
+#include "automation/AutomationServer.h"
 #include "config/BrowserDiscovery.h"
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
@@ -487,6 +490,10 @@ int main(int argc, char* argv[])
         QStringLiteral("palette-socket"),
         QStringLiteral("Override the local OS Palette Provider Unix socket path (primarily for isolated testing)."),
         QStringLiteral("path"));
+    const QCommandLineOption automationSocketOption(
+        QStringLiteral("automation-socket"),
+        QStringLiteral("Override the local opt-in live automation Unix socket path (primarily for isolated testing)."),
+        QStringLiteral("path"));
     const QCommandLineOption temporaryProfileOption(
         QStringLiteral("temporary-profile"),
         QStringLiteral("Run with a temporary profile and disable loading/saving XDG session state."));
@@ -518,6 +525,7 @@ int main(int argc, char* argv[])
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
     parser.addOption(paletteSocketOption);
+    parser.addOption(automationSocketOption);
     parser.addOption(temporaryProfileOption);
     parser.addOption(resetSessionOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
@@ -558,6 +566,7 @@ int main(int argc, char* argv[])
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
     const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
+    const QString explicitAutomationSocket = parser.value(automationSocketOption).trimmed();
     const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris;
     const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
@@ -1078,6 +1087,30 @@ int main(int argc, char* argv[])
             QObject::connect(&app, &QCoreApplication::aboutToQuit, &paletteServer, &Ravel::PaletteServer::stop);
         }
 
+        // Local opt-in live automation socket ($XDG_RUNTIME_DIR/ravel/automation.sock):
+        // STRICTLY DISABLED by default (automation.enabled = false -> NEVER bound),
+        // and disabled in tests/verify/smoke/RAVEL_NO_SESSION unless `--automation-socket <path>`
+        // is explicitly passed.
+        QString activeAutomationSocketPath;
+        if (!explicitAutomationSocket.isEmpty()) {
+            activeAutomationSocketPath = explicitAutomationSocket;
+        } else if (sessionPersistenceEnabled) {
+            activeAutomationSocketPath = Ravel::AutomationServer::defaultSocketPath();
+        }
+
+        Ravel::AuthReadService authReadService;
+        authReadService.setConfig(config);
+        if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager")))
+            authReadService.setTabManager(tabMgr);
+
+        Ravel::AutomationServer automationServer;
+        automationServer.setConfig(config);
+        automationServer.setAuthReadService(&authReadService);
+        if (!smokeTest && !activeAutomationSocketPath.isEmpty()) {
+            automationServer.bindDynamicConfig(activeAutomationSocketPath, config);
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, &automationServer, &Ravel::AutomationServer::stop);
+        }
+
         if (sessionPersistenceEnabled) {
             auto* updateWatcher = Ravel::UpdateWatcher::instance();
             if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
@@ -1093,11 +1126,14 @@ int main(int argc, char* argv[])
             }
             QPointer<Ravel::ShellHandoff> safeHandoff(&shellHandoff);
             QPointer<Ravel::PaletteServer> safePaletteServer(&paletteServer);
-            updateWatcher->setPreRestartCallback([safeHandoff, safePaletteServer]() {
+            QPointer<Ravel::AutomationServer> safeAutomationServer(&automationServer);
+            updateWatcher->setPreRestartCallback([safeHandoff, safePaletteServer, safeAutomationServer]() {
                 if (safeHandoff)
                     safeHandoff->stop();
                 if (safePaletteServer)
                     safePaletteServer->stop();
+                if (safeAutomationServer)
+                    safeAutomationServer->stop();
             });
             updateWatcher->startWatching();
         }

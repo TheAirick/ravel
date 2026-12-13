@@ -3551,6 +3551,45 @@ QString TabManager::createWorkspace(QString const& name, QString const& icon, QC
     return ws.id;
 }
 
+bool TabManager::hasAutomationSpace() const
+{
+    for (WorkspaceEntry const& ws : m_workspaces) {
+        if (ws.id.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
+            || ws.name.compare(QStringLiteral("Automation"), Qt::CaseInsensitive) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+QString TabManager::ensureAutomationSpace()
+{
+    for (WorkspaceEntry const& ws : m_workspaces) {
+        if (ws.id.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
+            || ws.name.compare(QStringLiteral("Automation"), Qt::CaseInsensitive) == 0) {
+            if (auto* cfg = effectiveConfig())
+                cfg->configureAutomationSpaceDefaults(ws.id);
+            return ws.id;
+        }
+    }
+
+    WorkspaceEntry ws;
+    ws.id = QStringLiteral("automation");
+    ws.name = QStringLiteral("Automation");
+    ws.icon = QStringLiteral("sparkle");
+    ws.accent = QColor(QStringLiteral("#7AA2F7"));
+    ws.lastActiveTabId = -1;
+    ws.profileKey = ws.id;
+
+    m_workspaces.append(ws);
+    emit workspacesChanged();
+    scheduleSessionSave();
+
+    if (auto* cfg = effectiveConfig())
+        cfg->configureAutomationSpaceDefaults(ws.id);
+    return ws.id;
+}
+
 bool TabManager::updateWorkspace(QString const& id, QString const& name, QString const& icon, QColor const& accent)
 {
     auto* ws = mutableWorkspaceById(id);
@@ -5262,6 +5301,7 @@ QString TabManager::internalSectionForUrl(QString const& url)
         || frag == QStringLiteral("media")
         || frag == QStringLiteral("passwords")
         || frag == QStringLiteral("fallback")
+        || frag == QStringLiteral("automation")
         || frag == QStringLiteral("shortcuts")) {
         return frag;
     }

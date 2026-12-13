@@ -320,6 +320,12 @@ set_source_files_properties(qml/icons/wonder/WonderPaths.js
 
 qt_add_executable(ravel-shell
     src/main.cpp
+    src/automation/AuthReadPolicy.h
+    src/automation/AuthReadPolicy.cpp
+    src/automation/AuthReadService.h
+    src/automation/AuthReadService.cpp
+    src/automation/AutomationServer.h
+    src/automation/AutomationServer.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -333,6 +339,7 @@ qt_add_executable(ravel-shell
     src/engine/HeadlessRunner.cpp
     src/engine/HoverOverlayRenderer.h
     src/engine/HoverOverlayRenderer.cpp
+    src/engine/PageExtractScripts.h
     src/engine/RavelWebApplication.h
     src/engine/RavelWebApplication.cpp
     src/engine/RoundedWebViewNode.h
@@ -513,6 +520,7 @@ qt_add_qml_module(ravel-shell
 target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/automation"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
