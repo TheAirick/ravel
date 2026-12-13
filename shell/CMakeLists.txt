@@ -226,10 +226,14 @@ set_source_files_properties(qml/CoreShortcuts.qml
 )
 
 foreach(_comp
+    AnimatedDownloadIcon.qml
     AnimatedFolderIcon.qml
+    AnimatedGearIcon.qml
     AnimatedNavArrow.qml
+    AnimatedPlusIcon.qml
     AnimatedReloadIcon.qml
     AnimatedSidebarIcon.qml
+    AnimatedThemeIcon.qml
     ArchiveDrawer.qml
     ArchiveNoticeRow.qml
     BottomStrip.qml
@@ -397,10 +401,14 @@ qt_add_qml_module(ravel-shell
         qml/Motion.qml
         qml/CoreShortcuts.qml
         qml/Main.qml
+        qml/components/AnimatedDownloadIcon.qml
         qml/components/AnimatedFolderIcon.qml
+        qml/components/AnimatedGearIcon.qml
         qml/components/AnimatedNavArrow.qml
+        qml/components/AnimatedPlusIcon.qml
         qml/components/AnimatedReloadIcon.qml
         qml/components/AnimatedSidebarIcon.qml
+        qml/components/AnimatedThemeIcon.qml
         qml/components/ArchiveDrawer.qml
         qml/components/ArchiveNoticeRow.qml
         qml/components/BottomStrip.qml

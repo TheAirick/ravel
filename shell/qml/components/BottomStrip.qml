@@ -97,43 +97,14 @@ Item {
                 ? Theme.fillPressed
                 : ((dlMouse.containsMouse || downloadsPopup.visible) ? Theme.fillButtonHover : "transparent")
 
-            Shape {
+            AnimatedDownloadIcon {
+                id: downloadsBtnIcon
+                objectName: "downloadsButtonIcon"
                 anchors.centerIn: parent
-                width: 16
-                height: 16
-
-                // Vertical stem
-                ShapePath {
-                    strokeWidth: 1.5
-                    strokeColor: dlMouse.containsMouse ? Theme.iconPrimary : Theme.iconMuted
-                    fillColor: "transparent"
-                    capStyle: ShapePath.RoundCap
-                    startX: 8.0; startY: 2.5
-                    PathLine { x: 8.0; y: 10.2 }
-                }
-                // Arrowhead
-                ShapePath {
-                    strokeWidth: 1.5
-                    strokeColor: dlMouse.containsMouse ? Theme.iconPrimary : Theme.iconMuted
-                    fillColor: "transparent"
-                    joinStyle: ShapePath.RoundJoin
-                    capStyle: ShapePath.RoundCap
-                    startX: 4.8; startY: 7.4
-                    PathLine { x: 8.0; y: 10.6 }
-                    PathLine { x: 11.2; y: 7.4 }
-                }
-                // Tray base
-                ShapePath {
-                    strokeWidth: 1.5
-                    strokeColor: dlMouse.containsMouse ? Theme.iconPrimary : Theme.iconMuted
-                    fillColor: "transparent"
-                    joinStyle: ShapePath.RoundJoin
-                    capStyle: ShapePath.RoundCap
-                    startX: 3.0; startY: 11.8
-                    PathLine { x: 3.0; y: 13.5 }
-                    PathLine { x: 13.0; y: 13.5 }
-                    PathLine { x: 13.0; y: 11.8 }
-                }
+                hovered: dlMouse.containsMouse
+                pressed: dlMouse.pressed
+                open: downloadsPopup.visible
+                color: (dlMouse.containsMouse || downloadsPopup.visible) ? Theme.iconPrimary : Theme.iconSecondary
             }
 
             MouseArea {
@@ -165,16 +136,14 @@ Item {
                 ? qsTr("Dark")
                 : (RavelConfig.themeMode === "light" ? qsTr("Light") : qsTr("System"))
 
-            Text {
+            AnimatedThemeIcon {
+                id: themeToggleIcon
+                objectName: "themeModeToggleButtonIcon"
                 anchors.centerIn: parent
-                text: RavelConfig.themeMode === "dark"
-                    ? "\u263E"
-                    : (RavelConfig.themeMode === "light" ? "\u2600" : "\u25D0")
-                color: themeMouse.containsMouse ? Theme.iconPrimary : Theme.iconMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: 13
-                font.weight: Theme.fontWeightMedium
-                font.hintingPreference: Font.PreferNoHinting
+                mode: RavelConfig.themeMode
+                hovered: themeMouse.containsMouse
+                pressed: themeMouse.pressed
+                color: themeMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
             }
 
             MouseArea {
@@ -211,10 +180,30 @@ Item {
                     ? Theme.withA(Theme.workspaceAccent, 0.14)
                     : ((settingsMouse.containsMouse || settingsCategoryMenu.visible) ? Theme.fillButtonHover : "transparent"))
 
-            WonderIcon {
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.radiusButton
+                color: "transparent"
+                border.width: 1
+                border.color: Theme.withA(Theme.workspaceAccent, 0.28)
+                opacity: bottomStrip.settingsActive ? 1.0 : 0.0
+
+                Behavior on opacity {
+                    OpacityAnimator {
+                        duration: Motion.base
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+            }
+
+            AnimatedGearIcon {
+                id: settingsBtnIcon
+                objectName: "settingsButtonIcon"
                 anchors.centerIn: parent
-                name: "settings"
-                opticalSize: 16
+                hovered: settingsMouse.containsMouse
+                pressed: settingsMouse.pressed
+                active: bottomStrip.settingsActive
                 color: bottomStrip.settingsActive
                     ? Theme.workspaceAccent
                     : (settingsMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary)
@@ -241,6 +230,7 @@ Item {
                         ]
                         settingsCategoryMenu.openAt(settingsBtn, mouse.x, mouse.y)
                     } else {
+                        settingsBtnIcon.impulse()
                         bottomStrip.settingsRequested("")
                     }
                 }
@@ -258,14 +248,13 @@ Item {
                 ? Theme.fillPressed
                 : ((addWsMouse.containsMouse || workspaceEditorPopup.visible) ? Theme.fillButtonHover : "transparent")
 
-            Text {
+            AnimatedPlusIcon {
+                id: newWorkspaceBtnIcon
+                objectName: "newWorkspaceButtonIcon"
                 anchors.centerIn: parent
-                text: "+"
-                color: addWsMouse.containsMouse ? Theme.iconPrimary : Theme.iconMuted
-                font.family: Theme.fontFamily
-                font.pixelSize: 16
-                font.weight: Theme.fontWeightMedium
-                font.hintingPreference: Font.PreferNoHinting
+                hovered: addWsMouse.containsMouse
+                pressed: addWsMouse.pressed
+                color: (addWsMouse.containsMouse || workspaceEditorPopup.visible) ? Theme.iconPrimary : Theme.iconSecondary
             }
 
             MouseArea {
@@ -283,6 +272,7 @@ Item {
                             bottomStrip.tabManager.activeWorkspaceAccent,
                             newWorkspaceBtn)
                     } else {
+                        newWorkspaceBtnIcon.impulse()
                         bottomStrip.openCreateWorkspacePopover()
                     }
                 }

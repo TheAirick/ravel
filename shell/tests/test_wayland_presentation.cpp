@@ -837,10 +837,14 @@ void test_hover_overlay_and_qml_policy()
             0,
             "CoreShortcuts");
         for (char const* comp : {
+                 "AnimatedDownloadIcon",
                  "AnimatedFolderIcon",
+                 "AnimatedGearIcon",
                  "AnimatedNavArrow",
+                 "AnimatedPlusIcon",
                  "AnimatedReloadIcon",
                  "AnimatedSidebarIcon",
+                 "AnimatedThemeIcon",
                  "ArchiveDrawer",
                  "ArchiveNoticeRow",
                  "BottomStrip",
