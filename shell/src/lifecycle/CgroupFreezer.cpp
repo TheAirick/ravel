@@ -628,6 +628,14 @@ bool CgroupFreezer::isPidFrozen(pid_t pid) const
     return it->frozen;
 }
 
+bool CgroupFreezer::isPidFreezeRequested(pid_t pid) const
+{
+    if (pid <= 1)
+        return false;
+    auto const it = m_pidRecords.constFind(pid);
+    return it != m_pidRecords.constEnd() && it->frozen && it->wantFrozen;
+}
+
 void CgroupFreezer::startTransientScopeAsync(pid_t pid)
 {
 #if defined(RAVEL_HAS_QT_DBUS)

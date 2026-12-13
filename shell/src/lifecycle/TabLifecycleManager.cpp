@@ -352,7 +352,9 @@ void TabLifecycleManager::enforceExemptionsNow()
             continue;
         if (m_freezer.isTabFreezeEligible(tab.id))
             m_freezer.setTabFreezeEligible(tab.id, false);
-        if (tab.lifecycleState == LifecycleState::Frozen || m_freezer.isTabPidFrozen(tab.id))
+        if (tab.lifecycleState == LifecycleState::Frozen
+            || m_freezer.isPidFreezeRequested(m_freezer.pidForTab(tab.id))
+            || m_freezer.isTabPidFrozen(tab.id))
             toThaw.append(tab.id);
     }
     for (int tid : toThaw)
@@ -370,13 +372,14 @@ void TabLifecycleManager::handlePidFrozenChanged(qint64 pid, bool frozen)
         auto const* tab = m_tabManager->tabById(tid);
         if (!tab || !tab->isLoaded)
             continue;
-        // Re-check live kernel/backend frozen state on every iteration so a nested thaw
-        // triggered by signals on a shared PID never leaves a sibling marked Frozen.
-        bool const currentlyFrozen = frozen && m_freezer.isPidFrozen(targetPid);
+        // Re-check synchronous in-memory freeze state (NOT cgroup.events, which flips
+        // asynchronously for multi-threaded WebContent) so a nested thaw triggered by
+        // signals on a shared PID never leaves a sibling marked Frozen.
+        bool const currentlyFrozen = frozen && m_freezer.isPidFreezeRequested(targetPid);
         if (currentlyFrozen) {
             if (!isTabExemptEntry(*tab, /*forFreeze=*/true)) {
                 m_tabManager->setTabLifecycleState(tid, LifecycleState::Frozen);
-                if (!m_freezer.isPidFrozen(targetPid)) {
+                if (!m_freezer.isPidFreezeRequested(targetPid)) {
                     auto const* refreshed = m_tabManager->tabById(tid);
                     if (refreshed && refreshed->isLoaded && refreshed->lifecycleState == LifecycleState::Frozen)
                         m_tabManager->setTabLifecycleState(tid, refreshed->isActive ? LifecycleState::Active : LifecycleState::Awake);

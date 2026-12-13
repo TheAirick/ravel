@@ -520,6 +520,83 @@ void testLifecycleManagerExemptionsSweepAndPsiSelection()
         QStringLiteral("nested thaw during handlePidFrozenChanged leaves neither shared-PID sibling Frozen"));
 }
 
+void testAsyncCgroupEventsLagAndNestedThaw()
+{
+    RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"));
+
+    TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    MediaController media;
+    media.setConfigForTesting(&cfg);
+    media.setTabManager(&tabs);
+
+    TabLifecycleManager mgr(true);
+    QSet<pid_t> kernelObservedFrozen;
+    // Simulate Linux multi-threaded WebContent where cgroup.freeze="1" succeeds synchronously
+    // (freezePid returns true) while cgroup.events (isPidFrozen) still reports frozen=0!
+    mgr.freezer().setTestBackendHooks(CgroupFreezer::TestBackendHooks {
+        .freezePid = [&](pid_t) {
+            // Deliberately do NOT insert into kernelObservedFrozen yet.
+            return true;
+        },
+        .thawPid = [&](pid_t pid) {
+            kernelObservedFrozen.remove(pid);
+            return true;
+        },
+        .isPidFrozen = [&](pid_t pid) {
+            return kernelObservedFrozen.contains(pid);
+        },
+    });
+    mgr.bind(&tabs, &media, &cfg);
+
+    (void)tabs.createTab(QStringLiteral("https://active-async.example"), true);
+    int const bgTab = tabs.createTab(QStringLiteral("https://bg-async.example"), false);
+    mgr.freezer().associateTabWithPid(bgTab, 62001);
+
+    expect(mgr.freezeTabNow(bgTab), QStringLiteral("freezeTabNow succeeds when cgroup.events lags"));
+    expect(!mgr.freezer().isPidFrozen(62001),
+        QStringLiteral("simulated cgroup.events still reports frozen=0 immediately after write"));
+    expect(mgr.freezer().isPidFreezeRequested(62001),
+        QStringLiteral("isPidFreezeRequested is synchronously true after freeze write"));
+    expect(tabs.tabLifecycleState(bgTab) == QStringLiteral("frozen"),
+        QStringLiteral("handlePidFrozenChanged marks tab Frozen even before cgroup.events flips to 1"));
+
+    // Thawing synchronously clears isPidFreezeRequested and transitions tab back to Awake.
+    expect(mgr.thawTabNow(bgTab), QStringLiteral("thawTabNow succeeds while cgroup.events still lags"));
+    expect(!mgr.freezer().isPidFreezeRequested(62001)
+            && tabs.tabLifecycleState(bgTab) == QStringLiteral("awake"),
+        QStringLiteral("thawTabNow clears isPidFreezeRequested and restores Awake"));
+
+    // Now test shared PID with lagging cgroup.events AND nested thaw during handlePidFrozenChanged:
+    // the nested thaw clears isPidFreezeRequested synchronously, so neither sibling stays Frozen.
+    int const sharedA = tabs.createTab(QStringLiteral("https://lag-shared-a.example"), false);
+    int const sharedB = tabs.createTab(QStringLiteral("https://lag-shared-b.example"), false);
+    mgr.freezer().associateTabWithPid(sharedA, 62002);
+    mgr.freezer().associateTabWithPid(sharedB, 62002);
+    bool nestedThawFired = false;
+    QMetaObject::Connection conn = QObject::connect(
+        &tabs, &TabManager::tabLifecycleStateChanged, &tabs,
+        [&](int tid, QString const& state) {
+            if (!nestedThawFired && state == QStringLiteral("frozen") && (tid == sharedA || tid == sharedB)) {
+                nestedThawFired = true;
+                mgr.thawTabNow(tid == sharedA ? sharedB : sharedA);
+            }
+        });
+    mgr.freezer().setTabFreezeEligible(sharedA, true);
+    mgr.freezer().setTabFreezeEligible(sharedB, true);
+    QObject::disconnect(conn);
+    expect(nestedThawFired, QStringLiteral("nested thaw fired while cgroup.events lagged"));
+    expect(!mgr.freezer().isPidFreezeRequested(62002)
+            && tabs.tabLifecycleState(sharedA) == QStringLiteral("awake")
+            && tabs.tabLifecycleState(sharedB) == QStringLiteral("awake"),
+        QStringLiteral("nested thaw clears isPidFreezeRequested and leaves neither sibling Frozen"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -533,6 +610,7 @@ int main(int argc, char** argv)
     testPsiTriggerFormattingAndCooldown();
     testDiscardSnapshotFilteringAndSizeCap();
     testLifecycleManagerExemptionsSweepAndPsiSelection();
+    testAsyncCgroupEventsLagAndNestedThaw();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

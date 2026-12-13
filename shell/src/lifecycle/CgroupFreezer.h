@@ -58,6 +58,9 @@ public:
     bool thawPid(pid_t pid);
     void thawAll();
     bool isPidFrozen(pid_t pid) const;
+    // Synchronous in-memory freeze state (set when "1" is written to cgroup.freeze, cleared
+    // immediately on thawPid) — avoids racing Linux's asynchronous cgroup.events flip.
+    bool isPidFreezeRequested(pid_t pid) const;
     QString scopeNameForPid(pid_t pid) const;
     QString cgroupDirForPid(pid_t pid) const;
 
