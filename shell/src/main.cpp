@@ -560,8 +560,10 @@ int main(int argc, char* argv[])
         QByteArray const html = QByteArrayLiteral(
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel Media Verify</title>"
             "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#111827;display:flex;align-items:center;justify-content:center}"
-            "video{width:640px;height:360px;background:linear-gradient(135deg,#2563eb,#9333ea);border-radius:8px}</style>"
-            "</head><body><video id=\"v\" width=\"640\" height=\"360\" muted playsinline></video>"
+            "video{width:640px;height:360px;background:linear-gradient(135deg,#2563eb,#9333ea);border-radius:8px}"
+            "#prime-banner{position:fixed;bottom:0;left:0;right:0;height:48px;background:#fff;color:#000;z-index:9999}</style>"
+            "</head><body><div id=\"player-wrap\"><video id=\"v\" width=\"640\" height=\"360\" muted playsinline></video></div>"
+            "<div id=\"prime-banner\">Join Prime to get FREE delivery</div>"
             "<script>"
             "if (navigator.mediaSession && typeof MediaMetadata === 'function') {"
             "  try { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Ravel Live Video', artist: 'Ravel Media Probe' }); } catch (_) {}"
@@ -1962,6 +1964,69 @@ int main(int argc, char* argv[])
                             pipCornerCheckRan = true;
                         }
                         Q_UNUSED(pipCornerCheckRan);
+
+                        // RAV-30 regression check: simulate YouTube player JS mutating inline style on <video>
+                        // (top: 56px, height: 180px) while PiP is active and verify MutationObserver + CSS keep
+                        // <video> filling the full PiP viewport AND keep bottom banners visibility: hidden!
+                        {
+                            webView->runJavaScript(QStringLiteral(
+                                "(() => { const v = document.getElementById('v'); if (v) { "
+                                "v.style.top = '56px'; v.style.left = '20px'; v.style.width = '240px'; v.style.height = '180px'; v.style.transform = 'translateY(32px)'; "
+                                "} })();"));
+                            bool pipStyleProbeDone = false;
+                            QString pipStyleProbeJson;
+                            QElapsedTimer mutateWait;
+                            mutateWait.start();
+                            while (mutateWait.elapsed() < 80) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            }
+                            webView->evaluateJavaScript(
+                                QStringLiteral(
+                                    "(() => {"
+                                    "const v = document.getElementById('v');"
+                                    "const b = document.getElementById('prime-banner');"
+                                    "const r = v ? v.getBoundingClientRect() : {top:-1,left:-1,width:0,height:0};"
+                                    "return JSON.stringify({"
+                                    "top: r.top, left: r.left, width: r.width, height: r.height,"
+                                    "innerW: window.innerWidth, innerH: window.innerHeight,"
+                                    "bannerVis: b ? getComputedStyle(b).visibility : 'missing',"
+                                    "pipActive: document.documentElement.classList.contains('__ravel_pip_active')"
+                                    "});"
+                                    "})()"),
+                                [&](QString const& res) {
+                                    pipStyleProbeJson = res;
+                                    pipStyleProbeDone = true;
+                                });
+                            QElapsedTimer probeWait;
+                            probeWait.start();
+                            while (!pipStyleProbeDone && probeWait.elapsed() < 2000) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            }
+                            QJsonObject const probeObj = QJsonDocument::fromJson(pipStyleProbeJson.toUtf8()).object();
+                            double const vTop = probeObj.value(QStringLiteral("top")).toDouble(-999.0);
+                            double const vLeft = probeObj.value(QStringLiteral("left")).toDouble(-999.0);
+                            double const vW = probeObj.value(QStringLiteral("width")).toDouble(0.0);
+                            double const vH = probeObj.value(QStringLiteral("height")).toDouble(0.0);
+                            double const inW = probeObj.value(QStringLiteral("innerW")).toDouble(0.0);
+                            double const inH = probeObj.value(QStringLiteral("innerH")).toDouble(0.0);
+                            QString const bannerVis = probeObj.value(QStringLiteral("bannerVis")).toString();
+                            bool const pipCssHeld = pipStyleProbeDone
+                                && probeObj.value(QStringLiteral("pipActive")).toBool(false)
+                                && inW > 100.0 && inH > 60.0
+                                && std::abs(vTop) <= 1.5 && std::abs(vLeft) <= 1.5
+                                && std::abs(vW - inW) <= 1.5 && std::abs(vH - inH) <= 1.5
+                                && bannerVis == QStringLiteral("hidden");
+                            if (!pipCssHeld) {
+                                completed = true;
+                                renderTimeout.stop();
+                                std::cerr << "ravel-shell: verify-media-mpris FAILED (RAV-30 PiP CSS mutation guard failed; raw="
+                                          << pipStyleProbeJson.toStdString() << ")\n";
+                                QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                                return;
+                            }
+                        }
 
                         tabMgr->activateTab(videoTabId);
                         tabMgr->closeTab(secondTabId);

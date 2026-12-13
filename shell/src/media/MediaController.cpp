@@ -200,6 +200,11 @@ QString build_pip_css_script(bool enable)
         return QStringLiteral(R"RAVEL_JS(
 (() => {
     try {
+        if (typeof window.__ravelPipCleanup === 'function') {
+            try { window.__ravelPipCleanup(); } catch (_) {}
+            window.__ravelPipCleanup = null;
+        }
+        document.documentElement.classList.remove('__ravel_pip_active');
         const style = document.getElementById('__ravel_pip_style');
         if (style) style.remove();
         document.querySelectorAll('[data-ravel-pip-video]').forEach(el => el.removeAttribute('data-ravel-pip-video'));
@@ -212,24 +217,32 @@ QString build_pip_css_script(bool enable)
     return QStringLiteral(R"RAVEL_JS(
 (() => {
     try {
+        if (typeof window.__ravelPipCleanup === 'function') {
+            try { window.__ravelPipCleanup(); } catch (_) {}
+            window.__ravelPipCleanup = null;
+        }
         const videos = Array.from(document.querySelectorAll('video'));
         let best = null;
         let bestScore = -1;
         for (const v of videos) {
             const playing = !v.paused && !v.ended;
-            const area = (v.videoWidth || 0) * (v.videoHeight || 0);
+            const r = v.getBoundingClientRect ? v.getBoundingClientRect() : { width: 0, height: 0 };
+            const area = ((v.videoWidth || 0) * (v.videoHeight || 0)) || Math.max(0, r.width * r.height);
             const score = (playing ? 1000000 : 0) + area + Number(v.readyState || 0) * 100;
             if (score > bestScore) { bestScore = score; best = v; }
         }
         if (!best) return;
+
         document.querySelectorAll('[data-ravel-pip-video]').forEach(el => el.removeAttribute('data-ravel-pip-video'));
         document.querySelectorAll('[data-ravel-pip-ancestor]').forEach(el => el.removeAttribute('data-ravel-pip-ancestor'));
         best.setAttribute('data-ravel-pip-video', '1');
         let cur = best.parentElement;
-        while (cur && cur !== document.documentElement) {
+        while (cur && cur !== document.body && cur !== document.documentElement) {
             cur.setAttribute('data-ravel-pip-ancestor', '1');
             cur = cur.parentElement;
         }
+        document.documentElement.classList.add('__ravel_pip_active');
+
         let style = document.getElementById('__ravel_pip_style');
         if (!style) {
             style = document.createElement('style');
@@ -237,35 +250,111 @@ QString build_pip_css_script(bool enable)
             (document.head || document.documentElement).appendChild(style);
         }
         style.textContent = `
-            html, body {
+            html.__ravel_pip_active,
+            html.__ravel_pip_active body {
                 overflow: hidden !important;
                 background: #000 !important;
+                margin: 0 !important;
+                padding: 0 !important;
             }
-            [data-ravel-pip-ancestor="1"] {
+            html.__ravel_pip_active body * {
+                visibility: hidden !important;
+            }
+            html.__ravel_pip_active [data-ravel-pip-ancestor="1"] {
+                visibility: visible !important;
+                opacity: 1 !important;
                 transform: none !important;
                 filter: none !important;
                 clip-path: none !important;
+                contain: none !important;
                 overflow: visible !important;
                 z-index: 2147483646 !important;
             }
-            video[data-ravel-pip-video="1"] {
+            html.__ravel_pip_active [data-ravel-pip-ancestor="1"]::before,
+            html.__ravel_pip_active [data-ravel-pip-ancestor="1"]::after {
+                visibility: hidden !important;
+            }
+            html.__ravel_pip_active video[data-ravel-pip-video="1"] {
+                visibility: visible !important;
+                opacity: 1 !important;
                 position: fixed !important;
                 inset: 0 !important;
                 top: 0 !important;
                 left: 0 !important;
-                width: calc(100vw + 2px) !important;
-                height: calc(100vh + 2px) !important;
-                max-width: none !important;
-                max-height: none !important;
+                right: 0 !important;
+                bottom: 0 !important;
+                width: 100vw !important;
+                height: 100vh !important;
+                max-width: 100vw !important;
+                max-height: 100vh !important;
+                min-width: 100vw !important;
+                min-height: 100vh !important;
                 margin: 0 !important;
                 padding: 0 !important;
+                transform: none !important;
                 object-fit: contain !important;
                 background: #000 !important;
                 z-index: 2147483647 !important;
-                visibility: visible !important;
-                opacity: 1 !important;
             }
         `;
+
+        const hadInlineStyle = best.hasAttribute('style');
+        const savedInlineStyle = hadInlineStyle ? best.getAttribute('style') : null;
+        let observer = null;
+
+        const enforceInline = () => {
+            if (observer) observer.disconnect();
+            try {
+                best.style.setProperty('visibility', 'visible', 'important');
+                best.style.setProperty('opacity', '1', 'important');
+                best.style.setProperty('position', 'fixed', 'important');
+                best.style.setProperty('inset', '0', 'important');
+                best.style.setProperty('top', '0', 'important');
+                best.style.setProperty('left', '0', 'important');
+                best.style.setProperty('right', '0', 'important');
+                best.style.setProperty('bottom', '0', 'important');
+                best.style.setProperty('width', '100vw', 'important');
+                best.style.setProperty('height', '100vh', 'important');
+                best.style.setProperty('max-width', '100vw', 'important');
+                best.style.setProperty('max-height', '100vh', 'important');
+                best.style.setProperty('min-width', '100vw', 'important');
+                best.style.setProperty('min-height', '100vh', 'important');
+                best.style.setProperty('margin', '0', 'important');
+                best.style.setProperty('padding', '0', 'important');
+                best.style.setProperty('transform', 'none', 'important');
+                best.style.setProperty('object-fit', 'contain', 'important');
+                best.style.setProperty('background', '#000', 'important');
+                best.style.setProperty('z-index', '2147483647', 'important');
+            } finally {
+                if (observer) observer.observe(best, { attributes: true, attributeFilter: ['style'] });
+            }
+        };
+
+        if (typeof MutationObserver === 'function') {
+            observer = new MutationObserver(() => {
+                enforceInline();
+            });
+        }
+        enforceInline();
+
+        const onResize = () => enforceInline();
+        window.addEventListener('resize', onResize, true);
+
+        window.__ravelPipCleanup = () => {
+            try {
+                if (observer) {
+                    observer.disconnect();
+                    observer = null;
+                }
+            } catch (_) {}
+            try { window.removeEventListener('resize', onResize, true); } catch (_) {}
+            try {
+                if (hadInlineStyle && savedInlineStyle !== null)
+                    best.setAttribute('style', savedInlineStyle);
+                else
+                    best.removeAttribute('style');
+            } catch (_) {}
+        };
     } catch (_) {}
 })();
 )RAVEL_JS");
