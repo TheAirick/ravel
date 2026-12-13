@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -56,6 +57,244 @@ pub fn normalize_fallback_domain_pattern(raw: &str) -> Result<String, ConfigErro
         )));
     }
     Ok(lowered)
+}
+
+/// Validates and normalizes a per-Space automation table key (`[automation.spaces.<key>]`).
+///
+/// Accepts lowercase ASCII `[a-z0-9_-]` (1..=64 characters), rejecting empty strings,
+/// whitespace, dots, quotes, slashes, and control characters.
+pub fn normalize_space_automation_key(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation space key '{raw}' (expected 1..=64 ASCII [a-z0-9_-] characters)"
+        )));
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if !lowered
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation space key '{raw}' (expected ASCII [a-z0-9_-])"
+        )));
+    }
+    Ok(lowered)
+}
+
+/// Normalizes a Space display name (such as `"My Work"`) into a `[a-z0-9_-]` lookup slug.
+#[must_use]
+pub fn slugify_space_name(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().chars() {
+        let lower = ch.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() || lower == '_' {
+            out.push(lower);
+            prev_dash = false;
+        } else if (lower == '-' || lower.is_ascii_whitespace()) && !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 64 {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+fn is_bare_common_public_suffix(host: &str) -> bool {
+    matches!(
+        host,
+        "co.uk"
+            | "org.uk"
+            | "gov.uk"
+            | "ac.uk"
+            | "me.uk"
+            | "net.uk"
+            | "com.au"
+            | "net.au"
+            | "org.au"
+            | "gov.au"
+            | "edu.au"
+            | "co.nz"
+            | "co.jp"
+            | "ne.jp"
+            | "or.jp"
+            | "go.jp"
+            | "ac.jp"
+            | "com.br"
+            | "org.br"
+            | "gov.br"
+            | "net.br"
+            | "co.in"
+            | "org.in"
+            | "gov.in"
+            | "com.cn"
+            | "org.cn"
+            | "gov.cn"
+            | "com.mx"
+            | "com.sg"
+            | "com.hk"
+            | "com.tw"
+            | "co.kr"
+            | "co.za"
+            | "com.tr"
+            | "com.ar"
+            | "com.pl"
+    )
+}
+
+/// Validates and lowercases an automation `allowed_domains` entry (`"netflix.com"`, `"youtube.com"`,
+/// `"localhost"`, or `"127.0.0.1"`).
+///
+/// Strictly rejects wildcards (`*`), schemes, userinfo (`@`), ports (`:`), paths/queries,
+/// bare TLDs, and malformed labels.
+pub fn normalize_automation_domain(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return Err(ConfigError::Validation(
+            "automation allowed_domains entries must be non-empty valid domains".to_owned(),
+        ));
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    if lowered == "localhost" || lowered == "127.0.0.1" {
+        return Ok(lowered);
+    }
+    if lowered.contains('*')
+        || lowered.contains(':')
+        || lowered.contains('/')
+        || lowered.contains('@')
+        || lowered.contains('?')
+        || lowered.contains('#')
+        || lowered.starts_with('.')
+        || lowered.ends_with('.')
+        || lowered.contains("..")
+        || !lowered
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation allowed_domains entry '{raw}' (expected domain like 'netflix.com', 'localhost', or '127.0.0.1')"
+        )));
+    }
+    let labels: Vec<&str> = lowered.split('.').collect();
+    if labels.len() < 2 {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation allowed_domains entry '{raw}' (bare TLD or single-label host is not allowed)"
+        )));
+    }
+    for label in &labels {
+        if label.is_empty() || label.len() > 63 || label.starts_with('-') || label.ends_with('-') {
+            return Err(ConfigError::Validation(format!(
+                "invalid automation allowed_domains entry '{raw}'"
+            )));
+        }
+    }
+    let tld = labels[labels.len() - 1];
+    if tld.len() < 2 || !tld.bytes().all(|b| b.is_ascii_lowercase()) {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation allowed_domains entry '{raw}' (invalid top-level domain)"
+        )));
+    }
+    if is_bare_common_public_suffix(&lowered) {
+        return Err(ConfigError::Validation(format!(
+            "invalid automation allowed_domains entry '{raw}' (bare public suffix is not allowed)"
+        )));
+    }
+    Ok(lowered)
+}
+
+/// Validates that `raw` is a strict `http://` or `https://` URL without userinfo or control chars.
+/// Returns `(normalized_url, lowercase_host)`.
+pub fn validate_auth_http_url(raw: &str) -> Result<(String, String), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("URL must not be empty".to_owned());
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) || trimmed.chars().any(char::is_whitespace) {
+        return Err("URL must not contain control characters or whitespace".to_owned());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let scheme_len = if lower.starts_with("https://") {
+        8
+    } else if lower.starts_with("http://") {
+        7
+    } else {
+        return Err("signed-in reads require an http:// or https:// URL".to_owned());
+    };
+    let rest = &trimmed[scheme_len..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err("URL is missing a host".to_owned());
+    }
+    if authority.contains('@') {
+        return Err("URL must not contain userinfo".to_owned());
+    }
+    let host_raw = if authority.starts_with('[') {
+        return Err("IPv6 bracket hosts are not supported in allowlist matching".to_owned());
+    } else if let Some((h, port)) = authority.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("URL contains an invalid port".to_owned());
+        }
+        h
+    } else {
+        authority
+    };
+    let mut host = host_raw.to_ascii_lowercase();
+    while host.ends_with('.') {
+        host.pop();
+    }
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return Err("URL contains an invalid host".to_owned());
+    }
+    Ok((trimmed.to_owned(), host))
+}
+
+/// Fail-closed host check against a Space's normalized `allowed_domains` list.
+///
+/// Empty allowlist ALWAYS returns `false`. `localhost` and `127.0.0.1` require exact match;
+/// all other domains match the exact host or a strict `.domain` label-boundary subdomain.
+#[must_use]
+pub fn host_matches_automation_allowlist(host: &str, allowed_domains: &[String]) -> bool {
+    if allowed_domains.is_empty() {
+        return false;
+    }
+    let mut clean_host = host.trim().to_ascii_lowercase();
+    while clean_host.ends_with('.') {
+        clean_host.pop();
+    }
+    if clean_host.is_empty() {
+        return false;
+    }
+    for pattern in allowed_domains {
+        let Ok(clean_pattern) = normalize_automation_domain(pattern) else {
+            continue;
+        };
+        if clean_pattern == "localhost" || clean_pattern == "127.0.0.1" {
+            if clean_host == clean_pattern {
+                return true;
+            }
+            continue;
+        }
+        if clean_host == clean_pattern
+            || (clean_host.len() > clean_pattern.len()
+                && clean_host.ends_with(&clean_pattern)
+                && clean_host.as_bytes()[clean_host.len() - clean_pattern.len() - 1] == b'.')
+        {
+            return true;
+        }
+    }
+    false
 }
 
 impl RavelConfig {
@@ -189,6 +428,17 @@ impl RavelConfig {
         for pattern in &self.fallback.domains {
             let _ = normalize_fallback_domain_pattern(pattern)?;
         }
+        for (space_key, policy) in &self.automation.spaces {
+            let normalized_key = normalize_space_automation_key(space_key)?;
+            if normalized_key != *space_key {
+                return Err(ConfigError::Validation(format!(
+                    "automation space key '{space_key}' must be lowercase ASCII [a-z0-9_-]"
+                )));
+            }
+            for domain in &policy.allowed_domains {
+                let _ = normalize_automation_domain(domain)?;
+            }
+        }
         Ok(())
     }
 
@@ -211,6 +461,16 @@ impl RavelConfig {
             }
         }
         self.fallback.domains = normalized;
+        for policy in self.automation.spaces.values_mut() {
+            let mut normalized_domains = Vec::with_capacity(policy.allowed_domains.len());
+            for raw in &policy.allowed_domains {
+                let clean = normalize_automation_domain(raw)?;
+                if !normalized_domains.contains(&clean) {
+                    normalized_domains.push(clean);
+                }
+            }
+            policy.allowed_domains = normalized_domains;
+        }
         Ok(())
     }
 
@@ -218,6 +478,45 @@ impl RavelConfig {
     #[must_use]
     pub fn is_agent_auth_effective(&self) -> bool {
         self.automation.enabled && self.automation.allow_agent_auth
+    }
+
+    /// Resolves the effective automation policy for a Space ID or display name.
+    #[must_use]
+    pub fn effective_space_automation(&self, space_id_or_name: &str) -> EffectiveSpaceAutomation {
+        let exact_key = normalize_space_automation_key(space_id_or_name).ok();
+        let slug_key = slugify_space_name(space_id_or_name);
+        let policy = exact_key
+            .as_deref()
+            .and_then(|k| self.automation.spaces.get(k))
+            .or_else(|| {
+                if slug_key.is_empty() {
+                    None
+                } else {
+                    self.automation.spaces.get(&slug_key)
+                }
+            });
+
+        match policy {
+            Some(space_cfg) => {
+                let trust = space_cfg.trust.unwrap_or(self.automation.default_trust);
+                EffectiveSpaceAutomation {
+                    trust,
+                    allow_agent_auth: self.automation.enabled
+                        && trust != AutomationTrust::Off
+                        && space_cfg.allow_agent_auth,
+                    configured_allow_agent_auth: space_cfg.allow_agent_auth,
+                    allowed_domains: space_cfg.allowed_domains.clone(),
+                    has_explicit_policy: true,
+                }
+            }
+            None => EffectiveSpaceAutomation {
+                trust: self.automation.default_trust,
+                allow_agent_auth: false,
+                configured_allow_agent_auth: false,
+                allowed_domains: Vec::new(),
+                has_explicit_policy: false,
+            },
+        }
     }
 }
 
@@ -754,6 +1053,30 @@ pub struct AutomationConfig {
     pub enabled: bool,
     pub default_trust: AutomationTrust,
     pub allow_agent_auth: bool,
+    #[serde(default)]
+    pub spaces: BTreeMap<String, SpaceAutomationConfig>,
+}
+
+/// Per-Space automation access policy (`[automation.spaces.<space_id>]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SpaceAutomationConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust: Option<AutomationTrust>,
+    #[serde(default)]
+    pub allow_agent_auth: bool,
+    #[serde(default)]
+    pub allowed_domains: Vec<String>,
+}
+
+/// Resolved effective automation policy for a Space after applying global defaults and kill switch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveSpaceAutomation {
+    pub trust: AutomationTrust,
+    pub allow_agent_auth: bool,
+    pub configured_allow_agent_auth: bool,
+    pub allowed_domains: Vec<String>,
+    pub has_explicit_policy: bool,
 }
 
 /// Per-workspace automation trust tier.
@@ -764,6 +1087,17 @@ pub enum AutomationTrust {
     Off,
     ReadOnly,
     FullControl,
+}
+
+impl AutomationTrust {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::ReadOnly => "read-only",
+            Self::FullControl => "full-control",
+        }
+    }
 }
 
 /// Indicates whether configuration came from disk or built-in defaults.
@@ -1367,6 +1701,23 @@ mod tests {
             vec!["netflix.com".to_owned(), "*.spotify.com".to_owned()]
         );
         assert!(!cfg.automation.enabled);
+        let auto_space = cfg
+            .automation
+            .spaces
+            .get("automation")
+            .expect("golden fixture must contain [automation.spaces.automation]");
+        assert_eq!(auto_space.trust, Some(AutomationTrust::ReadOnly));
+        assert!(auto_space.allow_agent_auth);
+        assert_eq!(
+            auto_space.allowed_domains,
+            vec!["netflix.com".to_owned(), "youtube.com".to_owned()]
+        );
+        let effective = cfg.effective_space_automation("Automation");
+        assert_eq!(effective.trust, AutomationTrust::ReadOnly);
+        assert!(
+            !effective.allow_agent_auth,
+            "global kill switch must block effective auth even when space allows it"
+        );
     }
 
     #[test]
@@ -1575,6 +1926,151 @@ mod tests {
             (
                 "uppercase credentials provider",
                 "[credentials]\nprovider = \"1Password\"\n",
+            ),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str(toml_str).is_err(),
+                "must reject {label} strictly"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_and_validates_rav37_per_space_automation_strictly() {
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = true
+            default_trust = "off"
+
+            [automation.spaces.automation]
+            trust = "read-only"
+            allow_agent_auth = true
+            allowed_domains = ["Netflix.com", "youtube.com", "netflix.com", "localhost", "127.0.0.1"]
+
+            [automation.spaces.work]
+            allow_agent_auth = true
+            allowed_domains = ["github.com"]
+            "#,
+        )
+        .expect("parse valid per-Space automation config");
+
+        let auto_eff = cfg.effective_space_automation("Automation");
+        assert_eq!(auto_eff.trust, AutomationTrust::ReadOnly);
+        assert!(auto_eff.allow_agent_auth);
+        assert_eq!(
+            auto_eff.allowed_domains,
+            vec![
+                "netflix.com".to_owned(),
+                "youtube.com".to_owned(),
+                "localhost".to_owned(),
+                "127.0.0.1".to_owned(),
+            ]
+        );
+
+        // Space inheriting default_trust = "off" must NOT allow effective agent auth!
+        let work_eff = cfg.effective_space_automation("work");
+        assert_eq!(work_eff.trust, AutomationTrust::Off);
+        assert!(!work_eff.allow_agent_auth);
+
+        // Domain allowlist matching is fail-closed with strict label boundaries.
+        assert!(host_matches_automation_allowlist(
+            "netflix.com",
+            &auto_eff.allowed_domains
+        ));
+        assert!(host_matches_automation_allowlist(
+            "www.netflix.com",
+            &auto_eff.allowed_domains
+        ));
+        assert!(host_matches_automation_allowlist(
+            "m.youtube.com",
+            &auto_eff.allowed_domains
+        ));
+        assert!(host_matches_automation_allowlist(
+            "localhost",
+            &auto_eff.allowed_domains
+        ));
+        assert!(host_matches_automation_allowlist(
+            "127.0.0.1",
+            &auto_eff.allowed_domains
+        ));
+        assert!(!host_matches_automation_allowlist(
+            "evilnetflix.com",
+            &auto_eff.allowed_domains
+        ));
+        assert!(!host_matches_automation_allowlist(
+            "evil.localhost",
+            &auto_eff.allowed_domains
+        ));
+        assert!(!host_matches_automation_allowlist(
+            "evil.127.0.0.1",
+            &auto_eff.allowed_domains
+        ));
+        assert!(!host_matches_automation_allowlist("netflix.com", &[]));
+
+        // Strict URL validation rejects userinfo and non-http schemes.
+        assert_eq!(
+            validate_auth_http_url("https://www.netflix.com/browse").unwrap(),
+            (
+                "https://www.netflix.com/browse".to_owned(),
+                "www.netflix.com".to_owned()
+            )
+        );
+        for bad_url in [
+            "file:///etc/passwd",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+            "https://user:pass@netflix.com/browse",
+            "https://netflix.com@evil.com/",
+            "ftp://netflix.com/",
+            "",
+        ] {
+            assert!(
+                validate_auth_http_url(bad_url).is_err(),
+                "must reject invalid auth URL '{bad_url}'"
+            );
+        }
+
+        for (label, toml_str) in [
+            (
+                "wildcard domain",
+                "[automation.spaces.auto]\nallowed_domains = [\"*.netflix.com\"]\n",
+            ),
+            (
+                "scheme in domain",
+                "[automation.spaces.auto]\nallowed_domains = [\"https://netflix.com\"]\n",
+            ),
+            (
+                "port in domain",
+                "[automation.spaces.auto]\nallowed_domains = [\"netflix.com:443\"]\n",
+            ),
+            (
+                "userinfo in domain",
+                "[automation.spaces.auto]\nallowed_domains = [\"user@netflix.com\"]\n",
+            ),
+            (
+                "bare TLD",
+                "[automation.spaces.auto]\nallowed_domains = [\"com\"]\n",
+            ),
+            (
+                "bare public suffix",
+                "[automation.spaces.auto]\nallowed_domains = [\"co.uk\"]\n",
+            ),
+            (
+                "empty domain",
+                "[automation.spaces.auto]\nallowed_domains = [\"\"]\n",
+            ),
+            (
+                "uppercase space key",
+                "[automation.spaces.Auto]\ntrust = \"read-only\"\n",
+            ),
+            (
+                "unknown field in space",
+                "[automation.spaces.auto]\neval = true\n",
+            ),
+            (
+                "invalid trust",
+                "[automation.spaces.auto]\ntrust = \"admin\"\n",
             ),
         ] {
             assert!(

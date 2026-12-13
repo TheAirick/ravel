@@ -106,6 +106,12 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString workspacePrevKey READ workspacePrevKey NOTIFY configChanged)
     Q_PROPERTY(QString workspaceNextKey READ workspaceNextKey NOTIFY configChanged)
 
+    // Opt-in local automation & per-Space access policy (RAV-37)
+    Q_PROPERTY(bool automationEnabled READ automationEnabled WRITE setAutomationEnabled NOTIFY configChanged)
+    Q_PROPERTY(QString automationDefaultTrust READ automationDefaultTrust WRITE setAutomationDefaultTrust NOTIFY configChanged)
+    Q_PROPERTY(bool automationAllowAgentAuth READ automationAllowAgentAuth NOTIFY configChanged)
+    Q_PROPERTY(int automationRevision READ automationRevision NOTIFY configChanged)
+
     // Persistence & theme-file transparency properties (RAV-33)
     Q_PROPERTY(QString configFilePath READ configFilePath NOTIFY persistenceStateChanged)
     Q_PROPERTY(QString configFileDisplayPath READ configFileDisplayPath NOTIFY persistenceStateChanged)
@@ -133,6 +139,18 @@ public:
     static QString defaultConfigPath();
     static QString defaultThemePath();
     static QString normalizeFallbackDomainPattern(QString const& raw, bool* ok = nullptr);
+    static QString normalizeSpaceAutomationKey(QString const& raw, bool* ok = nullptr);
+    static QString slugifySpaceName(QString const& raw);
+    static QString normalizeAutomationDomainPattern(QString const& raw, bool* ok = nullptr);
+    static bool isValidAutomationTrust(QString const& trust);
+
+    struct SpaceAutomationPolicy {
+        std::optional<QString> trust; // "off" | "read-only" | "full-control"
+        bool allowAgentAuth { false };
+        QStringList allowedDomains;
+
+        bool operator==(SpaceAutomationPolicy const& other) const = default;
+    };
 
     // Loads configuration from explicit files (or safe defaults if files do not exist).
     void loadFromPaths(QString const& configPath, QString const& themePath, bool watchFiles = false);
@@ -298,6 +316,26 @@ public:
     QString workspacePrevKey() const { return m_state.workspacePrevKey; }
     QString workspaceNextKey() const { return m_state.workspaceNextKey; }
 
+    bool automationEnabled() const { return m_state.automationEnabled; }
+    Q_INVOKABLE void setAutomationEnabled(bool enabled);
+    QString automationDefaultTrust() const { return m_state.automationDefaultTrust; }
+    Q_INVOKABLE void setAutomationDefaultTrust(QString const& trust);
+    bool automationAllowAgentAuth() const { return m_state.automationAllowAgentAuth; }
+    int automationRevision() const { return m_automationRevision; }
+    Q_INVOKABLE QString normalizeAutomationDomain(QString const& raw) const;
+    Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
+    Q_INVOKABLE bool spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName = QString()) const;
+    Q_INVOKABLE QStringList spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName = QString()) const;
+    Q_INVOKABLE bool spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, QString const& spaceName = QString()) const;
+    Q_INVOKABLE void setSpaceAutomationTrust(QString const& spaceKey, QString const& trust);
+    Q_INVOKABLE void setSpaceAutomationAllowAuth(QString const& spaceKey, bool allow);
+    Q_INVOKABLE bool addSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
+    Q_INVOKABLE bool removeSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
+    Q_INVOKABLE void setSpaceAutomationAllowedDomains(QString const& spaceKey, QStringList const& domains);
+    Q_INVOKABLE void configureAutomationSpaceDefaults(QString const& spaceKey);
+    QStringList configuredAutomationSpaceKeys() const;
+    std::optional<SpaceAutomationPolicy> rawSpaceAutomationPolicy(QString const& spaceKey, QString const& spaceName = QString()) const;
+
     QString configFilePath() const { return m_configPath; }
     QString configFileDisplayPath() const;
     QString saveState() const { return m_saveState; }
@@ -435,6 +473,11 @@ private:
         QString toggleSidebarKey { QStringLiteral("Ctrl+Shift+S") };
         QString workspacePrevKey { QStringLiteral("Ctrl+Alt+Left") };
         QString workspaceNextKey { QStringLiteral("Ctrl+Alt+Right") };
+
+        bool automationEnabled { false };
+        QString automationDefaultTrust { QStringLiteral("off") };
+        bool automationAllowAgentAuth { false };
+        QMap<QString, SpaceAutomationPolicy> automationSpaces;
     };
 
     enum class TargetProbeStatus {
@@ -514,6 +557,7 @@ private:
     QColor m_osAccent;
     QColor m_resolvedOsAccent { QStringLiteral("#7AA2F7") };
     QString m_topDetectedPaletteLauncher;
+    int m_automationRevision { 0 };
 
     ConfigState m_state;
 };

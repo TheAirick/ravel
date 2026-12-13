@@ -269,6 +269,10 @@ void testGoldenFixtureParity()
     cfg.setFallbackBrowser(QStringLiteral("ardia-nightly.desktop"));
     cfg.setFallbackDomainEnabled(QStringLiteral("netflix.com"), true);
     cfg.setFallbackDomainEnabled(QStringLiteral("*.spotify.com"), true);
+    cfg.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("read-only"));
+    cfg.setSpaceAutomationAllowAuth(QStringLiteral("automation"), true);
+    cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("netflix.com"));
+    cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("youtube.com"));
     cfg.flushPendingWrites();
 
     QString const written = QString::fromUtf8(readRawFile(cfgPath));
@@ -315,6 +319,14 @@ void testGoldenFixtureParity()
     expect(parsed.credentialsProvider() == QStringLiteral("1password"), QStringLiteral("golden credentialsProvider"));
     expect(!parsed.credentialsInlinePopup(), QStringLiteral("golden credentialsInlinePopup"));
     expect(!parsed.credentialsFillTotp(), QStringLiteral("golden credentialsFillTotp"));
+    expect(!parsed.automationEnabled(), QStringLiteral("golden automationEnabled remains false by default"));
+    expect(parsed.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only"), QStringLiteral("golden space automation trust"));
+    expect(parsed.spaceAutomationAllowAuth(QStringLiteral("automation")), QStringLiteral("golden space allow_agent_auth"));
+    expect(!parsed.spaceAutomationEffectiveAuthAllowed(QStringLiteral("automation")),
+        QStringLiteral("golden effective auth stays false while global automation.enabled is false"));
+    expect(parsed.spaceAutomationAllowedDomains(QStringLiteral("automation"))
+            == QStringList { QStringLiteral("netflix.com"), QStringLiteral("youtube.com") },
+        QStringLiteral("golden space allowed_domains"));
 
     // Verify derived effectivePaletteProvider & builtinPaletteActive rules.
     RavelConfig derived(false);

@@ -433,6 +433,178 @@ QString RavelConfig::normalizeFallbackDomain(QString const& raw) const
     return ok ? normalized : QString();
 }
 
+bool RavelConfig::isValidAutomationTrust(QString const& trust)
+{
+    return trust == QStringLiteral("off")
+        || trust == QStringLiteral("read-only")
+        || trust == QStringLiteral("full-control");
+}
+
+QString RavelConfig::normalizeSpaceAutomationKey(QString const& raw, bool* ok)
+{
+    auto fail = [&]() -> QString {
+        if (ok)
+            *ok = false;
+        return {};
+    };
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 64)
+        return fail();
+    QString const lowered = trimmed.toLower();
+    for (QChar const ch : lowered) {
+        ushort const u = ch.unicode();
+        bool const valid = (u >= 'a' && u <= 'z')
+            || (u >= '0' && u <= '9')
+            || u == '-'
+            || u == '_';
+        if (!valid)
+            return fail();
+    }
+    if (ok)
+        *ok = true;
+    return lowered;
+}
+
+QString RavelConfig::slugifySpaceName(QString const& raw)
+{
+    QString out;
+    bool prevDash = false;
+    for (QChar const ch : raw.trimmed()) {
+        QChar const lower = ch.toLower();
+        ushort const u = lower.unicode();
+        if ((u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '_') {
+            out.append(lower);
+            prevDash = false;
+        } else if ((u == '-' || lower.isSpace()) && !out.isEmpty() && !prevDash) {
+            out.append(QLatin1Char('-'));
+            prevDash = true;
+        }
+        if (out.size() >= 64)
+            break;
+    }
+    while (out.endsWith(QLatin1Char('-')))
+        out.chop(1);
+    return out;
+}
+
+namespace {
+
+bool is_bare_common_public_suffix(QString const& host)
+{
+    static const QSet<QString> kPublicSuffixes = {
+        QStringLiteral("co.uk"),
+        QStringLiteral("org.uk"),
+        QStringLiteral("gov.uk"),
+        QStringLiteral("ac.uk"),
+        QStringLiteral("me.uk"),
+        QStringLiteral("net.uk"),
+        QStringLiteral("com.au"),
+        QStringLiteral("net.au"),
+        QStringLiteral("org.au"),
+        QStringLiteral("gov.au"),
+        QStringLiteral("edu.au"),
+        QStringLiteral("co.nz"),
+        QStringLiteral("co.jp"),
+        QStringLiteral("ne.jp"),
+        QStringLiteral("or.jp"),
+        QStringLiteral("go.jp"),
+        QStringLiteral("ac.jp"),
+        QStringLiteral("com.br"),
+        QStringLiteral("org.br"),
+        QStringLiteral("gov.br"),
+        QStringLiteral("net.br"),
+        QStringLiteral("co.in"),
+        QStringLiteral("org.in"),
+        QStringLiteral("gov.in"),
+        QStringLiteral("com.cn"),
+        QStringLiteral("org.cn"),
+        QStringLiteral("gov.cn"),
+        QStringLiteral("com.mx"),
+        QStringLiteral("com.sg"),
+        QStringLiteral("com.hk"),
+        QStringLiteral("com.tw"),
+        QStringLiteral("co.kr"),
+        QStringLiteral("co.za"),
+        QStringLiteral("com.tr"),
+        QStringLiteral("com.ar"),
+        QStringLiteral("com.pl"),
+    };
+    return kPublicSuffixes.contains(host);
+}
+
+}
+
+QString RavelConfig::normalizeAutomationDomainPattern(QString const& raw, bool* ok)
+{
+    auto fail = [&]() -> QString {
+        if (ok)
+            *ok = false;
+        return {};
+    };
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 253)
+        return fail();
+
+    QString const lowered = trimmed.toLower();
+    if (lowered == QStringLiteral("localhost") || lowered == QStringLiteral("127.0.0.1")) {
+        if (ok)
+            *ok = true;
+        return lowered;
+    }
+
+    if (lowered.startsWith(QLatin1Char('.'))
+        || lowered.endsWith(QLatin1Char('.'))
+        || lowered.contains(QStringLiteral(".."))) {
+        return fail();
+    }
+
+    for (QChar const ch : lowered) {
+        ushort const u = ch.unicode();
+        bool const valid = (u >= 'a' && u <= 'z')
+            || (u >= '0' && u <= '9')
+            || u == '-'
+            || u == '.';
+        if (!valid)
+            return fail();
+    }
+
+    QStringList const labels = lowered.split(QLatin1Char('.'));
+    if (labels.size() < 2)
+        return fail();
+
+    for (QString const& label : labels) {
+        if (label.isEmpty()
+            || label.size() > 63
+            || label.startsWith(QLatin1Char('-'))
+            || label.endsWith(QLatin1Char('-'))) {
+            return fail();
+        }
+    }
+
+    QString const& tld = labels.last();
+    if (tld.size() < 2)
+        return fail();
+    for (QChar const ch : tld) {
+        ushort const u = ch.unicode();
+        if (u < 'a' || u > 'z')
+            return fail();
+    }
+
+    if (is_bare_common_public_suffix(lowered))
+        return fail();
+
+    if (ok)
+        *ok = true;
+    return lowered;
+}
+
+QString RavelConfig::normalizeAutomationDomain(QString const& raw) const
+{
+    bool ok = false;
+    QString const normalized = normalizeAutomationDomainPattern(raw, &ok);
+    return ok ? normalized : QString();
+}
+
 int RavelConfig::defaultSidebarWidthForDensityValue(QString const& density)
 {
     if (density == QStringLiteral("compact"))
@@ -751,6 +923,7 @@ bool RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& 
     }
     recomputeDerivedState(candidate);
     m_state = candidate;
+    ++m_automationRevision;
     refreshPersistenceStateFromDisk();
 
     emit configChanged();
@@ -948,6 +1121,7 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
             m_saveMaxWaitTimer.start();
     }
 
+    ++m_automationRevision;
     emit configChanged();
     if (m_state.darkMode != prevDark)
         emit darkModeChanged();
@@ -966,6 +1140,7 @@ void RavelConfig::commitSetting(
     bool const prevDark = m_state.darkMode;
     mutate(m_state);
     recomputeDerivedState(m_state);
+    ++m_automationRevision;
 
     emit configChanged();
     if (m_state.darkMode != prevDark)
@@ -1971,6 +2146,215 @@ bool RavelConfig::removeFallbackDomain(QString const& exactPattern)
     return true;
 }
 
+void RavelConfig::setAutomationEnabled(bool enabled)
+{
+    if (m_state.automationEnabled == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("automation"),
+        QStringLiteral("enabled"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.automationEnabled = enabled; });
+}
+
+void RavelConfig::setAutomationDefaultTrust(QString const& trust)
+{
+    if (!isValidAutomationTrust(trust))
+        return;
+    if (m_state.automationDefaultTrust == trust)
+        return;
+    commitSetting(
+        QStringLiteral("automation"),
+        QStringLiteral("default_trust"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(trust)),
+        [trust](ConfigState& s) { s.automationDefaultTrust = trust; });
+}
+
+std::optional<RavelConfig::SpaceAutomationPolicy> RavelConfig::rawSpaceAutomationPolicy(
+    QString const& spaceKey,
+    QString const& spaceName) const
+{
+    bool ok = false;
+    QString const exact = normalizeSpaceAutomationKey(spaceKey, &ok);
+    if (ok && m_state.automationSpaces.contains(exact))
+        return m_state.automationSpaces.value(exact);
+
+    QString const slugFromKey = slugifySpaceName(spaceKey);
+    if (!slugFromKey.isEmpty() && m_state.automationSpaces.contains(slugFromKey))
+        return m_state.automationSpaces.value(slugFromKey);
+
+    if (!spaceName.isEmpty()) {
+        QString const slugFromName = slugifySpaceName(spaceName);
+        if (!slugFromName.isEmpty() && m_state.automationSpaces.contains(slugFromName))
+            return m_state.automationSpaces.value(slugFromName);
+    }
+    return std::nullopt;
+}
+
+QString RavelConfig::spaceAutomationTrust(QString const& spaceKey, QString const& spaceName) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    if (policy.has_value() && policy->trust.has_value())
+        return *policy->trust;
+    return m_state.automationDefaultTrust;
+}
+
+bool RavelConfig::spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    return policy.has_value() ? policy->allowAgentAuth : false;
+}
+
+QStringList RavelConfig::spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    return policy.has_value() ? policy->allowedDomains : QStringList {};
+}
+
+bool RavelConfig::spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, QString const& spaceName) const
+{
+    if (!m_state.automationEnabled)
+        return false;
+    QString const trust = spaceAutomationTrust(spaceKey, spaceName);
+    if (trust == QStringLiteral("off"))
+        return false;
+    return spaceAutomationAllowAuth(spaceKey, spaceName);
+}
+
+void RavelConfig::setSpaceAutomationTrust(QString const& spaceKey, QString const& trust)
+{
+    bool ok = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &ok);
+    if (!ok || !isValidAutomationTrust(trust))
+        return;
+
+    auto const existing = m_state.automationSpaces.value(cleanKey);
+    if (existing.trust.has_value() && *existing.trust == trust)
+        return;
+
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    commitSetting(
+        section,
+        QStringLiteral("trust"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(trust)),
+        [cleanKey, trust](ConfigState& s) { s.automationSpaces[cleanKey].trust = trust; });
+}
+
+void RavelConfig::setSpaceAutomationAllowAuth(QString const& spaceKey, bool allow)
+{
+    bool ok = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &ok);
+    if (!ok)
+        return;
+
+    auto const existing = m_state.automationSpaces.value(cleanKey);
+    if (m_state.automationSpaces.contains(cleanKey) && existing.allowAgentAuth == allow)
+        return;
+
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    commitSetting(
+        section,
+        QStringLiteral("allow_agent_auth"),
+        ConfigTomlValue::fromLiteral(allow ? QStringLiteral("true") : QStringLiteral("false")),
+        [cleanKey, allow](ConfigState& s) { s.automationSpaces[cleanKey].allowAgentAuth = allow; });
+}
+
+bool RavelConfig::addSpaceAutomationDomain(QString const& spaceKey, QString const& domain)
+{
+    bool keyOk = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &keyOk);
+    if (!keyOk)
+        return false;
+
+    bool domOk = false;
+    QString const cleanDom = normalizeAutomationDomainPattern(domain, &domOk);
+    if (!domOk)
+        return false;
+
+    QStringList updated = m_state.automationSpaces.value(cleanKey).allowedDomains;
+    if (updated.contains(cleanDom))
+        return false;
+    updated.append(cleanDom);
+
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    commitSetting(
+        section,
+        QStringLiteral("allowed_domains"),
+        ConfigTomlValue::fromStringArray(updated),
+        [cleanKey, updated](ConfigState& s) { s.automationSpaces[cleanKey].allowedDomains = updated; });
+    return true;
+}
+
+bool RavelConfig::removeSpaceAutomationDomain(QString const& spaceKey, QString const& domain)
+{
+    bool keyOk = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &keyOk);
+    if (!keyOk)
+        return false;
+
+    bool domOk = false;
+    QString const cleanDom = normalizeAutomationDomainPattern(domain, &domOk);
+    QString const target = domOk ? cleanDom : domain.trimmed().toLower();
+    if (target.isEmpty())
+        return false;
+
+    QStringList updated = m_state.automationSpaces.value(cleanKey).allowedDomains;
+    qsizetype const idx = updated.indexOf(target);
+    if (idx < 0)
+        return false;
+    updated.removeAt(idx);
+
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    commitSetting(
+        section,
+        QStringLiteral("allowed_domains"),
+        ConfigTomlValue::fromStringArray(updated),
+        [cleanKey, updated](ConfigState& s) { s.automationSpaces[cleanKey].allowedDomains = updated; });
+    return true;
+}
+
+void RavelConfig::setSpaceAutomationAllowedDomains(QString const& spaceKey, QStringList const& domains)
+{
+    bool keyOk = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &keyOk);
+    if (!keyOk)
+        return;
+
+    QStringList normalized;
+    normalized.reserve(domains.size());
+    for (QString const& raw : domains) {
+        bool domOk = false;
+        QString const cleanDom = normalizeAutomationDomainPattern(raw, &domOk);
+        if (!domOk)
+            return;
+        if (!normalized.contains(cleanDom))
+            normalized.append(cleanDom);
+    }
+
+    if (m_state.automationSpaces.contains(cleanKey)
+        && m_state.automationSpaces.value(cleanKey).allowedDomains == normalized) {
+        return;
+    }
+
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    commitSetting(
+        section,
+        QStringLiteral("allowed_domains"),
+        ConfigTomlValue::fromStringArray(normalized),
+        [cleanKey, normalized](ConfigState& s) { s.automationSpaces[cleanKey].allowedDomains = normalized; });
+}
+
+void RavelConfig::configureAutomationSpaceDefaults(QString const& spaceKey)
+{
+    setSpaceAutomationTrust(spaceKey, QStringLiteral("read-only"));
+    setSpaceAutomationAllowAuth(spaceKey, true);
+}
+
+QStringList RavelConfig::configuredAutomationSpaceKeys() const
+{
+    return m_state.automationSpaces.keys();
+}
+
 bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QString const& key)
 {
     if (section == QStringLiteral("chrome") && key == QStringLiteral("mode")) {
@@ -2197,6 +2581,39 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("automation")) {
+        if (key == QStringLiteral("enabled")) {
+            s.automationEnabled = false;
+            return true;
+        }
+        if (key == QStringLiteral("default_trust")) {
+            s.automationDefaultTrust = QStringLiteral("off");
+            return true;
+        }
+        if (key == QStringLiteral("allow_agent_auth")) {
+            s.automationAllowAgentAuth = false;
+            return true;
+        }
+        return false;
+    }
+    if (section.startsWith(QStringLiteral("automation.spaces."))) {
+        QString const spaceKey = section.mid(QStringLiteral("automation.spaces.").size());
+        if (!s.automationSpaces.contains(spaceKey))
+            return false;
+        if (key == QStringLiteral("trust")) {
+            s.automationSpaces[spaceKey].trust.reset();
+            return true;
+        }
+        if (key == QStringLiteral("allow_agent_auth")) {
+            s.automationSpaces[spaceKey].allowAgentAuth = false;
+            return true;
+        }
+        if (key == QStringLiteral("allowed_domains")) {
+            s.automationSpaces[spaceKey].allowedDomains.clear();
+            return true;
+        }
+        return false;
+    }
     return false;
 }
 
@@ -2295,6 +2712,18 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("credentials"), QStringLiteral("inline_popup") },
             { QStringLiteral("credentials"), QStringLiteral("fill_totp") },
         };
+    } else if (category == QStringLiteral("automation")) {
+        keys = {
+            { QStringLiteral("automation"), QStringLiteral("enabled") },
+            { QStringLiteral("automation"), QStringLiteral("default_trust") },
+            { QStringLiteral("automation"), QStringLiteral("allow_agent_auth") },
+        };
+        for (QString const& spaceKey : m_state.automationSpaces.keys()) {
+            QString const sec = QStringLiteral("automation.spaces.") + spaceKey;
+            keys.append({ sec, QStringLiteral("trust") });
+            keys.append({ sec, QStringLiteral("allow_agent_auth") });
+            keys.append({ sec, QStringLiteral("allowed_domains") });
+        }
     } else {
         return;
     }
@@ -2302,7 +2731,10 @@ void RavelConfig::resetCategory(QString const& category)
     bool const prevDark = m_state.darkMode;
     for (auto const& pair : keys)
         resetKeyInState(m_state, pair.first, pair.second);
+    if (category == QStringLiteral("automation"))
+        m_state.automationSpaces.clear();
     recomputeDerivedState(m_state);
+    ++m_automationRevision;
 
     emit configChanged();
     if (m_state.darkMode != prevDark)
@@ -2887,16 +3319,72 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
             }
 
             if (section == QStringLiteral("automation")) {
-                if (key == QStringLiteral("enabled") || key == QStringLiteral("allow_agent_auth")) {
+                if (key == QStringLiteral("enabled")) {
                     bool b = false;
                     if (!parse_toml_bool(rawValue, b))
-                        fail(QStringLiteral("automation.%1 must be a boolean").arg(key));
+                        fail(QStringLiteral("automation.enabled must be a boolean"));
+                    else
+                        target.automationEnabled = b;
+                } else if (key == QStringLiteral("allow_agent_auth")) {
+                    bool b = false;
+                    if (!parse_toml_bool(rawValue, b))
+                        fail(QStringLiteral("automation.allow_agent_auth must be a boolean"));
+                    else
+                        target.automationAllowAgentAuth = b;
                 } else if (key == QStringLiteral("default_trust")) {
-                    QString const v = unquote_toml_string(rawValue);
-                    if (v != QStringLiteral("off") && v != QStringLiteral("read-only") && v != QStringLiteral("full-control"))
-                        fail(QStringLiteral("invalid automation.default_trust '%1'").arg(v));
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidAutomationTrust(v))
+                        fail(QStringLiteral("invalid automation.default_trust '%1'").arg(unquote_toml_string(rawValue)));
+                    else
+                        target.automationDefaultTrust = v;
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [automation]").arg(key));
+                }
+                return;
+            }
+
+            if (section.startsWith(QStringLiteral("automation.spaces."))) {
+                QString const rawSpaceKey = section.mid(QStringLiteral("automation.spaces.").size());
+                bool keyOk = false;
+                QString const cleanSpaceKey = normalizeSpaceAutomationKey(rawSpaceKey, &keyOk);
+                if (!keyOk || cleanSpaceKey != rawSpaceKey) {
+                    fail(QStringLiteral("invalid automation space key '%1' (expected lowercase ASCII [a-z0-9_-])").arg(rawSpaceKey));
+                    return;
+                }
+                SpaceAutomationPolicy& policy = target.automationSpaces[cleanSpaceKey];
+                if (key == QStringLiteral("trust")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidAutomationTrust(v))
+                        fail(QStringLiteral("invalid automation.spaces.%1.trust '%2'").arg(cleanSpaceKey, unquote_toml_string(rawValue)));
+                    else
+                        policy.trust = v;
+                } else if (key == QStringLiteral("allow_agent_auth")) {
+                    bool b = false;
+                    if (!parse_toml_bool(rawValue, b))
+                        fail(QStringLiteral("automation.spaces.%1.allow_agent_auth must be a boolean").arg(cleanSpaceKey));
+                    else
+                        policy.allowAgentAuth = b;
+                } else if (key == QStringLiteral("allowed_domains")) {
+                    QStringList rawDomains;
+                    if (!parse_toml_string_array(rawValue, rawDomains)) {
+                        fail(QStringLiteral("automation.spaces.%1.allowed_domains must be a string array").arg(cleanSpaceKey));
+                    } else {
+                        QStringList normalized;
+                        normalized.reserve(rawDomains.size());
+                        for (QString const& item : rawDomains) {
+                            bool domOk = false;
+                            QString const cleanDom = normalizeAutomationDomainPattern(item, &domOk);
+                            if (!domOk) {
+                                fail(QStringLiteral("invalid automation.spaces.%1.allowed_domains entry '%2'").arg(cleanSpaceKey, item));
+                                return;
+                            }
+                            if (!normalized.contains(cleanDom))
+                                normalized.append(cleanDom);
+                        }
+                        policy.allowedDomains = normalized;
+                    }
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [%2]").arg(key, section));
                 }
                 return;
             }

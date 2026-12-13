@@ -197,9 +197,14 @@ int ConfigTomlEditor::canonicalSectionRank(QString const& section)
         QStringLiteral("peek"),
         QStringLiteral("fallback"),
         QStringLiteral("keys"),
+        QStringLiteral("automation"),
     };
     int const idx = static_cast<int>(kOrder.indexOf(section));
-    return idx >= 0 ? idx : static_cast<int>(kOrder.size());
+    if (idx >= 0)
+        return idx;
+    if (section.startsWith(QStringLiteral("automation.spaces.")))
+        return static_cast<int>(kOrder.size());
+    return static_cast<int>(kOrder.size()) + 1;
 }
 
 QString ConfigTomlEditor::apply(QString const& original, ConfigEditMap const& edits)

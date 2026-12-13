@@ -73,3 +73,8 @@ open_external_links_in_peek = false
 auto_redirect = false
 browser = "ardia-nightly.desktop"
 domains = ["netflix.com", "*.spotify.com"]
+
+[automation.spaces.automation]
+allow_agent_auth = true
+allowed_domains = ["netflix.com", "youtube.com"]
+trust = "read-only"
