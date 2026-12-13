@@ -18,20 +18,9 @@ Column {
         tabManager: automationRoot.tabManager
     }
 
-    readonly property bool hasAutomationSpace: {
-        // React to WorkspacesModel changes whenever spaces are added or renamed.
-        var _cnt = spacesModel.count
-        if (automationRoot.tabManager && automationRoot.tabManager.hasAutomationSpace !== undefined)
-            return Boolean(automationRoot.tabManager.hasAutomationSpace())
-        for (var i = 0; i < _cnt; ++i) {
-            var idx = spacesModel.index(i, 0)
-            var name = String(spacesModel.data(idx, WorkspacesModel.NameRole) || "").trim().toLowerCase()
-            var wsId = String(spacesModel.data(idx, WorkspacesModel.WorkspaceIdRole) || "").trim().toLowerCase()
-            if (name === "automation" || wsId === "automation")
-                return true
-        }
-        return false
-    }
+    readonly property bool hasAutomationSpace: automationRoot.tabManager
+        ? Boolean(automationRoot.tabManager.hasAutomationSpace)
+        : false
 
     Timer {
         id: resetConfirmTimer
@@ -50,7 +39,7 @@ Column {
         SettingsRow {
             objectName: "settingsRow_automation_enabled"
             title: qsTr("Allow local scripts & assistants")
-            subtitle: qsTr("Off by default. Turn this on to let local scripts or assistants like Rune read pages from spaces you choose.")
+            subtitle: qsTr("Off by default. Turn this on to let local scripts or desktop assistants read pages from spaces you choose.")
             stacked: automationRoot.stacked
             showDivider: false
             clickableRow: true
@@ -69,7 +58,7 @@ Column {
             objectName: "settingsRow_create_automation_space"
             visible: automationRoot.tabManager !== null && !automationRoot.hasAutomationSpace
             title: qsTr("Dedicated Automation Space")
-            subtitle: qsTr("Creates a read-only Space named Automation with login access ready, so your personal browsing stays separate.")
+            subtitle: qsTr("Creates a read-only Space named Automation to keep background-read tabs neatly out of your main tabs while reusing your signed-in Ravel sessions for allowed websites.")
             stacked: automationRoot.stacked
             rowEnabled: automationRoot.controlsEnabled
 
@@ -159,15 +148,15 @@ Column {
             readonly property int configRev: RavelConfig.automationRevision
             readonly property string currentTrust: {
                 var _r = configRev
-                return RavelConfig.spaceAutomationTrust(workspaceId, name)
+                return RavelConfig.spaceAutomationTrust(workspaceId)
             }
             readonly property bool currentAllowAuth: {
                 var _r = configRev
-                return RavelConfig.spaceAutomationAllowAuth(workspaceId, name)
+                return RavelConfig.spaceAutomationAllowAuth(workspaceId)
             }
             readonly property var currentDomains: {
                 var _r = configRev
-                return RavelConfig.spaceAutomationAllowedDomains(workspaceId, name)
+                return RavelConfig.spaceAutomationAllowedDomains(workspaceId)
             }
             readonly property bool spaceInteractive: automationRoot.controlsEnabled && RavelConfig.automationEnabled
             readonly property bool spaceAccessActive: currentTrust !== "off"
@@ -203,8 +192,8 @@ Column {
 
             SettingsRow {
                 objectName: "settingsRow_space_allow_auth_" + spaceCard.workspaceId
-                title: qsTr("Use this Space's logins")
-                subtitle: qsTr("Allows background reads to reuse sites you are already signed into in this Space.")
+                title: qsTr("Use signed-in Ravel sessions")
+                subtitle: qsTr("Lets background reads reuse your signed-in Ravel sessions, strictly limited to the websites you allow below.")
                 stacked: automationRoot.stacked
                 clickableRow: true
                 rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive

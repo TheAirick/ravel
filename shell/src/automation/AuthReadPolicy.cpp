@@ -95,6 +95,13 @@ bool AuthReadPolicy::validateAuthHttpUrl(QString const& rawUrl, QString& outNorm
             return false;
     }
 
+    // S1: Require HTTPS for all remote hosts; allow plain HTTP ONLY for loopback testing.
+    if (scheme == QStringLiteral("http")
+        && host != QStringLiteral("localhost")
+        && host != QStringLiteral("127.0.0.1")) {
+        return false;
+    }
+
     outNormalizedUrl = trimmed;
     outHost = host;
     return true;
@@ -127,6 +134,35 @@ bool AuthReadPolicy::hostMatchesAllowlist(QString const& host, QStringList const
     return false;
 }
 
+bool AuthReadPolicy::isTrustedFederatedSsoUrl(QString const& rawUrl)
+{
+    QString normalized;
+    QString host;
+    if (!validateAuthHttpUrl(rawUrl, normalized, host))
+        return false;
+    if (!normalized.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))
+        return false;
+
+    static const QStringList kTrustedSsoHosts = {
+        QStringLiteral("accounts.google.com"),
+        QStringLiteral("login.microsoftonline.com"),
+        QStringLiteral("appleid.apple.com"),
+        QStringLiteral("id.apple.com"),
+        QStringLiteral("login.live.com"),
+        QStringLiteral("signin.aws.amazon.com"),
+    };
+    if (kTrustedSsoHosts.contains(host))
+        return true;
+
+    if (host == QStringLiteral("www.amazon.com")) {
+        QUrl const parsed(normalized, QUrl::StrictMode);
+        QString const lowerPath = parsed.path().toLower();
+        if (path_matches_segment_prefix(lowerPath, QStringLiteral("/ap/signin")))
+            return true;
+    }
+    return false;
+}
+
 bool AuthReadPolicy::isLoginOrSsoUrl(QString const& rawUrl)
 {
     QString normalized;
@@ -134,14 +170,7 @@ bool AuthReadPolicy::isLoginOrSsoUrl(QString const& rawUrl)
     if (!validateAuthHttpUrl(rawUrl, normalized, host))
         return false;
 
-    static const QStringList kExactSsoHosts = {
-        QStringLiteral("accounts.google.com"),
-        QStringLiteral("login.microsoftonline.com"),
-        QStringLiteral("login.live.com"),
-        QStringLiteral("appleid.apple.com"),
-        QStringLiteral("signin.aws.amazon.com"),
-    };
-    if (kExactSsoHosts.contains(host))
+    if (isTrustedFederatedSsoUrl(normalized))
         return true;
 
     if (host_is_or_subdomain_of(host, QStringLiteral("auth0.com"))
@@ -290,7 +319,7 @@ PolicyDecision AuthReadPolicy::evaluateSpaceReadPolicy(
     if (!validateAuthHttpUrl(rawUrl, dec.normalizedUrl, dec.host)) {
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("domain_not_allowed");
-        dec.message = QStringLiteral("Signed-in reads only allow valid http:// or https:// URLs without userinfo.");
+        dec.message = QStringLiteral("Signed-in reads require a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo.");
         return dec;
     }
 

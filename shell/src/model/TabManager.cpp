@@ -191,6 +191,7 @@ void TabManager::setConfigForTesting(RavelConfig* cfg)
 {
     m_configOverride = cfg;
     connectConfigSignals();
+    migrateLegacySpaceAutomationKeys();
     emit activeWorkspaceChanged();
     emit structureChanged();
 }
@@ -3538,8 +3539,21 @@ void TabManager::focusPreviousSplitPane()
 QString TabManager::createWorkspace(QString const& name, QString const& icon, QColor const& accent)
 {
     QString const trimmedName = name.trimmed();
+    QSet<QString> usedIds;
+    for (WorkspaceEntry const& existing : m_workspaces)
+        usedIds.insert(existing.id);
+    if (auto* cfg = effectiveConfig()) {
+        for (QString const& key : cfg->configuredAutomationSpaceKeys())
+            usedIds.insert(key);
+    }
+
+    QString candidateId;
+    do {
+        candidateId = QStringLiteral("space-%1").arg(m_nextWorkspaceId++);
+    } while (usedIds.contains(candidateId));
+
     WorkspaceEntry ws;
-    ws.id = QStringLiteral("space-%1").arg(m_nextWorkspaceId++);
+    ws.id = candidateId;
     ws.name = trimmedName.isEmpty() ? QStringLiteral("Space %1").arg(m_workspaces.size() + 1) : trimmedName;
     ws.icon = icon.trimmed();
     ws.accent = (accent.isValid() && accent.alpha() > 0) ? accent : QColor();
@@ -3549,6 +3563,30 @@ QString TabManager::createWorkspace(QString const& name, QString const& icon, QC
     m_workspaces.append(ws);
     emit workspacesChanged();
     return ws.id;
+}
+
+void TabManager::migrateLegacySpaceAutomationKeys()
+{
+    auto* cfg = effectiveConfig();
+    if (!cfg)
+        return;
+    QStringList const configuredKeys = cfg->configuredAutomationSpaceKeys();
+    if (configuredKeys.isEmpty())
+        return;
+
+    QSet<QString> existingIds;
+    for (WorkspaceEntry const& ws : m_workspaces)
+        existingIds.insert(ws.id);
+
+    for (WorkspaceEntry const& ws : m_workspaces) {
+        if (configuredKeys.contains(ws.id))
+            continue;
+        QString const slug = RavelConfig::slugifySpaceName(ws.name);
+        if (slug.isEmpty() || slug == ws.id || existingIds.contains(slug))
+            continue;
+        if (configuredKeys.contains(slug))
+            cfg->migrateSpaceAutomationPolicy(slug, ws.id);
+    }
 }
 
 bool TabManager::hasAutomationSpace() const
@@ -3595,6 +3633,23 @@ bool TabManager::updateWorkspace(QString const& id, QString const& name, QString
     auto* ws = mutableWorkspaceById(id);
     if (!ws)
         return false;
+
+    // Migrate any legacy name-keyed automation entry for the previous name to this Space's ID
+    // before changing the display name so neither this Space nor any future Space loses/inherits policy (S6/S7).
+    if (auto* cfg = effectiveConfig()) {
+        QString const oldSlug = RavelConfig::slugifySpaceName(ws->name);
+        if (!oldSlug.isEmpty() && oldSlug != ws->id && !cfg->rawSpaceAutomationPolicy(ws->id).has_value()) {
+            bool collidesWithId = false;
+            for (WorkspaceEntry const& other : m_workspaces) {
+                if (other.id == oldSlug) {
+                    collidesWithId = true;
+                    break;
+                }
+            }
+            if (!collidesWithId)
+                cfg->migrateSpaceAutomationPolicy(oldSlug, ws->id);
+        }
+    }
 
     QString const trimmedName = name.trimmed();
     if (!trimmedName.isEmpty())
@@ -3672,6 +3727,9 @@ bool TabManager::deleteWorkspace(QString const& id)
     int const removeWsIdx = findWorkspaceIndexById(id);
     if (removeWsIdx >= 0)
         m_workspaces.remove(removeWsIdx);
+
+    if (auto* cfg = effectiveConfig())
+        cfg->removeSpaceAutomationPolicy(id);
 
     emit workspacesChanged();
     emit activeWorkspaceChanged();
@@ -5543,6 +5601,7 @@ QJsonObject TabManager::serializeSessionToJson() const
         workspacesArr.append(obj);
     }
     root.insert(QStringLiteral("workspaces"), workspacesArr);
+    root.insert(QStringLiteral("nextWorkspaceId"), m_nextWorkspaceId);
 
     QJsonArray groupsArr;
     for (auto const& grp : m_groups) {
@@ -6048,9 +6107,17 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     m_nextGroupId = std::max(1, maxGroupNum + 1);
     m_nextStackId = std::max(1, maxStackNum + 1);
     m_nextSplitGroupId = std::max(1, maxSplitNum + 1);
-    m_nextWorkspaceId = std::max(1, maxSpaceNum + 1);
+    int const savedNextWsId = root.value(QStringLiteral("nextWorkspaceId")).toInt(1);
+    int maxConfigSpaceNum = 0;
+    if (auto* cfg = effectiveConfig()) {
+        for (QString const& key : cfg->configuredAutomationSpaceKeys())
+            maxConfigSpaceNum = std::max(maxConfigSpaceNum, numeric_suffix_for_prefix(key, QStringLiteral("space-")));
+    }
+    m_nextWorkspaceId = std::max({ 1, savedNextWsId, maxSpaceNum + 1, maxConfigSpaceNum + 1 });
     m_nextArchiveId = std::max(1, maxArchiveNum + 1);
     endResetModel();
+
+    migrateLegacySpaceAutomationKeys();
 
     if (auto* cfg = effectiveConfig()) {
         if (sidebarObj.contains(QStringLiteral("width")) && sidebarObj.value(QStringLiteral("width")).isDouble()) {

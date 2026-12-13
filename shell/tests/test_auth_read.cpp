@@ -107,9 +107,9 @@ void testConfigParsingSavingAndParity()
             == QStringList { QStringLiteral("netflix.com"), QStringLiteral("youtube.com"), QStringLiteral("localhost"), QStringLiteral("127.0.0.1") },
         QStringLiteral("reloaded allowed_domains exact"));
 
-    // Lookup by display name slug ("Automation") matches key "automation".
-    expect(reloaded.spaceAutomationTrust(QStringLiteral("space-99"), QStringLiteral("Automation")) == QStringLiteral("read-only"),
-        QStringLiteral("lookup falls back to normalized display name slug"));
+    // Strict ID lookup (S6): renaming another Space ("space-99") to "Automation" must NOT inherit "automation" policy!
+    expect(reloaded.spaceAutomationTrust(QStringLiteral("space-99"), QStringLiteral("Automation")) == QStringLiteral("off"),
+        QStringLiteral("strict ID lookup does not inherit policy from another Space display name"));
 
     // Remove domain works cleanly.
     expect(cfg.removeSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("localhost")),
@@ -180,6 +180,8 @@ void testDomainAllowlistAndUrlValidation()
         QStringLiteral("valid local http URL with port accepted"));
 
     for (QString const& bad : QStringList {
+             QStringLiteral("http://example.com/private"),
+             QStringLiteral("http://www.netflix.com/browse"),
              QStringLiteral("file:///etc/passwd"),
              QStringLiteral("data:text/html,<h1>hi</h1>"),
              QStringLiteral("javascript:alert(1)"),
@@ -195,6 +197,43 @@ void testDomainAllowlistAndUrlValidation()
         expect(!AuthReadPolicy::validateAuthHttpUrl(bad, norm, host),
             QStringLiteral("reject invalid auth URL '%1'").arg(bad));
     }
+
+    // S2: Reject bare multi-label & hosting public suffixes, accept subdomains under them
+    for (QString const& badSuffix : QStringList {
+             QStringLiteral("github.io"),
+             QStringLiteral("herokuapp.com"),
+             QStringLiteral("com.ua"),
+             QStringLiteral("blogspot.com"),
+             QStringLiteral("pages.dev"),
+             QStringLiteral("vercel.app"),
+             QStringLiteral("co.at"),
+             QStringLiteral("com.es"),
+         }) {
+        bool ok = true;
+        (void)RavelConfig::normalizeAutomationDomainPattern(badSuffix, &ok);
+        expect(!ok, QStringLiteral("reject bare public suffix '%1'").arg(badSuffix));
+    }
+    for (QString const& goodHost : QStringList {
+             QStringLiteral("myorg.github.io"),
+             QStringLiteral("myapp.herokuapp.com"),
+             QStringLiteral("news.com.ua"),
+         }) {
+        bool ok = false;
+        QString const res = RavelConfig::normalizeAutomationDomainPattern(goodHost, &ok);
+        expect(ok && res == goodHost, QStringLiteral("accept concrete domain '%1'").arg(goodHost));
+    }
+
+    // M1: Trusted federated SSO allowlist must stay strict and HTTPS-only
+    expect(AuthReadPolicy::isTrustedFederatedSsoUrl(QStringLiteral("https://accounts.google.com/v3/signin")),
+        QStringLiteral("trusted federated SSO accepts https://accounts.google.com"));
+    expect(AuthReadPolicy::isTrustedFederatedSsoUrl(QStringLiteral("https://www.amazon.com/ap/signin")),
+        QStringLiteral("trusted federated SSO accepts https://www.amazon.com/ap/signin"));
+    expect(!AuthReadPolicy::isTrustedFederatedSsoUrl(QStringLiteral("http://accounts.google.com/v3/signin")),
+        QStringLiteral("trusted federated SSO rejects plain http"));
+    expect(!AuthReadPolicy::isTrustedFederatedSsoUrl(QStringLiteral("https://login.attacker.test/signin")),
+        QStringLiteral("trusted federated SSO rejects arbitrary login.attacker.test"));
+    expect(!AuthReadPolicy::isTrustedFederatedSsoUrl(QStringLiteral("http://localhost:8080/login")),
+        QStringLiteral("trusted federated SSO rejects localhost /login"));
 }
 
 void testLoginAndCaptchaClassifier()
@@ -361,6 +400,113 @@ void testZeroSocketWhenDisabledAndDynamicBinding()
     expect(!QFileInfo::exists(sockPath), QStringLiteral("automation.sock unlinked when disabled"));
 }
 
+void testInFlightCancelReturnsShellNotRunningAndSpaceMigration()
+{
+    // S5: Mid-read server stop() returns structured shell_not_running JSON instead of silent EOF.
+    class HangingStubBackend final : public Ravel::AuthReadBackend {
+    public:
+        CompletionCallback pendingCb;
+        void startAuthRead(Ravel::AuthReadRequestParams const&, CompletionCallback callback) override
+        {
+            pendingCb = std::move(callback);
+        }
+        QJsonObject handleOpenVisible(QString const&, QString const&) override { return {}; }
+        QJsonObject handleSpaceAction(QString const&, QString const&) override { return {}; }
+        void cancelAll() override
+        {
+            if (pendingCb) {
+                auto cb = std::move(pendingCb);
+                cb(AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("shell_not_running"),
+                    QStringLiteral("Server stopped mid-read.")));
+            }
+        }
+    };
+
+    QTemporaryDir tmp(QStringLiteral("/tmp/rav-ar-XXXXXX"));
+    expect(tmp.isValid(), QStringLiteral("temp dir valid for S5/S6/S7 test"));
+    QString const sockPath = tmp.filePath(QStringLiteral("rt/ravel/automation.sock"));
+
+    RavelConfig cfg(false);
+    cfg.setAutomationEnabled(true);
+    HangingStubBackend stub;
+    AutomationServer server;
+    server.setConfig(&cfg);
+    server.setAuthReadService(&stub);
+    expect(server.startListening(sockPath), QStringLiteral("server listening for S5 test"));
+
+    std::atomic<bool> done { false };
+    QByteArray respLine;
+    QString sendErr;
+    bool sendOk = false;
+    std::thread clientThread([&]() {
+        QByteArray const req = R"({"version":1,"id":77,"command":{"type":"read","auth":true,"space":"automation","url":"https://example.com/"}})";
+        sendOk = AutomationServer::sendRawRequest(sockPath, req, respLine, &sendErr, 3000);
+        done.store(true, std::memory_order_release);
+    });
+    QElapsedTimer t;
+    t.start();
+    while (!stub.pendingCb && t.elapsed() < 2000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        ::usleep(5000);
+    }
+    expect(static_cast<bool>(stub.pendingCb), QStringLiteral("stub received in-flight auth read"));
+    server.stop();
+    while (!done.load(std::memory_order_acquire) && t.elapsed() < 4000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        ::usleep(5000);
+    }
+    clientThread.join();
+    expect(sendOk, QStringLiteral("in-flight client received clean reply on stop(): %1").arg(sendErr));
+    QJsonObject const env = QJsonDocument::fromJson(respLine).object();
+    QJsonObject const payload = env.value(QStringLiteral("result")).toObject().value(QStringLiteral("payload")).toObject();
+    expect(payload.value(QStringLiteral("status")).toString() == QStringLiteral("error")
+            && payload.value(QStringLiteral("reason")).toString() == QStringLiteral("shell_not_running"),
+        QStringLiteral("mid-read stop returns structured shell_not_running"));
+
+    // S6 & S7: Legacy name-key migration preserves domains and removes old section; policy deletion removes config section.
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    {
+        QFile f(cfgPath);
+        expect(f.open(QIODevice::WriteOnly), QStringLiteral("create S6/S7 config.toml"));
+        f.write("[automation]\nenabled = true\n\n[automation.spaces.work]\ntrust = \"read-only\"\nallow_agent_auth = true\nallowed_domains = [\"netflix.com\"]\n");
+    }
+    RavelConfig diskCfg(false);
+    diskCfg.loadFromPaths(cfgPath, themePath, false);
+    diskCfg.setPersistenceEnabled(true);
+    // Strict ID lookup: space-1 does NOT match [automation.spaces.work] before migration
+    expect(diskCfg.spaceAutomationTrust(QStringLiteral("space-1"), QStringLiteral("Work")) == QStringLiteral("off"),
+        QStringLiteral("strict ID lookup does not silently match renamed display name"));
+    // Migrate legacy "work" -> "space-1"
+    expect(diskCfg.migrateSpaceAutomationPolicy(QStringLiteral("work"), QStringLiteral("space-1")),
+        QStringLiteral("migrateSpaceAutomationPolicy succeeds"));
+    diskCfg.flushPendingWrites();
+    expect(diskCfg.spaceAutomationTrust(QStringLiteral("space-1")) == QStringLiteral("read-only")
+            && diskCfg.spaceAutomationAllowAuth(QStringLiteral("space-1"))
+            && diskCfg.spaceAutomationAllowedDomains(QStringLiteral("space-1")) == QStringList { QStringLiteral("netflix.com") },
+        QStringLiteral("migrated policy preserves trust, allow_agent_auth, and allowed_domains"));
+    expect(!diskCfg.configuredAutomationSpaceKeys().contains(QStringLiteral("work")),
+        QStringLiteral("old legacy key removed after migration"));
+
+    // Reload from disk and verify [automation.spaces.work] is gone and [automation.spaces.space-1] persisted cleanly
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    expect(reloaded.configuredAutomationSpaceKeys() == QStringList { QStringLiteral("space-1") },
+        QStringLiteral("disk config has only migrated space-1 key"));
+    expect(reloaded.spaceAutomationAllowedDomains(QStringLiteral("space-1")) == QStringList { QStringLiteral("netflix.com") },
+        QStringLiteral("reloaded space-1 preserves allowed_domains"));
+
+    // Delete space-1 policy -> removed in memory and on disk
+    diskCfg.removeSpaceAutomationPolicy(QStringLiteral("space-1"));
+    diskCfg.flushPendingWrites();
+    RavelConfig reloadedAfterDelete(false);
+    reloadedAfterDelete.loadFromPaths(cfgPath, themePath, false);
+    expect(reloadedAfterDelete.configuredAutomationSpaceKeys().isEmpty(),
+        QStringLiteral("removeSpaceAutomationPolicy removes section from memory and config.toml"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -373,6 +519,7 @@ int main(int argc, char** argv)
     testLoginAndCaptchaClassifier();
     testPolicyAndReadOnlyGuard();
     testZeroSocketWhenDisabledAndDynamicBinding();
+    testInFlightCancelReturnsShellNotRunningAndSpaceMigration();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";

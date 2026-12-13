@@ -109,6 +109,7 @@ pub fn slugify_space_name(raw: &str) -> String {
 fn is_bare_common_public_suffix(host: &str) -> bool {
     matches!(
         host,
+        // Common multi-label ccTLD public suffixes
         "co.uk"
             | "org.uk"
             | "gov.uk"
@@ -121,6 +122,10 @@ fn is_bare_common_public_suffix(host: &str) -> bool {
             | "gov.au"
             | "edu.au"
             | "co.nz"
+            | "org.nz"
+            | "net.nz"
+            | "govt.nz"
+            | "ac.nz"
             | "co.jp"
             | "ne.jp"
             | "or.jp"
@@ -136,6 +141,8 @@ fn is_bare_common_public_suffix(host: &str) -> bool {
             | "com.cn"
             | "org.cn"
             | "gov.cn"
+            | "net.cn"
+            | "edu.cn"
             | "com.mx"
             | "com.sg"
             | "com.hk"
@@ -145,6 +152,61 @@ fn is_bare_common_public_suffix(host: &str) -> bool {
             | "com.tr"
             | "com.ar"
             | "com.pl"
+            | "com.ua"
+            | "org.ua"
+            | "net.ua"
+            | "gov.ua"
+            | "co.at"
+            | "or.at"
+            | "com.es"
+            | "org.es"
+            | "nom.es"
+            | "co.ke"
+            | "or.ke"
+            | "com.pk"
+            | "org.pk"
+            | "net.pk"
+            | "com.co"
+            | "com.pe"
+            | "com.ve"
+            | "com.eg"
+            | "com.ng"
+            | "com.my"
+            | "com.ph"
+            | "com.vn"
+            | "co.id"
+            | "co.th"
+            | "co.il"
+            | "com.ru"
+            | "org.ru"
+            | "com.pt"
+            | "com.gr"
+            | "com.sa"
+            | "com.ae"
+            // Major multi-tenant hosting / PaaS private public suffixes
+            | "github.io"
+            | "gitlab.io"
+            | "herokuapp.com"
+            | "blogspot.com"
+            | "ngrok.io"
+            | "ngrok-free.app"
+            | "azurestaticapps.net"
+            | "azurewebsites.net"
+            | "pages.dev"
+            | "workers.dev"
+            | "vercel.app"
+            | "netlify.app"
+            | "appspot.com"
+            | "amazonaws.com"
+            | "s3.amazonaws.com"
+            | "cloudfront.net"
+            | "firebaseapp.com"
+            | "web.app"
+            | "fly.dev"
+            | "onrender.com"
+            | "railway.app"
+            | "replit.dev"
+            | "surge.sh"
     )
 }
 
@@ -208,7 +270,8 @@ pub fn normalize_automation_domain(raw: &str) -> Result<String, ConfigError> {
     Ok(lowered)
 }
 
-/// Validates that `raw` is a strict `http://` or `https://` URL without userinfo or control chars.
+/// Validates that `raw` is a strict `https://` URL (or `http://` ONLY for loopback
+/// `localhost` / `127.0.0.1`) without userinfo or control chars.
 /// Returns `(normalized_url, lowercase_host)`.
 pub fn validate_auth_http_url(raw: &str) -> Result<(String, String), String> {
     let trimmed = raw.trim();
@@ -219,12 +282,15 @@ pub fn validate_auth_http_url(raw: &str) -> Result<(String, String), String> {
         return Err("URL must not contain control characters or whitespace".to_owned());
     }
     let lower = trimmed.to_ascii_lowercase();
-    let scheme_len = if lower.starts_with("https://") {
-        8
+    let (is_https, scheme_len) = if lower.starts_with("https://") {
+        (true, 8)
     } else if lower.starts_with("http://") {
-        7
+        (false, 7)
     } else {
-        return Err("signed-in reads require an http:// or https:// URL".to_owned());
+        return Err(
+            "signed-in reads require an https:// URL (or http:// for localhost/127.0.0.1)"
+                .to_owned(),
+        );
     };
     let rest = &trimmed[scheme_len..];
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -256,6 +322,9 @@ pub fn validate_auth_http_url(raw: &str) -> Result<(String, String), String> {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
     {
         return Err("URL contains an invalid host".to_owned());
+    }
+    if !is_https && host != "localhost" && host != "127.0.0.1" {
+        return Err("signed-in reads require https:// for remote hosts".to_owned());
     }
     Ok((trimmed.to_owned(), host))
 }
@@ -2008,7 +2077,8 @@ mod tests {
         ));
         assert!(!host_matches_automation_allowlist("netflix.com", &[]));
 
-        // Strict URL validation rejects userinfo and non-http schemes.
+        // Strict URL validation requires HTTPS for remote hosts (loopback http allowed)
+        // and rejects userinfo / non-http schemes.
         assert_eq!(
             validate_auth_http_url("https://www.netflix.com/browse").unwrap(),
             (
@@ -2016,7 +2086,20 @@ mod tests {
                 "www.netflix.com".to_owned()
             )
         );
+        assert_eq!(
+            validate_auth_http_url("http://127.0.0.1:8080/test").unwrap(),
+            (
+                "http://127.0.0.1:8080/test".to_owned(),
+                "127.0.0.1".to_owned()
+            )
+        );
+        assert_eq!(
+            validate_auth_http_url("http://localhost:3000/").unwrap(),
+            ("http://localhost:3000/".to_owned(), "localhost".to_owned())
+        );
         for bad_url in [
+            "http://example.com/private",
+            "http://www.netflix.com/browse",
             "file:///etc/passwd",
             "data:text/html,hi",
             "javascript:alert(1)",
@@ -2053,8 +2136,20 @@ mod tests {
                 "[automation.spaces.auto]\nallowed_domains = [\"com\"]\n",
             ),
             (
-                "bare public suffix",
+                "bare public suffix co.uk",
                 "[automation.spaces.auto]\nallowed_domains = [\"co.uk\"]\n",
+            ),
+            (
+                "bare hosting public suffix github.io",
+                "[automation.spaces.auto]\nallowed_domains = [\"github.io\"]\n",
+            ),
+            (
+                "bare hosting public suffix herokuapp.com",
+                "[automation.spaces.auto]\nallowed_domains = [\"herokuapp.com\"]\n",
+            ),
+            (
+                "bare ccTLD public suffix com.ua",
+                "[automation.spaces.auto]\nallowed_domains = [\"com.ua\"]\n",
             ),
             (
                 "empty domain",

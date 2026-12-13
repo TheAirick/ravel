@@ -254,6 +254,33 @@ QString ConfigTomlEditor::apply(QString const& original, ConfigEditMap const& ed
                 qsizetype const count = matches.at(m).endLine - matches.at(m).startLine + 1;
                 lines.remove(matches.at(m).startLine, count);
             }
+            // If all keys were removed from an [automation.spaces.*] table and no comments remain
+            // inside that table, remove the empty table header so deleted/migrated spaces leave no residue.
+            if (section.startsWith(QStringLiteral("automation.spaces."))) {
+                ParsedLayout const afterLayout = scanLayout(lines);
+                for (qsizetype s = afterLayout.sections.size() - 1; s >= 0; --s) {
+                    SectionSpan const& sec = afterLayout.sections.at(s);
+                    if (sec.name != section || sec.lastKeyEndLine >= 0)
+                        continue;
+                    qsizetype const nextSectionStart = (s + 1 < afterLayout.sections.size())
+                        ? afterLayout.sections.at(s + 1).headerLine
+                        : lines.size();
+                    bool hasComment = false;
+                    for (qsizetype ln = sec.headerLine + 1; ln < nextSectionStart; ++ln) {
+                        if (!lines.at(ln).trimmed().isEmpty()) {
+                            hasComment = true;
+                            break;
+                        }
+                    }
+                    if (!hasComment) {
+                        qsizetype removeStart = sec.headerLine;
+                        qsizetype removeEnd = nextSectionStart - 1;
+                        if (removeStart > 0 && lines.at(removeStart - 1).trimmed().isEmpty())
+                            --removeStart;
+                        lines.remove(removeStart, removeEnd - removeStart + 1);
+                    }
+                }
+            }
             anyMutation = true;
             continue;
         }

@@ -185,6 +185,7 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QColor activeWorkspaceAccent READ activeWorkspaceAccent NOTIFY activeWorkspaceChanged)
     Q_PROPERTY(int workspaceCount READ workspaceCount NOTIFY workspacesChanged)
     Q_PROPERTY(int activeWorkspaceIndex READ activeWorkspaceIndex NOTIFY activeWorkspaceChanged)
+    Q_PROPERTY(bool hasAutomationSpace READ hasAutomationSpace NOTIFY workspacesChanged)
 
     // Auto-Archive & Clear/Tidy Undo Notices (§4.4 & SidebarTray)
     Q_PROPERTY(int lastArchivedCount READ lastArchivedCount NOTIFY archiveNoticeChanged)
@@ -407,8 +408,9 @@ public:
     Q_INVOKABLE void nextWorkspace();
     Q_INVOKABLE void previousWorkspace();
     Q_INVOKABLE QString profileKeyForWorkspace(QString const& workspaceId) const;
-    Q_INVOKABLE bool hasAutomationSpace() const;
+    bool hasAutomationSpace() const;
     Q_INVOKABLE QString ensureAutomationSpace();
+    Q_INVOKABLE void migrateLegacySpaceAutomationKeys();
 
     // Today Tab Auto-Archive (§4.4)
     Q_INVOKABLE int runAutoArchivePass(qint64 nowMs = -1);

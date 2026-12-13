@@ -54,6 +54,7 @@ public:
     static constexpr size_t kMaxPayloadBytes = 64 * 1024;
     static constexpr size_t kMaxResponseBytes = 4 * 1024 * 1024;
     static constexpr int kHandshakeTimeoutMs = 2000;
+    static constexpr int kWriteTimeoutMs = 2000;
     static constexpr int kMaxOperationTimeoutMs = 35000;
     static constexpr int kProtocolVersion = 1;
 
@@ -87,16 +88,22 @@ public:
 private:
     struct PendingClient {
         quint64 clientId { 0 };
+        qint64 reqId { 0 };
         int fd { -1 };
         QSocketNotifier* notifier { nullptr };
+        QSocketNotifier* writeNotifier { nullptr };
         QTimer* timeoutTimer { nullptr };
         QByteArray buffer;
+        QByteArray writeBuffer;
+        qsizetype writeOffset { 0 };
         bool inFlight { false };
+        bool writing { false };
     };
 
     void syncListeningToConfig();
     void handleNewConnection();
     void handleClientReadable(PendingClient* client);
+    void flushClientWrite(PendingClient* client);
     void dispatchRequestLine(PendingClient* client, QByteArray const& line);
     void respondToClientId(quint64 clientId, QByteArray const& responseJsonLine);
     void writeResponseAndDestroy(PendingClient* client, QByteArray const& responseJsonLine);
@@ -108,6 +115,7 @@ private:
     QMetaObject::Connection m_configConn;
     QString m_dynamicSocketPath;
     bool m_dynamicBound { false };
+    bool m_stopping { false };
 
     int m_listenFd { -1 };
     QSocketNotifier* m_acceptNotifier { nullptr };

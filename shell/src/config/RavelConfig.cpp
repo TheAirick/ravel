@@ -4,6 +4,9 @@
 #include "config/TomlLite.h"
 #include "engine/GlassBridge.h"
 
+#include <AK/StringView.h>
+#include <LibURL/PublicSuffixData.h>
+
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDesktopServices>
@@ -492,6 +495,7 @@ namespace {
 bool is_bare_common_public_suffix(QString const& host)
 {
     static const QSet<QString> kPublicSuffixes = {
+        // Common multi-label ccTLD public suffixes
         QStringLiteral("co.uk"),
         QStringLiteral("org.uk"),
         QStringLiteral("gov.uk"),
@@ -504,6 +508,10 @@ bool is_bare_common_public_suffix(QString const& host)
         QStringLiteral("gov.au"),
         QStringLiteral("edu.au"),
         QStringLiteral("co.nz"),
+        QStringLiteral("org.nz"),
+        QStringLiteral("net.nz"),
+        QStringLiteral("govt.nz"),
+        QStringLiteral("ac.nz"),
         QStringLiteral("co.jp"),
         QStringLiteral("ne.jp"),
         QStringLiteral("or.jp"),
@@ -519,6 +527,8 @@ bool is_bare_common_public_suffix(QString const& host)
         QStringLiteral("com.cn"),
         QStringLiteral("org.cn"),
         QStringLiteral("gov.cn"),
+        QStringLiteral("net.cn"),
+        QStringLiteral("edu.cn"),
         QStringLiteral("com.mx"),
         QStringLiteral("com.sg"),
         QStringLiteral("com.hk"),
@@ -528,8 +538,69 @@ bool is_bare_common_public_suffix(QString const& host)
         QStringLiteral("com.tr"),
         QStringLiteral("com.ar"),
         QStringLiteral("com.pl"),
+        QStringLiteral("com.ua"),
+        QStringLiteral("org.ua"),
+        QStringLiteral("net.ua"),
+        QStringLiteral("gov.ua"),
+        QStringLiteral("co.at"),
+        QStringLiteral("or.at"),
+        QStringLiteral("com.es"),
+        QStringLiteral("org.es"),
+        QStringLiteral("nom.es"),
+        QStringLiteral("co.ke"),
+        QStringLiteral("or.ke"),
+        QStringLiteral("com.pk"),
+        QStringLiteral("org.pk"),
+        QStringLiteral("net.pk"),
+        QStringLiteral("com.co"),
+        QStringLiteral("com.pe"),
+        QStringLiteral("com.ve"),
+        QStringLiteral("com.eg"),
+        QStringLiteral("com.ng"),
+        QStringLiteral("com.my"),
+        QStringLiteral("com.ph"),
+        QStringLiteral("com.vn"),
+        QStringLiteral("co.id"),
+        QStringLiteral("co.th"),
+        QStringLiteral("co.il"),
+        QStringLiteral("com.ru"),
+        QStringLiteral("org.ru"),
+        QStringLiteral("com.pt"),
+        QStringLiteral("com.gr"),
+        QStringLiteral("com.sa"),
+        QStringLiteral("com.ae"),
+        // Major multi-tenant hosting / PaaS private public suffixes
+        QStringLiteral("github.io"),
+        QStringLiteral("gitlab.io"),
+        QStringLiteral("herokuapp.com"),
+        QStringLiteral("blogspot.com"),
+        QStringLiteral("ngrok.io"),
+        QStringLiteral("ngrok-free.app"),
+        QStringLiteral("azurestaticapps.net"),
+        QStringLiteral("azurewebsites.net"),
+        QStringLiteral("pages.dev"),
+        QStringLiteral("workers.dev"),
+        QStringLiteral("vercel.app"),
+        QStringLiteral("netlify.app"),
+        QStringLiteral("appspot.com"),
+        QStringLiteral("amazonaws.com"),
+        QStringLiteral("s3.amazonaws.com"),
+        QStringLiteral("cloudfront.net"),
+        QStringLiteral("firebaseapp.com"),
+        QStringLiteral("web.app"),
+        QStringLiteral("fly.dev"),
+        QStringLiteral("onrender.com"),
+        QStringLiteral("railway.app"),
+        QStringLiteral("replit.dev"),
+        QStringLiteral("surge.sh"),
     };
-    return kPublicSuffixes.contains(host);
+    if (kPublicSuffixes.contains(host))
+        return true;
+
+    QByteArray const utf8 = host.toUtf8();
+    return URL::PublicSuffixData::is_matching_public_suffix(
+        AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())),
+        URL::PublicSuffixData::IncludeStarRule::Yes);
 }
 
 }
@@ -2174,20 +2245,15 @@ std::optional<RavelConfig::SpaceAutomationPolicy> RavelConfig::rawSpaceAutomatio
     QString const& spaceKey,
     QString const& spaceName) const
 {
+    Q_UNUSED(spaceName);
+    // Strict lookup by Space ID only (RAV-37 S6/S7): renaming a Space to another name
+    // must NEVER inherit another Space's automation policy. Legacy hand-written name-keyed
+    // [automation.spaces.<name>] entries are migrated cleanly to Space IDs by TabManager.
     bool ok = false;
     QString const exact = normalizeSpaceAutomationKey(spaceKey, &ok);
     if (ok && m_state.automationSpaces.contains(exact))
         return m_state.automationSpaces.value(exact);
 
-    QString const slugFromKey = slugifySpaceName(spaceKey);
-    if (!slugFromKey.isEmpty() && m_state.automationSpaces.contains(slugFromKey))
-        return m_state.automationSpaces.value(slugFromKey);
-
-    if (!spaceName.isEmpty()) {
-        QString const slugFromName = slugifySpaceName(spaceName);
-        if (!slugFromName.isEmpty() && m_state.automationSpaces.contains(slugFromName))
-            return m_state.automationSpaces.value(slugFromName);
-    }
     return std::nullopt;
 }
 
@@ -2348,6 +2414,90 @@ void RavelConfig::configureAutomationSpaceDefaults(QString const& spaceKey)
 {
     setSpaceAutomationTrust(spaceKey, QStringLiteral("read-only"));
     setSpaceAutomationAllowAuth(spaceKey, true);
+}
+
+bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
+{
+    bool keyOk = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &keyOk);
+    if (!keyOk || !m_state.automationSpaces.contains(cleanKey))
+        return false;
+
+    m_state.automationSpaces.remove(cleanKey);
+    ++m_automationRevision;
+    emit configChanged();
+
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    QList<ConfigEditKey> const keys = {
+        { section, QStringLiteral("trust") },
+        { section, QStringLiteral("allow_agent_auth") },
+        { section, QStringLiteral("allowed_domains") },
+    };
+    m_savedResetTimer.stop();
+    for (auto const& pair : keys) {
+        if (!m_persistenceEnabled)
+            m_sessionOverrides.insert(pair, ConfigTomlValue::remove());
+        else
+            m_pendingEdits.insert(pair, ConfigTomlValue::remove());
+    }
+    if (!m_persistenceEnabled) {
+        setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
+        return true;
+    }
+    if (!m_lastConfigFileValid) {
+        setSaveState(QStringLiteral("blocked"), m_lastConfigError, false);
+        return true;
+    }
+    setSaveState(QStringLiteral("pending"), {}, m_readOnlyConfig);
+    m_saveTimer.start();
+    if (!m_saveMaxWaitTimer.isActive())
+        m_saveMaxWaitTimer.start();
+    return true;
+}
+
+bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QString const& toSpaceKey)
+{
+    bool fromOk = false;
+    bool toOk = false;
+    QString const cleanFrom = normalizeSpaceAutomationKey(fromSpaceKey, &fromOk);
+    QString const cleanTo = normalizeSpaceAutomationKey(toSpaceKey, &toOk);
+    if (!fromOk || !toOk || cleanFrom == cleanTo)
+        return false;
+    if (!m_state.automationSpaces.contains(cleanFrom) || m_state.automationSpaces.contains(cleanTo))
+        return false;
+
+    SpaceAutomationPolicy const policy = m_state.automationSpaces.take(cleanFrom);
+    m_state.automationSpaces.insert(cleanTo, policy);
+    ++m_automationRevision;
+    emit configChanged();
+
+    QString const fromSec = QStringLiteral("automation.spaces.") + cleanFrom;
+    QString const toSec = QStringLiteral("automation.spaces.") + cleanTo;
+    auto& targetMap = m_persistenceEnabled ? m_pendingEdits : m_sessionOverrides;
+    targetMap.insert({ fromSec, QStringLiteral("trust") }, ConfigTomlValue::remove());
+    targetMap.insert({ fromSec, QStringLiteral("allow_agent_auth") }, ConfigTomlValue::remove());
+    targetMap.insert({ fromSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::remove());
+    if (policy.trust.has_value())
+        targetMap.insert({ toSec, QStringLiteral("trust") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.trust)));
+    if (policy.allowAgentAuth)
+        targetMap.insert({ toSec, QStringLiteral("allow_agent_auth") }, ConfigTomlValue::fromLiteral(QStringLiteral("true")));
+    if (!policy.allowedDomains.isEmpty())
+        targetMap.insert({ toSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::fromStringArray(policy.allowedDomains));
+
+    m_savedResetTimer.stop();
+    if (!m_persistenceEnabled) {
+        setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
+        return true;
+    }
+    if (!m_lastConfigFileValid) {
+        setSaveState(QStringLiteral("blocked"), m_lastConfigError, false);
+        return true;
+    }
+    setSaveState(QStringLiteral("pending"), {}, m_readOnlyConfig);
+    m_saveTimer.start();
+    if (!m_saveMaxWaitTimer.isActive())
+        m_saveMaxWaitTimer.start();
+    return true;
 }
 
 QStringList RavelConfig::configuredAutomationSpaceKeys() const

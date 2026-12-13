@@ -402,11 +402,28 @@ bool AutomationServer::startListening(QString const& socketPath, QString* outErr
 
 void AutomationServer::stop()
 {
+    m_stopping = true;
+
+    // S5: Cancel in-flight reads first so AuthReadService::cancelAll() notifies
+    // waiting clients with a clean structured shell_not_running response.
     if (m_authReadService)
         m_authReadService->cancelAll();
 
-    while (!m_clients.empty())
-        destroyClient(m_clients.back());
+    // Send a best-effort non-blocking shell_not_running response to any remaining
+    // in-flight waiting clients before closing sockets.
+    while (!m_clients.empty()) {
+        PendingClient* c = m_clients.back();
+        if (c && c->inFlight && !c->writing && c->fd >= 0) {
+            QJsonObject errObj = AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("shell_not_running"),
+                QStringLiteral("Ravel automation server stopped before the request completed."));
+            errObj.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
+            QByteArray const line = encodeOkEnvelope(c->reqId, errObj);
+            (void)::send(c->fd, line.constData(), static_cast<size_t>(line.size()), MSG_DONTWAIT | MSG_NOSIGNAL);
+        }
+        destroyClient(c);
+    }
 
     if (m_acceptNotifier) {
         m_acceptNotifier->setEnabled(false);
@@ -431,6 +448,8 @@ void AutomationServer::stop()
         m_boundPath.clear();
         m_hasBoundStat = false;
     }
+
+    m_stopping = false;
 }
 
 void AutomationServer::handleNewConnection()
@@ -664,6 +683,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
 
         // Transition client into async in-flight mode with bounded total timeout.
         client->inFlight = true;
+        client->reqId = reqId;
         if (client->notifier)
             client->notifier->setEnabled(false);
         if (client->timeoutTimer) {
@@ -715,8 +735,66 @@ void AutomationServer::writeResponseAndDestroy(PendingClient* client, QByteArray
 {
     if (!client)
         return;
-    if (client->fd >= 0 && !responseJsonLine.isEmpty())
-        (void)write_all_with_timeout(client->fd, responseJsonLine, 1000);
+    if (client->fd < 0 || responseJsonLine.isEmpty()) {
+        destroyClient(client);
+        return;
+    }
+
+    // During synchronous server stop(), do a single best-effort non-blocking send and close immediately.
+    if (m_stopping) {
+        client->writing = true;
+        (void)::send(client->fd, responseJsonLine.constData(), static_cast<size_t>(responseJsonLine.size()), MSG_DONTWAIT | MSG_NOSIGNAL);
+        destroyClient(client);
+        return;
+    }
+
+    // S4: Queue response bytes and flush non-blockingly via QSocketNotifier(Write)
+    // with a bounded 2s write deadline so slow local clients can never freeze the GUI thread.
+    client->writing = true;
+    client->writeBuffer = responseJsonLine;
+    client->writeOffset = 0;
+    if (client->notifier)
+        client->notifier->setEnabled(false);
+    if (client->timeoutTimer)
+        client->timeoutTimer->start(kWriteTimeoutMs);
+
+    flushClientWrite(client);
+}
+
+void AutomationServer::flushClientWrite(PendingClient* client)
+{
+    if (!client || client->fd < 0) {
+        destroyClient(client);
+        return;
+    }
+
+    while (client->writeOffset < client->writeBuffer.size()) {
+        ssize_t const n = ::send(
+            client->fd,
+            client->writeBuffer.constData() + client->writeOffset,
+            static_cast<size_t>(client->writeBuffer.size() - client->writeOffset),
+            MSG_DONTWAIT | MSG_NOSIGNAL);
+        if (n > 0) {
+            client->writeOffset += static_cast<qsizetype>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (!client->writeNotifier) {
+                client->writeNotifier = new QSocketNotifier(client->fd, QSocketNotifier::Write, this);
+                connect(client->writeNotifier, &QSocketNotifier::activated, this, [this, client]() {
+                    flushClientWrite(client);
+                });
+            }
+            client->writeNotifier->setEnabled(true);
+            return;
+        }
+        // Peer disconnected or socket error.
+        destroyClient(client);
+        return;
+    }
+
     destroyClient(client);
 }
 
@@ -732,6 +810,11 @@ void AutomationServer::destroyClient(PendingClient* client)
         client->timeoutTimer->stop();
         delete client->timeoutTimer;
         client->timeoutTimer = nullptr;
+    }
+    if (client->writeNotifier) {
+        client->writeNotifier->setEnabled(false);
+        delete client->writeNotifier;
+        client->writeNotifier = nullptr;
     }
     if (client->notifier) {
         client->notifier->setEnabled(false);

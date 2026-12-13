@@ -295,6 +295,9 @@ private:
                 }
             } else if (req.contains("/auth-redirect-login")) {
                 resp = QByteArrayLiteral("HTTP/1.1 302 Found\r\nLocation: /login\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+            } else if (req.contains("/auth-redirect-foreign-login")) {
+                QByteArray const loc = QByteArrayLiteral("http://localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/login?evil=1");
+                resp = QByteArrayLiteral("HTTP/1.1 302 Found\r\nLocation: ") + loc + QByteArrayLiteral("\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
             } else if (req.contains("/auth-redirect-foreign")) {
                 QByteArray const loc = QByteArrayLiteral("http://localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/foreign-secret");
                 resp = QByteArrayLiteral("HTTP/1.1 302 Found\r\nLocation: ") + loc + QByteArrayLiteral("\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
@@ -314,6 +317,27 @@ private:
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/auth-attachment")) {
+                QByteArray const binBody = QByteArrayLiteral("RAVEL-BLOCKED-BINARY-ATTACHMENT-PROBE\n");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\n"
+                                         "Content-Type: application/octet-stream\r\n"
+                                         "Content-Disposition: attachment; filename=\"probe.bin\"\r\n"
+                                         "Connection: close\r\n"
+                                         "Content-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(binBody.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + binBody;
+            } else if (req.contains("/auth-alert")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Alert Page</title></head>"
+                    "<body><script>alert('hi');</script><main><h1>After Alert</h1><p>Dialog dismissed cleanly.</p></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/auth-captions-redirect")) {
+                QByteArray const loc = QByteArrayLiteral("http://localhost:") + QByteArray::number(m_port) + QByteArrayLiteral("/foreign-secret");
+                resp = QByteArrayLiteral("HTTP/1.1 302 Found\r\nLocation: ") + loc + QByteArrayLiteral("\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
             } else if (req.contains("/auth-captions.vtt")) {
                 QByteArray const vttBody = QByteArrayLiteral(
                     "WEBVTT\n\n00:00:00.000 --> 00:00:02.000\nWelcome to Ravel signed-in captions.\n");
@@ -321,6 +345,20 @@ private:
                     + QByteArray::number(static_cast<qulonglong>(vttBody.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + vttBody;
+            } else if (req.contains("/auth-video-redirect-caption")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Redirect Caption Video</title>"
+                    "<script>"
+                    "window.ytInitialPlayerResponse={"
+                    "captions:{playerCaptionsTracklistRenderer:{captionTracks:["
+                    "{languageCode:\"en\",name:{simpleText:\"English\"},baseUrl:\"/auth-captions-redirect\",kind:\"asr\"}"
+                    "]}}};"
+                    "</script></head>"
+                    "<body><main><h1>Redirect Caption Video</h1><p>Caption redirect must be blocked.</p></main></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.contains("/auth-video")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel Demo Video</title>"
@@ -3348,7 +3386,7 @@ int main(int argc, char* argv[])
                     tabMgr->activateTab(settingsId);
                     pumpMs(60);
 
-                    // ---- Step 5: Narrow floor (280 px) -> no overflow & pill bar scrolls ----
+                    // ---- Step 5: Narrow floor (280 px) -> no overflow & pill bar scrolls + Automation 280px & reactivity (S9) ----
                     qreal const origW = settingsPage->width();
                     settingsPage->setWidth(280);
                     pumpMs(80);
@@ -3356,14 +3394,48 @@ int main(int argc, char* argv[])
                     auto* pillBar = findQuickItem(settingsPage, QStringLiteral("settingsNarrowPillBar"));
                     bool const pillScrolls = pillBar
                         && pillBar->property("contentWidth").toReal() > pillBar->width();
+
+                    // Navigate to Automation category at 280px narrow floor, verify 0 overflow,
+                    // idempotent Create Automation Space, and reactive visibility on Space rename!
+                    settingsPage->setProperty("activeCategory", QStringLiteral("automation"));
+                    pumpMs(80);
+                    bool const noOverflowAuto280 = checkNoRowOverflow(settingsPage);
+                    auto* createAutoRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_create_automation_space"));
+                    bool const createShownBefore = createAutoRow && createAutoRow->isVisible();
+                    int const wsCountBefore = tabMgr->workspaceCount();
+                    QString const autoId1 = tabMgr->ensureAutomationSpace();
+                    QString const autoId2 = tabMgr->ensureAutomationSpace();
+                    pumpMs(40);
+                    bool const idempotentAuto = !autoId1.isEmpty() && autoId1 == autoId2
+                        && tabMgr->workspaceCount() == (wsCountBefore + 1)
+                        && createAutoRow && !createAutoRow->isVisible();
+                    // Delete Automation Space, create a custom Space, rename it TO "Automation" and back -> reactive visibility!
+                    tabMgr->deleteWorkspace(autoId1);
+                    pumpMs(40);
+                    bool const shownAfterDelete = createAutoRow && createAutoRow->isVisible();
+                    QString const customWsId = tabMgr->createWorkspace(QStringLiteral("Lab"));
+                    pumpMs(40);
+                    tabMgr->updateWorkspace(customWsId, QStringLiteral("Automation"), QString(), QColor());
+                    pumpMs(40);
+                    bool const hiddenAfterRenameToAuto = createAutoRow && !createAutoRow->isVisible();
+                    tabMgr->updateWorkspace(customWsId, QStringLiteral("Lab"), QString(), QColor());
+                    pumpMs(40);
+                    bool const shownAfterRenameAway = createAutoRow && createAutoRow->isVisible();
+                    tabMgr->deleteWorkspace(customWsId);
+                    settingsPage->setProperty("activeCategory", QStringLiteral("appearance"));
                     settingsPage->setWidth(origW);
                     pumpMs(40);
+                    bool const autoSettingsOk = noOverflowAuto280 && createShownBefore && idempotentAuto
+                        && shownAfterDelete && hiddenAfterRenameToAuto && shownAfterRenameAway;
                     reportStep(
                         QStringLiteral("5.narrow-floor-280"),
-                        noOverflow280 && pillScrolls,
-                        QStringLiteral("noOverflow=%1 pillScrolls=%2")
+                        noOverflow280 && pillScrolls && autoSettingsOk,
+                        QStringLiteral("noOverflow=%1 pillScrolls=%2 auto280=%3 idempotent=%4 renameReactive=%5")
                             .arg(noOverflow280 ? "true" : "false")
-                            .arg(pillScrolls ? "true" : "false"));
+                            .arg(pillScrolls ? "true" : "false")
+                            .arg(noOverflowAuto280 ? "true" : "false")
+                            .arg(idempotentAuto ? "true" : "false")
+                            .arg((shownAfterDelete && hiddenAfterRenameToAuto && shownAfterRenameAway) ? "true" : "false"));
                 }
 
                 // ---- Step 6: Mini Ravel (PeekWindow) hosting + Ctrl+O promote ----
@@ -6086,18 +6158,69 @@ Window {
                     && !redirDenied.contains(QStringLiteral("markdown"))
                     && !redirDenied.contains(QStringLiteral("text"));
 
-                bool const step2Ok = !autoSpaceId.isEmpty() && sockExists0600 && authNotAllowedOk && readOnlyOk && hostDeniedOk && redirDeniedOk;
+                // M1: Cross-domain 302 redirect to foreign /login?evil=1 with surface_on_auth=true MUST return
+                // denied/domain_not_allowed and NEVER surface the foreign URL!
+                int const tabsBeforeForeignLogin = tabMgr->rowCount();
+                QJsonObject const foreignLoginDenied = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-redirect-foreign-login") },
+                    { QStringLiteral("surface_on_auth"), true },
+                });
+                bool const foreignLoginOk = foreignLoginDenied.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && foreignLoginDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed")
+                    && !foreignLoginDenied.value(QStringLiteral("surfaced")).toBool(false)
+                    && tabMgr->rowCount() == tabsBeforeForeignLogin;
+
+                // M3: Attachment download response MUST fail immediately (download_blocked) with ZERO files on disk!
+                QElapsedTimer attachTimer;
+                attachTimer.start();
+                QJsonObject const attachResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-attachment") },
+                    { QStringLiteral("timeout_ms"), 10000 },
+                });
+                qint64 const attachElapsedMs = attachTimer.elapsed();
+                QStringList const sandboxDlEntries = QDir(verifySandboxDownloadsDir).entryList(QDir::Files | QDir::NoDotAndDotDot);
+                bool const attachmentBlockedOk = attachResp.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && attachResp.value(QStringLiteral("reason")).toString() == QStringLiteral("download_blocked")
+                    && attachElapsedMs < 4000
+                    && sandboxDlEntries.isEmpty();
+
+                // S3: Page with alert('hi') MUST auto-dismiss and extract cleanly without hanging!
+                QElapsedTimer alertTimer;
+                alertTimer.start();
+                QJsonObject const alertResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-alert") },
+                    { QStringLiteral("timeout_ms"), 10000 },
+                });
+                bool const alertDismissedOk = alertResp.value(QStringLiteral("ok")).toBool(false)
+                    && alertResp.value(QStringLiteral("text")).toString().contains(QStringLiteral("After Alert"))
+                    && alertTimer.elapsed() < 5000;
+
+                bool const step2Ok = !autoSpaceId.isEmpty() && sockExists0600 && authNotAllowedOk && readOnlyOk
+                    && hostDeniedOk && redirDeniedOk && foreignLoginOk && attachmentBlockedOk && alertDismissedOk;
                 reportStep(
                     QStringLiteral("2.policy-and-read-only-guard"),
                     step2Ok,
-                    QStringLiteral("spaceId=%1 sock0600=%2 authDenied=%3 roViolation=%4 hostDenied=%5 redirDenied=%6(reason=%7)")
+                    QStringLiteral("spaceId=%1 sock0600=%2 authDenied=%3 roViolation=%4 hostDenied=%5 redirDenied=%6 foreignLogin=%7 attachBlocked=%8(%9ms,dlFiles=%10) alertOk=%11")
                         .arg(autoSpaceId)
                         .arg(sockExists0600 ? "true" : "false")
                         .arg(authNotAllowedOk ? "true" : "false")
                         .arg(readOnlyOk ? "true" : "false")
                         .arg(hostDeniedOk ? "true" : "false")
                         .arg(redirDeniedOk ? "true" : "false")
-                        .arg(redirDenied.value(QStringLiteral("reason")).toString()));
+                        .arg(foreignLoginOk ? "true" : "false")
+                        .arg(attachmentBlockedOk ? "true" : "false")
+                        .arg(attachElapsedMs)
+                        .arg(sandboxDlEntries.size())
+                        .arg(alertDismissedOk ? "true" : "false"));
 
                 // Step 3: Live signed-in cookie sharing in Automation Space + immediate teardown + 0 focus steal
                 tabMgr->switchWorkspace(autoSpaceId);
@@ -6212,7 +6335,42 @@ Window {
                     && !emb.value(QStringLiteral("json_ld")).toArray().isEmpty()
                     && emb.value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:title")).toString() == QStringLiteral("Ravel Demo Video");
 
+                // M2: Caption URL on allowlisted origin that 302-redirects to foreign host MUST be blocked (0 foreign bytes)!
+                QJsonObject const capRedirResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-video-redirect-caption") },
+                    { QStringLiteral("include_embedded"), true },
+                });
+                QJsonArray const capRedirTracks = capRedirResp.value(QStringLiteral("embedded")).toObject().value(QStringLiteral("caption_tracks")).toArray();
+                QString const capRedirTranscript = capRedirTracks.isEmpty()
+                    ? QString()
+                    : capRedirTracks.first().toObject().value(QStringLiteral("transcript")).toString();
+                bool const capRedirectBlockedOk = capRedirResp.value(QStringLiteral("ok")).toBool(false)
+                    && capRedirTranscript.isEmpty()
+                    && !capRedirTranscript.contains(QStringLiteral("FOREIGN-HOST-SECRET"));
+
+                // M4: open_visible MUST enforce Space trust/allow_agent_auth AND allowed_domains!
                 tabMgr->switchWorkspace(QStringLiteral("default"));
+                QJsonObject const openVisDeniedSpace = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_visible") },
+                    { QStringLiteral("space"), QStringLiteral("default") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-dashboard") },
+                });
+                bool const openVisDeniedSpaceOk = !openVisDeniedSpace.value(QStringLiteral("ok")).toBool(true)
+                    && openVisDeniedSpace.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && openVisDeniedSpace.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_not_allowed");
+
+                QJsonObject const openVisDeniedDomain = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_visible") },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), localhostUrl },
+                });
+                bool const openVisDeniedDomainOk = !openVisDeniedDomain.value(QStringLiteral("ok")).toBool(true)
+                    && openVisDeniedDomain.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && openVisDeniedDomain.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+
                 QJsonObject const openVisResp = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("open_visible") },
                     { QStringLiteral("space"), QStringLiteral("Automation") },
@@ -6223,13 +6381,16 @@ Window {
                     && tabMgr->activeWorkspaceId() == autoSpaceId
                     && tabMgr->activeUrl() == (baseUrl + QStringLiteral("/auth-dashboard"));
 
-                bool const step5Ok = captionsOk && openVisOk;
+                bool const step5Ok = captionsOk && capRedirectBlockedOk && openVisDeniedSpaceOk && openVisDeniedDomainOk && openVisOk;
                 reportStep(
                     QStringLiteral("5.embedded-captions-and-open-visible"),
                     step5Ok,
-                    QStringLiteral("tracks=%1 transcriptOk=%2 openVisible=%3")
+                    QStringLiteral("tracks=%1 transcriptOk=%2 capRedirBlocked=%3 openVisDeniedSpace=%4 openVisDeniedDom=%5 openVisible=%6")
                         .arg(tracks.size())
                         .arg(track0.value(QStringLiteral("transcript")).toString().contains(QStringLiteral("Welcome to Ravel signed-in captions")) ? "true" : "false")
+                        .arg(capRedirectBlockedOk ? "true" : "false")
+                        .arg(openVisDeniedSpaceOk ? "true" : "false")
+                        .arg(openVisDeniedDomainOk ? "true" : "false")
                         .arg(openVisOk ? "true" : "false"));
 
                 // Step 6: Disable automation -> socket unlinked, 0 active jobs, 0 QML warnings, real XDG/runtime untouched
@@ -6254,17 +6415,22 @@ Window {
                         && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
                 }
 
-                bool const step6Ok = socketCleanedUp && zeroActiveJobs && qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && runtimeUntouched;
+                QFileInfo const dlAfter(realUserDownloadsDir);
+                bool const downloadsUntouched = (dlAfter.exists() == realUserDownloadsExistedBefore)
+                    && ((!dlAfter.exists()) || dlAfter.lastModified().toMSecsSinceEpoch() == realUserDownloadsMtimeBefore);
+
+                bool const step6Ok = socketCleanedUp && zeroActiveJobs && qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && runtimeUntouched && downloadsUntouched;
                 reportStep(
                     QStringLiteral("6.warnings-isolation-and-cleanup"),
                     step6Ok,
-                    QStringLiteral("sockUnlinked=%1 activeJobs=%2 qmlWarnings=%3 cfgUntouched=%4 stateUntouched=%5 rtUntouched=%6")
+                    QStringLiteral("sockUnlinked=%1 activeJobs=%2 qmlWarnings=%3 cfgUntouched=%4 stateUntouched=%5 rtUntouched=%6 dlUntouched=%7")
                         .arg(socketCleanedUp ? "true" : "false")
                         .arg(authReadService.activeJobCount())
                         .arg(qmlWarnings.size())
                         .arg(cfgUntouched ? "true" : "false")
                         .arg(stateUntouched ? "true" : "false")
-                        .arg(runtimeUntouched ? "true" : "false"));
+                        .arg(runtimeUntouched ? "true" : "false")
+                        .arg(downloadsUntouched ? "true" : "false"));
 
                 if (authFailures > 0) {
                     std::cerr << "ravel-shell: verify-auth-read FAILED (" << authFailures << " check(s) failed)\n";

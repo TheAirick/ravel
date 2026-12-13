@@ -31,6 +31,7 @@ class AuthReadPolicy {
 public:
     static bool validateAuthHttpUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
     static bool hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains);
+    static bool isTrustedFederatedSsoUrl(QString const& rawUrl);
     static bool isLoginOrSsoUrl(QString const& rawUrl);
     static bool isMutatingCommand(QString const& commandType);
 

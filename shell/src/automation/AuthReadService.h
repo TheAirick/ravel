@@ -51,8 +51,11 @@ private:
 
     bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName, QString& outProfileKey) const;
     bool surfaceUrlInSpace(QString const& spaceId, QString const& url, int* outTabId = nullptr);
+    bool evaluateNavigationTarget(ActiveJob* job, QString const& targetUrl);
+    void ensureDownloadGuardInstalled();
+    void handleBlockedDownloadAttempt();
     void handleInitialExtractionResult(ActiveJob* job, QString const& jsonPayload);
-    void startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex);
+    void startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex, bool isSameOrigin);
     void pollCaptionTranscriptFetch(ActiveJob* job);
     void finishJob(ActiveJob* job, QJsonObject const& result);
 
@@ -60,6 +63,7 @@ private:
     QPointer<TabManager> m_tabManager;
     std::vector<std::unique_ptr<ActiveJob>> m_jobs;
     quint64 m_nextTokenId { 1 };
+    bool m_downloadGuardInstalled { false };
 };
 
 }

@@ -333,6 +333,8 @@ public:
     Q_INVOKABLE bool removeSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
     Q_INVOKABLE void setSpaceAutomationAllowedDomains(QString const& spaceKey, QStringList const& domains);
     Q_INVOKABLE void configureAutomationSpaceDefaults(QString const& spaceKey);
+    Q_INVOKABLE bool removeSpaceAutomationPolicy(QString const& spaceKey);
+    Q_INVOKABLE bool migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QString const& toSpaceKey);
     QStringList configuredAutomationSpaceKeys() const;
     std::optional<SpaceAutomationPolicy> rawSpaceAutomationPolicy(QString const& spaceKey, QString const& spaceName = QString()) const;
 

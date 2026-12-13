@@ -10,6 +10,7 @@
 #include <AK/OwnPtr.h>
 #include <LibHTTP/Header.h>
 #include <LibURL/URL.h>
+#include <LibWebView/Application.h>
 #include <LibWebView/HeadlessWebView.h>
 
 #include <QJsonArray>
@@ -34,6 +35,32 @@ QString qstring_from_utf8_view(AK::StringView sv)
     return QString::fromUtf8(sv.characters_without_null_termination(), static_cast<qsizetype>(sv.length()));
 }
 
+bool is_download_response_headers(Vector<HTTP::Header> const& headers)
+{
+    for (HTTP::Header const& h : headers) {
+        QString const name = QString::fromUtf8(h.name.characters(), static_cast<qsizetype>(h.name.length())).trimmed().toLower();
+        QString const val = QString::fromUtf8(h.value.characters(), static_cast<qsizetype>(h.value.length())).trimmed().toLower();
+        if (name == QStringLiteral("content-disposition")) {
+            QString const disp = val.section(QLatin1Char(';'), 0, 0).trimmed();
+            if (disp == QStringLiteral("attachment"))
+                return true;
+        } else if (name == QStringLiteral("content-type")) {
+            QString const mime = val.section(QLatin1Char(';'), 0, 0).trimmed();
+            if (mime.isEmpty())
+                continue;
+            bool const readableMime = mime.startsWith(QStringLiteral("text/"))
+                || mime == QStringLiteral("application/xhtml+xml")
+                || mime == QStringLiteral("application/xml")
+                || mime == QStringLiteral("application/json")
+                || mime.endsWith(QStringLiteral("+xml"))
+                || mime.endsWith(QStringLiteral("+json"));
+            if (!readableMime)
+                return true;
+        }
+    }
+    return false;
+}
+
 }
 
 struct AuthReadService::ActiveJob {
@@ -43,6 +70,7 @@ struct AuthReadService::ActiveJob {
     QString requestedUrl;
     QString finalUrl;
     QStringList allowedDomains;
+    bool startedHttps { false };
     bool includeEmbedded { false };
     bool surfaceOnAuth { false };
     int maxChars { 0 };
@@ -75,7 +103,141 @@ AuthReadService::AuthReadService(QObject* parent)
 
 AuthReadService::~AuthReadService()
 {
+    if (m_downloadGuardInstalled && WebView::Application::is_initialized()) {
+        RavelWebApplication::the().set_auth_read_download_guard({});
+        m_downloadGuardInstalled = false;
+    }
     cancelAll();
+}
+
+void AuthReadService::ensureDownloadGuardInstalled()
+{
+    if (m_downloadGuardInstalled || !WebView::Application::is_initialized())
+        return;
+    QPointer<AuthReadService> safeThis(this);
+    RavelWebApplication::the().set_auth_read_download_guard([safeThis](ByteString const&) -> bool {
+        if (!safeThis)
+            return false;
+        bool hasLoadingJob = false;
+        for (auto const& job : safeThis->m_jobs) {
+            if (job && !job->finished && job->loadRequested && !job->extractRequested) {
+                hasLoadingJob = true;
+                break;
+            }
+        }
+        if (!hasLoadingJob)
+            return false;
+        QTimer::singleShot(0, safeThis, [safeThis]() {
+            if (safeThis)
+                safeThis->handleBlockedDownloadAttempt();
+        });
+        return true;
+    });
+    m_downloadGuardInstalled = true;
+}
+
+void AuthReadService::handleBlockedDownloadAttempt()
+{
+    std::vector<ActiveJob*> toAbort;
+    for (auto const& job : m_jobs) {
+        if (job && !job->finished && job->loadRequested && !job->extractRequested)
+            toAbort.push_back(job.get());
+    }
+    for (ActiveJob* jobPtr : toAbort) {
+        finishJob(
+            jobPtr,
+            AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("download_blocked"),
+                QStringLiteral("Background reads cannot initiate file downloads."),
+                jobPtr->spaceName,
+                jobPtr->requestedUrl,
+                jobPtr->finalUrl));
+    }
+}
+
+bool AuthReadService::evaluateNavigationTarget(ActiveJob* job, QString const& targetUrl)
+{
+    if (!job || job->finished)
+        return false;
+
+    QString normNext;
+    QString nextHost;
+    if (!AuthReadPolicy::validateAuthHttpUrl(targetUrl, normNext, nextHost)) {
+        finishJob(
+            job,
+            AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("domain_not_allowed"),
+                QStringLiteral("Redirect target URL is not an allowed https:// (or loopback) URL."),
+                job->spaceName,
+                job->requestedUrl,
+                targetUrl));
+        return false;
+    }
+
+    // S1: Block HTTPS -> HTTP protocol downgrades on redirects.
+    if (job->startedHttps && !normNext.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive)) {
+        finishJob(
+            job,
+            AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("domain_not_allowed"),
+                QStringLiteral("HTTPS-to-HTTP redirect downgrade is blocked for signed-in reads."),
+                job->spaceName,
+                job->requestedUrl,
+                normNext));
+        return false;
+    }
+
+    job->finalUrl = normNext;
+
+    // M1: ALWAYS check Space allowed_domains FIRST before login/SSO classification!
+    if (!AuthReadPolicy::hostMatchesAllowlist(nextHost, job->allowedDomains)) {
+        if (AuthReadPolicy::isTrustedFederatedSsoUrl(normNext)) {
+            bool surfaced = false;
+            // NEVER surface an unallowlisted final_url; only ever surface the original allowlisted requestedUrl.
+            if (job->surfaceOnAuth)
+                surfaced = surfaceUrlInSpace(job->spaceId, job->requestedUrl);
+            finishJob(
+                job,
+                AuthReadPolicy::buildNeedsAttentionJson(
+                    QStringLiteral("login_required"),
+                    job->spaceName,
+                    job->requestedUrl,
+                    normNext,
+                    surfaced));
+            return false;
+        }
+        finishJob(
+            job,
+            AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("domain_not_allowed"),
+                QStringLiteral("Redirect target host '%1' is outside this Space's allowed_domains.").arg(nextHost),
+                job->spaceName,
+                job->requestedUrl,
+                normNext));
+        return false;
+    }
+
+    // Host IS within this Space's allowed_domains; check for same-allowlist login/SSO walls.
+    if (AuthReadPolicy::isLoginOrSsoUrl(normNext)) {
+        bool surfaced = false;
+        if (job->surfaceOnAuth)
+            surfaced = surfaceUrlInSpace(job->spaceId, normNext);
+        finishJob(
+            job,
+            AuthReadPolicy::buildNeedsAttentionJson(
+                QStringLiteral("login_required"),
+                job->spaceName,
+                job->requestedUrl,
+                normNext,
+                surfaced));
+        return false;
+    }
+
+    return true;
 }
 
 void AuthReadService::setConfig(RavelConfig* config)
@@ -385,8 +547,11 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     }
 
     // Create a short-lived offscreen HeadlessWebView bound to the live RavelWebApplication
-    // BrowsingSession (IsPrivate::No) so it shares real Space cookies and storage without
-    // spawning a temporary profile, mapping any window, or stealing focus.
+    // BrowsingSession (IsPrivate::No). Note: upstream Ladybird currently shares one cookie and
+    // storage jar across non-private Spaces, so this reuses your live signed-in Ravel sessions
+    // without spawning a temporary profile, mapping any window, or stealing focus, while Ravel
+    // strictly enforces per-Space trust, allow_agent_auth, and allowed_domains policies.
+    ensureDownloadGuardInstalled();
     auto viewOrError = WebView::HeadlessWebView::try_create(
         themeOrError.release_value(),
         { 1280, 720 },
@@ -408,6 +573,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     job->requestedUrl = decision.normalizedUrl;
     job->finalUrl = decision.normalizedUrl;
     job->allowedDomains = decision.allowedDomains;
+    job->startedHttps = decision.normalizedUrl.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive);
     job->includeEmbedded = params.includeEmbedded;
     job->surfaceOnAuth = params.surfaceOnAuth;
     job->maxChars = params.maxChars > 0 ? params.maxChars : 0;
@@ -416,6 +582,32 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
 
     ActiveJob* jobPtr = job.get();
     m_jobs.push_back(std::move(job));
+
+    // S3: Auto-dismiss JS modal dialogs and refuse external prompts immediately so offscreen reads never hang.
+    jobPtr->view->on_request_alert = [jobPtr](AK::Utf16String const&) {
+        if (!jobPtr->finished && jobPtr->view)
+            jobPtr->view->alert_closed();
+    };
+    jobPtr->view->on_request_confirm = [jobPtr](AK::Utf16String const&) {
+        if (!jobPtr->finished && jobPtr->view)
+            jobPtr->view->confirm_closed(false);
+    };
+    jobPtr->view->on_request_prompt = [jobPtr](AK::Utf16String const&, AK::Utf16String const&) {
+        if (!jobPtr->finished && jobPtr->view)
+            jobPtr->view->prompt_closed({});
+    };
+    jobPtr->view->on_request_before_unload = [](AK::String const&, AK::Function<void(bool)> on_complete) {
+        if (on_complete)
+            on_complete(true);
+    };
+    jobPtr->view->on_request_external_url_confirmation = [](URL::URL const&, URL::Origin const&, WebView::ExternalURLHandler const&, AK::Function<void(bool)> on_complete) {
+        if (on_complete)
+            on_complete(false);
+    };
+    jobPtr->view->on_request_paste_confirmation = [](AK::Function<void(bool)> on_complete) {
+        if (on_complete)
+            on_complete(false);
+    };
 
     int const clampedTimeout = std::clamp(
         params.timeoutMs > 0 ? params.timeoutMs : kDefaultTimeoutMs,
@@ -473,8 +665,23 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
 
         jobPtr->httpStatusCode = static_cast<int>(statusCode);
 
+        // M3: Abort immediately if the response attempts to trigger a file download
+        // (Content-Disposition: attachment or non-HTML/non-text binary Content-Type).
+        if (statusCode >= 200 && statusCode < 300 && is_download_response_headers(headers)) {
+            finishJob(
+                jobPtr,
+                AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("download_blocked"),
+                    QStringLiteral("Background reads cannot initiate file downloads."),
+                    jobPtr->spaceName,
+                    jobPtr->requestedUrl,
+                    jobPtr->finalUrl));
+            return;
+        }
+
         // Inspect 3xx redirect Location headers immediately so cross-domain redirects
-        // are aborted before even fetching foreign content.
+        // and HTTPS downgrades are aborted before fetching foreign content (M1, S1).
         if (statusCode >= 300 && statusCode < 400) {
             for (HTTP::Header const& h : headers) {
                 QString const name = QString::fromUtf8(h.name.characters(), static_cast<qsizetype>(h.name.length())).trimmed().toLower();
@@ -490,38 +697,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
                 if (resolvedStr.isEmpty())
                     break;
 
-                jobPtr->finalUrl = resolvedStr;
-
-                if (AuthReadPolicy::isLoginOrSsoUrl(resolvedStr)) {
-                    bool surfaced = false;
-                    if (jobPtr->surfaceOnAuth)
-                        surfaced = surfaceUrlInSpace(jobPtr->spaceId, resolvedStr);
-                    finishJob(
-                        jobPtr,
-                        AuthReadPolicy::buildNeedsAttentionJson(
-                            QStringLiteral("login_required"),
-                            jobPtr->spaceName,
-                            jobPtr->requestedUrl,
-                            resolvedStr,
-                            surfaced));
-                    return;
-                }
-
-                QString normNext;
-                QString nextHost;
-                if (!AuthReadPolicy::validateAuthHttpUrl(resolvedStr, normNext, nextHost)
-                    || !AuthReadPolicy::hostMatchesAllowlist(nextHost, jobPtr->allowedDomains)) {
-                    finishJob(
-                        jobPtr,
-                        AuthReadPolicy::buildDeniedOrErrorJson(
-                            QStringLiteral("denied"),
-                            QStringLiteral("domain_not_allowed"),
-                            QStringLiteral("Redirect target host '%1' is outside this Space's allowed_domains.").arg(nextHost),
-                            jobPtr->spaceName,
-                            jobPtr->requestedUrl,
-                            resolvedStr));
-                    return;
-                }
+                (void)evaluateNavigationTarget(jobPtr, resolvedStr);
                 break;
             }
         }
@@ -534,38 +710,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             return;
 
         QString const urlStr = qstring_from_ak_string(nextUrl.serialize());
-        jobPtr->finalUrl = urlStr;
-
-        if (AuthReadPolicy::isLoginOrSsoUrl(urlStr)) {
-            bool surfaced = false;
-            if (jobPtr->surfaceOnAuth)
-                surfaced = surfaceUrlInSpace(jobPtr->spaceId, urlStr);
-            finishJob(
-                jobPtr,
-                AuthReadPolicy::buildNeedsAttentionJson(
-                    QStringLiteral("login_required"),
-                    jobPtr->spaceName,
-                    jobPtr->requestedUrl,
-                    urlStr,
-                    surfaced));
-            return;
-        }
-
-        QString normUrl;
-        QString nextHost;
-        if (!AuthReadPolicy::validateAuthHttpUrl(urlStr, normUrl, nextHost)
-            || !AuthReadPolicy::hostMatchesAllowlist(nextHost, jobPtr->allowedDomains)) {
-            finishJob(
-                jobPtr,
-                AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("denied"),
-                    QStringLiteral("domain_not_allowed"),
-                    QStringLiteral("Redirected host '%1' is outside this Space's allowed_domains.").arg(nextHost),
-                    jobPtr->spaceName,
-                    jobPtr->requestedUrl,
-                    urlStr));
-            return;
-        }
+        (void)evaluateNavigationTarget(jobPtr, urlStr);
     };
 
     jobPtr->view->on_web_content_crashed = [this, jobPtr](auto) {
@@ -660,50 +805,20 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             return;
 
         QString const urlStr = qstring_from_ak_string(loadedUrl.serialize());
-        jobPtr->finalUrl = urlStr;
-
-        if (AuthReadPolicy::isLoginOrSsoUrl(urlStr)) {
-            bool surfaced = false;
-            if (jobPtr->surfaceOnAuth)
-                surfaced = surfaceUrlInSpace(jobPtr->spaceId, urlStr);
-            finishJob(
-                jobPtr,
-                AuthReadPolicy::buildNeedsAttentionJson(
-                    QStringLiteral("login_required"),
-                    jobPtr->spaceName,
-                    jobPtr->requestedUrl,
-                    urlStr,
-                    surfaced));
+        if (!evaluateNavigationTarget(jobPtr, urlStr))
             return;
-        }
-
-        QString normUrl;
-        QString finalHost;
-        if (!AuthReadPolicy::validateAuthHttpUrl(urlStr, normUrl, finalHost)
-            || !AuthReadPolicy::hostMatchesAllowlist(finalHost, jobPtr->allowedDomains)) {
-            finishJob(
-                jobPtr,
-                AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("denied"),
-                    QStringLiteral("domain_not_allowed"),
-                    QStringLiteral("Final host '%1' is outside this Space's allowed_domains.").arg(finalHost),
-                    jobPtr->spaceName,
-                    jobPtr->requestedUrl,
-                    urlStr));
-            return;
-        }
 
         if (jobPtr->httpStatusCode == 401 || jobPtr->httpStatusCode == 403) {
             bool surfaced = false;
             if (jobPtr->surfaceOnAuth)
-                surfaced = surfaceUrlInSpace(jobPtr->spaceId, urlStr);
+                surfaced = surfaceUrlInSpace(jobPtr->spaceId, jobPtr->finalUrl);
             finishJob(
                 jobPtr,
                 AuthReadPolicy::buildNeedsAttentionJson(
                     QStringLiteral("login_required"),
                     jobPtr->spaceName,
                     jobPtr->requestedUrl,
-                    urlStr,
+                    jobPtr->finalUrl,
                     surfaced));
             return;
         }
@@ -779,8 +894,15 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
             ? QStringLiteral("captcha")
             : QStringLiteral("login_required");
         bool surfaced = false;
-        if (job->surfaceOnAuth)
-            surfaced = surfaceUrlInSpace(job->spaceId, job->finalUrl);
+        if (job->surfaceOnAuth) {
+            QString normFin;
+            QString finHost;
+            QString const safeSurfaceUrl = (AuthReadPolicy::validateAuthHttpUrl(job->finalUrl, normFin, finHost)
+                                               && AuthReadPolicy::hostMatchesAllowlist(finHost, job->allowedDomains))
+                ? normFin
+                : job->requestedUrl;
+            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl);
+        }
         finishJob(
             job,
             AuthReadPolicy::buildNeedsAttentionJson(
@@ -826,11 +948,13 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
             QString trackHost;
             if (!AuthReadPolicy::validateAuthHttpUrl(resolvedStr, normTrack, trackHost))
                 continue;
+            if (job->startedHttps && !normTrack.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))
+                continue;
             bool const sameOrigin = (resolvedTrack.scheme() == pageOrigin.scheme()
                 && resolvedTrack.host().compare(pageOrigin.host(), Qt::CaseInsensitive) == 0
                 && resolvedTrack.port(-1) == pageOrigin.port(-1));
             if (sameOrigin || AuthReadPolicy::hostMatchesAllowlist(trackHost, job->allowedDomains)) {
-                startCaptionTranscriptFetch(job, normTrack, i);
+                startCaptionTranscriptFetch(job, normTrack, i, sameOrigin);
                 return;
             }
         }
@@ -850,7 +974,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
             job->extractedTruncated));
 }
 
-void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex)
+void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex, bool isSameOrigin)
 {
     if (!job || job->finished || !job->view)
         return;
@@ -864,16 +988,67 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
 (() => {
     const key = %1;
     const url = (%2)[0];
+    const sameOrigin = %5;
+    const maxBytes = %4;
     const state = { done: false, text: '' };
     Object.defineProperty(window, key, { value: state, configurable: true, enumerable: false, writable: true });
     try {
         const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
         const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch (_) {} }, %3) : null;
-        fetch(url, { method: 'GET', credentials: 'same-origin', signal: ctrl ? ctrl.signal : undefined })
-            .then(r => (r && r.ok ? r.text() : ''))
+        const opts = {
+            method: 'GET',
+            credentials: 'same-origin',
+            redirect: 'error',
+            mode: sameOrigin ? 'same-origin' : 'cors',
+            signal: ctrl ? ctrl.signal : undefined
+        };
+        fetch(url, opts)
+            .then(async r => {
+                if (!r || !r.ok || r.redirected) return '';
+                const finalParsed = new URL(r.url || url, location.href);
+                if (sameOrigin) {
+                    if (r.type !== 'basic' || finalParsed.origin !== location.origin) return '';
+                } else {
+                    const reqParsed = new URL(url, location.href);
+                    if (finalParsed.origin !== reqParsed.origin) return '';
+                }
+                if (r.body && typeof r.body.getReader === 'function') {
+                    const reader = r.body.getReader();
+                    const dec = new TextDecoder('utf-8', { fatal: false });
+                    let total = 0;
+                    let out = '';
+                    try {
+                        while (true) {
+                            const chunk = await reader.read();
+                            if (!chunk || chunk.done) break;
+                            const val = chunk.value;
+                            if (val && val.byteLength) {
+                                const remain = maxBytes - total;
+                                if (val.byteLength >= remain) {
+                                    out += dec.decode(val.subarray(0, remain), { stream: false });
+                                    total = maxBytes;
+                                    try { await reader.cancel(); } catch (_) {}
+                                    return out;
+                                }
+                                out += dec.decode(val, { stream: true });
+                                total += val.byteLength;
+                            }
+                        }
+                        out += dec.decode();
+                        return out;
+                    } catch (_) {
+                        try { await reader.cancel(); } catch (__) {}
+                        return '';
+                    }
+                }
+                const cl = Number(r.headers && r.headers.get ? r.headers.get('content-length') : 0);
+                if (Number.isFinite(cl) && cl > maxBytes) return '';
+                const txt = await r.text();
+                return String(txt || '').slice(0, maxBytes);
+            })
             .then(txt => {
                 if (timer) clearTimeout(timer);
-                state.text = String(txt || '').slice(0, %4);
+                state.text = String(txt || '').slice(0, maxBytes);
                 state.done = true;
             })
             .catch(() => {
@@ -890,7 +1065,8 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
                                        QString::fromUtf8(QJsonDocument(QJsonArray { job->captionToken }).toJson(QJsonDocument::Compact)).mid(1).chopped(1),
                                        urlJson,
                                        QString::number(kCaptionFetchTimeoutMs),
-                                       QString::number(kMaxCaptionBytes));
+                                       QString::number(kMaxCaptionBytes),
+                                       isSameOrigin ? QStringLiteral("true") : QStringLiteral("false"));
 
     QByteArray const utf8 = kickScript.toUtf8();
     auto akScript = AK::String::from_utf8(AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())));
@@ -997,6 +1173,12 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
         job->view->on_network_request_started = nullptr;
         job->view->on_network_response_headers_received = nullptr;
         job->view->on_network_request_finished = nullptr;
+        job->view->on_request_alert = nullptr;
+        job->view->on_request_confirm = nullptr;
+        job->view->on_request_prompt = nullptr;
+        job->view->on_request_before_unload = nullptr;
+        job->view->on_request_external_url_confirmation = nullptr;
+        job->view->on_request_paste_confirmation = nullptr;
         job->view->did_disconnect_devtools_client();
         job->view->stop_loading();
         viewToDestroy = move(job->view);
@@ -1033,52 +1215,42 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
 QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QString const& rawUrl)
 {
     RavelConfig* cfg = m_config ? m_config.data() : RavelConfig::instance();
-    if (!cfg || !cfg->automationEnabled()) {
-        return AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("automation_disabled"),
-            QStringLiteral("Local automation is disabled (automation.enabled = false)."),
-            spaceQuery,
-            rawUrl);
-    }
-
-    QString normalizedUrl;
-    QString host;
-    if (!AuthReadPolicy::validateAuthHttpUrl(rawUrl, normalizedUrl, host)) {
-        return AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("denied"),
-            QStringLiteral("domain_not_allowed"),
-            QStringLiteral("Only valid http:// and https:// URLs without userinfo can be opened."),
-            spaceQuery,
-            rawUrl);
-    }
-
     QString spaceId;
     QString spaceName;
     QString profileKey;
+    bool found = false;
     if (spaceQuery.trimmed().isEmpty()) {
         if (m_tabManager) {
             spaceId = m_tabManager->activeWorkspaceId();
             spaceName = m_tabManager->activeWorkspaceName();
             profileKey = m_tabManager->profileKeyForWorkspace(spaceId);
+            found = !spaceId.isEmpty();
         }
-    } else if (!resolveSpace(spaceQuery, spaceId, spaceName, profileKey)) {
+    } else {
+        found = resolveSpace(spaceQuery, spaceId, spaceName, profileKey);
+    }
+
+    // M4: Enforce global kill switch, Space trust != "off", allow_agent_auth == true,
+    // strict HTTPS-or-loopback URL, and Space allowed_domains before opening any visible tab!
+    PolicyDecision const decision = AuthReadPolicy::evaluateSpaceReadPolicy(
+        cfg, found, spaceId, spaceName, rawUrl);
+    if (!decision.allowed) {
         return AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("space_not_found"),
-            QStringLiteral("The requested Space '%1' was not found.").arg(spaceQuery),
-            spaceQuery,
-            normalizedUrl);
+            decision.status,
+            decision.reason,
+            decision.message,
+            found ? spaceName : spaceQuery,
+            rawUrl);
     }
 
     int tabId = -1;
-    if (!surfaceUrlInSpace(spaceId, normalizedUrl, &tabId)) {
+    if (!surfaceUrlInSpace(spaceId, decision.normalizedUrl, &tabId)) {
         return AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
             QStringLiteral("load_failed"),
             QStringLiteral("Unable to open visible tab in the requested Space."),
             spaceName,
-            normalizedUrl);
+            decision.normalizedUrl);
     }
 
     QJsonObject obj;
@@ -1087,7 +1259,7 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
     obj.insert(QStringLiteral("space"), spaceName);
     obj.insert(QStringLiteral("space_id"), spaceId);
     obj.insert(QStringLiteral("tab_id"), tabId);
-    obj.insert(QStringLiteral("url"), normalizedUrl);
+    obj.insert(QStringLiteral("url"), decision.normalizedUrl);
     return obj;
 }
 
@@ -1120,11 +1292,18 @@ QJsonObject AuthReadService::handleSpaceAction(QString const& spaceQuery, QStrin
 
 void AuthReadService::cancelAll()
 {
+    struct CancelledReply {
+        CompletionCallback cb;
+        QJsonObject payload;
+    };
+    std::vector<CancelledReply> replies;
+
     while (!m_jobs.empty()) {
         auto job = std::move(m_jobs.back());
         m_jobs.pop_back();
         if (!job)
             continue;
+        bool const wasFinished = job->finished;
         job->finished = true;
         if (job->timeoutTimer) {
             job->timeoutTimer->stop();
@@ -1149,12 +1328,36 @@ void AuthReadService::cancelAll()
             job->view->on_network_request_started = nullptr;
             job->view->on_network_response_headers_received = nullptr;
             job->view->on_network_request_finished = nullptr;
+            job->view->on_request_alert = nullptr;
+            job->view->on_request_confirm = nullptr;
+            job->view->on_request_prompt = nullptr;
+            job->view->on_request_before_unload = nullptr;
+            job->view->on_request_external_url_confirmation = nullptr;
+            job->view->on_request_paste_confirmation = nullptr;
             job->view->did_disconnect_devtools_client();
             job->view->stop_loading();
             job->view->close_child_web_views();
             job->view->force_close();
             job->view.clear();
         }
+        if (!wasFinished && job->callback) {
+            replies.push_back(CancelledReply {
+                std::move(job->callback),
+                AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("shell_not_running"),
+                    QStringLiteral("Ravel automation server stopped before the background read completed."),
+                    job->spaceName,
+                    job->requestedUrl,
+                    job->finalUrl),
+            });
+        }
+    }
+
+    // S5: Notify waiting callers with a clean structured shell_not_running JSON reply instead of silent EOF.
+    for (auto& reply : replies) {
+        if (reply.cb)
+            reply.cb(reply.payload);
     }
 }
 

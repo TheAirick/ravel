@@ -337,7 +337,7 @@ impl DaemonState {
                         )),
                     );
                 }
-                self.handle_open_visible(req.id, open_vis)
+                self.handle_open_visible(req.id, open_vis, &cfg)
             }
             Command::Read(read) => {
                 if read.auth {
@@ -804,8 +804,21 @@ impl DaemonState {
         resp
     }
 
-    fn handle_open_visible(&self, id: u64, req: OpenVisibleRequest) -> ResponseEnvelope {
-        let (normalized_url, _) = match validate_auth_http_url(&req.url) {
+    fn handle_open_visible(
+        &self,
+        id: u64,
+        req: OpenVisibleRequest,
+        cfg: &RavelConfig,
+    ) -> ResponseEnvelope {
+        let space_name = req
+            .space
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| cfg.workspaces.default_workspace.clone());
+
+        let (normalized_url, host) = match validate_auth_http_url(&req.url) {
             Ok(pair) => pair,
             Err(msg) => {
                 return ResponseEnvelope::ok(
@@ -813,18 +826,50 @@ impl DaemonState {
                     ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
                         "domain_not_allowed",
                         msg,
-                        req.space,
+                        Some(space_name),
                         Some(req.url),
                     )),
                 );
             }
         };
 
+        // Enforce Space trust, allow_agent_auth, and allowed_domains fail-closed (M4).
+        let eff = cfg.effective_space_automation(&space_name);
+        let must_enforce_locally = eff.has_explicit_policy
+            || cfg.automation.spaces.is_empty()
+            || space_name.eq_ignore_ascii_case("default");
+        if must_enforce_locally {
+            if eff.trust == AutomationTrust::Off || !eff.configured_allow_agent_auth {
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
+                        "auth_not_allowed",
+                        format!("visible automation tabs are not allowed for Space '{space_name}'"),
+                        Some(space_name),
+                        Some(normalized_url),
+                    )),
+                );
+            }
+            if eff.allowed_domains.is_empty()
+                || !host_matches_automation_allowlist(&host, &eff.allowed_domains)
+            {
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
+                        "domain_not_allowed",
+                        format!("host '{host}' is not in Space '{space_name}' allowed_domains"),
+                        Some(space_name),
+                        Some(normalized_url),
+                    )),
+                );
+            }
+        }
+
         let forward_req = RequestEnvelope::new(
             id,
             Command::OpenVisible(OpenVisibleRequest {
                 url: normalized_url.clone(),
-                space: req.space.clone(),
+                space: Some(space_name.clone()),
             }),
         );
         match self.forward_to_live_automation_socket(&forward_req) {
@@ -834,7 +879,7 @@ impl DaemonState {
                 ResponsePayload::OpenedVisible(OpenVisibleResponse::error(
                     "shell_not_running",
                     "live Ravel browser window is not running (automation socket unavailable)",
-                    req.space,
+                    Some(space_name),
                     Some(normalized_url),
                 )),
             ),

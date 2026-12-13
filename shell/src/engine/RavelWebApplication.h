@@ -50,6 +50,10 @@ public:
     {
         m_download_path_resolver = move(resolver);
     }
+    void set_auth_read_download_guard(Function<bool(ByteString const&)> guard)
+    {
+        m_auth_read_download_guard = move(guard);
+    }
 
 private:
     RavelWebApplication(ByteString ladybird_libexec_dir, EventLoopMode loop_mode, ProcessCoordination coordination);
@@ -88,6 +92,7 @@ private:
     Function<void(URL::URL const&)> m_on_open_url;
     Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_url_in_new_tab;
     Function<ByteString(ByteString const&)> m_download_path_resolver;
+    Function<bool(ByteString const&)> m_auth_read_download_guard;
 };
 
 }

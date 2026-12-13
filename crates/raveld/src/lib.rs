@@ -1231,7 +1231,71 @@ mod tests {
             other => panic!("expected ok AuthRead, got {other:?}"),
         }
 
-        // 2e. open_visible forwarded cleanly to isolated automation.sock
+        // 2e-0. open_visible denied on trust="off"/locked Space and non-allowlisted domain (M4)
+        let denied_vis_space = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                60,
+                Command::OpenVisible(OpenVisibleRequest {
+                    url: "https://example.com/login".to_owned(),
+                    space: Some("locked".to_owned()),
+                }),
+            ),
+        );
+        match denied_vis_space.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::OpenedVisible(ov),
+            } => {
+                assert!(!ov.ok);
+                assert_eq!(ov.status, "denied");
+                assert_eq!(ov.reason.as_deref(), Some("auth_not_allowed"));
+            }
+            other => panic!("expected open_visible auth_not_allowed, got {other:?}"),
+        }
+
+        let denied_vis_domain = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                61,
+                Command::OpenVisible(OpenVisibleRequest {
+                    url: "https://evil.org/phish".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+        );
+        match denied_vis_domain.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::OpenedVisible(ov),
+            } => {
+                assert!(!ov.ok);
+                assert_eq!(ov.status, "denied");
+                assert_eq!(ov.reason.as_deref(), Some("domain_not_allowed"));
+            }
+            other => panic!("expected open_visible domain_not_allowed, got {other:?}"),
+        }
+
+        let denied_vis_http = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                62,
+                Command::OpenVisible(OpenVisibleRequest {
+                    url: "http://example.com/login".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+        );
+        match denied_vis_http.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::OpenedVisible(ov),
+            } => {
+                assert!(!ov.ok);
+                assert_eq!(ov.status, "denied");
+                assert_eq!(ov.reason.as_deref(), Some("domain_not_allowed"));
+            }
+            other => panic!("expected open_visible plain-http domain_not_allowed, got {other:?}"),
+        }
+
+        // 2e. open_visible forwarded cleanly to isolated automation.sock on allowed Space + domain
         let ok_vis = send_ipc(
             &daemon_sock,
             &RequestEnvelope::new(
