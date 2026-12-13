@@ -641,6 +641,7 @@ impl DaemonState {
         let normalized_kind = match req.kind.trim().to_ascii_lowercase().as_str() {
             "" | "all" => "all",
             "tab" | "tabs" => "tab",
+            "history" => "history",
             "space" | "spaces" => "space",
             "archive" | "archived" => "archive",
             "action" | "actions" => "action",

@@ -946,6 +946,30 @@ mod tests {
             other => panic!("expected daemon fallback PaletteItems, got: {other:?}"),
         }
 
+        // 3. Daemon fallback accepts "history" kind cleanly (empty list when shell is absent).
+        let history_resp = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                4,
+                Command::PaletteList(PaletteListRequest {
+                    query: String::new(),
+                    kind: "history".to_owned(),
+                    limit: 10,
+                }),
+            ),
+        );
+        match history_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::PaletteItems { items },
+            } => {
+                assert!(
+                    items.is_empty(),
+                    "expected empty history list when shell is absent"
+                );
+            }
+            other => panic!("expected empty PaletteItems for history kind, got: {other:?}"),
+        }
+
         shutdown.trigger();
         handle.join().expect("join server");
     }

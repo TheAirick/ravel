@@ -325,6 +325,7 @@ public:
     Q_INVOKABLE void findNextInActivePage();
     Q_INVOKABLE void findPreviousInActivePage();
     Q_INVOKABLE void endFindInActivePage();
+    Q_INVOKABLE void endFindInTab(int tabId);
     Q_INVOKABLE bool copyActiveUrl() const;
 
     Q_INVOKABLE void setTabPinned(int tabId, bool pinned);

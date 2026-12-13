@@ -2,7 +2,9 @@
 
 #include <QObject>
 #include <QQmlEngine>
+#include <QSet>
 #include <QString>
+#include <QTimer>
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
@@ -47,6 +49,10 @@ class DownloadsManager : public QObject {
     Q_PROPERTY(QString downloadsDirectory READ downloadsDirectory NOTIFY downloadsDirectoryChanged)
 
 public:
+    // Leave safe headroom inside Linux NAME_MAX (255 bytes) for collision suffixes.
+    static constexpr qsizetype kMaxSanitizedFilenameUtf8Bytes = 235;
+    static constexpr int kProgressCoalesceIntervalMs = 100;
+
     explicit DownloadsManager(bool standaloneForTesting, QObject* parent = nullptr);
     ~DownloadsManager() override;
 
@@ -69,10 +75,16 @@ public:
 
     // Pure security & path helpers (thoroughly unit-tested).
     static QString sanitizeFilename(QString const& rawName);
-    static QString resolveUniqueDestinationPath(QString const& directory, QString const& rawFilename);
+    static QString resolveUniqueDestinationPath(
+        QString const& directory,
+        QString const& rawFilename,
+        QSet<QString> const* reservedPaths = nullptr);
     static bool isPathInsideDirectory(QString const& filePath, QString const& directory);
 
-    QString resolveDestinationForFilename(QString const& rawFilename) const;
+    // Resolves and reserves a unique in-flight destination path until the download settles.
+    QString resolveDestinationForFilename(QString const& rawFilename);
+    void releaseReservedPath(QString const& path);
+    int reservedPathCountForTesting() const { return static_cast<int>(m_reservedPaths.size()); }
 
     // Sandboxed testing helpers (never touch live ~/Downloads in tests/verify).
     void setDownloadsDirectoryForTesting(QString const& dir);
@@ -108,11 +120,16 @@ signals:
 private:
     int findIndexById(QString const& id) const;
     int findIndexByNativeId(quint64 nativeId) const;
+    void emitDownloadsChangedImmediate();
+    void scheduleCoalescedProgressEmit();
 
     QVector<DownloadItem> m_items;
+    QSet<QString> m_reservedPaths;
     QString m_downloadsDirOverride;
     std::function<bool(QString const&)> m_openUrlOverride;
     std::unique_ptr<WebView::FileDownloaderObserver> m_observer;
+    QTimer m_progressEmitTimer;
+    bool m_progressEmitPending { false };
 };
 
 }

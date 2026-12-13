@@ -9,9 +9,11 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QJSEngine>
 #include <QPointer>
+#include <QRandomGenerator>
 #include <QStandardPaths>
 #include <QUrl>
 
@@ -36,6 +38,50 @@ QString mapNativeStatus(WebView::FileDownloader::DownloadStatus status)
         return QStringLiteral("failed");
     }
     return QStringLiteral("downloading");
+}
+
+bool isDangerousFilenameChar(QChar ch)
+{
+    ushort const u = ch.unicode();
+    if (u < 0x20 || u == 0x7f)
+        return true;
+    // Strip Unicode control, format, bidi override/isolate/mark, and line/paragraph separators
+    // to prevent filename extension spoofing (e.g. U+202E RLO "invoice<RLO>fdp.exe").
+    auto const cat = ch.category();
+    if (cat == QChar::Other_Control || cat == QChar::Other_Format)
+        return true;
+    if ((u >= 0x202A && u <= 0x202E)
+        || (u >= 0x2066 && u <= 0x2069)
+        || u == 0x200E || u == 0x200F || u == 0x061C
+        || u == 0x2028 || u == 0x2029) {
+        return true;
+    }
+    return false;
+}
+
+QString truncateUtf8Safe(QString const& text, qsizetype maxUtf8Bytes)
+{
+    if (maxUtf8Bytes <= 0)
+        return {};
+    if (QFile::encodeName(text).size() <= maxUtf8Bytes)
+        return text;
+
+    QString out;
+    out.reserve(text.size());
+    qsizetype usedBytes = 0;
+    for (qsizetype i = 0; i < text.size();) {
+        qsizetype step = 1;
+        if (text.at(i).isHighSurrogate() && i + 1 < text.size() && text.at(i + 1).isLowSurrogate())
+            step = 2;
+        QString const chunk = text.mid(i, step);
+        qsizetype const chunkBytes = QFile::encodeName(chunk).size();
+        if (usedBytes + chunkBytes > maxUtf8Bytes)
+            break;
+        out.append(chunk);
+        usedBytes += chunkBytes;
+        i += step;
+    }
+    return out;
 }
 
 class RavelFileDownloaderObserver final : public WebView::FileDownloaderObserver {
@@ -145,10 +191,19 @@ DownloadsManager::DownloadsManager(bool standaloneForTesting, QObject* parent)
     : QObject(parent)
 {
     Q_UNUSED(standaloneForTesting);
+    m_progressEmitTimer.setSingleShot(true);
+    m_progressEmitTimer.setInterval(kProgressCoalesceIntervalMs);
+    connect(&m_progressEmitTimer, &QTimer::timeout, this, [this]() {
+        if (!m_progressEmitPending)
+            return;
+        m_progressEmitPending = false;
+        emit downloadsChanged();
+    });
 }
 
 DownloadsManager::~DownloadsManager()
 {
+    m_progressEmitTimer.stop();
     detachFromWebApplication();
 }
 
@@ -163,6 +218,20 @@ DownloadsManager* DownloadsManager::create(QQmlEngine*, QJSEngine*)
     auto* inst = instance();
     QJSEngine::setObjectOwnership(inst, QJSEngine::CppOwnership);
     return inst;
+}
+
+void DownloadsManager::emitDownloadsChangedImmediate()
+{
+    m_progressEmitTimer.stop();
+    m_progressEmitPending = false;
+    emit downloadsChanged();
+}
+
+void DownloadsManager::scheduleCoalescedProgressEmit()
+{
+    m_progressEmitPending = true;
+    if (!m_progressEmitTimer.isActive())
+        m_progressEmitTimer.start();
 }
 
 QVariantList DownloadsManager::items() const
@@ -220,8 +289,7 @@ QString DownloadsManager::sanitizeFilename(QString const& rawName)
     QString stripped;
     stripped.reserve(rawName.size());
     for (QChar const ch : rawName) {
-        ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7f)
+        if (isDangerousFilenameChar(ch))
             continue;
         stripped.append(ch);
     }
@@ -247,16 +315,28 @@ QString DownloadsManager::sanitizeFilename(QString const& rawName)
     if (base.isEmpty() || base == QStringLiteral(".") || base == QStringLiteral(".."))
         return QStringLiteral("download");
 
-    static constexpr qsizetype kMaxFilenameLen = 200;
-    if (base.size() > kMaxFilenameLen) {
+    // Cap encoded UTF-8 byte length to <= 235 bytes (safe headroom inside Linux NAME_MAX=255
+    // for " (9999)" collision suffixes), truncating cleanly on UTF-16 code-point boundaries.
+    if (QFile::encodeName(base).size() > kMaxSanitizedFilenameUtf8Bytes) {
         qsizetype const dot = base.lastIndexOf(QLatin1Char('.'));
-        if (dot > 0 && (base.size() - dot) <= 24) {
+        if (dot > 0) {
             QString const ext = base.mid(dot);
-            base = base.left(kMaxFilenameLen - ext.size()) + ext;
+            qsizetype const extBytes = QFile::encodeName(ext).size();
+            if (extBytes > 1 && extBytes <= 32 && extBytes < kMaxSanitizedFilenameUtf8Bytes) {
+                QString stem = truncateUtf8Safe(base.left(dot), kMaxSanitizedFilenameUtf8Bytes - extBytes).trimmed();
+                if (stem.isEmpty())
+                    stem = QStringLiteral("download");
+                base = stem + ext;
+            } else {
+                base = truncateUtf8Safe(base, kMaxSanitizedFilenameUtf8Bytes).trimmed();
+            }
         } else {
-            base = base.left(kMaxFilenameLen);
+            base = truncateUtf8Safe(base, kMaxSanitizedFilenameUtf8Bytes).trimmed();
         }
     }
+
+    if (base.isEmpty() || base == QStringLiteral(".") || base == QStringLiteral(".."))
+        return QStringLiteral("download");
 
     return base;
 }
@@ -278,39 +358,81 @@ bool DownloadsManager::isPathInsideDirectory(QString const& filePath, QString co
     return canonFile.startsWith(dirPrefix) && canonFile.size() > dirPrefix.size();
 }
 
-QString DownloadsManager::resolveUniqueDestinationPath(QString const& directory, QString const& rawFilename)
+QString DownloadsManager::resolveUniqueDestinationPath(
+    QString const& directory,
+    QString const& rawFilename,
+    QSet<QString> const* reservedPaths)
 {
     QString const cleanDir = QDir::cleanPath(QFileInfo(directory).absoluteFilePath());
     if (cleanDir.isEmpty())
         return {};
     QDir().mkpath(cleanDir);
 
+    auto isOccupied = [&](QString const& path) -> bool {
+        QString const cleaned = QDir::cleanPath(path);
+        if (QFileInfo::exists(cleaned))
+            return true;
+        if (reservedPaths && reservedPaths->contains(cleaned))
+            return true;
+        return false;
+    };
+
     QString const safeName = sanitizeFilename(rawFilename);
     QDir const dirObj(cleanDir);
-    QString candidate = dirObj.filePath(safeName);
+    QString candidate = QDir::cleanPath(dirObj.filePath(safeName));
 
-    if (QFileInfo::exists(candidate)) {
+    if (isOccupied(candidate)) {
         qsizetype const dot = safeName.lastIndexOf(QLatin1Char('.'));
         QString const stem = (dot > 0) ? safeName.left(dot) : safeName;
         QString const ext = (dot > 0) ? safeName.mid(dot) : QString();
+        bool found = false;
         for (int n = 1; n <= 9999; ++n) {
             QString const numbered = QStringLiteral("%1 (%2)%3").arg(stem).arg(n).arg(ext);
-            QString const trial = dirObj.filePath(numbered);
-            if (!QFileInfo::exists(trial)) {
+            QString const trial = QDir::cleanPath(dirObj.filePath(numbered));
+            if (!isOccupied(trial)) {
                 candidate = trial;
+                found = true;
                 break;
+            }
+        }
+        if (!found) {
+            // Fall back to a unique timestamp + random suffix if all 9,999 numbered slots are taken.
+            for (int attempt = 0; attempt < 32; ++attempt) {
+                quint64 const rnd = QRandomGenerator::global()->generate64();
+                QString const suffix = QStringLiteral("-%1-%2")
+                                           .arg(QDateTime::currentMSecsSinceEpoch())
+                                           .arg(QString::number(rnd, 16).left(8));
+                qsizetype const maxStemBytes = std::max<qsizetype>(
+                    8,
+                    250 - QFile::encodeName(suffix).size() - QFile::encodeName(ext).size());
+                QString const trimmedStem = truncateUtf8Safe(stem, maxStemBytes);
+                QString const trial = QDir::cleanPath(dirObj.filePath(trimmedStem + suffix + ext));
+                if (!isOccupied(trial)) {
+                    candidate = trial;
+                    break;
+                }
             }
         }
     }
 
     if (!isPathInsideDirectory(candidate, cleanDir))
-        return dirObj.filePath(QStringLiteral("download"));
-    return QDir::cleanPath(candidate);
+        return QDir::cleanPath(dirObj.filePath(QStringLiteral("download")));
+    return candidate;
 }
 
-QString DownloadsManager::resolveDestinationForFilename(QString const& rawFilename) const
+QString DownloadsManager::resolveDestinationForFilename(QString const& rawFilename)
 {
-    return resolveUniqueDestinationPath(downloadsDirectory(), rawFilename);
+    QString const resolved = resolveUniqueDestinationPath(downloadsDirectory(), rawFilename, &m_reservedPaths);
+    if (!resolved.isEmpty())
+        m_reservedPaths.insert(QDir::cleanPath(resolved));
+    return resolved;
+}
+
+void DownloadsManager::releaseReservedPath(QString const& path)
+{
+    if (path.isEmpty())
+        return;
+    m_reservedPaths.remove(QDir::cleanPath(path));
 }
 
 void DownloadsManager::attachToWebApplication()
@@ -390,10 +512,21 @@ void DownloadsManager::syncFromNativeDownload(
     QString const& error,
     qint64 startedAtMs)
 {
+    QString const cleanDest = destinationPath.isEmpty() ? QString() : QDir::cleanPath(destinationPath);
+    if (!cleanDest.isEmpty()) {
+        if (state == QStringLiteral("downloading"))
+            m_reservedPaths.insert(cleanDest);
+        else
+            m_reservedPaths.remove(cleanDest);
+    }
+
     QString const filename = QFileInfo(destinationPath).fileName();
     int const idx = findIndexByNativeId(nativeId);
     if (idx >= 0) {
         DownloadItem& item = m_items[idx];
+        bool const stateChanged = (item.state != state) || (item.error != error) || (item.destinationPath != destinationPath);
+        if (item.destinationPath != destinationPath && !item.destinationPath.isEmpty())
+            m_reservedPaths.remove(QDir::cleanPath(item.destinationPath));
         item.filename = filename.isEmpty() ? item.filename : filename;
         item.url = url;
         item.destinationPath = destinationPath;
@@ -404,7 +537,11 @@ void DownloadsManager::syncFromNativeDownload(
         item.error = error;
         if (startedAtMs > 0)
             item.startedAtMs = startedAtMs;
-        emit downloadsChanged();
+
+        if (stateChanged || state != QStringLiteral("downloading"))
+            emitDownloadsChangedImmediate();
+        else
+            scheduleCoalescedProgressEmit();
         return;
     }
 
@@ -423,7 +560,7 @@ void DownloadsManager::syncFromNativeDownload(
     next.startedAtMs = startedAtMs > 0 ? startedAtMs : QDateTime::currentMSecsSinceEpoch();
     next.untouched = true;
     m_items.prepend(std::move(next));
-    emit downloadsChanged();
+    emitDownloadsChangedImmediate();
 }
 
 void DownloadsManager::removeNativeDownload(quint64 nativeId)
@@ -431,8 +568,9 @@ void DownloadsManager::removeNativeDownload(quint64 nativeId)
     int const idx = findIndexByNativeId(nativeId);
     if (idx < 0)
         return;
+    releaseReservedPath(m_items.at(idx).destinationPath);
     m_items.removeAt(idx);
-    emit downloadsChanged();
+    emitDownloadsChangedImmediate();
 }
 
 void DownloadsManager::markAllTouched()
@@ -445,7 +583,7 @@ void DownloadsManager::markAllTouched()
         }
     }
     if (changed)
-        emit downloadsChanged();
+        emitDownloadsChangedImmediate();
 }
 
 bool DownloadsManager::openDownload(QString const& id)
@@ -497,7 +635,8 @@ bool DownloadsManager::cancelDownload(QString const& id)
     if (item.hasNativeId && WebView::Application::is_initialized())
         WebView::Application::the().file_downloader().cancel_download(item.nativeId);
     item.state = QStringLiteral("cancelled");
-    emit downloadsChanged();
+    releaseReservedPath(item.destinationPath);
+    emitDownloadsChangedImmediate();
     return true;
 }
 
@@ -506,6 +645,7 @@ void DownloadsManager::clearCompleted()
     bool changed = false;
     for (int i = static_cast<int>(m_items.size()) - 1; i >= 0; --i) {
         if (m_items.at(i).state != QStringLiteral("downloading")) {
+            releaseReservedPath(m_items.at(i).destinationPath);
             m_items.removeAt(i);
             changed = true;
         }
@@ -513,7 +653,7 @@ void DownloadsManager::clearCompleted()
     if (WebView::Application::is_initialized())
         WebView::Application::the().file_downloader().prune_inactive_downloads(WebView::IsPrivate::No);
     if (changed)
-        emit downloadsChanged();
+        emitDownloadsChangedImmediate();
 }
 
 void DownloadsManager::setDownloadsDirectoryForTesting(QString const& dir)
@@ -544,6 +684,13 @@ QString DownloadsManager::upsertDownloadForTesting(
     else if (totalBytes > 0)
         progress = std::clamp(static_cast<double>(receivedBytes) / static_cast<double>(totalBytes), 0.0, 1.0);
 
+    if (!destinationPath.isEmpty()) {
+        if (state == QStringLiteral("downloading"))
+            m_reservedPaths.insert(QDir::cleanPath(destinationPath));
+        else
+            m_reservedPaths.remove(QDir::cleanPath(destinationPath));
+    }
+
     int const idx = findIndexById(effectiveId);
     if (idx >= 0) {
         DownloadItem& item = m_items[idx];
@@ -555,7 +702,7 @@ QString DownloadsManager::upsertDownloadForTesting(
         item.progress = progress;
         item.state = state;
         item.error = error;
-        emit downloadsChanged();
+        emitDownloadsChangedImmediate();
         return effectiveId;
     }
 
@@ -573,14 +720,17 @@ QString DownloadsManager::upsertDownloadForTesting(
     next.startedAtMs = QDateTime::currentMSecsSinceEpoch();
     next.untouched = true;
     m_items.prepend(std::move(next));
-    emit downloadsChanged();
+    emitDownloadsChangedImmediate();
     return effectiveId;
 }
 
 void DownloadsManager::clearForTesting()
 {
     bool const hadItems = !m_items.isEmpty();
+    m_progressEmitTimer.stop();
+    m_progressEmitPending = false;
     m_items.clear();
+    m_reservedPaths.clear();
     m_downloadsDirOverride.clear();
     m_openUrlOverride = nullptr;
     if (hadItems)

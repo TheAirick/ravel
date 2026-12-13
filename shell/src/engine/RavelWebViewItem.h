@@ -17,6 +17,10 @@ namespace WebView {
 struct ContextMenuRequest;
 }
 
+namespace Web::HTML {
+struct FileFilter;
+}
+
 #include <QColor>
 #include <QElapsedTimer>
 #include <QImage>
@@ -235,6 +239,7 @@ public:
         qreal itemWidth,
         qreal itemHeight);
     static QPoint mapLogicalItemPointToCss(qreal logicalX, qreal logicalY, double zoomLevel);
+    static QStringList buildFilePickerNameFilters(Web::HTML::FileFilter const& acceptedFileTypes);
     static QRectF mapCssRectToLogicalItem(
         QRectF cssRect,
         double zoomLevel,

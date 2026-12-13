@@ -387,9 +387,16 @@ void SitePrefsStore::applyHostZoomToView(int tabId, RavelWebViewItem* view, QStr
     if (!view)
         return;
     QString const hostKey = canonicalSiteKey(url);
-    if (hostKey.isEmpty())
-        return;
     QString const previousHost = m_lastAppliedZoomHost.value(tabId);
+    if (hostKey.isEmpty()) {
+        // Navigating from a zoomed host to a hostless URL (file://, ravel://, about:) resets zoom cleanly to 1.0.
+        if (!force && previousHost.isEmpty() && std::abs(view->zoomLevel() - RavelWebViewItem::kDefaultZoomLevel) < 0.005)
+            return;
+        m_lastAppliedZoomHost.remove(tabId);
+        if (std::abs(view->zoomLevel() - RavelWebViewItem::kDefaultZoomLevel) >= 0.005)
+            view->applySavedZoomLevel(RavelWebViewItem::kDefaultZoomLevel);
+        return;
+    }
     if (!force && previousHost == hostKey)
         return;
     m_lastAppliedZoomHost.insert(tabId, hostKey);

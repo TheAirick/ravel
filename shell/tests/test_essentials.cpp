@@ -1,13 +1,22 @@
+#include "engine/RavelWebViewItem.h"
+#include "engine/StringUtils.h"
 #include "model/DownloadsManager.h"
 #include "model/HistoryStore.h"
 #include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 
+#include <LibWebCommon/HTML/FileFilter.h>
+
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QTemporaryDir>
+#include <QThread>
 
 #include <cmath>
 #include <iostream>
@@ -130,6 +139,123 @@ void test_history_store()
                 && capped.urlAt(0) == QStringLiteral("https://cap.example/page/%1").arg(Ravel::HistoryStore::kMaxEntries + 24),
             "HistoryStore: enforces 2,000 entry cap preserving newest visits");
     }
+
+    // 5. Must-Fix #1/#9: Strip URL credentials and OAuth fragments in recordVisit() and load()
+    {
+        QString const credHistPath = tempDir.filePath(QStringLiteral("ravel/history-cred.json"));
+        Ravel::HistoryStore credStore(/*standaloneForTesting=*/true);
+        credStore.setHistoryPathForTesting(credHistPath);
+        credStore.setPersistenceEnabled(true);
+
+        credStore.recordVisit(
+            QStringLiteral("https://alice:supersecret@auth.example/callback?ok=1#access_token=tok123"),
+            QStringLiteral("Auth Callback"),
+            {},
+            QStringLiteral("default"),
+            1700000100000LL);
+        check(credStore.count() == 1
+                && credStore.urlAt(0) == QStringLiteral("https://auth.example/callback?ok=1")
+                && !credStore.urlAt(0).contains(QStringLiteral("supersecret"))
+                && !credStore.urlAt(0).contains(QStringLiteral("access_token")),
+            "HistoryStore: recordVisit strips URL userinfo credentials and fragments");
+
+        // Legacy JSON containing credentials/fragments must ALSO be scrubbed & deduped on load()
+        QString const legacyPath = tempDir.filePath(QStringLiteral("ravel/history-legacy.json"));
+        {
+            QJsonObject e1;
+            e1.insert(QStringLiteral("url"), QStringLiteral("https://bob:pw99@legacy.example/doc#secret_frag"));
+            e1.insert(QStringLiteral("title"), QStringLiteral("Legacy Doc"));
+            e1.insert(QStringLiteral("faviconSource"), QStringLiteral("data:image/png;base64,AAAA"));
+            e1.insert(QStringLiteral("visitedAtMs"), 1700000200000.0);
+            e1.insert(QStringLiteral("visitCount"), 1);
+
+            QJsonObject e2;
+            e2.insert(QStringLiteral("url"), QStringLiteral("https://legacy.example/doc#other"));
+            e2.insert(QStringLiteral("title"), QStringLiteral("Legacy Doc"));
+            e2.insert(QStringLiteral("visitedAtMs"), 1700000300000.0);
+            e2.insert(QStringLiteral("visitCount"), 2);
+
+            QJsonArray arr;
+            arr.append(e1);
+            arr.append(e2);
+            QJsonObject root;
+            root.insert(QStringLiteral("version"), 1);
+            root.insert(QStringLiteral("entries"), arr);
+            QDir().mkpath(QFileInfo(legacyPath).absolutePath());
+            QFile f(legacyPath);
+            check(f.open(QIODevice::WriteOnly | QIODevice::Truncate), "HistoryStore: wrote legacy credentials fixture");
+            f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+            f.close();
+        }
+        Ravel::HistoryStore legacyLoaded(/*standaloneForTesting=*/true);
+        legacyLoaded.setHistoryPathForTesting(legacyPath);
+        legacyLoaded.setPersistenceEnabled(true);
+        check(legacyLoaded.load()
+                && legacyLoaded.count() == 1
+                && legacyLoaded.urlAt(0) == QStringLiteral("https://legacy.example/doc")
+                && legacyLoaded.entries().at(0).visitCount == 3
+                && legacyLoaded.faviconForUrl(QStringLiteral("https://legacy.example/doc")) == QStringLiteral("data:image/png;base64,AAAA"),
+            "HistoryStore: load() strips credentials/fragments, deduplicates collapsed URLs, and migrates legacy favicons");
+    }
+
+    // 6. Should-Fix #8: Deduplicated bounded per-host favicon storage (<= 512 hosts, <= 8 KiB each)
+    {
+        QString const favHistPath = tempDir.filePath(QStringLiteral("ravel/history-fav.json"));
+        Ravel::HistoryStore favStore(/*standaloneForTesting=*/true);
+        favStore.setHistoryPathForTesting(favHistPath);
+        favStore.setPersistenceEnabled(true);
+
+        QString const smallFav = QStringLiteral("data:image/svg+xml;utf8,<svg/>");
+        QString const hugeFav = QStringLiteral("data:image/png;base64,") + QString(12000, QLatin1Char('A'));
+        for (int i = 0; i < 10; ++i) {
+            favStore.recordVisit(
+                QStringLiteral("https://samehost.example/page/%1").arg(i),
+                QStringLiteral("Same Host %1").arg(i),
+                smallFav,
+                QStringLiteral("default"),
+                1700000400000LL + i * 10000LL);
+        }
+        favStore.recordVisit(
+            QStringLiteral("https://hugefav.example/"),
+            QStringLiteral("Huge Fav"),
+            hugeFav,
+            QStringLiteral("default"),
+            1700000600000LL);
+
+        check(favStore.faviconForUrl(QStringLiteral("https://samehost.example/page/0")) == smallFav
+                && favStore.faviconForUrl(QStringLiteral("https://hugefav.example/")).isEmpty(),
+            "HistoryStore: retains compact per-host favicon and drops oversized (>8 KiB) favicon data URLs");
+
+        check(favStore.saveNow(), "HistoryStore: saves deduplicated hostFavicons table");
+        QFile rawJson(favHistPath);
+        check(rawJson.open(QIODevice::ReadOnly), "HistoryStore: opened saved history.json for schema verification");
+        QJsonObject const savedObj = QJsonDocument::fromJson(rawJson.readAll()).object();
+        rawJson.close();
+        QJsonObject const savedHostFavs = savedObj.value(QStringLiteral("hostFavicons")).toObject();
+        QJsonArray const savedEntries = savedObj.value(QStringLiteral("entries")).toArray();
+        bool anyPerEntryFav = false;
+        for (QJsonValue const& v : savedEntries) {
+            if (v.toObject().contains(QStringLiteral("faviconSource")))
+                anyPerEntryFav = true;
+        }
+        check(savedHostFavs.size() == 1
+                && savedHostFavs.value(QStringLiteral("samehost.example")).toString() == smallFav
+                && !anyPerEntryFav,
+            "HistoryStore: persists deduplicated top-level hostFavicons without repeating per-entry faviconSource");
+
+        // Cap at 512 distinct hosts
+        Ravel::HistoryStore manyHosts(/*standaloneForTesting=*/true);
+        for (int i = 0; i < Ravel::HistoryStore::kMaxHostFavicons + 30; ++i) {
+            manyHosts.recordVisit(
+                QStringLiteral("https://h%1.example/").arg(i),
+                QStringLiteral("Host %1").arg(i),
+                smallFav,
+                QStringLiteral("default"),
+                1700001000000LL + i * 10000LL);
+        }
+        check(manyHosts.hostFaviconCount() == Ravel::HistoryStore::kMaxHostFavicons,
+            "HistoryStore: caps per-host favicon table at 512 hosts");
+    }
 }
 
 void test_downloads_manager()
@@ -153,6 +279,45 @@ void test_downloads_manager()
         "DownloadsManager: sanitizeFilename falls back safely on empty or dot-only names");
     check(Ravel::DownloadsManager::sanitizeFilename(QStringLiteral("bad\x01\nname.txt")) == QStringLiteral("badname.txt"),
         "DownloadsManager: sanitizeFilename strips ASCII control characters");
+
+    // Should-Fix #4: Unicode bidi/format/separator spoofing characters stripped cleanly
+    {
+        QString const spoofed = QStringLiteral("invoice") + QChar(0x202E) + QStringLiteral("fdp.exe");
+        QString const cleaned = Ravel::DownloadsManager::sanitizeFilename(spoofed);
+        check(cleaned == QStringLiteral("invoicefdp.exe"),
+            "DownloadsManager: sanitizeFilename strips U+202E bidi RLO spoofing character");
+
+        QString const isolates = QStringLiteral("doc") + QChar(0x2066) + QChar(0x200F) + QChar(0x061C)
+            + QChar(0x2028) + QChar(0x2029) + QStringLiteral(".pdf");
+        check(Ravel::DownloadsManager::sanitizeFilename(isolates) == QStringLiteral("doc.pdf"),
+            "DownloadsManager: sanitizeFilename strips bidi isolates, marks, and line/paragraph separators");
+    }
+
+    // Should-Fix #3: UTF-8 byte cap <= 235 bytes on 200-char CJK + emoji filename without breaking surrogates
+    {
+        QString longCjkEmoji;
+        for (int i = 0; i < 100; ++i)
+            longCjkEmoji.append(QStringLiteral("\u65E5\U0001F680")); // 3-byte CJK + 4-byte emoji (surrogate pair)
+        longCjkEmoji.append(QStringLiteral(".pdf"));
+        QString const sanitized = Ravel::DownloadsManager::sanitizeFilename(longCjkEmoji);
+        qsizetype const utf8Bytes = QFile::encodeName(sanitized).size();
+        bool brokenSurrogate = false;
+        for (qsizetype i = 0; i < sanitized.size(); ++i) {
+            if (sanitized.at(i).isHighSurrogate()) {
+                if (i + 1 >= sanitized.size() || !sanitized.at(i + 1).isLowSurrogate())
+                    brokenSurrogate = true;
+                else
+                    ++i;
+            } else if (sanitized.at(i).isLowSurrogate()) {
+                brokenSurrogate = true;
+            }
+        }
+        check(utf8Bytes <= 245
+                && utf8Bytes <= Ravel::DownloadsManager::kMaxSanitizedFilenameUtf8Bytes
+                && sanitized.endsWith(QStringLiteral(".pdf"))
+                && !brokenSurrogate,
+            "DownloadsManager: caps 200-char CJK/emoji filename to <= 235 UTF-8 bytes without splitting surrogates or losing extension");
+    }
 
     // 2. Collision deduplication & strict directory containment
     QString const p0 = Ravel::DownloadsManager::resolveUniqueDestinationPath(dlDir, QStringLiteral("report.pdf"));
@@ -259,6 +424,57 @@ void test_downloads_manager()
 
     mgr.clearCompleted();
     check(mgr.items().isEmpty(), "DownloadsManager: clearCompleted prunes all inactive items");
+
+    // Should-Fix #5: Concurrent in-flight collision reservation prevents two simultaneous downloads from clobbering
+    {
+        QTemporaryDir concDir;
+        Ravel::DownloadsManager concMgr(/*standaloneForTesting=*/true);
+        concMgr.setDownloadsDirectoryForTesting(concDir.path());
+
+        QString const r1 = concMgr.resolveDestinationForFilename(QStringLiteral("concurrent.bin"));
+        QString const r2 = concMgr.resolveDestinationForFilename(QStringLiteral("concurrent.bin"));
+        check(r1 == QDir(concDir.path()).filePath(QStringLiteral("concurrent.bin"))
+                && r2 == QDir(concDir.path()).filePath(QStringLiteral("concurrent (1).bin"))
+                && concMgr.reservedPathCountForTesting() == 2,
+            "DownloadsManager: concurrent same-name downloads reserve distinct paths before files hit disk");
+
+        // Finishing download 1 releases its reservation cleanly
+        concMgr.syncFromNativeDownload(101, QStringLiteral("https://example.com/a"), r1, 10, 10, 1.0, QStringLiteral("completed"), {}, 1000);
+        check(concMgr.reservedPathCountForTesting() == 1,
+            "DownloadsManager: completing download releases its in-flight path reservation");
+        concMgr.releaseReservedPath(r2);
+        check(concMgr.reservedPathCountForTesting() == 0,
+            "DownloadsManager: releaseReservedPath clears remaining reservation");
+    }
+
+    // Should-Fix #10: Rapid download_updated progress ticks coalesce to ~10 Hz while state changes emit immediately
+    {
+        QTemporaryDir coalDir;
+        Ravel::DownloadsManager coalMgr(/*standaloneForTesting=*/true);
+        coalMgr.setDownloadsDirectoryForTesting(coalDir.path());
+        int signalCount = 0;
+        QObject::connect(&coalMgr, &Ravel::DownloadsManager::downloadsChanged, [&]() { ++signalCount; });
+
+        QString const dest = coalDir.filePath(QStringLiteral("big.iso"));
+        // Initial add emits immediately (1)
+        coalMgr.syncFromNativeDownload(501, QStringLiteral("https://example.com/big.iso"), dest, 0, 1000, 0.0, QStringLiteral("downloading"), {}, 1000);
+        check(signalCount == 1, "DownloadsManager: new download emits downloadsChanged immediately");
+
+        // 20 rapid progress ticks do NOT emit 20 times synchronously
+        for (int i = 1; i <= 20; ++i) {
+            coalMgr.syncFromNativeDownload(501, QStringLiteral("https://example.com/big.iso"), dest, i * 40, 1000, i * 0.04, QStringLiteral("downloading"), {}, 1000);
+        }
+        check(signalCount == 1, "DownloadsManager: rapid in-progress updates coalesce without synchronous signal storm");
+
+        // After coalesce window (~130ms), timer flushes once
+        QThread::msleep(130);
+        QCoreApplication::processEvents();
+        check(signalCount == 2, "DownloadsManager: coalesced progress timer emits once after ~100ms");
+
+        // Terminal state transition (completed) emits immediately!
+        coalMgr.syncFromNativeDownload(501, QStringLiteral("https://example.com/big.iso"), dest, 1000, 1000, 1.0, QStringLiteral("completed"), {}, 1000);
+        check(signalCount == 3, "DownloadsManager: state transition to completed emits downloadsChanged immediately");
+    }
 }
 
 void test_reopen_closed_tab()
@@ -325,6 +541,17 @@ void test_reopen_closed_tab()
     }
     check(tm.closedTabCount() == Ravel::TabManager::kMaxClosedTabs,
         "TabManager: caps closed tab stack at 25 entries");
+
+    // Must-Fix #1/#9: Closed-tab capture strips URL credentials and fragments
+    tm.clearClosedTabsForTesting();
+    int const credTab = tm.createTab(QStringLiteral("https://user:pass123@secret.example/oauth#access_token=xyz"), true);
+    tm.closeTab(credTab);
+    int const reopenedCred = tm.reopenLastClosedTab();
+    check(reopenedCred >= 0
+            && tm.activeUrl() == QStringLiteral("https://secret.example/oauth")
+            && !tm.activeUrl().contains(QStringLiteral("pass123"))
+            && !tm.activeUrl().contains(QStringLiteral("access_token")),
+        "TabManager: closed-tab snapshot strips URL credentials and fragments");
 }
 
 void test_site_prefs_zoom()
@@ -366,6 +593,56 @@ void test_site_prefs_zoom()
     check(std::abs(reader.zoomForUrl(QStringLiteral("https://example.com/")) - 1.0) < 0.001
             && !reader.sitePref(QStringLiteral("example.com"), QStringLiteral("zoom")).isValid(),
         "SitePrefsStore zoom: resetting to 1.0 prunes stored zoom key");
+
+    // Should-Fix #12: Navigating from zoomed host to hostless URL (file:// / ravel://) resets zoom to 1.0
+    {
+        Ravel::TabManager tm;
+        Ravel::SitePrefsStore zoomPrefs;
+        zoomPrefs.setTabManager(&tm);
+        zoomPrefs.setZoomForUrl(QStringLiteral("https://zoomed.example/"), 1.35);
+
+        int const tid = tm.createTab(QStringLiteral("https://zoomed.example/page"), true);
+        Ravel::RavelWebViewItem view;
+        tm.attachWebView(tid, &view);
+        emit view.loadFinished(QStringLiteral("https://zoomed.example/page"));
+        check(std::abs(view.zoomLevel() - 1.35) < 0.01,
+            "SitePrefsStore zoom: auto-applies saved host zoom on loadFinished");
+
+        emit view.loadFinished(QStringLiteral("file:///tmp/local.html"));
+        check(std::abs(view.zoomLevel() - 1.0) < 0.01,
+            "SitePrefsStore zoom: resets zoom to 1.0 when navigating from zoomed host to hostless file:// URL");
+        tm.detachWebView(tid, &view);
+    }
+}
+
+void test_file_picker_filters()
+{
+    // Should-Fix #7: Multiple accepted extensions put combined "Supported files (...)" filter FIRST
+    Web::HTML::FileFilter multi;
+    multi.add_filter(Web::HTML::FileFilter::Extension { Ravel::utf16_string_from_qstring(QStringLiteral("pdf")) });
+    multi.add_filter(Web::HTML::FileFilter::Extension { Ravel::utf16_string_from_qstring(QStringLiteral(".docx")) });
+    QStringList const multiFilters = Ravel::RavelWebViewItem::buildFilePickerNameFilters(multi);
+    check(multiFilters.size() == 4
+            && multiFilters.at(0) == QStringLiteral("Supported files (*.pdf *.docx)")
+            && multiFilters.at(1) == QStringLiteral("PDF Files (*.pdf)")
+            && multiFilters.at(2) == QStringLiteral("DOCX Files (*.docx)")
+            && multiFilters.at(3) == QStringLiteral("All files (*)"),
+        "FilePicker: puts combined 'Supported files (*.pdf *.docx)' filter first for multi-type accept");
+
+    // Single extension omits redundant combined line
+    Web::HTML::FileFilter single;
+    single.add_filter(Web::HTML::FileFilter::Extension { Ravel::utf16_string_from_qstring(QStringLiteral("txt")) });
+    QStringList const singleFilters = Ravel::RavelWebViewItem::buildFilePickerNameFilters(single);
+    check(singleFilters.size() == 2
+            && singleFilters.at(0) == QStringLiteral("TXT Files (*.txt)")
+            && singleFilters.at(1) == QStringLiteral("All files (*)"),
+        "FilePicker: single extension produces clean individual filter + All files (*)");
+
+    // Empty filter list falls back cleanly to All files (*)
+    Web::HTML::FileFilter empty;
+    QStringList const emptyFilters = Ravel::RavelWebViewItem::buildFilePickerNameFilters(empty);
+    check(emptyFilters.size() == 1 && emptyFilters.at(0) == QStringLiteral("All files (*)"),
+        "FilePicker: empty accept produces All files (*)");
 }
 
 }
@@ -380,6 +657,7 @@ int main(int argc, char** argv)
     test_downloads_manager();
     test_reopen_closed_tab();
     test_site_prefs_zoom();
+    test_file_picker_filters();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " essentials unit test(s) failed\n";

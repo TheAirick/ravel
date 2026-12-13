@@ -59,22 +59,6 @@ bool hasControlChars(QString const& s)
     return false;
 }
 
-bool parseStrictNonNegativeInt(QString const& text, int& out)
-{
-    if (text.isEmpty() || text.size() > 10)
-        return false;
-    for (QChar const ch : text) {
-        if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
-            return false;
-    }
-    bool ok = false;
-    int const value = text.toInt(&ok);
-    if (!ok || value < 0)
-        return false;
-    out = value;
-    return true;
-}
-
 bool parseStrictPositiveInt(QString const& text, int& out)
 {
     if (text.isEmpty() || text.size() > 10)
@@ -516,14 +500,23 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             if (!emptyQuery)
                 score = std::max(1, score - 25);
 
+            QString const stableId = !entry.stableId.isEmpty()
+                ? entry.stableId
+                : HistoryStore::stableIdForUrl(entry.url);
+            if (stableId.isEmpty())
+                continue;
+            QString const fav = !entry.faviconSource.isEmpty()
+                ? entry.faviconSource
+                : history->faviconForUrl(entry.url);
+
             results.append(PaletteItemResult {
-                .id = QStringLiteral("history:%1").arg(i),
+                .id = QStringLiteral("history:%1").arg(stableId),
                 .kind = QStringLiteral("history"),
                 .title = title,
                 .subtitle = subtitle,
                 .workspace = wsName,
                 .workspaceAccent = wsAccent,
-                .favicon = entry.faviconSource,
+                .favicon = fav,
                 .shortcut = QString(),
                 .badges = { QStringLiteral("History") },
                 .score = score,
@@ -705,11 +698,10 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
     }
 
     if (prefix == QStringLiteral("history")) {
-        int historyIdx = -1;
-        if (!parseStrictNonNegativeInt(target, historyIdx))
-            return makeExecResult(false, itemId, {}, QStringLiteral("Invalid history index"));
+        if (!HistoryStore::isValidStableId(target))
+            return makeExecResult(false, itemId, {}, QStringLiteral("Invalid history item ID"));
         HistoryStore const* history = effectiveHistoryStore();
-        QString const url = history ? history->urlAt(historyIdx) : QString();
+        QString const url = history ? history->urlForStableId(target) : QString();
         if (!HistoryStore::isRecordableUrl(url))
             return makeExecResult(false, itemId, {}, QStringLiteral("History entry not found"));
         if (!m_tabManager)

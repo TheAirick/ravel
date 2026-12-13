@@ -78,6 +78,27 @@ Item {
         return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB"
     }
 
+    function friendlyDownloadError(rawError) {
+        var lower = String(rawError || "").trim().toLowerCase()
+        if (lower.length === 0)
+            return qsTr("Download failed")
+        if (lower.indexOf("cancel") >= 0)
+            return qsTr("Cancelled")
+        if (lower.indexOf("timeout") >= 0 || lower.indexOf("timed out") >= 0)
+            return qsTr("Connection timed out")
+        if (lower.indexOf("dns") >= 0 || lower.indexOf("resolve") >= 0 || lower.indexOf("host") >= 0)
+            return qsTr("Server not found")
+        if (lower.indexOf("tls") >= 0 || lower.indexOf("ssl") >= 0 || lower.indexOf("cert") >= 0)
+            return qsTr("Secure connection failed")
+        if (lower.indexOf("network") >= 0 || lower.indexOf("connect") >= 0 || lower.indexOf("reset") >= 0 || lower.indexOf("refused") >= 0)
+            return qsTr("Network error")
+        if (lower.indexOf("space") >= 0 || lower.indexOf("disk") >= 0 || lower.indexOf("enospc") >= 0)
+            return qsTr("Not enough disk space")
+        if (lower.indexOf("permission") >= 0 || lower.indexOf("denied") >= 0 || lower.indexOf("read-only") >= 0)
+            return qsTr("Could not save file")
+        return qsTr("Download failed")
+    }
+
     function downloadStatusText(item) {
         if (!item)
             return ""
@@ -96,7 +117,7 @@ Item {
         if (st === "cancelled")
             return qsTr("Cancelled")
         if (st === "failed")
-            return item.error && String(item.error).length > 0 ? String(item.error) : qsTr("Failed")
+            return friendlyDownloadError(item.error)
         return st
     }
 
@@ -475,11 +496,14 @@ Item {
 
                             // Cancel button while active
                             Rectangle {
+                                objectName: "downloadCancelButton_" + dlRow.index
                                 visible: dlRow.isDownloading
                                 Layout.preferredWidth: 22
                                 Layout.preferredHeight: 22
                                 radius: Theme.radiusClose
                                 color: cancelDlMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Cancel download")
 
                                 WonderIcon {
                                     anchors.centerIn: parent
@@ -487,6 +511,10 @@ Item {
                                     opticalSize: 16
                                     color: cancelDlMouse.containsMouse ? Theme.danger : Theme.iconSecondary
                                 }
+
+                                ToolTip.visible: cancelDlMouse.containsMouse
+                                ToolTip.delay: 450
+                                ToolTip.text: qsTr("Cancel download")
 
                                 MouseArea {
                                     id: cancelDlMouse
@@ -499,11 +527,14 @@ Item {
 
                             // Open file button when completed
                             Rectangle {
+                                objectName: "downloadOpenButton_" + dlRow.index
                                 visible: dlRow.isCompleted
                                 Layout.preferredWidth: 22
                                 Layout.preferredHeight: 22
                                 radius: Theme.radiusClose
                                 color: openDlMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Open file")
 
                                 WonderIcon {
                                     anchors.centerIn: parent
@@ -511,6 +542,10 @@ Item {
                                     opticalSize: 16
                                     color: openDlMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                                 }
+
+                                ToolTip.visible: openDlMouse.containsMouse
+                                ToolTip.delay: 450
+                                ToolTip.text: qsTr("Open file")
 
                                 MouseArea {
                                     id: openDlMouse
@@ -523,11 +558,14 @@ Item {
 
                             // Reveal containing folder button when completed
                             Rectangle {
+                                objectName: "downloadRevealButton_" + dlRow.index
                                 visible: dlRow.isCompleted
                                 Layout.preferredWidth: 22
                                 Layout.preferredHeight: 22
                                 radius: Theme.radiusClose
                                 color: revealDlMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+                                Accessible.role: Accessible.Button
+                                Accessible.name: qsTr("Show in folder")
 
                                 WonderIcon {
                                     anchors.centerIn: parent
@@ -535,6 +573,10 @@ Item {
                                     opticalSize: 16
                                     color: revealDlMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                                 }
+
+                                ToolTip.visible: revealDlMouse.containsMouse
+                                ToolTip.delay: 450
+                                ToolTip.text: qsTr("Show in folder")
 
                                 MouseArea {
                                     id: revealDlMouse

@@ -1474,6 +1474,15 @@ add_executable(ravel-essentials-tests
     src/config/SafeFileRead.h
     src/config/SafeFileRead.cpp
     src/config/TomlLite.h
+    src/credentials/CredentialBackends.h
+    src/credentials/CredentialBackends.cpp
+    src/credentials/CredentialManager.h
+    src/credentials/CredentialManager.cpp
+    src/credentials/CredentialMatcher.h
+    src/credentials/CredentialMatcher.cpp
+    src/credentials/CredentialTypes.h
+    src/credentials/SecretServiceClient.h
+    src/credentials/SecretServiceClient.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -1519,6 +1528,7 @@ set_target_properties(ravel-essentials-tests PROPERTIES
 target_include_directories(ravel-essentials-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"

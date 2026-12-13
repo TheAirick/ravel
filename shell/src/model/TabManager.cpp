@@ -1421,7 +1421,8 @@ bool TabManager::closeTab(int tabId)
     QString const tabWorkspace = m_tabs.at(row).workspaceId;
     QString const activeSplitBefore = activeSplitGroupId();
 
-    // Capture a Reopen Closed Tab record (Ctrl+Shift+T, RAV-35) for real non-internal web tabs.
+    // Capture a Reopen Closed Tab record (Ctrl+Shift+T, RAV-35) for real non-internal web tabs,
+    // stripping URL credentials and fragments before storage so secrets never linger in memory.
     std::optional<ClosedTabRecord> closedRecord;
     {
         TabEntry const& closing = m_tabs.at(row);
@@ -1432,16 +1433,22 @@ bool TabManager::closeTab(int tabId)
             && trimmedUrl != QStringLiteral("about:blank")
             && !trimmedUrl.startsWith(QStringLiteral("about:"), Qt::CaseInsensitive)
             && !trimmedUrl.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive)) {
-            ClosedTabRecord rec;
-            rec.url = trimmedUrl;
-            rec.title = closing.title;
-            rec.faviconSource = closing.faviconSource;
-            rec.workspaceId = closing.workspaceId;
-            rec.groupId = closing.groupId;
-            rec.isPinned = closing.isPinned;
-            rec.isEssential = closing.isEssential;
-            rec.index = row;
-            closedRecord = std::move(rec);
+            QUrl const parsedClosed(trimmedUrl);
+            QString const sanitizedUrl = parsedClosed.isValid()
+                ? parsedClosed.toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment)
+                : trimmedUrl;
+            if (!sanitizedUrl.isEmpty()) {
+                ClosedTabRecord rec;
+                rec.url = sanitizedUrl;
+                rec.title = closing.title;
+                rec.faviconSource = closing.faviconSource;
+                rec.workspaceId = closing.workspaceId;
+                rec.groupId = closing.groupId;
+                rec.isPinned = closing.isPinned;
+                rec.isEssential = closing.isEssential;
+                rec.index = row;
+                closedRecord = std::move(rec);
+            }
         }
     }
 
@@ -1849,6 +1856,14 @@ void TabManager::endFindInActivePage()
 {
     if (auto* view = activeWebView())
         view->endFindInPage();
+}
+
+void TabManager::endFindInTab(int tabId)
+{
+    if (tabId < 0)
+        return;
+    if (auto const* tab = tabById(tabId); tab && tab->webView)
+        tab->webView->endFindInPage();
 }
 
 bool TabManager::copyActiveUrl() const

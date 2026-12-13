@@ -1945,39 +1945,7 @@ void RavelWebViewItem::ensurePageView()
 
         safeThis->closeActiveFileDialog();
 
-        QStringList filters;
-        QMimeDatabase mimeDb;
-        for (auto const& filter : accepted_file_types.filters) {
-            filter.visit(
-                [&](Web::HTML::FileFilter::FileType fileType) {
-                    switch (fileType) {
-                    case Web::HTML::FileFilter::FileType::Audio:
-                        filters.append(QStringLiteral("Audio Files (*.mp3 *.wav *.ogg *.flac *.m4a *.aac *.opus *.webm)"));
-                        break;
-                    case Web::HTML::FileFilter::FileType::Image:
-                        filters.append(QStringLiteral("Image Files (*.png *.jpg *.jpeg *.gif *.webp *.svg *.bmp *.avif *.ico)"));
-                        break;
-                    case Web::HTML::FileFilter::FileType::Video:
-                        filters.append(QStringLiteral("Video Files (*.mp4 *.webm *.mkv *.mov *.avi *.ogv *.m4v)"));
-                        break;
-                    }
-                },
-                [&](Web::HTML::FileFilter::MimeType const& mime) {
-                    QString const mimeName = qstring_from_ak_string(mime.value.to_utf8()).trimmed();
-                    QMimeType const mt = mimeDb.mimeTypeForName(mimeName);
-                    if (mt.isValid() && !mt.filterString().isEmpty())
-                        filters.append(mt.filterString());
-                },
-                [&](Web::HTML::FileFilter::Extension const& ext) {
-                    QString cleaned = qstring_from_ak_string(ext.value.to_utf8()).trimmed();
-                    while (cleaned.startsWith(QLatin1Char('.')))
-                        cleaned.remove(0, 1);
-                    if (!cleaned.isEmpty() && !cleaned.contains(QLatin1Char('*')) && !cleaned.contains(QLatin1Char(' ')))
-                        filters.append(QStringLiteral("%1 Files (*.%2)").arg(cleaned.toUpper(), cleaned));
-                });
-        }
-        filters.append(QStringLiteral("All Files (*)"));
-        filters.removeDuplicates();
+        QStringList const filters = buildFilePickerNameFilters(accepted_file_types);
 
         auto* dialog = new QFileDialog();
         dialog->setAttribute(Qt::WA_DeleteOnClose, true);
@@ -1989,6 +1957,14 @@ void RavelWebViewItem::ensurePageView()
         dialog->setWindowTitle(allow_multiple == Web::HTML::AllowMultipleFiles::Yes
                 ? QStringLiteral("Select Files")
                 : QStringLiteral("Select File"));
+
+        // Attach to the host QQuickWindow so Wayland/Hyprland portals parent the dialog to Ravel.
+        if (QQuickWindow* hostWin = safeThis->window()) {
+            dialog->setAttribute(Qt::WA_NativeWindow, true);
+            dialog->winId();
+            if (QWindow* dlgWin = dialog->windowHandle())
+                dlgWin->setTransientParent(hostWin);
+        }
 
         safeThis->m_activeFileDialog = dialog;
         auto completed = std::make_shared<bool>(false);
@@ -2838,6 +2814,86 @@ void RavelWebViewItem::triggerContextMenuForTesting(QVariantMap const& context)
     m_lastContextSelectedText = normalized.value(QStringLiteral("selectedText")).toString();
     m_lastContextImageMimeType = normalized.value(QStringLiteral("imageMimeType")).toString();
     emit contextMenuRequested(normalized);
+}
+
+QStringList RavelWebViewItem::buildFilePickerNameFilters(Web::HTML::FileFilter const& acceptedFileTypes)
+{
+    QStringList individualFilters;
+    QStringList combinedGlobs;
+    QMimeDatabase mimeDb;
+
+    auto appendGlobs = [&](QStringList const& globs) {
+        for (QString const& g : globs) {
+            if (!g.isEmpty() && !combinedGlobs.contains(g))
+                combinedGlobs.append(g);
+        }
+    };
+
+    for (auto const& filter : acceptedFileTypes.filters) {
+        filter.visit(
+            [&](Web::HTML::FileFilter::FileType fileType) {
+                switch (fileType) {
+                case Web::HTML::FileFilter::FileType::Audio: {
+                    QStringList const globs = {
+                        QStringLiteral("*.mp3"), QStringLiteral("*.wav"), QStringLiteral("*.ogg"),
+                        QStringLiteral("*.flac"), QStringLiteral("*.m4a"), QStringLiteral("*.aac"),
+                        QStringLiteral("*.opus"), QStringLiteral("*.webm")
+                    };
+                    appendGlobs(globs);
+                    individualFilters.append(QStringLiteral("Audio Files (%1)").arg(globs.join(QLatin1Char(' '))));
+                    break;
+                }
+                case Web::HTML::FileFilter::FileType::Image: {
+                    QStringList const globs = {
+                        QStringLiteral("*.png"), QStringLiteral("*.jpg"), QStringLiteral("*.jpeg"),
+                        QStringLiteral("*.gif"), QStringLiteral("*.webp"), QStringLiteral("*.svg"),
+                        QStringLiteral("*.bmp"), QStringLiteral("*.avif"), QStringLiteral("*.ico")
+                    };
+                    appendGlobs(globs);
+                    individualFilters.append(QStringLiteral("Image Files (%1)").arg(globs.join(QLatin1Char(' '))));
+                    break;
+                }
+                case Web::HTML::FileFilter::FileType::Video: {
+                    QStringList const globs = {
+                        QStringLiteral("*.mp4"), QStringLiteral("*.webm"), QStringLiteral("*.mkv"),
+                        QStringLiteral("*.mov"), QStringLiteral("*.avi"), QStringLiteral("*.ogv"),
+                        QStringLiteral("*.m4v")
+                    };
+                    appendGlobs(globs);
+                    individualFilters.append(QStringLiteral("Video Files (%1)").arg(globs.join(QLatin1Char(' '))));
+                    break;
+                }
+                }
+            },
+            [&](Web::HTML::FileFilter::MimeType const& mime) {
+                QString const mimeName = qstring_from_ak_string(mime.value.to_utf8()).trimmed();
+                QMimeType const mt = mimeDb.mimeTypeForName(mimeName);
+                if (mt.isValid()) {
+                    appendGlobs(mt.globPatterns());
+                    if (!mt.filterString().isEmpty())
+                        individualFilters.append(mt.filterString());
+                }
+            },
+            [&](Web::HTML::FileFilter::Extension const& ext) {
+                QString cleaned = qstring_from_ak_string(ext.value.to_utf8()).trimmed();
+                while (cleaned.startsWith(QLatin1Char('.')))
+                    cleaned.remove(0, 1);
+                if (!cleaned.isEmpty() && !cleaned.contains(QLatin1Char('*')) && !cleaned.contains(QLatin1Char(' '))) {
+                    QString const glob = QStringLiteral("*.%1").arg(cleaned);
+                    appendGlobs({ glob });
+                    individualFilters.append(QStringLiteral("%1 Files (%2)").arg(cleaned.toUpper(), glob));
+                }
+            });
+    }
+
+    individualFilters.removeDuplicates();
+    QStringList result;
+    if (individualFilters.size() > 1 && !combinedGlobs.isEmpty())
+        result.append(QStringLiteral("Supported files (%1)").arg(combinedGlobs.join(QLatin1Char(' '))));
+    result.append(individualFilters);
+    result.append(QStringLiteral("All files (*)"));
+    result.removeDuplicates();
+    return result;
 }
 
 void RavelWebViewItem::setFilePickerOverrideForTesting(QStringList const& paths)

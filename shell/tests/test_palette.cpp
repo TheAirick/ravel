@@ -208,25 +208,32 @@ void testFuzzyRankingAndKindFiltering()
     expect(provider.searchItems(QString(), QStringLiteral("bogus"), 40).isEmpty(),
         QStringLiteral("invalid kind returns empty"));
 
-    // History integration (RAV-35)
+    // History integration with stable SHA-256 URL IDs (RAV-35 Must-Fix #2)
     Ravel::HistoryStore history(/*standaloneForTesting=*/true);
     history.recordVisit(QStringLiteral("https://wiki.nixos.org/wiki/Wayland"), QStringLiteral("NixOS Wayland Wiki"), {}, QStringLiteral("default"), 1700000001000LL);
     provider.setHistoryStoreForTesting(&history);
     auto const histOnly = provider.searchItems(QStringLiteral("wayland"), QStringLiteral("history"), 20);
+    QString const expectedStableId = QStringLiteral("history:%1")
+        .arg(Ravel::HistoryStore::stableIdForUrl(QStringLiteral("https://wiki.nixos.org/wiki/Wayland")));
     expect(histOnly.size() == 1
-            && histOnly.first().id == QStringLiteral("history:0")
+            && histOnly.first().id == expectedStableId
             && histOnly.first().kind == QStringLiteral("history")
             && histOnly.first().badges.contains(QStringLiteral("History")),
-        QStringLiteral("history kind surfaces history:<index> items with History badge"));
+        QStringLiteral("history kind surfaces stable history:<16-hex> items with History badge"));
+
+    // Record a brand-new visit (shifting the front of the history list!) and execute the previously listed ID:
+    // MUST still open the exact original Wayland URL, never the newly shifted entry!
+    history.recordVisit(QStringLiteral("https://brand-new.example/shifted"), QStringLiteral("Brand New Visit"), {}, QStringLiteral("default"), 1700000009000LL);
     int const tabsBeforeHist = mgr.rowCount();
-    QVariantMap const resHist = provider.execute(QStringLiteral("history:0"));
+    QVariantMap const resHist = provider.execute(histOnly.first().id);
     expect(resHist.value(QStringLiteral("ok")).toBool()
             && mgr.rowCount() == tabsBeforeHist + 1
             && mgr.activeUrl() == QStringLiteral("https://wiki.nixos.org/wiki/Wayland"),
-        QStringLiteral("execute history:0 opens the history URL in a new active tab"));
-    expect(!provider.execute(QStringLiteral("history:-1")).value(QStringLiteral("ok")).toBool()
-            && !provider.execute(QStringLiteral("history:999")).value(QStringLiteral("ok")).toBool(),
-        QStringLiteral("invalid history indices are rejected"));
+        QStringLiteral("executing previously listed stable history ID after list shift still opens the exact original URL"));
+    expect(!provider.execute(QStringLiteral("history:0")).value(QStringLiteral("ok")).toBool()
+            && !provider.execute(QStringLiteral("history:-1")).value(QStringLiteral("ok")).toBool()
+            && !provider.execute(QStringLiteral("history:deadbeefdeadbeef")).value(QStringLiteral("ok")).toBool(),
+        QStringLiteral("positional and unknown history IDs are rejected"));
     provider.setHistoryStoreForTesting(nullptr);
 }
 

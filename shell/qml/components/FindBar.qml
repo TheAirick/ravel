@@ -42,15 +42,23 @@ Item {
         })
     }
 
-    function closeFind(restoreFocus) {
+    function closeFindForTab(targetTabId, restoreFocus) {
         if (!open)
             return
         open = false
-        if (tabManager)
-            tabManager.endFindInActivePage()
+        if (tabManager) {
+            if (targetTabId >= 0)
+                tabManager.endFindInTab(targetTabId)
+            else
+                tabManager.endFindInActivePage()
+        }
         if (restoreFocus !== false && tabManager)
             tabManager.focusActiveWebView()
         closed()
+    }
+
+    function closeFind(restoreFocus) {
+        closeFindForTab(trackedTabId, restoreFocus)
     }
 
     function findNext() {
@@ -87,8 +95,9 @@ Item {
                 return
             var nextId = findBar.tabManager ? findBar.tabManager.activeTabId : -1
             if (nextId !== findBar.trackedTabId) {
+                var oldTabId = findBar.trackedTabId
                 findBar.trackedTabId = nextId
-                findBar.closeFind(false)
+                findBar.closeFindForTab(oldTabId, false)
             }
         }
     }

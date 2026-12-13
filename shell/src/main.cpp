@@ -5704,7 +5704,10 @@ Window {
                     }, 3000);
                     bool const histSaved = historyStore->saveNow() && QFileInfo::exists(sandboxHistoryPath);
                     auto const palHist = pal->searchItems(QStringLiteral("Essentials Probe"), QStringLiteral("history"), 10);
-                    bool const palFoundHist = !palHist.isEmpty() && palHist.first().kind == QStringLiteral("history");
+                    QString const expectedHistId = QStringLiteral("history:%1").arg(Ravel::HistoryStore::stableIdForUrl(essUrl));
+                    bool const palFoundHist = !palHist.isEmpty()
+                        && palHist.first().kind == QStringLiteral("history")
+                        && palHist.first().id == expectedHistId;
 
                     // Quick Copy URL (Ctrl+Shift+C)
                     QVariant copyOk;

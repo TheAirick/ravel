@@ -6728,6 +6728,21 @@ void test_hover_overlay_and_qml_policy()
                         check(!findBar->property("open").toBool() && !webView->overlayCovered(),
                             "RAV-35: closing FindBar clears open state and webView.overlayCovered");
 
+                        // Should-Fix #6: Switching tabs while FindBar is open ends find on the OLD tab cleanly
+                        QMetaObject::invokeMethod(root, "openFindBar");
+                        QCoreApplication::processEvents();
+                        QMetaObject::invokeMethod(findBar, "setQueryText", Q_ARG(QVariant, QStringLiteral("oldtabquery")));
+                        QCoreApplication::processEvents();
+                        check(webView->findQuery() == QStringLiteral("oldtabquery"),
+                            "RAV-35: FindBar sets active findQuery on old tab before tab switch");
+                        int const secondFindTab = tabMgr->createTab(QStringLiteral("https://second.ravel.test/"), true);
+                        QCoreApplication::processEvents();
+                        check(!findBar->property("open").toBool() && webView->findQuery().isEmpty(),
+                            "RAV-35: switching tabs closes FindBar and clears findQuery/highlights on the OLD tab");
+                        tabMgr->closeTab(secondFindTab);
+                        tabMgr->activateTab(essTab);
+                        QCoreApplication::processEvents();
+
                         // 2. HistoryPopover + TopUtilityRow App Menu + two-click Clear History
                         QVariant menuItemsVar;
                         QMetaObject::invokeMethod(topUtilityRow, "buildAppMenuItems", Q_RETURN_ARG(QVariant, menuItemsVar));
@@ -6814,6 +6829,20 @@ void test_hover_overlay_and_qml_policy()
                             "RAV-35: opening BottomStrip Downloads popover clears hasUntouched and displays real download row");
                         if (dlPopup)
                             QMetaObject::invokeMethod(dlPopup, "close");
+
+                        // Should-Fix #12: Plain-English download error mapping
+                        QVariant friendlyTimeout;
+                        QMetaObject::invokeMethod(bottomStrip, "friendlyDownloadError",
+                            Q_RETURN_ARG(QVariant, friendlyTimeout),
+                            Q_ARG(QVariant, QStringLiteral("ETIMEDOUT: socket timed out")));
+                        QVariant friendlyUnknown;
+                        QMetaObject::invokeMethod(bottomStrip, "friendlyDownloadError",
+                            Q_RETURN_ARG(QVariant, friendlyUnknown),
+                            Q_ARG(QVariant, QStringLiteral("internal_err_0x99")));
+                        check(friendlyTimeout.toString() == QStringLiteral("Connection timed out")
+                                && friendlyUnknown.toString() == QStringLiteral("Download failed"),
+                            "RAV-35: BottomStrip maps raw download error strings to clean plain English");
+
                         dlMgr->clearForTesting();
                         QCoreApplication::processEvents();
 

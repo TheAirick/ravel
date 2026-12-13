@@ -4,6 +4,7 @@
 #include "model/SessionStore.h"
 #include "model/TabManager.h"
 
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDir>
 #include <QJsonArray>
@@ -106,18 +107,47 @@ QString HistoryStore::defaultHistoryPath()
     return QDir(stateHome).filePath(QStringLiteral("ravel/history.json"));
 }
 
-bool HistoryStore::isRecordableUrl(QString const& rawUrl)
+QString HistoryStore::sanitizeUrlForHistory(QString const& rawUrl)
 {
     QString const trimmed = rawUrl.trimmed();
     if (trimmed.isEmpty())
-        return false;
+        return {};
     QUrl const url(trimmed);
     if (!url.isValid())
-        return false;
+        return {};
     QString const scheme = url.scheme().toLower();
     if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+    if (url.host().trimmed().isEmpty())
+        return {};
+    return url.toString(QUrl::RemoveUserInfo | QUrl::RemoveFragment);
+}
+
+bool HistoryStore::isRecordableUrl(QString const& rawUrl)
+{
+    return !sanitizeUrlForHistory(rawUrl).isEmpty();
+}
+
+QString HistoryStore::stableIdForUrl(QString const& rawUrl)
+{
+    QString const normalized = sanitizeUrlForHistory(rawUrl);
+    if (normalized.isEmpty())
+        return {};
+    QByteArray const digest = QCryptographicHash::hash(normalized.toUtf8(), QCryptographicHash::Sha256).toHex();
+    return QString::fromLatin1(digest.constData(), 16);
+}
+
+bool HistoryStore::isValidStableId(QString const& stableId)
+{
+    if (stableId.size() != 16)
         return false;
-    return !url.host().trimmed().isEmpty();
+    for (QChar const ch : stableId) {
+        bool const isDigit = ch >= QLatin1Char('0') && ch <= QLatin1Char('9');
+        bool const isHexLower = ch >= QLatin1Char('a') && ch <= QLatin1Char('f');
+        if (!isDigit && !isHexLower)
+            return false;
+    }
+    return true;
 }
 
 QString HistoryStore::displayHostForUrl(QString const& rawUrl)
@@ -189,6 +219,36 @@ int HistoryStore::findIndexByUrl(QString const& normalizedUrl) const
     return -1;
 }
 
+bool HistoryStore::storeHostFavicon(QString const& host, QString const& faviconSource)
+{
+    QString const cleanHost = host.trimmed().toLower();
+    QString const cleanFav = faviconSource.trimmed();
+    if (cleanHost.isEmpty() || cleanFav.isEmpty())
+        return false;
+    // Drop oversized favicon data URLs to keep history.json compact on disk.
+    if (cleanFav.toUtf8().size() > kMaxFaviconBytes)
+        return false;
+
+    auto it = m_hostFavicons.find(cleanHost);
+    bool const changed = (it == m_hostFavicons.end() || it.value() != cleanFav);
+    m_hostFavicons.insert(cleanHost, cleanFav);
+    m_hostFaviconOrder.removeAll(cleanHost);
+    m_hostFaviconOrder.prepend(cleanHost);
+    while (m_hostFaviconOrder.size() > kMaxHostFavicons) {
+        QString const evicted = m_hostFaviconOrder.takeLast();
+        m_hostFavicons.remove(evicted);
+    }
+    return changed;
+}
+
+QString HistoryStore::faviconForUrl(QString const& url) const
+{
+    QString const host = displayHostForUrl(url);
+    if (host.isEmpty())
+        return {};
+    return m_hostFavicons.value(host);
+}
+
 void HistoryStore::recordVisit(
     QString const& url,
     QString const& title,
@@ -196,16 +256,21 @@ void HistoryStore::recordVisit(
     QString const& workspaceId,
     qint64 nowMs)
 {
-    QString const trimmedUrl = url.trimmed();
-    if (!isRecordableUrl(trimmedUrl))
+    QString const normalizedUrl = sanitizeUrlForHistory(url);
+    if (normalizedUrl.isEmpty())
         return;
 
     qint64 const stamp = nowMs > 0 ? nowMs : QDateTime::currentMSecsSinceEpoch();
+    QString const host = displayHostForUrl(normalizedUrl);
     QString cleanTitle = title.trimmed();
     if (cleanTitle.isEmpty())
-        cleanTitle = displayHostForUrl(trimmedUrl);
+        cleanTitle = host;
 
-    int const existingIdx = findIndexByUrl(trimmedUrl);
+    if (!faviconSource.trimmed().isEmpty())
+        storeHostFavicon(host, faviconSource);
+    QString const resolvedFavicon = m_hostFavicons.value(host);
+
+    int const existingIdx = findIndexByUrl(normalizedUrl);
     if (existingIdx >= 0) {
         HistoryEntry entry = m_entries.at(existingIdx);
         bool const rapidReload = (stamp >= entry.visitedAtMs)
@@ -215,10 +280,11 @@ void HistoryStore::recordVisit(
         entry.visitedAtMs = std::max(entry.visitedAtMs, stamp);
         if (!cleanTitle.isEmpty())
             entry.title = cleanTitle;
-        if (!faviconSource.trimmed().isEmpty())
-            entry.faviconSource = faviconSource.trimmed();
+        entry.faviconSource = resolvedFavicon;
         if (!workspaceId.trimmed().isEmpty())
             entry.workspaceId = workspaceId.trimmed();
+        if (entry.stableId.isEmpty())
+            entry.stableId = stableIdForUrl(normalizedUrl);
 
         m_entries.removeAt(existingIdx);
         m_entries.prepend(std::move(entry));
@@ -228,9 +294,10 @@ void HistoryStore::recordVisit(
     }
 
     HistoryEntry next;
-    next.url = trimmedUrl;
+    next.stableId = stableIdForUrl(normalizedUrl);
+    next.url = normalizedUrl;
     next.title = cleanTitle;
-    next.faviconSource = faviconSource.trimmed();
+    next.faviconSource = resolvedFavicon;
     next.workspaceId = workspaceId.trimmed();
     next.visitedAtMs = stamp;
     next.visitCount = 1;
@@ -244,24 +311,33 @@ void HistoryStore::recordVisit(
 
 void HistoryStore::updateMetadataForUrl(QString const& url, QString const& title, QString const& faviconSource)
 {
-    QString const trimmedUrl = url.trimmed();
-    if (!isRecordableUrl(trimmedUrl))
+    QString const normalizedUrl = sanitizeUrlForHistory(url);
+    if (normalizedUrl.isEmpty())
         return;
-    int const idx = findIndexByUrl(trimmedUrl);
-    if (idx < 0)
-        return;
-    HistoryEntry& entry = m_entries[idx];
+
+    QString const host = displayHostForUrl(normalizedUrl);
     bool changed = false;
-    QString const cleanTitle = title.trimmed();
-    if (!cleanTitle.isEmpty() && entry.title != cleanTitle) {
-        entry.title = cleanTitle;
-        changed = true;
+    if (!faviconSource.trimmed().isEmpty()) {
+        if (storeHostFavicon(host, faviconSource)) {
+            QString const resolved = m_hostFavicons.value(host);
+            for (HistoryEntry& e : m_entries) {
+                if (displayHostForUrl(e.url) == host && e.faviconSource != resolved)
+                    e.faviconSource = resolved;
+            }
+            changed = true;
+        }
     }
-    QString const cleanFav = faviconSource.trimmed();
-    if (!cleanFav.isEmpty() && entry.faviconSource != cleanFav) {
-        entry.faviconSource = cleanFav;
-        changed = true;
+
+    int const idx = findIndexByUrl(normalizedUrl);
+    if (idx >= 0) {
+        HistoryEntry& entry = m_entries[idx];
+        QString const cleanTitle = title.trimmed();
+        if (!cleanTitle.isEmpty() && entry.title != cleanTitle) {
+            entry.title = cleanTitle;
+            changed = true;
+        }
     }
+
     if (changed) {
         emit historyChanged();
         markDirty();
@@ -308,12 +384,15 @@ QVariantList HistoryStore::search(QString const& query, int limit) const
     QVariantList out;
     out.reserve(matches.size());
     for (HistorySearchMatch const& m : matches) {
+        QString const host = displayHostForUrl(m.entry.url);
+        QString const fav = m.entry.faviconSource.isEmpty() ? m_hostFavicons.value(host) : m.entry.faviconSource;
         out.append(QVariantMap {
             { QStringLiteral("index"), m.entryIndex },
+            { QStringLiteral("id"), m.entry.stableId },
             { QStringLiteral("url"), m.entry.url },
             { QStringLiteral("title"), m.entry.title },
-            { QStringLiteral("host"), displayHostForUrl(m.entry.url) },
-            { QStringLiteral("faviconSource"), m.entry.faviconSource },
+            { QStringLiteral("host"), host },
+            { QStringLiteral("faviconSource"), fav },
             { QStringLiteral("workspaceId"), m.entry.workspaceId },
             { QStringLiteral("visitedAtMs"), m.entry.visitedAtMs },
             { QStringLiteral("visitCount"), m.entry.visitCount },
@@ -325,7 +404,8 @@ QVariantList HistoryStore::search(QString const& query, int limit) const
 
 bool HistoryStore::removeEntry(QString const& url)
 {
-    int const idx = findIndexByUrl(url.trimmed());
+    QString const normalized = sanitizeUrlForHistory(url);
+    int const idx = normalized.isEmpty() ? findIndexByUrl(url.trimmed()) : findIndexByUrl(normalized);
     if (idx < 0)
         return false;
     m_entries.removeAt(idx);
@@ -336,9 +416,11 @@ bool HistoryStore::removeEntry(QString const& url)
 
 void HistoryStore::clearHistory()
 {
-    if (m_entries.isEmpty())
+    if (m_entries.isEmpty() && m_hostFavicons.isEmpty())
         return;
     m_entries.clear();
+    m_hostFavicons.clear();
+    m_hostFaviconOrder.clear();
     emit historyChanged();
     markDirty();
 }
@@ -350,6 +432,17 @@ QString HistoryStore::urlAt(int index) const
     return m_entries.at(index).url;
 }
 
+QString HistoryStore::urlForStableId(QString const& stableId) const
+{
+    if (!isValidStableId(stableId))
+        return {};
+    for (HistoryEntry const& entry : m_entries) {
+        if (entry.stableId == stableId)
+            return entry.url;
+    }
+    return {};
+}
+
 bool HistoryStore::load()
 {
     if (!m_persistenceEnabled && m_pathOverride.isEmpty())
@@ -359,25 +452,54 @@ bool HistoryStore::load()
     if (!SessionStore::loadJsonFromFile(historyPath(), root))
         return false;
 
+    m_hostFavicons.clear();
+    m_hostFaviconOrder.clear();
+    QJsonObject const favMapObj = root.value(QStringLiteral("hostFavicons")).toObject();
+    for (auto it = favMapObj.constBegin(); it != favMapObj.constEnd(); ++it) {
+        if (it.value().isString())
+            storeHostFavicon(it.key(), it.value().toString());
+    }
+
     QVector<HistoryEntry> loaded;
+    QHash<QString, int> seenUrlIndex;
     QJsonArray const arr = root.value(QStringLiteral("entries")).toArray();
     loaded.reserve(std::min<qsizetype>(arr.size(), kMaxEntries));
     for (QJsonValue const& v : arr) {
         if (!v.isObject())
             continue;
         QJsonObject const obj = v.toObject();
-        QString const url = obj.value(QStringLiteral("url")).toString().trimmed();
-        if (!isRecordableUrl(url))
+        QString const url = sanitizeUrlForHistory(obj.value(QStringLiteral("url")).toString());
+        if (url.isEmpty())
             continue;
+
+        QString const host = displayHostForUrl(url);
+        // Backwards-compatible migration: import per-entry faviconSource into bounded per-host map.
+        QString const legacyFav = obj.value(QStringLiteral("faviconSource")).toString().trimmed();
+        if (!legacyFav.isEmpty() && !m_hostFavicons.contains(host))
+            storeHostFavicon(host, legacyFav);
+
+        qint64 const visitedAt = static_cast<qint64>(obj.value(QStringLiteral("visitedAtMs")).toDouble(0));
+        int const visitCount = std::max(1, obj.value(QStringLiteral("visitCount")).toInt(1));
+
+        // Deduplicate entries whose URLs collapse after credential/fragment stripping.
+        if (auto seenIt = seenUrlIndex.constFind(url); seenIt != seenUrlIndex.constEnd()) {
+            HistoryEntry& prev = loaded[seenIt.value()];
+            prev.visitCount += visitCount;
+            prev.visitedAtMs = std::max(prev.visitedAtMs, visitedAt);
+            continue;
+        }
+
         HistoryEntry e;
+        e.stableId = stableIdForUrl(url);
         e.url = url;
         e.title = obj.value(QStringLiteral("title")).toString().trimmed();
         if (e.title.isEmpty())
-            e.title = displayHostForUrl(url);
-        e.faviconSource = obj.value(QStringLiteral("faviconSource")).toString();
+            e.title = host;
+        e.faviconSource = m_hostFavicons.value(host);
         e.workspaceId = obj.value(QStringLiteral("workspaceId")).toString();
-        e.visitedAtMs = static_cast<qint64>(obj.value(QStringLiteral("visitedAtMs")).toDouble(0));
-        e.visitCount = std::max(1, obj.value(QStringLiteral("visitCount")).toInt(1));
+        e.visitedAtMs = visitedAt;
+        e.visitCount = visitCount;
+        seenUrlIndex.insert(url, static_cast<int>(loaded.size()));
         loaded.append(std::move(e));
         if (loaded.size() >= kMaxEntries)
             break;
@@ -400,15 +522,28 @@ bool HistoryStore::saveNow()
         QJsonObject obj;
         obj.insert(QStringLiteral("url"), e.url);
         obj.insert(QStringLiteral("title"), e.title);
-        obj.insert(QStringLiteral("faviconSource"), e.faviconSource);
         obj.insert(QStringLiteral("workspaceId"), e.workspaceId);
         obj.insert(QStringLiteral("visitedAtMs"), static_cast<double>(e.visitedAtMs));
         obj.insert(QStringLiteral("visitCount"), e.visitCount);
         arr.append(obj);
     }
 
+    // Deduplicated, bounded per-host favicon table (<= 512 hosts, <= 8 KiB each).
+    QJsonObject hostFavObj;
+    int savedFavs = 0;
+    for (QString const& host : m_hostFaviconOrder) {
+        if (savedFavs >= kMaxHostFavicons)
+            break;
+        auto it = m_hostFavicons.constFind(host);
+        if (it == m_hostFavicons.constEnd() || it.value().toUtf8().size() > kMaxFaviconBytes)
+            continue;
+        hostFavObj.insert(host, it.value());
+        ++savedFavs;
+    }
+
     QJsonObject root;
     root.insert(QStringLiteral("version"), kSchemaVersion);
+    root.insert(QStringLiteral("hostFavicons"), hostFavObj);
     root.insert(QStringLiteral("entries"), arr);
 
     bool const ok = SessionStore::saveJsonToFile(historyPath(), root);
@@ -501,6 +636,8 @@ void HistoryStore::clearForTesting()
     m_saveTimer.stop();
     m_dirty = false;
     m_entries.clear();
+    m_hostFavicons.clear();
+    m_hostFaviconOrder.clear();
     m_pathOverride.clear();
     m_persistenceEnabled = false;
     emit historyChanged();
