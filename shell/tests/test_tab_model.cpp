@@ -2165,13 +2165,58 @@ void test_tab_unloading_and_session_persistence()
             && !mgr.isTabUnloaded(t2),
         "RAV-32: unloading active split pane switches focus to loaded sibling pane without waking unloaded pane");
 
-    // 5. Session persistence preserves unloaded state cleanly
+    // 5. Session persistence preserves unloaded state cleanly AND two consecutive save+restore
+    //    rounds never turn lazily-deferred background split panes into explicitlyUnloaded tabs (Must-Fix 1).
     QJsonObject const saved = mgr.serializeSessionToJson();
     Ravel::TabManager restored;
     check(restored.restoreSessionFromJson(saved, false),
         "RAV-32: session with unloaded tabs restores cleanly");
     check(restored.activeTabId() == t2 && !restored.isTabUnloaded(t2) && restored.isTabUnloaded(t3) && restored.isTabUnloaded(t1),
         "RAV-32: restored session keeps unloaded split pane and unloaded background tabs sleeping");
+
+    // Two-round save/restore test with a background split group (sB, sC) + explicitly unloaded tab (sExplicit):
+    {
+        Ravel::TabManager twoRoundSrc;
+        int const sActive = twoRoundSrc.createTab(QStringLiteral("https://active.example.com"), true);
+        int const sB = twoRoundSrc.createTab(QStringLiteral("https://split-b.example.com"), false);
+        int const sC = twoRoundSrc.createTab(QStringLiteral("https://split-c.example.com"), false);
+        int const sExplicit = twoRoundSrc.createTab(QStringLiteral("https://explicit.example.com"), false);
+        QString const bgSplit = twoRoundSrc.splitTabs(sB, sC);
+        twoRoundSrc.activateTab(sActive);
+        twoRoundSrc.unloadTab(sExplicit);
+        check(!bgSplit.isEmpty() && twoRoundSrc.activeTabId() == sActive && twoRoundSrc.isTabUnloaded(sExplicit),
+            "RAV-32 Must-Fix 1: background split group and explicitly unloaded tab ready before round 1");
+
+        // Round 1: restore while sActive is active -> sB and sC are lazily deferred (NOT explicitly unloaded)
+        QJsonObject const round1Json = twoRoundSrc.serializeSessionToJson();
+        Ravel::TabManager r1;
+        check(r1.restoreSessionFromJson(round1Json, false)
+                && r1.activeTabId() == sActive
+                && r1.isTabUnloaded(sB)
+                && r1.isTabUnloaded(sC)
+                && r1.isTabUnloaded(sExplicit),
+            "RAV-32 Must-Fix 1: round 1 restores background split panes lazily deferred");
+
+        // Round 2: save r1 WITHOUT activating (sB, sC) and restore into r2!
+        QJsonObject const round2Json = r1.serializeSessionToJson();
+        Ravel::TabManager r2;
+        check(r2.restoreSessionFromJson(round2Json, false),
+            "RAV-32 Must-Fix 1: round 2 restores cleanly");
+
+        // Activating sB in r2 MUST wake BOTH sB AND its lazily-deferred sibling sC!
+        r2.activateTab(sB);
+        check(!r2.isTabUnloaded(sB) && !r2.isTabUnloaded(sC) && r2.isTabUnloaded(sExplicit),
+            "RAV-32 Must-Fix 1: after two consecutive save/restore rounds, lazily-deferred split sibling wakes cleanly while explicitly unloaded tab stays asleep");
+
+        // Explicitly unloaded tab also stays unloaded across round 2 even if it was the active sole pane or split sibling
+        r2.unloadTab(sC);
+        QJsonObject const round3Json = r2.serializeSessionToJson();
+        Ravel::TabManager r3;
+        check(r3.restoreSessionFromJson(round3Json, false)
+                && !r3.isTabUnloaded(sB)
+                && r3.isTabUnloaded(sC),
+            "RAV-32 Must-Fix 1: explicitly unloaded split sibling stays unloaded across restart");
+    }
 
     // 6. Sole loaded tab in workspace -> unloading keeps it selected as unloaded safely, then wakes on click
     Ravel::TabManager soloMgr;

@@ -1258,7 +1258,7 @@ void test_hover_overlay_and_qml_policy()
                                 "RAV-28: FrostedBackdrop deactivates cleanly on return to docked mode");
 
                             // 7b. Smooth sidebar collapse/expand (Fix 1 zero-overlap lockstep), peek slide-in/slide-out, and pin-from-peek completion with motion enabled
-                            Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
+                            Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"));
                             QCoreApplication::processEvents();
 
                             // Fix 1 regression: during docked collapse AND docked expand (left & right sides),
@@ -1326,7 +1326,7 @@ void test_hover_overlay_and_qml_policy()
 
                                 // Mirror check on right-side docked sidebar!
                                 Ravel::RavelConfig::instance()->loadFromTomlStrings(
-                                    QStringLiteral("[motion]\nmode = \"reduced\"\n[sidebar]\nside = \"right\"\n"));
+                                    QStringLiteral("[motion]\nmode = \"full\"\n[sidebar]\nside = \"right\"\n"));
                                 QCoreApplication::processEvents();
                                 int rightMidSamples = 0;
                                 bool rightOverlapDetected = false;
@@ -1438,7 +1438,7 @@ void test_hover_overlay_and_qml_policy()
 
                                 // Restore left sidebar side while collapsed for subsequent peek tests.
                                 Ravel::RavelConfig::instance()->loadFromTomlStrings(
-                                    QStringLiteral("[motion]\nmode = \"reduced\"\n[sidebar]\nside = \"left\"\ncollapsed = true\n"));
+                                    QStringLiteral("[motion]\nmode = \"full\"\n[sidebar]\nside = \"left\"\ncollapsed = true\n"));
                                 QCoreApplication::processEvents();
                             }
 
@@ -2146,10 +2146,10 @@ void test_hover_overlay_and_qml_policy()
                                         && root->property("sidebarWidth").toInt() == 308,
                                     "RAV-28: releasing below 180px collapses sidebar while preserving pre-drag width (308)");
 
-                                // Re-expand back to docked and verify animated snap-collapse plays smoothly with motion=reduced
+                                // Re-expand back to docked and verify animated snap-collapse plays smoothly with motion=full
                                 QMetaObject::invokeMethod(root, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
                                 QCoreApplication::processEvents();
-                                Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
+                                Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"));
                                 QCoreApplication::processEvents();
                                 QPointF const animCenter = resizeMouse->mapToScene(QPointF(resizeMouse->width() * 0.5, resizeMouse->height() * 0.5));
                                 QPointF const animSnap(animCenter.x() - 160.0, animCenter.y());
@@ -3080,7 +3080,118 @@ void test_hover_overlay_and_qml_policy()
                                                 && curSidebarList->property("hoveredRowKey").toString().isEmpty(),
                                             "RAV-32: leaving SidebarList cleanly resets glidingHoverPill and hoveredRowKey");
 
-                                        // 2. Drag-into-folder container highlight & live child displacement
+                                        // 1b. Must-Fix 2: Crossing 2-4px row gap (rowA hover -> rowA leave -> rowB hover within 30ms)
+                                        // keeps glidingHoverPill.glideEnabled == true (glides instead of snapping), while leaving list clears!
+                                        {
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"full\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
+                                            QCoreApplication::processEvents();
+
+                                            auto* leaveTimer = curSidebarList->findChild<QObject*>(QStringLiteral("rowHoverLeaveTimer"));
+                                            QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
+                                                Q_ARG(QVariant, childARow->property("rowKey")),
+                                                Q_ARG(QVariant, childAIdx),
+                                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(childARow))),
+                                                Q_ARG(QVariant, true));
+                                            QCoreApplication::processEvents();
+                                            check(glidePill->property("glideEnabled").toBool()
+                                                    && curSidebarList->property("hoveredRowKey").toString() == childARow->property("rowKey").toString(),
+                                                "RAV-32 Must-Fix 2: entering row A arms glidingHoverPill.glideEnabled");
+
+                                            // Simulate leaving row A into the 3px gap between rows
+                                            QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
+                                                Q_ARG(QVariant, childARow->property("rowKey")),
+                                                Q_ARG(QVariant, childAIdx),
+                                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(childARow))),
+                                                Q_ARG(QVariant, false));
+                                            QThread::msleep(20);
+                                            QCoreApplication::processEvents();
+                                            check(leaveTimer != nullptr && leaveTimer->property("running").toBool()
+                                                    && glidePill->property("glideEnabled").toBool()
+                                                    && !curSidebarList->property("hoveredRowKey").toString().isEmpty(),
+                                                "RAV-32 Must-Fix 2: row leave arms 60ms gap timer without clearing glideEnabled during gap crossing");
+
+                                            // Enter row B within 30ms -> timer cancelled, glide stays enabled (no snap!)
+                                            QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
+                                                Q_ARG(QVariant, outsideRow->property("rowKey")),
+                                                Q_ARG(QVariant, outsideIdx),
+                                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(outsideRow))),
+                                                Q_ARG(QVariant, true));
+                                            QCoreApplication::processEvents();
+                                            check(leaveTimer != nullptr && !leaveTimer->property("running").toBool()
+                                                    && glidePill->property("glideEnabled").toBool()
+                                                    && curSidebarList->property("hoveredRowKey").toString() == outsideRow->property("rowKey").toString(),
+                                                "RAV-32 Must-Fix 2: entering next row within 30ms cancels leave timer and keeps glide active (no snap)");
+
+                                            // Leaving the whole list clears immediately
+                                            QMetaObject::invokeMethod(curSidebarList, "clearRowHover");
+                                            QCoreApplication::processEvents();
+                                            check(!glidePill->property("showing").toBool()
+                                                    && !glidePill->property("glideEnabled").toBool()
+                                                    && curSidebarList->property("hoveredRowKey").toString().isEmpty(),
+                                                "RAV-32 Must-Fix 2: leaving SidebarList clears glideEnabled and hoveredRowKey immediately");
+
+                                            // Polish 2: motion.mode = "reduced" collapses durations to 0ms (reducedMotion == true)
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"reduced\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
+                                            QCoreApplication::processEvents();
+                                            QMetaObject::invokeMethod(curSidebarList, "setRowHovered",
+                                                Q_ARG(QVariant, childARow->property("rowKey")),
+                                                Q_ARG(QVariant, childAIdx),
+                                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(childARow))),
+                                                Q_ARG(QVariant, true));
+                                            QCoreApplication::processEvents();
+                                            check(!glidePill->property("glideEnabled").toBool(),
+                                                "RAV-32 Polish 2: motion.mode='reduced' collapses Motion.scale to 0 (0ms durations)");
+                                            QMetaObject::invokeMethod(curSidebarList, "clearRowHover");
+
+                                            // Restore motion=off for synchronous drag/click checks below
+                                            Ravel::RavelConfig::instance()->loadFromTomlStrings(
+                                                QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n[sidebar]\ncollapsed = false\n[tabs]\nclose_button_behavior = \"unload-then-close\"\nshow_close_on_active = false\n"));
+                                            QCoreApplication::processEvents();
+                                        }
+
+                                        // 2a. Polish 1: Folder header top-edge reorder zone (~top 24%) does NOT trigger folder-drop highlight
+                                        // and drops outsideTab cleanly ABOVE the folder (still ungrouped)!
+                                        QPointF const grpTopEdgeGlobal = grpRow->mapToGlobal(QPointF(grpRow->width() * 0.5, 2.0));
+                                        QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                            Q_ARG(QVariant, QStringLiteral("row")),
+                                            Q_ARG(QVariant, -1),
+                                            Q_ARG(QVariant, outsideTab),
+                                            Q_ARG(QVariant, false),
+                                            Q_ARG(QVariant, false),
+                                            Q_ARG(QVariant, QString()),
+                                            Q_ARG(QVariant, QStringLiteral("Namecheap")),
+                                            Q_ARG(QVariant, QString()),
+                                            Q_ARG(QVariant, grpTopEdgeGlobal.x()),
+                                            Q_ARG(QVariant, grpTopEdgeGlobal.y()));
+                                        QCoreApplication::processEvents();
+                                        check(curSidebarList->property("dragTargetFolderId").toString().isEmpty()
+                                                && !folderHalo->property("isDragTarget").toBool(),
+                                            "RAV-32 Polish 1: top-edge (~24%) of folder header stays a reorder zone without triggering folder drop halo");
+                                        QMetaObject::invokeMethod(curSidebar, "finishDrag",
+                                            Q_ARG(QVariant, grpTopEdgeGlobal.x()),
+                                            Q_ARG(QVariant, grpTopEdgeGlobal.y()));
+                                        QCoreApplication::processEvents();
+                                        check(tabMgr->tabById(outsideTab) != nullptr
+                                                && tabMgr->tabById(outsideTab)->groupId.isEmpty(),
+                                            "RAV-32 Polish 1: releasing on folder header top edge reorders above folder instead of trapping tab inside");
+
+                                        // Re-fetch grpRow / child rows after top-edge reorder above folder
+                                        if (curTabList)
+                                            QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                        QCoreApplication::processEvents();
+                                        QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup",
+                                            Q_RETURN_ARG(QVariant, grpItemVar), Q_ARG(QVariant, aiGrpId));
+                                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                            Q_RETURN_ARG(QVariant, childAItemVar), Q_ARG(QVariant, childA));
+                                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                            Q_RETURN_ARG(QVariant, childBItemVar), Q_ARG(QVariant, childB));
+                                        grpRow = qobject_cast<QQuickItem*>(grpItemVar.value<QObject*>());
+                                        childARow = qobject_cast<QQuickItem*>(childAItemVar.value<QObject*>());
+                                        childBRow = qobject_cast<QQuickItem*>(childBItemVar.value<QObject*>());
+
+                                        // 2b. Drag-into-folder container highlight & live child displacement (middle/lower body of header)
                                         QPointF const grpGlobal = grpRow->mapToGlobal(QPointF(grpRow->width() * 0.5, grpRow->height() * 0.5));
                                         QMetaObject::invokeMethod(curSidebar, "beginDrag",
                                             Q_ARG(QVariant, QStringLiteral("row")),

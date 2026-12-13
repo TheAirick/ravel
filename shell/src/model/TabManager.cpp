@@ -4568,7 +4568,7 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(QStringLiteral("splitGroupId"), tab.splitGroupId);
         obj.insert(QStringLiteral("workspaceId"), tab.workspaceId);
         obj.insert(QStringLiteral("lastActiveMs"), tab.lastActiveMs);
-        obj.insert(QStringLiteral("unloaded"), !tab.isLoaded);
+        obj.insert(QStringLiteral("unloaded"), tab.explicitlyUnloaded);
         tabsArr.append(obj);
     }
     root.insert(QStringLiteral("tabs"), tabsArr);

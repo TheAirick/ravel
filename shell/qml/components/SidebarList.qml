@@ -233,23 +233,39 @@ Item {
         }
     }
 
+    Timer {
+        id: rowHoverLeaveTimer
+        objectName: "rowHoverLeaveTimer"
+        interval: 60
+        repeat: false
+        onTriggered: sidebarList.clearRowHoverImmediate()
+    }
+
     function setRowHovered(rKey, rowIdx, itemRef, isNowHovered) {
         if (isNowHovered) {
+            rowHoverLeaveTimer.stop()
             var wasEmpty = sidebarList.hoveredRowKey.length === 0
             sidebarList.hoveredRowKey = rKey
             sidebarList.hoveredRowItem = itemRef
             sidebarList.hoveredGroupId = sidebarList.enclosingExpandedGroupIdForRow(rowIdx)
             syncGlidingHoverGeometry(wasEmpty)
         } else if (sidebarList.hoveredRowKey === rKey) {
-            clearRowHover()
+            // Delay per-row hover exit briefly (~60ms) so crossing the 2-4px spacing gap
+            // between sibling rows keeps glidingHoverPill armed and gliding smoothly (RAV-32).
+            rowHoverLeaveTimer.restart()
         }
     }
 
-    function clearRowHover() {
+    function clearRowHoverImmediate() {
+        rowHoverLeaveTimer.stop()
         sidebarList.hoveredRowKey = ""
         sidebarList.hoveredRowItem = null
         sidebarList.hoveredGroupId = ""
         glidingHoverPill.glideEnabled = false
+    }
+
+    function clearRowHover() {
+        clearRowHoverImmediate()
     }
 
     function renameFocusedGroup() {
@@ -265,7 +281,7 @@ Item {
     // Hit-test a point in sidebarList local coordinates for drag-and-drop (§3.6, RAV-29, RAV-32).
     function hitTestLocal(localX, localY) {
         if (localX < 0 || localY < 0 || localX > width || localY > height)
-            return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", depth: 0, isPinned: false, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, zone: "none", aboveDivider: false }
+            return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", depth: 0, isPinned: false, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, relY: 0.5, zone: "none", aboveDivider: false }
 
         var contentY = localY + listView.contentY
         var idx = listView.indexAt(Math.max(4, Math.min(localX, listView.width - 4)), contentY)
@@ -281,7 +297,7 @@ Item {
         if (idx < 0) {
             var dividerItem = dividerIdx >= 0 ? listView.itemAtIndex(dividerIdx) : null
             var aboveDiv = dividerItem ? (contentY < dividerItem.y) : false
-            return { kind: "empty", index: -1, rowKey: "", tabId: -1, groupId: "", depth: 0, isPinned: aboveDiv, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, zone: "none", aboveDivider: aboveDiv }
+            return { kind: "empty", index: -1, rowKey: "", tabId: -1, groupId: "", depth: 0, isPinned: aboveDiv, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, relY: 0.5, zone: "none", aboveDivider: aboveDiv }
         }
 
         var modelIdx = listModel.index(idx, 0)
@@ -300,9 +316,10 @@ Item {
 
         var zone = "center"
         var relX = 0.5
+        var relY = 0.5
         var item = listView.itemAtIndex(idx)
         if (item && item.height > 1) {
-            var relY = (contentY - item.y) / item.height
+            relY = Math.max(0.0, Math.min(1.0, (contentY - item.y) / item.height))
             if (relY < 0.30)
                 zone = "top"
             else if (relY > 0.70)
@@ -325,6 +342,7 @@ Item {
             splitGroupId: sgId,
             splitPaneCount: sPaneCount,
             relX: relX,
+            relY: relY,
             zone: zone,
             aboveDivider: dividerIdx >= 0 ? (idx < dividerIdx) : pinned
         }

@@ -265,8 +265,14 @@ Item {
         var listLocal = sidebarList.mapFromGlobal(gx, gy)
         var lHit = sidebarList.hitTestLocal(listLocal.x, listLocal.y)
 
-        // 2a. Dragging over a folder header -> immediate container highlight + live child displacement (RAV-32)
+        // 2a. Dragging over a folder header:
+        // - Top ~24% edge band stays a clean reorder zone ABOVE the folder (never traps reorder).
+        // - Lower/middle body (>= 24%) highlights the folder container + displaces children live (RAV-32).
         if (lHit.kind === "group" && lHit.groupId.length > 0) {
+            if (lHit.relY < 0.24) {
+                dragState.clearDwell()
+                return
+            }
             var sameFolderHeader = (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId === lHit.groupId)
             if (!sameFolderHeader) {
                 dragState.clearDwell()
@@ -457,6 +463,13 @@ Item {
                     && lHit.kind === "tab" && lHit.isPinned && lHit.tabId >= 0) {
                     sidebar.tabManager.reorderStackRelative(dragState.stackId, lHit.tabId, lHit.zone === "bottom")
                 }
+            } else if (lHit.kind === "group" && lHit.relY < 0.24 && lHit.groupId.length > 0) {
+                // Top-edge reorder zone on a folder header places the dragged tab right ABOVE the folder (not inside it).
+                var firstInGrp = sidebarList.firstChildTabIdForGroup(lHit.groupId)
+                if (firstInGrp >= 0 && firstInGrp !== dragState.tabId)
+                    sidebar.tabManager.reorderTabRelative(dragState.tabId, firstInGrp, false)
+                sidebar.tabManager.setTabGroup(dragState.tabId, "")
+                sidebar.tabManager.setTabPinned(dragState.tabId, lHit.isPinned)
             } else if ((lHit.kind === "tab" || lHit.kind === "split") && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId) {
                 sidebar.tabManager.reorderTabRelative(dragState.tabId, lHit.tabId, lHit.zone === "bottom")
             } else if (lHit.kind === "divider" || lHit.aboveDivider) {

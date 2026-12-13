@@ -134,6 +134,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyHtmlFullscreenOption(
         QStringLiteral("verify-html-fullscreen"),
         QStringLiteral("Verify real end-to-end Ladybird HTML5 requestFullscreen(), Escape exit, and document.exitFullscreen() round-trips without sending desktop input."));
+    const QCommandLineOption verifyUnloadOption(
+        QStringLiteral("verify-unload"),
+        QStringLiteral("Verify real end-to-end tab unload (WebContent/page view teardown) and seamless reload on re-activation."));
     const QCommandLineOption temporaryProfileOption(
         QStringLiteral("temporary-profile"),
         QStringLiteral("Run with a temporary profile and disable loading/saving XDG session state."));
@@ -151,6 +154,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyRoundedCornersOption);
     parser.addOption(verifyFrostedPeekOption);
     parser.addOption(verifyHtmlFullscreenOption);
+    parser.addOption(verifyUnloadOption);
     parser.addOption(temporaryProfileOption);
     parser.addOption(resetSessionOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
@@ -173,7 +177,8 @@ int main(int argc, char* argv[])
 
     const bool smokeTest = parser.isSet(smokeTestOption);
     const bool verifyHtmlFullscreen = parser.isSet(verifyHtmlFullscreenOption);
-    const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen;
+    const bool verifyUnload = parser.isSet(verifyUnloadOption);
+    const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload;
     const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
     const bool verifyRoundedCorners = parser.isSet(verifyRoundedCornersOption);
@@ -208,6 +213,12 @@ int main(int argc, char* argv[])
             "}"
             "});"
             "</script></body></html>");
+        renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
+    } else if (verifyUnload && renderCheckUrl.isEmpty()) {
+        QByteArray const html = QByteArrayLiteral(
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>UnloadVerify</title>"
+            "<style>html,body{margin:0;padding:24px;width:100%;height:100%;background:linear-gradient(135deg,#1d4ed8,#059669);color:#fff;font:600 24px sans-serif}</style>"
+            "</head><body><h1>Ravel Unload Check</h1></body></html>");
         renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
     }
     const QString initialUrl = renderCheck
@@ -469,6 +480,8 @@ int main(int argc, char* argv[])
         int frostedPeekFrames = 0;
         bool htmlFsStarted = false;
         int htmlFsStage = 0;
+        bool unloadExerciseStarted = false;
+        int unloadStage = 0;
         std::atomic<uint64_t> requestedRenderGeneration { 0 };
         std::atomic<uint64_t> syncedRenderGeneration { 0 };
         std::atomic<bool> notifiedRendered { false };
@@ -869,7 +882,7 @@ int main(int argc, char* argv[])
                 },
                 Qt::QueuedConnection);
 
-            tryFinish = [&, rootObj, rootWindow, webView, frostedBackdrop]() {
+            tryFinish = [&, rootObj, rootWindow, webView, frostedBackdrop, tabMgr]() {
                 if (completed || !webView->hasFrame() || !pageLoaded)
                     return;
 
@@ -930,6 +943,73 @@ int main(int argc, char* argv[])
                     webView->sendSyntheticClickForTesting(webView->width() * 0.5, webView->height() * 0.5);
                     rootWindow->update();
                     return;
+                }
+
+                if (verifyUnload) {
+                    if (!tabMgr) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-unload FAILED (missing tabManager)\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                        return;
+                    }
+                    int const activeId = tabMgr->activeTabId();
+                    if (!unloadExerciseStarted) {
+                        if (activeId < 0 || !webView->hasLivePageView() || tabMgr->isTabUnloaded(activeId)) {
+                            completed = true;
+                            renderTimeout.stop();
+                            std::cerr << "ravel-shell: verify-unload FAILED (initial tab not live)\n";
+                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                            return;
+                        }
+                        unloadExerciseStarted = true;
+                        unloadStage = 1;
+                        bool const unloadedOk = tabMgr->unloadTab(activeId);
+                        if (!unloadedOk
+                            || !tabMgr->isTabUnloaded(activeId)
+                            || !webView->deferredLoad()
+                            || webView->hasLivePageView()
+                            || webView->hasFrame()
+                            || webView->presentationMode() != QStringLiteral("none")) {
+                            completed = true;
+                            renderTimeout.stop();
+                            std::cerr << "ravel-shell: verify-unload FAILED (page view not torn down cleanly after unloadTab)\n";
+                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                            return;
+                        }
+                        unloadStage = 2;
+                        pageLoaded = false;
+                        sceneGraphRendered = false;
+                        requestedRenderGeneration.store(0, std::memory_order_release);
+                        syncedRenderGeneration.store(0, std::memory_order_release);
+                        notifiedRendered.store(false, std::memory_order_release);
+                        rootWindow->update();
+                        QTimer::singleShot(150, &app, [&, tabMgr, activeId, rootWindow]() {
+                            if (completed)
+                                return;
+                            tabMgr->activateTab(activeId);
+                            rootWindow->update();
+                        });
+                        return;
+                    }
+                    if (unloadStage == 2) {
+                        if (!webView->hasLivePageView()
+                            || tabMgr->isTabUnloaded(activeId)
+                            || webView->deferredLoad()
+                            || !webView->hasFrame()
+                            || webView->presentationMode() == QStringLiteral("none")) {
+                            completed = true;
+                            renderTimeout.stop();
+                            std::cerr << "ravel-shell: verify-unload FAILED (tab did not reload cleanly on re-activation)\n";
+                            QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                            return;
+                        }
+                        unloadStage = 3;
+                        std::cout << "ravel-shell: verify-unload OK (initialLive=true, unloadedTornDown=true"
+                                  << ", reloadedLive=true, presentationMode=" << webView->presentationMode().toStdString()
+                                  << ")\n"
+                                  << std::flush;
+                    }
                 }
 
                 finishRenderCheck();

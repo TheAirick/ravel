@@ -6,9 +6,7 @@ QtObject {
     id: m
 
     readonly property bool reducedMotion: RavelConfig.motionMode !== "full"
-    readonly property real scale: RavelConfig.motionMode === "off"
-        ? 0.0
-        : (RavelConfig.motionMode === "reduced" ? 0.5 : 1.0)
+    readonly property real scale: reducedMotion ? 0.0 : 1.0
 
     function ms(baseDuration) {
         return Math.round(baseDuration * scale)
