@@ -41,7 +41,7 @@ impl RequestEnvelope {
 }
 
 /// Versioned response envelope returned by `raveld`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResponseEnvelope {
     pub version: u32,
     pub id: u64,
@@ -112,7 +112,9 @@ pub enum Command {
     Ping,
     Status,
     Open(OpenRequest),
+    OpenVisible(OpenVisibleRequest),
     Read(ReadRequest),
+    SpaceAction(SpaceActionRequest),
     Snapshot(SnapshotRequest),
     ListTabs,
     CloseTab(CloseTabRequest),
@@ -131,6 +133,21 @@ pub struct OpenRequest {
     pub workspace: Option<String>,
 }
 
+/// Parameters for opening a visible reconnect tab inside a live Space (`ravel open --visible --space <name> <url>`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenVisibleRequest {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// Parameters for testing or dispatching a Space-scoped browser action (blocked in `read-only` Spaces).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceActionRequest {
+    pub space: String,
+    pub action: String,
+}
+
 /// Output format for the `read` command.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -140,7 +157,7 @@ pub enum ReadFormat {
     Text,
 }
 
-/// Parameters for reading clean Markdown/text from an open tab or URL.
+/// Parameters for reading clean Markdown/text from an open tab, anonymous URL, or signed-in Space (`--auth`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -151,6 +168,16 @@ pub struct ReadRequest {
     pub max_chars: Option<usize>,
     #[serde(default)]
     pub format: ReadFormat,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default)]
+    pub auth: bool,
+    #[serde(default)]
+    pub include_embedded: bool,
+    #[serde(default)]
+    pub surface_on_auth: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
 }
 
 /// Parameters for capturing a DOM/accessibility snapshot from an open tab or URL.
@@ -263,11 +290,211 @@ pub struct PaletteExecRequest {
 }
 
 /// Outcome body of a [`ResponseEnvelope`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ResponseResult {
     Ok { payload: ResponsePayload },
     Error { code: ErrorCode, message: String },
+}
+
+/// Structured RAV-37 signed-in background read envelope (ok / needs_attention / denied / error).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AuthReadResponse {
+    pub ok: bool,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surfaced: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+}
+
+impl AuthReadResponse {
+    #[must_use]
+    pub fn denied(
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        space: Option<String>,
+        url: Option<String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            status: "denied".to_owned(),
+            reason: Some(reason.into()),
+            message: Some(message.into()),
+            space,
+            url,
+            final_url: None,
+            title: None,
+            fetched_at: Some(utc_now_iso8601()),
+            markdown: None,
+            text: None,
+            embedded: None,
+            surfaced: None,
+            truncated: None,
+        }
+    }
+
+    #[must_use]
+    pub fn error(
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        space: Option<String>,
+        url: Option<String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            status: "error".to_owned(),
+            reason: Some(reason.into()),
+            message: Some(message.into()),
+            space,
+            url,
+            final_url: None,
+            title: None,
+            fetched_at: Some(utc_now_iso8601()),
+            markdown: None,
+            text: None,
+            embedded: None,
+            surfaced: None,
+            truncated: None,
+        }
+    }
+}
+
+/// Structured response for `ravel open --visible --space <name> <url>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenVisibleResponse {
+    pub ok: bool,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl OpenVisibleResponse {
+    #[must_use]
+    pub fn denied(
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        space: Option<String>,
+        url: Option<String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            status: "denied".to_owned(),
+            reason: Some(reason.into()),
+            message: Some(message.into()),
+            space,
+            space_id: None,
+            tab_id: None,
+            url,
+        }
+    }
+
+    #[must_use]
+    pub fn error(
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        space: Option<String>,
+        url: Option<String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            status: "error".to_owned(),
+            reason: Some(reason.into()),
+            message: Some(message.into()),
+            space,
+            space_id: None,
+            tab_id: None,
+            url,
+        }
+    }
+}
+
+/// Returns `true` if `action` is a mutating browser command that must be blocked in `read-only` Spaces.
+#[must_use]
+pub fn is_mutating_automation_action(action: &str) -> bool {
+    matches!(
+        action.trim().to_ascii_lowercase().as_str(),
+        "click"
+            | "fill"
+            | "type"
+            | "eval"
+            | "submit"
+            | "press"
+            | "select"
+            | "check"
+            | "uncheck"
+            | "scroll"
+            | "navigate"
+            | "upload"
+            | "drag"
+            | "hover"
+            | "input"
+            | "focus"
+            | "clear"
+            | "keyboard"
+            | "mouse"
+    )
+}
+
+/// Formats current UTC time as an ISO-8601 `YYYY-MM-DDTHH:MM:SSZ` string without extra crate deps.
+#[must_use]
+pub fn utc_now_iso8601() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    format_unix_secs_iso8601(secs)
+}
+
+fn format_unix_secs_iso8601(unix_secs: i64) -> String {
+    let days = unix_secs.div_euclid(86_400);
+    let secs_of_day = unix_secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil-from-days algorithm (UTC).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
 }
 
 /// Summary of an active tab tracked by `raveld`.
@@ -281,7 +508,7 @@ pub struct TabInfo {
 }
 
 /// Structured success payloads returned by `raveld`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponsePayload {
     Pong {
@@ -312,6 +539,7 @@ pub enum ResponsePayload {
         mode: TabMode,
         workspace: String,
     },
+    OpenedVisible(OpenVisibleResponse),
     Read {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab_id: Option<String>,
@@ -321,6 +549,7 @@ pub enum ResponsePayload {
         #[serde(default)]
         truncated: bool,
     },
+    AuthRead(Box<AuthReadResponse>),
     Snapshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab_id: Option<String>,
@@ -376,6 +605,11 @@ pub type SnapshotNode = SnapshotElement;
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     AutomationDisabled,
+    AuthNotAllowed,
+    DomainNotAllowed,
+    ReadOnlyViolation,
+    SpaceNotFound,
+    ShellNotRunning,
     PaletteDisabled,
     InvalidUrl,
     TabNotFound,
@@ -600,6 +834,35 @@ mod tests {
                     url: None,
                     max_chars: Some(4096),
                     format: ReadFormat::Markdown,
+                    ..Default::default()
+                }),
+            ),
+            RequestEnvelope::new(
+                11,
+                Command::Read(ReadRequest {
+                    tab_id: None,
+                    url: Some("https://www.netflix.com/browse".to_owned()),
+                    max_chars: Some(8192),
+                    format: ReadFormat::Markdown,
+                    space: Some("Automation".to_owned()),
+                    auth: true,
+                    include_embedded: true,
+                    surface_on_auth: false,
+                    timeout_ms: Some(12000),
+                }),
+            ),
+            RequestEnvelope::new(
+                12,
+                Command::OpenVisible(OpenVisibleRequest {
+                    url: "https://www.netflix.com/login".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+            RequestEnvelope::new(
+                13,
+                Command::SpaceAction(SpaceActionRequest {
+                    space: "Automation".to_owned(),
+                    action: "click".to_owned(),
                 }),
             ),
             RequestEnvelope::new(

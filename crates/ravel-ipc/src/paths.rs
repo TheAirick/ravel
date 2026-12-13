@@ -16,6 +16,8 @@ pub const APP_DIR_NAME: &str = "ravel";
 pub const SOCKET_FILE_NAME: &str = "socket";
 /// Local Unix domain socket filename for the sub-10ms OS Palette Provider.
 pub const PALETTE_SOCKET_FILE_NAME: &str = "palette.sock";
+/// Local Unix domain socket filename for live-shell opt-in signed-in automation reads.
+pub const AUTOMATION_SOCKET_FILE_NAME: &str = "automation.sock";
 /// Primary user configuration filename.
 pub const CONFIG_FILE_NAME: &str = "config.toml";
 /// Required permissions for the local Unix socket parent directory (`rwx------`).
@@ -86,6 +88,32 @@ pub fn resolve_palette_socket_path_from(
         return Err(PathError::RelativeRuntimeDir(base));
     }
     Ok(base.join(APP_DIR_NAME).join(PALETTE_SOCKET_FILE_NAME))
+}
+
+/// Resolves the Ravel live-shell Automation Unix socket path (`$XDG_RUNTIME_DIR/ravel/automation.sock`,
+/// respecting `RAVEL_AUTOMATION_SOCKET` override when set).
+pub fn resolve_automation_socket_path() -> Result<PathBuf, PathError> {
+    let auto_env = env::var_os("RAVEL_AUTOMATION_SOCKET");
+    let runtime_dir = env::var_os("XDG_RUNTIME_DIR");
+    resolve_automation_socket_path_from(auto_env.as_deref(), runtime_dir.as_deref())
+}
+
+/// Deterministic helper for resolving the Ravel live-shell Automation socket path.
+pub fn resolve_automation_socket_path_from(
+    automation_socket_env: Option<&OsStr>,
+    xdg_runtime_dir: Option<&OsStr>,
+) -> Result<PathBuf, PathError> {
+    if let Some(custom) = non_empty_path(automation_socket_env) {
+        if !custom.is_absolute() {
+            return Err(PathError::InvalidSocketPath(custom));
+        }
+        return Ok(custom);
+    }
+    let base = non_empty_path(xdg_runtime_dir).ok_or(PathError::MissingRuntimeDir)?;
+    if !base.is_absolute() {
+        return Err(PathError::RelativeRuntimeDir(base));
+    }
+    Ok(base.join(APP_DIR_NAME).join(AUTOMATION_SOCKET_FILE_NAME))
 }
 
 /// Resolves the Ravel config file path (`$XDG_CONFIG_HOME/ravel/config.toml`
@@ -398,6 +426,31 @@ mod tests {
             Some(OsStr::new("/run/user/1000")),
         )
         .expect_err("reject relative RAVEL_PALETTE_SOCKET");
+        assert!(matches!(rel_err, PathError::InvalidSocketPath(_)));
+    }
+
+    #[test]
+    fn resolves_automation_socket_path_and_env_override() {
+        let default_path =
+            resolve_automation_socket_path_from(None, Some(OsStr::new("/run/user/1000")))
+                .expect("resolve default automation socket");
+        assert_eq!(
+            default_path,
+            PathBuf::from("/run/user/1000/ravel/automation.sock")
+        );
+
+        let custom = resolve_automation_socket_path_from(
+            Some(OsStr::new("/tmp/custom-automation.sock")),
+            Some(OsStr::new("/run/user/1000")),
+        )
+        .expect("resolve RAVEL_AUTOMATION_SOCKET override");
+        assert_eq!(custom, PathBuf::from("/tmp/custom-automation.sock"));
+
+        let rel_err = resolve_automation_socket_path_from(
+            Some(OsStr::new("relative/automation.sock")),
+            Some(OsStr::new("/run/user/1000")),
+        )
+        .expect_err("reject relative RAVEL_AUTOMATION_SOCKET");
         assert!(matches!(rel_err, PathError::InvalidSocketPath(_)));
     }
 }

@@ -22,16 +22,18 @@ pub use launchers::{
 #[cfg(unix)]
 pub use paths::verify_socket_file;
 pub use paths::{
-    ensure_socket_dir, resolve_config_path, resolve_config_path_from, resolve_palette_socket_path,
+    ensure_socket_dir, resolve_automation_socket_path, resolve_automation_socket_path_from,
+    resolve_config_path, resolve_config_path_from, resolve_palette_socket_path,
     resolve_palette_socket_path_from, resolve_socket_path, resolve_socket_path_from, PathError,
-    APP_DIR_NAME, CONFIG_FILE_NAME, PALETTE_SOCKET_FILE_NAME, SOCKET_DIR_MODE, SOCKET_FILE_MODE,
-    SOCKET_FILE_NAME,
+    APP_DIR_NAME, AUTOMATION_SOCKET_FILE_NAME, CONFIG_FILE_NAME, PALETTE_SOCKET_FILE_NAME,
+    SOCKET_DIR_MODE, SOCKET_FILE_MODE, SOCKET_FILE_NAME,
 };
 pub use protocol::{
-    read_bounded_line, validate_url, write_ndjson_frame, CloseTabRequest, Command,
-    DetectedLauncher, ErrorCode, FrameError, OpenRequest, PaletteExecRequest, PaletteItem,
-    PaletteItemKind, PaletteListRequest, ProtocolVersionError, ReadFormat, ReadRequest,
-    RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult, SnapshotElement,
-    SnapshotNode, SnapshotRequest, TabInfo, TabMode, UrlValidationError, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION,
+    is_mutating_automation_action, read_bounded_line, utc_now_iso8601, validate_url,
+    write_ndjson_frame, AuthReadResponse, CloseTabRequest, Command, DetectedLauncher, ErrorCode,
+    FrameError, OpenRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
+    PaletteItem, PaletteItemKind, PaletteListRequest, ProtocolVersionError, ReadFormat,
+    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+    SnapshotElement, SnapshotNode, SnapshotRequest, SpaceActionRequest, TabInfo, TabMode,
+    UrlValidationError, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };

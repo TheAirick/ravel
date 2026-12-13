@@ -1,11 +1,14 @@
 use crate::engine::{EngineBridge, EngineError, VisibleProcess};
 use ravel_ipc::{
-    discover_launchers, ensure_socket_dir, read_bounded_line, resolve_effective_palette_provider,
-    resolve_palette_socket_path, validate_url, verify_socket_file, write_ndjson_frame, Command,
-    ErrorCode, FrameError, OpenRequest, PaletteExecRequest, PaletteItem, PaletteItemKind,
-    PaletteListRequest, PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
-    ResponseEnvelope, ResponsePayload, SnapshotRequest, TabInfo, TabMode, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION, SOCKET_FILE_MODE,
+    discover_launchers, ensure_socket_dir, host_matches_automation_allowlist,
+    is_mutating_automation_action, read_bounded_line, resolve_automation_socket_path,
+    resolve_effective_palette_provider, resolve_palette_socket_path, validate_auth_http_url,
+    validate_url, verify_socket_file, write_ndjson_frame, AuthReadResponse, AutomationTrust,
+    Command, ErrorCode, FrameError, OpenRequest, OpenVisibleRequest, OpenVisibleResponse,
+    PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest, PathError, RavelConfig,
+    ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+    SnapshotRequest, SpaceActionRequest, TabInfo, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    SOCKET_FILE_MODE,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -248,12 +251,25 @@ pub enum PaletteSocketTarget {
     Custom(PathBuf),
 }
 
+/// Controls how `raveld` locates the live `ravel-shell` opt-in Automation socket (`automation.sock`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum AutomationSocketTarget {
+    /// Resolve `$RAVEL_AUTOMATION_SOCKET` or `$XDG_RUNTIME_DIR/ravel/automation.sock` dynamically.
+    #[default]
+    Auto,
+    /// Never forward to an external `automation.sock` (always return `shell_not_running` when needed).
+    Disabled,
+    /// Forward strictly to this explicit Unix socket path (used for isolated testing / custom setups).
+    Custom(PathBuf),
+}
+
 struct DaemonState {
     config: RwLock<RavelConfig>,
     config_path: Option<PathBuf>,
     cli_enable_automation: bool,
     socket_path: PathBuf,
     palette_socket_target: PaletteSocketTarget,
+    automation_socket_target: AutomationSocketTarget,
     daemon_pid: u32,
     engine: Arc<dyn EngineBridge>,
     tabs: Mutex<TabRegistry>,
@@ -309,7 +325,35 @@ impl DaemonState {
                 }
                 self.handle_open(req.id, open, &cfg)
             }
+            Command::OpenVisible(open_vis) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            open_vis.space,
+                            Some(open_vis.url),
+                        )),
+                    );
+                }
+                self.handle_open_visible(req.id, open_vis)
+            }
             Command::Read(read) => {
+                if read.auth {
+                    if !automation_enabled {
+                        return ResponseEnvelope::ok(
+                            req.id,
+                            ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                                "automation_disabled",
+                                "local automation is disabled in config.toml",
+                                read.space,
+                                read.url,
+                            ))),
+                        );
+                    }
+                    return self.handle_auth_read(req.id, read, &cfg);
+                }
                 if !automation_enabled {
                     return ResponseEnvelope::error(
                         req.id,
@@ -318,6 +362,20 @@ impl DaemonState {
                     );
                 }
                 self.handle_read(req.id, read)
+            }
+            Command::SpaceAction(action_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            Some(action_req.space),
+                            None,
+                        ))),
+                    );
+                }
+                self.handle_space_action(req.id, action_req, &cfg)
             }
             Command::Snapshot(snap) => {
                 if !automation_enabled {
@@ -596,6 +654,237 @@ impl DaemonState {
                 id,
                 ErrorCode::TabNotFound,
                 format!("no open tab with id '{tab_id}'"),
+            ),
+        }
+    }
+
+    fn forward_to_live_automation_socket(&self, req: &RequestEnvelope) -> Option<ResponseEnvelope> {
+        let auto_path = match &self.automation_socket_target {
+            AutomationSocketTarget::Disabled => return None,
+            AutomationSocketTarget::Custom(path) => path.clone(),
+            AutomationSocketTarget::Auto => resolve_automation_socket_path().ok()?,
+        };
+        if verify_socket_file(&auto_path).is_err() {
+            return None;
+        }
+        let stream = UnixStream::connect(&auto_path).ok()?;
+        let timeout = Duration::from_secs(35);
+        let _ = stream.set_read_timeout(Some(timeout));
+        let _ = stream.set_write_timeout(Some(timeout));
+        let write_stream = stream.try_clone().ok()?;
+        let mut writer = BufWriter::new(write_stream);
+        let mut reader = BufReader::new(stream);
+        write_ndjson_frame(&mut writer, req, MAX_FRAME_BYTES).ok()?;
+        let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES).ok()??;
+        let resp: ResponseEnvelope = serde_json::from_str(&line).ok()?;
+        resp.validate_version().ok()?;
+        Some(resp)
+    }
+
+    fn handle_auth_read(&self, id: u64, req: ReadRequest, cfg: &RavelConfig) -> ResponseEnvelope {
+        let space = req
+            .space
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let Some(space_name) = space else {
+            return ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                    "space_not_found",
+                    "signed-in reads require --space <name>",
+                    None,
+                    req.url,
+                ))),
+            );
+        };
+
+        let Some(raw_url) = req.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) else {
+            return ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                    "domain_not_allowed",
+                    "signed-in reads require an http:// or https:// URL",
+                    Some(space_name),
+                    None,
+                ))),
+            );
+        };
+
+        let (normalized_url, host) = match validate_auth_http_url(raw_url) {
+            Ok(pair) => pair,
+            Err(msg) => {
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                        "domain_not_allowed",
+                        msg,
+                        Some(space_name),
+                        Some(raw_url.to_owned()),
+                    ))),
+                );
+            }
+        };
+
+        // Pre-check per-Space policy when config.toml has an explicit matching entry so
+        // obviously denied reads fail fast even before contacting the live shell.
+        let eff = cfg.effective_space_automation(&space_name);
+        if eff.has_explicit_policy {
+            if eff.trust == AutomationTrust::Off || !eff.configured_allow_agent_auth {
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                        "auth_not_allowed",
+                        format!("signed-in reads are not allowed for Space '{space_name}'"),
+                        Some(space_name),
+                        Some(normalized_url),
+                    ))),
+                );
+            }
+            if eff.allowed_domains.is_empty()
+                || !host_matches_automation_allowlist(&host, &eff.allowed_domains)
+            {
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                        "domain_not_allowed",
+                        format!("host '{host}' is not in Space '{space_name}' allowed_domains"),
+                        Some(space_name),
+                        Some(normalized_url),
+                    ))),
+                );
+            }
+        }
+
+        let max_chars = req.max_chars;
+        let forward_req = RequestEnvelope::new(
+            id,
+            Command::Read(ReadRequest {
+                url: Some(normalized_url.clone()),
+                space: Some(space_name.clone()),
+                ..req
+            }),
+        );
+
+        let Some(mut resp) = self.forward_to_live_automation_socket(&forward_req) else {
+            return ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                    "shell_not_running",
+                    "live Ravel browser window is not running (automation socket unavailable)",
+                    Some(space_name),
+                    Some(normalized_url),
+                ))),
+            );
+        };
+
+        if let Some(limit) = max_chars {
+            if let ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ref mut auth_resp),
+            } = resp.result
+            {
+                let mut truncated = auth_resp.truncated.unwrap_or(false);
+                if let Some(ref md) = auth_resp.markdown {
+                    let (cut, was_cut) = truncate_chars(md, limit);
+                    auth_resp.markdown = Some(cut);
+                    truncated |= was_cut;
+                }
+                if let Some(ref txt) = auth_resp.text {
+                    let (cut, was_cut) = truncate_chars(txt, limit);
+                    auth_resp.text = Some(cut);
+                    truncated |= was_cut;
+                }
+                if truncated {
+                    auth_resp.truncated = Some(true);
+                }
+            }
+        }
+
+        resp
+    }
+
+    fn handle_open_visible(&self, id: u64, req: OpenVisibleRequest) -> ResponseEnvelope {
+        let (normalized_url, _) = match validate_auth_http_url(&req.url) {
+            Ok(pair) => pair,
+            Err(msg) => {
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::OpenedVisible(OpenVisibleResponse::denied(
+                        "domain_not_allowed",
+                        msg,
+                        req.space,
+                        Some(req.url),
+                    )),
+                );
+            }
+        };
+
+        let forward_req = RequestEnvelope::new(
+            id,
+            Command::OpenVisible(OpenVisibleRequest {
+                url: normalized_url.clone(),
+                space: req.space.clone(),
+            }),
+        );
+        match self.forward_to_live_automation_socket(&forward_req) {
+            Some(resp) => resp,
+            None => ResponseEnvelope::ok(
+                id,
+                ResponsePayload::OpenedVisible(OpenVisibleResponse::error(
+                    "shell_not_running",
+                    "live Ravel browser window is not running (automation socket unavailable)",
+                    req.space,
+                    Some(normalized_url),
+                )),
+            ),
+        }
+    }
+
+    fn handle_space_action(
+        &self,
+        id: u64,
+        req: SpaceActionRequest,
+        cfg: &RavelConfig,
+    ) -> ResponseEnvelope {
+        let eff = cfg.effective_space_automation(&req.space);
+        if eff.trust == AutomationTrust::Off {
+            return ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                    "auth_not_allowed",
+                    format!("automation is turned off for Space '{}'", req.space),
+                    Some(req.space),
+                    None,
+                ))),
+            );
+        }
+        if eff.trust == AutomationTrust::ReadOnly && is_mutating_automation_action(&req.action) {
+            return ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                    "read_only_violation",
+                    format!(
+                        "action '{}' is blocked because Space '{}' is read-only",
+                        req.action, req.space
+                    ),
+                    Some(req.space),
+                    None,
+                ))),
+            );
+        }
+
+        let forward_req = RequestEnvelope::new(id, Command::SpaceAction(req.clone()));
+        match self.forward_to_live_automation_socket(&forward_req) {
+            Some(resp) => resp,
+            None => ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                    "shell_not_running",
+                    "live Ravel browser window is not running (automation socket unavailable)",
+                    Some(req.space),
+                    None,
+                ))),
             ),
         }
     }
@@ -985,6 +1274,30 @@ impl DaemonServer {
         engine: Arc<dyn EngineBridge>,
         install_signals: bool,
     ) -> Result<Self, ServerError> {
+        Self::bind_with_socket_targets(
+            socket_path,
+            config,
+            config_path,
+            cli_enable_automation,
+            palette_socket_target,
+            AutomationSocketTarget::Auto,
+            engine,
+            install_signals,
+        )
+    }
+
+    /// Binds `$XDG_RUNTIME_DIR/ravel/socket` with explicit control over both palette and live automation socket forwarding.
+    #[allow(clippy::too_many_arguments)]
+    pub fn bind_with_socket_targets(
+        socket_path: PathBuf,
+        config: RavelConfig,
+        config_path: Option<PathBuf>,
+        cli_enable_automation: bool,
+        palette_socket_target: PaletteSocketTarget,
+        automation_socket_target: AutomationSocketTarget,
+        engine: Arc<dyn EngineBridge>,
+        install_signals: bool,
+    ) -> Result<Self, ServerError> {
         let (read_fd, write_fd) = create_nonblocking_pipe()?;
         let write_raw = write_fd.as_raw_fd();
         let shutdown_handle = ShutdownHandle {
@@ -1011,6 +1324,7 @@ impl DaemonServer {
             cli_enable_automation,
             socket_path,
             palette_socket_target,
+            automation_socket_target,
             daemon_pid: std::process::id(),
             engine,
             tabs: Mutex::new(TabRegistry::new()),

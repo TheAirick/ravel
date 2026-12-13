@@ -503,6 +503,7 @@ mod tests {
                     url: None,
                     max_chars: None,
                     format: ravel_ipc::ReadFormat::Text,
+                    ..Default::default()
                 }),
             ),
         );
@@ -972,5 +973,314 @@ mod tests {
 
         shutdown.trigger();
         handle.join().expect("join server");
+    }
+
+    #[test]
+    fn auth_read_and_open_visible_enforce_policies_and_forward_to_isolated_socket() {
+        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
+        use ravel_ipc::{
+            AuthReadResponse, OpenVisibleRequest, OpenVisibleResponse, SpaceActionRequest,
+        };
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let daemon_sock = dir.path().join("ravel").join("socket");
+        let mock_auto_dir = dir.path().join("mock-auto");
+        fs::create_dir_all(&mock_auto_dir).expect("mkdir mock auto");
+        fs::set_permissions(&mock_auto_dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        let mock_auto_sock = mock_auto_dir.join("automation.sock");
+
+        // 1. Global kill switch off -> denied with automation_disabled (never touches live socket!).
+        let disabled_cfg = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = false
+
+            [automation.spaces.automation]
+            trust = "read-only"
+            allow_agent_auth = true
+            allowed_domains = ["example.com"]
+            "#,
+        )
+        .expect("parse disabled cfg");
+        let server_off = DaemonServer::bind_with_socket_targets(
+            daemon_sock.clone(),
+            disabled_cfg,
+            None,
+            false,
+            PaletteSocketTarget::Disabled,
+            AutomationSocketTarget::Disabled,
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind disabled server");
+        let sd_off = server_off.shutdown_handle();
+        let h_off = thread::spawn(move || server_off.run().expect("run disabled server"));
+
+        let resp_off = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                1,
+                Command::Read(ReadRequest {
+                    url: Some("https://example.com/account".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    auth: true,
+                    ..Default::default()
+                }),
+            ),
+        );
+        match resp_off.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("automation_disabled"));
+            }
+            other => panic!("expected automation_disabled AuthRead, got {other:?}"),
+        }
+        sd_off.trigger();
+        h_off.join().expect("join off server");
+
+        // 2. Enabled config with isolated mock automation.sock -> tests policy guards + forwarding.
+        let mock_listener = UnixListener::bind(&mock_auto_sock).expect("bind mock automation.sock");
+        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+        let mock_thread = thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = mock_listener
+                    .accept()
+                    .expect("accept forwarded automation req");
+                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+                let mut writer = BufWriter::new(stream);
+                let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
+                    .expect("read req")
+                    .expect("non-empty req");
+                let req: RequestEnvelope = serde_json::from_str(&line).expect("parse req");
+                let resp = match req.command {
+                    Command::Read(r) => ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::AuthRead(Box::new(AuthReadResponse {
+                            ok: true,
+                            status: "ok".to_owned(),
+                            reason: None,
+                            message: None,
+                            space: r.space,
+                            url: r.url.clone(),
+                            final_url: r.url,
+                            title: Some("Signed-In Dashboard".to_owned()),
+                            fetched_at: Some("2026-12-13T00:00:00Z".to_owned()),
+                            markdown: Some("# Welcome Back\n\nSecret queue".to_owned()),
+                            text: Some("Welcome Back Secret queue".to_owned()),
+                            embedded: if r.include_embedded {
+                                Some(
+                                    serde_json::json!({ "caption_tracks": [{ "language_code": "en" }] }),
+                                )
+                            } else {
+                                None
+                            },
+                            surfaced: None,
+                            truncated: None,
+                        })),
+                    ),
+                    Command::OpenVisible(ov) => ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::OpenedVisible(OpenVisibleResponse {
+                            ok: true,
+                            status: "ok".to_owned(),
+                            reason: None,
+                            message: None,
+                            space: ov.space,
+                            space_id: Some("automation".to_owned()),
+                            tab_id: Some(7),
+                            url: Some(ov.url),
+                        }),
+                    ),
+                    _ => ResponseEnvelope::error(
+                        req.id,
+                        ravel_ipc::ErrorCode::InvalidRequest,
+                        "unexpected",
+                    ),
+                };
+                write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write resp");
+            }
+        });
+
+        let enabled_cfg = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = true
+            default_trust = "off"
+
+            [automation.spaces.automation]
+            trust = "read-only"
+            allow_agent_auth = true
+            allowed_domains = ["example.com"]
+
+            [automation.spaces.locked]
+            trust = "read-only"
+            allow_agent_auth = false
+            allowed_domains = ["example.com"]
+            "#,
+        )
+        .expect("parse enabled cfg");
+
+        let server_on = DaemonServer::bind_with_socket_targets(
+            daemon_sock.clone(),
+            enabled_cfg,
+            None,
+            false,
+            PaletteSocketTarget::Disabled,
+            AutomationSocketTarget::Custom(mock_auto_sock.clone()),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind enabled server");
+        let sd_on = server_on.shutdown_handle();
+        let h_on = thread::spawn(move || server_on.run().expect("run enabled server"));
+
+        // 2a. allow_agent_auth = false -> denied auth_not_allowed
+        let denied_auth = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                2,
+                Command::Read(ReadRequest {
+                    url: Some("https://example.com/private".to_owned()),
+                    space: Some("locked".to_owned()),
+                    auth: true,
+                    ..Default::default()
+                }),
+            ),
+        );
+        match denied_auth.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ar),
+            } => {
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("auth_not_allowed"));
+            }
+            other => panic!("expected auth_not_allowed, got {other:?}"),
+        }
+
+        // 2b. non-allowlisted domain -> denied domain_not_allowed
+        let denied_dom = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                3,
+                Command::Read(ReadRequest {
+                    url: Some("https://evil.org/phish".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    auth: true,
+                    ..Default::default()
+                }),
+            ),
+        );
+        match denied_dom.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ar),
+            } => {
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("domain_not_allowed"));
+            }
+            other => panic!("expected domain_not_allowed, got {other:?}"),
+        }
+
+        // 2c. Mutating action on read-only Space -> denied read_only_violation
+        let denied_mut = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                4,
+                Command::SpaceAction(SpaceActionRequest {
+                    space: "Automation".to_owned(),
+                    action: "click".to_owned(),
+                }),
+            ),
+        );
+        match denied_mut.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ar),
+            } => {
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("read_only_violation"));
+            }
+            other => panic!("expected read_only_violation, got {other:?}"),
+        }
+
+        // 2d. Valid signed-in read forwarded cleanly to isolated automation.sock
+        let ok_read = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                5,
+                Command::Read(ReadRequest {
+                    url: Some("https://sub.example.com/feed".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    auth: true,
+                    include_embedded: true,
+                    ..Default::default()
+                }),
+            ),
+        );
+        match ok_read.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ar),
+            } => {
+                assert!(ar.ok);
+                assert_eq!(ar.status, "ok");
+                assert_eq!(ar.title.as_deref(), Some("Signed-In Dashboard"));
+                assert!(ar.embedded.is_some());
+            }
+            other => panic!("expected ok AuthRead, got {other:?}"),
+        }
+
+        // 2e. open_visible forwarded cleanly to isolated automation.sock
+        let ok_vis = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                6,
+                Command::OpenVisible(OpenVisibleRequest {
+                    url: "https://example.com/login".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+        );
+        match ok_vis.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::OpenedVisible(ov),
+            } => {
+                assert!(ov.ok);
+                assert_eq!(ov.status, "ok");
+                assert_eq!(ov.tab_id, Some(7));
+            }
+            other => panic!("expected ok OpenedVisible, got {other:?}"),
+        }
+
+        mock_thread.join().expect("join mock automation thread");
+        let _ = fs::remove_file(&mock_auto_sock);
+
+        // 2f. When shell is gone -> clean shell_not_running
+        let no_shell = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                7,
+                Command::Read(ReadRequest {
+                    url: Some("https://example.com/feed".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    auth: true,
+                    ..Default::default()
+                }),
+            ),
+        );
+        match no_shell.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.status, "error");
+                assert_eq!(ar.reason.as_deref(), Some("shell_not_running"));
+            }
+            other => panic!("expected shell_not_running, got {other:?}"),
+        }
+
+        sd_on.trigger();
+        h_on.join().expect("join on server");
     }
 }

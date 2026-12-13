@@ -1,13 +1,14 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use ravel_ipc::{
     discover_launchers, launcher_adapter_snippet, launcher_command_snippet, launcher_display_name,
-    read_bounded_line, resolve_config_path, resolve_effective_palette_provider,
-    resolve_palette_socket_path, resolve_socket_path, supported_launcher_ids, validate_url,
-    write_ndjson_frame, CloseTabRequest, Command, ConfigError, ErrorCode, FrameError, OpenRequest,
-    PaletteExecRequest, PaletteItem, PaletteListRequest, PathError, ProtocolVersionError,
-    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload,
-    ResponseResult, SnapshotElement, SnapshotRequest, TabMode, UrlValidationError, MAX_FRAME_BYTES,
-    PROTOCOL_VERSION,
+    read_bounded_line, resolve_automation_socket_path, resolve_config_path,
+    resolve_effective_palette_provider, resolve_palette_socket_path, resolve_socket_path,
+    supported_launcher_ids, validate_auth_http_url, validate_url, write_ndjson_frame,
+    AuthReadResponse, CloseTabRequest, Command, ConfigError, ErrorCode, FrameError, OpenRequest,
+    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteListRequest,
+    PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
+    ResponseEnvelope, ResponsePayload, ResponseResult, SnapshotElement, SnapshotRequest, TabMode,
+    UrlValidationError, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::io::{self, BufReader, BufWriter, ErrorKind};
@@ -61,12 +62,16 @@ pub enum CliCommand {
         #[arg(long, conflicts_with = "visible")]
         offscreen: bool,
 
-        /// Target Workspace name.
-        #[arg(long)]
+        /// Target Workspace name (legacy alias).
+        #[arg(long, conflicts_with = "space")]
         workspace: Option<String>,
+
+        /// Target Space name or ID (opens a visible tab in that Space when combined with `--visible`).
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
     },
 
-    /// Read clean structured Markdown from a URL or open tab.
+    /// Read clean structured Markdown from a URL, open tab, or signed-in Space (`--auth`).
     Read {
         /// Direct URL to read (omit to read an open tab).
         #[arg(conflicts_with = "tab")]
@@ -75,6 +80,22 @@ pub enum CliCommand {
         /// Open tab ID to read (defaults to most recently opened tab when URL is omitted).
         #[arg(long, value_name = "TAB_ID")]
         tab: Option<String>,
+
+        /// Target Space name or ID (required with `--auth`).
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Perform a signed-in read-only offscreen background read inside `--space`.
+        #[arg(long)]
+        auth: bool,
+
+        /// Extract read-only embedded metadata (JSON-LD, OpenGraph, YouTube caption tracks) with zero clicks.
+        #[arg(long)]
+        include_embedded: bool,
+
+        /// On login_required/captcha, open a visible tab in `--space` so the user can sign in (silent by default).
+        #[arg(long)]
+        surface_on_auth: bool,
 
         /// Maximum number of characters to return.
         #[arg(long, value_name = "CHARS")]
@@ -257,34 +278,70 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             visible,
             offscreen: _,
             workspace,
+            space,
         } => {
-            let normalized = validate_url(url)?;
-            let mode = if *visible {
-                TabMode::Visible
+            if *visible && space.is_some() {
+                let (normalized, _) =
+                    validate_auth_http_url(url).map_err(|reason| UrlValidationError {
+                        url: url.clone(),
+                        reason,
+                    })?;
+                Command::OpenVisible(OpenVisibleRequest {
+                    url: normalized,
+                    space: space.clone(),
+                })
             } else {
-                TabMode::Offscreen
-            };
-            Command::Open(OpenRequest {
-                url: normalized,
-                mode,
-                workspace: workspace.clone(),
-            })
+                let normalized = validate_url(url)?;
+                let mode = if *visible {
+                    TabMode::Visible
+                } else {
+                    TabMode::Offscreen
+                };
+                Command::Open(OpenRequest {
+                    url: normalized,
+                    mode,
+                    workspace: workspace.clone().or_else(|| space.clone()),
+                })
+            }
         }
         CliCommand::Read {
             url,
             tab,
+            space,
+            auth,
+            include_embedded,
+            surface_on_auth,
             max_chars,
             format,
         } => {
-            let normalized = match url {
-                Some(raw) => Some(validate_url(raw)?),
-                None => None,
+            let normalized = if *auth {
+                match url {
+                    Some(raw) => {
+                        let (norm, _) =
+                            validate_auth_http_url(raw).map_err(|reason| UrlValidationError {
+                                url: raw.clone(),
+                                reason,
+                            })?;
+                        Some(norm)
+                    }
+                    None => None,
+                }
+            } else {
+                match url {
+                    Some(raw) => Some(validate_url(raw)?),
+                    None => None,
+                }
             };
             Command::Read(ReadRequest {
                 tab_id: tab.clone(),
                 url: normalized,
                 max_chars: *max_chars,
                 format: (*format).into(),
+                space: space.clone(),
+                auth: *auth,
+                include_embedded: *include_embedded,
+                surface_on_auth: *surface_on_auth,
+                timeout_ms: None,
             })
         }
         CliCommand::Snapshot {
@@ -333,6 +390,7 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
         None => resolve_config_path()?,
     };
     let loaded = RavelConfig::load_from_path(&config_path)?;
+    let explicit_socket = args.socket.is_some();
     let socket_path_result = match args.socket {
         Some(custom) => Ok(custom),
         None => resolve_socket_path(),
@@ -357,11 +415,43 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
         );
     }
 
+    let is_auth_read = matches!(args.command, CliCommand::Read { auth: true, .. });
+    let is_open_visible_space = matches!(
+        args.command,
+        CliCommand::Open {
+            visible: true,
+            space: Some(_),
+            ..
+        }
+    );
+
     let envelope = build_request_envelope(&args.command)?;
     let socket_path = match socket_path_result {
         Ok(path) => path,
         Err(err) => {
             if !loaded.config.automation.enabled {
+                if args.json && is_auth_read {
+                    if let Command::Read(ref r) = envelope.command {
+                        let denied = AuthReadResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled (automation.enabled = false)",
+                            r.space.clone(),
+                            r.url.clone(),
+                        );
+                        return Ok(serde_json::to_string_pretty(&denied)?);
+                    }
+                }
+                if args.json && is_open_visible_space {
+                    if let Command::OpenVisible(ref ov) = envelope.command {
+                        let denied = OpenVisibleResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled (automation.enabled = false)",
+                            ov.space.clone(),
+                            Some(ov.url.clone()),
+                        );
+                        return Ok(serde_json::to_string_pretty(&denied)?);
+                    }
+                }
                 return Err(CliError::AutomationDisabled {
                     config_path: loaded.path,
                 });
@@ -370,16 +460,81 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
         }
     };
 
-    let response = send_request(
+    let response = match send_request(
         &socket_path,
         &envelope,
         loaded.config.automation.enabled,
         &loaded.path,
-    )?;
+    ) {
+        Ok(resp) => resp,
+        Err(CliError::AutomationDisabled { config_path }) if args.json && is_auth_read => {
+            if let Command::Read(ref r) = envelope.command {
+                let denied = AuthReadResponse::denied(
+                    "automation_disabled",
+                    format!(
+                        "local automation is disabled (automation.enabled = false in {})",
+                        config_path.display()
+                    ),
+                    r.space.clone(),
+                    r.url.clone(),
+                );
+                return Ok(serde_json::to_string_pretty(&denied)?);
+            }
+            return Err(CliError::AutomationDisabled { config_path });
+        }
+        Err(CliError::AutomationDisabled { config_path }) if args.json && is_open_visible_space => {
+            if let Command::OpenVisible(ref ov) = envelope.command {
+                let denied = OpenVisibleResponse::denied(
+                    "automation_disabled",
+                    format!(
+                        "local automation is disabled (automation.enabled = false in {})",
+                        config_path.display()
+                    ),
+                    ov.space.clone(),
+                    Some(ov.url.clone()),
+                );
+                return Ok(serde_json::to_string_pretty(&denied)?);
+            }
+            return Err(CliError::AutomationDisabled { config_path });
+        }
+        Err(CliError::DaemonNotRunning { socket_path })
+            if !explicit_socket
+                && loaded.config.automation.enabled
+                && (is_auth_read || is_open_visible_space) =>
+        {
+            if let Ok(auto_sock) = resolve_automation_socket_path() {
+                if let Ok(resp) = send_request_raw(&auto_sock, &envelope) {
+                    resp
+                } else if args.json && is_auth_read {
+                    if let Command::Read(ref r) = envelope.command {
+                        let err_resp = AuthReadResponse::error(
+                            "shell_not_running",
+                            "live Ravel browser window is not running (automation socket unavailable)",
+                            r.space.clone(),
+                            r.url.clone(),
+                        );
+                        return Ok(serde_json::to_string_pretty(&err_resp)?);
+                    }
+                    return Err(CliError::DaemonNotRunning { socket_path });
+                } else {
+                    return Err(CliError::DaemonNotRunning { socket_path });
+                }
+            } else {
+                return Err(CliError::DaemonNotRunning { socket_path });
+            }
+        }
+        Err(other) => return Err(other),
+    };
 
     let payload = unwrap_response(response)?;
     if args.json {
-        return Ok(serde_json::to_string_pretty(&payload)?);
+        return match payload {
+            ResponsePayload::AuthRead(auth_resp) => Ok(serde_json::to_string_pretty(&auth_resp)?),
+            ResponsePayload::OpenedVisible(open_vis) => {
+                Ok(serde_json::to_string_pretty(&open_vis)?)
+            }
+            other => Ok(serde_json::to_string_pretty(&other)?),
+        };
     }
 
     format_payload(&payload)
@@ -566,7 +721,40 @@ fn format_payload(payload: &ResponsePayload) -> Result<String, CliError> {
                 ))
             }
         }
+        ResponsePayload::OpenedVisible(resp) => {
+            if resp.ok {
+                let safe_space =
+                    sanitize_terminal_single_line(resp.space.as_deref().unwrap_or("Default"));
+                let safe_url = sanitize_terminal_single_line(resp.url.as_deref().unwrap_or(""));
+                Ok(format!("opened visible ({safe_space}) {safe_url}"))
+            } else {
+                let reason =
+                    sanitize_terminal_single_line(resp.reason.as_deref().unwrap_or("error"));
+                let msg = sanitize_terminal_single_line(resp.message.as_deref().unwrap_or(""));
+                Ok(format!("{}: {reason} ({msg})", resp.status))
+            }
+        }
         ResponsePayload::Read { markdown, .. } => Ok(sanitize_terminal_multiline(markdown)),
+        ResponsePayload::AuthRead(resp) => {
+            if resp.ok {
+                Ok(sanitize_terminal_multiline(
+                    resp.markdown
+                        .as_deref()
+                        .or(resp.text.as_deref())
+                        .unwrap_or(""),
+                ))
+            } else {
+                let reason =
+                    sanitize_terminal_single_line(resp.reason.as_deref().unwrap_or("error"));
+                let safe_url = sanitize_terminal_single_line(
+                    resp.final_url
+                        .as_deref()
+                        .or(resp.url.as_deref())
+                        .unwrap_or(""),
+                );
+                Ok(format!("{} ({reason}): {safe_url}", resp.status))
+            }
+        }
         ResponsePayload::Snapshot { elements, .. } => Ok(format_snapshot_elements(elements)),
         ResponsePayload::Tabs { tabs } => {
             if tabs.is_empty() {
@@ -1013,6 +1201,55 @@ mod tests {
                 url: None,
                 max_chars: Some(500),
                 format: ReadFormat::Text,
+                ..Default::default()
+            })
+        );
+
+        let auth_args = CliArgs::try_parse_from([
+            "ravel",
+            "read",
+            "--space",
+            "Automation",
+            "--auth",
+            "https://www.youtube.com/watch?v=123",
+            "--include-embedded",
+            "--surface-on-auth",
+            "--json",
+        ])
+        .expect("parse auth read args");
+        assert!(auth_args.json);
+        let auth_env = build_request_envelope(&auth_args.command).expect("build auth read env");
+        assert_eq!(
+            auth_env.command,
+            Command::Read(ReadRequest {
+                tab_id: None,
+                url: Some("https://www.youtube.com/watch?v=123".to_owned()),
+                max_chars: None,
+                format: ReadFormat::Markdown,
+                space: Some("Automation".to_owned()),
+                auth: true,
+                include_embedded: true,
+                surface_on_auth: true,
+                timeout_ms: None,
+            })
+        );
+
+        let open_vis_args = CliArgs::try_parse_from([
+            "ravel",
+            "open",
+            "--visible",
+            "--space",
+            "Automation",
+            "https://www.netflix.com/login",
+        ])
+        .expect("parse open --visible --space");
+        let open_vis_env =
+            build_request_envelope(&open_vis_args.command).expect("build open visible env");
+        assert_eq!(
+            open_vis_env.command,
+            Command::OpenVisible(OpenVisibleRequest {
+                url: "https://www.netflix.com/login".to_owned(),
+                space: Some("Automation".to_owned()),
             })
         );
 
@@ -1070,6 +1307,7 @@ mod tests {
                 visible: false,
                 offscreen: true,
                 workspace: None,
+                space: None,
             },
         })
         .expect_err("open must fail cleanly when automation disabled and daemon stopped");
