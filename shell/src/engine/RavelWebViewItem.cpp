@@ -1951,7 +1951,12 @@ void RavelWebViewItem::cancelPendingJsEvaluations()
     ++m_jsEvalGeneration;
     m_jsEvalTimeoutTimer.stop();
     m_jsEvalInFlight = false;
+    auto cancelled = std::move(m_jsEvalQueue);
     m_jsEvalQueue.clear();
+    for (auto& pending : cancelled) {
+        if (pending.callback)
+            pending.callback(QString());
+    }
 }
 
 void RavelWebViewItem::setMuted(bool muted)

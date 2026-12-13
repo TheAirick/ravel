@@ -9,6 +9,8 @@
 #include <QTimer>
 #include <QVariantMap>
 
+#include <functional>
+
 Q_MOC_INCLUDE("config/RavelConfig.h")
 Q_MOC_INCLUDE("model/TabManager.h")
 
@@ -139,6 +141,11 @@ public:
     Q_INVOKABLE void pipToggleMute();
 
     // Explicit probe & test hooks
+    using ProbeTransportForTesting = std::function<void(int tabId, quint64 probeSeq, std::function<void(QString const&)> callback)>;
+    void setProbeTransportForTesting(ProbeTransportForTesting transport);
+    bool hasPendingAutoPipForTesting() const { return m_pendingAutoPipTabId >= 0; }
+    int pendingAutoPipTabIdForTesting() const { return m_pendingAutoPipTabId; }
+    Q_INVOKABLE void simulateAudioPlayStateForTesting(int tabId, bool audible);
     Q_INVOKABLE void probeTabNow(int tabId);
     Q_INVOKABLE void setMediaStateForTesting(int tabId, QVariantMap const& state);
     Q_INVOKABLE void clearMediaStateForTesting();
@@ -185,19 +192,23 @@ private:
         QString mediaArtworkUrl;
         qint64 lastActiveStamp { 0 };
         bool probeInFlight { false };
+        bool reprobeRequested { false };
         bool injectedForTesting { false };
     };
 
     void connectConfigSignals();
     void connectTabManagerSignals();
     void attachToWebView(int tabId, RavelWebViewItem* view);
+    void handleTabAudioPlayingChanged(int tabId, bool audible, bool muted);
     void handleActiveTabChanged();
     void handleTabClosed(int tabId);
     void handleTabUnloaded(int tabId);
     void handleTabDataChanged(QModelIndex const& topLeft, QModelIndex const& bottomRight, QList<int> const& roles);
     void onPollTimerTick();
     void updatePollTimer();
-    void probeTab(int tabId, bool openPipIfVideoFound = false);
+    void cancelPendingAutoPip(int onlyForTabId = -1);
+    void requestDeferredAutoPipProbe(int tabId);
+    void probeTab(int tabId, bool openPipIfVideoFound = false, bool urgent = false);
     void applyProbeResult(int tabId, QString const& jsonStr, quint64 probeSeq, bool openPipIfVideoFound);
     void removeTabState(int tabId);
     void recomputePrimaryMedia();
@@ -253,9 +264,11 @@ private:
     bool m_pipActive { false };
     int m_pipTabId { -1 };
     int m_autoPipSuppressedTabId { -1 };
+    int m_pendingAutoPipTabId { -1 };
     bool m_deferPipCssRestore { false };
     int m_pendingCssRestoreTabId { -1 };
     QTimer m_pipCssRestoreFallbackTimer;
+    ProbeTransportForTesting m_probeTransportForTesting;
 };
 
 }
