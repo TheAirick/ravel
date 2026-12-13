@@ -400,6 +400,8 @@ qt_add_qml_module(ravel-shell
         src/media/MprisService.cpp
         src/media/PipGeometryStore.h
         src/media/PipGeometryStore.cpp
+        src/model/DownloadsManager.h
+        src/model/DownloadsManager.cpp
         src/model/EssentialsModel.h
         src/model/EssentialsModel.cpp
         src/model/PeekGeometryStore.h
@@ -692,6 +694,8 @@ add_executable(ravel-presentation-tests
     src/media/MprisService.cpp
     src/media/PipGeometryStore.h
     src/media/PipGeometryStore.cpp
+    src/model/DownloadsManager.h
+    src/model/DownloadsManager.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
     src/model/PeekGeometryStore.h
@@ -861,6 +865,8 @@ add_executable(ravel-tabmodel-tests
     src/media/MprisService.cpp
     src/media/PipGeometryStore.h
     src/media/PipGeometryStore.cpp
+    src/model/DownloadsManager.h
+    src/model/DownloadsManager.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
     src/model/PeekGeometryStore.h

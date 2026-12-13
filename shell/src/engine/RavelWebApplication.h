@@ -46,6 +46,10 @@ public:
     {
         m_on_open_url_in_new_tab = move(handler);
     }
+    void set_download_path_resolver(Function<ByteString(ByteString const&)> resolver)
+    {
+        m_download_path_resolver = move(resolver);
+    }
 
 private:
     RavelWebApplication(ByteString ladybird_libexec_dir, EventLoopMode loop_mode, ProcessCoordination coordination);
@@ -71,6 +75,10 @@ private:
     Utf16String clipboard_text(ClipboardType = ClipboardType::Text) const override;
     void set_clipboard_text(String, ClipboardType = ClipboardType::Text) override;
 
+    ErrorOr<LexicalPath> default_path_for_downloaded_file(ByteString const& file) const override;
+    NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file) const override;
+    void display_download_confirmation_dialog(StringView download_name, LexicalPath const& path) const override;
+
     void enforce_zero_telemetry_defaults();
 
     EventLoopMode m_event_loop_mode { EventLoopMode::QtGui };
@@ -79,6 +87,7 @@ private:
     WebView::ViewImplementation* m_active_view { nullptr };
     Function<void(URL::URL const&)> m_on_open_url;
     Function<void(URL::URL const&, Web::HTML::ActivateTab, WebView::ViewImplementation const*)> m_on_open_url_in_new_tab;
+    Function<ByteString(ByteString const&)> m_download_path_resolver;
 };
 
 }

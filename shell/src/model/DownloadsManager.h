@@ -1,0 +1,118 @@
+#pragma once
+
+#include <QObject>
+#include <QQmlEngine>
+#include <QString>
+#include <QVariantList>
+#include <QVariantMap>
+#include <QVector>
+
+#include <functional>
+#include <memory>
+
+namespace WebView {
+class FileDownloaderObserver;
+}
+
+namespace Ravel {
+
+struct DownloadItem {
+    QString id;
+    quint64 nativeId { 0 };
+    bool hasNativeId { false };
+    QString filename;
+    QString url;
+    QString destinationPath;
+    qint64 receivedBytes { 0 };
+    qint64 totalBytes { -1 };
+    double progress { 0.0 };
+    QString state { QStringLiteral("downloading") }; // "downloading" | "completed" | "failed" | "cancelled"
+    QString error;
+    qint64 startedAtMs { 0 };
+    bool untouched { true };
+
+    QVariantMap toVariantMap() const;
+};
+
+// Real Downloads Manager wired to upstream Ladybird's WebView::FileDownloader
+// and BottomStrip's untouched-downloads indicator + popover (RAV-35).
+class DownloadsManager : public QObject {
+    Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+
+    Q_PROPERTY(QVariantList items READ items NOTIFY downloadsChanged)
+    Q_PROPERTY(int activeCount READ activeCount NOTIFY downloadsChanged)
+    Q_PROPERTY(bool hasUntouched READ hasUntouched NOTIFY downloadsChanged)
+    Q_PROPERTY(QString downloadsDirectory READ downloadsDirectory NOTIFY downloadsDirectoryChanged)
+
+public:
+    explicit DownloadsManager(bool standaloneForTesting, QObject* parent = nullptr);
+    ~DownloadsManager() override;
+
+    static DownloadsManager* instance();
+    static DownloadsManager* create(QQmlEngine* qmlEngine, QJSEngine* jsEngine);
+
+    QVariantList items() const;
+    int activeCount() const;
+    bool hasUntouched() const;
+    QString downloadsDirectory() const;
+
+    Q_INVOKABLE void attachToWebApplication();
+    Q_INVOKABLE void detachFromWebApplication();
+
+    Q_INVOKABLE void markAllTouched();
+    Q_INVOKABLE bool openDownload(QString const& id);
+    Q_INVOKABLE bool revealDownload(QString const& id);
+    Q_INVOKABLE bool cancelDownload(QString const& id);
+    Q_INVOKABLE void clearCompleted();
+
+    // Pure security & path helpers (thoroughly unit-tested).
+    static QString sanitizeFilename(QString const& rawName);
+    static QString resolveUniqueDestinationPath(QString const& directory, QString const& rawFilename);
+    static bool isPathInsideDirectory(QString const& filePath, QString const& directory);
+
+    QString resolveDestinationForFilename(QString const& rawFilename) const;
+
+    // Sandboxed testing helpers (never touch live ~/Downloads in tests/verify).
+    void setDownloadsDirectoryForTesting(QString const& dir);
+    void setOpenUrlHandlerForTesting(std::function<bool(QString const&)> handler);
+    QString upsertDownloadForTesting(
+        QString const& id,
+        QString const& filename,
+        QString const& url,
+        QString const& destinationPath,
+        qint64 receivedBytes,
+        qint64 totalBytes,
+        QString const& state,
+        QString const& error = QString());
+    void clearForTesting();
+
+    // Internal sync hooks invoked by the Ladybird FileDownloaderObserver bridge.
+    void syncFromNativeDownload(
+        quint64 nativeId,
+        QString const& url,
+        QString const& destinationPath,
+        qint64 receivedBytes,
+        qint64 totalBytes,
+        double progress,
+        QString const& state,
+        QString const& error,
+        qint64 startedAtMs);
+    void removeNativeDownload(quint64 nativeId);
+
+signals:
+    void downloadsChanged();
+    void downloadsDirectoryChanged();
+
+private:
+    int findIndexById(QString const& id) const;
+    int findIndexByNativeId(quint64 nativeId) const;
+
+    QVector<DownloadItem> m_items;
+    QString m_downloadsDirOverride;
+    std::function<bool(QString const&)> m_openUrlOverride;
+    std::unique_ptr<WebView::FileDownloaderObserver> m_observer;
+};
+
+}

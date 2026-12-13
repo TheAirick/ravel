@@ -21,6 +21,7 @@
 #include "media/MediaController.h"
 #include "media/MprisService.h"
 #include "media/PipGeometryStore.h"
+#include "model/DownloadsManager.h"
 #include "model/PeekGeometryStore.h"
 #include "model/SessionStore.h"
 #include "model/SitePrefsStore.h"
@@ -662,6 +663,7 @@ int main(int argc, char* argv[])
     config->refreshPlatformCapabilities();
     Ravel::SystemThemeBridge::instance()->bindAndStart(config);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, config, &Ravel::RavelConfig::flushPendingWrites);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, Ravel::DownloadsManager::instance(), &Ravel::DownloadsManager::detachFromWebApplication);
     if (sessionPersistenceEnabled)
         Ravel::FallbackLauncher::instance()->scheduleIdleDiscovery();
 

@@ -244,4 +244,30 @@ void RavelWebApplication::set_clipboard_text(String text, ClipboardType type)
     clipboard->setText(qstring_from_ak_string(text), mode);
 }
 
+ErrorOr<LexicalPath> RavelWebApplication::default_path_for_downloaded_file(ByteString const& file) const
+{
+    if (m_download_path_resolver) {
+        auto resolved = m_download_path_resolver(file);
+        if (!resolved.is_empty())
+            return LexicalPath(move(resolved));
+    }
+    return WebView::Application::default_path_for_downloaded_file(file);
+}
+
+NonnullRefPtr<Core::Promise<ByteString>> RavelWebApplication::ask_user_for_download_path(ByteString const& file) const
+{
+    auto promise = Core::Promise<ByteString>::construct();
+    auto path_or_error = default_path_for_downloaded_file(file);
+    if (path_or_error.is_error())
+        promise->reject(path_or_error.release_error());
+    else
+        promise->resolve(path_or_error.release_value().string());
+    return promise;
+}
+
+void RavelWebApplication::display_download_confirmation_dialog(StringView, LexicalPath const&) const
+{
+    // Handled non-blockingly by Ravel's BottomStrip Downloads indicator & popover.
+}
+
 }

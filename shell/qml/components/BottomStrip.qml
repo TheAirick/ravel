@@ -12,7 +12,7 @@ Item {
 
     property var tabManager: null
     property Item backdropSourceItem: null
-    property bool hasUntouchedDownloads: false
+    property bool hasUntouchedDownloads: DownloadsManager.hasUntouched || DownloadsManager.activeCount > 0
     property bool hoveredForTesting: false
 
     readonly property Item effectiveBackdropSource: backdropSourceItem
@@ -65,8 +65,52 @@ Item {
         popupObj.open()
     }
 
+    function formatDownloadBytes(bytes) {
+        var b = Number(bytes)
+        if (!isFinite(b) || b < 0)
+            return ""
+        if (b < 1024)
+            return Math.round(b) + " B"
+        if (b < 1024 * 1024)
+            return (b / 1024).toFixed(1) + " KB"
+        if (b < 1024 * 1024 * 1024)
+            return (b / (1024 * 1024)).toFixed(1) + " MB"
+        return (b / (1024 * 1024 * 1024)).toFixed(2) + " GB"
+    }
+
+    function downloadStatusText(item) {
+        if (!item)
+            return ""
+        var st = String(item.state || "")
+        var rx = Number(item.receivedBytes || 0)
+        var tot = Number(item.totalBytes !== undefined ? item.totalBytes : -1)
+        if (st === "downloading") {
+            if (tot > 0)
+                return formatDownloadBytes(rx) + " / " + formatDownloadBytes(tot)
+            return rx > 0 ? formatDownloadBytes(rx) : qsTr("Downloading\u2026")
+        }
+        if (st === "completed") {
+            var sizeStr = tot > 0 ? formatDownloadBytes(tot) : (rx > 0 ? formatDownloadBytes(rx) : "")
+            return sizeStr.length > 0 ? (sizeStr + " \u00B7 " + qsTr("Completed")) : qsTr("Completed")
+        }
+        if (st === "cancelled")
+            return qsTr("Cancelled")
+        if (st === "failed")
+            return item.error && String(item.error).length > 0 ? String(item.error) : qsTr("Failed")
+        return st
+    }
+
+    function desiredDownloadsPopupHeight() {
+        var count = DownloadsManager.items ? DownloadsManager.items.length : 0
+        if (count === 0)
+            return 92
+        return Math.min(340, 52 + count * 56)
+    }
+
     function openDownloadsPopover() {
-        openUpwardPopup(downloadsPopup, downloadsSlot, 236, 92)
+        DownloadsManager.markAllTouched()
+        var w = (DownloadsManager.items && DownloadsManager.items.length > 0) ? 296 : 244
+        openUpwardPopup(downloadsPopup, downloadsSlot, w, desiredDownloadsPopupHeight())
     }
 
     function openCreateWorkspacePopover() {
@@ -132,6 +176,21 @@ Item {
                     pressed: dlMouse.pressed
                     open: downloadsPopup.visible
                     color: (dlMouse.containsMouse || downloadsPopup.visible) ? Theme.iconPrimary : Theme.iconSecondary
+                }
+
+                // Subtle accent dot badge while untouched or active downloads exist (RAV-35)
+                Rectangle {
+                    id: downloadsUntouchedBadge
+                    objectName: "downloadsUntouchedBadge"
+                    visible: bottomStrip.hasUntouchedDownloads
+                    width: 6
+                    height: 6
+                    radius: 3
+                    anchors.top: parent.top
+                    anchors.right: parent.right
+                    anchors.topMargin: 3
+                    anchors.rightMargin: 3
+                    color: Theme.workspaceAccent
                 }
 
                 MouseArea {
@@ -223,18 +282,39 @@ Item {
         }
     }
 
-    // Upward-opening Downloads PopoverCard (clean empty state ready for RAV-35 download manager, §2.10)
+    // Upward-opening Downloads PopoverCard backed by real DownloadsManager (RAV-35)
     Popup {
         id: downloadsPopup
         objectName: "downloadsPopover"
         popupType: Popup.Item
         modal: false
         focus: true
-        padding: 12
+        padding: 10
         margins: 6
         clip: false
         z: 110
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+
+        readonly property var downloadItems: DownloadsManager.items || []
+        readonly property bool hasClearableItems: {
+            for (var i = 0; i < downloadItems.length; ++i) {
+                if (String(downloadItems[i].state) !== "downloading")
+                    return true
+            }
+            return false
+        }
+
+        Connections {
+            target: DownloadsManager
+            function onDownloadsChanged() {
+                if (downloadsPopup.visible) {
+                    var nextH = bottomStrip.desiredDownloadsPopupHeight()
+                    var nextW = (DownloadsManager.items && DownloadsManager.items.length > 0) ? 296 : 244
+                    if (Math.abs(downloadsPopup.height - nextH) > 1 || Math.abs(downloadsPopup.width - nextW) > 1)
+                        bottomStrip.openUpwardPopup(downloadsPopup, downloadsSlot, nextW, nextH)
+                }
+            }
+        }
 
         background: Item {
             SoftShadow {
@@ -259,20 +339,57 @@ Item {
             }
         }
 
-        contentItem: Column {
-            spacing: 6
+        contentItem: ColumnLayout {
+            spacing: 8
 
-            Text {
-                text: qsTr("Downloads")
-                color: Theme.textPrimary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall + 1
-                font.weight: Theme.fontWeightSemiBold
-                font.hintingPreference: Font.PreferNoHinting
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Text {
+                    text: qsTr("Downloads")
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall + 1
+                    font.weight: Theme.fontWeightSemiBold
+                    font.hintingPreference: Font.PreferNoHinting
+                    Layout.fillWidth: true
+                }
+
+                Rectangle {
+                    id: clearDownloadsBtn
+                    objectName: "downloadsClearButton"
+                    visible: downloadsPopup.hasClearableItems
+                    Layout.preferredWidth: clearDlLabel.implicitWidth + 12
+                    Layout.preferredHeight: 20
+                    radius: Theme.radiusClose
+                    color: clearDlMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+
+                    Text {
+                        id: clearDlLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Clear")
+                        color: clearDlMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
+                    }
+
+                    MouseArea {
+                        id: clearDlMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: DownloadsManager.clearCompleted()
+                    }
+                }
             }
 
             Text {
-                width: parent.width
+                objectName: "downloadsEmptyText"
+                visible: downloadsPopup.downloadItems.length === 0
+                Layout.fillWidth: true
                 text: qsTr("No recent downloads.")
                 color: Theme.textTertiary
                 font.family: Theme.fontFamily
@@ -280,6 +397,172 @@ Item {
                 font.weight: Theme.fontWeightRegular
                 font.hintingPreference: Font.PreferNoHinting
                 wrapMode: Text.WordWrap
+            }
+
+            ListView {
+                id: downloadsListView
+                objectName: "downloadsListView"
+                visible: downloadsPopup.downloadItems.length > 0
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 6
+                boundsBehavior: Flickable.StopAtBounds
+                model: downloadsPopup.downloadItems
+
+                delegate: Rectangle {
+                    id: dlRow
+                    required property int index
+                    required property var modelData
+                    objectName: "downloadRow_" + index
+
+                    readonly property string dlId: String(modelData.id || "")
+                    readonly property string dlState: String(modelData.state || "")
+                    readonly property bool isDownloading: dlState === "downloading"
+                    readonly property bool isCompleted: dlState === "completed"
+                    readonly property real dlProgress: Math.max(0.0, Math.min(1.0, Number(modelData.progress || 0)))
+
+                    width: downloadsListView.width
+                    height: 50
+                    radius: Theme.radiusRow
+                    color: dlRowMouse.containsMouse ? Theme.fillHover : Theme.fillMuted
+
+                    MouseArea {
+                        id: dlRowMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        acceptedButtons: Qt.NoButton
+                    }
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 8
+                        anchors.rightMargin: 6
+                        anchors.topMargin: 6
+                        anchors.bottomMargin: 6
+                        spacing: 3
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: String(dlRow.modelData.filename || qsTr("download"))
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSmall + 1
+                                    font.weight: Theme.fontWeightMedium
+                                    font.hintingPreference: Font.PreferNoHinting
+                                    elide: Text.ElideMiddle
+                                }
+
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: bottomStrip.downloadStatusText(dlRow.modelData)
+                                    color: dlRow.dlState === "failed" ? Theme.danger : Theme.textTertiary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSmall - 1
+                                    font.weight: Theme.fontWeightRegular
+                                    font.hintingPreference: Font.PreferNoHinting
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            // Cancel button while active
+                            Rectangle {
+                                visible: dlRow.isDownloading
+                                Layout.preferredWidth: 22
+                                Layout.preferredHeight: 22
+                                radius: Theme.radiusClose
+                                color: cancelDlMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+
+                                WonderIcon {
+                                    anchors.centerIn: parent
+                                    name: "close"
+                                    opticalSize: 16
+                                    color: cancelDlMouse.containsMouse ? Theme.danger : Theme.iconSecondary
+                                }
+
+                                MouseArea {
+                                    id: cancelDlMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: DownloadsManager.cancelDownload(dlRow.dlId)
+                                }
+                            }
+
+                            // Open file button when completed
+                            Rectangle {
+                                visible: dlRow.isCompleted
+                                Layout.preferredWidth: 22
+                                Layout.preferredHeight: 22
+                                radius: Theme.radiusClose
+                                color: openDlMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+
+                                WonderIcon {
+                                    anchors.centerIn: parent
+                                    name: "external-link"
+                                    opticalSize: 16
+                                    color: openDlMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
+                                }
+
+                                MouseArea {
+                                    id: openDlMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: DownloadsManager.openDownload(dlRow.dlId)
+                                }
+                            }
+
+                            // Reveal containing folder button when completed
+                            Rectangle {
+                                visible: dlRow.isCompleted
+                                Layout.preferredWidth: 22
+                                Layout.preferredHeight: 22
+                                radius: Theme.radiusClose
+                                color: revealDlMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+
+                                WonderIcon {
+                                    anchors.centerIn: parent
+                                    name: "folder-open"
+                                    opticalSize: 16
+                                    color: revealDlMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
+                                }
+
+                                MouseArea {
+                                    id: revealDlMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: DownloadsManager.revealDownload(dlRow.dlId)
+                                }
+                            }
+                        }
+
+                        // Thin progress bar while downloading
+                        Rectangle {
+                            visible: dlRow.isDownloading
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 3
+                            radius: 1.5
+                            color: Theme.stroke
+
+                            Rectangle {
+                                width: Math.max(4, Math.round(parent.width * dlRow.dlProgress))
+                                height: parent.height
+                                radius: 1.5
+                                color: Theme.workspaceAccent
+                            }
+                        }
+                    }
+                }
             }
         }
     }

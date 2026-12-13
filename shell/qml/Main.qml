@@ -604,6 +604,7 @@ Window {
         if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup)
             webCanvas.webContextMenuPopup.closeInternally()
         TabLifecycleManager.thawAllAndShutdown()
+        DownloadsManager.detachFromWebApplication()
         mediaController.exitPip(false)
         peekWindow.teardownWebView()
         if (root.sessionPersistenceEnabled) {
@@ -618,6 +619,7 @@ Window {
 
     Component.onDestruction: {
         TabLifecycleManager.thawAllAndShutdown()
+        DownloadsManager.detachFromWebApplication()
         mediaController.exitPip(false)
         peekWindow.teardownWebView()
     }
@@ -637,6 +639,7 @@ Window {
             sitePrefsStore.load()
         }
         tabManager.bindToWebApplication()
+        DownloadsManager.attachToWebApplication()
         TabLifecycleManager.bind(tabManager, mediaController)
         PaletteProvider.bind(tabManager, RavelConfig, TabLifecycleManager, FallbackLauncher)
         var restored = false
