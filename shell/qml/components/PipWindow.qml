@@ -34,12 +34,19 @@ Window {
     readonly property real durationSec: mediaController !== null ? Math.max(0, Number(mediaController.pipDurationSec)) : 0
     readonly property real positionSec: mediaController !== null ? Math.max(0, Number(mediaController.pipPositionSec)) : 0
     readonly property bool autoPipEnabled: mediaController !== null && mediaController.autoPipEnabled
-    readonly property bool controlsVisible: pipHovered || scrubDragging || pipLayerBridge.dragging || pipLayerBridge.resizing || forceControlsVisibleForTesting
+    readonly property bool controlsVisible: !pipTransitionExiting && (pipHovered || scrubDragging || pipLayerBridge.dragging || pipLayerBridge.resizing || forceControlsVisibleForTesting)
 
     property bool pipHovered: false
     property bool scrubDragging: false
     property real scrubDragFraction: 0.0
     property bool forceControlsVisibleForTesting: false
+    property bool pipTransitionExiting: false
+    property int transitionPipTabId: -1
+    property real cardOpacity: 1.0
+    property real cardScale: 1.0
+    property bool _waitingForEnterFrame: false
+    property string _pendingExitAction: ""
+    property Item _hostedWebView: null
     property bool _geometryInitialized: false
     property bool _userInteracted: false
     property bool _userPositioned: false
@@ -156,31 +163,154 @@ Window {
             geometryStore.saveNow()
     }
 
+    function syncHostedWebViewRef() {
+        var found = null
+        var kids = pipVideoHost.children
+        for (var i = 0; i < kids.length; ++i) {
+            if (kids[i] && kids[i].framePainted !== undefined) {
+                found = kids[i]
+                break
+            }
+        }
+        _hostedWebView = found
+    }
+
+    function revealPipCard() {
+        enterFallbackTimer.stop()
+        if (!pipWin.visible || pipTransitionExiting)
+            return
+        _waitingForEnterFrame = false
+        if (Motion.reducedMotion) {
+            enterTransitionAnim.stop()
+            cardOpacity = 1.0
+            cardScale = 1.0
+            return
+        }
+        if (cardOpacity >= 0.99 && cardScale >= 0.999) {
+            cardOpacity = 1.0
+            cardScale = 1.0
+            return
+        }
+        enterTransitionAnim.restart()
+    }
+
+    function finishExitTransitionImmediately() {
+        enterFallbackTimer.stop()
+        enterTransitionAnim.stop()
+        exitTransitionAnim.stop()
+        _waitingForEnterFrame = false
+        var pendingAction = _pendingExitAction
+        _pendingExitAction = ""
+        if (pipLayerBridge.dragging) {
+            if (pipLayerBridge.endDrag())
+                pipWin._userPositioned = true
+        }
+        if (pipLayerBridge.resizing) {
+            if (pipLayerBridge.endResize())
+                pipWin._userPositioned = true
+        }
+        geometrySaveDebounce.stop()
+        if (_geometryInitialized)
+            persistCurrentGeometry(true)
+        hoverHideTimer.stop()
+        pipHovered = false
+        scrubDragging = false
+        pipTransitionExiting = false
+        transitionPipTabId = -1
+        _geometryInitialized = false
+        cardOpacity = 0.0
+        cardScale = 0.94
+        pipWin.visible = false
+        if (pendingAction === "return" && pipWin.mediaController)
+            pipWin.mediaController.returnToPipTab()
+        else if (pendingAction === "dismiss" && pipWin.mediaController)
+            pipWin.mediaController.dismissPipManually()
+    }
+
+    function beginExitTransition() {
+        enterFallbackTimer.stop()
+        enterTransitionAnim.stop()
+        _waitingForEnterFrame = false
+        if (pipLayerBridge.dragging) {
+            if (pipLayerBridge.endDrag())
+                pipWin._userPositioned = true
+        }
+        if (pipLayerBridge.resizing) {
+            if (pipLayerBridge.endResize())
+                pipWin._userPositioned = true
+        }
+        geometrySaveDebounce.stop()
+        persistCurrentGeometry(true)
+        hoverHideTimer.stop()
+        pipHovered = false
+        scrubDragging = false
+        if (Motion.reducedMotion || mainWindowClosing || !pipWin.visible) {
+            finishExitTransitionImmediately()
+            return
+        }
+        pipTransitionExiting = true
+        exitTransitionAnim.restart()
+    }
+
+    function requestAnimatedExit(action) {
+        if (!pipWin.visible || Motion.reducedMotion || mainWindowClosing) {
+            _pendingExitAction = ""
+            if (action === "return" && pipWin.mediaController)
+                pipWin.mediaController.returnToPipTab()
+            else if (action === "dismiss" && pipWin.mediaController)
+                pipWin.mediaController.dismissPipManually()
+            return
+        }
+        if (pipTransitionExiting)
+            return
+        _pendingExitAction = action
+        beginExitTransition()
+    }
+
     function syncPipVisibility() {
         var wantVisible = (mediaController !== null && mediaController.pipActive)
-        if (wantVisible && !pipWin.visible) {
-            _geometryInitialized = false
-            _userInteracted = false
-            _userPositioned = false
-            applyInitialGeometry()
-            pipWin.visible = true
-            _geometryInitialized = true
-        } else if (!wantVisible && pipWin.visible) {
-            if (pipLayerBridge.dragging) {
-                if (pipLayerBridge.endDrag())
-                    pipWin._userPositioned = true
+        if (wantVisible) {
+            transitionPipTabId = mediaController.pipTabId
+            if (pipTransitionExiting) {
+                exitTransitionAnim.stop()
+                _pendingExitAction = ""
+                pipTransitionExiting = false
+                revealPipCard()
+                return
             }
-            if (pipLayerBridge.resizing) {
-                if (pipLayerBridge.endResize())
-                    pipWin._userPositioned = true
+            if (!pipWin.visible) {
+                _geometryInitialized = false
+                _userInteracted = false
+                _userPositioned = false
+                _pendingExitAction = ""
+                applyInitialGeometry()
+                if (Motion.reducedMotion) {
+                    _waitingForEnterFrame = false
+                    cardOpacity = 1.0
+                    cardScale = 1.0
+                } else {
+                    _waitingForEnterFrame = true
+                    cardOpacity = 0.0
+                    cardScale = 0.94
+                    enterFallbackTimer.restart()
+                }
+                pipWin.visible = true
+                _geometryInitialized = true
+                syncHostedWebViewRef()
             }
-            geometrySaveDebounce.stop()
-            persistCurrentGeometry(true)
-            hoverHideTimer.stop()
-            pipHovered = false
-            scrubDragging = false
-            _geometryInitialized = false
-            pipWin.visible = false
+        } else if (pipWin.visible) {
+            if (Motion.reducedMotion || mainWindowClosing) {
+                finishExitTransitionImmediately()
+                return
+            }
+            if (pipTransitionExiting)
+                return
+            _pendingExitAction = ""
+            beginExitTransition()
+        } else {
+            pipTransitionExiting = false
+            transitionPipTabId = -1
+            _pendingExitAction = ""
         }
     }
 
@@ -202,6 +332,67 @@ Window {
         target: pipWin.mediaController
         function onPipStateChanged() {
             pipWin.syncPipVisibility()
+        }
+    }
+
+    Connections {
+        target: pipWin._hostedWebView
+        function onFramePainted() {
+            if (pipWin._waitingForEnterFrame)
+                pipWin.revealPipCard()
+        }
+    }
+
+    Timer {
+        id: enterFallbackTimer
+        objectName: "pipEnterFallbackTimer"
+        interval: 80
+        repeat: false
+        onTriggered: {
+            if (pipWin._waitingForEnterFrame)
+                pipWin.revealPipCard()
+        }
+    }
+
+    ParallelAnimation {
+        id: enterTransitionAnim
+        objectName: "pipEnterAnimation"
+        NumberAnimation {
+            target: pipWin
+            property: "cardOpacity"
+            to: 1.0
+            duration: Motion.ms(180)
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: pipWin
+            property: "cardScale"
+            to: 1.0
+            duration: Motion.ms(180)
+            easing.type: Easing.OutCubic
+        }
+    }
+
+    ParallelAnimation {
+        id: exitTransitionAnim
+        objectName: "pipExitAnimation"
+        NumberAnimation {
+            target: pipWin
+            property: "cardOpacity"
+            to: 0.0
+            duration: Motion.ms(130)
+            easing.type: Easing.OutCubic
+        }
+        NumberAnimation {
+            target: pipWin
+            property: "cardScale"
+            to: 0.94
+            duration: Motion.ms(130)
+            easing.type: Easing.OutCubic
+        }
+        onFinished: {
+            if (pipWin.pipTransitionExiting)
+                pipWin.finishExitTransitionImmediately()
         }
     }
 
@@ -306,7 +497,7 @@ Window {
                 && pipWin.mediaController
                 && pipWin.mediaController.pipActive) {
             close.accepted = false
-            pipWin.mediaController.dismissPipManually()
+            pipWin.requestAnimatedExit("dismiss")
             return
         }
         close.accepted = true
@@ -319,6 +510,10 @@ Window {
         radius: 12
         color: "#0A0B0E"
         clip: true
+        antialiasing: true
+        opacity: pipWin.cardOpacity
+        scale: pipWin.cardScale
+        transformOrigin: Item.Center
 
         // Live RavelWebViewItem host (reparented here while in PiP, returned cleanly on exit)
         Item {
@@ -326,6 +521,7 @@ Window {
             objectName: "pipVideoHost"
             anchors.fill: parent
             z: 1
+            onChildrenChanged: pipWin.syncHostedWebViewRef()
         }
 
         // Surface drag-to-move & double-click back-to-tab layer (sits below hover control bars)
@@ -376,25 +572,31 @@ Window {
             onDoubleClicked: {
                 if (pipLayerBridge.dragging)
                     pipLayerBridge.endDrag()
-                if (pipWin.mediaController)
-                    pipWin.mediaController.returnToPipTab()
+                pipWin.requestAnimatedExit("return")
             }
         }
 
         // ---- Hover-Revealed Top Translucent Glass Bar (Back to Tab · Drag Area · Auto-PiP · Close x) ----
+        // Strictly rounded to topLeftRadius/topRightRadius = 12 so hovering NEVER paints square corners!
         Rectangle {
             id: topScrim
             objectName: "pipTopOverlay"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            height: 46
+            height: 52
+            topLeftRadius: 12
+            topRightRadius: 12
+            bottomLeftRadius: 0
+            bottomRightRadius: 0
+            antialiasing: true
             z: 100
             opacity: pipWin.controlsVisible ? 1.0 : 0.0
             visible: opacity > 0.005
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(0.05, 0.06, 0.09, 0.80) }
-                GradientStop { position: 1.0; color: Qt.rgba(0.05, 0.06, 0.09, 0.0) }
+                GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.68) }
+                GradientStop { position: 0.55; color: Qt.rgba(0.03, 0.04, 0.06, 0.28) }
+                GradientStop { position: 1.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.0) }
             }
 
             Behavior on opacity {
@@ -452,32 +654,31 @@ Window {
                 onDoubleClicked: {
                     if (pipLayerBridge.dragging)
                         pipLayerBridge.endDrag()
-                    if (pipWin.mediaController)
-                        pipWin.mediaController.returnToPipTab()
+                    pipWin.requestAnimatedExit("return")
                 }
             }
 
             RowLayout {
                 anchors.fill: parent
-                anchors.leftMargin: 10
-                anchors.rightMargin: 10
-                anchors.topMargin: 8
-                anchors.bottomMargin: 8
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                anchors.topMargin: 10
+                anchors.bottomMargin: 10
                 spacing: 6
                 z: 110
 
-                // Back to Tab button
+                // Sleek frosted glass pill: Back to Tab
                 Rectangle {
                     id: backToTabBtn
                     objectName: "pipBackToTabButton"
                     Layout.preferredHeight: 26
-                    Layout.preferredWidth: backToTabLabel.implicitWidth + 18
-                    radius: 7
+                    Layout.preferredWidth: backToTabLabel.implicitWidth + 20
+                    radius: 13
                     color: backMouse.pressed
                         ? Qt.rgba(1, 1, 1, 0.28)
-                        : (backMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0.10, 0.11, 0.15, 0.78))
+                        : (backMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0.08, 0.09, 0.13, 0.64))
                     border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.20)
+                    border.color: Qt.rgba(1, 1, 1, backMouse.containsMouse ? 0.30 : 0.18)
 
                     Text {
                         id: backToTabLabel
@@ -495,35 +696,32 @@ Window {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (pipWin.mediaController)
-                                pipWin.mediaController.returnToPipTab()
-                        }
+                        onClicked: pipWin.requestAnimatedExit("return")
                     }
                 }
 
                 Item { Layout.fillWidth: true }
 
-                // Auto-PiP quick toggle pill
+                // Compact Auto-PiP toggle pill
                 Rectangle {
                     id: autoPipToggleBtn
                     objectName: "pipAutoPipToggle"
                     Layout.preferredHeight: 26
-                    Layout.preferredWidth: autoPipLabel.implicitWidth + 16
-                    radius: 7
+                    Layout.preferredWidth: autoPipLabel.implicitWidth + 18
+                    radius: 13
                     color: pipWin.autoPipEnabled
-                        ? Theme.withA(Theme.workspaceAccent, autoPipToggleMouse.containsMouse ? 0.42 : 0.30)
-                        : (autoPipToggleMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0.10, 0.11, 0.15, 0.78))
+                        ? Theme.withA(Theme.workspaceAccent, autoPipToggleMouse.containsMouse ? 0.44 : 0.30)
+                        : (autoPipToggleMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0.08, 0.09, 0.13, 0.64))
                     border.width: 1
                     border.color: pipWin.autoPipEnabled
-                        ? Theme.withA(Theme.workspaceAccent, 0.68)
-                        : Qt.rgba(1, 1, 1, 0.20)
+                        ? Theme.withA(Theme.workspaceAccent, 0.72)
+                        : Qt.rgba(1, 1, 1, 0.18)
 
                     Text {
                         id: autoPipLabel
                         anchors.centerIn: parent
                         text: qsTr("Auto-PiP")
-                        color: pipWin.autoPipEnabled ? "#FFFFFF" : Qt.rgba(1, 1, 1, 0.76)
+                        color: pipWin.autoPipEnabled ? "#FFFFFF" : Qt.rgba(1, 1, 1, 0.78)
                         font.family: Theme.fontFamily
                         font.pixelSize: 10
                         font.weight: Theme.fontWeightSemiBold
@@ -542,27 +740,42 @@ Window {
                     }
                 }
 
-                // Close PiP button (x)
+                // Crisp circular Close PiP button (stroked vector x)
                 Rectangle {
                     id: closePipBtn
                     objectName: "pipCloseButton"
                     Layout.preferredWidth: 26
                     Layout.preferredHeight: 26
-                    radius: 7
+                    radius: 13
                     color: closePipMouse.pressed
-                        ? Qt.rgba(0.95, 0.35, 0.35, 0.48)
-                        : (closePipMouse.containsMouse ? Qt.rgba(0.95, 0.35, 0.35, 0.32) : Qt.rgba(0.10, 0.11, 0.15, 0.78))
+                        ? Qt.rgba(0.95, 0.35, 0.35, 0.50)
+                        : (closePipMouse.containsMouse ? Qt.rgba(0.95, 0.35, 0.35, 0.34) : Qt.rgba(0.08, 0.09, 0.13, 0.64))
                     border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.20)
+                    border.color: closePipMouse.containsMouse
+                        ? Qt.rgba(1, 0.65, 0.65, 0.45)
+                        : Qt.rgba(1, 1, 1, 0.18)
 
-                    Text {
+                    Shape {
                         anchors.centerIn: parent
-                        text: "\u00D7"
-                        color: "#F5F7FA"
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 14
-                        font.weight: Theme.fontWeightSemiBold
-                        font.hintingPreference: Font.PreferNoHinting
+                        width: 12
+                        height: 12
+
+                        ShapePath {
+                            strokeWidth: 1.7
+                            strokeColor: "#F5F7FA"
+                            fillColor: "transparent"
+                            capStyle: ShapePath.RoundCap
+                            startX: 2.6; startY: 2.6
+                            PathLine { x: 9.4; y: 9.4 }
+                        }
+                        ShapePath {
+                            strokeWidth: 1.7
+                            strokeColor: "#F5F7FA"
+                            fillColor: "transparent"
+                            capStyle: ShapePath.RoundCap
+                            startX: 9.4; startY: 2.6
+                            PathLine { x: 2.6; y: 9.4 }
+                        }
                     }
 
                     MouseArea {
@@ -570,30 +783,33 @@ Window {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (pipWin.mediaController)
-                                pipWin.mediaController.dismissPipManually()
-                        }
+                        onClicked: pipWin.requestAnimatedExit("dismiss")
                     }
                 }
             }
         }
 
         // ---- Hover-Revealed Bottom Translucent Glass Bar (Scrub Bar + -15s · Play/Pause · +15s · Mute) ----
+        // Strictly rounded to bottomLeftRadius/bottomRightRadius = 12 so hovering NEVER paints square corners!
         Rectangle {
             id: bottomScrim
             objectName: "pipBottomOverlay"
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.bottom: parent.bottom
-            height: 70
+            height: 76
+            topLeftRadius: 0
+            topRightRadius: 0
+            bottomLeftRadius: 12
+            bottomRightRadius: 12
+            antialiasing: true
             z: 100
             opacity: pipWin.controlsVisible ? 1.0 : 0.0
             visible: opacity > 0.005
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(0.05, 0.06, 0.09, 0.0) }
-                GradientStop { position: 0.45; color: Qt.rgba(0.05, 0.06, 0.09, 0.62) }
-                GradientStop { position: 1.0; color: Qt.rgba(0.05, 0.06, 0.09, 0.86) }
+                GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.0) }
+                GradientStop { position: 0.42; color: Qt.rgba(0.03, 0.04, 0.06, 0.46) }
+                GradientStop { position: 1.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.78) }
             }
 
             Behavior on opacity {
@@ -674,9 +890,14 @@ Window {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
                         anchors.right: parent.right
-                        height: (pipScrubMouse.containsMouse || pipWin.scrubDragging) ? 5 : 3.5
+                        height: (pipScrubMouse.containsMouse || pipWin.scrubDragging) ? 5 : 3
                         radius: height / 2
                         color: Qt.rgba(1, 1, 1, 0.24)
+
+                        Behavior on height {
+                            enabled: Motion.scale > 0.0
+                            NumberAnimation { duration: Motion.fast; easing.type: Easing.OutCubic }
+                        }
 
                         Rectangle {
                             anchors.left: parent.left
@@ -684,7 +905,7 @@ Window {
                             anchors.bottom: parent.bottom
                             width: Math.max(0, Math.min(parent.width, parent.width * pipWin.progressFraction))
                             radius: parent.radius
-                            color: pipWin.isLiveStream ? "#F25C54" : "#FFFFFF"
+                            color: pipWin.isLiveStream ? "#F25C54" : Theme.workspaceAccent
                         }
                     }
 
@@ -781,11 +1002,11 @@ Window {
                         width: 30
                         height: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        radius: 8
+                        radius: 14
                         opacity: pipWin.canSeek && !pipWin.isLiveStream ? 1.0 : 0.38
-                        color: pipSeekBackMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(0.10, 0.11, 0.15, 0.76)
+                        color: pipSeekBackMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0.08, 0.09, 0.13, 0.62)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.18)
+                        border.color: Qt.rgba(1, 1, 1, pipSeekBackMouse.containsMouse ? 0.28 : 0.16)
 
                         Text {
                             anchors.centerIn: parent
@@ -864,11 +1085,11 @@ Window {
                         width: 30
                         height: 28
                         anchors.verticalCenter: parent.verticalCenter
-                        radius: 8
+                        radius: 14
                         opacity: pipWin.canSeek && !pipWin.isLiveStream ? 1.0 : 0.38
-                        color: pipSeekFwdMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(0.10, 0.11, 0.15, 0.76)
+                        color: pipSeekFwdMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0.08, 0.09, 0.13, 0.62)
                         border.width: 1
-                        border.color: Qt.rgba(1, 1, 1, 0.18)
+                        border.color: Qt.rgba(1, 1, 1, pipSeekFwdMouse.containsMouse ? 0.28 : 0.16)
 
                         Text {
                             anchors.centerIn: parent
@@ -895,17 +1116,17 @@ Window {
                     }
                 }
 
-                // Trailing Mute toggle
+                // Trailing circular Mute toggle
                 Rectangle {
                     objectName: "pipMuteButton"
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     width: 28
                     height: 28
-                    radius: 8
-                    color: pipMuteMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.24) : Qt.rgba(0.10, 0.11, 0.15, 0.76)
+                    radius: 14
+                    color: pipMuteMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0.08, 0.09, 0.13, 0.62)
                     border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, 0.18)
+                    border.color: Qt.rgba(1, 1, 1, pipMuteMouse.containsMouse ? 0.28 : 0.16)
 
                     Shape {
                         anchors.centerIn: parent
@@ -1048,25 +1269,25 @@ Window {
         }
         PipResizeHandle {
             objectName: "pipResizeTopLeftCorner"
-            anchors.left: parent.left; anchors.top: parent.top; width: 14; height: 14; z: 131
+            anchors.left: parent.left; anchors.top: parent.top; width: 12; height: 12; z: 131
             cursorShape: Qt.SizeFDiagCursor
             resizeEdges: Qt.TopEdge | Qt.LeftEdge
         }
         PipResizeHandle {
             objectName: "pipResizeTopRightCorner"
-            anchors.right: parent.right; anchors.top: parent.top; width: 14; height: 14; z: 131
+            anchors.right: parent.right; anchors.top: parent.top; width: 12; height: 12; z: 131
             cursorShape: Qt.SizeBDiagCursor
             resizeEdges: Qt.TopEdge | Qt.RightEdge
         }
         PipResizeHandle {
             objectName: "pipResizeBottomLeftCorner"
-            anchors.left: parent.left; anchors.bottom: parent.bottom; width: 14; height: 14; z: 131
+            anchors.left: parent.left; anchors.bottom: parent.bottom; width: 12; height: 12; z: 131
             cursorShape: Qt.SizeBDiagCursor
             resizeEdges: Qt.BottomEdge | Qt.LeftEdge
         }
         PipResizeHandle {
             objectName: "pipResizeBottomRightCorner"
-            anchors.right: parent.right; anchors.bottom: parent.bottom; width: 14; height: 14; z: 131
+            anchors.right: parent.right; anchors.bottom: parent.bottom; width: 12; height: 12; z: 131
             cursorShape: Qt.SizeFDiagCursor
             resizeEdges: Qt.BottomEdge | Qt.RightEdge
         }

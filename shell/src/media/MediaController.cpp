@@ -253,10 +253,10 @@ QString build_pip_css_script(bool enable)
                 inset: 0 !important;
                 top: 0 !important;
                 left: 0 !important;
-                width: 100vw !important;
-                height: 100vh !important;
-                max-width: 100vw !important;
-                max-height: 100vh !important;
+                width: calc(100vw + 2px) !important;
+                height: calc(100vh + 2px) !important;
+                max-width: none !important;
+                max-height: none !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 object-fit: contain !important;

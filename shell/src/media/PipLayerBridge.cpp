@@ -97,7 +97,7 @@ PipLayerBridge::PipLayerBridge(QObject* parent)
     : QObject(parent)
 {
     m_syncFallbackTimer.setSingleShot(true);
-    m_syncFallbackTimer.setInterval(40);
+    m_syncFallbackTimer.setInterval(16);
     connect(&m_syncFallbackTimer, &QTimer::timeout, this, [this]() {
         if (m_commitInFlight) {
             cancelPendingSync();
@@ -290,24 +290,28 @@ QRect PipLayerBridge::computeResizedGeometry(
     if (edges & Qt::RightEdge) {
         int const maxAllowedW = std::clamp(screenMaxRight - newLeft, kMinWidth, maxSize.width());
         newW = std::clamp(startRect.width() + dx, kMinWidth, maxAllowedW);
+        newW = std::max(kMinWidth, newW & ~1);
     } else if (edges & Qt::LeftEdge) {
         int const fixedRight = startRect.x() + startRect.width();
         int const candidateLeft = committedMargin.x() + dx;
         int const maxAllowedW = std::clamp(fixedRight - kEdgeMargin, kMinWidth, maxSize.width());
         int const desiredW = fixedRight - candidateLeft;
         newW = std::clamp(desiredW, kMinWidth, maxAllowedW);
+        newW = std::max(kMinWidth, newW & ~1);
         newLeft = fixedRight - newW;
     }
 
     if (edges & Qt::BottomEdge) {
         int const maxAllowedH = std::clamp(screenMaxBottom - newTop, kMinHeight, maxSize.height());
         newH = std::clamp(startRect.height() + dy, kMinHeight, maxAllowedH);
+        newH = std::max(kMinHeight, newH & ~1);
     } else if (edges & Qt::TopEdge) {
         int const fixedBottom = startRect.y() + startRect.height();
         int const candidateTop = committedMargin.y() + dy;
         int const maxAllowedH = std::clamp(fixedBottom - kEdgeMargin, kMinHeight, maxSize.height());
         int const desiredH = fixedBottom - candidateTop;
         newH = std::clamp(desiredH, kMinHeight, maxAllowedH);
+        newH = std::max(kMinHeight, newH & ~1);
         newTop = fixedBottom - newH;
     }
 
@@ -321,10 +325,18 @@ void PipLayerBridge::setTargetWindow(QWindow* window)
     if (m_targetWindow == window)
         return;
     cancelPendingSync();
+    if (m_afterRenderingConn)
+        QObject::disconnect(m_afterRenderingConn);
+    if (m_frameSwappedDirectConn)
+        QObject::disconnect(m_frameSwappedDirectConn);
+    if (m_sgInvalidatedConn)
+        QObject::disconnect(m_sgInvalidatedConn);
     if (m_frameSwappedConn)
         QObject::disconnect(m_frameSwappedConn);
     if (m_screenChangedConn)
         QObject::disconnect(m_screenChangedConn);
+    m_inSwapSection.store(false, std::memory_order_release);
+    m_pendingMarginCommitAfterSwap = false;
     m_targetWindow = window;
     if (m_targetWindow) {
         m_screenChangedConn = connect(
@@ -334,6 +346,26 @@ void PipLayerBridge::setTargetWindow(QWindow* window)
             [this](QScreen*) { emit screenBoundsChanged(); });
     }
     if (auto* quickWin = qobject_cast<QQuickWindow*>(m_targetWindow.data())) {
+        // Track only the tiny eglSwapBuffers() window on the render thread so GUI-thread
+        // wl_surface_commit calls for margin-only drags never race with buffer swap commits.
+        m_afterRenderingConn = connect(
+            quickWin,
+            &QQuickWindow::afterRendering,
+            this,
+            [this]() { m_inSwapSection.store(true, std::memory_order_release); },
+            Qt::DirectConnection);
+        m_frameSwappedDirectConn = connect(
+            quickWin,
+            &QQuickWindow::frameSwapped,
+            this,
+            [this]() { m_inSwapSection.store(false, std::memory_order_release); },
+            Qt::DirectConnection);
+        m_sgInvalidatedConn = connect(
+            quickWin,
+            &QQuickWindow::sceneGraphInvalidated,
+            this,
+            [this]() { m_inSwapSection.store(false, std::memory_order_release); },
+            Qt::DirectConnection);
         m_frameSwappedConn = connect(
             quickWin,
             &QQuickWindow::frameSwapped,
@@ -411,6 +443,7 @@ QPoint PipLayerBridge::defaultPosition(int width, int height) const
 bool PipLayerBridge::configureForShow(int left, int top, int width, int height)
 {
     cancelPendingSync();
+    m_pendingMarginCommitAfterSwap = false;
     m_hasQueuedTarget = false;
     m_queuedHasSize = false;
 
@@ -523,60 +556,91 @@ void PipLayerBridge::applyLayerState(QPoint const& margins, QSize const& size, b
     if (sizeDiff)
         emit desiredSizeChanged();
 
-    requestCommitAndTrackSync(margins, paceWithCompositor);
+    requestCommitAndTrackSync(margins, applySize, paceWithCompositor);
 }
 
-void PipLayerBridge::requestCommitAndTrackSync(QPoint const& targetMargin, bool paceWithCompositor)
+void PipLayerBridge::requestCommitAndTrackSync(QPoint const& targetMargin, bool applySize, bool paceWithCompositor)
 {
     if (!m_targetWindow || !m_layerShellActive || m_forceLayerShellForTesting) {
+        if (!applySize && m_dragging)
+            ++m_dragCommitCountForTesting;
         m_commitInFlight = false;
         m_waitingForFrameSwap = false;
+        m_pendingMarginCommitAfterSwap = false;
         m_prevCommittedMargin = m_committedMargin;
         m_committedMargin = targetMargin;
         m_inFlightMargin = targetMargin;
         return;
     }
 
-    // Trigger a thread-safe scenegraph swap/commit on Qt Quick's render thread (or update on
-    // plain QWindow) so zwlr_layer_surface_v1_set_margin / set_size takes effect immediately
-    // even when video playback is paused. Before the window is exposed (render thread not yet
-    // active), commit wl_surface directly on the GUI thread so the compositor receives updated
-    // size/margin state immediately without waiting for an initial expose cycle.
+    // Moving a zwlr_layer_surface_v1 only changes its margins — no pixels change!
+    // Never stall margin-only drags behind Qt Quick's render thread (m_waitingForFrameSwap /
+    // eglSwapBuffers). Commit wl_surface directly when the render thread is outside its brief
+    // eglSwapBuffers() section, and pace high-Hz drags with a lightweight ~0.1ms wl_display_sync
+    // roundtrip so pointer moves track 1:1 with zero floaty lag and zero double-counting.
     auto* quickWin = qobject_cast<QQuickWindow*>(m_targetWindow.data());
 #if defined(RAVEL_HAS_WAYLAND_CLIENT)
-    if (!m_targetWindow->isExposed()) {
-        if (wl_surface* surface = wayland_surface_for_window(*m_targetWindow))
-            wl_surface_commit(surface);
-    }
-#endif
-    if (quickWin) {
-        quickWin->update();
-    } else {
-        m_targetWindow->requestUpdate();
-    }
-
-#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+    wl_surface* surface = wayland_surface_for_window(*m_targetWindow);
     auto* waylandApp = wayland_application();
     wl_display* display = waylandApp ? waylandApp->display() : nullptr;
-    if (display)
-        wl_display_flush(display);
 
-    if (paceWithCompositor && display && m_targetWindow->isVisible()) {
-        cancelPendingSync();
-        m_commitInFlight = true;
-        m_inFlightMargin = targetMargin;
-        if (quickWin) {
-            // Wait for Qt Quick's render thread to finish eglSwapBuffers() -> wl_surface_commit
-            // before attaching wl_display_sync so we know the compositor processed this commit.
-            m_waitingForFrameSwap = true;
+    if (!applySize) {
+        if (surface) {
+            if (!m_inSwapSection.load(std::memory_order_acquire) || !m_targetWindow->isExposed()) {
+                m_pendingMarginCommitAfterSwap = false;
+                wl_surface_commit(surface);
+                if (m_dragging)
+                    ++m_dragCommitCountForTesting;
+            } else {
+                // Render thread is inside eglSwapBuffers() right now and will commit immediately;
+                // also flush after swap in case margins updated just after swap's commit.
+                m_pendingMarginCommitAfterSwap = true;
+            }
+        }
+        if (display)
+            wl_display_flush(display);
+
+        if (paceWithCompositor && display && m_targetWindow->isVisible()) {
+            cancelPendingSync();
+            m_commitInFlight = true;
+            m_waitingForFrameSwap = false;
+            m_inFlightMargin = targetMargin;
             m_syncFallbackTimer.start();
+            attachWaylandSyncCallback();
             return;
         }
-        m_syncFallbackTimer.start();
-        attachWaylandSyncCallback();
-        return;
+    } else {
+        // Resize changes surface geometry: commit new desired size/margins immediately when safe
+        // so the compositor sends zwlr_layer_surface_v1.configure without waiting a full frame,
+        // and schedule a Qt Quick repaint to render the resized buffer.
+        if (surface && (!m_targetWindow->isExposed() || !m_inSwapSection.load(std::memory_order_acquire)))
+            wl_surface_commit(surface);
+        if (quickWin) {
+            quickWin->update();
+        } else {
+            m_targetWindow->requestUpdate();
+        }
+        if (display)
+            wl_display_flush(display);
+
+        if (paceWithCompositor && display && m_targetWindow->isVisible()) {
+            cancelPendingSync();
+            m_commitInFlight = true;
+            m_waitingForFrameSwap = false;
+            m_inFlightMargin = targetMargin;
+            m_syncFallbackTimer.start();
+            attachWaylandSyncCallback();
+            return;
+        }
     }
 #else
+    if (applySize) {
+        if (quickWin) {
+            quickWin->update();
+        } else {
+            m_targetWindow->requestUpdate();
+        }
+    }
     Q_UNUSED(paceWithCompositor);
 #endif
 
@@ -589,6 +653,20 @@ void PipLayerBridge::requestCommitAndTrackSync(QPoint const& targetMargin, bool 
 
 void PipLayerBridge::onQuickWindowFrameSwapped()
 {
+    if (m_pendingMarginCommitAfterSwap) {
+        m_pendingMarginCommitAfterSwap = false;
+#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+        if (m_targetWindow && m_layerShellActive && !m_forceLayerShellForTesting
+            && !m_inSwapSection.load(std::memory_order_acquire)) {
+            if (wl_surface* surface = wayland_surface_for_window(*m_targetWindow))
+                wl_surface_commit(surface);
+            if (auto* waylandApp = wayland_application(); waylandApp && waylandApp->display())
+                wl_display_flush(waylandApp->display());
+            if (m_dragging)
+                ++m_dragCommitCountForTesting;
+        }
+#endif
+    }
     if (!m_waitingForFrameSwap)
         return;
     m_waitingForFrameSwap = false;

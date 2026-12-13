@@ -12,6 +12,8 @@
 #include <QTimer>
 #include <QWindow>
 
+#include <atomic>
+
 struct wl_callback;
 
 namespace Ravel {
@@ -129,6 +131,9 @@ public:
     // restore, and xdg-Wayland no-fake-coords paths can be exercised deterministically in tests.
     Q_INVOKABLE void setForceLayerShellForTesting(bool forced, QSize const& fakeScreenSize = QSize());
     Q_INVOKABLE void setSimulateWaylandForTesting(bool simulated);
+    bool waitingForFrameSwapForTesting() const { return m_waitingForFrameSwap; }
+    bool commitInFlightForTesting() const { return m_commitInFlight; }
+    int dragCommitCountForTesting() const { return m_dragCommitCountForTesting; }
 
 signals:
     void targetWindowChanged();
@@ -144,7 +149,7 @@ private:
     QSize currentPipSize() const;
     void setLayerShellActiveInternal(bool active);
     void applyLayerState(QPoint const& margins, QSize const& size, bool applySize, bool paceWithCompositor);
-    void requestCommitAndTrackSync(QPoint const& targetMargin, bool paceWithCompositor);
+    void requestCommitAndTrackSync(QPoint const& targetMargin, bool applySize, bool paceWithCompositor);
     void onQuickWindowFrameSwapped();
     void attachWaylandSyncCallback();
     void cancelPendingSync();
@@ -177,9 +182,15 @@ private:
     QSize m_queuedTargetSize;
     bool m_commitInFlight { false };
     bool m_waitingForFrameSwap { false };
+    bool m_pendingMarginCommitAfterSwap { false };
+    std::atomic<bool> m_inSwapSection { false };
     bool m_hasQueuedTarget { false };
     bool m_queuedHasSize { false };
+    int m_dragCommitCountForTesting { 0 };
     wl_callback* m_syncCallback { nullptr };
+    QMetaObject::Connection m_afterRenderingConn;
+    QMetaObject::Connection m_frameSwappedDirectConn;
+    QMetaObject::Connection m_sgInvalidatedConn;
     QMetaObject::Connection m_frameSwappedConn;
     QMetaObject::Connection m_screenChangedConn;
     QTimer m_syncFallbackTimer;

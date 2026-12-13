@@ -30,6 +30,16 @@ AnchoredUvSample compute_anchored_uv(
     float content_height,
     QRectF const& uv_rect = QRectF(0.0, 0.0, 1.0, 1.0));
 
+// Computes UV bounds for PiP video frames with a subtle right/bottom overscan crop (~2 device px)
+// to clip 1px BT.709 YUV/VA-API macroblock padding edges cleanly inside the 12px rounded frame.
+QRectF compute_pip_overscan_uv_rect(
+    int frame_w,
+    int frame_h,
+    int buf_w,
+    int buf_h,
+    double crop_right_px = 2.0,
+    double crop_bottom_px = 2.0);
+
 // Premultiplied Porter-Duff compositing helper matching shell/shaders/frosted_backdrop.frag.
 // Qt Quick 6 ShaderEffect uploads QColor uniforms premultiplied (rgb * a, a).
 struct PremulRgba {

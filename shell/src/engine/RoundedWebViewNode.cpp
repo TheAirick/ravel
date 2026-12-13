@@ -151,6 +151,27 @@ AnchoredUvSample compute_anchored_uv(
     };
 }
 
+QRectF compute_pip_overscan_uv_rect(
+    int frame_w,
+    int frame_h,
+    int buf_w,
+    int buf_h,
+    double crop_right_px,
+    double crop_bottom_px)
+{
+    double const safeBufW = static_cast<double>(std::max(1, buf_w));
+    double const safeBufH = static_cast<double>(std::max(1, buf_h));
+    double const rawW = static_cast<double>(std::max(1, frame_w));
+    double const rawH = static_cast<double>(std::max(1, frame_h));
+    double const effectiveCropR = (frame_w >= 8 && crop_right_px > 0.0) ? std::min(crop_right_px, rawW - 1.0) : 0.0;
+    double const effectiveCropB = (frame_h >= 8 && crop_bottom_px > 0.0) ? std::min(crop_bottom_px, rawH - 1.0) : 0.0;
+    return QRectF(
+        0.0,
+        0.0,
+        std::clamp((rawW - effectiveCropR) / safeBufW, 0.0, 1.0),
+        std::clamp((rawH - effectiveCropB) / safeBufH, 0.0, 1.0));
+}
+
 PremulRgba premultiply_color(QColor const& color)
 {
     float const a = std::clamp(static_cast<float>(color.alphaF()), 0.0f, 1.0f);

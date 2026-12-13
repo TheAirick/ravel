@@ -2670,11 +2670,17 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 QSizeF const contentSize(
                     static_cast<qreal>(m_pendingQtDmaBufFrame.frame_w) / dpr,
                     static_cast<qreal>(m_pendingQtDmaBufFrame.frame_h) / dpr);
-                QRectF const uvRect(
-                    0.0,
-                    0.0,
-                    static_cast<qreal>(m_pendingQtDmaBufFrame.frame_w) / static_cast<qreal>(std::max(1, m_pendingQtDmaBufFrame.buf_w)),
-                    static_cast<qreal>(m_pendingQtDmaBufFrame.frame_h) / static_cast<qreal>(std::max(1, m_pendingQtDmaBufFrame.buf_h)));
+                QRectF const uvRect = m_pipHosted
+                    ? compute_pip_overscan_uv_rect(
+                        m_pendingQtDmaBufFrame.frame_w,
+                        m_pendingQtDmaBufFrame.frame_h,
+                        m_pendingQtDmaBufFrame.buf_w,
+                        m_pendingQtDmaBufFrame.buf_h)
+                    : QRectF(
+                        0.0,
+                        0.0,
+                        static_cast<qreal>(m_pendingQtDmaBufFrame.frame_w) / static_cast<qreal>(std::max(1, m_pendingQtDmaBufFrame.buf_w)),
+                        static_cast<qreal>(m_pendingQtDmaBufFrame.frame_h) / static_cast<qreal>(std::max(1, m_pendingQtDmaBufFrame.buf_h)));
 
                 rootNode->roundedNode->setTexture(importResult.texture, /*ownsTexture=*/false);
                 rootNode->roundedNode->setPresentation(
@@ -2745,10 +2751,17 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             }
         }
         if (rootNode->roundedNode->texture()) {
+            QRectF const uvRect = m_pipHosted
+                ? compute_pip_overscan_uv_rect(
+                    m_frameImage.width(),
+                    m_frameImage.height(),
+                    m_frameImage.width(),
+                    m_frameImage.height())
+                : QRectF(0.0, 0.0, 1.0, 1.0);
             rootNode->roundedNode->setPresentation(
                 boundingRect(),
                 contentSize,
-                QRectF(0.0, 0.0, 1.0, 1.0),
+                uvRect,
                 effectiveBackgroundColor(),
                 static_cast<float>(m_cornerRadius),
                 /*forceOpaque=*/true);

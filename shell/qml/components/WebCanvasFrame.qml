@@ -10,6 +10,8 @@ Item {
     property var mediaController: null
     property Item pipVideoHost: null
     property bool pipControlsVisible: false
+    property bool pipTransitionExiting: false
+    property int pipTransitionTabId: -1
     property real inset: Theme.canvasInset
     property real cornerRadius: Theme.canvasRadius
     property bool rimVisible: true
@@ -139,9 +141,10 @@ Item {
 
                 readonly property int paneIndex: canvasFrame.paneIndexForTab(tabSlot.tabId)
                 readonly property bool paneVisible: paneIndex >= 0
-                readonly property bool isInPip: canvasFrame.mediaController !== null
-                    && canvasFrame.mediaController.pipActive
-                    && canvasFrame.mediaController.pipTabId === tabSlot.tabId
+                readonly property bool isInPip: (canvasFrame.mediaController !== null
+                        && canvasFrame.mediaController.pipActive
+                        && canvasFrame.mediaController.pipTabId === tabSlot.tabId)
+                    || (canvasFrame.pipTransitionExiting && canvasFrame.pipTransitionTabId === tabSlot.tabId)
                 readonly property var paneGeom: paneVisible
                     ? canvasFrame.paneLayoutForIndex(paneIndex, viewStack.width)
                     : ({ x: 0, width: Math.max(2, viewStack.width) })
