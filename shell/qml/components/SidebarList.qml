@@ -176,17 +176,21 @@ Item {
         var idx = listModel.rowIndexForTab(tabId)
         var isPinned = false
         var isMuted = false
+        var isStackedRow = Boolean(isStack)
         var currentGroupId = ""
         if (idx >= 0) {
             var modelIdx = listModel.index(idx, 0)
             isPinned = Boolean(listModel.data(modelIdx, SidebarListModel.IsPinnedRole))
             isMuted = Boolean(listModel.data(modelIdx, SidebarListModel.IsMutedRole))
+            isStackedRow = isStackedRow || Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
             currentGroupId = String(listModel.data(modelIdx, SidebarListModel.GroupIdRole) || "")
         }
 
         var items = []
-        items.push({ id: "split-new", label: qsTr("Split View with new tab"), shortcut: "Ctrl+Alt+S" })
-        items.push({ separator: true })
+        if (!isStackedRow) {
+            items.push({ id: "split-new", label: qsTr("Split View with new tab"), shortcut: "Ctrl+Alt+S" })
+            items.push({ separator: true })
+        }
         items.push({ id: "essential", label: qsTr("Add to Essentials") })
         items.push({ id: "pin", label: isPinned ? qsTr("Unpin tab") : qsTr("Pin tab") })
         items.push({ id: "new-group", label: qsTr("Add to new group"), shortcut: "Ctrl+G" })

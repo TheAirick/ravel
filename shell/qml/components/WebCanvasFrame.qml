@@ -66,6 +66,22 @@ Item {
         return idx >= 0 ? paneLayoutForIndex(idx, viewStack.width).width : viewStack.width
     }
 
+    function hoveredPaneX() {
+        if (!canvasFrame.isSplitView || !canvasFrame.tabManager)
+            return 0
+        var targetId = canvasFrame.tabManager.activeHoveredTabId
+        var idx = paneIndexForTab(targetId >= 0 ? targetId : canvasFrame.tabManager.activeTabId)
+        return idx >= 0 ? paneLayoutForIndex(idx, viewStack.width).x : 0
+    }
+
+    function hoveredPaneWidth() {
+        if (!canvasFrame.isSplitView || !canvasFrame.tabManager)
+            return viewStack.width
+        var targetId = canvasFrame.tabManager.activeHoveredTabId
+        var idx = paneIndexForTab(targetId >= 0 ? targetId : canvasFrame.tabManager.activeTabId)
+        return idx >= 0 ? paneLayoutForIndex(idx, viewStack.width).width : viewStack.width
+    }
+
     function syncSplitViewportsToCanvasSize(finalW, finalH) {
         if (!canvasFrame.tabManager)
             return
@@ -268,17 +284,23 @@ Item {
                         var nextRatios = startRatios.slice()
                         nextRatios[idx] = nextLeft
                         nextRatios[idx + 1] = nextRight
-                        canvasFrame.tabManager.setSplitPaneRatios(canvasFrame.tabManager.activeSplitGroupId, nextRatios)
+                        canvasFrame.tabManager.setSplitPaneRatios(canvasFrame.tabManager.activeSplitGroupId, nextRatios, false)
                     }
 
                     onReleased: {
+                        var wasDragging = dragging
                         dragging = false
                         canvasFrame.splitResizing = false
+                        if (wasDragging && canvasFrame.tabManager)
+                            canvasFrame.tabManager.commitSplitPaneRatios()
                     }
 
                     onCanceled: {
+                        var wasDragging = dragging
                         dragging = false
                         canvasFrame.splitResizing = false
+                        if (wasDragging && canvasFrame.tabManager)
+                            canvasFrame.tabManager.commitSplitPaneRatios()
                     }
 
                     onDoubleClicked: {
@@ -297,12 +319,12 @@ Item {
         Rectangle {
             id: hoverPreviewPill
             objectName: "hoverPreviewPill"
-            x: canvasFrame.activePaneX() + Theme.spaceSm
+            x: canvasFrame.hoveredPaneX() + Theme.spaceSm
             anchors.bottom: parent.bottom
             anchors.bottomMargin: Theme.spaceSm
             z: 20
             height: Theme.rowHeight - Theme.spaceXs
-            width: Math.min(hoverText.implicitWidth + Theme.spaceMd, Math.max(24, canvasFrame.activePaneWidth() - Theme.spaceMd))
+            width: Math.min(hoverText.implicitWidth + Theme.spaceMd, Math.max(24, canvasFrame.hoveredPaneWidth() - Theme.spaceMd))
             radius: Theme.radiusSm
             color: Theme.popover
             border.width: Theme.borderWidth

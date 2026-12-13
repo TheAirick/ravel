@@ -125,6 +125,7 @@ TabManager::TabManager(QObject* parent)
     connect(this, &TabManager::structureChanged, this, &TabManager::activeSplitPanesChanged);
     connect(this, &TabManager::activeTabChanged, this, &TabManager::activeSplitPanesChanged);
     connect(this, &TabManager::activeTabStateChanged, this, &TabManager::activeSplitPanesChanged);
+    connect(this, &TabManager::splitRatiosChanged, this, &TabManager::activeSplitPanesChanged);
     connect(this, &TabManager::pinnedCollapsedChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeWorkspaceChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::workspacesChanged, this, &TabManager::scheduleSessionSave);
@@ -530,8 +531,44 @@ bool TabManager::activeCanGoForward() const
 
 QString TabManager::activeHoveredUrl() const
 {
+    QString const activeSplitId = activeSplitGroupId();
+    if (!activeSplitId.isEmpty()) {
+        if (auto const* sg = splitGroupById(activeSplitId)) {
+            if (m_hoveredPaneTabId >= 0 && sg->paneTabIds.contains(m_hoveredPaneTabId)) {
+                if (auto const* hoveredTab = tabById(m_hoveredPaneTabId); hoveredTab && !hoveredTab->hoveredUrl.isEmpty())
+                    return hoveredTab->hoveredUrl;
+            }
+            if (auto const* active = tabById(m_activeTabId); active && !active->hoveredUrl.isEmpty())
+                return active->hoveredUrl;
+            for (int paneId : sg->paneTabIds) {
+                if (auto const* pane = tabById(paneId); pane && !pane->hoveredUrl.isEmpty())
+                    return pane->hoveredUrl;
+            }
+            return {};
+        }
+    }
     auto const* tab = tabById(m_activeTabId);
     return tab ? tab->hoveredUrl : QString();
+}
+
+int TabManager::activeHoveredTabId() const
+{
+    QString const activeSplitId = activeSplitGroupId();
+    if (!activeSplitId.isEmpty()) {
+        if (auto const* sg = splitGroupById(activeSplitId)) {
+            if (m_hoveredPaneTabId >= 0 && sg->paneTabIds.contains(m_hoveredPaneTabId)) {
+                if (auto const* hoveredTab = tabById(m_hoveredPaneTabId); hoveredTab && !hoveredTab->hoveredUrl.isEmpty())
+                    return hoveredTab->id;
+            }
+            if (auto const* active = tabById(m_activeTabId); active && !active->hoveredUrl.isEmpty())
+                return active->id;
+            for (int paneId : sg->paneTabIds) {
+                if (auto const* pane = tabById(paneId); pane && !pane->hoveredUrl.isEmpty())
+                    return pane->id;
+            }
+        }
+    }
+    return m_activeTabId;
 }
 
 QString TabManager::activePresentationMode() const
@@ -1206,6 +1243,8 @@ bool TabManager::closeTab(int tabId)
         if (ws.lastActiveTabId == tabId)
             ws.lastActiveTabId = -1;
     }
+    if (m_hoveredPaneTabId == tabId)
+        m_hoveredPaneTabId = -1;
 
     emit countChanged();
     emit tabClosed(tabId);
@@ -1531,9 +1570,14 @@ void TabManager::setTabEssential(int tabId, bool essential)
     if (row < 0 || m_tabs.at(row).isEssential == essential)
         return;
 
+    QString const activeSplitBefore = activeSplitGroupId();
+    bool affectedActiveSplit = false;
+
     if (essential) {
-        if (!m_tabs.at(row).splitGroupId.isEmpty())
+        if (!m_tabs.at(row).splitGroupId.isEmpty()) {
+            affectedActiveSplit = (!activeSplitBefore.isEmpty() && m_tabs.at(row).splitGroupId == activeSplitBefore);
             removeTabFromSplitInternal(tabId);
+        }
         if (!m_tabs.at(row).stackId.isEmpty())
             removeTabFromStackInternal(tabId, /*insertBesideInEssentials=*/false);
         m_tabs[row].isEssential = true;
@@ -1557,6 +1601,8 @@ void TabManager::setTabEssential(int tabId, bool essential)
     }
 
     emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+    if (affectedActiveSplit || activeSplitGroupId() != activeSplitBefore)
+        emit activeTabStateChanged();
     emit workspacesChanged();
     emit structureChanged();
 }
@@ -1603,10 +1649,18 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
         return {};
 
     // Cleanly unsplit either tab first so Stacks and Split Groups never conflict (RAV-29).
-    if (!target.splitGroupId.isEmpty())
+    QString const activeSplitBefore = activeSplitGroupId();
+    bool affectedActiveSplit = false;
+    if (!target.splitGroupId.isEmpty()) {
+        if (!activeSplitBefore.isEmpty() && target.splitGroupId == activeSplitBefore)
+            affectedActiveSplit = true;
         removeTabFromSplitInternal(targetTabId);
-    if (auto const* dTab = tabById(draggedTabId); dTab && !dTab->splitGroupId.isEmpty())
+    }
+    if (auto const* dTab = tabById(draggedTabId); dTab && !dTab->splitGroupId.isEmpty()) {
+        if (!activeSplitBefore.isEmpty() && dTab->splitGroupId == activeSplitBefore)
+            affectedActiveSplit = true;
         removeTabFromSplitInternal(draggedTabId);
+    }
 
     int const refreshedTargetRow = findIndexById(targetTabId);
     int const refreshedDraggedRow = findIndexById(draggedTabId);
@@ -1705,6 +1759,8 @@ QString TabManager::stackTabs(int targetTabId, int draggedTabId)
         }
     }
 
+    if (affectedActiveSplit || activeSplitGroupId() != activeSplitBefore)
+        emit activeTabStateChanged();
     emit structureChanged();
     return resultStackId;
 }
@@ -2249,11 +2305,13 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
         emitRowDataChanged(draggedRow, { SplitGroupIdRole });
     }
 
-    // Keep dragged tab adjacent to target split group in m_tabs so Ctrl+Tab order stays tidy.
-    if (auto const* sg = splitGroupById(resultSplitId)) {
-        int const lastPeerId = insertBefore ? sg->paneTabIds.last() : sg->paneTabIds.at(sg->paneTabIds.size() - 2);
+    // Keep dragged tab adjacent to target split group in m_tabs so Ctrl+Tab order matches pane order.
+    if (auto const* sg = splitGroupById(resultSplitId); sg && sg->paneTabIds.size() >= 2) {
+        int const peerId = insertBefore
+            ? sg->paneTabIds.at(1)
+            : sg->paneTabIds.at(sg->paneTabIds.size() - 2);
         int const curDraggedRow = findIndexById(draggedTabId);
-        int const peerRow = findIndexById(lastPeerId);
+        int const peerRow = findIndexById(peerId);
         if (curDraggedRow >= 0 && peerRow >= 0) {
             int desiredRow = insertBefore ? peerRow : (peerRow + 1);
             if (curDraggedRow < desiredRow)
@@ -2314,7 +2372,7 @@ int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url)
     return newTabId;
 }
 
-bool TabManager::setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios)
+bool TabManager::setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios, bool commitSession)
 {
     auto* sg = mutableSplitGroupById(splitGroupId);
     if (!sg || sg->paneTabIds.size() < 2 || ratios.size() != sg->paneTabIds.size())
@@ -2326,10 +2384,15 @@ bool TabManager::setSplitPaneRatios(QString const& splitGroupId, QVariantList co
         raw.append(v.toReal());
 
     sg->paneRatios = normalizeSplitRatios(raw, static_cast<int>(sg->paneTabIds.size()));
-    if (activeSplitGroupId() == splitGroupId)
-        emit activeTabStateChanged();
-    emit structureChanged();
+    emit splitRatiosChanged();
+    if (commitSession)
+        scheduleSessionSave();
     return true;
+}
+
+void TabManager::commitSplitPaneRatios()
+{
+    scheduleSessionSave();
 }
 
 bool TabManager::resetSplitPaneRatios(QString const& splitGroupId)
@@ -2339,9 +2402,8 @@ bool TabManager::resetSplitPaneRatios(QString const& splitGroupId)
         return false;
 
     sg->paneRatios = normalizeSplitRatios({}, static_cast<int>(sg->paneTabIds.size()));
-    if (activeSplitGroupId() == splitGroupId)
-        emit activeTabStateChanged();
-    emit structureChanged();
+    emit splitRatiosChanged();
+    scheduleSessionSave();
     return true;
 }
 
@@ -2441,6 +2503,8 @@ bool TabManager::closeSplitGroup(QString const& splitGroupId)
         if (memberSet.contains(ws.lastActiveTabId))
             ws.lastActiveTabId = -1;
     }
+    if (memberSet.contains(m_hoveredPaneTabId))
+        m_hoveredPaneTabId = -1;
 
     if (!memberRows.isEmpty())
         emit countChanged();
@@ -2929,6 +2993,8 @@ int TabManager::runAutoArchivePass(qint64 nowMs)
     emit workspacesChanged();
     emit archiveChanged();
     emit archiveNoticeChanged();
+    if (activeSplitGroupId() != activeSplitId)
+        emit activeTabStateChanged();
     emit structureChanged();
     return static_cast<int>(newEntries.size());
 }
@@ -3349,6 +3415,17 @@ QString TabManager::addTabToNewGroup(int tabId, QString const& name)
     if (finalRow < 0)
         return {};
 
+    // If tab belongs to a split group, move ALL panes together into the new pinned folder (RAV-29).
+    QString const splitId = m_tabs.at(finalRow).splitGroupId;
+    if (!splitId.isEmpty()) {
+        if (m_pinnedCollapsed) {
+            m_pinnedCollapsed = false;
+            emit pinnedCollapsedChanged();
+        }
+        setSplitGroupFolder(splitId, groupId);
+        return groupId;
+    }
+
     m_tabs[finalRow].isPinned = true;
     m_tabs[finalRow].groupId = groupId;
     emitRowDataChanged(finalRow, { IsPinnedRole, GroupIdRole });
@@ -3456,6 +3533,8 @@ int TabManager::clearTodayTabs()
     emit workspacesChanged();
     emit archiveChanged();
     emit archiveNoticeChanged();
+    if (activeSplitGroupId() != activeSplitId)
+        emit activeTabStateChanged();
     emit structureChanged();
     return clearedCount;
 }
@@ -4011,8 +4090,14 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             return;
         if (m_tabs[row].hoveredUrl != view->hoveredUrl()) {
             m_tabs[row].hoveredUrl = view->hoveredUrl();
+            if (!m_tabs[row].hoveredUrl.isEmpty())
+                m_hoveredPaneTabId = tabId;
+            else if (m_hoveredPaneTabId == tabId)
+                m_hoveredPaneTabId = -1;
             emitRowDataChanged(row, { HoveredUrlRole });
-            if (m_activeTabId == tabId)
+            QString const curActiveSplitId = activeSplitGroupId();
+            bool const inActiveSplit = !curActiveSplitId.isEmpty() && m_tabs[row].splitGroupId == curActiveSplitId;
+            if (m_activeTabId == tabId || inActiveSplit)
                 emit activeTabStateChanged();
         }
     });
@@ -4752,6 +4837,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     m_tidyUndoState = {};
     m_currentWorkspaceId = nextActiveWsId;
     m_activeTabId = nextActiveTabId;
+    m_hoveredPaneTabId = -1;
     m_pinnedCollapsed = nextPinnedCollapsed;
     m_nextTabId = std::max(1, maxTabId + 1);
     m_nextGroupId = std::max(1, maxGroupNum + 1);

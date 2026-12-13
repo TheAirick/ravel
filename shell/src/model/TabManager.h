@@ -122,6 +122,7 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(bool activeCanGoBack READ activeCanGoBack NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeCanGoForward READ activeCanGoForward NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeHoveredUrl READ activeHoveredUrl NOTIFY activeTabStateChanged)
+    Q_PROPERTY(int activeHoveredTabId READ activeHoveredTabId NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activePresentationMode READ activePresentationMode NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeFaviconSource READ activeFaviconSource NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeHtmlFullscreen READ activeHtmlFullscreen NOTIFY activeTabStateChanged)
@@ -197,6 +198,7 @@ public:
     bool activeCanGoBack() const;
     bool activeCanGoForward() const;
     QString activeHoveredUrl() const;
+    int activeHoveredTabId() const;
     QString activePresentationMode() const;
     QString activeFaviconSource() const;
     bool activeHtmlFullscreen() const;
@@ -286,7 +288,8 @@ public:
     // Multi-Pane Split View (RAV-29)
     Q_INVOKABLE QString splitTabs(int targetTabId, int draggedTabId, bool insertBefore = false);
     Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString());
-    Q_INVOKABLE bool setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios);
+    Q_INVOKABLE bool setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios, bool commitSession = true);
+    Q_INVOKABLE void commitSplitPaneRatios();
     Q_INVOKABLE bool resetSplitPaneRatios(QString const& splitGroupId);
     Q_INVOKABLE bool swapSplitPanes(QString const& splitGroupId, int indexA, int indexB);
     Q_INVOKABLE bool unsplitTab(int tabId);
@@ -386,6 +389,7 @@ signals:
     void activeTabChanged();
     void activeTabStateChanged();
     void activeSplitPanesChanged();
+    void splitRatiosChanged();
     void pinnedCollapsedChanged();
     void structureChanged();
     void activeWorkspaceChanged();
@@ -474,6 +478,7 @@ private:
     int m_nextWorkspaceId { 1 };
     int m_nextArchiveId { 1 };
     int m_activeTabId { -1 };
+    int m_hoveredPaneTabId { -1 };
     qint64 m_lastActivationStamp { 0 };
     bool m_pinnedCollapsed { false };
     QString m_currentWorkspaceId { QStringLiteral("default") };

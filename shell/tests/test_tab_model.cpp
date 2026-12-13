@@ -1970,6 +1970,107 @@ void test_split_view_model_and_persistence()
     check(corruptMgr.restoreSessionFromJson(corruptSplit, false)
             && corruptMgr.splitGroupById(QStringLiteral("split-corrupt")) == nullptr,
         "RAV-29: restoreSessionFromJson gracefully ignores corrupt/orphaned splitGroups entries");
+
+    // 12. Must-Fix 1 regression: addTabToNewGroup (Ctrl+G) on a split pane moves ALL panes
+    //     together into the new pinned folder and survives SessionStore save+restore cleanly!
+    {
+        Ravel::TabManager grpMgr;
+        grpMgr.setConfigForTesting(&cfg);
+        int const ga = grpMgr.createTab(QStringLiteral("https://grp-a.example.com"), true);
+        int const gb = grpMgr.createTab(QStringLiteral("https://grp-b.example.com"), false);
+        QString const gSplit = grpMgr.splitTabs(ga, gb);
+        check(!gSplit.isEmpty() && grpMgr.activeTabId() == gb,
+            "RAV-29 Must-Fix 1: 2-pane split created before addTabToNewGroup");
+
+        grpMgr.setPinnedCollapsed(true);
+        QString const newFolderId = grpMgr.addTabToNewGroup(gb, QStringLiteral("Split Folder"));
+        auto const* gSplitEntry = grpMgr.splitGroupById(gSplit);
+        check(!newFolderId.isEmpty()
+                && !grpMgr.pinnedCollapsed()
+                && gSplitEntry != nullptr
+                && gSplitEntry->isPinned
+                && gSplitEntry->groupId == newFolderId
+                && grpMgr.tabById(ga)->isPinned && grpMgr.tabById(ga)->groupId == newFolderId
+                && grpMgr.tabById(gb)->isPinned && grpMgr.tabById(gb)->groupId == newFolderId,
+            "RAV-29 Must-Fix 1: addTabToNewGroup moves ALL panes of split group into new pinned folder");
+
+        QJsonObject const savedFolder = grpMgr.serializeSessionToJson();
+        Ravel::TabManager restoredFolder;
+        restoredFolder.setConfigForTesting(&cfg);
+        check(restoredFolder.restoreSessionFromJson(savedFolder, false),
+            "RAV-29 Must-Fix 1: session with grouped split restores cleanly");
+        auto const* rSg = restoredFolder.splitGroupById(gSplit);
+        check(rSg != nullptr
+                && rSg->isPinned
+                && rSg->groupId == newFolderId
+                && restoredFolder.tabById(ga)->isPinned && restoredFolder.tabById(ga)->groupId == newFolderId
+                && restoredFolder.tabById(gb)->isPinned && restoredFolder.tabById(gb)->groupId == newFolderId
+                && restoredFolder.todayCount() == 0,
+            "RAV-29 Must-Fix 1: grouped split survives SessionStore round-trip with all panes inside folder and zero stray Today siblings");
+    }
+
+    // 13. Polish 1 regression: splitTabs with insertBefore on a 2-pane split keeps tab-list order [d, a, b]
+    {
+        Ravel::TabManager orderMgr;
+        orderMgr.setConfigForTesting(&cfg);
+        int const oa = orderMgr.createTab(QStringLiteral("https://oa.example.com"), true);
+        int const ob = orderMgr.createTab(QStringLiteral("https://ob.example.com"), false);
+        int const od = orderMgr.createTab(QStringLiteral("https://od.example.com"), false);
+        QString const oSg = orderMgr.splitTabs(oa, ob);
+        check(!oSg.isEmpty(), "RAV-29 Polish 1: 2-pane split [a, b] created");
+        check(orderMgr.splitTabs(oa, od, /*insertBefore=*/true) == oSg,
+            "RAV-29 Polish 1: insertBefore prepends 3rd pane d into [a, b]");
+        auto const* sg = orderMgr.splitGroupById(oSg);
+        check(sg != nullptr
+                && sg->paneTabIds == QVector<int>({ od, oa, ob })
+                && orderMgr.indexOfTab(od) < orderMgr.indexOfTab(oa)
+                && orderMgr.indexOfTab(oa) < orderMgr.indexOfTab(ob),
+            "RAV-29 Polish 1: tab-list order matches pane order [d, a, b]");
+    }
+
+    // 14. Polish 2 & 3 regressions: activeTabStateChanged on Essential/Stack unsplit & lightweight splitRatiosChanged during divider drag
+    {
+        Ravel::TabManager sigMgr;
+        sigMgr.setConfigForTesting(&cfg);
+        int const sa = sigMgr.createTab(QStringLiteral("https://sa.example.com"), true);
+        int const sb = sigMgr.createTab(QStringLiteral("https://sb.example.com"), false);
+        int const sc = sigMgr.createTab(QStringLiteral("https://sc.example.com"), false);
+        QString const sSg = sigMgr.splitTabs(sa, sb);
+
+        // Polish 3: live drag setSplitPaneRatios(..., false) emits splitRatiosChanged & activeSplitPanesChanged WITHOUT structureChanged!
+        int structureHits = 0;
+        int ratioHits = 0;
+        int panesHits = 0;
+        QObject::connect(&sigMgr, &Ravel::TabManager::structureChanged, &sigMgr, [&]() { ++structureHits; });
+        QObject::connect(&sigMgr, &Ravel::TabManager::splitRatiosChanged, &sigMgr, [&]() { ++ratioHits; });
+        QObject::connect(&sigMgr, &Ravel::TabManager::activeSplitPanesChanged, &sigMgr, [&]() { ++panesHits; });
+        check(sigMgr.setSplitPaneRatios(sSg, { 0.35, 0.65 }, /*commitSession=*/false),
+            "RAV-29 Polish 3: live divider ratio drag updates ratios");
+        check(ratioHits == 1 && panesHits == 1 && structureHits == 0,
+            "RAV-29 Polish 3: live divider drag emits splitRatiosChanged + activeSplitPanesChanged with 0 structureChanged rebuilds");
+
+        // Polish 2: setTabEssential on active split pane emits activeTabStateChanged immediately
+        int activeStateHits = 0;
+        QObject::connect(&sigMgr, &Ravel::TabManager::activeTabStateChanged, &sigMgr, [&]() { ++activeStateHits; });
+        sigMgr.activateTab(sb);
+        activeStateHits = 0;
+        sigMgr.setTabEssential(sb, true);
+        check(activeStateHits > 0 && !sigMgr.activeTabIsSplit(),
+            "RAV-29 Polish 2: setTabEssential on active split pane emits activeTabStateChanged and clears activeTabIsSplit");
+
+        // Polish 2: stackTabs pulling active pinned split pane out emits activeTabStateChanged immediately
+        sigMgr.setTabPinned(sa, true);
+        sigMgr.setTabPinned(sc, true);
+        int const sd = sigMgr.createTab(QStringLiteral("https://sd.example.com"), false);
+        sigMgr.setTabPinned(sd, true);
+        QString const pinSg = sigMgr.splitTabs(sa, sc);
+        check(!pinSg.isEmpty() && sigMgr.activeTabId() == sc && sigMgr.activeTabIsSplit(),
+            "RAV-29 Polish 2: pinned split active before stackTabs");
+        activeStateHits = 0;
+        QString const stRes = sigMgr.stackTabs(sd, sc);
+        check(!stRes.isEmpty() && activeStateHits > 0 && !sigMgr.activeTabIsSplit(),
+            "RAV-29 Polish 2: stackTabs pulling active split pane emits activeTabStateChanged and clears activeTabIsSplit");
+    }
 }
 
 }

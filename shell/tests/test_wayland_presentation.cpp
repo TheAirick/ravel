@@ -2840,6 +2840,23 @@ void test_hover_overlay_and_qml_policy()
                                             check(tabMgr->activeTabId() == spA,
                                                 "RAV-29: clicking inactive split pane immediately activates that pane");
 
+                                            // 3b. Polish 5: hovering a link in an INACTIVE visible split pane shows hoverPreviewPill inside that pane!
+                                            viewB->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
+                                            viewA->setPresentationModeForTesting(QStringLiteral("qt-dmabuf"));
+                                            viewB->setHoveredUrl(QStringLiteral("https://inactive-pane.example.com/docs"));
+                                            QCoreApplication::processEvents();
+                                            auto* curHoverPill = webCanvas->findChild<QQuickItem*>(QStringLiteral("hoverPreviewPill"));
+                                            check(curHoverPill != nullptr
+                                                    && curHoverPill->isVisible()
+                                                    && tabMgr->activeHoveredUrl() == QStringLiteral("https://inactive-pane.example.com/docs")
+                                                    && tabMgr->activeHoveredTabId() == spB
+                                                    && curHoverPill->x() >= paneB->x(),
+                                                "RAV-29 Polish 5: hovering a link in an inactive visible split pane displays hoverPreviewPill inside that pane");
+                                            viewB->setHoveredUrl(QString());
+                                            QCoreApplication::processEvents();
+                                            check(curHoverPill != nullptr && !curHoverPill->isVisible(),
+                                                "RAV-29 Polish 5: clearing inactive split pane hover hides hoverPreviewPill cleanly");
+
                                             // 4. Verify SplitTabRow rendered in SidebarList with 2 mini-tab pills!
                                             QString const sgId = tabMgr->activeSplitGroupId();
                                             auto* splitRowItem = findVisualItem(curSidebarList, QStringLiteral("splitTabRow_%1").arg(sgId));
@@ -2908,6 +2925,40 @@ void test_hover_overlay_and_qml_policy()
                                                         && std::abs(paneB->x() - (paneA->x() + paneA->width()) - 6.0) < 0.5,
                                                     "RAV-29: exiting HTML5 fullscreen restores all 3 split panes and dividers cleanly");
                                             }
+                                        }
+
+                                        // Polish 4: stacked row context menu omits no-op "Split View with new tab"
+                                        {
+                                            int const stPin1 = tabMgr->createTab(QStringLiteral("https://stpin1.example.com"), false);
+                                            int const stPin2 = tabMgr->createTab(QStringLiteral("https://stpin2.example.com"), false);
+                                            tabMgr->setTabPinned(stPin1, true);
+                                            tabMgr->setTabPinned(stPin2, true);
+                                            QString const stId = tabMgr->stackTabs(stPin1, stPin2);
+                                            QCoreApplication::processEvents();
+                                            auto* tabMenu = curSidebarList->findChild<QObject*>(QStringLiteral("tabContextMenu"));
+                                            if (!stId.isEmpty() && tabMenu) {
+                                                QMetaObject::invokeMethod(curSidebarList, "openTabContextMenu",
+                                                    Q_ARG(QVariant, stPin1),
+                                                    Q_ARG(QVariant, false),
+                                                    Q_ARG(QVariant, QString()),
+                                                    Q_ARG(QVariant, 10.0),
+                                                    Q_ARG(QVariant, 10.0),
+                                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(curSidebarList))));
+                                                QCoreApplication::processEvents();
+                                                QVariantList const menuItems = tabMenu->property("menuItems").toList();
+                                                bool hasSplitNew = false;
+                                                for (QVariant const& item : menuItems) {
+                                                    if (item.toMap().value(QStringLiteral("id")).toString() == QStringLiteral("split-new"))
+                                                        hasSplitNew = true;
+                                                }
+                                                QMetaObject::invokeMethod(tabMenu, "close");
+                                                QCoreApplication::processEvents();
+                                                check(!hasSplitNew,
+                                                    "RAV-29 Polish 4: stacked tab row context menu omits no-op split-new action");
+                                            }
+                                            if (!stId.isEmpty())
+                                                tabMgr->closeStack(stId);
+                                            QCoreApplication::processEvents();
                                         }
 
                                         // Clean up test split group
