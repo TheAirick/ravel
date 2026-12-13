@@ -1,8 +1,13 @@
+#include "config/RavelConfig.h"
 #include "lifecycle/CgroupFreezer.h"
 #include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/PsiMemoryMonitor.h"
+#include "lifecycle/TabLifecycleManager.h"
+#include "media/MediaController.h"
+#include "model/TabManager.h"
 
 #include <QCoreApplication>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -14,7 +19,12 @@
 
 using Ravel::CgroupFreezer;
 using Ravel::DiscardSnapshot;
+using Ravel::LifecycleState;
+using Ravel::MediaController;
 using Ravel::PsiMemoryMonitor;
+using Ravel::RavelConfig;
+using Ravel::TabLifecycleManager;
+using Ravel::TabManager;
 
 namespace {
 
@@ -314,17 +324,138 @@ void testDiscardSnapshotFilteringAndSizeCap()
         QStringLiteral("16 KiB cap bounds captured fields (kept %1 of 40)").arg(capped.fields.size()));
 }
 
+void testLifecycleManagerExemptionsSweepAndPsiSelection()
+{
+    RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"
+        "psi_discard = true\n"
+        "exempt_pinned = true\n"
+        "exempt_audio = true\n"));
+
+    TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    MediaController media;
+    media.setConfigForTesting(&cfg);
+    media.setTabManager(&tabs);
+
+    TabLifecycleManager mgr(true);
+    qint64 fakeNow = 10'000'000;
+    mgr.setClockForTesting([&]() { return fakeNow; });
+
+    QSet<pid_t> frozenPids;
+    mgr.freezer().setTestBackendHooks(CgroupFreezer::TestBackendHooks {
+        .freezePid = [&](pid_t pid) {
+            frozenPids.insert(pid);
+            return true;
+        },
+        .thawPid = [&](pid_t pid) {
+            frozenPids.remove(pid);
+            return true;
+        },
+        .isPidFrozen = [&](pid_t pid) {
+            return frozenPids.contains(pid);
+        },
+    });
+    mgr.bind(&tabs, &media, &cfg);
+
+    int const activeTab = tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const splitPartner = tabs.createTab(QStringLiteral("https://split.example"), false);
+    tabs.splitTabs(activeTab, splitPartner);
+
+    int const idleBg1 = tabs.createTab(QStringLiteral("https://bg1.example"), false);
+    int const idleBg2 = tabs.createTab(QStringLiteral("https://bg2.example"), false);
+    int const pinnedTab = tabs.createTab(QStringLiteral("https://pinned.example"), false);
+    tabs.setTabPinned(pinnedTab, true);
+    int const essentialTab = tabs.createTab(QStringLiteral("https://essential.example"), false);
+    tabs.setTabEssential(essentialTab, true);
+    QString const folderId = tabs.createGroup(QStringLiteral("Docs"), false);
+    int const folderTab = tabs.createTabInGroup(folderId, QStringLiteral("https://folder.example"), false);
+    int const audioTab = tabs.createTab(QStringLiteral("https://audio.example"), false);
+    tabs.setTabAudibleForTesting(audioTab, true);
+    int const agentTab = tabs.createTab(QStringLiteral("https://agent.example"), false);
+    tabs.setTabAgentActive(agentTab, true);
+    int const settingsTab = tabs.openSettings();
+    tabs.activateTab(activeTab);
+
+    // Associate distinct fake WebContent PIDs
+    mgr.freezer().associateTabWithPid(activeTab, 61001);
+    mgr.freezer().associateTabWithPid(splitPartner, 61002);
+    mgr.freezer().associateTabWithPid(idleBg1, 61003);
+    mgr.freezer().associateTabWithPid(idleBg2, 61004);
+    mgr.freezer().associateTabWithPid(pinnedTab, 61005);
+    mgr.freezer().associateTabWithPid(essentialTab, 61006);
+    mgr.freezer().associateTabWithPid(folderTab, 61007);
+    mgr.freezer().associateTabWithPid(audioTab, 61008);
+    mgr.freezer().associateTabWithPid(agentTab, 61009);
+
+    // Make all background tabs appear idle for 5 minutes (> 2m freeze, < 30m discard)
+    qint64 const fiveMinAgo = fakeNow - 5LL * 60LL * 1000LL;
+    qint64 const tenMinAgo = fakeNow - 10LL * 60LL * 1000LL;
+    for (int tid : { splitPartner, pinnedTab, essentialTab, folderTab, audioTab, agentTab, settingsTab })
+        tabs.setTabLastActivatedMsForTesting(tid, tenMinAgo);
+    tabs.setTabLastActivatedMsForTesting(idleBg1, tenMinAgo); // older
+    tabs.setTabLastActivatedMsForTesting(idleBg2, fiveMinAgo); // newer
+
+    mgr.runLifecycleSweepNow(fakeNow);
+
+    expect(tabs.tabLifecycleState(idleBg1) == QStringLiteral("frozen"), QStringLiteral("idleBg1 frozen after 5m+"));
+    expect(tabs.tabLifecycleState(idleBg2) == QStringLiteral("frozen"), QStringLiteral("idleBg2 frozen after 5m"));
+    expect(mgr.frozenTabCount() == 2, QStringLiteral("frozenTabCount == 2 (got %1)").arg(mgr.frozenTabCount()));
+
+    // Verify every single exemption!
+    expect(tabs.tabLifecycleState(activeTab) == QStringLiteral("active"), QStringLiteral("active tab exempt"));
+    expect(tabs.tabLifecycleState(splitPartner) != QStringLiteral("frozen"), QStringLiteral("visible Split View pane exempt"));
+    expect(tabs.tabLifecycleState(pinnedTab) != QStringLiteral("frozen"), QStringLiteral("pinned tab exempt"));
+    expect(tabs.tabLifecycleState(essentialTab) != QStringLiteral("frozen"), QStringLiteral("essential tab exempt"));
+    expect(tabs.tabLifecycleState(folderTab) != QStringLiteral("frozen"), QStringLiteral("folder tab exempt when exempt_pinned=true"));
+    expect(tabs.tabLifecycleState(audioTab) != QStringLiteral("frozen"), QStringLiteral("audible tab exempt"));
+    expect(tabs.tabLifecycleState(agentTab) != QStringLiteral("frozen"), QStringLiteral("agentActive tab exempt"));
+    expect(tabs.tabLifecycleState(settingsTab) != QStringLiteral("frozen"), QStringLiteral("internal ravel://settings tab exempt"));
+
+    // Verify PSI pressure picks oldest frozen tab first (idleBg1 before idleBg2)
+    expect(mgr.selectPsiDiscardCandidate() == idleBg1, QStringLiteral("PSI selects oldest frozen tab first"));
+    expect(mgr.psiMonitor().simulateMemoryPressureForTesting(30.0), QStringLiteral("PSI pulse fires"));
+    expect(tabs.tabLifecycleState(idleBg1) == QStringLiteral("discarded") && tabs.isTabUnloaded(idleBg1),
+        QStringLiteral("PSI discarded oldest frozen tab idleBg1"));
+    expect(tabs.tabLifecycleState(idleBg2) == QStringLiteral("frozen"),
+        QStringLiteral("PSI sheds only 1 tab per pressure pulse (idleBg2 still frozen)"));
+    expect(mgr.discardedTabCount() == 1 && mgr.frozenTabCount() == 1,
+        QStringLiteral("counts updated to 1 frozen, 1 discarded"));
+
+    // Activating frozen tab synchronously thaws it!
+    tabs.activateTab(idleBg2);
+    expect(!frozenPids.contains(61004) && tabs.tabLifecycleState(idleBg2) == QStringLiteral("active"),
+        QStringLiteral("activating frozen tab immediately thaws its PID and marks active"));
+
+    // Verify Stage-2 snapshot is NEVER written into serializeSessionToJson()!
+    tabs.activateTab(activeTab);
+    DiscardSnapshot secretCheck;
+    secretCheck.url = QStringLiteral("https://bg2.example");
+    secretCheck.scrollY = 420.0;
+    secretCheck.valid = true;
+    tabs.discardTabWithSnapshot(idleBg2, secretCheck);
+    QByteArray const sessionBytes = QJsonDocument(tabs.serializeSessionToJson()).toJson(QJsonDocument::Compact);
+    expect(!sessionBytes.contains("discardSnapshot") && !sessionBytes.contains("420"),
+        QStringLiteral("Stage-2 snapshot is strictly in memory and NEVER serialized into session.json"));
+}
+
 }
 
 int main(int argc, char** argv)
 {
-    QCoreApplication app(argc, argv);
+    qputenv("QT_QPA_PLATFORM", "offscreen");
+    QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("ravel-lifecycle-tests"));
 
     testCgroupPathAndEventsParsing();
     testPidRefcounting();
     testPsiTriggerFormattingAndCooldown();
     testDiscardSnapshotFilteringAndSizeCap();
+    testLifecycleManagerExemptionsSweepAndPsiSelection();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

@@ -453,6 +453,7 @@ Window {
 
     onClosing: function(close) {
         root.mainWindowClosing = true
+        TabLifecycleManager.thawAllAndShutdown()
         mediaController.exitPip(false)
         peekWindow.teardownWebView()
         if (root.sessionPersistenceEnabled) {
@@ -466,6 +467,7 @@ Window {
     }
 
     Component.onDestruction: {
+        TabLifecycleManager.thawAllAndShutdown()
         mediaController.exitPip(false)
         peekWindow.teardownWebView()
     }
@@ -485,6 +487,7 @@ Window {
             sitePrefsStore.load()
         }
         tabManager.bindToWebApplication()
+        TabLifecycleManager.bind(tabManager, mediaController)
         var restored = false
         var startPeek = root.startInPeekMode && RavelConfig.peekEnabled
         if (root.sessionPersistenceEnabled && !root.resetSession)

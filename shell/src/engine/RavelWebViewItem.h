@@ -3,6 +3,7 @@
 #include "BackingStoreRelease.h"
 #include "DmaBufTextureImporter.h"
 #include "ViewportResizeCoalescer.h"
+#include "lifecycle/DiscardSnapshot.h"
 
 #include <AK/Function.h>
 #include <AK/NonnullRefPtr.h>
@@ -65,6 +66,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool skipInitialStartPage READ skipInitialStartPage WRITE setSkipInitialStartPage NOTIFY skipInitialStartPageChanged)
     Q_PROPERTY(bool deferredLoad READ deferredLoad WRITE setDeferredLoad NOTIFY deferredLoadChanged)
     Q_PROPERTY(bool pipHosted READ pipHosted WRITE setPipHosted NOTIFY pipHostedChanged)
+    Q_PROPERTY(qint64 webContentPid READ webContentPid NOTIFY webContentPidChanged)
 
 public:
     explicit RavelWebViewItem(QQuickItem* parent = nullptr);
@@ -132,8 +134,11 @@ public:
     void setDeferredLoad(bool deferred);
     bool pipHosted() const { return m_pipHosted; }
     void setPipHosted(bool hosted);
+    qint64 webContentPid() const { return m_webContentPid; }
     bool hasLivePageView() const { return m_pageView != nullptr; }
     Q_INVOKABLE void unloadPageView();
+    void captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs = 250);
+    void applyDiscardSnapshot(DiscardSnapshot const& snapshot);
     WebView::ViewImplementation const* pageViewPtr() const;
     String pageViewHandle() const;
     static void setPendingParentTraversable(WebView::CanonicalTraversable* traversable);
@@ -189,6 +194,7 @@ signals:
     void skipInitialStartPageChanged();
     void deferredLoadChanged();
     void pipHostedChanged();
+    void webContentPidChanged();
     void activateRequested();
     void closeRequested();
     void navigationStarted();
@@ -249,6 +255,7 @@ private:
     void handleExitHtmlFullscreenFromWeb();
     void dispatchNextJsEvaluation();
     void cancelPendingJsEvaluations();
+    void updateWebContentPid();
 
     struct PendingJsEvaluation {
         quint64 generation { 0 };
@@ -344,6 +351,7 @@ private:
     bool m_skipInitialStartPage { false };
     bool m_deferredLoad { false };
     bool m_pipHosted { false };
+    qint64 m_webContentPid { 0 };
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };
     bool m_resizeThrottleActive { false };

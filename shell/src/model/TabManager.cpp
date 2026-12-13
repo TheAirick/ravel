@@ -257,6 +257,8 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return profileKeyForWorkspace(tab.workspaceId);
     case InternalPageRole:
         return tab.internalPage;
+    case LifecycleStateRole:
+        return lifecycleStateToString(tab.lifecycleState);
     default:
         return {};
     }
@@ -290,6 +292,7 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { WorkspaceIdRole, QByteArrayLiteral("workspaceId") },
         { WorkspaceProfileKeyRole, QByteArrayLiteral("workspaceProfileKey") },
         { InternalPageRole, QByteArrayLiteral("internalPage") },
+        { LifecycleStateRole, QByteArrayLiteral("lifecycleState") },
     };
 }
 
@@ -781,6 +784,7 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     entry.skipStartPage = opts.skipStartPage;
     entry.isActive = shouldActivate;
     entry.isLoaded = true;
+    entry.lifecycleState = shouldActivate ? LifecycleState::Active : LifecycleState::Awake;
     entry.isEssential = opts.isEssential;
     entry.isPinned = opts.isEssential ? false : opts.isPinned;
     entry.groupId = opts.isEssential ? QString() : opts.groupId;
@@ -789,11 +793,15 @@ int TabManager::createTabInternal(CreateTabOptions const& opts)
     entry.recentlySpawned = opts.recentlySpawned && !shouldActivate;
     entry.lastActivatedMs = nextActivationTimestamp();
     entry.lastActiveMs = QDateTime::currentMSecsSinceEpoch();
+    entry.lastIdleSinceMs = entry.lastActiveMs;
     applyInternalPageDefaults(entry);
 
     if (shouldActivate && prevActiveRow >= 0) {
         m_tabs[prevActiveRow].isActive = false;
-        emitRowDataChanged(prevActiveRow, { IsActiveRole });
+        m_tabs[prevActiveRow].lastIdleSinceMs = QDateTime::currentMSecsSinceEpoch();
+        if (m_tabs[prevActiveRow].lifecycleState == LifecycleState::Active)
+            m_tabs[prevActiveRow].lifecycleState = m_tabs[prevActiveRow].isLoaded ? LifecycleState::Awake : LifecycleState::Discarded;
+        emitRowDataChanged(prevActiveRow, { IsActiveRole, LifecycleStateRole });
     }
 
     beginInsertRows(QModelIndex(), row, row);
@@ -1082,20 +1090,28 @@ bool TabManager::activateTab(int tabId)
     if (targetRow < 0)
         return false;
 
+    // Synchronously thaw the tab's WebContent PID BEFORE waking/showing it (< 5 ms wake).
+    notifyBeforeTabWake(tabId);
+
     if (m_activeTabId == tabId) {
         bool const wasDeferred = !m_tabs[targetRow].isLoaded;
+        bool const stateChanged = (m_tabs[targetRow].lifecycleState != LifecycleState::Active);
         m_tabs[targetRow].isLoaded = true;
         m_tabs[targetRow].explicitlyUnloaded = false;
+        m_tabs[targetRow].lifecycleState = LifecycleState::Active;
         m_tabs[targetRow].lastActivatedMs = nextActivationTimestamp();
         m_tabs[targetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
+        m_tabs[targetRow].lastIdleSinceMs = m_tabs[targetRow].lastActiveMs;
         if (!m_tabs[targetRow].stackId.isEmpty()) {
             if (auto* st = mutableStackById(m_tabs[targetRow].stackId))
                 st->mruTabId = tabId;
         }
         if (m_tabs[targetRow].webView && m_tabs[targetRow].webView->deferredLoad())
             m_tabs[targetRow].webView->setDeferredLoad(false);
-        if (wasDeferred) {
-            emitRowDataChanged(targetRow, { IsLoadedRole });
+        if (wasDeferred || stateChanged) {
+            emitRowDataChanged(targetRow, { IsLoadedRole, LifecycleStateRole });
+            if (stateChanged)
+                emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Active));
             emit activeTabStateChanged();
             emit structureChanged();
         }
@@ -1114,14 +1130,26 @@ bool TabManager::activateTab(int tabId)
     int const prevRow = findIndexById(m_activeTabId);
     if (prevRow >= 0) {
         m_tabs[prevRow].isActive = false;
-        emitRowDataChanged(prevRow, { IsActiveRole });
+        // Start background idle timer from the moment the user switches away (keeping lastActivatedMs strictly monotonic for MRU).
+        m_tabs[prevRow].lastIdleSinceMs = QDateTime::currentMSecsSinceEpoch();
+        LifecycleState const prevNextState = m_tabs[prevRow].isLoaded
+            ? LifecycleState::Awake
+            : LifecycleState::Discarded;
+        bool const prevStateChanged = (m_tabs[prevRow].lifecycleState != prevNextState);
+        m_tabs[prevRow].lifecycleState = prevNextState;
+        emitRowDataChanged(prevRow, { IsActiveRole, LifecycleStateRole });
+        if (prevStateChanged)
+            emit tabLifecycleStateChanged(m_tabs[prevRow].id, lifecycleStateToString(prevNextState));
     }
 
+    bool const targetStateChanged = (m_tabs[resolvedTargetRow].lifecycleState != LifecycleState::Active);
     m_tabs[resolvedTargetRow].isActive = true;
     m_tabs[resolvedTargetRow].isLoaded = true;
     m_tabs[resolvedTargetRow].explicitlyUnloaded = false;
+    m_tabs[resolvedTargetRow].lifecycleState = LifecycleState::Active;
     m_tabs[resolvedTargetRow].lastActivatedMs = nextActivationTimestamp();
     m_tabs[resolvedTargetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
+    m_tabs[resolvedTargetRow].lastIdleSinceMs = m_tabs[resolvedTargetRow].lastActiveMs;
     m_activeTabId = tabId;
 
     if (!m_tabs[resolvedTargetRow].stackId.isEmpty()) {
@@ -1134,7 +1162,9 @@ bool TabManager::activateTab(int tabId)
             ws->lastActiveTabId = tabId;
     }
 
-    emitRowDataChanged(resolvedTargetRow, { IsActiveRole, IsLoadedRole });
+    emitRowDataChanged(resolvedTargetRow, { IsActiveRole, IsLoadedRole, LifecycleStateRole });
+    if (targetStateChanged)
+        emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Active));
 
     if (m_tabs[resolvedTargetRow].webView && m_tabs[resolvedTargetRow].webView->deferredLoad())
         m_tabs[resolvedTargetRow].webView->setDeferredLoad(false);
@@ -1274,13 +1304,20 @@ void TabManager::wakeSplitGroupPanes(QString const& splitGroupId)
             continue;
         if (m_tabs[pRow].explicitlyUnloaded)
             continue;
+        notifyBeforeTabWake(paneId);
         bool const wasDeferred = !m_tabs[pRow].isLoaded;
+        LifecycleState const nextState = m_tabs[pRow].isActive ? LifecycleState::Active : LifecycleState::Awake;
+        bool const stateChanged = (m_tabs[pRow].lifecycleState != nextState);
         m_tabs[pRow].isLoaded = true;
+        m_tabs[pRow].lifecycleState = nextState;
         m_tabs[pRow].lastActiveMs = nowMs;
         if (m_tabs[pRow].webView && m_tabs[pRow].webView->deferredLoad())
             m_tabs[pRow].webView->setDeferredLoad(false);
-        if (wasDeferred)
-            emitRowDataChanged(pRow, { IsLoadedRole });
+        if (wasDeferred || stateChanged) {
+            emitRowDataChanged(pRow, { IsLoadedRole, LifecycleStateRole });
+            if (stateChanged)
+                emit tabLifecycleStateChanged(paneId, lifecycleStateToString(nextState));
+        }
     }
 }
 
@@ -1391,6 +1428,8 @@ bool TabManager::closeTab(int tabId)
     if (removeRow < 0)
         return false;
 
+    // Synchronously thaw BEFORE tearing down WebContent so IPC/exit never stalls on a frozen process.
+    notifyBeforeTabWake(tabId);
     disconnectTabConnections(m_tabs[removeRow]);
     if (m_tabs[removeRow].webView)
         m_tabs[removeRow].webView->shutdown();
@@ -1567,10 +1606,14 @@ void TabManager::navigateActive(QString const& rawUrl)
         scheduleSessionSave();
         return;
     }
+    if (activeRow >= 0)
+        notifyBeforeTabWake(m_tabs[activeRow].id);
     if (activeRow >= 0 && !m_tabs[activeRow].isLoaded) {
         m_tabs[activeRow].isLoaded = true;
         m_tabs[activeRow].explicitlyUnloaded = false;
-        emitRowDataChanged(activeRow, { IsLoadedRole });
+        m_tabs[activeRow].lifecycleState = LifecycleState::Active;
+        emitRowDataChanged(activeRow, { IsLoadedRole, LifecycleStateRole });
+        emit tabLifecycleStateChanged(m_tabs[activeRow].id, lifecycleStateToString(LifecycleState::Active));
         emit activeTabStateChanged();
         emit structureChanged();
     }
@@ -1595,18 +1638,24 @@ void TabManager::navigateActive(QString const& rawUrl)
 
 void TabManager::loadStartPageActive()
 {
+    if (m_activeTabId >= 0)
+        notifyBeforeTabWake(m_activeTabId);
     if (auto* view = activeWebView())
         view->loadStartPage();
 }
 
 void TabManager::goBack()
 {
+    if (m_activeTabId >= 0)
+        notifyBeforeTabWake(m_activeTabId);
     if (auto* view = activeWebView())
         view->goBack();
 }
 
 void TabManager::goForward()
 {
+    if (m_activeTabId >= 0)
+        notifyBeforeTabWake(m_activeTabId);
     if (auto* view = activeWebView())
         view->goForward();
 }
@@ -1614,6 +1663,8 @@ void TabManager::goForward()
 void TabManager::reload()
 {
     int const activeRow = activeIndex();
+    if (activeRow >= 0)
+        notifyBeforeTabWake(m_tabs[activeRow].id);
     if (activeRow >= 0 && !m_tabs[activeRow].isLoaded) {
         activateTab(m_tabs[activeRow].id);
         return;
@@ -1624,6 +1675,8 @@ void TabManager::reload()
 
 void TabManager::stop()
 {
+    if (m_activeTabId >= 0)
+        notifyBeforeTabWake(m_activeTabId);
     if (auto* view = activeWebView())
         view->stopLoading();
 }
@@ -1746,12 +1799,18 @@ void TabManager::setTabLoaded(int tabId, bool loaded)
         return;
     if (!loaded && !m_tabs[row].internalPage.isEmpty())
         return;
+    notifyBeforeTabWake(tabId);
     m_tabs[row].isLoaded = loaded;
     if (loaded)
         m_tabs[row].explicitlyUnloaded = false;
+    LifecycleState const nextState = loaded
+        ? (m_tabs[row].isActive ? LifecycleState::Active : LifecycleState::Awake)
+        : LifecycleState::Discarded;
+    m_tabs[row].lifecycleState = nextState;
     if (m_tabs[row].webView)
         m_tabs[row].webView->setDeferredLoad(!loaded);
-    emitRowDataChanged(row, { IsLoadedRole });
+    emitRowDataChanged(row, { IsLoadedRole, LifecycleStateRole });
+    emit tabLifecycleStateChanged(tabId, lifecycleStateToString(nextState));
     if (m_activeTabId == tabId)
         emit activeTabStateChanged();
     emit structureChanged();
@@ -1763,12 +1822,117 @@ bool TabManager::isTabUnloaded(int tabId) const
     return tab ? !tab->isLoaded : false;
 }
 
+void TabManager::setTabAgentActive(int tabId, bool active)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs[row].agentActive == active)
+        return;
+    if (active)
+        notifyBeforeTabWake(tabId);
+    m_tabs[row].agentActive = active;
+    emit tabAgentActiveChanged(tabId, active);
+}
+
+bool TabManager::isTabAgentActive(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? tab->agentActive : false;
+}
+
+QString TabManager::tabLifecycleState(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? lifecycleStateToString(tab->lifecycleState) : QStringLiteral("awake");
+}
+
+void TabManager::setTabLifecycleState(int tabId, LifecycleState state)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs[row].lifecycleState == state)
+        return;
+    m_tabs[row].lifecycleState = state;
+    emitRowDataChanged(row, { LifecycleStateRole });
+    emit tabLifecycleStateChanged(tabId, lifecycleStateToString(state));
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+}
+
+void TabManager::setBeforeTabWakeCallback(std::function<void(int tabId)> callback)
+{
+    m_beforeTabWakeCallback = std::move(callback);
+}
+
+void TabManager::notifyBeforeTabWake(int tabId)
+{
+    if (m_beforeTabWakeCallback && tabId >= 0)
+        m_beforeTabWakeCallback(tabId);
+}
+
+bool TabManager::isTabInActiveSplit(int tabId) const
+{
+    QString const activeSplit = activeSplitGroupId();
+    if (activeSplit.isEmpty())
+        return false;
+    auto const* tab = tabById(tabId);
+    return tab && tab->splitGroupId == activeSplit;
+}
+
+bool TabManager::discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || !m_tabs[row].isLoaded || !m_tabs[row].internalPage.isEmpty())
+        return false;
+    if (m_activeTabId == tabId || isTabInActiveSplit(tabId))
+        return false;
+
+    notifyBeforeTabWake(tabId);
+
+    int const resolvedRow = findIndexById(tabId);
+    if (resolvedRow < 0 || !m_tabs[resolvedRow].isLoaded)
+        return false;
+
+    TabEntry& target = m_tabs[resolvedRow];
+    if (!target.url.isEmpty())
+        target.initialUrl = target.url;
+    target.isLoaded = false;
+    target.explicitlyUnloaded = false;
+    target.lifecycleState = LifecycleState::Discarded;
+    if (snapshot.valid)
+        target.discardSnapshot = std::move(snapshot);
+    else
+        target.discardSnapshot.reset();
+    target.isLoading = false;
+    target.loadProgress = 0.0;
+    target.isAudible = false;
+    target.hoveredUrl.clear();
+
+    if (target.webView)
+        target.webView->setDeferredLoad(true);
+
+    emitRowDataChanged(resolvedRow, {
+        IsLoadedRole,
+        LifecycleStateRole,
+        IsLoadingRole,
+        LoadProgressRole,
+        IsAudibleRole,
+        HoveredUrlRole,
+        InitialUrlRole,
+    });
+
+    emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Discarded));
+    emit tabUnloaded(tabId);
+    emit structureChanged();
+    return true;
+}
+
 bool TabManager::unloadTab(int tabId)
 {
     int const row = findIndexById(tabId);
     if (row < 0 || !m_tabs[row].isLoaded || !m_tabs[row].internalPage.isEmpty())
         return false;
 
+    notifyBeforeTabWake(tabId);
     exitTabHtmlFullscreen(tabId);
 
     int const resolvedRow = findIndexById(tabId);
@@ -1784,6 +1948,8 @@ bool TabManager::unloadTab(int tabId)
         target.initialUrl = target.url;
     target.isLoaded = false;
     target.explicitlyUnloaded = true;
+    target.lifecycleState = LifecycleState::Discarded;
+    target.discardSnapshot.reset();
     target.isLoading = false;
     target.loadProgress = 0.0;
     target.isAudible = false;
@@ -1794,12 +1960,14 @@ bool TabManager::unloadTab(int tabId)
 
     emitRowDataChanged(resolvedRow, {
         IsLoadedRole,
+        LifecycleStateRole,
         IsLoadingRole,
         LoadProgressRole,
         IsAudibleRole,
         HoveredUrlRole,
         InitialUrlRole,
     });
+    emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Discarded));
 
     if (wasActive) {
         int nextLoadedTabId = -1;
@@ -1950,6 +2118,15 @@ void TabManager::setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs)
         return;
     m_tabs[row].lastActiveMs = lastActiveMs;
     emit structureChanged();
+}
+
+void TabManager::setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    m_tabs[row].lastActivatedMs = lastActivatedMs;
+    m_tabs[row].lastIdleSinceMs = lastActivatedMs;
 }
 
 // ============================================================================
@@ -4621,6 +4798,19 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             Qt::QueuedConnection);
     });
 
+    connectProp(&RavelWebViewItem::loadFinished, [this, tabId, view](QString const& loadedUrl) {
+        int const row = findIndexById(tabId);
+        if (row < 0 || !m_tabs[row].discardSnapshot.has_value())
+            return;
+        if (m_tabs[row].discardSnapshot->matchesUrl(loadedUrl)) {
+            DiscardSnapshot snap = std::move(*m_tabs[row].discardSnapshot);
+            m_tabs[row].discardSnapshot.reset();
+            view->applyDiscardSnapshot(snap);
+        } else if (!loadedUrl.isEmpty() && loadedUrl != QStringLiteral("about:blank")) {
+            m_tabs[row].discardSnapshot.reset();
+        }
+    });
+
     syncTabFromWebView(tabId, view);
     emit tabWebViewAttached(tabId, view);
     if (m_activeTabId == tabId)
@@ -4632,6 +4822,7 @@ void TabManager::detachWebView(int tabId, RavelWebViewItem* view)
     auto* entry = mutableTabById(tabId);
     if (!entry || entry->webView != view)
         return;
+    emit tabWebViewDetaching(tabId);
     bool const wasFullscreen = entry->htmlFullscreen;
     entry->htmlFullscreen = false;
     disconnectTabConnections(*entry);
@@ -5489,6 +5680,9 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             tab.isLoaded = true;
             tab.explicitlyUnloaded = false;
         }
+        tab.lifecycleState = tab.isActive
+            ? LifecycleState::Active
+            : (tab.isLoaded ? LifecycleState::Awake : LifecycleState::Discarded);
     }
 
     // 7. Archived tabs

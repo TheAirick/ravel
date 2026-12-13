@@ -11,6 +11,7 @@
 #include "engine/WaylandGpu.h"
 #include "engine/WindowPointerTracker.h"
 #include "ipc/ShellHandoff.h"
+#include "lifecycle/TabLifecycleManager.h"
 #include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
@@ -810,6 +811,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RavelConfig", Ravel::RavelConfig::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "Chrome", Ravel::ChromeResolver::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "FallbackLauncher", Ravel::FallbackLauncher::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "TabLifecycleManager", Ravel::TabLifecycleManager::instance());
         QTemporaryDir cleanChromeDir;
         Ravel::ChromeResolver::instance()->setBuiltinBaseUrlForTesting(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/")));

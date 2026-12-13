@@ -28,6 +28,7 @@ struct SidebarRow {
     bool isActive { false };
     bool isLoaded { true };
     bool isLoading { false };
+    QString lifecycleState { QStringLiteral("awake") };
     bool isAudible { false };
     bool isMuted { false };
     bool isPinned { false };
@@ -95,6 +96,7 @@ public:
         SplitPanesRole,
         ArchiveSoonFractionRole,
         ArchiveMinutesRemainingRole,
+        LifecycleStateRole,
     };
     Q_ENUM(Roles)
 

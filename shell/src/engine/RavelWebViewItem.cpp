@@ -831,6 +831,8 @@ void RavelWebViewItem::unloadPageView()
     if (m_pageView) {
         m_pageView->on_fullscreen_window = nullptr;
         m_pageView->on_exit_fullscreen_window = nullptr;
+        m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
+        m_pageView->on_web_content_crashed = nullptr;
         if (m_htmlFullscreen) {
             m_htmlFullscreen = false;
             if (m_pageView->has_traversable()) {
@@ -847,6 +849,7 @@ void RavelWebViewItem::unloadPageView()
         emit htmlFullscreenChanged();
     }
 
+    updateWebContentPid();
     setPresentationMode(QStringLiteral("none"));
     update();
 }
@@ -1105,6 +1108,8 @@ void RavelWebViewItem::shutdown()
     if (m_pageView) {
         m_pageView->on_fullscreen_window = nullptr;
         m_pageView->on_exit_fullscreen_window = nullptr;
+        m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
+        m_pageView->on_web_content_crashed = nullptr;
         if (m_htmlFullscreen) {
             m_htmlFullscreen = false;
             if (m_pageView->has_traversable()) {
@@ -1120,6 +1125,7 @@ void RavelWebViewItem::shutdown()
         m_htmlFullscreen = false;
         emit htmlFullscreenChanged();
     }
+    updateWebContentPid();
 }
 
 void RavelWebViewItem::setHoveredUrl(QString const& url)
@@ -1714,6 +1720,7 @@ void RavelWebViewItem::ensurePageView()
             m_url = serialized;
             emit urlChanged();
         }
+        updateWebContentPid();
         setLoadProgress(1.0);
         resetHiddenCursor();
         emit loadFinished(serialized);
@@ -1802,6 +1809,20 @@ void RavelWebViewItem::ensurePageView()
         if (safeThis)
             safeThis->dispatchNextJsEvaluation();
     };
+
+    m_pageView->on_web_content_process_change_for_cross_site_navigation = [safeThis]() {
+        if (!safeThis)
+            return;
+        safeThis->updateWebContentPid();
+    };
+
+    m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
+        if (!safeThis)
+            return;
+        safeThis->updateWebContentPid();
+    };
+
+    updateWebContentPid();
 
     if (m_isMuted)
         m_pageView->set_page_mute_state(Web::HTML::MuteState::Muted);
@@ -2010,6 +2031,60 @@ void RavelWebViewItem::cancelPendingJsEvaluations()
         if (pending.callback)
             pending.callback(QString());
     }
+}
+
+void RavelWebViewItem::updateWebContentPid()
+{
+    qint64 nextPid = 0;
+    if (m_pageView) {
+        pid_t const raw = m_pageView->web_content_pid();
+        if (raw > 1)
+            nextPid = static_cast<qint64>(raw);
+    }
+    if (m_webContentPid == nextPid)
+        return;
+    m_webContentPid = nextPid;
+    emit webContentPidChanged();
+}
+
+void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs)
+{
+    if (!callback)
+        return;
+    if (!m_pageView || m_showingStartPage || m_url.isEmpty()) {
+        DiscardSnapshot empty;
+        empty.url = m_url;
+        callback(std::move(empty));
+        return;
+    }
+
+    auto completed = std::make_shared<bool>(false);
+    auto cb = std::make_shared<std::function<void(DiscardSnapshot)>>(std::move(callback));
+    QString const capturedUrl = m_url;
+    int const clampedTimeout = std::clamp(timeoutMs, 20, 1000);
+
+    QTimer::singleShot(clampedTimeout, this, [completed, cb, capturedUrl]() {
+        if (*completed)
+            return;
+        *completed = true;
+        DiscardSnapshot fallback;
+        fallback.url = capturedUrl;
+        (*cb)(std::move(fallback));
+    });
+
+    evaluateJavaScript(DiscardSnapshot::buildCaptureScript(), [completed, cb, capturedUrl](QString const& result) {
+        if (*completed)
+            return;
+        *completed = true;
+        (*cb)(DiscardSnapshot::fromCapturedJson(result, capturedUrl));
+    });
+}
+
+void RavelWebViewItem::applyDiscardSnapshot(DiscardSnapshot const& snapshot)
+{
+    if (!m_pageView || !snapshot.valid)
+        return;
+    runJavaScript(DiscardSnapshot::buildRestoreScript(snapshot));
 }
 
 void RavelWebViewItem::setMuted(bool muted)

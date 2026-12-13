@@ -1,5 +1,7 @@
 #pragma once
 
+#include "lifecycle/DiscardSnapshot.h"
+
 #include <QAbstractListModel>
 #include <QColor>
 #include <QHash>
@@ -11,6 +13,9 @@
 #include <QTimer>
 #include <QVariantList>
 #include <QVector>
+
+#include <functional>
+#include <optional>
 
 namespace WebView {
 class ViewImplementation;
@@ -69,6 +74,28 @@ struct SplitGroupEntry {
     QString groupId;
 };
 
+enum class LifecycleState {
+    Active,
+    Awake,
+    Frozen,
+    Discarded,
+};
+
+inline QString lifecycleStateToString(LifecycleState state)
+{
+    switch (state) {
+    case LifecycleState::Active:
+        return QStringLiteral("active");
+    case LifecycleState::Awake:
+        return QStringLiteral("awake");
+    case LifecycleState::Frozen:
+        return QStringLiteral("frozen");
+    case LifecycleState::Discarded:
+        return QStringLiteral("discarded");
+    }
+    return QStringLiteral("awake");
+}
+
 struct TabEntry {
     int id { 0 };
     QString title;
@@ -87,12 +114,18 @@ struct TabEntry {
     bool isActive { false };
     bool isLoaded { true };
     bool explicitlyUnloaded { false };
+    LifecycleState lifecycleState { LifecycleState::Awake };
+    bool agentActive { false };
+    // Strictly in-memory Stage-2 discard snapshot (NEVER written to session.json or disk).
+    std::optional<DiscardSnapshot> discardSnapshot;
     bool isAudible { false };
     bool isMuted { false };
     bool htmlFullscreen { false };
     bool recentlySpawned { false };
     // Monotonic activation stamp for strict recent-sort ordering.
     qint64 lastActivatedMs { 0 };
+    // Wall-clock timestamp (ms since epoch) when the tab entered background / last became idle (RAV-7).
+    qint64 lastIdleSinceMs { 0 };
     // Wall-clock timestamp (ms since epoch) updated on create/activate for Today auto-archive (§4.4).
     qint64 lastActiveMs { 0 };
     bool isEssential { false };
@@ -184,6 +217,7 @@ public:
         WorkspaceIdRole,
         WorkspaceProfileKeyRole,
         InternalPageRole,
+        LifecycleStateRole,
     };
     Q_ENUM(Roles)
 
@@ -273,6 +307,13 @@ public:
     Q_INVOKABLE void setTabLoaded(int tabId, bool loaded);
     Q_INVOKABLE bool unloadTab(int tabId);
     Q_INVOKABLE bool isTabUnloaded(int tabId) const;
+    Q_INVOKABLE void setTabAgentActive(int tabId, bool active);
+    Q_INVOKABLE bool isTabAgentActive(int tabId) const;
+    Q_INVOKABLE QString tabLifecycleState(int tabId) const;
+    void setTabLifecycleState(int tabId, LifecycleState state);
+    bool discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot);
+    void setBeforeTabWakeCallback(std::function<void(int tabId)> callback);
+    bool isTabInActiveSplit(int tabId) const;
     Q_INVOKABLE bool toggleTabMuted(int tabId);
     Q_INVOKABLE bool setTabMuted(int tabId, bool muted);
     Q_INVOKABLE Ravel::RavelWebViewItem* webViewForTab(int tabId) const;
@@ -280,6 +321,7 @@ public:
     Q_INVOKABLE void setTabHtmlFullscreenForTesting(int tabId, bool fullscreen);
     Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
     Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
+    Q_INVOKABLE void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
     Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
 
     // Essentials & Stacks (§2.5, §3.1–§3.6)
@@ -431,6 +473,9 @@ signals:
     void tabClosed(int tabId);
     void tabUnloaded(int tabId);
     void tabWebViewAttached(int tabId, Ravel::RavelWebViewItem* view);
+    void tabWebViewDetaching(int tabId);
+    void tabLifecycleStateChanged(int tabId, QString const& state);
+    void tabAgentActiveChanged(int tabId, bool active);
     void tabSpawnedInBackground(int tabId);
     void openInPeekRequested(QString const& url, bool focusUrl);
     void internalPageFocusRequested(int tabId);
@@ -483,6 +528,7 @@ private:
     QVector<int> visibleTabOrderForActiveWorkspace() const;
     void connectConfigSignals();
     void scheduleSessionSave();
+    void notifyBeforeTabWake(int tabId);
     static QString tidyGroupNameForHost(QString const& normalizedHost);
 
     struct TidyTabBackup {
@@ -535,6 +581,7 @@ private:
     QString m_sessionPathOverride;
     bool m_autoSaveEnabled { false };
     bool m_restoringSession { false };
+    std::function<void(int tabId)> m_beforeTabWakeCallback;
 };
 
 }

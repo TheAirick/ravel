@@ -672,6 +672,8 @@ void CgroupFreezer::startTransientScopeAsync(pid_t pid)
         if (watcher->isError()) {
             QString const errName = watcher->error().name();
             QString const errMsg = watcher->error().message();
+            std::cerr << "ravel-shell: StartTransientUnit(" << recIt->scopeName.toStdString()
+                      << ") failed: " << errName.toStdString() << ": " << errMsg.toStdString() << "\n";
             // UnitExists can happen if the scope already exists; check disk before failing.
             if (errName != QStringLiteral("org.freedesktop.systemd1.UnitExists")
                 && !tryResolveValidatedScopeOnDisk(recIt.value())) {

@@ -89,6 +89,8 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.archiveSoonFraction;
     case ArchiveMinutesRemainingRole:
         return row.archiveMinutesRemaining;
+    case LifecycleStateRole:
+        return row.lifecycleState;
     default:
         return {};
     }
@@ -126,6 +128,7 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { SplitPanesRole, QByteArrayLiteral("splitPanes") },
         { ArchiveSoonFractionRole, QByteArrayLiteral("archiveSoonFraction") },
         { ArchiveMinutesRemainingRole, QByteArrayLiteral("archiveMinutesRemaining") },
+        { LifecycleStateRole, QByteArrayLiteral("lifecycleState") },
     };
 }
 
@@ -321,6 +324,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isActive = tab.isActive;
         row.isLoaded = tab.isLoaded;
         row.isLoading = tab.isLoading;
+        row.lifecycleState = lifecycleStateToString(tab.lifecycleState);
         row.isAudible = tab.isAudible;
         row.isMuted = tab.isMuted;
         row.isPinned = tab.isPinned;
@@ -381,6 +385,9 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isActive = (activeMember != nullptr);
         row.isLoaded = anyLoaded;
         row.isLoading = anyLoading;
+        row.lifecycleState = activeMember
+            ? QStringLiteral("active")
+            : (rep ? lifecycleStateToString(rep->lifecycleState) : QStringLiteral("awake"));
         row.isAudible = anyAudible;
         row.isMuted = anyAudible && allMuted;
         row.isPinned = true;
@@ -427,6 +434,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             m.insert(QStringLiteral("isActive"), p->isActive);
             m.insert(QStringLiteral("isLoading"), p->isLoading);
             m.insert(QStringLiteral("isLoaded"), p->isLoaded);
+            m.insert(QStringLiteral("lifecycleState"), lifecycleStateToString(p->lifecycleState));
             m.insert(QStringLiteral("isAudible"), p->isAudible);
             m.insert(QStringLiteral("isMuted"), p->isMuted);
             panes.append(m);
@@ -446,6 +454,9 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isActive = (activePane != nullptr);
         row.isLoaded = anyLoaded;
         row.isLoading = anyLoading;
+        row.lifecycleState = activePane
+            ? QStringLiteral("active")
+            : (rep ? lifecycleStateToString(rep->lifecycleState) : QStringLiteral("awake"));
         row.isAudible = anyAudible;
         row.isMuted = anyAudible && allMuted;
         row.isPinned = sg.isPinned;
@@ -703,6 +714,8 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(ArchiveSoonFractionRole);
     if (a.archiveMinutesRemaining != b.archiveMinutesRemaining)
         roles.append(ArchiveMinutesRemainingRole);
+    if (a.lifecycleState != b.lifecycleState)
+        roles.append(LifecycleStateRole);
     return roles;
 }
 

@@ -11,6 +11,7 @@
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
+#include "lifecycle/TabLifecycleManager.h"
 #include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
@@ -822,6 +823,7 @@ int main(int argc, char* argv[])
             QPointer<Ravel::PeekGeometryStore> safePeekStore(
                 engine.rootObjects().first()->findChild<Ravel::PeekGeometryStore*>(QStringLiteral("peekGeometryStore")));
             QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [safeMedia, safePipStore, safePeekStore, sessionPersistenceEnabled]() {
+                Ravel::TabLifecycleManager::instance()->thawAllAndShutdown();
                 if (safeMedia)
                     safeMedia->exitPip(false);
                 if (sessionPersistenceEnabled && safePipStore)
