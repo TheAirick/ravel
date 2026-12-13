@@ -516,35 +516,51 @@ Popup {
                             elide: Text.ElideRight
                         }
 
+                        WonderIcon {
+                            id: submenuChevron
+                            visible: menuEntry.hasSubmenu
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.right: parent.right
+                            anchors.rightMargin: 8
+                            name: "chevron-right"
+                            opticalSize: 16
+                            color: menuEntry.isSubmenuOpen ? Theme.textPrimary : Theme.textSecondary
+                        }
+
                         Text {
                             id: shortcutLabel
-                            visible: menuEntry.hasSubmenu || Boolean(menuEntry.modelData.shortcut)
+                            visible: !menuEntry.hasSubmenu && Boolean(menuEntry.modelData.shortcut)
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.right: parent.right
                             anchors.rightMargin: 10
-                            text: menuEntry.hasSubmenu
-                                ? "\u25B8"
-                                : (menuEntry.modelData.shortcut ? String(menuEntry.modelData.shortcut) : "")
-                            color: menuEntry.isSubmenuOpen ? Theme.textPrimary : Theme.textTertiary
+                            text: menuEntry.modelData.shortcut ? String(menuEntry.modelData.shortcut) : ""
+                            color: Theme.textTertiary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSmall
                             font.weight: Theme.fontWeightRegular
                             font.hintingPreference: Font.PreferNoHinting
                         }
 
-                        Text {
+                        WonderIcon {
                             id: checkMark
                             objectName: "menuCheckMark"
-                            visible: menuEntry.isChecked && !shortcutLabel.visible
+                            visible: menuEntry.isChecked && !submenuChevron.visible && !shortcutLabel.visible
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.right: parent.right
-                            anchors.rightMargin: 10
-                            text: "\u2713"
+                            anchors.rightMargin: 8
+                            name: "check"
+                            opticalSize: 16
                             color: Theme.workspaceAccent
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody - 1
-                            font.weight: Theme.fontWeightSemiBold
-                            font.hintingPreference: Font.PreferNoHinting
+                            scale: visible ? 1.0 : 0.8
+
+                            Behavior on scale {
+                                enabled: !Motion.reducedMotion
+                                ScaleAnimator {
+                                    duration: Motion.iconPop
+                                    easing.type: Easing.BezierSpline
+                                    easing.bezierCurve: Motion.popCurve
+                                }
+                            }
                         }
 
                         MouseArea {
@@ -730,19 +746,26 @@ Popup {
                             elide: Text.ElideRight
                         }
 
-                        Text {
+                        WonderIcon {
                             id: subCheckMark
                             objectName: "submenuCheckMark"
                             visible: subRow.isChecked
                             anchors.verticalCenter: parent.verticalCenter
                             anchors.right: parent.right
-                            anchors.rightMargin: 10
-                            text: "\u2713"
+                            anchors.rightMargin: 8
+                            name: "check"
+                            opticalSize: 16
                             color: Theme.workspaceAccent
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody - 1
-                            font.weight: Theme.fontWeightSemiBold
-                            font.hintingPreference: Font.PreferNoHinting
+                            scale: visible ? 1.0 : 0.8
+
+                            Behavior on scale {
+                                enabled: !Motion.reducedMotion
+                                ScaleAnimator {
+                                    duration: Motion.iconPop
+                                    easing.type: Easing.BezierSpline
+                                    easing.bezierCurve: Motion.popCurve
+                                }
+                            }
                         }
 
                         MouseArea {

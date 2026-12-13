@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
-import QtQuick.Shapes
 import Ravel.Shell
 
 // Responsive category navigation (§2.2 & §2.3):
@@ -28,101 +27,16 @@ Item {
     implicitWidth: layoutMode === "wide" ? 208 : (layoutMode === "medium" ? 56 : 0)
     implicitHeight: isHorizontal ? 36 : 0
 
-    // Inline vector category glyph (16x16, stroke 1.5, RoundCap)
-    component CategoryGlyph: Item {
+    // Wonder category glyph (16x16, 1px Wonder optical grid)
+    component CategoryGlyph: WonderIcon {
         id: glyph
         property string kind: "appearance"
-        property color color: Theme.iconMuted
-        width: 16
-        height: 16
-
-        // Half-filled circle for Appearance
-        Shape {
-            visible: glyph.kind === "appearance"
-            anchors.fill: parent
-            ShapePath {
-                strokeWidth: 1.5
-                strokeColor: glyph.color
-                fillColor: "transparent"
-                PathAngleArc { centerX: 8; centerY: 8; radiusX: 5.8; radiusY: 5.8; startAngle: 0; sweepAngle: 360 }
-            }
-            ShapePath {
-                strokeWidth: 0
-                strokeColor: "transparent"
-                fillColor: glyph.color
-                startX: 8; startY: 2.4
-                PathAngleArc { centerX: 8; centerY: 8; radiusX: 5.6; radiusY: 5.6; startAngle: -90; sweepAngle: 180 }
-                PathLine { x: 8; y: 2.4 }
-            }
-        }
-
-        // Stacked lines for Tabs
-        Shape {
-            visible: glyph.kind === "tabs"
-            anchors.fill: parent
-            ShapePath {
-                strokeWidth: 1.5; strokeColor: glyph.color; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                startX: 2.5; startY: 4.0; PathLine { x: 13.5; y: 4.0 }
-            }
-            ShapePath {
-                strokeWidth: 1.5; strokeColor: glyph.color; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                startX: 2.5; startY: 8.0; PathLine { x: 13.5; y: 8.0 }
-            }
-            ShapePath {
-                strokeWidth: 1.5; strokeColor: glyph.color; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                startX: 2.5; startY: 12.0; PathLine { x: 10.0; y: 12.0 }
-            }
-        }
-
-        // Play triangle for Media
-        Shape {
-            visible: glyph.kind === "media"
-            anchors.fill: parent
-            ShapePath {
-                strokeWidth: 1.5; strokeColor: glyph.color; fillColor: "transparent"
-                joinStyle: ShapePath.RoundJoin; capStyle: ShapePath.RoundCap
-                startX: 5.0; startY: 3.4
-                PathLine { x: 12.6; y: 8.0 }
-                PathLine { x: 5.0; y: 12.6 }
-                PathLine { x: 5.0; y: 3.4 }
-            }
-        }
-
-        // External arrow for Fallback
-        Shape {
-            visible: glyph.kind === "fallback"
-            anchors.fill: parent
-            ShapePath {
-                strokeWidth: 1.5; strokeColor: glyph.color; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                startX: 4.0; startY: 12.0; PathLine { x: 12.0; y: 4.0 }
-            }
-            ShapePath {
-                strokeWidth: 1.5; strokeColor: glyph.color; fillColor: "transparent"
-                joinStyle: ShapePath.RoundJoin; capStyle: ShapePath.RoundCap
-                startX: 6.5; startY: 4.0
-                PathLine { x: 12.0; y: 4.0 }
-                PathLine { x: 12.0; y: 9.5 }
-            }
-        }
-
-        // Command-like key frame for Shortcuts
-        Shape {
-            visible: glyph.kind === "shortcuts"
-            anchors.fill: parent
-            ShapePath {
-                strokeWidth: 1.5; strokeColor: glyph.color; fillColor: "transparent"
-                joinStyle: ShapePath.RoundJoin
-                startX: 3.2; startY: 3.2
-                PathLine { x: 12.8; y: 3.2 }
-                PathLine { x: 12.8; y: 12.8 }
-                PathLine { x: 3.2; y: 12.8 }
-                PathLine { x: 3.2; y: 3.2 }
-            }
-            ShapePath {
-                strokeWidth: 1.5; strokeColor: glyph.color; fillColor: "transparent"; capStyle: ShapePath.RoundCap
-                startX: 6.0; startY: 8.0; PathLine { x: 10.0; y: 8.0 }
-            }
-        }
+        opticalSize: 16
+        name: kind === "appearance" ? "theme-system"
+            : (kind === "tabs" ? "collapsed-tabs"
+            : (kind === "media" ? "app-window-play"
+            : (kind === "fallback" ? "external-link" : "keyboard-shortcuts")))
+        color: Theme.iconSecondary
     }
 
     // Wide & Medium vertical rail
@@ -172,7 +86,7 @@ Item {
                             kind: railBtn.modelData.id
                             color: railBtn.selected
                                 ? Theme.workspaceAccent
-                                : (railMouse.containsMouse ? Theme.iconPrimary : Theme.iconMuted)
+                                : (railMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary)
                         }
 
                         Text {
@@ -262,7 +176,7 @@ Item {
                         CategoryGlyph {
                             anchors.verticalCenter: parent.verticalCenter
                             kind: pillBtn.modelData.id
-                            color: pillBtn.selected ? Theme.workspaceAccent : Theme.iconMuted
+                            color: pillBtn.selected ? Theme.workspaceAccent : Theme.iconSecondary
                         }
 
                         Text {

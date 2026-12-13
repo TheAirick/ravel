@@ -170,12 +170,19 @@ Item {
                 elide: Text.ElideRight
             }
 
-            Text {
-                text: "\u25BE"
-                color: Theme.textTertiary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall
-                font.hintingPreference: Font.PreferNoHinting
+            WonderIcon {
+                name: "chevron-down"
+                opticalSize: 16
+                color: Theme.textSecondary
+                rotation: menuPopup.visible ? 180 : 0
+
+                Behavior on rotation {
+                    RotationAnimator {
+                        duration: Motion.base
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.easeInOutCurve
+                    }
+                }
             }
         }
 
@@ -253,14 +260,17 @@ Item {
                             anchors.rightMargin: 8
                             spacing: 6
 
-                            Text {
-                                Layout.preferredWidth: 14
-                                text: optRow.isSelected ? "\u2713" : ""
-                                color: Theme.workspaceAccent
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSmall + 1
-                                font.weight: Theme.fontWeightSemiBold
-                                font.hintingPreference: Font.PreferNoHinting
+                            Item {
+                                Layout.preferredWidth: 16
+                                Layout.preferredHeight: 16
+
+                                WonderIcon {
+                                    anchors.centerIn: parent
+                                    visible: optRow.isSelected
+                                    name: "check"
+                                    opticalSize: 16
+                                    color: Theme.workspaceAccent
+                                }
                             }
 
                             Column {

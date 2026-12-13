@@ -109,26 +109,25 @@ Rectangle {
             }
         }
 
-        GearGlyph {
+        WonderIcon {
             visible: pill.isSettingsUrl
             anchors.verticalCenter: parent.verticalCenter
-            size: 12
-            color: Theme.iconMuted
+            name: "settings"
+            opticalSize: 16
+            color: Theme.iconSecondary
         }
 
-        Text {
+        WonderIcon {
             visible: !pill.isSettingsUrl && !pill.isSecure && pill.url.length > 0
             anchors.verticalCenter: parent.verticalCenter
-            text: "\u26A0"
+            name: "warning"
+            opticalSize: 16
             color: Theme.inkA(0.55)
-            font.family: Theme.fontFamily
-            font.pixelSize: Theme.fontSmall + 1
-            font.hintingPreference: Font.PreferNoHinting
         }
 
         Text {
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.max(0, idleRow.width - ((pill.isSettingsUrl || (!pill.isSecure && pill.url.length > 0)) ? (12 + Theme.iconTextGap) : 0))
+            width: Math.max(0, idleRow.width - ((pill.isSettingsUrl || (!pill.isSecure && pill.url.length > 0)) ? (16 + Theme.iconTextGap) : 0))
             text: pill.hostLabel.length > 0 ? pill.hostLabel : qsTr("Search or enter URL")
             color: pill.hostLabel.length > 0 ? Theme.textPrimary : Theme.textTertiary
             font.family: Theme.fontFamily

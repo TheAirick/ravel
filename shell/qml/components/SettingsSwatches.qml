@@ -270,14 +270,11 @@ Column {
                 border.width: 1
                 border.color: Theme.inkA(0.24)
 
-                Text {
+                WonderIcon {
                     anchors.centerIn: parent
-                    text: "+"
+                    name: "plus"
+                    opticalSize: 16
                     color: swatchesRoot.isCustomHexSelected ? Theme.accentText : Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontBody
-                    font.weight: Theme.fontWeightMedium
-                    font.hintingPreference: Font.PreferNoHinting
                 }
             }
 

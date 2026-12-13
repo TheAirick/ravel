@@ -145,14 +145,11 @@ Item {
                     radius: Theme.radiusClose
                     color: archiveDismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
 
-                    Text {
+                    WonderIcon {
                         anchors.centerIn: parent
-                        text: "\u00D7"
-                        color: archiveDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 12
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
+                        name: "close"
+                        opticalSize: 16
+                        color: archiveDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
                     }
 
                     MouseArea {
@@ -239,14 +236,11 @@ Item {
                     radius: Theme.radiusClose
                     color: tidyDismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
 
-                    Text {
+                    WonderIcon {
                         anchors.centerIn: parent
-                        text: "\u00D7"
-                        color: tidyDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 12
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
+                        name: "close"
+                        opticalSize: 16
+                        color: tidyDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
                     }
 
                     MouseArea {
@@ -311,14 +305,11 @@ Item {
                     radius: Theme.radiusClose
                     color: errDismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
 
-                    Text {
+                    WonderIcon {
                         anchors.centerIn: parent
-                        text: "\u00D7"
-                        color: errDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 12
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
+                        name: "close"
+                        opticalSize: 16
+                        color: errDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
                     }
 
                     MouseArea {

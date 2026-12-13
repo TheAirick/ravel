@@ -241,14 +241,11 @@ Rectangle {
                                     Keys.onSpacePressed: settingsPage.moveToPeekRequested(settingsPage.tabId)
                                     Keys.onReturnPressed: settingsPage.moveToPeekRequested(settingsPage.tabId)
 
-                                    Text {
+                                    WonderIcon {
                                         anchors.centerIn: parent
-                                        text: "\u2197"
+                                        name: "external-link"
+                                        opticalSize: 16
                                         color: peekBtnMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: 12
-                                        font.weight: Theme.fontWeightMedium
-                                        font.hintingPreference: Font.PreferNoHinting
                                     }
 
                                     ToolTip.visible: peekBtnMouse.containsMouse

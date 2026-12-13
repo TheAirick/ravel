@@ -427,14 +427,11 @@ Popup {
                 anchors.verticalCenter: parent.verticalCenter
                 color: moreMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
 
-                Text {
+                WonderIcon {
                     anchors.centerIn: parent
-                    text: "\u22EF"
-                    color: moreMouse.containsMouse ? Theme.textPrimary : Theme.iconMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 13
-                    font.weight: Theme.fontWeightSemiBold
-                    font.hintingPreference: Font.PreferNoHinting
+                    name: "more"
+                    opticalSize: 16
+                    color: moreMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                 }
 
                 MouseArea {
@@ -650,14 +647,11 @@ Popup {
                     color: rowCloseMouse.containsMouse ? Theme.inkA(0.12) : "transparent"
                     visible: memberRow.rowHovered
 
-                    Text {
+                    WonderIcon {
                         anchors.centerIn: parent
-                        text: "\u00D7"
-                        color: rowCloseMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.55)
-                        font.family: Theme.fontFamily
-                        font.pixelSize: Theme.closeGlyphSize + 2
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
+                        name: "close"
+                        opticalSize: 16
+                        color: rowCloseMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                     }
 
                     MouseArea {

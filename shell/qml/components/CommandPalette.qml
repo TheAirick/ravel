@@ -205,13 +205,10 @@ Popup {
                 anchors.rightMargin: 12
                 spacing: 10
 
-                Text {
-                    text: "\u2315"
+                WonderIcon {
+                    name: "search"
+                    opticalSize: 20
                     color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 16
-                    font.weight: Theme.fontWeightMedium
-                    font.hintingPreference: Font.PreferNoHinting
                     Layout.alignment: Qt.AlignVCenter
                 }
 
@@ -414,16 +411,14 @@ Popup {
                                     color: rowItem.itemAccent.length > 0 ? rowItem.itemAccent : Theme.workspaceAccent
                                 }
 
-                                Text {
+                                WonderIcon {
                                     visible: !favImg.visible && rowItem.itemKind !== "space"
                                     anchors.centerIn: parent
-                                    text: rowItem.itemKind === "action"
-                                        ? "\u26A1"
-                                        : (rowItem.itemKind === "archive" ? "\u21BA" : "\u25CB")
+                                    name: rowItem.itemKind === "action"
+                                        ? "lightning-bolt"
+                                        : (rowItem.itemKind === "archive" ? "archive" : "globe")
+                                    opticalSize: 16
                                     color: rowItem.itemKind === "action" ? Theme.workspaceAccent : Theme.textSecondary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 12
-                                    font.hintingPreference: Font.PreferNoHinting
                                 }
                             }
 

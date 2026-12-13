@@ -89,13 +89,20 @@ Item {
                 font.hintingPreference: Font.PreferNoHinting
             }
 
-            Text {
+            WonderIcon {
                 anchors.verticalCenter: parent.verticalCenter
-                text: "\u25BE"
-                color: Theme.textTertiary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall - 1
-                font.hintingPreference: Font.PreferNoHinting
+                name: "chevron-down"
+                opticalSize: 16
+                color: Theme.textSecondary
+                rotation: statusMenu.visible ? 180 : 0
+
+                Behavior on rotation {
+                    RotationAnimator {
+                        duration: Motion.base
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.easeInOutCurve
+                    }
+                }
             }
         }
 

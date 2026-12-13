@@ -211,12 +211,13 @@ Item {
                     ? Theme.withA(Theme.workspaceAccent, 0.14)
                     : ((settingsMouse.containsMouse || settingsCategoryMenu.visible) ? Theme.fillButtonHover : "transparent"))
 
-            GearGlyph {
+            WonderIcon {
                 anchors.centerIn: parent
-                size: 16
+                name: "settings"
+                opticalSize: 16
                 color: bottomStrip.settingsActive
                     ? Theme.workspaceAccent
-                    : (settingsMouse.containsMouse ? Theme.iconPrimary : Theme.iconMuted)
+                    : (settingsMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary)
             }
 
             ToolTip.visible: settingsMouse.containsMouse && !settingsCategoryMenu.visible

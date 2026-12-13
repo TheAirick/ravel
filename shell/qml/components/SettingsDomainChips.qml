@@ -92,14 +92,11 @@ Column {
                         radius: 8
                         color: removeMouse.containsMouse ? Theme.withA(Theme.danger, 0.18) : "transparent"
 
-                        Text {
+                        WonderIcon {
                             anchors.centerIn: parent
-                            text: "\u00D7"
-                            color: removeMouse.containsMouse ? Theme.danger : Theme.textTertiary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 12
-                            font.weight: Theme.fontWeightSemiBold
-                            font.hintingPreference: Font.PreferNoHinting
+                            name: "close"
+                            opticalSize: 16
+                            color: removeMouse.containsMouse ? Theme.danger : Theme.textSecondary
                         }
 
                         MouseArea {

@@ -201,14 +201,11 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     color: closeDrawerMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
 
-                    Text {
+                    WonderIcon {
                         anchors.centerIn: parent
-                        text: "\u00D7"
-                        color: closeDrawerMouse.containsMouse ? Theme.textPrimary : Theme.iconMuted
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 13
-                        font.weight: Theme.fontWeightMedium
-                        font.hintingPreference: Font.PreferNoHinting
+                        name: "close"
+                        opticalSize: 16
+                        color: closeDrawerMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                     }
 
                     MouseArea {
@@ -435,14 +432,11 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             color: forgetMouse.containsMouse ? Theme.inkA(0.12) : "transparent"
 
-                            Text {
+                            WonderIcon {
                                 anchors.centerIn: parent
-                                text: "\u00D7"
-                                color: forgetMouse.containsMouse ? Theme.danger : Theme.textTertiary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 12
-                                font.weight: Theme.fontWeightMedium
-                                font.hintingPreference: Font.PreferNoHinting
+                                name: "close"
+                                opticalSize: 16
+                                color: forgetMouse.containsMouse ? Theme.danger : Theme.iconSecondary
                             }
 
                             MouseArea {

@@ -16,9 +16,8 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
-        glyph: "\u2013"
-        glyphSize: Theme.windowControlGlyphSize
-        activeGlyphColor: Theme.iconMuted
+        iconName: "minus"
+        activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: Theme.iconPrimary
         hoverFillColor: Theme.fillButtonHover
         tooltipText: qsTr("Minimize")
@@ -33,9 +32,8 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
-        glyph: "\u00D7"
-        glyphSize: Theme.windowControlGlyphSize
-        activeGlyphColor: Theme.iconMuted
+        iconName: "close"
+        activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: "#FFFFFF"
         hoverFillColor: Theme.dangerHover
         tooltipText: qsTr("Close")
@@ -49,9 +47,8 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
-        glyph: "\u25A1"
-        glyphSize: Theme.windowControlGlyphSize
-        activeGlyphColor: Theme.iconMuted
+        iconName: "window-maximize"
+        activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: Theme.iconPrimary
         hoverFillColor: Theme.fillButtonHover
         tooltipText: qsTr("Maximize")
@@ -70,9 +67,8 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
-        glyph: "\u2013"
-        glyphSize: Theme.windowControlGlyphSize
-        activeGlyphColor: Theme.iconMuted
+        iconName: "minus"
+        activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: Theme.iconPrimary
         hoverFillColor: Theme.fillButtonHover
         tooltipText: qsTr("Minimize")
@@ -87,9 +83,8 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
-        glyph: "\u00D7"
-        glyphSize: Theme.windowControlGlyphSize
-        activeGlyphColor: Theme.iconMuted
+        iconName: "close"
+        activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: "#FFFFFF"
         hoverFillColor: Theme.dangerHover
         tooltipText: qsTr("Close")

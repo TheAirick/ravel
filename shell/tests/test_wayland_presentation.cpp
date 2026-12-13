@@ -847,7 +847,6 @@ void test_hover_overlay_and_qml_policy()
                  "EssentialsGrid",
                  "FadeText",
                  "FrostedBackdrop",
-                 "GearGlyph",
                  "HexColorField",
                  "IconButton",
                  "LoadingLine",

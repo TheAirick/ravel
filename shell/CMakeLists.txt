@@ -237,7 +237,6 @@ foreach(_comp
     FadeText.qml
     FrostedBackdrop.qml
     FullscreenToast.qml
-    GearGlyph.qml
     HexColorField.qml
     IconButton.qml
     LoadingLine.qml
@@ -404,7 +403,6 @@ qt_add_qml_module(ravel-shell
         qml/components/FadeText.qml
         qml/components/FrostedBackdrop.qml
         qml/components/FullscreenToast.qml
-        qml/components/GearGlyph.qml
         qml/components/HexColorField.qml
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml

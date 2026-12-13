@@ -648,19 +648,18 @@ Window {
                             }
                         }
 
-                        GearGlyph {
+                        WonderIcon {
                             visible: peekWin.isSettingsMode
-                            size: 12
-                            color: Theme.iconMuted
+                            name: "settings"
+                            opticalSize: 16
+                            color: Theme.iconSecondary
                         }
 
-                        Text {
+                        WonderIcon {
                             visible: peekWin.isInsecure && peekWin.currentUrl.length > 0
-                            text: "\u26A0"
+                            name: "warning"
+                            opticalSize: 16
                             color: Theme.inkA(0.55)
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 11
-                            font.hintingPreference: Font.PreferNoHinting
                         }
 
                         Text {
@@ -912,13 +911,20 @@ Window {
                                         : "transparent"
                                 }
 
-                                Text {
+                                WonderIcon {
                                     anchors.centerIn: parent
-                                    text: "\u25BE"
-                                    color: Theme.textPrimary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: 11
-                                    font.hintingPreference: Font.PreferNoHinting
+                                    name: "chevron-down"
+                                    opticalSize: 16
+                                    color: Theme.textSecondary
+                                    rotation: peekWin.spacePickerOpen ? 180 : 0
+
+                                    Behavior on rotation {
+                                        RotationAnimator {
+                                            duration: Motion.base
+                                            easing.type: Easing.BezierSpline
+                                            easing.bezierCurve: Motion.easeInOutCurve
+                                        }
+                                    }
                                 }
 
                                 MouseArea {
@@ -939,8 +945,7 @@ Window {
                         implicitWidth: 28
                         implicitHeight: 28
                         buttonRadius: 7
-                        glyph: "\u00D7"
-                        glyphSize: 15
+                        iconName: "close"
                         hoverFillColor: Qt.rgba(0.95, 0.35, 0.35, 0.24)
                         pressedFillColor: Qt.rgba(0.95, 0.35, 0.35, 0.38)
                         onClicked: peekWin.dismissPeek()
@@ -1159,14 +1164,21 @@ Window {
                                 elide: Text.ElideRight
                             }
 
-                            Text {
+                            WonderIcon {
                                 visible: spaceChoiceRow.isActive
-                                text: "\u2713"
+                                name: "check"
+                                opticalSize: 16
                                 color: spaceChoiceRow.accent
-                                font.family: Theme.fontFamily
-                                font.pixelSize: 11
-                                font.weight: Theme.fontWeightSemiBold
-                                font.hintingPreference: Font.PreferNoHinting
+                                scale: visible ? 1.0 : 0.8
+
+                                Behavior on scale {
+                                    enabled: !Motion.reducedMotion
+                                    ScaleAnimator {
+                                        duration: Motion.iconPop
+                                        easing.type: Easing.BezierSpline
+                                        easing.bezierCurve: Motion.popCurve
+                                    }
+                                }
                             }
                         }
 

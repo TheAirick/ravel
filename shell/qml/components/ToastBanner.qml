@@ -202,14 +202,11 @@ Item {
                 radius: Theme.radiusClose
                 color: closeMouse.containsMouse ? Theme.fillButtonHover : "transparent"
 
-                Text {
+                WonderIcon {
                     anchors.centerIn: parent
-                    text: "\u00D7"
-                    color: closeMouse.containsMouse ? Theme.textPrimary : Theme.iconMuted
-                    font.family: Theme.fontFamily
-                    font.pixelSize: 13
-                    font.weight: Theme.fontWeightSemiBold
-                    font.hintingPreference: Font.PreferNoHinting
+                    name: "close"
+                    opticalSize: 16
+                    color: closeMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
                 }
 
                 MouseArea {
