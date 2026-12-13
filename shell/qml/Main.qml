@@ -214,7 +214,7 @@ Window {
     }
 
     function isTilingWmContext() {
-        return RavelConfig.tilingDesktop || RavelConfig.effectiveWindowControls === "none"
+        return RavelConfig.tilingDesktop
     }
 
     function sanitizePreFullscreenVisibility(vis) {

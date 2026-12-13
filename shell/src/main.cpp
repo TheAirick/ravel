@@ -1011,6 +1011,14 @@ int main(int argc, char* argv[])
                         safeTabMgr->saveSessionNow();
                 });
             }
+            QPointer<Ravel::ShellHandoff> safeHandoff(&shellHandoff);
+            QPointer<Ravel::PaletteServer> safePaletteServer(&paletteServer);
+            updateWatcher->setPreRestartCallback([safeHandoff, safePaletteServer]() {
+                if (safeHandoff)
+                    safeHandoff->stop();
+                if (safePaletteServer)
+                    safePaletteServer->stop();
+            });
             updateWatcher->startWatching();
         }
 

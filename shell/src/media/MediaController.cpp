@@ -267,6 +267,9 @@ QString build_pip_css_script(bool enable)
                 filter: none !important;
                 clip-path: none !important;
                 contain: none !important;
+                will-change: auto !important;
+                perspective: none !important;
+                backdrop-filter: none !important;
                 overflow: visible !important;
                 z-index: 2147483646 !important;
             }

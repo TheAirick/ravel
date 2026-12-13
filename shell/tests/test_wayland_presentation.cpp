@@ -5728,13 +5728,16 @@ void test_hover_overlay_and_qml_policy()
                         check(detectedV3 && updateCard && updateCard->isVisible(),
                             "RAV-36 UpdateWatcher: newer build after dismiss re-triggers updateAvailable");
 
-                        // restartToUpdate in test mode invokes saveSessionCallback and records restart without quitting
-                        bool sessionSaved = false;
-                        uw->setSaveSessionCallback([&]() { sessionSaved = true; });
+                        // restartToUpdate in test mode invokes saveSessionCallback then preRestartCallback and records restart without quitting
+                        QStringList restartOrder;
+                        uw->setSaveSessionCallback([&]() { restartOrder.append(QStringLiteral("saveSession")); });
+                        uw->setPreRestartCallback([&]() { restartOrder.append(QStringLiteral("stopSockets")); });
                         bool const restarted = uw->restartToUpdate();
-                        check(restarted && sessionSaved && uw->restartRequestedForTesting()
+                        check(restarted
+                                && restartOrder == QStringList({ QStringLiteral("saveSession"), QStringLiteral("stopSockets") })
+                                && uw->restartRequestedForTesting()
                                 && uw->lastRestartProgramForTesting() == fakeBin,
-                            "RAV-36 UpdateWatcher: restartToUpdate flushes session callback and records restart cleanly in test mode");
+                            "RAV-36 UpdateWatcher: restartToUpdate flushes session then runs preRestart socket-stop callback before spawn in test mode");
 
                         uw->resetForTesting();
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
@@ -5782,9 +5785,9 @@ void test_hover_overlay_and_qml_policy()
                                 && !cleanedStates.testFlag(Qt::WindowMaximized),
                             "RAV-24: ensureNormalTiledWindow clears both WindowFullScreen and WindowMaximized flags");
 
-                        // Floating desktop still preserves Window.Maximized in sanitizePreFullscreenVisibility
+                        // Floating desktop still preserves Window.Maximized even when window controls are hidden ("none")
                         ravelCfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
-                        ravelCfg->loadFromTomlStrings(QStringLiteral("[window]\ncontrols = \"right\"\n[motion]\nmode = \"off\"\n"));
+                        ravelCfg->loadFromTomlStrings(QStringLiteral("[window]\ncontrols = \"none\"\n[motion]\nmode = \"off\"\n"));
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         QVariant floatingVis;
                         QMetaObject::invokeMethod(
@@ -5793,8 +5796,9 @@ void test_hover_overlay_and_qml_policy()
                             Q_RETURN_ARG(QVariant, floatingVis),
                             Q_ARG(QVariant, static_cast<int>(QWindow::Maximized)));
                         check(!ravelCfg->isTilingDesktop()
+                                && ravelCfg->effectiveWindowControls() == QStringLiteral("none")
                                 && floatingVis.toInt() == static_cast<int>(QWindow::Maximized),
-                            "RAV-24: floating desktop preserves Window.Maximized on fullscreen exit");
+                            "RAV-24: floating desktop with hidden window controls still preserves Window.Maximized on fullscreen exit");
 
                         // Restore default capabilities & config
                         ravelCfg->refreshPlatformCapabilities();

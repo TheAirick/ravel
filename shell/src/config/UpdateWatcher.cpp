@@ -129,6 +129,11 @@ void UpdateWatcher::setSaveSessionCallback(std::function<void()> callback)
     m_saveSessionCallback = std::move(callback);
 }
 
+void UpdateWatcher::setPreRestartCallback(std::function<void()> callback)
+{
+    m_preRestartCallback = std::move(callback);
+}
+
 void UpdateWatcher::dismissUpdate()
 {
     if (m_latestStamp.valid)
@@ -140,14 +145,19 @@ void UpdateWatcher::dismissUpdate()
 
 bool UpdateWatcher::restartToUpdate()
 {
+    QString const exePath = m_watchedPath.isEmpty()
+        ? QCoreApplication::applicationFilePath()
+        : m_watchedPath;
+
+    if (!m_testMode && (exePath.isEmpty() || !probeBinary(exePath).valid))
+        return false;
+
     emit beforeRestartRequested();
     RavelConfig::instance()->flushPendingWrites();
     if (m_saveSessionCallback)
         m_saveSessionCallback();
-
-    QString const exePath = m_watchedPath.isEmpty()
-        ? QCoreApplication::applicationFilePath()
-        : m_watchedPath;
+    if (m_preRestartCallback)
+        m_preRestartCallback();
 
     if (m_testMode) {
         m_lastRestartProgramForTesting = exePath;
@@ -157,9 +167,6 @@ bool UpdateWatcher::restartToUpdate()
         }
         return true;
     }
-
-    if (exePath.isEmpty() || !probeBinary(exePath).valid)
-        return false;
 
     if (!QProcess::startDetached(exePath, QStringList {}))
         return false;
@@ -192,6 +199,7 @@ void UpdateWatcher::resetForTesting()
     stopWatching();
     m_testMode = false;
     m_saveSessionCallback = {};
+    m_preRestartCallback = {};
     m_lastRestartProgramForTesting.clear();
     if (m_restartRequestedForTesting) {
         m_restartRequestedForTesting = false;

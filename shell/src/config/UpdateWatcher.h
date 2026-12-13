@@ -51,6 +51,7 @@ public:
     void startWatching(QString const& binaryPath = QString(), int debounceMs = 600);
     void stopWatching();
     void setSaveSessionCallback(std::function<void()> callback);
+    void setPreRestartCallback(std::function<void()> callback);
 
     Q_INVOKABLE void dismissUpdate();
     Q_INVOKABLE bool restartToUpdate();
@@ -87,6 +88,7 @@ private:
     BinaryStamp m_dismissedStamp;
 
     std::function<void()> m_saveSessionCallback;
+    std::function<void()> m_preRestartCallback;
     bool m_testMode { false };
     bool m_restartRequestedForTesting { false };
     QString m_lastRestartProgramForTesting;
