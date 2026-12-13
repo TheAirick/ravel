@@ -70,6 +70,13 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool lifecycleExemptPinned READ lifecycleExemptPinned WRITE setLifecycleExemptPinned NOTIFY configChanged)
     Q_PROPERTY(bool lifecycleExemptAudio READ lifecycleExemptAudio WRITE setLifecycleExemptAudio NOTIFY configChanged)
 
+    Q_PROPERTY(bool paletteEnabled READ paletteEnabled WRITE setPaletteEnabled NOTIFY configChanged)
+    Q_PROPERTY(QString paletteProvider READ paletteProvider WRITE setPaletteProvider NOTIFY configChanged)
+    Q_PROPERTY(bool paletteDisableBuiltinWhenExternal READ paletteDisableBuiltinWhenExternal WRITE setPaletteDisableBuiltinWhenExternal NOTIFY configChanged)
+    Q_PROPERTY(QString paletteShortcut READ paletteShortcut WRITE setPaletteShortcut NOTIFY configChanged)
+    Q_PROPERTY(QString effectivePaletteProvider READ effectivePaletteProvider NOTIFY configChanged)
+    Q_PROPERTY(bool builtinPaletteActive READ builtinPaletteActive NOTIFY configChanged)
+
     Q_PROPERTY(QString windowControls READ windowControls WRITE setWindowControls NOTIFY configChanged)
     Q_PROPERTY(QString effectiveWindowControls READ effectiveWindowControls NOTIFY configChanged)
     Q_PROPERTY(int windowInset READ windowInset WRITE setWindowInset NOTIFY configChanged)
@@ -141,6 +148,10 @@ public:
 
     // Applies OS theme state supplied by SystemThemeBridge (XDG Desktop Portal / QStyleHints).
     void setOsThemeState(std::optional<bool> osDarkMode, QColor const& osAccent);
+    // Updates the top auto-detected external OS launcher ID used when `[palette] provider = "auto"`.
+    void setTopDetectedPaletteLauncher(QString const& launcherId);
+    static bool isValidPaletteProvider(QString const& provider);
+    static bool isExternalPaletteProvider(QString const& provider);
 
     QString chromeMode() const { return m_state.chromeMode; }
     Q_INVOKABLE void setChromeMode(QString const& mode);
@@ -214,6 +225,17 @@ public:
     Q_INVOKABLE void setLifecycleExemptPinned(bool exempt);
     bool lifecycleExemptAudio() const { return m_state.lifecycleExemptAudio; }
     Q_INVOKABLE void setLifecycleExemptAudio(bool exempt);
+
+    bool paletteEnabled() const { return m_state.paletteEnabled; }
+    Q_INVOKABLE void setPaletteEnabled(bool enabled);
+    QString paletteProvider() const { return m_state.paletteProvider; }
+    Q_INVOKABLE void setPaletteProvider(QString const& provider);
+    bool paletteDisableBuiltinWhenExternal() const { return m_state.paletteDisableBuiltinWhenExternal; }
+    Q_INVOKABLE void setPaletteDisableBuiltinWhenExternal(bool disable);
+    QString paletteShortcut() const { return m_state.paletteShortcut; }
+    Q_INVOKABLE void setPaletteShortcut(QString const& shortcut);
+    QString effectivePaletteProvider() const { return m_state.effectivePaletteProvider; }
+    bool builtinPaletteActive() const { return m_state.builtinPaletteActive; }
 
     QString windowControls() const { return m_state.windowControls; }
     Q_INVOKABLE void setWindowControls(QString const& controls);
@@ -351,6 +373,13 @@ private:
         bool lifecycleExemptPinned { true };
         bool lifecycleExemptAudio { true };
 
+        bool paletteEnabled { true };
+        QString paletteProvider { QStringLiteral("builtin") };
+        bool paletteDisableBuiltinWhenExternal { true };
+        QString paletteShortcut { QStringLiteral("Ctrl+K") };
+        QString effectivePaletteProvider { QStringLiteral("builtin") };
+        bool builtinPaletteActive { true };
+
         QString windowControls { QStringLiteral("auto") };
         QString effectiveWindowControls { QStringLiteral("none") };
         int windowInset { 6 };
@@ -447,6 +476,7 @@ private:
     std::optional<bool> m_osDarkMode;
     QColor m_osAccent;
     QColor m_resolvedOsAccent { QStringLiteral("#7AA2F7") };
+    QString m_topDetectedPaletteLauncher;
 
     ConfigState m_state;
 };

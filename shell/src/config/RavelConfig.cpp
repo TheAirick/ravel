@@ -1194,6 +1194,37 @@ void RavelConfig::setOsThemeState(std::optional<bool> osDarkMode, QColor const& 
         emit darkModeChanged();
 }
 
+bool RavelConfig::isExternalPaletteProvider(QString const& provider)
+{
+    return provider == QStringLiteral("runic")
+        || provider == QStringLiteral("walker")
+        || provider == QStringLiteral("vicinae")
+        || provider == QStringLiteral("fuzzel")
+        || provider == QStringLiteral("rofi")
+        || provider == QStringLiteral("wofi")
+        || provider == QStringLiteral("krunner")
+        || provider == QStringLiteral("tofi")
+        || provider == QStringLiteral("anyrun");
+}
+
+bool RavelConfig::isValidPaletteProvider(QString const& provider)
+{
+    return provider == QStringLiteral("builtin")
+        || provider == QStringLiteral("auto")
+        || provider == QStringLiteral("none")
+        || isExternalPaletteProvider(provider);
+}
+
+void RavelConfig::setTopDetectedPaletteLauncher(QString const& launcherId)
+{
+    QString const normalized = isExternalPaletteProvider(launcherId) ? launcherId : QString();
+    if (m_topDetectedPaletteLauncher == normalized)
+        return;
+    m_topDetectedPaletteLauncher = normalized;
+    recomputeDerivedState(m_state);
+    emit configChanged();
+}
+
 void RavelConfig::setChromeMode(QString const& mode)
 {
     if (mode != QStringLiteral("sidebar") && mode != QStringLiteral("none"))
@@ -1579,6 +1610,55 @@ void RavelConfig::setLifecycleExemptAudio(bool exempt)
         [exempt](ConfigState& s) { s.lifecycleExemptAudio = exempt; });
 }
 
+void RavelConfig::setPaletteEnabled(bool enabled)
+{
+    if (m_state.paletteEnabled == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("palette"),
+        QStringLiteral("enabled"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.paletteEnabled = enabled; });
+}
+
+void RavelConfig::setPaletteProvider(QString const& provider)
+{
+    if (!isValidPaletteProvider(provider))
+        return;
+    if (m_state.paletteProvider == provider)
+        return;
+    commitSetting(
+        QStringLiteral("palette"),
+        QStringLiteral("provider"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(provider)),
+        [provider](ConfigState& s) { s.paletteProvider = provider; });
+}
+
+void RavelConfig::setPaletteDisableBuiltinWhenExternal(bool disable)
+{
+    if (m_state.paletteDisableBuiltinWhenExternal == disable)
+        return;
+    commitSetting(
+        QStringLiteral("palette"),
+        QStringLiteral("disable_builtin_when_external"),
+        ConfigTomlValue::fromLiteral(disable ? QStringLiteral("true") : QStringLiteral("false")),
+        [disable](ConfigState& s) { s.paletteDisableBuiltinWhenExternal = disable; });
+}
+
+void RavelConfig::setPaletteShortcut(QString const& shortcut)
+{
+    QString const trimmed = shortcut.trimmed();
+    if (trimmed.isEmpty() || TomlLite::hasAsciiControlChars(trimmed))
+        return;
+    if (m_state.paletteShortcut == trimmed)
+        return;
+    commitSetting(
+        QStringLiteral("palette"),
+        QStringLiteral("shortcut"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(trimmed)),
+        [trimmed](ConfigState& s) { s.paletteShortcut = trimmed; });
+}
+
 void RavelConfig::setWindowControls(QString const& controls)
 {
     if (controls != QStringLiteral("auto")
@@ -1920,6 +2000,25 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("palette")) {
+        if (key == QStringLiteral("enabled")) {
+            s.paletteEnabled = true;
+            return true;
+        }
+        if (key == QStringLiteral("provider")) {
+            s.paletteProvider = QStringLiteral("builtin");
+            return true;
+        }
+        if (key == QStringLiteral("disable_builtin_when_external")) {
+            s.paletteDisableBuiltinWhenExternal = true;
+            return true;
+        }
+        if (key == QStringLiteral("shortcut")) {
+            s.paletteShortcut = QStringLiteral("Ctrl+K");
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("motion") && key == QStringLiteral("mode")) {
         s.motionMode = QStringLiteral("full");
         return true;
@@ -2041,6 +2140,13 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("fallback"), QStringLiteral("browser") },
             { QStringLiteral("fallback"), QStringLiteral("auto_redirect") },
             { QStringLiteral("fallback"), QStringLiteral("domains") },
+        };
+    } else if (category == QStringLiteral("palette") || category == QStringLiteral("shortcuts")) {
+        keys = {
+            { QStringLiteral("palette"), QStringLiteral("enabled") },
+            { QStringLiteral("palette"), QStringLiteral("provider") },
+            { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
+            { QStringLiteral("palette"), QStringLiteral("shortcut") },
         };
     } else {
         return;
@@ -2409,6 +2515,38 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         target.lifecycleExemptAudio = exempt;
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [lifecycle]").arg(key));
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("palette")) {
+                if (key == QStringLiteral("enabled")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("palette.enabled must be a boolean"));
+                    else
+                        target.paletteEnabled = enabled;
+                } else if (key == QStringLiteral("provider")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidPaletteProvider(v)) {
+                        fail(QStringLiteral("invalid palette.provider '%1'").arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.paletteProvider = v;
+                    }
+                } else if (key == QStringLiteral("disable_builtin_when_external")) {
+                    bool disable = true;
+                    if (!parse_toml_bool(rawValue, disable))
+                        fail(QStringLiteral("palette.disable_builtin_when_external must be a boolean"));
+                    else
+                        target.paletteDisableBuiltinWhenExternal = disable;
+                } else if (key == QStringLiteral("shortcut")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || v.trimmed().isEmpty() || TomlLite::hasAsciiControlChars(v))
+                        fail(QStringLiteral("palette.shortcut must be a non-empty string without control characters"));
+                    else
+                        target.paletteShortcut = v.trimmed();
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [palette]").arg(key));
                 }
                 return;
             }
@@ -2804,6 +2942,16 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
 
     target.glassAvailable = GlassBridge::resolveGlassAvailable(target.glassMode, blurSupported, offscreen);
     target.effectiveWindowControls = GlassBridge::resolveWindowControls(target.windowControls, tiling);
+
+    if (target.paletteProvider == QStringLiteral("auto")) {
+        target.effectivePaletteProvider = !m_topDetectedPaletteLauncher.isEmpty()
+            ? m_topDetectedPaletteLauncher
+            : QStringLiteral("builtin");
+    } else {
+        target.effectivePaletteProvider = target.paletteProvider;
+    }
+    target.builtinPaletteActive = (target.effectivePaletteProvider == QStringLiteral("builtin"))
+        || (target.effectivePaletteProvider != QStringLiteral("none") && !target.paletteDisableBuiltinWhenExternal);
 }
 
 void RavelConfig::updateFileWatchers()

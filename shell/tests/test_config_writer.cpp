@@ -249,6 +249,10 @@ void testGoldenFixtureParity()
     cfg.setLifecyclePsiStallMs(250);
     cfg.setLifecycleExemptPinned(false);
     cfg.setLifecycleExemptAudio(false);
+    cfg.setPaletteEnabled(false);
+    cfg.setPaletteProvider(QStringLiteral("runic"));
+    cfg.setPaletteDisableBuiltinWhenExternal(false);
+    cfg.setPaletteShortcut(QStringLiteral("Ctrl+Space"));
     cfg.setMotionMode(QStringLiteral("reduced"));
     cfg.setMediaAutoPip(false);
     cfg.setMediaMiniPlayer(false);
@@ -292,6 +296,40 @@ void testGoldenFixtureParity()
     expect(parsed.lifecyclePsiStallMs() == 250, QStringLiteral("golden lifecyclePsiStallMs"));
     expect(!parsed.lifecycleExemptPinned(), QStringLiteral("golden lifecycleExemptPinned"));
     expect(!parsed.lifecycleExemptAudio(), QStringLiteral("golden lifecycleExemptAudio"));
+    expect(!parsed.paletteEnabled(), QStringLiteral("golden paletteEnabled"));
+    expect(parsed.paletteProvider() == QStringLiteral("runic"), QStringLiteral("golden paletteProvider"));
+    expect(!parsed.paletteDisableBuiltinWhenExternal(), QStringLiteral("golden paletteDisableBuiltinWhenExternal"));
+    expect(parsed.paletteShortcut() == QStringLiteral("Ctrl+Space"), QStringLiteral("golden paletteShortcut"));
+    expect(parsed.effectivePaletteProvider() == QStringLiteral("runic"), QStringLiteral("golden effectivePaletteProvider"));
+    expect(parsed.builtinPaletteActive(), QStringLiteral("golden builtinPaletteActive when disable_builtin=false"));
+
+    // Verify derived effectivePaletteProvider & builtinPaletteActive rules.
+    RavelConfig derived(false);
+    expect(derived.paletteEnabled(), QStringLiteral("default paletteEnabled is true"));
+    expect(derived.paletteProvider() == QStringLiteral("builtin"), QStringLiteral("default paletteProvider is builtin"));
+    expect(derived.paletteDisableBuiltinWhenExternal(), QStringLiteral("default disable_builtin_when_external is true"));
+    expect(derived.paletteShortcut() == QStringLiteral("Ctrl+K"), QStringLiteral("default paletteShortcut is Ctrl+K"));
+    expect(derived.effectivePaletteProvider() == QStringLiteral("builtin"), QStringLiteral("default effective provider is builtin"));
+    expect(derived.builtinPaletteActive(), QStringLiteral("default builtinPaletteActive is true"));
+
+    derived.setPaletteProvider(QStringLiteral("runic"));
+    expect(derived.effectivePaletteProvider() == QStringLiteral("runic"), QStringLiteral("explicit runic effective provider"));
+    expect(!derived.builtinPaletteActive(), QStringLiteral("builtin auto-disables when external + disable_builtin_when_external=true"));
+
+    derived.setPaletteDisableBuiltinWhenExternal(false);
+    expect(derived.builtinPaletteActive(), QStringLiteral("builtin stays active when disable_builtin_when_external=false"));
+
+    derived.setPaletteProvider(QStringLiteral("none"));
+    expect(!derived.builtinPaletteActive(), QStringLiteral("builtin disabled when provider=none"));
+
+    derived.setPaletteDisableBuiltinWhenExternal(true);
+    derived.setPaletteProvider(QStringLiteral("auto"));
+    expect(derived.effectivePaletteProvider() == QStringLiteral("builtin"), QStringLiteral("auto without detected launcher resolves to builtin"));
+    expect(derived.builtinPaletteActive(), QStringLiteral("auto->builtin keeps builtin active"));
+
+    derived.setTopDetectedPaletteLauncher(QStringLiteral("walker"));
+    expect(derived.effectivePaletteProvider() == QStringLiteral("walker"), QStringLiteral("auto with detected walker resolves to walker"));
+    expect(!derived.builtinPaletteActive(), QStringLiteral("auto->walker disables builtin when disable_builtin_when_external=true"));
 }
 
 void testEscapingAndTableDrivenSetters()
@@ -437,6 +475,22 @@ void testEscapingAndTableDrivenSetters()
             [](RavelConfig&) {},
             [](RavelConfig& c) { c.setLifecycleExemptAudio(false); },
             QStringLiteral("[lifecycle]"), QStringLiteral("exempt_audio = false") },
+        { QStringLiteral("palette.enabled"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setPaletteEnabled(false); },
+            QStringLiteral("[palette]"), QStringLiteral("enabled = false") },
+        { QStringLiteral("palette.provider"),
+            [](RavelConfig& c) { c.setPaletteProvider(QStringLiteral("dmenu")); },
+            [](RavelConfig& c) { c.setPaletteProvider(QStringLiteral("fuzzel")); },
+            QStringLiteral("[palette]"), QStringLiteral("provider = \"fuzzel\"") },
+        { QStringLiteral("palette.disable_builtin_when_external"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setPaletteDisableBuiltinWhenExternal(false); },
+            QStringLiteral("[palette]"), QStringLiteral("disable_builtin_when_external = false") },
+        { QStringLiteral("palette.shortcut"),
+            [](RavelConfig& c) { c.setPaletteShortcut(QStringLiteral("  ")); },
+            [](RavelConfig& c) { c.setPaletteShortcut(QStringLiteral("Ctrl+P")); },
+            QStringLiteral("[palette]"), QStringLiteral("shortcut = \"Ctrl+P\"") },
         { QStringLiteral("motion.mode"),
             [](RavelConfig& c) { c.setMotionMode(QStringLiteral("fast")); },
             [](RavelConfig& c) { c.setMotionMode(QStringLiteral("reduced")); },

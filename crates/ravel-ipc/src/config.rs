@@ -15,6 +15,7 @@ pub struct RavelConfig {
     pub theme: ThemeConfig,
     pub tabs: TabsConfig,
     pub lifecycle: LifecycleConfig,
+    pub palette: PaletteConfig,
     pub motion: MotionConfig,
     pub media: MediaConfig,
     pub peek: PeekConfig,
@@ -143,6 +144,13 @@ impl RavelConfig {
                 "lifecycle.psi_stall_ms must be between 20 and 500".to_owned(),
             ));
         }
+        if self.palette.shortcut.trim().is_empty()
+            || self.palette.shortcut.bytes().any(|b| b < 0x20 || b == 0x7f)
+        {
+            return Err(ConfigError::Validation(
+                "palette.shortcut must be non-empty and contain no control characters".to_owned(),
+            ));
+        }
         if self.theme.accent != "system" && !is_valid_hex_rgb(&self.theme.accent) {
             return Err(ConfigError::Validation(format!(
                 "invalid theme.accent '{}' (expected \"system\" or \"#rrggbb\")",
@@ -176,6 +184,7 @@ impl RavelConfig {
     }
 
     fn normalize_in_place(&mut self) -> Result<(), ConfigError> {
+        self.palette.shortcut = self.palette.shortcut.trim().to_owned();
         self.fallback.browser = self.fallback.browser.trim().to_owned();
         let mut normalized = Vec::with_capacity(self.fallback.domains.len());
         for raw in &self.fallback.domains {
@@ -473,6 +482,66 @@ pub enum PsiLevel {
     Full,
 }
 
+/// Command Palette and external OS launcher provider configuration (`[palette]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PaletteConfig {
+    pub enabled: bool,
+    pub provider: PaletteProviderMode,
+    pub disable_builtin_when_external: bool,
+    pub shortcut: String,
+}
+
+impl Default for PaletteConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider: PaletteProviderMode::Builtin,
+            disable_builtin_when_external: true,
+            shortcut: "Ctrl+K".to_owned(),
+        }
+    }
+}
+
+/// Supported command palette / OS launcher providers (`[palette] provider`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PaletteProviderMode {
+    #[default]
+    Builtin,
+    Auto,
+    Runic,
+    Walker,
+    Vicinae,
+    Fuzzel,
+    Rofi,
+    Wofi,
+    Krunner,
+    Tofi,
+    Anyrun,
+    None,
+}
+
+impl PaletteProviderMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Builtin => "builtin",
+            Self::Auto => "auto",
+            Self::Runic => "runic",
+            Self::Walker => "walker",
+            Self::Vicinae => "vicinae",
+            Self::Fuzzel => "fuzzel",
+            Self::Rofi => "rofi",
+            Self::Wofi => "wofi",
+            Self::Krunner => "krunner",
+            Self::Tofi => "tofi",
+            Self::Anyrun => "anyrun",
+            Self::None => "none",
+        }
+    }
+}
+
 /// Motion / animation scaling configuration (`[motion]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -694,6 +763,10 @@ mod tests {
         assert_eq!(cfg.lifecycle.psi_stall_ms, 100);
         assert!(cfg.lifecycle.exempt_pinned);
         assert!(cfg.lifecycle.exempt_audio);
+        assert!(cfg.palette.enabled);
+        assert_eq!(cfg.palette.provider, PaletteProviderMode::Builtin);
+        assert!(cfg.palette.disable_builtin_when_external);
+        assert_eq!(cfg.palette.shortcut, "Ctrl+K");
         assert_eq!(cfg.fallback.browser, "auto");
         assert!(cfg.fallback.domains.is_empty());
         assert!(cfg.fallback.auto_redirect);
@@ -1176,6 +1249,10 @@ mod tests {
         assert_eq!(cfg.lifecycle.psi_stall_ms, 250);
         assert!(!cfg.lifecycle.exempt_pinned);
         assert!(!cfg.lifecycle.exempt_audio);
+        assert!(!cfg.palette.enabled);
+        assert_eq!(cfg.palette.provider, PaletteProviderMode::Runic);
+        assert!(!cfg.palette.disable_builtin_when_external);
+        assert_eq!(cfg.palette.shortcut, "Ctrl+Space");
         assert_eq!(cfg.motion.mode, MotionMode::Reduced);
         assert!(!cfg.media.auto_pip);
         assert!(!cfg.media.mini_player);
@@ -1238,6 +1315,62 @@ mod tests {
         ] {
             RavelConfig::from_toml_str(toml_str)
                 .expect_err(&format!("must reject {label} strictly"));
+        }
+    }
+
+    #[test]
+    fn parses_and_validates_rav8_palette_section_strictly() {
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [palette]
+            enabled = true
+            provider = "walker"
+            disable_builtin_when_external = false
+            shortcut = "Ctrl+P"
+            "#,
+        )
+        .expect("parse valid [palette] config");
+        assert!(cfg.palette.enabled);
+        assert_eq!(cfg.palette.provider, PaletteProviderMode::Walker);
+        assert!(!cfg.palette.disable_builtin_when_external);
+        assert_eq!(cfg.palette.shortcut, "Ctrl+P");
+        assert!(
+            !cfg.automation.enabled,
+            "palette.enabled must remain completely independent of automation.enabled"
+        );
+
+        for provider in [
+            "builtin", "auto", "runic", "walker", "vicinae", "fuzzel", "rofi", "wofi", "krunner",
+            "tofi", "anyrun", "none",
+        ] {
+            let parsed =
+                RavelConfig::from_toml_str(&format!("[palette]\nprovider = \"{provider}\"\n"))
+                    .unwrap_or_else(|err| panic!("provider '{provider}' must parse: {err}"));
+            assert_eq!(parsed.palette.provider.as_str(), provider);
+        }
+
+        for (label, toml_str) in [
+            ("uppercase palette section", "[Palette]\nenabled = false\n"),
+            ("unknown palette field", "[palette]\nunknown = true\n"),
+            ("uppercase palette bool", "[palette]\nenabled = FALSE\n"),
+            (
+                "invalid palette provider",
+                "[palette]\nprovider = \"dmenu\"\n",
+            ),
+            (
+                "uppercase palette provider",
+                "[palette]\nprovider = \"Runic\"\n",
+            ),
+            ("blank palette shortcut", "[palette]\nshortcut = \"   \"\n"),
+            (
+                "control char shortcut",
+                "[palette]\nshortcut = \"Ctrl+K\\n\"\n",
+            ),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str(toml_str).is_err(),
+                "must reject {label} strictly"
+            );
         }
     }
 }

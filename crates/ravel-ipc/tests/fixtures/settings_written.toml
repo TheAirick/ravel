@@ -41,6 +41,12 @@ psi_discard = false
 psi_level = "full"
 psi_stall_ms = 250
 
+[palette]
+disable_builtin_when_external = false
+enabled = false
+provider = "runic"
+shortcut = "Ctrl+Space"
+
 [motion]
 mode = "reduced"
 

@@ -8,7 +8,8 @@ pub mod protocol;
 pub use config::{
     normalize_fallback_domain_pattern, AutomationConfig, AutomationTrust, ChromeConfig, ChromeMode,
     ConfigError, ConfigSource, EssentialGlowMode, FallbackConfig, LinkOpenPosition, LoadedConfig,
-    RavelConfig, SidebarPosition, ThemeConfig, ThemeMode, WorkspacesConfig,
+    PaletteConfig, PaletteProviderMode, RavelConfig, SidebarPosition, ThemeConfig, ThemeMode,
+    WorkspacesConfig,
 };
 #[cfg(unix)]
 pub use paths::verify_socket_file;

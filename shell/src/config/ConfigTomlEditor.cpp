@@ -189,6 +189,7 @@ int ConfigTomlEditor::canonicalSectionRank(QString const& section)
         QStringLiteral("theme"),
         QStringLiteral("tabs"),
         QStringLiteral("lifecycle"),
+        QStringLiteral("palette"),
         QStringLiteral("motion"),
         QStringLiteral("media"),
         QStringLiteral("peek"),
