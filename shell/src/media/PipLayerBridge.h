@@ -29,16 +29,23 @@ class PipLayerBridge : public QObject {
     QML_ELEMENT
 
     Q_PROPERTY(QWindow* targetWindow READ targetWindow WRITE setTargetWindow NOTIFY targetWindowChanged)
+    Q_PROPERTY(bool waylandPlatform READ waylandPlatform NOTIFY layerShellActiveChanged)
     Q_PROPERTY(bool layerShellAvailable READ layerShellAvailable NOTIFY layerShellActiveChanged)
     Q_PROPERTY(bool layerShellActive READ layerShellActive NOTIFY layerShellActiveChanged)
     Q_PROPERTY(int marginLeft READ marginLeft NOTIFY marginsChanged)
     Q_PROPERTY(int marginTop READ marginTop NOTIFY marginsChanged)
     Q_PROPERTY(int desiredWidth READ desiredWidth NOTIFY desiredSizeChanged)
     Q_PROPERTY(int desiredHeight READ desiredHeight NOTIFY desiredSizeChanged)
+    Q_PROPERTY(int maxWidth READ maxWidth NOTIFY screenBoundsChanged)
+    Q_PROPERTY(int maxHeight READ maxHeight NOTIFY screenBoundsChanged)
     Q_PROPERTY(bool dragging READ dragging NOTIFY interactionChanged)
     Q_PROPERTY(bool resizing READ resizing NOTIFY interactionChanged)
 
 public:
+    // wlr-layer-shell exclusive_zone = -1: reserves zero tiled layout space while measuring
+    // AnchorTop|AnchorLeft margins from the full output origin [0, 0], matching QtWayland's
+    // full-output QScreen::size() clamping exactly with zero off-screen clipping on Waybar/panel setups.
+    static constexpr int kExclusiveZone = -1;
     static constexpr int kEdgeMargin = 8;
     static constexpr int kDefaultCornerInset = 24;
     static constexpr int kMinWidth = PipGeometryStore::kMinWidth;
@@ -58,7 +65,6 @@ public:
         bool waylandPlatform,
         bool offscreen,
         bool compositorHasLayerShell,
-        bool pluginAvailable,
         bool disabledByEnv);
     static bool compositorSupportsLayerShell();
 
@@ -66,6 +72,11 @@ public:
     static QSize clampSizeForScreen(QSize const& desiredSize, QSize const& screenSize);
     static QPoint clampPositionForScreen(QPoint const& pos, QSize const& pipSize, QSize const& screenSize);
     static QPoint defaultPositionForScreen(QSize const& pipSize, QSize const& screenSize);
+    static QPoint selectBestOriginForMotion(
+        QPoint const& prevOrigin,
+        QPoint const& currentOrigin,
+        QPointF const& localPos,
+        QPointF const& lastAbsolutePos);
     static QPoint computeDraggedPosition(
         QPoint const& committedMargin,
         QPointF const& localPos,
@@ -83,12 +94,15 @@ public:
     QWindow* targetWindow() const { return m_targetWindow.data(); }
     void setTargetWindow(QWindow* window);
 
+    bool waylandPlatform() const;
     bool layerShellAvailable() const;
     bool layerShellActive() const { return m_layerShellActive; }
     int marginLeft() const { return m_marginLeft; }
     int marginTop() const { return m_marginTop; }
     int desiredWidth() const { return m_desiredSize.width(); }
     int desiredHeight() const { return m_desiredSize.height(); }
+    int maxWidth() const { return maxSizeForScreen(currentScreenSize()).width(); }
+    int maxHeight() const { return maxSizeForScreen(currentScreenSize()).height(); }
     bool dragging() const { return m_dragging; }
     bool resizing() const { return m_resizing; }
 
@@ -111,15 +125,18 @@ public:
     Q_INVOKABLE bool updateResize(qreal localX, qreal localY);
     Q_INVOKABLE bool endResize();
 
-    // Test hook: simulates layerShellActive = true offscreen so QML drag/resize/restore
-    // paths can be exercised deterministically in unit tests.
+    // Test hooks: simulate layerShellActive=true or xdg-Wayland offscreen so QML drag, resize,
+    // restore, and xdg-Wayland no-fake-coords paths can be exercised deterministically in tests.
     Q_INVOKABLE void setForceLayerShellForTesting(bool forced, QSize const& fakeScreenSize = QSize());
+    Q_INVOKABLE void setSimulateWaylandForTesting(bool simulated);
 
 signals:
     void targetWindowChanged();
     void layerShellActiveChanged();
     void marginsChanged();
+    void userPositionChanged();
     void desiredSizeChanged();
+    void screenBoundsChanged();
     void interactionChanged();
 
 private:
@@ -138,6 +155,7 @@ private:
     QPointer<QWindow> m_targetWindow;
     bool m_layerShellActive { false };
     bool m_forceLayerShellForTesting { false };
+    bool m_simulateWaylandForTesting { false };
     QSize m_fakeScreenSize;
 
     int m_marginLeft { kEdgeMargin };
@@ -146,11 +164,15 @@ private:
     QSize m_lastCommittedSize { PipGeometryStore::kDefaultWidth, PipGeometryStore::kDefaultHeight };
     bool m_awaitingDesiredConfigure { false };
 
-    // Last margin acknowledged by the Wayland compositor (or applied synchronously off Wayland).
-    // Anchoring local-delta math to m_committedMargin prevents overshoot/jitter on high-Hz mice
-    // when multiple motion events arrive before the compositor processes the in-flight commit.
+    // Previous and current margins acknowledged by the Wayland compositor (or applied
+    // synchronously off Wayland). Keeping both origins plus m_lastAbsolutePointerPos lets
+    // selectBestOriginForMotion() disambiguate pre-commit vs post-commit high-Hz motion events
+    // so rapid drags never shimmer or overshoot by 1 frame.
+    QPoint m_prevCommittedMargin { kEdgeMargin, kEdgeMargin };
     QPoint m_committedMargin { kEdgeMargin, kEdgeMargin };
     QPoint m_inFlightMargin { kEdgeMargin, kEdgeMargin };
+    QPointF m_lastAbsolutePointerPos;
+    bool m_hasLastAbsolutePointerPos { false };
     QPoint m_queuedTargetMargin { kEdgeMargin, kEdgeMargin };
     QSize m_queuedTargetSize;
     bool m_commitInFlight { false };
@@ -159,6 +181,7 @@ private:
     bool m_queuedHasSize { false };
     wl_callback* m_syncCallback { nullptr };
     QMetaObject::Connection m_frameSwappedConn;
+    QMetaObject::Connection m_screenChangedConn;
     QTimer m_syncFallbackTimer;
 
     bool m_dragging { false };

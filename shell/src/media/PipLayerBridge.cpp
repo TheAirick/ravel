@@ -158,14 +158,12 @@ bool PipLayerBridge::resolveLayerShellEnabled(
     bool waylandPlatform,
     bool offscreen,
     bool compositorHasLayerShell,
-    bool pluginAvailable,
     bool disabledByEnv)
 {
     return compiledIn
         && waylandPlatform
         && !offscreen
         && compositorHasLayerShell
-        && pluginAvailable
         && !disabledByEnv;
 }
 
@@ -182,8 +180,17 @@ bool PipLayerBridge::compositorSupportsLayerShell()
     if (!compiledIn || disabled || !wayland || offscreen)
         return false;
     bool const hasProtocol = compositorAdvertisesLayerShell();
-    bool const hasPlugin = isLayerShellPluginAvailable();
-    return resolveLayerShellEnabled(compiledIn, wayland, offscreen, hasProtocol, hasPlugin, disabled);
+    if (!resolveLayerShellEnabled(compiledIn, wayland, offscreen, hasProtocol, disabled))
+        return false;
+
+    // Advisory check only: LayerShellQt::Window::get() is linked directly, so do not hard-fail
+    // if a custom/wrapped plugin search path misses the filename scan; log clearly for diagnostics.
+    static bool s_warnedPluginMissing = false;
+    if (!s_warnedPluginMissing && !isLayerShellPluginAvailable()) {
+        s_warnedPluginMissing = true;
+        qWarning("ravel-shell: LayerShellQt wayland-shell-integration plugin not found in QT_PLUGIN_PATH; attempting LayerShellQt activation anyway");
+    }
+    return true;
 }
 
 QSize PipLayerBridge::maxSizeForScreen(QSize const& screenSize)
@@ -226,6 +233,23 @@ QPoint PipLayerBridge::defaultPositionForScreen(QSize const& pipSize, QSize cons
         screenSize.width() - pipSize.width() - kDefaultCornerInset,
         screenSize.height() - pipSize.height() - kDefaultCornerInset);
     return clampPositionForScreen(raw, pipSize, screenSize);
+}
+
+QPoint PipLayerBridge::selectBestOriginForMotion(
+    QPoint const& prevOrigin,
+    QPoint const& currentOrigin,
+    QPointF const& localPos,
+    QPointF const& lastAbsolutePos)
+{
+    if (prevOrigin == currentOrigin)
+        return currentOrigin;
+    QPointF const candPrev = QPointF(prevOrigin) + localPos;
+    QPointF const candCurr = QPointF(currentOrigin) + localPos;
+    QPointF const dPrev = candPrev - lastAbsolutePos;
+    QPointF const dCurr = candCurr - lastAbsolutePos;
+    qreal const distPrevSq = dPrev.x() * dPrev.x() + dPrev.y() * dPrev.y();
+    qreal const distCurrSq = dCurr.x() * dCurr.x() + dCurr.y() * dCurr.y();
+    return (distPrevSq < distCurrSq) ? prevOrigin : currentOrigin;
 }
 
 QPoint PipLayerBridge::computeDraggedPosition(
@@ -299,7 +323,16 @@ void PipLayerBridge::setTargetWindow(QWindow* window)
     cancelPendingSync();
     if (m_frameSwappedConn)
         QObject::disconnect(m_frameSwappedConn);
+    if (m_screenChangedConn)
+        QObject::disconnect(m_screenChangedConn);
     m_targetWindow = window;
+    if (m_targetWindow) {
+        m_screenChangedConn = connect(
+            m_targetWindow.data(),
+            &QWindow::screenChanged,
+            this,
+            [this](QScreen*) { emit screenBoundsChanged(); });
+    }
     if (auto* quickWin = qobject_cast<QQuickWindow*>(m_targetWindow.data())) {
         m_frameSwappedConn = connect(
             quickWin,
@@ -310,6 +343,12 @@ void PipLayerBridge::setTargetWindow(QWindow* window)
     }
     setLayerShellActiveInternal(false);
     emit targetWindowChanged();
+    emit screenBoundsChanged();
+}
+
+bool PipLayerBridge::waylandPlatform() const
+{
+    return m_simulateWaylandForTesting || GlassBridge::isWaylandPlatform();
 }
 
 bool PipLayerBridge::layerShellAvailable() const
@@ -323,17 +362,17 @@ QSize PipLayerBridge::currentScreenSize() const
 {
     if (m_forceLayerShellForTesting && m_fakeScreenSize.isValid() && !m_fakeScreenSize.isEmpty())
         return m_fakeScreenSize;
+    // With ExclusiveZone = -1, AnchorTop|AnchorLeft margins are measured from the full output
+    // origin [0, 0], so clamp against full output QScreen::size() consistently across all desktops.
     if (m_targetWindow && m_targetWindow->screen()) {
-        QSize const avail = m_targetWindow->screen()->availableGeometry().size();
-        if (avail.isValid() && !avail.isEmpty())
-            return avail;
-        return m_targetWindow->screen()->size();
+        QSize const full = m_targetWindow->screen()->size();
+        if (full.isValid() && !full.isEmpty())
+            return full;
     }
     if (auto* primary = QGuiApplication::primaryScreen()) {
-        QSize const avail = primary->availableGeometry().size();
-        if (avail.isValid() && !avail.isEmpty())
-            return avail;
-        return primary->size();
+        QSize const full = primary->size();
+        if (full.isValid() && !full.isEmpty())
+            return full;
     }
     return QSize(1920, 1080);
 }
@@ -396,6 +435,7 @@ bool PipLayerBridge::configureForShow(int left, int top, int width, int height)
         m_desiredSize = clampedSize;
         m_lastCommittedSize = clampedSize;
         m_awaitingDesiredConfigure = false;
+        m_prevCommittedMargin = clampedPos;
         m_committedMargin = clampedPos;
         m_inFlightMargin = clampedPos;
         m_targetWindow->resize(clampedSize);
@@ -414,6 +454,7 @@ bool PipLayerBridge::configureForShow(int left, int top, int width, int height)
 
     auto* layerWin = LayerShellQt::Window::get(m_targetWindow.data());
     if (!layerWin) {
+        qWarning("ravel-shell: LayerShellQt::Window::get() returned null; falling back to xdg_toplevel for PiP");
         setLayerShellActiveInternal(false);
         return false;
     }
@@ -421,7 +462,7 @@ bool PipLayerBridge::configureForShow(int left, int top, int width, int height)
     layerWin->setLayer(LayerShellQt::Window::LayerTop);
     layerWin->setAnchors(LayerShellQt::Window::Anchors(
         LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
-    layerWin->setExclusiveZone(0);
+    layerWin->setExclusiveZone(kExclusiveZone);
     layerWin->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
     layerWin->setActivateOnShow(false);
     layerWin->setScope(QStringLiteral("ravel-pip"));
@@ -435,6 +476,7 @@ bool PipLayerBridge::configureForShow(int left, int top, int width, int height)
     m_desiredSize = clampedSize;
     m_lastCommittedSize = clampedSize;
     m_awaitingDesiredConfigure = false;
+    m_prevCommittedMargin = clampedPos;
     m_committedMargin = clampedPos;
     m_inFlightMargin = clampedPos;
     setLayerShellActiveInternal(true);
@@ -489,6 +531,7 @@ void PipLayerBridge::requestCommitAndTrackSync(QPoint const& targetMargin, bool 
     if (!m_targetWindow || !m_layerShellActive || m_forceLayerShellForTesting) {
         m_commitInFlight = false;
         m_waitingForFrameSwap = false;
+        m_prevCommittedMargin = m_committedMargin;
         m_committedMargin = targetMargin;
         m_inFlightMargin = targetMargin;
         return;
@@ -539,6 +582,7 @@ void PipLayerBridge::requestCommitAndTrackSync(QPoint const& targetMargin, bool 
 
     m_commitInFlight = false;
     m_waitingForFrameSwap = false;
+    m_prevCommittedMargin = m_committedMargin;
     m_committedMargin = targetMargin;
     m_inFlightMargin = targetMargin;
 }
@@ -612,6 +656,7 @@ void PipLayerBridge::onWaylandSyncDone()
     m_syncFallbackTimer.stop();
     m_commitInFlight = false;
     m_waitingForFrameSwap = false;
+    m_prevCommittedMargin = m_committedMargin;
     m_committedMargin = m_inFlightMargin;
     if (!m_hasQueuedTarget)
         return;
@@ -637,6 +682,8 @@ void PipLayerBridge::setPosition(int left, int top)
     m_hasQueuedTarget = false;
     m_queuedHasSize = false;
     applyLayerState(clamped, pipSize, false, false);
+    if (m_layerShellActive)
+        emit userPositionChanged();
 }
 
 void PipLayerBridge::setGeometry(int left, int top, int width, int height)
@@ -648,6 +695,8 @@ void PipLayerBridge::setGeometry(int left, int top, int width, int height)
     m_hasQueuedTarget = false;
     m_queuedHasSize = false;
     applyLayerState(clampedPos, clampedSize, true, false);
+    if (m_layerShellActive)
+        emit userPositionChanged();
 }
 
 void PipLayerBridge::syncWindowSize(int width, int height)
@@ -666,6 +715,8 @@ void PipLayerBridge::syncWindowSize(int width, int height)
     if (m_awaitingDesiredConfigure && clampedSize == m_lastCommittedSize)
         return;
     QPoint const clampedPos = clampPositionForScreen(QPoint(m_marginLeft, m_marginTop), clampedSize, screenSize);
+    // Note: syncWindowSize deliberately does NOT emit userPositionChanged() so compositor-size
+    // re-clamps never falsely mark PiP as userPositioned.
     applyLayerState(clampedPos, clampedSize, true, false);
 }
 
@@ -676,9 +727,12 @@ void PipLayerBridge::beginDrag(qreal localX, qreal localY)
     cancelPendingSync();
     m_hasQueuedTarget = false;
     m_queuedHasSize = false;
-    m_committedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_prevCommittedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_committedMargin = m_prevCommittedMargin;
     m_inFlightMargin = m_committedMargin;
     m_grabLocalPos = QPointF(localX, localY);
+    m_lastAbsolutePointerPos = QPointF(m_marginLeft + localX, m_marginTop + localY);
+    m_hasLastAbsolutePointerPos = true;
     m_dragMoved = false;
     if (!m_dragging) {
         m_dragging = true;
@@ -693,9 +747,16 @@ bool PipLayerBridge::updateDrag(qreal localX, qreal localY)
 
     QSize const screenSize = currentScreenSize();
     QSize const pipSize = currentPipSize();
+    QPointF const localPos(localX, localY);
+    QPoint const origin = m_hasLastAbsolutePointerPos
+        ? selectBestOriginForMotion(m_prevCommittedMargin, m_committedMargin, localPos, m_lastAbsolutePointerPos)
+        : m_committedMargin;
+    m_lastAbsolutePointerPos = QPointF(origin) + localPos;
+    m_hasLastAbsolutePointerPos = true;
+
     QPoint const target = computeDraggedPosition(
-        m_committedMargin,
-        QPointF(localX, localY),
+        origin,
+        localPos,
         m_grabLocalPos,
         pipSize,
         screenSize);
@@ -712,6 +773,7 @@ bool PipLayerBridge::updateDrag(qreal localX, qreal localY)
     }
 
     applyLayerState(target, pipSize, false, true);
+    emit userPositionChanged();
     return true;
 }
 
@@ -723,11 +785,14 @@ bool PipLayerBridge::endDrag()
         m_hasQueuedTarget = false;
         cancelPendingSync();
         applyLayerState(finalTarget, currentPipSize(), false, false);
+        emit userPositionChanged();
     } else {
         cancelPendingSync();
     }
-    m_committedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_prevCommittedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_committedMargin = m_prevCommittedMargin;
     m_inFlightMargin = m_committedMargin;
+    m_hasLastAbsolutePointerPos = false;
     m_dragMoved = false;
     if (m_dragging) {
         m_dragging = false;
@@ -743,10 +808,13 @@ void PipLayerBridge::beginResize(int edges, qreal localX, qreal localY)
     cancelPendingSync();
     m_hasQueuedTarget = false;
     m_queuedHasSize = false;
-    m_committedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_prevCommittedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_committedMargin = m_prevCommittedMargin;
     m_inFlightMargin = m_committedMargin;
     m_resizeEdges = edges;
     m_grabLocalPos = QPointF(localX, localY);
+    m_lastAbsolutePointerPos = QPointF(m_marginLeft + localX, m_marginTop + localY);
+    m_hasLastAbsolutePointerPos = true;
     m_resizeStartRect = QRect(QPoint(m_marginLeft, m_marginTop), currentPipSize());
     m_resizeMoved = false;
     if (!m_resizing) {
@@ -761,11 +829,18 @@ bool PipLayerBridge::updateResize(qreal localX, qreal localY)
         return false;
 
     QSize const screenSize = currentScreenSize();
+    QPointF const localPos(localX, localY);
+    QPoint const origin = m_hasLastAbsolutePointerPos
+        ? selectBestOriginForMotion(m_prevCommittedMargin, m_committedMargin, localPos, m_lastAbsolutePointerPos)
+        : m_committedMargin;
+    m_lastAbsolutePointerPos = QPointF(origin) + localPos;
+    m_hasLastAbsolutePointerPos = true;
+
     QRect const nextRect = computeResizedGeometry(
         m_resizeStartRect,
-        m_committedMargin,
+        origin,
         m_resizeEdges,
-        QPointF(localX, localY),
+        localPos,
         m_grabLocalPos,
         screenSize);
 
@@ -786,25 +861,35 @@ bool PipLayerBridge::updateResize(qreal localX, qreal localY)
         return true;
     }
 
+    bool const movedOrigin = (m_resizeEdges & (Qt::LeftEdge | Qt::TopEdge)) != 0
+        && (nextRect.x() != m_marginLeft || nextRect.y() != m_marginTop);
     applyLayerState(nextRect.topLeft(), nextRect.size(), true, true);
+    if (movedOrigin)
+        emit userPositionChanged();
     return true;
 }
 
 bool PipLayerBridge::endResize()
 {
     bool const moved = m_resizeMoved;
+    bool const originEdges = (m_resizeEdges & (Qt::LeftEdge | Qt::TopEdge)) != 0;
     if (m_hasQueuedTarget && m_queuedHasSize) {
         QPoint const finalMargin = m_queuedTargetMargin;
         QSize const finalSize = m_queuedTargetSize;
         m_hasQueuedTarget = false;
         m_queuedHasSize = false;
         cancelPendingSync();
+        bool const movedOrigin = originEdges && (finalMargin.x() != m_marginLeft || finalMargin.y() != m_marginTop);
         applyLayerState(finalMargin, finalSize, true, false);
+        if (movedOrigin)
+            emit userPositionChanged();
     } else {
         cancelPendingSync();
     }
-    m_committedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_prevCommittedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_committedMargin = m_prevCommittedMargin;
     m_inFlightMargin = m_committedMargin;
+    m_hasLastAbsolutePointerPos = false;
     m_resizeEdges = 0;
     m_resizeMoved = false;
     if (m_resizing) {
@@ -818,6 +903,15 @@ void PipLayerBridge::setForceLayerShellForTesting(bool forced, QSize const& fake
 {
     m_forceLayerShellForTesting = forced;
     m_fakeScreenSize = fakeScreenSize;
+    emit layerShellActiveChanged();
+    emit screenBoundsChanged();
+}
+
+void PipLayerBridge::setSimulateWaylandForTesting(bool simulated)
+{
+    if (m_simulateWaylandForTesting == simulated)
+        return;
+    m_simulateWaylandForTesting = simulated;
     emit layerShellActiveChanged();
 }
 

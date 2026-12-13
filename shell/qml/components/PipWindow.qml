@@ -4,7 +4,7 @@ import QtQuick.Shapes
 import Ravel.Shell
 
 // Frameless floating Picture-in-Picture window on Wayland (RAV-30).
-// Uses standard Wayland zwlr_layer_shell_v1 (LAYER_TOP, exclusive_zone=0, scope="ravel-pip")
+// Uses standard Wayland zwlr_layer_shell_v1 (LAYER_TOP, exclusive_zone=-1, scope="ravel-pip")
 // via PipLayerBridge whenever the compositor advertises it (Hyprland, Sway, Niri, River,
 // Wayfire, KDE Plasma) for exact (x, y) position memory and native cross-workspace pinning,
 // with automatic xdg_toplevel fallback on compositors without layer-shell (GNOME/Mutter) or
@@ -64,8 +64,8 @@ Window {
 
     minimumWidth: 280
     minimumHeight: 158
-    maximumWidth: Math.max(minimumWidth, Math.min(1600, (screen && screen.width > 0) ? Math.round(screen.width * 0.75) : 1600))
-    maximumHeight: Math.max(minimumHeight, Math.min(900, (screen && screen.height > 0) ? Math.round(screen.height * 0.75) : 900))
+    maximumWidth: pipLayerBridge.maxWidth
+    maximumHeight: pipLayerBridge.maxHeight
     width: 420
     height: 236
 
@@ -93,7 +93,7 @@ Window {
         var targetX = 0
         var targetY = 0
         if (pipLayerBridge.layerShellAvailable) {
-            if (geometryStore && geometryStore.userPositioned) {
+            if (geometryStore && geometryStore.hasLayerMargins) {
                 var clamped = pipLayerBridge.clampPosition(geometryStore.x, geometryStore.y, targetW, targetH)
                 targetX = clamped.x
                 targetY = clamped.y
@@ -110,7 +110,11 @@ Window {
         if (pipLayerBridge.configureForShow(targetX, targetY, targetW, targetH))
             return
 
-        if (geometryStore && geometryStore.userPositioned && (geometryStore.x !== 0 || geometryStore.y !== 0)) {
+        if (!pipLayerBridge.waylandPlatform
+                && geometryStore
+                && geometryStore.userPositioned
+                && geometryStore.positionSpace === "window-coords"
+                && (geometryStore.x !== 0 || geometryStore.y !== 0)) {
             pipWin.x = geometryStore.x
             pipWin.y = geometryStore.y
         } else if (mainWindow) {
@@ -132,16 +136,21 @@ Window {
                 pipLayerBridge.marginTop,
                 persistW,
                 persistH,
-                pipWin._userPositioned)
+                pipWin._userPositioned,
+                "layer-margins")
         } else {
             if (pipWin.width < minimumWidth || pipWin.height < minimumHeight)
                 return
+            // Never record x/y or userPositioned in xdg_toplevel mode on Wayland: QtWayland
+            // cannot observe compositor moves and may expose multi-monitor origins (e.g. y=1080).
+            var allowWindowCoords = !pipLayerBridge.waylandPlatform && pipWin._userInteracted
             geometryStore.recordGeometry(
-                pipWin.x,
-                pipWin.y,
+                allowWindowCoords ? pipWin.x : 0,
+                allowWindowCoords ? pipWin.y : 0,
                 pipWin.width,
                 pipWin.height,
-                pipWin._userInteracted)
+                allowWindowCoords,
+                allowWindowCoords ? "window-coords" : "")
         }
         if (saveImmediately && geometryStore.persistenceEnabled)
             geometryStore.saveNow()
@@ -181,7 +190,7 @@ Window {
         id: pipLayerBridge
         objectName: "pipLayerBridge"
         targetWindow: pipWin
-        onMarginsChanged: {
+        onUserPositionChanged: {
             if (pipWin.visible && pipWin._geometryInitialized && layerShellActive) {
                 pipWin._userPositioned = true
                 geometrySaveDebounce.restart()
@@ -252,7 +261,7 @@ Window {
     }
 
     onXChanged: {
-        if (visible && _geometryInitialized && !pipLayerBridge.layerShellActive) {
+        if (visible && _geometryInitialized && !pipLayerBridge.layerShellActive && !pipLayerBridge.waylandPlatform) {
             if (x !== 0 || y !== 0)
                 _userInteracted = true
             geometrySaveDebounce.restart()
@@ -260,7 +269,7 @@ Window {
     }
 
     onYChanged: {
-        if (visible && _geometryInitialized && !pipLayerBridge.layerShellActive) {
+        if (visible && _geometryInitialized && !pipLayerBridge.layerShellActive && !pipLayerBridge.waylandPlatform) {
             if (x !== 0 || y !== 0)
                 _userInteracted = true
             geometrySaveDebounce.restart()

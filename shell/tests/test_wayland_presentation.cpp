@@ -550,21 +550,46 @@ void test_hover_overlay_and_qml_policy()
 
     // 4b. RAV-30: PipLayerBridge pure capability, clamping, drag, 8-edge resize, and PipGeometryStore tests
     {
-        // Capability resolution truth table
-        check(Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, true, false),
-            "RAV-30 LayerShell: enables zwlr_layer_shell_v1 on Wayland when compiled, advertised, plugin present, and not disabled");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(false, true, false, true, true, false),
+        // Capability resolution truth table (plugin scan is advisory, not a hard block)
+        check(Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, false),
+            "RAV-30 LayerShell: enables zwlr_layer_shell_v1 on Wayland when compiled, advertised, and not disabled");
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(false, true, false, true, false),
             "RAV-30 LayerShell: falls back when LayerShellQt not compiled in");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, false, false, true, true, false),
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, false, false, true, false),
             "RAV-30 LayerShell: falls back off Wayland");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, true, true, true, false),
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, true, true, false),
             "RAV-30 LayerShell: falls back under offscreen");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, false, true, false),
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, false, false),
             "RAV-30 LayerShell: falls back on GNOME/Mutter (zwlr_layer_shell_v1 not advertised)");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, false, false),
-            "RAV-30 LayerShell: falls back when wayland-shell-integration plugin is missing");
-        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, true, true),
+        check(!Ravel::PipLayerBridge::resolveLayerShellEnabled(true, true, false, true, true),
             "RAV-30 LayerShell: falls back when RAVEL_DISABLE_PIP_LAYER_SHELL=1");
+
+        // ExclusiveZone = -1 full-output margin origin consistency (zero off-screen clipping on panel/Waybar setups)
+        {
+            QSize const outputSize(1920, 1080);
+            QSize const pipSize(420, 236);
+            QPoint const defPos = Ravel::PipLayerBridge::defaultPositionForScreen(pipSize, outputSize);
+            QPoint const maxPos = Ravel::PipLayerBridge::clampPositionForScreen(QPoint(5000, 5000), pipSize, outputSize);
+            check(Ravel::PipLayerBridge::kExclusiveZone == -1
+                    && defPos.x() + pipSize.width() == outputSize.width() - Ravel::PipLayerBridge::kDefaultCornerInset
+                    && defPos.y() + pipSize.height() == outputSize.height() - Ravel::PipLayerBridge::kDefaultCornerInset
+                    && maxPos.x() + pipSize.width() == outputSize.width() - Ravel::PipLayerBridge::kEdgeMargin
+                    && maxPos.y() + pipSize.height() == outputSize.height() - Ravel::PipLayerBridge::kEdgeMargin,
+                "RAV-30 LayerShell: ExclusiveZone=-1 aligns full-output margin origin and clamp math with zero panel clipping");
+        }
+
+        // High-Hz drag overshoot hardening: origin disambiguation between pre-commit and post-commit motion
+        {
+            QPoint const prevOrigin(200, 150);
+            QPoint const currOrigin(230, 175);
+            QPointF const lastAbs(310.0, 225.0);
+            // Event generated BEFORE compositor applied currOrigin (real pointer moved +2,+2 to 312,227 -> local 112,77)
+            QPoint const pickedPre = Ravel::PipLayerBridge::selectBestOriginForMotion(prevOrigin, currOrigin, QPointF(112.0, 77.0), lastAbs);
+            // Event generated AFTER compositor applied currOrigin (real pointer at 312,227 -> local 82,52)
+            QPoint const pickedPost = Ravel::PipLayerBridge::selectBestOriginForMotion(prevOrigin, currOrigin, QPointF(82.0, 52.0), lastAbs);
+            check(pickedPre == prevOrigin && pickedPost == currOrigin,
+                "RAV-30 LayerShell: selectBestOriginForMotion disambiguates pre-commit vs post-commit high-Hz motion cleanly");
+        }
 
         // Environment override toggle
         QByteArray const prevDisable = qgetenv("RAVEL_DISABLE_PIP_LAYER_SHELL");
@@ -667,8 +692,8 @@ void test_hover_overlay_and_qml_policy()
             // xdg_toplevel (0, 0) never sets userPositioned
             writer.recordGeometry(0, 0, 500, 282, true);
             bool const ignoredZeroCoords = !writer.userPositioned() && writer.width() == 500 && writer.height() == 282;
-            // layer-shell real coordinates save exact (x, y, w, h)
-            writer.recordGeometry(184, 112, 600, 338, true);
+            // layer-shell real coordinates save exact (x, y, w, h) tagged with "layer-margins"
+            writer.recordGeometry(184, 112, 600, 338, true, QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceLayerMargins));
             bool const saved = writer.saveNow();
             QFileInfo const fi(geomPath);
             QFile::Permissions const fp = fi.permissions();
@@ -682,9 +707,30 @@ void test_hover_overlay_and_qml_policy()
             bool const loaded = reader.load()
                 && reader.x() == 184 && reader.y() == 112
                 && reader.width() == 600 && reader.height() == 338
-                && reader.userPositioned();
+                && reader.userPositioned()
+                && reader.hasLayerMargins()
+                && reader.positionSpace() == QStringLiteral("layer-margins");
             check(ignoredZeroCoords && saved && permsStrict && loaded,
-                "RAV-30 LayerShell: PipGeometryStore rejects fake (0,0) coords and round-trips exact (x,y,w,h) with 0700/0600 perms");
+                "RAV-30 LayerShell: PipGeometryStore rejects fake (0,0) coords and round-trips exact (x,y,w,h) with layer-margins & 0700/0600 perms");
+
+            // Legacy v1 file from older xdg build (DP-1 monitor origin x=0, y=1080, userPositioned=true, 960x540):
+            // must preserve 960x540 size while leaving hasLayerMargins=false so layer-shell uses default bottom-right!
+            QString const legacyPath = tempDir.filePath(QStringLiteral("ravel/pip-legacy-v1.json"));
+            QFile legacyFile(legacyPath);
+            bool const wroteLegacy = legacyFile.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                && legacyFile.write("{\"version\":1,\"x\":0,\"y\":1080,\"userPositioned\":true,\"width\":960,\"height\":540}") > 0;
+            legacyFile.close();
+            Ravel::PipGeometryStore legacyReader;
+            legacyReader.setGeometryPathForTesting(legacyPath);
+            legacyReader.setPersistenceEnabled(true);
+            bool const legacyLoaded = wroteLegacy
+                && legacyReader.load()
+                && legacyReader.width() == 960
+                && legacyReader.height() == 540
+                && !legacyReader.hasLayerMargins()
+                && legacyReader.positionSpace().isEmpty();
+            check(legacyLoaded,
+                "RAV-30 LayerShell: loading legacy v1 pip-geometry.json preserves 960x540 while rejecting untagged x/y as layer-margins");
         }
     }
 
@@ -4018,9 +4064,75 @@ void test_hover_overlay_and_qml_policy()
                                                     check(envDisabledFallback,
                                                         "RAV-30 LayerShell QML: RAVEL_DISABLE_PIP_LAYER_SHELL=1 cleanly falls back to xdg_toplevel");
 
+                                                    // Must-Fix 1(c)(1): loading a legacy v1 file {x:0, y:1080, userPositioned:true, width:960, height:540}
+                                                    // keeps 960x540 and opens at clean default bottom-right (936, 516) in layer-shell mode!
+                                                    {
+                                                        mediaCtrl->exitPip(false);
+                                                        QCoreApplication::processEvents();
+                                                        QTemporaryDir legacyDir;
+                                                        QString const legacyFilePath = legacyDir.filePath(QStringLiteral("pip-geometry.json"));
+                                                        QFile lf(legacyFilePath);
+                                                        if (lf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                                                            lf.write("{\"version\":1,\"x\":0,\"y\":1080,\"userPositioned\":true,\"width\":960,\"height\":540}");
+                                                            lf.close();
+                                                        }
+                                                        pipGeomStore->setGeometryPathForTesting(legacyFilePath);
+                                                        pipGeomStore->load();
+                                                        pipLayerBridge->setForceLayerShellForTesting(true, QSize(1920, 1080));
+                                                        mediaCtrl->enterPip(vidTab);
+                                                        QCoreApplication::processEvents();
+                                                        bool const legacyOpenedClean = pipWin->isVisible()
+                                                            && pipLayerBridge->layerShellActive()
+                                                            && pipWin->width() == 960
+                                                            && pipWin->height() == 540
+                                                            && pipLayerBridge->marginLeft() == 936
+                                                            && pipLayerBridge->marginTop() == 516
+                                                            && !pipGeomStore->hasLayerMargins();
+                                                        // Also verify syncWindowSize re-clamp does NOT falsely mark userPositioned / layer-margins!
+                                                        pipLayerBridge->syncWindowSize(980, 550);
+                                                        QCoreApplication::processEvents();
+                                                        mediaCtrl->exitPip(false);
+                                                        QCoreApplication::processEvents();
+                                                        bool const syncDidNotSetUserPos = !pipGeomStore->hasLayerMargins()
+                                                            && pipGeomStore->width() == 980
+                                                            && pipGeomStore->height() == 550;
+                                                        pipGeomStore->setGeometryPathForTesting(QString());
+                                                        check(legacyOpenedClean && syncDidNotSetUserPos,
+                                                            "RAV-30 LayerShell QML: legacy v1 {x:0,y:1080,960x540} opens at default bottom-right (936,516) and syncWindowSize does not set userPositioned");
+                                                    }
+
+                                                    // Must-Fix 1(c)(2): pressing/resizing a handle in xdg-Wayland mode (even with non-zero monitor origin y=1080)
+                                                    // keeps userPositioned == false while persisting resized dimensions cleanly!
+                                                    {
+                                                        pipLayerBridge->setForceLayerShellForTesting(false);
+                                                        pipLayerBridge->setSimulateWaylandForTesting(true);
+                                                        pipGeomStore->resetToDefaults();
+                                                        mediaCtrl->enterPip(vidTab);
+                                                        QCoreApplication::processEvents();
+                                                        // Simulate QtWayland reporting DP-1 monitor origin (0, 1080)
+                                                        pipWin->setPosition(0, 1080);
+                                                        QCoreApplication::processEvents();
+                                                        // Press a resize handle & change size in xdg-Wayland fallback mode
+                                                        QPointF const brHandle(pipWin->width() - 4.0, pipWin->height() - 4.0);
+                                                        QMouseEvent hp(QEvent::MouseButtonPress, brHandle, pipWin->mapToGlobal(brHandle), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                                        QMouseEvent hr(QEvent::MouseButtonRelease, brHandle, pipWin->mapToGlobal(brHandle), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                                        QCoreApplication::sendEvent(pipWin, &hp);
+                                                        QCoreApplication::sendEvent(pipWin, &hr);
+                                                        pipWin->setWidth(520);
+                                                        pipWin->setHeight(293);
+                                                        QCoreApplication::processEvents();
+                                                        mediaCtrl->exitPip(false);
+                                                        QCoreApplication::processEvents();
+                                                        check(!pipLayerBridge->layerShellActive()
+                                                                && !pipGeomStore->userPositioned()
+                                                                && pipGeomStore->positionSpace().isEmpty()
+                                                                && pipGeomStore->width() == 520
+                                                                && pipGeomStore->height() == 293,
+                                                            "RAV-30 LayerShell QML: pressing/resizing a handle in xdg-Wayland mode keeps userPositioned=false");
+                                                        pipLayerBridge->setSimulateWaylandForTesting(false);
+                                                    }
+
                                                     // Clean up test override and restore default PiP state for remaining tests
-                                                    mediaCtrl->exitPip(false);
-                                                    QCoreApplication::processEvents();
                                                     pipLayerBridge->setForceLayerShellForTesting(false);
                                                     pipGeomStore->resetToDefaults();
                                                     mediaCtrl->enterPip(vidTab);

@@ -1335,7 +1335,7 @@ int main(int argc, char* argv[])
                     Ravel::PipGeometryStore writer;
                     writer.setGeometryPathForTesting(pipGeomPath);
                     writer.setPersistenceEnabled(true);
-                    writer.recordGeometry(480, 260, 500, 282, true);
+                    writer.recordGeometry(480, 260, 500, 282, true, QString::fromLatin1(Ravel::PipGeometryStore::kPositionSpaceLayerMargins));
                     bool const savedGeom = writer.saveNow();
                     QFileInfo const geomInfo(pipGeomPath);
                     QFile::Permissions const fPerms = geomInfo.permissions();
@@ -1349,7 +1349,8 @@ int main(int argc, char* argv[])
                     bool const loadedGeom = reader.load()
                         && reader.width() == 500 && reader.height() == 282
                         && reader.x() == 480 && reader.y() == 260
-                        && reader.userPositioned();
+                        && reader.userPositioned()
+                        && reader.hasLayerMargins();
                     if (!savedGeom || !permsOk || !loadedGeom) {
                         completed = true;
                         renderTimeout.stop();
@@ -1505,7 +1506,7 @@ int main(int argc, char* argv[])
                     bool const pipPosRestored = !expectedLayerShell
                         || (pipLayerBridge->marginLeft() == expectedPipX
                             && pipLayerBridge->marginTop() == expectedPipY
-                            && pipGeomStoreObj->userPositioned()
+                            && pipGeomStoreObj->hasLayerMargins()
                             && pipGeomStoreObj->x() == expectedPipX
                             && pipGeomStoreObj->y() == expectedPipY);
                     bool const xdgNoFakeCoords = expectedLayerShell
@@ -1551,11 +1552,10 @@ int main(int argc, char* argv[])
                                         QString const mname = mo.value(QStringLiteral("name")).toString();
                                         int const mx = mo.value(QStringLiteral("x")).toInt(0);
                                         int const my = mo.value(QStringLiteral("y")).toInt(0);
-                                        QJsonArray const reserved = mo.value(QStringLiteral("reserved")).toArray();
-                                        int const resLeft = reserved.size() >= 1 ? reserved.at(0).toInt(0) : 0;
-                                        int const resTop = reserved.size() >= 2 ? reserved.at(1).toInt(0) : 0;
+                                        // With ExclusiveZone = -1, AnchorTop|AnchorLeft margins are measured
+                                        // directly from the full monitor origin (mx, my) regardless of reserved bars.
                                         if (!mname.isEmpty())
-                                            monitorOrigins.insert(mname, QPoint(mx + resLeft, my + resTop));
+                                            monitorOrigins.insert(mname, QPoint(mx, my));
                                     }
                                 }
                                 qint64 const myPid = QCoreApplication::applicationPid();

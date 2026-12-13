@@ -21,9 +21,13 @@ class PipGeometryStore : public QObject {
     Q_PROPERTY(int x READ x NOTIFY geometryChanged)
     Q_PROPERTY(int y READ y NOTIFY geometryChanged)
     Q_PROPERTY(bool userPositioned READ userPositioned NOTIFY geometryChanged)
+    Q_PROPERTY(QString positionSpace READ positionSpace NOTIFY geometryChanged)
+    Q_PROPERTY(bool hasLayerMargins READ hasLayerMargins NOTIFY geometryChanged)
 
 public:
-    static constexpr int kSchemaVersion = 1;
+    static constexpr int kSchemaVersion = 2;
+    static constexpr char const* kPositionSpaceLayerMargins = "layer-margins";
+    static constexpr char const* kPositionSpaceWindowCoords = "window-coords";
     static constexpr int kDefaultWidth = 420;
     static constexpr int kDefaultHeight = 236;
     static constexpr int kMinWidth = 280;
@@ -46,12 +50,20 @@ public:
     int x() const { return m_x; }
     int y() const { return m_y; }
     bool userPositioned() const { return m_userPositioned; }
+    QString positionSpace() const { return m_positionSpace; }
+    bool hasLayerMargins() const { return m_userPositioned && m_positionSpace == QLatin1String(kPositionSpaceLayerMargins); }
 
     Q_INVOKABLE QString geometryPath() const;
     Q_INVOKABLE void setGeometryPathForTesting(QString const& path);
     Q_INVOKABLE bool load();
     Q_INVOKABLE bool saveNow();
-    Q_INVOKABLE void recordGeometry(int x, int y, int width, int height, bool markUserPositioned);
+    Q_INVOKABLE void recordGeometry(
+        int x,
+        int y,
+        int width,
+        int height,
+        bool markUserPositioned,
+        QString const& positionSpace = QString());
     Q_INVOKABLE void resetToDefaults();
 
 signals:
@@ -66,6 +78,7 @@ private:
     int m_x { 0 };
     int m_y { 0 };
     bool m_userPositioned { false };
+    QString m_positionSpace;
     bool m_dirty { false };
     QTimer m_saveTimer;
 };
