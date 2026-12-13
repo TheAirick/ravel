@@ -2,16 +2,22 @@
 
 #include "config/RavelConfig.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QJSEngine>
+#include <QMetaObject>
+#include <QPointer>
 #include <QProcess>
 #include <QStandardPaths>
+#include <QThreadPool>
 #include <QUrl>
 
 namespace Ravel {
 
 namespace {
+
+constexpr qint64 kDiscoveryCacheTtlMs = 60'000;
 
 bool has_control_chars(QString const& value)
 {
@@ -23,46 +29,14 @@ bool has_control_chars(QString const& value)
     return false;
 }
 
-bool is_ravel_basename(QString const& fileName)
-{
-    QString const lower = fileName.trimmed().toLower();
-    return lower == QStringLiteral("ravel")
-        || lower == QStringLiteral("ravel-shell")
-        || lower == QStringLiteral("raveld")
-        || lower.startsWith(QStringLiteral("ravel-shell."))
-        || lower == QStringLiteral("xdg-open");
-}
-
-QString find_executable_in_paths(QString const& name, QStringList const& searchPathsOverride, bool hasOverride)
-{
-    if (name.isEmpty() || has_control_chars(name))
-        return {};
-
-    if (name.contains(QLatin1Char('/'))) {
-        QFileInfo const info(name);
-        if (!info.exists() || !info.isFile() || !info.isExecutable())
-            return {};
-        if (FallbackLauncher::isSelfExecutable(info.absoluteFilePath()))
-            return {};
-        return info.absoluteFilePath();
-    }
-
-    if (is_ravel_basename(name))
-        return {};
-
-    QString const found = hasOverride
-        ? QStandardPaths::findExecutable(name, searchPathsOverride)
-        : QStandardPaths::findExecutable(name);
-    if (found.isEmpty() || FallbackLauncher::isSelfExecutable(found))
-        return {};
-    return found;
-}
-
 }
 
 FallbackLauncher::FallbackLauncher(QObject* parent)
     : QObject(parent)
 {
+    m_idleDiscoveryTimer.setSingleShot(true);
+    m_idleDiscoveryTimer.setInterval(1500);
+    connect(&m_idleDiscoveryTimer, &QTimer::timeout, this, &FallbackLauncher::ensureDiscovered);
 }
 
 FallbackLauncher* FallbackLauncher::instance()
@@ -141,64 +115,34 @@ bool FallbackLauncher::domainMatchesPattern(QString const& host, QString const& 
 
 bool FallbackLauncher::isSelfExecutable(QString const& programPath)
 {
-    QFileInfo const info(programPath);
-    if (is_ravel_basename(info.fileName()))
-        return true;
-    QString const canonical = info.canonicalFilePath();
-    if (!canonical.isEmpty() && is_ravel_basename(QFileInfo(canonical).fileName()))
-        return true;
-    return false;
+    QString const selfExe = QCoreApplication::instance() ? QCoreApplication::applicationFilePath() : QString();
+    return BrowserDiscovery::isSelfOrDispatcherProgram(programPath, selfExe);
 }
 
 QString FallbackLauncher::resolveBrowserProgram(
     QString const& configuredBrowser,
     QStringList const& searchPathsOverride)
 {
-    bool const hasOverride = !searchPathsOverride.isEmpty();
-    QString const configured = configuredBrowser.trimmed();
-    if (configured.isEmpty() || configured == QStringLiteral("auto")) {
-        static const QStringList kAutoOrder = {
-            QStringLiteral("firefox"),
-            QStringLiteral("zen-browser"),
-            QStringLiteral("brave"),
-            QStringLiteral("chromium"),
-            QStringLiteral("google-chrome-stable"),
-            QStringLiteral("google-chrome"),
-            QStringLiteral("vivaldi"),
-            QStringLiteral("librewolf"),
-            QStringLiteral("epiphany"),
-        };
-        for (QString const& candidate : kAutoOrder) {
-            QString const resolved = find_executable_in_paths(candidate, searchPathsOverride, hasOverride);
-            if (!resolved.isEmpty())
-                return resolved;
-        }
-        return {};
+    DiscoveryEnv env;
+    if (!searchPathsOverride.isEmpty()) {
+        env.pathDirs = searchPathsOverride;
+        if (QCoreApplication::instance())
+            env.selfExecutable = QCoreApplication::applicationFilePath();
+    } else {
+        env = BrowserDiscovery::systemDiscoveryEnv();
     }
 
-    return find_executable_in_paths(configured, searchPathsOverride, hasOverride);
+    auto const spec = BrowserDiscovery::resolveLaunch(
+        configuredBrowser,
+        QStringLiteral("https://example.com"),
+        {},
+        env);
+    return spec.has_value() ? spec->program : QString();
 }
 
 QString FallbackLauncher::displayNameForProgram(QString const& programPath)
 {
-    QString const base = QFileInfo(programPath).fileName().toLower();
-    if (base == QStringLiteral("firefox") || base.startsWith(QStringLiteral("firefox-")))
-        return QStringLiteral("Firefox");
-    if (base == QStringLiteral("zen-browser") || base == QStringLiteral("zen"))
-        return QStringLiteral("Zen Browser");
-    if (base == QStringLiteral("brave") || base == QStringLiteral("brave-browser"))
-        return QStringLiteral("Brave");
-    if (base == QStringLiteral("chromium") || base == QStringLiteral("chromium-browser"))
-        return QStringLiteral("Chromium");
-    if (base == QStringLiteral("google-chrome-stable") || base == QStringLiteral("google-chrome"))
-        return QStringLiteral("Google Chrome");
-    if (base == QStringLiteral("vivaldi") || base == QStringLiteral("vivaldi-stable"))
-        return QStringLiteral("Vivaldi");
-    if (base == QStringLiteral("librewolf"))
-        return QStringLiteral("LibreWolf");
-    if (base == QStringLiteral("epiphany"))
-        return QStringLiteral("GNOME Web");
-    return QFileInfo(programPath).fileName();
+    return BrowserDiscovery::displayNameForProgram(programPath);
 }
 
 QString FallbackLauncher::candidateHttpUrlFromInput(QString const& rawInput)
@@ -232,6 +176,109 @@ QString FallbackLauncher::candidateHttpUrlFromInput(QString const& rawInput)
     return {};
 }
 
+DiscoveryEnv FallbackLauncher::effectiveDiscoveryEnv() const
+{
+    if (m_discoveryEnvOverride.has_value())
+        return *m_discoveryEnvOverride;
+    return BrowserDiscovery::systemDiscoveryEnv();
+}
+
+QVariantList FallbackLauncher::availableBrowsers() const
+{
+    QVariantList out;
+    out.reserve(m_cachedBrowsers.size());
+    for (auto const& c : m_cachedBrowsers) {
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), c.id);
+        row.insert(QStringLiteral("name"), c.name);
+        row.insert(QStringLiteral("configValue"), c.configValue);
+        row.insert(QStringLiteral("detail"), c.detail);
+        row.insert(QStringLiteral("isSystemDefault"), c.isSystemDefault);
+        row.insert(QStringLiteral("autoEligible"), c.autoEligible);
+        out.append(row);
+    }
+    return out;
+}
+
+QString FallbackLauncher::autoBrowserName() const
+{
+    auto const chosen = BrowserDiscovery::resolveAuto(m_cachedBrowsers);
+    return chosen.has_value() ? chosen->name : QString();
+}
+
+void FallbackLauncher::scheduleIdleDiscovery()
+{
+    if (!m_hasCompletedDiscovery && !m_discovering)
+        m_idleDiscoveryTimer.start();
+}
+
+void FallbackLauncher::ensureDiscovered()
+{
+    if (m_discovering)
+        return;
+    if (!m_hasCompletedDiscovery || !m_lastDiscoveryElapsed.isValid()
+        || m_lastDiscoveryElapsed.elapsed() >= kDiscoveryCacheTtlMs) {
+        refreshBrowsers();
+    }
+}
+
+void FallbackLauncher::refreshBrowsers()
+{
+    m_idleDiscoveryTimer.stop();
+    quint64 const gen = ++m_discoveryGeneration;
+    if (!m_discovering) {
+        m_discovering = true;
+        emit discoveringChanged();
+    }
+
+    DiscoveryEnv const env = effectiveDiscoveryEnv();
+    auto const threadHook = m_discoveryThreadHook;
+    QPointer<FallbackLauncher> self(this);
+
+    QThreadPool::globalInstance()->start([self, gen, env, threadHook]() {
+        if (threadHook)
+            threadHook();
+        QVector<BrowserCandidate> found = BrowserDiscovery::discoverBrowsers(env);
+        if (!self)
+            return;
+        QMetaObject::invokeMethod(
+            self,
+            [self, gen, found = std::move(found)]() mutable {
+                if (!self || gen != self->m_discoveryGeneration)
+                    return;
+                self->m_cachedBrowsers = std::move(found);
+                self->m_hasCompletedDiscovery = true;
+                self->m_lastDiscoveryElapsed.restart();
+                bool const wasDiscovering = self->m_discovering;
+                self->m_discovering = false;
+                if (wasDiscovering)
+                    emit self->discoveringChanged();
+                emit self->availableBrowsersChanged();
+            },
+            Qt::QueuedConnection);
+    }, /*priority=*/-1);
+}
+
+QVariantMap FallbackLauncher::describeBrowserValue(QString const& value)
+{
+    QVariantMap out;
+    auto const spec = BrowserDiscovery::resolveLaunch(
+        value,
+        QStringLiteral("https://example.com"),
+        m_cachedBrowsers,
+        effectiveDiscoveryEnv());
+    if (!spec.has_value()) {
+        out.insert(QStringLiteral("found"), false);
+        out.insert(QStringLiteral("name"), QString());
+        out.insert(QStringLiteral("commandPreview"), QString());
+        return out;
+    }
+    out.insert(QStringLiteral("found"), true);
+    out.insert(QStringLiteral("name"), spec->displayName);
+    out.insert(QStringLiteral("commandPreview"), spec->commandPreview);
+    return out;
+}
+
 bool FallbackLauncher::matchesConfiguredDomain(QString const& rawUrl) const
 {
     QString const host = extractHttpHost(rawUrl);
@@ -256,12 +303,12 @@ QString FallbackLauncher::resolvedBrowserName() const
 {
     auto const* cfg = RavelConfig::instance();
     QString const configured = cfg ? cfg->fallbackBrowser() : QStringLiteral("auto");
-    QString const program = m_hasSearchPathOverride
-        ? resolveBrowserProgram(configured, m_searchPathOverride)
-        : resolveBrowserProgram(configured);
-    if (program.isEmpty())
-        return {};
-    return displayNameForProgram(program);
+    auto const spec = BrowserDiscovery::resolveLaunch(
+        configured,
+        QStringLiteral("https://example.com"),
+        m_cachedBrowsers,
+        effectiveDiscoveryEnv());
+    return spec.has_value() ? spec->displayName : QString();
 }
 
 bool FallbackLauncher::openInFallback(QString const& rawUrl)
@@ -336,38 +383,70 @@ bool FallbackLauncher::launchInternal(
 
     auto const* cfg = RavelConfig::instance();
     QString const configured = cfg ? cfg->fallbackBrowser() : QStringLiteral("auto");
-    QString const program = m_hasSearchPathOverride
-        ? resolveBrowserProgram(configured, m_searchPathOverride)
-        : resolveBrowserProgram(configured);
-    if (program.isEmpty()) {
-        emit fallbackFailed(QStringLiteral("No fallback browser found. Set [fallback] browser in config.toml."));
+    auto const spec = BrowserDiscovery::resolveLaunch(
+        configured,
+        normalized,
+        m_cachedBrowsers,
+        effectiveDiscoveryEnv());
+    if (!spec.has_value()) {
+        emit fallbackFailed(QStringLiteral("No fallback browser found. Choose one in Settings."));
         return false;
     }
 
-    bool const started = QProcess::startDetached(program, QStringList { normalized });
+    bool const started = QProcess::startDetached(spec->program, spec->args);
     if (!started) {
         emit fallbackFailed(
-            QStringLiteral("Failed to launch %1.").arg(displayNameForProgram(program)));
+            QStringLiteral("Failed to launch %1.").arg(spec->displayName));
         return false;
     }
 
     QString const host = extractHttpHost(normalized);
-    QString const display = displayNameForProgram(program);
-    emit fallbackLaunched(host, display, normalized, wasAutoRedirect, fromNewTab, sourceTabId, activateNewTab);
+    emit fallbackLaunched(host, spec->displayName, normalized, wasAutoRedirect, fromNewTab, sourceTabId, activateNewTab);
     return true;
+}
+
+void FallbackLauncher::setDiscoveryEnvForTesting(DiscoveryEnv const& env)
+{
+    ++m_discoveryGeneration;
+    m_idleDiscoveryTimer.stop();
+    m_discoveryEnvOverride = env;
+    m_cachedBrowsers.clear();
+    m_hasCompletedDiscovery = false;
+    if (m_discovering) {
+        m_discovering = false;
+        emit discoveringChanged();
+    }
+    emit availableBrowsersChanged();
 }
 
 void FallbackLauncher::setSearchPathsForTesting(QStringList const& dirs)
 {
-    m_hasSearchPathOverride = true;
-    m_searchPathOverride = dirs;
+    DiscoveryEnv env;
+    env.pathDirs = dirs;
+    if (QCoreApplication::instance())
+        env.selfExecutable = QCoreApplication::applicationFilePath();
+    setDiscoveryEnvForTesting(env);
+}
+
+void FallbackLauncher::setDiscoveryThreadHookForTesting(std::function<void()> hook)
+{
+    m_discoveryThreadHook = std::move(hook);
 }
 
 void FallbackLauncher::clearTestingOverrides()
 {
-    m_hasSearchPathOverride = false;
-    m_searchPathOverride.clear();
+    ++m_discoveryGeneration;
+    m_idleDiscoveryTimer.stop();
+    m_discoveryEnvOverride.reset();
+    m_discoveryThreadHook = nullptr;
+    m_cachedBrowsers.clear();
+    m_hasCompletedDiscovery = false;
+    if (m_discovering) {
+        m_discovering = false;
+        emit discoveringChanged();
+    }
     m_bypassUrlOnce.clear();
+    emit availableBrowsersChanged();
 }
 
 }
