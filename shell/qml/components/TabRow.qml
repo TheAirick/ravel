@@ -31,8 +31,10 @@ Item {
     // Auto-archive final-hour warning roles (§4.4)
     property real archiveSoonFraction: 0.0
     property int archiveMinutesRemaining: -1
-    // Drag-and-drop visual states (§3.6)
+    // Drag-and-drop visual states (§3.6 & RAV-29)
     property bool dropTargetActive: false
+    property bool splitDropTargetActive: false
+    property bool splitDropInsertLeft: false
     property bool isBeingDragged: false
 
     signal activateRequested(int tabId)
@@ -93,6 +95,11 @@ Item {
             rowDropPopAnim.restart()
     }
 
+    onSplitDropTargetActiveChanged: {
+        if (splitDropTargetActive && Motion.scale > 0.0)
+            rowDropPopAnim.restart()
+    }
+
     SequentialAnimation {
         id: rowDropPopAnim
         ScaleAnimator {
@@ -123,7 +130,7 @@ Item {
 
     // Outer 2px accent drop ring during 220ms stack dwell (§3.6)
     Rectangle {
-        visible: tabRow.dropTargetActive
+        visible: tabRow.dropTargetActive && !tabRow.splitDropTargetActive
         x: -2
         y: -2
         width: parent.width + 4
@@ -132,6 +139,58 @@ Item {
         color: Theme.withA(Theme.workspaceAccent, 0.14)
         border.width: 2
         border.color: Theme.workspaceAccent
+    }
+
+    // Crisp 1.5px rounded outline + sliding left/right split drop slot preview during drag-to-split dwell (RAV-29)
+    Item {
+        objectName: "tabRowSplitDropOutline"
+        visible: tabRow.splitDropTargetActive
+        anchors.fill: parent
+        z: 8
+
+        Rectangle {
+            x: -1
+            y: -1
+            width: parent.width + 2
+            height: parent.height + 2
+            radius: Theme.radiusRow + 1
+            color: Theme.withA(Theme.workspaceAccent, 0.10)
+            border.width: 1.5
+            border.color: Theme.withA(Theme.workspaceAccent, 0.85)
+        }
+
+        // Smoothly sliding incoming pane slot (left half vs right half, Ardia split_preview feel)
+        Rectangle {
+            readonly property real slotW: Math.max(20, (parent.width - 9) * 0.5)
+            x: tabRow.splitDropInsertLeft ? 3 : (3 + slotW + 3)
+            y: 3
+            width: slotW
+            height: Math.max(12, parent.height - 6)
+            radius: Math.max(4, Theme.radiusRow - 2)
+            color: Theme.withA(Theme.workspaceAccent, 0.22)
+            border.width: 1
+            border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+
+            Behavior on x {
+                enabled: tabRow.splitDropTargetActive && Motion.scale > 0.0
+                NumberAnimation {
+                    duration: Motion.quick
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+        }
+
+        Text {
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+            text: "\u25EB"
+            color: Theme.withA(Theme.workspaceAccent, 0.92)
+            font.family: Theme.fontFamily
+            font.pixelSize: 13
+            font.weight: Theme.fontWeightSemiBold
+        }
     }
 
     // Subtle bottom shadow for elevated active pill (zero MultiEffect, §2.7 & §5.3)

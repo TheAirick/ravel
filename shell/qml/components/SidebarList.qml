@@ -13,10 +13,15 @@ Item {
     property string lastFocusedGroupId: ""
     property int draggingTabId: -1
     property string draggingStackId: ""
+    property string draggingSplitGroupId: ""
     property string dropTargetRowKey: ""
+    property string splitDropTargetRowKey: ""
+    property bool splitDropInsertLeft: false
 
     readonly property bool hasOpenOverlay: tabContextMenu.visible
         || tabContextMenu.hasOpenSubmenu
+        || splitContextMenu.visible
+        || splitContextMenu.hasOpenSubmenu
         || groupContextMenu.visible
         || groupContextMenu.hasOpenSubmenu
         || todayMenu.visible
@@ -32,6 +37,7 @@ Item {
     signal openStackPopoverRequested(string stackId, string stackName, Item anchorItem)
     signal openArchiveDrawerRequested()
     signal rowDragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
+    signal splitRowDragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
     signal rowDragMoved(real globalX, real globalY)
     signal rowDragEnded(real globalX, real globalY)
 
@@ -64,10 +70,10 @@ Item {
             renamingGroupId = ""
     }
 
-    // Hit-test a point in sidebarList local coordinates for drag-and-drop (§3.6).
+    // Hit-test a point in sidebarList local coordinates for drag-and-drop (§3.6 & RAV-29).
     function hitTestLocal(localX, localY) {
         if (localX < 0 || localY < 0 || localX > width || localY > height)
-            return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", isPinned: false, isExpanded: true, isStack: false, stackId: "", zone: "none", aboveDivider: false }
+            return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", isPinned: false, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, zone: "none", aboveDivider: false }
 
         var contentY = localY + listView.contentY
         var idx = listView.indexAt(Math.max(4, Math.min(localX, listView.width - 4)), contentY)
@@ -83,7 +89,7 @@ Item {
         if (idx < 0) {
             var dividerItem = dividerIdx >= 0 ? listView.itemAtIndex(dividerIdx) : null
             var aboveDiv = dividerItem ? (contentY < dividerItem.y) : false
-            return { kind: "empty", index: -1, rowKey: "", tabId: -1, groupId: "", isPinned: aboveDiv, isExpanded: true, isStack: false, stackId: "", zone: "none", aboveDivider: aboveDiv }
+            return { kind: "empty", index: -1, rowKey: "", tabId: -1, groupId: "", isPinned: aboveDiv, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, zone: "none", aboveDivider: aboveDiv }
         }
 
         var modelIdx = listModel.index(idx, 0)
@@ -95,8 +101,12 @@ Item {
         var expanded = Boolean(listModel.data(modelIdx, SidebarListModel.IsExpandedRole))
         var stacked = Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
         var sid = String(listModel.data(modelIdx, SidebarListModel.StackIdRole) || "")
+        var sgId = String(listModel.data(modelIdx, SidebarListModel.SplitGroupIdRole) || "")
+        var sPanes = listModel.data(modelIdx, SidebarListModel.SplitPanesRole)
+        var sPaneCount = (sPanes && sPanes.length !== undefined) ? Number(sPanes.length) : 0
 
         var zone = "center"
+        var relX = 0.5
         var item = listView.itemAtIndex(idx)
         if (item && item.height > 1) {
             var relY = (contentY - item.y) / item.height
@@ -105,6 +115,8 @@ Item {
             else if (relY > 0.70)
                 zone = "bottom"
         }
+        if (item && item.width > 1)
+            relX = Math.max(0.0, Math.min(1.0, (localX - item.x) / item.width))
 
         return {
             kind: kind,
@@ -116,6 +128,9 @@ Item {
             isExpanded: expanded,
             isStack: stacked,
             stackId: sid,
+            splitGroupId: sgId,
+            splitPaneCount: sPaneCount,
+            relX: relX,
             zone: zone,
             aboveDivider: dividerIdx >= 0 ? (idx < dividerIdx) : pinned
         }
@@ -170,6 +185,8 @@ Item {
         }
 
         var items = []
+        items.push({ id: "split-new", label: qsTr("Split View with new tab"), shortcut: "Ctrl+Alt+S" })
+        items.push({ separator: true })
         items.push({ id: "essential", label: qsTr("Add to Essentials") })
         items.push({ id: "pin", label: isPinned ? qsTr("Unpin tab") : qsTr("Pin tab") })
         items.push({ id: "new-group", label: qsTr("Add to new group"), shortcut: "Ctrl+G" })
@@ -209,6 +226,38 @@ Item {
         tabContextMenu.targetAnchor = anchorItem
         tabContextMenu.menuItems = items
         tabContextMenu.openAt(anchorItem, localX, localY)
+    }
+
+    function openSplitContextMenu(splitGroupId, paneTabId, paneIndex, localX, localY, anchorItem) {
+        if (!sidebarList.tabManager || splitGroupId.length === 0)
+            return
+
+        var rowIdx = listModel.rowIndexForSplitGroup(splitGroupId)
+        var paneCount = 2
+        if (rowIdx >= 0) {
+            var modelIdx = listModel.index(rowIdx, 0)
+            var panes = listModel.data(modelIdx, SidebarListModel.SplitPanesRole)
+            if (panes && panes.length !== undefined)
+                paneCount = Number(panes.length)
+        }
+
+        var items = []
+        if (paneCount < 3)
+            items.push({ id: "split-new", label: qsTr("Split with new tab"), shortcut: "Ctrl+Alt+S" })
+        items.push({ id: "swap-panes", label: qsTr("Swap panes") })
+        items.push({ id: "reset-ratios", label: qsTr("Reset pane widths") })
+        items.push({ separator: true })
+        items.push({ id: "unsplit-pane", label: qsTr("Unsplit this tab") })
+        items.push({ id: "close-pane", label: qsTr("Close this pane") })
+        items.push({ separator: true })
+        items.push({ id: "close-split", label: qsTr("Close all split panes"), destructive: true })
+
+        splitContextMenu.targetSplitGroupId = splitGroupId
+        splitContextMenu.targetPaneTabId = paneTabId
+        splitContextMenu.targetPaneIndex = paneIndex
+        splitContextMenu.targetPaneCount = paneCount
+        splitContextMenu.menuItems = items
+        splitContextMenu.openAt(anchorItem, localX, localY)
     }
 
     function openGroupContextMenu(groupId, localX, localY, anchorItem) {
@@ -407,6 +456,8 @@ Item {
                     width: listView.width
                     tabManager: sidebarList.tabManager
                     dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey
+                    splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
+                    splitDropInsertLeft: sidebarList.splitDropInsertLeft
                     isBeingDragged: isStack
                         ? (sidebarList.draggingStackId.length > 0 && sidebarList.draggingStackId === stackId)
                         : (sidebarList.draggingTabId >= 0 && sidebarList.draggingTabId === tabId)
@@ -436,6 +487,49 @@ Item {
                     }
                     onDragStarted: function(id, pinned, stacked, sid, ttl, fav, gx, gy) {
                         sidebarList.rowDragStarted(id, pinned, stacked, sid, ttl, fav, gx, gy)
+                    }
+                    onDragMoved: function(gx, gy) {
+                        sidebarList.rowDragMoved(gx, gy)
+                    }
+                    onDragEnded: function(gx, gy) {
+                        sidebarList.rowDragEnded(gx, gy)
+                    }
+                }
+            }
+
+            DelegateChoice {
+                roleValue: "split"
+                SplitTabRow {
+                    id: splitDelegate
+                    objectName: "splitTabRow_" + splitGroupId
+                    required property string rowKey
+                    required splitGroupId
+                    required splitPanes
+                    required depth
+                    required isActive
+                    required isPinned
+                    required isPeek
+                    required groupId
+
+                    width: listView.width
+                    tabManager: sidebarList.tabManager
+                    splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
+                    isBeingDragged: sidebarList.draggingSplitGroupId.length > 0 && sidebarList.draggingSplitGroupId === splitGroupId
+
+                    onActivatePaneRequested: function(id) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.activateTab(id)
+                        sidebarList.focusWebViewRequested()
+                    }
+                    onClosePaneRequested: function(id) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.closeTab(id)
+                    }
+                    onContextMenuRequested: function(sgId, paneId, paneIdx, lx, ly, anchor) {
+                        sidebarList.openSplitContextMenu(sgId, paneId, paneIdx, lx, ly, anchor)
+                    }
+                    onDragStarted: function(sgId, leadId, pinned, ttl, fav, gx, gy) {
+                        sidebarList.splitRowDragStarted(sgId, leadId, pinned, ttl, fav, gx, gy)
                     }
                     onDragMoved: function(gx, gy) {
                         sidebarList.rowDragMoved(gx, gy)
@@ -603,7 +697,9 @@ Item {
             }
             if (targetTabId < 0)
                 return
-            if (actionId === "essential") {
+            if (actionId === "split-new") {
+                sidebarList.tabManager.createSplitWithNewTab(targetTabId)
+            } else if (actionId === "essential") {
                 sidebarList.tabManager.setTabEssential(targetTabId, true)
             } else if (actionId === "pin") {
                 sidebarList.tabManager.setTabPinned(targetTabId, !targetPinned)
@@ -621,6 +717,37 @@ Item {
                 sidebarList.tabManager.toggleTabMuted(targetTabId)
             } else if (actionId === "close") {
                 sidebarList.tabManager.closeTab(targetTabId)
+            }
+        }
+    }
+
+    // Shared in-window PopoverCard for SplitTabRow right-click context menus (RAV-29)
+    PopoverCard {
+        id: splitContextMenu
+        objectName: "splitContextMenu"
+        property string targetSplitGroupId: ""
+        property int targetPaneTabId: -1
+        property int targetPaneIndex: 0
+        property int targetPaneCount: 2
+
+        onMenuItemTriggered: function(actionId) {
+            if (!sidebarList.tabManager || targetSplitGroupId.length === 0)
+                return
+            if (actionId === "split-new" && targetPaneTabId >= 0) {
+                sidebarList.tabManager.createSplitWithNewTab(targetPaneTabId)
+            } else if (actionId === "swap-panes") {
+                var n = Math.max(2, targetPaneCount)
+                var a = Math.max(0, Math.min(n - 1, targetPaneIndex))
+                var b = (a + 1) % n
+                sidebarList.tabManager.swapSplitPanes(targetSplitGroupId, a, b)
+            } else if (actionId === "reset-ratios") {
+                sidebarList.tabManager.resetSplitPaneRatios(targetSplitGroupId)
+            } else if (actionId === "unsplit-pane" && targetPaneTabId >= 0) {
+                sidebarList.tabManager.unsplitTab(targetPaneTabId)
+            } else if (actionId === "close-pane" && targetPaneTabId >= 0) {
+                sidebarList.tabManager.closeTab(targetPaneTabId)
+            } else if (actionId === "close-split") {
+                sidebarList.tabManager.closeSplitGroup(targetSplitGroupId)
             }
         }
     }

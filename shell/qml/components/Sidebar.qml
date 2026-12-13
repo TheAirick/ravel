@@ -88,19 +88,22 @@ Item {
         property int sourceSlotIndex: -1
         property int tabId: -1
         property string stackId: ""
+        property string splitGroupId: ""
         property bool isPinned: false
         property bool isStack: false
+        property bool isSplit: false
         property string title: ""
         property string faviconSource: ""
         property real lastGlobalX: 0
         property real lastGlobalY: 0
 
         // Pending 220ms dwell target
-        property string dwellKind: "" // "" | "essentialStack" | "pinnedStack" | "folder"
+        property string dwellKind: "" // "" | "essentialStack" | "pinnedStack" | "splitTab" | "folder"
         property int dwellTargetTabId: -1
         property int dwellTargetSlotIndex: -1
         property string dwellTargetGroupId: ""
         property string dwellTargetRowKey: ""
+        property bool dwellInsertLeft: false
         property bool dwellReady: false
         property int essentialReorderSlot: -1
         property string essentialReorderZone: ""
@@ -111,8 +114,10 @@ Item {
             sourceSlotIndex = -1
             tabId = -1
             stackId = ""
+            splitGroupId = ""
             isPinned = false
             isStack = false
+            isSplit = false
             title = ""
             faviconSource = ""
             essentialReorderSlot = -1
@@ -126,6 +131,7 @@ Item {
             dwellTargetSlotIndex = -1
             dwellTargetGroupId = ""
             dwellTargetRowKey = ""
+            dwellInsertLeft = false
             dwellReady = false
             essentialReorderSlot = -1
             essentialReorderZone = ""
@@ -136,7 +142,7 @@ Item {
 
     Timer {
         id: stackDwellTimer
-        interval: 220
+        interval: Motion.dwellDelay
         repeat: false
         onTriggered: {
             if (dragState.active && dragState.dwellKind.length > 0)
@@ -181,6 +187,22 @@ Item {
         updateDragPosition(gx, gy)
     }
 
+    function beginSplitDrag(splitGroupId, leadTabId, isPinned, title, fav, gx, gy) {
+        dragState.reset()
+        dragState.active = true
+        dragState.sourceKind = "row"
+        dragState.sourceSlotIndex = -1
+        dragState.tabId = leadTabId
+        dragState.isPinned = isPinned
+        dragState.isStack = false
+        dragState.stackId = ""
+        dragState.isSplit = true
+        dragState.splitGroupId = splitGroupId ? String(splitGroupId) : ""
+        dragState.title = title
+        dragState.faviconSource = fav
+        updateDragPosition(gx, gy)
+    }
+
     function updateDragPosition(gx, gy) {
         if (!dragState.active)
             return
@@ -198,7 +220,7 @@ Item {
             if (eHit.inGrid) {
                 var canTargetEssential = (dragState.sourceKind === "essential")
                     || (dragState.sourceKind === "popoverUnstack")
-                    || (dragState.sourceKind === "row" && !dragState.isStack && dragState.tabId >= 0)
+                    || (dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit && dragState.tabId >= 0)
                 if (eHit.slotIndex >= 0 && canTargetEssential) {
                     var sameEssential = (dragState.sourceKind === "essential" && eHit.slotIndex === dragState.sourceSlotIndex)
                         || (dragState.sourceKind === "popoverUnstack" && eHit.stackId.length > 0 && eHit.stackId === dragState.stackId)
@@ -244,6 +266,7 @@ Item {
 
         if (lHit.kind === "tab" && lHit.isPinned && lHit.zone === "center"
             && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
+            && !dragState.isSplit
             && (dragState.isPinned || dragState.sourceKind === "popoverUnstack")) {
             if (dragState.dwellKind !== "pinnedStack" || dragState.dwellTargetTabId !== lHit.tabId) {
                 dragState.clearDwell()
@@ -253,6 +276,31 @@ Item {
                 stackDwellTimer.restart()
             }
             return
+        }
+
+        // Drag-to-Split target (RAV-29): center 40% band of another standalone Today/Pinned tab
+        // (excluding Pinned-onto-Pinned which stays a Stack) or a 2-pane SplitTabRow!
+        var canDragIntoSplit = dragState.sourceKind === "row"
+            && !dragState.isStack && !dragState.isSplit && dragState.tabId >= 0
+        if (canDragIntoSplit && lHit.zone === "center") {
+            var validStandaloneTarget = lHit.kind === "tab" && !lHit.isStack
+                && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
+                && (!lHit.isPinned || !dragState.isPinned)
+            var validSplitRowTarget = lHit.kind === "split"
+                && lHit.splitGroupId.length > 0 && lHit.splitPaneCount < 3
+                && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
+            if (validStandaloneTarget || validSplitRowTarget) {
+                dragState.dwellInsertLeft = (lHit.relX < 0.5)
+                if (dragState.dwellKind !== "splitTab" || dragState.dwellTargetRowKey !== lHit.rowKey) {
+                    dragState.clearDwell()
+                    dragState.dwellKind = "splitTab"
+                    dragState.dwellTargetTabId = lHit.tabId
+                    dragState.dwellTargetRowKey = lHit.rowKey
+                    dragState.dwellInsertLeft = (lHit.relX < 0.5)
+                    stackDwellTimer.restart()
+                }
+                return
+            }
         }
 
         dragState.clearDwell()
@@ -287,8 +335,12 @@ Item {
                     sidebar.tabManager.moveTabToPinned(dragState.tabId)
                 }
                 sidebar.tabManager.stackTabs(dragState.dwellTargetTabId, dragState.tabId)
+            } else if (dragState.dwellKind === "splitTab" && dragState.dwellTargetTabId >= 0) {
+                sidebar.tabManager.splitTabs(dragState.dwellTargetTabId, dragState.tabId, dragState.dwellInsertLeft)
             } else if (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId.length > 0) {
-                if (dragState.isStack && dragState.sourceKind !== "popoverUnstack") {
+                if (dragState.isSplit && dragState.splitGroupId.length > 0) {
+                    sidebar.tabManager.setSplitGroupFolder(dragState.splitGroupId, dragState.dwellTargetGroupId)
+                } else if (dragState.isStack && dragState.sourceKind !== "popoverUnstack") {
                     // M3: move whole Pinned stack as a unit (Essential stack onto folder is a safe no-op).
                     if (dragState.isPinned && dragState.stackId.length > 0)
                         sidebar.tabManager.moveStackIntoGroup(dragState.stackId, dragState.dwellTargetGroupId)
@@ -317,7 +369,7 @@ Item {
                             sidebar.tabManager.unstackTab(dragState.tabId)
                             sidebar.tabManager.promoteTabToEssentialAt(dragState.tabId, insertSlot)
                         }
-                    } else if (dragState.sourceKind === "row" && !dragState.isStack && dragState.tabId >= 0) {
+                    } else if (dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit && dragState.tabId >= 0) {
                         sidebar.tabManager.promoteTabToEssentialAt(dragState.tabId, insertSlot)
                     }
                 } else if (eHit.zone === "empty") {
@@ -326,7 +378,7 @@ Item {
                     } else if (dragState.sourceKind === "popoverUnstack") {
                         sidebar.tabManager.unstackTab(dragState.tabId)
                         sidebar.tabManager.setTabEssential(dragState.tabId, true)
-                    } else if (dragState.sourceKind === "row" && !dragState.isStack && dragState.tabId >= 0) {
+                    } else if (dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit && dragState.tabId >= 0) {
                         sidebar.tabManager.setTabEssential(dragState.tabId, true)
                     }
                 }
@@ -345,6 +397,15 @@ Item {
                     sidebar.tabManager.moveTabToPinned(dragState.tabId)
                 else
                     sidebar.tabManager.moveTabToToday(dragState.tabId)
+            } else if (dragState.isSplit && dragState.splitGroupId.length > 0) {
+                if ((lHit.kind === "tab" || lHit.kind === "split") && lHit.tabId >= 0
+                    && lHit.splitGroupId !== dragState.splitGroupId) {
+                    sidebar.tabManager.reorderSplitGroupRelative(dragState.splitGroupId, lHit.tabId, lHit.zone === "bottom")
+                } else if (lHit.kind === "divider" || lHit.aboveDivider) {
+                    sidebar.tabManager.setSplitGroupPinned(dragState.splitGroupId, true)
+                } else {
+                    sidebar.tabManager.setSplitGroupPinned(dragState.splitGroupId, false)
+                }
             } else if (dragState.isStack) {
                 // M3: dragging a whole stack never splits it — reorder Pinned stack within Pinned,
                 // and treat incompatible cross-section drops as a safe no-op!
@@ -352,7 +413,7 @@ Item {
                     && lHit.kind === "tab" && lHit.isPinned && lHit.tabId >= 0) {
                     sidebar.tabManager.reorderStackRelative(dragState.stackId, lHit.tabId, lHit.zone === "bottom")
                 }
-            } else if (lHit.kind === "tab" && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId) {
+            } else if ((lHit.kind === "tab" || lHit.kind === "split") && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId) {
                 sidebar.tabManager.reorderTabRelative(dragState.tabId, lHit.tabId, lHit.zone === "bottom")
             } else if (lHit.kind === "divider" || lHit.aboveDivider) {
                 sidebar.tabManager.moveTabToPinned(dragState.tabId)
@@ -531,12 +592,17 @@ Item {
                 height: parent.height
                 tabManager: sidebar.tabManager
                 newTabPosition: sidebar.newTabPosition
-                draggingTabId: (dragState.active && dragState.sourceKind === "row" && !dragState.isStack) ? dragState.tabId : -1
+                draggingTabId: (dragState.active && dragState.sourceKind === "row" && !dragState.isStack && !dragState.isSplit) ? dragState.tabId : -1
                 draggingStackId: (dragState.active && dragState.sourceKind === "row" && dragState.isStack) ? dragState.stackId : ""
+                draggingSplitGroupId: (dragState.active && dragState.sourceKind === "row" && dragState.isSplit) ? dragState.splitGroupId : ""
                 dropTargetRowKey: (dragState.active && dragState.dwellReady
                     && (dragState.dwellKind === "pinnedStack" || dragState.dwellKind === "folder"))
                     ? dragState.dwellTargetRowKey
                     : ""
+                splitDropTargetRowKey: (dragState.active && dragState.dwellReady && dragState.dwellKind === "splitTab")
+                    ? dragState.dwellTargetRowKey
+                    : ""
+                splitDropInsertLeft: dragState.dwellInsertLeft
 
                 Behavior on x {
                     enabled: !sidebar.swipeActive
@@ -555,6 +621,9 @@ Item {
                 onOpenArchiveDrawerRequested: sidebar.openArchiveDrawer()
                 onRowDragStarted: function(tid, pinned, stacked, sid, ttl, fav, gx, gy) {
                     sidebar.beginDrag("row", -1, tid, pinned, stacked, sid, ttl, fav, gx, gy)
+                }
+                onSplitRowDragStarted: function(sgId, leadId, pinned, ttl, fav, gx, gy) {
+                    sidebar.beginSplitDrag(sgId, leadId, pinned, ttl, fav, gx, gy)
                 }
                 onRowDragMoved: function(gx, gy) {
                     sidebar.updateDragPosition(gx, gy)
@@ -613,7 +682,7 @@ Item {
         }
     }
 
-    // Floating drag proxy visual (§3.6)
+    // Floating drag proxy visual (§3.6 & RAV-29)
     DragGhost {
         id: dragGhost
         objectName: "dragGhost"
@@ -621,6 +690,7 @@ Item {
         title: dragState.title
         faviconSource: dragState.faviconSource
         tileMode: dragState.sourceKind === "essential"
+        chipMode: dragState.active && dragState.dwellReady && dragState.dwellKind === "splitTab"
     }
 
     // Sidebar resize handle on the canvas-facing edge (§1.4; hidden while floating in peek mode)

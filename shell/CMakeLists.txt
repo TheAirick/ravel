@@ -210,6 +210,7 @@ foreach(_comp
     SidebarTray.qml
     SoftShadow.qml
     SpaceSwitcher.qml
+    SplitTabRow.qml
     StackPopover.qml
     TabGroupSection.qml
     TabRow.qml
@@ -301,6 +302,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SidebarTray.qml
         qml/components/SoftShadow.qml
         qml/components/SpaceSwitcher.qml
+        qml/components/SplitTabRow.qml
         qml/components/StackPopover.qml
         qml/components/TabGroupSection.qml
         qml/components/TabRow.qml

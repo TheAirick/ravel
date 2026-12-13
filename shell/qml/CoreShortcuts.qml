@@ -76,6 +76,26 @@ Item {
         onActivated: shortcutsRoot.targetRoot.toggleBrowserFullscreen()
     }
 
+    // Multi-Pane Split View shortcuts (RAV-29 — never steal Ctrl+Shift+V!)
+    Shortcut {
+        sequence: "Ctrl+Alt+S"
+        onActivated: {
+            if (shortcutsRoot.tabManager.activeTabId >= 0) {
+                var newPaneId = shortcutsRoot.tabManager.createSplitWithNewTab(shortcutsRoot.tabManager.activeTabId)
+                if (newPaneId >= 0)
+                    shortcutsRoot.targetRoot.focusUrlBarAndReveal()
+            }
+        }
+    }
+    Shortcut {
+        sequence: "Ctrl+Alt+]"
+        onActivated: shortcutsRoot.tabManager.focusNextSplitPane()
+    }
+    Shortcut {
+        sequence: "Ctrl+Alt+["
+        onActivated: shortcutsRoot.tabManager.focusPreviousSplitPane()
+    }
+
     // Workspace / Space switching shortcuts (§4.3)
     Shortcut {
         sequence: RavelConfig.workspacePrevKey
