@@ -1292,7 +1292,30 @@ void test_hover_overlay_and_qml_policy()
                                     && tile0->property("showStackBadge").toBool()
                                     && tile0->property("activeFavicon").toString() == e2Fav,
                                 "RAV-33 Fix 4: clicking away from loaded stack keeps front tab icon + corner badge");
-                            tabMgr->activateStack(essStackId);
+
+                            // Finding 2: if MRU (e2) is unloaded while another member (e3) is loaded, tile shows e3 AND clicking tile activates e3!
+                            tabMgr->activateTab(e3);
+                            tabMgr->activateTab(e2);
+                            tabMgr->activateTab(todayAnchor);
+                            tabMgr->unloadTab(e2);
+                            QCoreApplication::processEvents();
+                            check(tile0 != nullptr
+                                    && tile0->property("hasLoadedMember").toBool()
+                                    && tile0->property("tabId").toInt() == e3
+                                    && tile0->property("activeFavicon").toString() == e3Fav,
+                                "RAV-33 Finding 2: unloading MRU while e3 is loaded displays e3 on inactive Essential tile");
+                            {
+                                QPointF const tileCenter = tile0->mapToScene(QPointF(tile0->width() * 0.5, tile0->height() * 0.5));
+                                QPointF const tileGlobal = rootWindow->mapToGlobal(tileCenter);
+                                QMouseEvent tPress(QEvent::MouseButtonPress, tileCenter, tileGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                QMouseEvent tRel(QEvent::MouseButtonRelease, tileCenter, tileGlobal, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(rootWindow, &tPress);
+                                QCoreApplication::sendEvent(rootWindow, &tRel);
+                                QCoreApplication::processEvents();
+                                check(tabMgr->activeTabId() == e3 && tile0->property("isActive").toBool(),
+                                    "RAV-33 Finding 2: clicking inactive Essential tile activates the displayed loaded member (e3)");
+                            }
+                            tabMgr->activateTab(e2);
                             tabMgr->closeTab(todayAnchor);
                             QCoreApplication::processEvents();
 
@@ -1382,9 +1405,79 @@ void test_hover_overlay_and_qml_policy()
                                           }),
                                         "RAV-33 Fix 3: Escape closes headerMenu cleanly while keeping stackPopover open");
 
+                                    // Finding 1 regression: with full motion enabled (90ms PopoverCard exit transition),
+                                    // toggling "..." off and pressing a member row while headerMenu is open MUST keep
+                                    // stackPopover open even after the asynchronous exit transition completes!
+                                    Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"));
+                                    QCoreApplication::processEvents();
+                                    // Re-open stackPopover under full motion (configChanged emits activeWorkspaceChanged which closes popups)
+                                    QMetaObject::invokeMethod(
+                                        stackPopover,
+                                        "openForStack",
+                                        Q_ARG(QVariant, essStackId),
+                                        Q_ARG(QVariant, QStringLiteral("Mail")),
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                        Q_ARG(QVariant, false));
+                                    check(wait_until([&]() { return stackPopover->property("opened").toBool(); }, 1000),
+                                        "RAV-33 Finding 1: stackPopover opens cleanly in full-motion mode");
+
+                                    auto clickItem = [&](QQuickItem* item) {
+                                        QPointF const sc = item->mapToScene(QPointF(item->width() * 0.5, item->height() * 0.5));
+                                        QPointF const gl = rootWindow->mapToGlobal(sc);
+                                        QMouseEvent pr(QEvent::MouseButtonPress, sc, gl, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                        QMouseEvent rl(QEvent::MouseButtonRelease, sc, gl, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                                        QCoreApplication::sendEvent(rootWindow, &pr);
+                                        QCoreApplication::sendEvent(rootWindow, &rl);
+                                    };
+
+                                    // (1a) Click "..." to open headerMenu, then click "..." again to toggle it off
+                                    clickItem(headerMenuBtn);
+                                    check(wait_until([&]() { return headerMenu->property("opened").toBool(); }, 1000),
+                                        "RAV-33 Finding 1: headerMenu opens in full-motion mode");
+                                    clickItem(headerMenuBtn);
+                                    check(wait_until([&]() { return !headerMenu->property("visible").toBool(); }, 1000)
+                                            && stackPopover->property("visible").toBool(),
+                                        "RAV-33 Finding 1: toggling overflow off with 90ms exit transition keeps stackPopover open");
+
+                                    // (1b) Re-open headerMenu, then press a member row inside stackPopover -> headerMenu closes
+                                    // after 90ms exit transition while stackPopover stays open!
+                                    clickItem(headerMenuBtn);
+                                    check(wait_until([&]() { return headerMenu->property("opened").toBool(); }, 1000),
+                                        "RAV-33 Finding 1: headerMenu reopens in full-motion mode");
+                                    {
+                                        QVariant row0Var;
+                                        QMetaObject::invokeMethod(stackPopover, "memberRowAt", Q_RETURN_ARG(QVariant, row0Var), Q_ARG(QVariant, 0));
+                                        auto* row0Item = qobject_cast<QQuickItem*>(row0Var.value<QObject*>());
+                                        auto* row0Mouse = row0Item
+                                            ? row0Item->findChild<QQuickItem*>(QStringLiteral("stackMemberMouse_0"))
+                                            : nullptr;
+                                        check(row0Mouse != nullptr, "RAV-33 Finding 1: located stackMemberMouse_0 for row-press check");
+                                        if (row0Mouse) {
+                                            QPointF const rowScene = row0Mouse->mapToScene(
+                                                QPointF(row0Mouse->width() * 0.5, row0Mouse->height() * 0.5));
+                                            QPointF const rowGlobal = rootWindow->mapToGlobal(rowScene);
+                                            QMouseEvent rowPress(QEvent::MouseButtonPress, rowScene, rowGlobal, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                                            QCoreApplication::sendEvent(rootWindow, &rowPress);
+                                            check(wait_until([&]() { return !headerMenu->property("visible").toBool(); }, 1000)
+                                                    && stackPopover->property("visible").toBool(),
+                                                "RAV-33 Finding 1: pressing member row while headerMenu is open closes headerMenu after 90ms exit without closing stackPopover");
+                                            QEvent cancelEv(QEvent::UngrabMouse);
+                                            QCoreApplication::sendEvent(row0Mouse, &cancelEv);
+                                        }
+                                    }
+                                    Ravel::RavelConfig::instance()->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
+                                    QCoreApplication::processEvents();
+                                    QMetaObject::invokeMethod(
+                                        stackPopover,
+                                        "openForStack",
+                                        Q_ARG(QVariant, essStackId),
+                                        Q_ARG(QVariant, QStringLiteral("Mail")),
+                                        Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                        Q_ARG(QVariant, false));
+                                    QCoreApplication::processEvents();
+
                                     // Re-open headerMenu and verify clicking outside BOTH closes BOTH!
-                                    QCoreApplication::sendEvent(rootWindow, &btnPress);
-                                    QCoreApplication::sendEvent(rootWindow, &btnRel);
+                                    clickItem(headerMenuBtn);
                                     QCoreApplication::processEvents();
                                     check(headerMenu->property("visible").toBool(),
                                         "RAV-33 Fix 3: headerMenu reopens for outside-click check");
@@ -5300,8 +5393,8 @@ void test_hover_overlay_and_qml_policy()
 
                     // 4 plain rows (4*30=120) + 2 detail rows (2*44=88) + footer (1+30=31) + 7 gaps (7*2=14) + pad (12) = 265 px
                     qreal const firstOpenH = ddPopup->property("height").toReal();
-                    check(ddPopup->property("visible").toBool() && firstOpenH >= 240.0,
-                        "RAV-33 Fix 1: brand-new SettingsDropdown sizes menuPopup for ALL rows on very first click (not 44px)");
+                    check(ddPopup->property("visible").toBool() && qRound(firstOpenH) == 265,
+                        "RAV-33 Fix 1: brand-new SettingsDropdown sizes menuPopup to exact height (265px) for ALL rows on very first click");
 
                     // Dynamic model update while open (e.g. Fallback browser discovery finishing): height grows & stays clamped!
                     freshDd->setY(360.0);

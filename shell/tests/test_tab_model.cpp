@@ -1072,15 +1072,24 @@ void test_essentials_and_stacks()
             && essModel.slotAt(0)->activeFavicon == fav3,
         "RAV-33 Fix 4: inactive Essential stack with loaded member exposes hasLoadedMember=true and front MRU activeFavicon");
 
-    // Unloading MRU member while other members remain loaded falls back to most-recently-active loaded member
+    // Unloading MRU member while other members remain loaded falls back to most-recently-active loaded member,
+    // and activateStack aligns with the displayed loaded member (Finding 2)!
     manager.activateTab(t2);
     manager.activateTab(t3);
     manager.activateTab(tToday);
     manager.unloadTab(t3);
-    check(essModel.slotAt(0)->hasLoadedMember && essModel.slotAt(0)->activeFavicon == fav2,
+    check(essModel.slotAt(0)->hasLoadedMember
+            && essModel.slotAt(0)->tabId == t2
+            && essModel.slotAt(0)->activeFavicon == fav2,
         "RAV-33 Fix 4: unloading MRU member keeps hasLoadedMember=true and resolves activeFavicon to most-recently-active loaded member");
+    check(manager.activateStack(essStack) && manager.activeTabId() == t2
+            && essModel.slotAt(0)->isActive && essModel.slotAt(0)->activeFavicon == fav2,
+        "RAV-33 Finding 2: activateStack activates the displayed loaded member instead of unloaded MRU");
 
-    // Unloading ALL remaining members flips hasLoadedMember=false
+    // Re-set t3 as MRU, switch to Today, then unload ALL members -> hasLoadedMember=false; activateStack wakes MRU t3!
+    manager.activateTab(t3);
+    manager.activateTab(tToday);
+    manager.unloadTab(t3);
     manager.unloadTab(t2);
     manager.unloadTab(t1);
     check(!essModel.slotAt(0)->hasLoadedMember
@@ -1090,7 +1099,7 @@ void test_essentials_and_stacks()
     check(manager.activateStack(essStack) && manager.activeTabId() == t3
             && essModel.slotAt(0)->isActive && essModel.slotAt(0)->hasLoadedMember
             && essModel.slotAt(0)->activeFavicon == fav3,
-        "activateStack activates most recently used (MRU) member tab and restores hasLoadedMember=true");
+        "activateStack activates most recently used (MRU) member tab when all members are unloaded and restores hasLoadedMember=true");
 
     // Test 12-member stack cap (§3.6)
     QVector<int> extraEss;

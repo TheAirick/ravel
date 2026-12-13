@@ -277,10 +277,7 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
             if (!stack || !stack->isEssential || stack->memberTabIds.isEmpty())
                 continue;
 
-            TabEntry const* firstTab = nullptr;
-            TabEntry const* mruTab = nullptr;
             TabEntry const* activeTab = nullptr;
-            TabEntry const* bestLoadedTab = nullptr;
             QStringList favicons;
             int validMembers = 0;
             bool hasLoadedMember = false;
@@ -291,36 +288,14 @@ QVector<EssentialSlotRow> EssentialsModel::buildSlots()
                     continue;
                 ++validMembers;
                 favicons.append(member->faviconSource);
-                if (!firstTab)
-                    firstTab = member;
-                if (member->id == stack->mruTabId)
-                    mruTab = member;
                 if (member->isActive)
                     activeTab = member;
-                if (member->isLoaded && !member->explicitlyUnloaded) {
+                if (member->isLoaded && !member->explicitlyUnloaded)
                     hasLoadedMember = true;
-                    if (!bestLoadedTab
-                        || member->lastActivatedMs > bestLoadedTab->lastActivatedMs
-                        || (member->lastActivatedMs == bestLoadedTab->lastActivatedMs
-                            && member->lastActiveMs > bestLoadedTab->lastActiveMs)) {
-                        bestLoadedTab = member;
-                    }
-                }
             }
-            if (!firstTab || validMembers == 0)
+            TabEntry const* repTab = m_tabManager->representativeTabForStack(*stack);
+            if (!repTab || validMembers == 0)
                 continue;
-
-            TabEntry const* repTab = nullptr;
-            if (activeTab)
-                repTab = activeTab;
-            else if (mruTab && mruTab->isLoaded && !mruTab->explicitlyUnloaded)
-                repTab = mruTab;
-            else if (bestLoadedTab)
-                repTab = bestLoadedTab;
-            else if (mruTab)
-                repTab = mruTab;
-            else
-                repTab = firstTab;
 
             auto const palette = resolvePalette(repTab->url, repTab->faviconSource, repTab->themeColor);
 

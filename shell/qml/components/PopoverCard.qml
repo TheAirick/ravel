@@ -16,6 +16,7 @@ Popup {
     property Item hostPopupItem: null
     property bool closedByAction: false
     property bool closedByEscape: false
+    property bool closedInternally: false
     property real _backdropOffsetX: 0
     property real _backdropOffsetY: 0
     property string activeSubmenuId: ""
@@ -64,6 +65,12 @@ Popup {
         }
     }
 
+    onAboutToShow: {
+        closedByAction = false
+        closedByEscape = false
+        closedInternally = false
+    }
+
     onClosed: {
         submenuOpenTimer.stop()
         submenuCloseTimer.stop()
@@ -76,6 +83,11 @@ Popup {
         }
     }
 
+    function closeInternally() {
+        closedInternally = true
+        close()
+    }
+
     function openAt(anchorItem, localX, localY) {
         if (!anchorItem)
             return
@@ -86,6 +98,7 @@ Popup {
         activeSubmenuId = ""
         card.closedByAction = false
         card.closedByEscape = false
+        card.closedInternally = false
 
         var anchorWin = anchorItem.Window ? anchorItem.Window.window : null
         card._resolvedBackdropSource = card.backdropSourceItem
@@ -595,7 +608,13 @@ Popup {
         z: 105
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutsideParent
 
-        onClosed: {
+        onAboutToShow: {
+        closedByAction = false
+        closedByEscape = false
+        closedInternally = false
+    }
+
+    onClosed: {
             var bySelection = closedBySelection
             closedBySelection = false
             card.activeSubmenuId = ""

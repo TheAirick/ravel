@@ -2318,15 +2318,54 @@ bool TabManager::closeStack(QString const& stackId)
     return true;
 }
 
+TabEntry const* TabManager::representativeTabForStack(TabStackEntry const& stack) const
+{
+    TabEntry const* firstTab = nullptr;
+    TabEntry const* mruTab = nullptr;
+    TabEntry const* activeTab = nullptr;
+    TabEntry const* bestLoadedTab = nullptr;
+
+    for (int memberId : stack.memberTabIds) {
+        auto const* member = tabById(memberId);
+        if (!member)
+            continue;
+        if (!firstTab)
+            firstTab = member;
+        if (member->id == stack.mruTabId)
+            mruTab = member;
+        if (member->isActive)
+            activeTab = member;
+        if (member->isLoaded && !member->explicitlyUnloaded) {
+            if (!bestLoadedTab
+                || member->lastActivatedMs > bestLoadedTab->lastActivatedMs
+                || (member->lastActivatedMs == bestLoadedTab->lastActivatedMs
+                    && member->lastActiveMs > bestLoadedTab->lastActiveMs)) {
+                bestLoadedTab = member;
+            }
+        }
+    }
+    if (!firstTab)
+        return nullptr;
+    if (activeTab)
+        return activeTab;
+    if (mruTab && mruTab->isLoaded && !mruTab->explicitlyUnloaded)
+        return mruTab;
+    if (bestLoadedTab)
+        return bestLoadedTab;
+    if (mruTab)
+        return mruTab;
+    return firstTab;
+}
+
 bool TabManager::activateStack(QString const& stackId)
 {
     auto const* st = stackById(stackId);
     if (!st || st->memberTabIds.isEmpty())
         return false;
-    int targetId = st->mruTabId;
-    if (targetId < 0 || !st->memberTabIds.contains(targetId) || tabById(targetId) == nullptr)
-        targetId = st->memberTabIds.first();
-    return activateTab(targetId);
+    auto const* target = representativeTabForStack(*st);
+    if (!target)
+        return false;
+    return activateTab(target->id);
 }
 
 QVariantList TabManager::stackMembers(QString const& stackId) const

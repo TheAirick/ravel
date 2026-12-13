@@ -405,6 +405,7 @@ public:
     TabGroupEntry const* groupById(QString const& groupId) const;
     QVector<TabStackEntry> const& stacks() const { return m_stacks; }
     TabStackEntry const* stackById(QString const& stackId) const;
+    TabEntry const* representativeTabForStack(TabStackEntry const& stack) const;
     QVector<SplitGroupEntry> const& splitGroups() const { return m_splitGroups; }
     SplitGroupEntry const* splitGroupById(QString const& splitGroupId) const;
     QStringList const& essentialSlots() const { return m_essentialSlots; }

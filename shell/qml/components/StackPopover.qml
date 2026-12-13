@@ -23,8 +23,6 @@ Popup {
     property Item backdropSourceItem: null
     property Item _resolvedBackdropSource: null
 
-    property bool _closingSubmenuInternally: false
-
     readonly property bool pointerHovered: cardHover.hovered || headerMenu.visible || rowContextMenu.visible
     readonly property bool hasSubmenuOpen: headerMenu.visible || rowContextMenu.visible
 
@@ -196,12 +194,10 @@ Popup {
     }
 
     function closeSubmenusInternally() {
-        _closingSubmenuInternally = true
         if (headerMenu.visible)
-            headerMenu.close()
+            headerMenu.closeInternally()
         if (rowContextMenu.visible)
-            rowContextMenu.close()
-        _closingSubmenuInternally = false
+            rowContextMenu.closeInternally()
     }
 
     onClosed: {
@@ -685,10 +681,11 @@ Popup {
         z: 130
         hostPopupItem: keyScope
         onClosed: {
-            var dismissedOutside = !closedByAction && !closedByEscape && !stackPopover._closingSubmenuInternally
+            var dismissedOutside = !closedByAction && !closedByEscape && !closedInternally
+            closedInternally = false
             if (dismissedOutside && stackPopover.visible)
                 stackPopover.close()
-            else if (stackPopover.visible && !stackPopover.renaming)
+            else if (stackPopover.visible && !stackPopover.renaming && !stackPopover.hasSubmenuOpen)
                 keyScope.forceActiveFocus()
         }
         onMenuItemTriggered: function(actionId) {
@@ -715,10 +712,11 @@ Popup {
         hostPopupItem: keyScope
         property int targetTabId: -1
         onClosed: {
-            var dismissedOutside = !closedByAction && !closedByEscape && !stackPopover._closingSubmenuInternally
+            var dismissedOutside = !closedByAction && !closedByEscape && !closedInternally
+            closedInternally = false
             if (dismissedOutside && stackPopover.visible)
                 stackPopover.close()
-            else if (stackPopover.visible && !stackPopover.renaming)
+            else if (stackPopover.visible && !stackPopover.renaming && !stackPopover.hasSubmenuOpen)
                 keyScope.forceActiveFocus()
         }
         onMenuItemTriggered: function(actionId) {
