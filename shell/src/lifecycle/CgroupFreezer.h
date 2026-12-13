@@ -45,6 +45,8 @@ public:
     void associateTabWithPid(int tabId, pid_t pid);
     void dissociateTab(int tabId);
     void setTabFreezeEligible(int tabId, bool eligible);
+    void clearAllFreezeEligibility();
+    bool isTabFreezeEligible(int tabId) const { return m_freezeEligibleTabs.contains(tabId); }
     bool thawTab(int tabId);
     bool isTabPidFrozen(int tabId) const;
     pid_t pidForTab(int tabId) const;

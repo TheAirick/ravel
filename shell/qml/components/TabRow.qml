@@ -502,7 +502,7 @@ Item {
             anchors.bottom: parent.bottom
             anchors.rightMargin: -1
             anchors.bottomMargin: -1
-            color: "#7DCFFF"
+            color: Theme.tabFrozenDot
             opacity: 0.65
         }
     }

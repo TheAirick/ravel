@@ -66,6 +66,7 @@ public:
     qint64 lastPsiDiscardMs() const { return m_lastPsiDiscardMs; }
     double lastThawLatencyMs() const { return m_freezer.lastThawLatencyMs(); }
 
+    Q_INVOKABLE bool canFreezeTab(int tabId) const;
     Q_INVOKABLE bool freezeTabNow(int tabId);
     Q_INVOKABLE bool thawTabNow(int tabId);
     Q_INVOKABLE void discardTabNow(int tabId);

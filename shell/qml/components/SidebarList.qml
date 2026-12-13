@@ -646,9 +646,9 @@ Item {
         items.push({ separator: true })
         if (!isStackedRow && isLoadedRow && !isInternalRow && !isActiveRow) {
             if (rowLifecycleState === "frozen")
-                items.push({ id: "thaw", label: qsTr("Thaw Tab") })
-            else if (TabLifecycleManager.freezeAvailable)
-                items.push({ id: "freeze", label: qsTr("Freeze Tab") })
+                items.push({ id: "thaw", label: qsTr("Resume Tab") })
+            else if (TabLifecycleManager.canFreezeTab(tabId))
+                items.push({ id: "freeze", label: qsTr("Pause Tab") })
         }
         if (!isStackedRow && isLoadedRow && !isInternalRow)
             items.push({ id: "unload", label: qsTr("Unload tab") })

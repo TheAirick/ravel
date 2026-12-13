@@ -41,6 +41,8 @@ QtObject {
     readonly property color tabActiveBorder: dark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.12)
     readonly property color splitActiveCapsuleFill: dark ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(1, 1, 1, 0.62)
     readonly property color splitActivePaneFill: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.90)
+    // Quiet frost indicator dot for kernel-paused tabs (RAV-7)
+    readonly property color tabFrozenDot: "#7DCFFF"
     readonly property color stroke: inkA(0.13)
     readonly property color strokeHover: inkA(0.16)
     readonly property color strokeStrong: inkA(0.28)

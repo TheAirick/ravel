@@ -408,6 +408,11 @@ void CgroupFreezer::setTabFreezeEligible(int tabId, bool eligible)
         freezePid(pid);
 }
 
+void CgroupFreezer::clearAllFreezeEligibility()
+{
+    m_freezeEligibleTabs.clear();
+}
+
 bool CgroupFreezer::thawTab(int tabId)
 {
     m_freezeEligibleTabs.remove(tabId);
@@ -589,6 +594,7 @@ bool CgroupFreezer::thawPid(pid_t pid)
 
 void CgroupFreezer::thawAll()
 {
+    m_freezeEligibleTabs.clear();
     QList<pid_t> const pids = m_pidRecords.keys();
     for (pid_t pid : pids)
         thawPid(pid);

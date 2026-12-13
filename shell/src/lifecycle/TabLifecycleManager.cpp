@@ -264,6 +264,7 @@ void TabLifecycleManager::syncConfigToMonitors()
 
     bool const enabled = cfg->lifecycleEnabled();
     if (!enabled) {
+        m_freezer.clearAllFreezeEligibility();
         m_freezer.thawAll();
         if (m_tabManager) {
             for (auto const& tab : m_tabManager->tabs()) {
@@ -347,10 +348,12 @@ void TabLifecycleManager::enforceExemptionsNow()
 
     QVector<int> toThaw;
     for (auto const& tab : m_tabManager->tabs()) {
-        if (tab.lifecycleState == LifecycleState::Frozen || m_freezer.isTabPidFrozen(tab.id)) {
-            if (isTabExemptEntry(tab, /*forFreeze=*/true))
-                toThaw.append(tab.id);
-        }
+        if (!isTabExemptEntry(tab, /*forFreeze=*/true))
+            continue;
+        if (m_freezer.isTabFreezeEligible(tab.id))
+            m_freezer.setTabFreezeEligible(tab.id, false);
+        if (tab.lifecycleState == LifecycleState::Frozen || m_freezer.isTabPidFrozen(tab.id))
+            toThaw.append(tab.id);
     }
     for (int tid : toThaw)
         thawTabSync(tid);
@@ -361,14 +364,24 @@ void TabLifecycleManager::handlePidFrozenChanged(qint64 pid, bool frozen)
     if (!m_tabManager || pid <= 1)
         return;
 
-    QSet<int> const tabIds = m_freezer.tabsForPid(static_cast<pid_t>(pid));
+    pid_t const targetPid = static_cast<pid_t>(pid);
+    QSet<int> const tabIds = m_freezer.tabsForPid(targetPid);
     for (int tid : tabIds) {
         auto const* tab = m_tabManager->tabById(tid);
         if (!tab || !tab->isLoaded)
             continue;
-        if (frozen) {
-            if (!tab->isActive && !m_tabManager->isTabInActiveSplit(tid))
+        // Re-check live kernel/backend frozen state on every iteration so a nested thaw
+        // triggered by signals on a shared PID never leaves a sibling marked Frozen.
+        bool const currentlyFrozen = frozen && m_freezer.isPidFrozen(targetPid);
+        if (currentlyFrozen) {
+            if (!isTabExemptEntry(*tab, /*forFreeze=*/true)) {
                 m_tabManager->setTabLifecycleState(tid, LifecycleState::Frozen);
+                if (!m_freezer.isPidFrozen(targetPid)) {
+                    auto const* refreshed = m_tabManager->tabById(tid);
+                    if (refreshed && refreshed->isLoaded && refreshed->lifecycleState == LifecycleState::Frozen)
+                        m_tabManager->setTabLifecycleState(tid, refreshed->isActive ? LifecycleState::Active : LifecycleState::Awake);
+                }
+            }
         } else if (tab->lifecycleState == LifecycleState::Frozen) {
             m_tabManager->setTabLifecycleState(tid, tab->isActive ? LifecycleState::Active : LifecycleState::Awake);
         }
@@ -376,14 +389,25 @@ void TabLifecycleManager::handlePidFrozenChanged(qint64 pid, bool frozen)
     recomputeStats();
 }
 
-bool TabLifecycleManager::freezeTabNow(int tabId)
+bool TabLifecycleManager::canFreezeTab(int tabId) const
 {
-    if (!m_tabManager || !m_freezer.isAvailable())
+    if (!m_tabManager || !m_freezer.isAvailable() || tabId < 0)
         return false;
     auto const* tab = m_tabManager->tabById(tabId);
-    if (!tab || !tab->isLoaded || tab->isActive || m_tabManager->isTabInActiveSplit(tabId) || !tab->internalPage.isEmpty())
+    if (!tab || !tab->isLoaded || !tab->internalPage.isEmpty())
         return false;
-    if (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() == tabId)
+    if (tab->lifecycleState == LifecycleState::Frozen)
+        return false;
+    return !isTabExemptEntry(*tab, /*forFreeze=*/true);
+}
+
+bool TabLifecycleManager::freezeTabNow(int tabId)
+{
+    if (!canFreezeTab(tabId))
+        return false;
+
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab)
         return false;
 
     if (tab->webView && m_freezer.pidForTab(tabId) <= 1)
@@ -515,7 +539,7 @@ void TabLifecycleManager::discardTabAsync(int tabId, bool isPsiDiscard)
         return;
 
     auto const* tab = m_tabManager->tabById(tabId);
-    if (!tab || !tab->isLoaded || tab->isActive || m_tabManager->isTabInActiveSplit(tabId) || !tab->internalPage.isEmpty())
+    if (!tab || isTabExemptEntry(*tab, /*forFreeze=*/false))
         return;
 
     // Synchronously thaw BEFORE capturing Stage-2 snapshot or tearing down WebContent!
@@ -526,7 +550,10 @@ void TabLifecycleManager::discardTabAsync(int tabId, bool isPsiDiscard)
         if (!m_tabManager)
             return;
         auto const* cur = m_tabManager->tabById(tabId);
-        if (!cur || !cur->isLoaded || cur->isActive || m_tabManager->isTabInActiveSplit(tabId) || !cur->internalPage.isEmpty())
+        // Re-check full exemptions right before teardown so a tab that started playing audio,
+        // became pinned/essential/foldered, entered PiP, became agentActive, or became visible
+        // during the <=250 ms snapshot window is spared.
+        if (!cur || isTabExemptEntry(*cur, /*forFreeze=*/false))
             return;
         if (m_tabManager->discardTabWithSnapshot(tabId, std::move(snap))) {
             m_freezer.dissociateTab(tabId);

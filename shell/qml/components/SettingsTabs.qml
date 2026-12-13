@@ -333,11 +333,11 @@ Column {
             Rectangle {
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.leftMargin: Theme.settingsCardPadX
-                anchors.rightMargin: Theme.settingsCardPadX
+                anchors.leftMargin: Theme.settingsRowPadX
+                anchors.rightMargin: Theme.settingsRowPadX
                 anchors.top: parent.top
                 height: 1
-                color: Theme.settingsDivider
+                color: Theme.settingsRowDivider
             }
 
             Text {
@@ -345,18 +345,18 @@ Column {
                 objectName: "settingsLifecycleStatusCaption"
                 anchors.left: parent.left
                 anchors.right: parent.right
-                anchors.leftMargin: Theme.settingsCardPadX
-                anchors.rightMargin: Theme.settingsCardPadX
+                anchors.leftMargin: Theme.settingsRowPadX
+                anchors.rightMargin: Theme.settingsRowPadX
                 anchors.verticalCenter: parent.verticalCenter
                 text: {
                     if (!RavelConfig.lifecycleEnabled)
                         return qsTr("Automatic tab freezing is off")
                     if (TabLifecycleManager.freezeAvailable) {
-                        return qsTr("Kernel pause active \u00B7 %1 paused \u00B7 %2 unloaded")
+                        return qsTr("Pausing on \u00B7 %1 paused \u00B7 %2 unloaded")
                             .arg(TabLifecycleManager.frozenTabCount)
                             .arg(TabLifecycleManager.discardedTabCount)
                     }
-                    return qsTr("Unload only (kernel pause unavailable on this system) \u00B7 %1 unloaded")
+                    return qsTr("Unloading only (pausing isn't supported here) \u00B7 %1 unloaded")
                         .arg(TabLifecycleManager.discardedTabCount)
                 }
                 color: Theme.textTertiary

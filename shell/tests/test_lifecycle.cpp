@@ -207,6 +207,14 @@ void testPsiTriggerFormattingAndCooldown()
     expect(monitor.simulateMemoryPressureForTesting(31.0), QStringLiteral("PSI pulse after 5s cooldown fires"));
     expect(triggerCount == 2 && std::abs(lastAvg - 31.0) < 0.01, QStringLiteral("triggerCount incremented after cooldown"));
 
+    // Verify monotonic QElapsedTimer default clock enforces cooldown without injected clock
+    PsiMemoryMonitor monoMonitor;
+    monoMonitor.setCooldownMs(5000);
+    expect(monoMonitor.simulateMemoryPressureForTesting(15.0),
+        QStringLiteral("monotonic PSI monitor fires first pulse"));
+    expect(!monoMonitor.simulateMemoryPressureForTesting(20.0),
+        QStringLiteral("monotonic PSI monitor suppresses immediate second pulse within cooldown"));
+
     // Verify real kernel /proc/pressure/memory arming when readable/writable on host.
     if (monitor.psiAvailable()) {
         monitor.configure(true, QStringLiteral("some"), 100);
@@ -392,6 +400,25 @@ void testLifecycleManagerExemptionsSweepAndPsiSelection()
     mgr.freezer().associateTabWithPid(audioTab, 61008);
     mgr.freezer().associateTabWithPid(agentTab, 61009);
 
+    // Verify canFreezeTab & freezeTabNow refuse all exempt tabs cleanly (MUST-FIX 1)
+    expect(mgr.canFreezeTab(idleBg1), QStringLiteral("canFreezeTab true for eligible background tab"));
+    expect(!mgr.canFreezeTab(activeTab), QStringLiteral("canFreezeTab false for active tab"));
+    expect(!mgr.canFreezeTab(splitPartner), QStringLiteral("canFreezeTab false for visible Split View pane"));
+    expect(!mgr.canFreezeTab(pinnedTab), QStringLiteral("canFreezeTab false for pinned tab"));
+    expect(!mgr.canFreezeTab(essentialTab), QStringLiteral("canFreezeTab false for essential tab"));
+    expect(!mgr.canFreezeTab(folderTab), QStringLiteral("canFreezeTab false for folder tab"));
+    expect(!mgr.canFreezeTab(audioTab), QStringLiteral("canFreezeTab false for audible tab"));
+    expect(!mgr.canFreezeTab(agentTab), QStringLiteral("canFreezeTab false for agentActive tab"));
+    expect(!mgr.canFreezeTab(settingsTab), QStringLiteral("canFreezeTab false for internal settings tab"));
+
+    for (int exemptId : { activeTab, splitPartner, pinnedTab, essentialTab, folderTab, audioTab, agentTab, settingsTab }) {
+        expect(!mgr.freezeTabNow(exemptId),
+            QStringLiteral("freezeTabNow refuses exempt tab %1 cleanly").arg(exemptId));
+        expect(tabs.tabLifecycleState(exemptId) != QStringLiteral("frozen"),
+            QStringLiteral("exempt tab %1 never enters Frozen state").arg(exemptId));
+    }
+    expect(frozenPids.isEmpty(), QStringLiteral("no exempt tab PID was ever frozen"));
+
     // Make all background tabs appear idle for 5 minutes (> 2m freeze, < 30m discard)
     qint64 const fiveMinAgo = fakeNow - 5LL * 60LL * 1000LL;
     qint64 const tenMinAgo = fakeNow - 10LL * 60LL * 1000LL;
@@ -441,6 +468,56 @@ void testLifecycleManagerExemptionsSweepAndPsiSelection()
     QByteArray const sessionBytes = QJsonDocument(tabs.serializeSessionToJson()).toJson(QJsonDocument::Compact);
     expect(!sessionBytes.contains("discardSnapshot") && !sessionBytes.contains("420"),
         QStringLiteral("Stage-2 snapshot is strictly in memory and NEVER serialized into session.json"));
+
+    // Verify Polish 1: becoming exempt clears freeze eligibility, and disabling lifecycle clears all eligibility!
+    int const bg3 = tabs.createTab(QStringLiteral("https://bg3.example"), false);
+    int const bg4 = tabs.createTab(QStringLiteral("https://bg4.example"), false);
+    mgr.freezer().associateTabWithPid(bg3, 61020);
+    mgr.freezer().associateTabWithPid(bg4, 61020); // shared PID
+    mgr.freezer().setTabFreezeEligible(bg3, true);
+    expect(mgr.freezer().isTabFreezeEligible(bg3), QStringLiteral("bg3 marked freeze-eligible"));
+    // Pinning bg3 makes it exempt -> enforceExemptionsNow must clear its freeze eligibility!
+    tabs.setTabPinned(bg3, true);
+    expect(!mgr.freezer().isTabFreezeEligible(bg3),
+        QStringLiteral("enforceExemptionsNow clears freeze eligibility when tab becomes pinned/exempt"));
+
+    // Freezing bg4 alone (solo PID) then disabling lifecycle clears eligibility and thaws it.
+    int const bg5 = tabs.createTab(QStringLiteral("https://bg5.example"), false);
+    mgr.freezer().associateTabWithPid(bg5, 61021);
+    expect(mgr.freezeTabNow(bg5), QStringLiteral("bg5 freezes cleanly via freezeTabNow"));
+    expect(tabs.tabLifecycleState(bg5) == QStringLiteral("frozen") && mgr.freezer().isTabFreezeEligible(bg5),
+        QStringLiteral("bg5 is frozen and eligible"));
+    cfg.setLifecycleEnabled(false);
+    expect(!mgr.freezer().isTabFreezeEligible(bg5)
+            && !frozenPids.contains(61021)
+            && tabs.tabLifecycleState(bg5) == QStringLiteral("awake"),
+        QStringLiteral("disabling lifecycle clears freeze eligibility and thaws bg5"));
+    cfg.setLifecycleEnabled(true);
+
+    // Verify Polish 1 (handlePidFrozenChanged nested thaw):
+    // If a sibling tab triggers a synchronous thaw during handlePidFrozenChanged iteration,
+    // neither sibling is left stuck in Frozen state.
+    int const sharedA = tabs.createTab(QStringLiteral("https://shared-a.example"), false);
+    int const sharedB = tabs.createTab(QStringLiteral("https://shared-b.example"), false);
+    mgr.freezer().associateTabWithPid(sharedA, 61022);
+    mgr.freezer().associateTabWithPid(sharedB, 61022);
+    bool nestedThawFired = false;
+    QMetaObject::Connection nestedConn = QObject::connect(
+        &tabs, &TabManager::tabLifecycleStateChanged, &tabs,
+        [&](int tid, QString const& state) {
+            if (!nestedThawFired && state == QStringLiteral("frozen") && (tid == sharedA || tid == sharedB)) {
+                nestedThawFired = true;
+                mgr.thawTabNow(tid == sharedA ? sharedB : sharedA);
+            }
+        });
+    mgr.freezer().setTabFreezeEligible(sharedA, true);
+    mgr.freezer().setTabFreezeEligible(sharedB, true);
+    QObject::disconnect(nestedConn);
+    expect(nestedThawFired, QStringLiteral("nested thaw listener fired during shared-PID freeze"));
+    expect(!frozenPids.contains(61022)
+            && tabs.tabLifecycleState(sharedA) == QStringLiteral("awake")
+            && tabs.tabLifecycleState(sharedB) == QStringLiteral("awake"),
+        QStringLiteral("nested thaw during handlePidFrozenChanged leaves neither shared-PID sibling Frozen"));
 }
 
 }

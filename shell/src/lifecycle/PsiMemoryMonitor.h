@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QSocketNotifier>
 #include <QString>
@@ -63,6 +64,7 @@ private:
     int m_stallMs { 100 };
     int m_armedWindowMs { 0 };
     int m_cooldownMs { kDefaultCooldownMs };
+    QElapsedTimer m_monotonicTimer;
     qint64 m_lastTriggerMs { -1 };
     std::function<qint64()> m_clockForTesting;
 };

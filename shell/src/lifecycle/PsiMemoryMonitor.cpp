@@ -1,6 +1,5 @@
 #include "lifecycle/PsiMemoryMonitor.h"
 
-#include <QDateTime>
 #include <QFile>
 
 #include <algorithm>
@@ -21,6 +20,7 @@ constexpr char const* kPsiMemoryPath = "/proc/pressure/memory";
 PsiMemoryMonitor::PsiMemoryMonitor(QObject* parent)
     : QObject(parent)
 {
+    m_monotonicTimer.start();
     m_psiAvailable = (::access(kPsiMemoryPath, R_OK | W_OK) == 0);
 }
 
@@ -43,7 +43,7 @@ qint64 PsiMemoryMonitor::currentTimeMs() const
 {
     if (m_clockForTesting)
         return m_clockForTesting();
-    return QDateTime::currentMSecsSinceEpoch();
+    return m_monotonicTimer.elapsed();
 }
 
 void PsiMemoryMonitor::setPsiAvailable(bool available)
