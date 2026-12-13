@@ -1720,6 +1720,258 @@ void test_html5_fullscreen_tab_lifecycle()
     mgr.detachWebView(tab2, &view2);
 }
 
+void test_split_view_model_and_persistence()
+{
+    Ravel::TabManager mgr;
+    Ravel::RavelConfig cfg;
+    mgr.setConfigForTesting(&cfg);
+
+    Ravel::SidebarListModel sidebar;
+    sidebar.setConfig(&cfg);
+    sidebar.setTabManager(&mgr);
+
+    int const t1 = mgr.createTab(QStringLiteral("https://alpha.example.com"), true);
+    int const t2 = mgr.createTab(QStringLiteral("https://beta.example.com"), false);
+    int const t3 = mgr.createTab(QStringLiteral("https://gamma.example.com"), false);
+    int const t4 = mgr.createTab(QStringLiteral("https://delta.example.com"), false);
+
+    check(!mgr.activeTabIsSplit() && mgr.activeSplitGroupId().isEmpty(),
+        "RAV-29: standalone active tab is not split");
+    check(mgr.activeSplitPanes().size() == 1
+            && mgr.activeSplitPanes().first().toMap().value(QStringLiteral("tabId")).toInt() == t1,
+        "RAV-29: activeSplitPanes returns single-item list for standalone tab");
+
+    // 1. Rejection guards: self, unknown, Essential, Stack
+    check(mgr.splitTabs(t1, t1).isEmpty(), "RAV-29: self-split is rejected");
+    check(mgr.splitTabs(t1, 99999).isEmpty(), "RAV-29: unknown dragged tab is rejected");
+    check(mgr.splitTabs(99999, t1).isEmpty(), "RAV-29: unknown target tab is rejected");
+
+    int const essTab = mgr.createTab(QStringLiteral("https://ess.example.com"), false);
+    mgr.setTabEssential(essTab, true);
+    check(mgr.splitTabs(t1, essTab).isEmpty() && mgr.splitTabs(essTab, t1).isEmpty(),
+        "RAV-29: Essential tabs cannot be split directly");
+
+    int const pinA = mgr.createTab(QStringLiteral("https://pina.example.com"), false);
+    int const pinB = mgr.createTab(QStringLiteral("https://pinb.example.com"), false);
+    mgr.setTabPinned(pinA, true);
+    mgr.setTabPinned(pinB, true);
+    QString const stackId = mgr.stackTabs(pinA, pinB);
+    check(!stackId.isEmpty(), "RAV-29: pinned stack created for rejection check");
+    check(mgr.splitTabs(t1, pinA).isEmpty() && mgr.splitTabs(pinA, t1).isEmpty(),
+        "RAV-29: stacked tabs cannot be split directly");
+
+    // 2. Create 2-pane split group
+    QString const sg1 = mgr.splitTabs(t1, t2);
+    check(!sg1.isEmpty(), "RAV-29: splitTabs creates 2-pane split group");
+    check(mgr.activeTabIsSplit() && mgr.activeSplitGroupId() == sg1 && mgr.activeTabId() == t2,
+        "RAV-29: splitTabs activates newly joined pane and updates activeSplitGroupId");
+    check(mgr.splitTabs(t1, t2).isEmpty(), "RAV-29: splitting two tabs already in the same split group is rejected");
+
+    QVariantList panes2 = mgr.activeSplitPanes();
+    check(panes2.size() == 2
+            && panes2.at(0).toMap().value(QStringLiteral("tabId")).toInt() == t1
+            && panes2.at(1).toMap().value(QStringLiteral("tabId")).toInt() == t2
+            && std::abs(panes2.at(0).toMap().value(QStringLiteral("ratio")).toDouble() - 0.5) < 1e-6
+            && std::abs(panes2.at(1).toMap().value(QStringLiteral("ratio")).toDouble() - 0.5) < 1e-6
+            && !panes2.at(0).toMap().value(QStringLiteral("isActivePane")).toBool()
+            && panes2.at(1).toMap().value(QStringLiteral("isActivePane")).toBool(),
+        "RAV-29: activeSplitPanes reports 2 panes with equal 0.5/0.5 ratios and active marker");
+
+    // 3. SidebarListModel emits ONE "split" row (zero duplicate individual tab rows!)
+    int splitRowCount = 0;
+    int individualSplitMemberRows = 0;
+    for (int i = 0; i < sidebar.rowCount(); ++i) {
+        auto const* r = sidebar.rowAt(i);
+        if (!r)
+            continue;
+        if (r->kind == QStringLiteral("split") && r->splitGroupId == sg1)
+            ++splitRowCount;
+        if (r->kind == QStringLiteral("tab") && (r->tabId == t1 || r->tabId == t2))
+            ++individualSplitMemberRows;
+    }
+    int const idxT1 = sidebar.rowIndexForTab(t1);
+    int const idxT2 = sidebar.rowIndexForTab(t2);
+    check(splitRowCount == 1 && individualSplitMemberRows == 0 && idxT1 >= 0 && idxT1 == idxT2,
+        "RAV-29: SidebarListModel emits single 'split' row with zero duplicate tab rows and maps both panes via rowIndexForTab");
+
+    // 4. Extend to 3-pane split group, reject 4th pane
+    QString const sg1Ext = mgr.splitTabs(t1, t3);
+    check(sg1Ext == sg1, "RAV-29: adding 3rd tab extends existing split group");
+    QVariantList panes3 = mgr.activeSplitPanes();
+    check(panes3.size() == 3
+            && std::abs(panes3.at(0).toMap().value(QStringLiteral("ratio")).toDouble() - (1.0 / 3.0)) < 1e-6
+            && std::abs(panes3.at(1).toMap().value(QStringLiteral("ratio")).toDouble() - (1.0 / 3.0)) < 1e-6
+            && std::abs(panes3.at(2).toMap().value(QStringLiteral("ratio")).toDouble() - (1.0 / 3.0)) < 1e-6,
+        "RAV-29: 3-pane split rebalances ratios to 1/3 each");
+    check(mgr.splitTabs(t1, t4).isEmpty(), "RAV-29: 4th pane split is rejected (max 3 panes)");
+    check(mgr.createSplitWithNewTab(t1) == -1, "RAV-29: createSplitWithNewTab rejected when already 3 panes");
+    check(sidebar.rowIndexForTab(t3) == sidebar.rowIndexForTab(t1),
+        "RAV-29: SidebarListModel maps 3rd pane to the same single 'split' row");
+
+    // 5. Ratio clamping (>= 0.18) and normalization to 1.0 + resetSplitPaneRatios
+    check(mgr.setSplitPaneRatios(sg1, { 0.05, 0.05, 0.90 }),
+        "RAV-29: setSplitPaneRatios accepts out-of-range ratios and normalizes them");
+    auto const* sgPtr = mgr.splitGroupById(sg1);
+    check(sgPtr && sgPtr->paneRatios.size() == 3
+            && sgPtr->paneRatios.at(0) >= Ravel::TabManager::kMinSplitPaneRatio - 1e-6
+            && sgPtr->paneRatios.at(1) >= Ravel::TabManager::kMinSplitPaneRatio - 1e-6
+            && sgPtr->paneRatios.at(2) >= Ravel::TabManager::kMinSplitPaneRatio - 1e-6
+            && std::abs((sgPtr->paneRatios.at(0) + sgPtr->paneRatios.at(1) + sgPtr->paneRatios.at(2)) - 1.0) < 1e-6,
+        "RAV-29: split ratios are clamped >= 0.18 and sum to 1.0");
+    check(mgr.resetSplitPaneRatios(sg1), "RAV-29: resetSplitPaneRatios succeeds");
+    sgPtr = mgr.splitGroupById(sg1);
+    check(sgPtr && std::abs(sgPtr->paneRatios.at(0) - (1.0 / 3.0)) < 1e-6,
+        "RAV-29: resetSplitPaneRatios restores equal 1/3 widths");
+
+    // 6. swapSplitPanes & focusNextSplitPane / focusPreviousSplitPane
+    check(mgr.swapSplitPanes(sg1, 0, 2), "RAV-29: swapSplitPanes swaps first and third pane");
+    sgPtr = mgr.splitGroupById(sg1);
+    check(sgPtr && sgPtr->paneTabIds == QVector<int>({ t3, t2, t1 }),
+        "RAV-29: swapSplitPanes updates pane order accurately");
+    mgr.activateTab(t3);
+    mgr.focusNextSplitPane();
+    check(mgr.activeTabId() == t2, "RAV-29: focusNextSplitPane moves pane 0 -> pane 1");
+    mgr.focusNextSplitPane();
+    check(mgr.activeTabId() == t1, "RAV-29: focusNextSplitPane moves pane 1 -> pane 2");
+    mgr.focusNextSplitPane();
+    check(mgr.activeTabId() == t3, "RAV-29: focusNextSplitPane wraps pane 2 -> pane 0");
+    mgr.focusPreviousSplitPane();
+    check(mgr.activeTabId() == t1, "RAV-29: focusPreviousSplitPane wraps pane 0 -> pane 2");
+
+    // 7. unsplitTab detaches pane directly below split group; auto-dissolves when 1 pane remains
+    check(mgr.unsplitTab(t2), "RAV-29: unsplitTab detaches middle pane from 3-pane split");
+    check(mgr.tabById(t2)->splitGroupId.isEmpty()
+            && mgr.splitGroupById(sg1) != nullptr
+            && mgr.splitGroupById(sg1)->paneTabIds.size() == 2,
+        "RAV-29: unsplitTab leaves surviving 2-pane split group intact");
+    check(mgr.unsplitTab(t1), "RAV-29: unsplitTab on 2-pane split auto-dissolves split group");
+    check(mgr.splitGroupById(sg1) == nullptr
+            && mgr.tabById(t3)->splitGroupId.isEmpty()
+            && mgr.tabById(t1)->splitGroupId.isEmpty()
+            && !mgr.activeTabIsSplit(),
+        "RAV-29: split group dissolves cleanly when 1 pane remains");
+
+    // 8. createSplitWithNewTab + closeTab auto-dissolve & surviving sibling activation
+    mgr.activateTab(t1);
+    int const splitNewId = mgr.createSplitWithNewTab(t1, QStringLiteral("https://newpane.example.com"));
+    check(splitNewId >= 0 && mgr.activeTabId() == splitNewId && mgr.activeTabIsSplit(),
+        "RAV-29: createSplitWithNewTab creates, splits, and activates new pane");
+    QString const sg2 = mgr.activeSplitGroupId();
+    check(mgr.closeTab(splitNewId), "RAV-29: closeTab removes active pane of 2-pane split");
+    check(mgr.splitGroupById(sg2) == nullptr
+            && mgr.tabById(t1)->splitGroupId.isEmpty()
+            && mgr.activeTabId() == t1,
+        "RAV-29: closing one pane of a 2-pane split dissolves group and activates surviving pane");
+
+    // 9. setTabEssential & stackTabs cleanly unsplit first; setTabPinned/setTabGroup move whole split group
+    QString const sg3 = mgr.splitTabs(t1, t2);
+    check(!sg3.isEmpty(), "RAV-29: re-split t1 + t2 for conflict & folder tests");
+    QString const folderId = mgr.createGroup(QStringLiteral("Research"), /*isPinned=*/true);
+    mgr.setTabGroup(t1, folderId);
+    check(mgr.tabById(t1)->groupId == folderId && mgr.tabById(t2)->groupId == folderId
+            && mgr.tabById(t1)->isPinned && mgr.tabById(t2)->isPinned,
+        "RAV-29: setTabGroup moves entire split group together into folder");
+
+    // Collapsed folder visibility rule (§4.1) on split row
+    mgr.setGroupExpanded(folderId, false);
+    mgr.activateTab(t2);
+    int peekSplitRows = 0;
+    for (int i = 0; i < sidebar.rowCount(); ++i) {
+        auto const* r = sidebar.rowAt(i);
+        if (r && r->kind == QStringLiteral("split") && r->splitGroupId == sg3 && r->isPeek)
+            ++peekSplitRows;
+    }
+    check(peekSplitRows == 1,
+        "RAV-29: collapsed folder peeks active split group as a single 'split' row");
+
+    // Promoting a split pane to Essential cleanly unsplits it first
+    mgr.setTabEssential(t2, true);
+    check(mgr.tabById(t2)->isEssential && mgr.tabById(t2)->splitGroupId.isEmpty()
+            && mgr.splitGroupById(sg3) == nullptr && mgr.tabById(t1)->splitGroupId.isEmpty(),
+        "RAV-29: setTabEssential(true) cleanly unsplits tab and dissolves 1-pane split group");
+
+    // Stacking a pinned split pane cleanly unsplits it first
+    mgr.setTabEssential(t2, false);
+    mgr.setTabPinned(t1, true);
+    mgr.setTabPinned(t2, true);
+    QString const sg4 = mgr.splitTabs(t1, t2);
+    check(!sg4.isEmpty(), "RAV-29: pinned split created for stack conflict test");
+    QString const st2 = mgr.stackTabs(pinA, t1);
+    check(!st2.isEmpty() && mgr.splitGroupById(sg4) == nullptr
+            && mgr.tabById(t1)->splitGroupId.isEmpty() && mgr.tabById(t2)->splitGroupId.isEmpty(),
+        "RAV-29: stackTabs cleanly unsplits split pane first so Stacks and Splits never conflict");
+
+    // 10. Left-half insertion (insertBefore = true) & detaching from old split when joining another
+    QString const sgLeft = mgr.splitTabs(t3, t4, /*insertBefore=*/true);
+    check(!sgLeft.isEmpty() && mgr.splitGroupById(sgLeft)->paneTabIds == QVector<int>({ t4, t3 }),
+        "RAV-29: splitTabs(target, dragged, insertBefore=true) places dragged tab on the left");
+
+    // 11. SessionStore round-trip persistence + waking deferred sibling panes on activation
+    int const bg1 = mgr.createTab(QStringLiteral("https://bg-split-1.example.com"), false);
+    int const bg2 = mgr.createTab(QStringLiteral("https://bg-split-2.example.com"), false);
+    QString const bgSplit = mgr.splitTabs(bg1, bg2);
+    mgr.setSplitPaneRatios(bgSplit, { 0.30, 0.70 });
+    // Activate sgLeft so sgLeft is active split and bgSplit is inactive split!
+    mgr.activateTab(t4);
+    mgr.setSplitPaneRatios(sgLeft, { 0.40, 0.60 });
+
+    QJsonObject const saved = mgr.serializeSessionToJson();
+    check(saved.value(QStringLiteral("splitGroups")).toArray().size() == 2,
+        "RAV-29: serializeSessionToJson persists all split groups");
+
+    Ravel::TabManager restored;
+    restored.setConfigForTesting(&cfg);
+    check(restored.restoreSessionFromJson(saved, /*deferAllTabs=*/false),
+        "RAV-29: restoreSessionFromJson restores session with split groups");
+    check(restored.activeTabIsSplit() && restored.activeSplitGroupId() == sgLeft,
+        "RAV-29: restored active tab preserves active split group");
+    auto const* restoredActiveSg = restored.splitGroupById(sgLeft);
+    check(restoredActiveSg && restoredActiveSg->paneTabIds == QVector<int>({ t4, t3 })
+            && std::abs(restoredActiveSg->paneRatios.at(0) - 0.40) < 1e-6
+            && std::abs(restoredActiveSg->paneRatios.at(1) - 0.60) < 1e-6,
+        "RAV-29: restored active split group preserves exact pane order and ratios");
+    check(restored.tabById(t4)->isLoaded && restored.tabById(t3)->isLoaded,
+        "RAV-29: ALL panes of restored active split group start loaded (not deferred)");
+    check(!restored.tabById(bg1)->isLoaded && !restored.tabById(bg2)->isLoaded,
+        "RAV-29: panes of inactive restored split group stay lazily deferred until activated");
+
+    // Activating one pane of the inactive split group wakes ALL sibling panes!
+    restored.activateTab(bg1);
+    check(restored.tabById(bg1)->isLoaded && restored.tabById(bg2)->isLoaded,
+        "RAV-29: activating one pane of a lazy split group wakes ALL sibling panes immediately");
+    auto const* restoredBgSg = restored.splitGroupById(bgSplit);
+    check(restoredBgSg && std::abs(restoredBgSg->paneRatios.at(0) - 0.30) < 1e-6,
+        "RAV-29: inactive split group preserves saved ratios after restore");
+
+    // closeSplitGroup cleans up all panes and keeps workspace alive
+    check(restored.closeSplitGroup(bgSplit), "RAV-29: closeSplitGroup succeeds");
+    check(restored.splitGroupById(bgSplit) == nullptr
+            && restored.tabById(bg1) == nullptr && restored.tabById(bg2) == nullptr
+            && restored.rowCount() >= 1 && restored.activeTabId() >= 0,
+        "RAV-29: closeSplitGroup removes all panes and preserves active tab invariant");
+
+    // Backward compatibility: v1 JSON without splitGroups + corrupt splitGroups entry ignored gracefully
+    QJsonObject v1Legacy = saved;
+    v1Legacy.remove(QStringLiteral("splitGroups"));
+    Ravel::TabManager legacyMgr;
+    legacyMgr.setConfigForTesting(&cfg);
+    check(legacyMgr.restoreSessionFromJson(v1Legacy, false) && legacyMgr.splitGroups().isEmpty(),
+        "RAV-29: restoreSessionFromJson is backward-compatible with v1 sessions lacking splitGroups");
+
+    QJsonObject corruptSplit = saved;
+    QJsonArray sgArr = corruptSplit.value(QStringLiteral("splitGroups")).toArray();
+    QJsonObject badEntry;
+    badEntry.insert(QStringLiteral("id"), QStringLiteral("split-corrupt"));
+    badEntry.insert(QStringLiteral("paneTabIds"), QJsonArray { 88888, 99999 });
+    sgArr.append(badEntry);
+    corruptSplit.insert(QStringLiteral("splitGroups"), sgArr);
+    Ravel::TabManager corruptMgr;
+    corruptMgr.setConfigForTesting(&cfg);
+    check(corruptMgr.restoreSessionFromJson(corruptSplit, false)
+            && corruptMgr.splitGroupById(QStringLiteral("split-corrupt")) == nullptr,
+        "RAV-29: restoreSessionFromJson gracefully ignores corrupt/orphaned splitGroups entries");
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -1743,6 +1995,7 @@ int main(int argc, char* argv[])
     test_chrome_resolver();
     test_session_persistence_and_lazy_restore();
     test_html5_fullscreen_tab_lifecycle();
+    test_split_view_model_and_persistence();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

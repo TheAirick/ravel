@@ -583,6 +583,7 @@ void test_hover_overlay_and_qml_policy()
                  "SidebarTray",
                  "SoftShadow",
                  "SpaceSwitcher",
+                 "SplitTabRow",
                  "StackPopover",
                  "TabGroupSection",
                  "TabRow",
@@ -2676,6 +2677,246 @@ void test_hover_overlay_and_qml_policy()
                                     }
                                     check(warnings.isEmpty(),
                                         "RAV-24 cursor: hover delivery and cursor restoration tests emit 0 QML warnings");
+                                }
+
+                                // ---- RAV-29: Multi-Pane Split View (2-3 panes), SplitTabRow & DragGhost Chip Morph ----
+                                {
+                                    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                                    QCoreApplication::processEvents();
+                                    auto* curChromeHost = qobject_cast<QQuickItem*>(root->property("chromeHost").value<QObject*>());
+                                    auto* curSidebar = curChromeHost
+                                        ? qobject_cast<QQuickItem*>(curChromeHost->property("sidebarItem").value<QObject*>())
+                                        : nullptr;
+                                    auto* curSidebarList = curSidebar
+                                        ? curSidebar->findChild<QQuickItem*>(QStringLiteral("sidebarList"))
+                                        : nullptr;
+                                    auto* curDragGhost = curSidebar
+                                        ? curSidebar->findChild<QQuickItem*>(QStringLiteral("dragGhost"))
+                                        : nullptr;
+                                    auto* curTabList = curSidebarList
+                                        ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("tabList"))
+                                        : nullptr;
+
+                                    check(curSidebar && curSidebarList && curDragGhost && curTabList,
+                                        "RAV-29: Main.qml exposes live sidebar, sidebarList, dragGhost, and tabList");
+
+                                    if (curSidebar && curSidebarList && curDragGhost && curTabList) {
+                                        int const spA = tabMgr->createTab(QStringLiteral("https://split-a.example.com"), true);
+                                        int const spB = tabMgr->createTab(QStringLiteral("https://split-b.example.com"), false);
+                                        int const spC = tabMgr->createTab(QStringLiteral("https://split-c.example.com"), false);
+                                        QCoreApplication::processEvents();
+                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                        QMetaObject::invokeMethod(curTabList, "positionViewAtEnd");
+                                        QCoreApplication::processEvents();
+                                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                        QCoreApplication::processEvents();
+
+                                        // 1. Ardia Drag-to-Split dwell morph (DragGhost.chipMode + target outline + drop to split)
+                                        QVariant rowAVar;
+                                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                                            Q_RETURN_ARG(QVariant, rowAVar), Q_ARG(QVariant, spA));
+                                        auto* rowAItem = qobject_cast<QQuickItem*>(rowAVar.value<QObject*>());
+                                        check(rowAItem != nullptr, "RAV-29: target Today TabRow exists before drag-to-split");
+
+                                        if (rowAItem) {
+                                            // Target center 40% band, right half (relX = 0.70 -> spB joins on right of spA)
+                                            QPointF const centerGlobal = rowAItem->mapToGlobal(
+                                                QPointF(rowAItem->width() * 0.70, rowAItem->height() * 0.50));
+                                            QPointF const topBandGlobal = rowAItem->mapToGlobal(
+                                                QPointF(rowAItem->width() * 0.70, rowAItem->height() * 0.12));
+
+                                            QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                                Q_ARG(QVariant, QStringLiteral("row")),
+                                                Q_ARG(QVariant, -1),
+                                                Q_ARG(QVariant, spB),
+                                                Q_ARG(QVariant, false),
+                                                Q_ARG(QVariant, false),
+                                                Q_ARG(QVariant, QString()),
+                                                Q_ARG(QVariant, QStringLiteral("split-b.example.com")),
+                                                Q_ARG(QVariant, QString()),
+                                                Q_ARG(QVariant, centerGlobal.x()),
+                                                Q_ARG(QVariant, centerGlobal.y()));
+
+                                            QElapsedTimer dwellClock;
+                                            dwellClock.start();
+                                            while (dwellClock.elapsed() < 280) {
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                                QThread::msleep(10);
+                                            }
+
+                                            check(curDragGhost->property("chipMode").toBool()
+                                                    && std::abs(curDragGhost->width() - 32.0) < 0.5
+                                                    && std::abs(curDragGhost->height() - 32.0) < 0.5
+                                                    && rowAItem->property("splitDropTargetActive").toBool(),
+                                                "RAV-29: 220ms dwell over center 40% of TabRow morphs DragGhost into 32x32 chipMode and outlines target row");
+
+                                            // Leaving center band to top 30% reorder band clears chipMode immediately
+                                            QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                Q_ARG(QVariant, topBandGlobal.x()),
+                                                Q_ARG(QVariant, topBandGlobal.y()));
+                                            QCoreApplication::processEvents();
+                                            check(!curDragGhost->property("chipMode").toBool()
+                                                    && !rowAItem->property("splitDropTargetActive").toBool(),
+                                                "RAV-29: moving into outer 30% reorder band morphs DragGhost back out of chipMode");
+
+                                            // Return to center 40% band, dwell 220ms, and release to merge into 2-pane Split View!
+                                            QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                                Q_ARG(QVariant, centerGlobal.x()),
+                                                Q_ARG(QVariant, centerGlobal.y()));
+                                            dwellClock.restart();
+                                            while (dwellClock.elapsed() < 280) {
+                                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                                QThread::msleep(10);
+                                            }
+                                            check(curDragGhost->property("chipMode").toBool(),
+                                                "RAV-29: re-entering center 40% band re-arms DragGhost chipMode");
+
+                                            QMetaObject::invokeMethod(curSidebar, "finishDrag",
+                                                Q_ARG(QVariant, centerGlobal.x()),
+                                                Q_ARG(QVariant, centerGlobal.y()));
+                                            QCoreApplication::processEvents();
+                                            QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                            QCoreApplication::processEvents();
+
+                                            check(tabMgr->activeTabIsSplit()
+                                                    && !curDragGhost->property("chipMode").toBool()
+                                                    && tabMgr->activeSplitPanes().size() == 2,
+                                                "RAV-29: releasing drag-to-split merges tabs into 2-pane Split View and resets DragGhost");
+                                        }
+
+                                        // Helper to search Qt Quick visual tree (QQuickItem::childItems), since Repeater/ListView
+                                        // delegates are attached via parentItem() rather than QObject::parent().
+                                        std::function<QQuickItem*(QQuickItem*, QString const&)> findVisualItem;
+                                        findVisualItem = [&](QQuickItem* node, QString const& objName) -> QQuickItem* {
+                                            if (!node)
+                                                return nullptr;
+                                            if (node->objectName() == objName)
+                                                return node;
+                                            for (QQuickItem* child : node->childItems()) {
+                                                if (auto* hit = findVisualItem(child, objName))
+                                                    return hit;
+                                            }
+                                            return nullptr;
+                                        };
+
+                                        // 2. Verify 2-pane WebCanvasFrame geometry: paneX, paneW, exact 6px gutter, cornerRadius=10, zero overlap!
+                                        auto* paneA = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(spA));
+                                        auto* paneB = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(spB));
+                                        auto* div0 = findVisualItem(webCanvas, QStringLiteral("splitDivider_0"));
+                                        auto const* tabAEntry = tabMgr->tabById(spA);
+                                        auto const* tabBEntry = tabMgr->tabById(spB);
+                                        auto* viewA = tabAEntry ? tabAEntry->webView.data() : nullptr;
+                                        auto* viewB = tabBEntry ? tabBEntry->webView.data() : nullptr;
+
+                                        check(paneA && paneB && div0 && viewA && viewB,
+                                            "RAV-29: 2-pane Split View exposes both webCanvasPanes, live RavelWebViewItems, and splitDivider_0");
+
+                                        if (paneA && paneB && div0 && viewA && viewB) {
+                                            qreal const canvasW = webCanvas->width();
+                                            qreal const gapAB = paneB->x() - (paneA->x() + paneA->width());
+                                            qreal const rightEdgeB = paneB->x() + paneB->width();
+                                            check(paneA->isVisible() && paneB->isVisible()
+                                                    && std::abs(paneA->x()) < 0.5
+                                                    && std::abs(gapAB - 6.0) < 0.5
+                                                    && std::abs(rightEdgeB - canvasW) < 0.5
+                                                    && paneA->width() > 100.0 && paneB->width() > 100.0
+                                                    && std::abs(viewA->cornerRadius() - 10.0) < 0.01
+                                                    && std::abs(viewB->cornerRadius() - 10.0) < 0.01,
+                                                "RAV-29: 2-pane WebCanvasFrame lays out side-by-side with exact 6px gutter, zero overlap, and 10px cornerRadius on both panes");
+
+                                            // 3. Clicking inactive pane activates it immediately!
+                                            check(tabMgr->activeTabId() == spB,
+                                                "RAV-29: pane B is active initially after drag-to-split");
+                                            QPointF const clickPaneAScene = viewA->mapToScene(QPointF(viewA->width() * 0.5, viewA->height() * 0.5));
+                                            QMouseEvent clickA(
+                                                QEvent::MouseButtonPress,
+                                                QPointF(viewA->width() * 0.5, viewA->height() * 0.5),
+                                                rootWindow->mapToGlobal(clickPaneAScene),
+                                                Qt::LeftButton,
+                                                Qt::LeftButton,
+                                                Qt::NoModifier);
+                                            QCoreApplication::sendEvent(viewA, &clickA);
+                                            QCoreApplication::processEvents();
+                                            check(tabMgr->activeTabId() == spA,
+                                                "RAV-29: clicking inactive split pane immediately activates that pane");
+
+                                            // 4. Verify SplitTabRow rendered in SidebarList with 2 mini-tab pills!
+                                            QString const sgId = tabMgr->activeSplitGroupId();
+                                            auto* splitRowItem = findVisualItem(curSidebarList, QStringLiteral("splitTabRow_%1").arg(sgId));
+                                            auto* miniPillA = splitRowItem
+                                                ? findVisualItem(splitRowItem, QStringLiteral("splitMiniTab_%1").arg(spA))
+                                                : nullptr;
+                                            auto* miniPillB = splitRowItem
+                                                ? findVisualItem(splitRowItem, QStringLiteral("splitMiniTab_%1").arg(spB))
+                                                : nullptr;
+                                            check(splitRowItem != nullptr && miniPillA != nullptr && miniPillB != nullptr,
+                                                "RAV-29: SidebarList renders single SplitTabRow with side-by-side mini-tab pills for both panes");
+
+                                            // 5. Extend to 3-pane Split View and verify 3-pane geometry + 2 dividers!
+                                            tabMgr->splitTabs(spA, spC);
+                                            QCoreApplication::processEvents();
+                                            QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                            QCoreApplication::processEvents();
+
+                                            auto* paneC = findVisualItem(webCanvas, QStringLiteral("webCanvasPane_%1").arg(spC));
+                                            auto* div1 = findVisualItem(webCanvas, QStringLiteral("splitDivider_1"));
+                                            auto const* tabCEntry = tabMgr->tabById(spC);
+                                            auto* viewC = tabCEntry ? tabCEntry->webView.data() : nullptr;
+
+                                            check(paneC && div1 && viewC,
+                                                "RAV-29: 3-pane Split View exposes 3rd pane, live RavelWebViewItem, and splitDivider_1");
+                                            if (paneC && div1 && viewC) {
+                                                qreal const gap1 = paneB->x() - (paneA->x() + paneA->width());
+                                                qreal const gap2 = paneC->x() - (paneB->x() + paneB->width());
+                                                qreal const rightEdgeC = paneC->x() + paneC->width();
+                                                check(paneA->isVisible() && paneB->isVisible() && paneC->isVisible()
+                                                        && std::abs(paneA->x()) < 0.5
+                                                        && std::abs(gap1 - 6.0) < 0.5
+                                                        && std::abs(gap2 - 6.0) < 0.5
+                                                        && std::abs(rightEdgeC - canvasW) < 0.5
+                                                        && std::abs(viewC->cornerRadius() - 10.0) < 0.01,
+                                                    "RAV-29: 3-pane WebCanvasFrame lays out 3 panes with exact 6px gutters, zero overlap, and 10px rounded corners");
+
+                                                // Custom non-equal ratios preserve exact 6px gutters!
+                                                tabMgr->setSplitPaneRatios(sgId, { 0.25, 0.50, 0.25 });
+                                                QCoreApplication::processEvents();
+                                                qreal const customGap1 = paneB->x() - (paneA->x() + paneA->width());
+                                                qreal const customGap2 = paneC->x() - (paneB->x() + paneB->width());
+                                                check(paneB->width() > paneA->width() * 1.6
+                                                        && std::abs(customGap1 - 6.0) < 0.5
+                                                        && std::abs(customGap2 - 6.0) < 0.5,
+                                                    "RAV-29: custom split ratios resize panes proportionally while preserving exact 6px gutters");
+
+                                                // 6. HTML5 video fullscreen inside a split pane hides sibling panes & dividers cleanly, then restores Split View on exit!
+                                                tabMgr->activateTab(spB);
+                                                QCoreApplication::processEvents();
+                                                viewB->setHtmlFullscreenForTesting(true);
+                                                QCoreApplication::processEvents();
+                                                check(tabMgr->activeHtmlFullscreen()
+                                                        && paneB->isVisible()
+                                                        && !paneA->isVisible()
+                                                        && !paneC->isVisible()
+                                                        && std::abs(paneB->x()) < 0.5
+                                                        && std::abs(paneB->width() - webCanvas->width()) < 0.5
+                                                        && std::abs(paneB->height() - webCanvas->height()) < 0.5,
+                                                    "RAV-29: HTML5 fullscreen inside a split pane fills full canvas and hides sibling panes cleanly");
+
+                                                tabMgr->exitActiveHtmlFullscreen();
+                                                QCoreApplication::processEvents();
+                                                check(!tabMgr->activeHtmlFullscreen()
+                                                        && paneA->isVisible() && paneB->isVisible() && paneC->isVisible()
+                                                        && std::abs(paneB->x() - (paneA->x() + paneA->width()) - 6.0) < 0.5,
+                                                    "RAV-29: exiting HTML5 fullscreen restores all 3 split panes and dividers cleanly");
+                                            }
+                                        }
+
+                                        // Clean up test split group
+                                        if (tabMgr->activeTabIsSplit())
+                                            tabMgr->closeSplitGroup(tabMgr->activeSplitGroupId());
+                                        QCoreApplication::processEvents();
+                                        check(warnings.isEmpty(),
+                                            "RAV-29: Multi-Pane Split View, SplitTabRow, and DragGhost chipMode emit 0 QML warnings");
+                                    }
                                 }
                             }
                         }
