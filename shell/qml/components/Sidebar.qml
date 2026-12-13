@@ -97,7 +97,7 @@ Item {
         property real lastGlobalX: 0
         property real lastGlobalY: 0
 
-        // Pending 220ms dwell target
+        // Pending 220ms dwell target & live folder drag container/displacement state (RAV-32)
         property string dwellKind: "" // "" | "essentialStack" | "pinnedStack" | "splitTab" | "folder"
         property int dwellTargetTabId: -1
         property int dwellTargetSlotIndex: -1
@@ -105,6 +105,10 @@ Item {
         property string dwellTargetRowKey: ""
         property bool dwellInsertLeft: false
         property bool dwellReady: false
+        property string dragTargetFolderId: ""
+        property int dragFolderInsertIndex: -1
+        property int dragFolderAnchorTabId: -1
+        property bool dragFolderInsertAfter: false
         property int essentialReorderSlot: -1
         property string essentialReorderZone: ""
 
@@ -133,6 +137,10 @@ Item {
             dwellTargetRowKey = ""
             dwellInsertLeft = false
             dwellReady = false
+            dragTargetFolderId = ""
+            dragFolderInsertIndex = -1
+            dragFolderAnchorTabId = -1
+            dragFolderInsertAfter = false
             essentialReorderSlot = -1
             essentialReorderZone = ""
             stackDwellTimer.stop()
@@ -152,12 +160,17 @@ Item {
 
     Timer {
         id: folderExpandTimer
-        interval: 600
+        interval: Motion.folderExpandDwellDelay
         repeat: false
         onTriggered: {
             if (dragState.active && dragState.dwellKind === "folder"
                 && dragState.dwellTargetGroupId.length > 0 && sidebar.tabManager) {
                 sidebar.tabManager.setGroupExpanded(dragState.dwellTargetGroupId, true)
+                var grpIdx = sidebarList.hitTestLocal(
+                    sidebarList.mapFromGlobal(dragState.lastGlobalX, dragState.lastGlobalY).x,
+                    sidebarList.mapFromGlobal(dragState.lastGlobalX, dragState.lastGlobalY).y).index
+                if (grpIdx >= 0)
+                    dragState.dragFolderInsertIndex = grpIdx + 1
             }
         }
     }
@@ -251,18 +264,28 @@ Item {
         // 2. Check SidebarList hit
         var listLocal = sidebarList.mapFromGlobal(gx, gy)
         var lHit = sidebarList.hitTestLocal(listLocal.x, listLocal.y)
-        if (lHit.kind === "group" && lHit.zone === "center" && lHit.groupId.length > 0) {
-            if (dragState.dwellKind !== "folder" || dragState.dwellTargetGroupId !== lHit.groupId) {
+
+        // 2a. Dragging over a folder header -> immediate container highlight + live child displacement (RAV-32)
+        if (lHit.kind === "group" && lHit.groupId.length > 0) {
+            var sameFolderHeader = (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId === lHit.groupId)
+            if (!sameFolderHeader) {
                 dragState.clearDwell()
                 dragState.dwellKind = "folder"
                 dragState.dwellTargetGroupId = lHit.groupId
                 dragState.dwellTargetRowKey = lHit.rowKey
-                stackDwellTimer.restart()
+                dragState.dwellReady = true
                 if (!lHit.isExpanded)
                     folderExpandTimer.restart()
             }
+            dragState.dragTargetFolderId = lHit.groupId
+            dragState.dragFolderInsertIndex = lHit.isExpanded ? (lHit.index + 1) : -1
+            dragState.dragFolderAnchorTabId = -1
+            dragState.dragFolderInsertAfter = false
             return
         }
+
+        // Resolve whether the hovered row belongs to an expanded folder container (RAV-32)
+        var enclosingFolderId = (lHit.index >= 0) ? sidebarList.enclosingExpandedGroupIdForRow(lHit.index) : ""
 
         if (lHit.kind === "tab" && lHit.isPinned && lHit.zone === "center"
             && lHit.tabId >= 0 && lHit.tabId !== dragState.tabId
@@ -275,6 +298,8 @@ Item {
                 dragState.dwellTargetRowKey = lHit.rowKey
                 stackDwellTimer.restart()
             }
+            dragState.dragTargetFolderId = enclosingFolderId
+            dragState.dragFolderInsertIndex = -1
             return
         }
 
@@ -299,8 +324,23 @@ Item {
                     dragState.dwellInsertLeft = (lHit.relX < 0.5)
                     stackDwellTimer.restart()
                 }
+                dragState.dragTargetFolderId = enclosingFolderId
+                dragState.dragFolderInsertIndex = -1
                 return
             }
+        }
+
+        // 2b. Dragging over the interior/child insertion slots of an expanded folder -> highlight
+        // entire folder container and displace children below the insertion point smoothly (RAV-32).
+        if (enclosingFolderId.length > 0 && (lHit.kind === "tab" || lHit.kind === "split")) {
+            var insertAfterChild = (lHit.zone === "bottom")
+            var insertRowIdx = insertAfterChild ? (lHit.index + 1) : lHit.index
+            dragState.clearDwell()
+            dragState.dragTargetFolderId = enclosingFolderId
+            dragState.dragFolderInsertIndex = insertRowIdx
+            dragState.dragFolderAnchorTabId = lHit.tabId
+            dragState.dragFolderInsertAfter = insertAfterChild
+            return
         }
 
         dragState.clearDwell()
@@ -347,7 +387,11 @@ Item {
                 } else {
                     if (dragState.sourceKind === "popoverUnstack")
                         sidebar.tabManager.unstackTab(dragState.tabId)
-                    sidebar.tabManager.moveTabIntoGroup(dragState.tabId, dragState.dwellTargetGroupId)
+                    var firstChildId = sidebarList.firstChildTabIdForGroup(dragState.dwellTargetGroupId)
+                    if (firstChildId >= 0 && firstChildId !== dragState.tabId && sidebarList.isGroupExpanded(dragState.dwellTargetGroupId))
+                        sidebar.tabManager.reorderTabRelative(dragState.tabId, firstChildId, false)
+                    else
+                        sidebar.tabManager.moveTabIntoGroup(dragState.tabId, dragState.dwellTargetGroupId)
                 }
             }
             dragState.reset()
@@ -603,6 +647,8 @@ Item {
                     ? dragState.dwellTargetRowKey
                     : ""
                 splitDropInsertLeft: dragState.dwellInsertLeft
+                dragTargetFolderId: dragState.active ? dragState.dragTargetFolderId : ""
+                dragFolderInsertIndex: dragState.active ? dragState.dragFolderInsertIndex : -1
 
                 Behavior on x {
                     enabled: !sidebar.swipeActive

@@ -3,12 +3,13 @@ import QtQuick.Controls
 import QtQuick.Shapes
 import Ravel.Shell
 
-// Shared tab row for Today, Pinned, Stacked Pinned (§3.5), and collapsed-group Peek children (§2.6, §2.7, §4.4).
+// Shared tab row for Today, Pinned, Stacked Pinned (§3.5), and collapsed-group Peek children (§2.6, §2.7, §4.4, RAV-32).
 Item {
     id: tabRow
 
     property var tabManager: null
     property int tabId: -1
+    property string rowKey: ""
     property string title: ""
     property string url: ""
     property string faviconSource: ""
@@ -31,13 +32,15 @@ Item {
     // Auto-archive final-hour warning roles (§4.4)
     property real archiveSoonFraction: 0.0
     property int archiveMinutesRemaining: -1
-    // Drag-and-drop visual states (§3.6 & RAV-29)
+    // Drag-and-drop & live folder displacement states (§3.6, RAV-29, RAV-32)
     property bool dropTargetActive: false
     property bool splitDropTargetActive: false
     property bool splitDropInsertLeft: false
     property bool isBeingDragged: false
+    property real dragDisplacementY: 0.0
 
     signal activateRequested(int tabId)
+    signal unloadRequested(int tabId)
     signal closeRequested(int tabId)
     signal closeStackRequested(string stackId)
     signal openStackRequested(string stackId, string stackName, Item anchorItem)
@@ -46,13 +49,26 @@ Item {
     signal dragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
     signal dragMoved(real globalX, real globalY)
     signal dragEnded(real globalX, real globalY)
+    signal hoverStateChanged(bool hovered)
 
+    // Indented child pill geometry inside expanded folders (RAV-32, Ardia parity)
+    readonly property int pillLeftInset: depth > 0 ? Math.round(14 + (depth - 1) * Theme.indentStep) : 0
+    readonly property int pillRightInset: depth > 0 ? 6 : 0
+    readonly property real pillX: pillLeftInset
+    readonly property real pillWidth: Math.max(0, width - pillLeftInset - pillRightInset)
+
+    readonly property bool isSoftwareRenderer:
+        GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property bool rowHovered: rowHover.hovered || closeMouse.containsMouse || audioMouse.containsMouse
-    readonly property bool showClose: tabRow.isActive || tabRow.rowHovered
+    readonly property bool showClose: tabRow.rowHovered || (RavelConfig.showCloseOnActive && tabRow.isActive)
+    readonly property bool unloadActionActive: !tabRow.isStack && tabRow.isLoaded
+        && RavelConfig.closeButtonBehavior === "unload-then-close"
     readonly property bool showStackChip: tabRow.isStack && tabRow.stackCount > 1 && !tabRow.rowHovered
     readonly property bool showAudio: !tabRow.isStack && (tabRow.isAudible || tabRow.isMuted)
     readonly property bool archiveSoon: !tabRow.isPinned && !tabRow.isActive && tabRow.archiveSoonFraction > 0.0
-    readonly property int faviconX: Math.round(Theme.rowPadL + depth * Theme.indentStep)
+    readonly property int faviconX: depth > 0
+        ? Math.round(pillLeftInset + Theme.rowPadL)
+        : Math.round(Theme.rowPadL)
     readonly property int stackClusterWidth: {
         if (!isStack)
             return Theme.favicon
@@ -71,7 +87,25 @@ Item {
     height: isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH
     opacity: isBeingDragged ? 0.35 : 1.0
 
-    ToolTip.visible: rowHovered && archiveMinutesRemaining > 0 && !isPinned && !isActive
+    transform: Translate {
+        y: tabRow.dragDisplacementY
+        Behavior on y {
+            enabled: Motion.scale > 0.0
+            NumberAnimation {
+                duration: Motion.folderDisplacementMs
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+    }
+
+    onRowHoveredChanged: tabRow.hoverStateChanged(rowHovered)
+    Component.onDestruction: {
+        if (rowHovered)
+            tabRow.hoverStateChanged(false)
+    }
+
+    ToolTip.visible: rowHovered && !closeMouse.containsMouse && archiveMinutesRemaining > 0 && !isPinned && !isActive
     ToolTip.delay: 600
     ToolTip.text: qsTr("Archives in %1 min \u00B7 Pin to keep").arg(archiveMinutesRemaining)
 
@@ -131,9 +165,9 @@ Item {
     // Outer 2px accent drop ring during 220ms stack dwell (§3.6)
     Rectangle {
         visible: tabRow.dropTargetActive && !tabRow.splitDropTargetActive
-        x: -2
+        x: tabRow.pillX - 2
         y: -2
-        width: parent.width + 4
+        width: tabRow.pillWidth + 4
         height: parent.height + 4
         radius: Theme.radiusRow + 2
         color: Theme.withA(Theme.workspaceAccent, 0.14)
@@ -145,7 +179,10 @@ Item {
     Item {
         objectName: "tabRowSplitDropOutline"
         visible: tabRow.splitDropTargetActive
-        anchors.fill: parent
+        x: tabRow.pillX
+        y: 0
+        width: tabRow.pillWidth
+        height: parent.height
         z: 8
 
         Rectangle {
@@ -193,41 +230,74 @@ Item {
         }
     }
 
-    // Subtle bottom shadow for elevated active pill (zero MultiEffect, §2.7 & §5.3)
-    Rectangle {
+    // Active tab subtle ambient glow (restrained Workspace-accent soft halo, RAV-32)
+    Item {
+        id: activeAmbientGlow
+        objectName: "tabRowActiveGlow"
         visible: tabRow.isActive
-        x: 1
-        y: 2
-        width: parent.width - 2
+        x: tabRow.pillX
+        y: 0
+        width: tabRow.pillWidth
         height: parent.height
-        radius: Theme.radiusRow
-        color: Qt.rgba(0, 0, 0, 0.28)
+        enabled: false
+
+        SoftShadow {
+            anchors.fill: parent
+            radius: Theme.radiusRow
+            blurSigma: 7.5
+            spread: 11.0
+            offsetY: 1.0
+            shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
+            active: tabRow.isActive && !tabRow.isSoftwareRenderer
+        }
+
+        // Crisp subtle grounding shadow directly under the active glass pill
+        Rectangle {
+            x: 1
+            y: 2
+            width: Math.max(0, parent.width - 2)
+            height: parent.height
+            radius: Theme.radiusRow
+            color: Qt.rgba(0, 0, 0, Theme.dark ? 0.24 : 0.10)
+        }
     }
 
-    // Main row pill (elevated dark glass when active, subtle hover fill otherwise)
+    // Main row pill: elevated glass when active with delicate luminous rim; unhovered/hovered
+    // inactive rows remain transparent so SidebarList's shared gliding hover pill renders seamlessly.
     Rectangle {
         id: pillSurface
-        anchors.fill: parent
+        objectName: "tabRowPillSurface"
+        x: tabRow.pillX
+        y: 0
+        width: tabRow.pillWidth
+        height: parent.height
         radius: Theme.radiusRow
-        color: tabRow.isActive
-            ? Theme.elevated
-            : (tabRow.rowHovered ? Theme.fillHover : "transparent")
+        color: tabRow.isActive ? Theme.elevated : "transparent"
         border.width: tabRow.isActive ? Theme.borderWidth : 0
-        border.color: tabRow.isActive ? Theme.elevatedStroke : "transparent"
+        border.color: tabRow.isActive
+            ? Qt.tint(Theme.elevatedStroke, Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.22 : 0.18))
+            : "transparent"
 
-        Behavior on color {
-            ColorAnimation {
-                duration: tabRow.rowHovered ? Motion.hoverIn : Motion.hoverOut
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
+        // Restrained top-edge glass highlight inside active pill
+        Rectangle {
+            visible: tabRow.isActive
+            x: 1
+            y: 1
+            width: Math.max(0, parent.width - 2)
+            height: 1
+            radius: 1
+            color: Theme.withA(Theme.ink, Theme.dark ? 0.11 : 0.35)
+            enabled: false
         }
     }
 
     // 600 ms landing glow on background smart middle-click spawn (§4.2 & §5.2)
     Rectangle {
         id: landingGlow
-        anchors.fill: parent
+        x: tabRow.pillX
+        y: 0
+        width: tabRow.pillWidth
+        height: parent.height
         radius: Theme.radiusRow
         color: Theme.withA(Theme.workspaceAccent, 0.12)
         opacity: 0.0
@@ -328,7 +398,7 @@ Item {
         }
     }
 
-    // Standard single favicon (16x16 logical, 32x32 HiDPI sourceSize, §2.6, §2.7, §5.3)
+    // Standard single favicon (16x16 logical, 32x32 HiDPI sourceSize, dimmed when unloaded/asleep)
     Item {
         id: faviconSlot
         visible: !tabRow.isStack
@@ -336,7 +406,15 @@ Item {
         width: Theme.favicon
         height: Theme.favicon
         anchors.verticalCenter: parent.verticalCenter
-        opacity: tabRow.archiveSoon ? 0.60 : 1.0
+        opacity: !tabRow.isLoaded ? 0.55 : (tabRow.archiveSoon ? 0.60 : 1.0)
+
+        Behavior on opacity {
+            OpacityAnimator {
+                duration: Motion.quick
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
 
         Image {
             id: faviconImage
@@ -454,15 +532,17 @@ Item {
         x: tabRow.isPeek
             ? Math.round(peekSlash.x + peekSlash.implicitWidth + 5)
             : Math.round(tabRow.faviconX + tabRow.stackClusterWidth + Theme.iconTextGap)
-        width: Math.max(0, tabRow.width - x - Theme.rowPadL)
+        width: Math.max(0, tabRow.width - x - Theme.rowPadL - tabRow.pillRightInset)
         height: parent.height
         rightInset: tabRow.trailingInset
         text: tabRow.title.length > 0 ? tabRow.title : qsTr("New Tab")
         color: tabRow.isActive
-            ? Theme.textActive
-            : (tabRow.archiveSoon
-                ? Theme.inkA(0.55)
-                : (!tabRow.isLoaded ? Theme.textSecondary : (tabRow.isPinned ? Theme.textPrimary : Theme.textRow)))
+            ? (tabRow.isLoaded ? Theme.textActive : Theme.textSecondary)
+            : (!tabRow.isLoaded
+                ? Theme.inkA(Theme.dark ? 0.50 : 0.48)
+                : (tabRow.archiveSoon
+                    ? Theme.inkA(0.55)
+                    : (tabRow.isPinned ? Theme.textPrimary : Theme.textRow)))
         fontPixelSize: Theme.fontBody
         fontWeight: Theme.fontWeightMedium
     }
@@ -473,7 +553,7 @@ Item {
         objectName: "stackedPinnedCountChip"
         visible: tabRow.showStackChip
         anchors.right: parent.right
-        anchors.rightMargin: 8
+        anchors.rightMargin: tabRow.pillRightInset + 8
         anchors.verticalCenter: parent.verticalCenter
         text: String(tabRow.stackCount)
         color: Theme.inkA(0.45)
@@ -492,7 +572,7 @@ Item {
         height: Theme.closeBtnSize
         radius: Theme.radiusClose
         anchors.right: parent.right
-        anchors.rightMargin: tabRow.showClose ? (Theme.closeBtnInset + Theme.closeBtnSize + 2) : Theme.closeBtnInset
+        anchors.rightMargin: tabRow.pillRightInset + (tabRow.showClose ? (Theme.closeBtnInset + Theme.closeBtnSize + 2) : Theme.closeBtnInset)
         anchors.verticalCenter: parent.verticalCenter
         color: audioMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
 
@@ -556,32 +636,51 @@ Item {
         }
     }
 
-    // Close button (20x20, radius 5, inset 6 from right, §2.7)
+    // Hover-only trailing action button: "–" (Unload) when loaded under unload-then-close -> morphs to "×" (Close) (RAV-32)
     Rectangle {
         id: closeBtn
         objectName: "tabCloseButton"
+        readonly property string actionKind: tabRow.unloadActionActive ? "unload" : "close"
+
         width: Theme.closeBtnSize
         height: Theme.closeBtnSize
         radius: Theme.radiusClose
         anchors.right: parent.right
-        anchors.rightMargin: Theme.closeBtnInset
+        anchors.rightMargin: tabRow.pillRightInset + Theme.closeBtnInset
         anchors.verticalCenter: parent.verticalCenter
-        color: closeMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
+        color: closeMouse.containsMouse ? Theme.inkA(0.11) : "transparent"
         opacity: (tabRow.showClose && !tabRow.showStackChip) ? 1.0 : 0.0
         visible: opacity > 0.001
+        scale: closeMouse.pressed ? Motion.pressScaleIcon : 1.0
 
         Behavior on opacity {
             OpacityAnimator {
-                duration: tabRow.showClose ? Motion.hoverIn : Motion.hoverOut
+                duration: tabRow.showClose ? Motion.hoverInMs : Motion.hoverOutMs
                 easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
+                easing.bezierCurve: Motion.emilEaseOut
             }
         }
 
+        Behavior on scale {
+            ScaleAnimator {
+                duration: closeMouse.pressed ? Motion.pressDown : Motion.pressUp
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+
+        ToolTip.visible: closeMouse.containsMouse
+        ToolTip.delay: 450
+        ToolTip.text: tabRow.unloadActionActive
+            ? qsTr("Unload tab")
+            : (tabRow.isStack ? qsTr("Close stack") : qsTr("Close tab"))
+
         Text {
+            id: actionGlyph
+            objectName: "tabActionGlyph"
             anchors.centerIn: parent
-            text: "\u00D7"
-            color: closeMouse.containsMouse ? Theme.inkA(0.90) : Theme.inkA(0.55)
+            text: tabRow.unloadActionActive ? "\u2013" : "\u00D7"
+            color: closeMouse.containsMouse ? Theme.inkA(0.92) : Theme.inkA(0.58)
             font.family: Theme.fontFamily
             font.pixelSize: Theme.closeGlyphSize + 2
             font.weight: Theme.fontWeightMedium
@@ -590,14 +689,18 @@ Item {
 
         MouseArea {
             id: closeMouse
+            objectName: "tabCloseMouse_" + tabRow.tabId
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: {
-                if (tabRow.isStack)
+            onClicked: function(mouse) {
+                if (tabRow.isStack) {
                     tabRow.closeStackRequested(tabRow.stackId)
-                else
+                } else if (tabRow.unloadActionActive && !(mouse.modifiers & Qt.ShiftModifier)) {
+                    tabRow.unloadRequested(tabRow.tabId)
+                } else {
                     tabRow.closeRequested(tabRow.tabId)
+                }
             }
         }
     }

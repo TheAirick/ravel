@@ -2,8 +2,9 @@ import QtQuick
 import Qt.labs.qmlmodels
 import Ravel.Shell
 
-// Unified scrolling sidebar list (Pinned -> Divider -> Today -> New Tab, §2.2, §2.6–§2.9, §3.5, §4.1, §4.4, §5.3).
-// Holds the single clipping ListView in the sidebar and shared unclipped PopoverCard context menus.
+// Unified scrolling sidebar list (Pinned -> Divider -> Today -> New Tab, §2.2, §2.6–§2.9, §3.5, §4.1, §4.4, §5.3, RAV-32).
+// Holds the single clipping ListView, whole-folder hover/drag halo, zero-lag gliding hover pill,
+// live folder drag displacement, and shared unclipped PopoverCard context menus.
 Item {
     id: sidebarList
 
@@ -17,6 +18,14 @@ Item {
     property string dropTargetRowKey: ""
     property string splitDropTargetRowKey: ""
     property bool splitDropInsertLeft: false
+    // Whole-folder drag container highlight & live child displacement (RAV-32)
+    property string dragTargetFolderId: ""
+    property int dragFolderInsertIndex: -1
+    // Shared hover tracking for whole-folder halo & zero-lag gliding hover pill (RAV-32)
+    property string hoveredRowKey: ""
+    property Item hoveredRowItem: null
+    property string hoveredGroupId: ""
+    property int _layoutRevision: 0
 
     readonly property bool hasOpenOverlay: tabContextMenu.visible
         || tabContextMenu.hasOpenSubmenu
@@ -31,6 +40,9 @@ Item {
     readonly property bool listOverflows: height > 0
         && (estimatedContentHeight + Theme.rowH + Theme.rowGap) > height
     readonly property int rowCount: listModel.count
+    readonly property bool dragSuppressHover: dragTargetFolderId.length > 0
+        || splitDropTargetRowKey.length > 0
+        || dropTargetRowKey.length > 0
 
     signal newTabRequested()
     signal focusWebViewRequested()
@@ -40,6 +52,14 @@ Item {
     signal splitRowDragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
     signal rowDragMoved(real globalX, real globalY)
     signal rowDragEnded(real globalX, real globalY)
+
+    function bumpLayoutRevision() {
+        _layoutRevision += 1
+        syncGlidingHoverGeometry(false)
+    }
+
+    onDragTargetFolderIdChanged: bumpLayoutRevision()
+    onDragFolderInsertIndexChanged: bumpLayoutRevision()
 
     function rowItemForTab(tabId) {
         var idx = listModel.rowIndexForTab(tabId)
@@ -60,6 +80,178 @@ Item {
         return null
     }
 
+    function firstChildTabIdForGroup(groupId) {
+        var startIdx = listModel.rowIndexForGroup(groupId)
+        if (startIdx < 0)
+            return -1
+        var headerDepth = Number(listModel.data(listModel.index(startIdx, 0), SidebarListModel.DepthRole))
+        for (var i = startIdx + 1; i < listModel.count; ++i) {
+            var mi = listModel.index(i, 0)
+            var d = Number(listModel.data(mi, SidebarListModel.DepthRole))
+            if (d <= headerDepth)
+                break
+            var k = String(listModel.data(mi, SidebarListModel.KindRole) || "")
+            if (k === "tab" || k === "split")
+                return Number(listModel.data(mi, SidebarListModel.TabIdRole))
+        }
+        return -1
+    }
+
+    // Resolve the root expanded folder ID enclosing a given row index ("" if none or collapsed).
+    function enclosingExpandedGroupIdForRow(rowIndex) {
+        if (rowIndex < 0 || rowIndex >= listModel.count)
+            return ""
+        var mi = listModel.index(rowIndex, 0)
+        var kind = String(listModel.data(mi, SidebarListModel.KindRole) || "")
+        var depth = Number(listModel.data(mi, SidebarListModel.DepthRole))
+        var expanded = Boolean(listModel.data(mi, SidebarListModel.IsExpandedRole))
+        var gid = String(listModel.data(mi, SidebarListModel.GroupIdRole) || "")
+
+        if (kind === "group" && depth === 0)
+            return expanded ? gid : ""
+        if (depth === 0)
+            return ""
+
+        for (var i = rowIndex - 1; i >= 0; --i) {
+            var pi = listModel.index(i, 0)
+            var pk = String(listModel.data(pi, SidebarListModel.KindRole) || "")
+            var pd = Number(listModel.data(pi, SidebarListModel.DepthRole))
+            if (pk === "group" && pd === 0) {
+                var pExp = Boolean(listModel.data(pi, SidebarListModel.IsExpandedRole))
+                var pGid = String(listModel.data(pi, SidebarListModel.GroupIdRole) || "")
+                return pExp ? pGid : ""
+            }
+        }
+        return ""
+    }
+
+    function isGroupExpanded(gid) {
+        if (!gid || gid.length === 0)
+            return false
+        var idx = listModel.rowIndexForGroup(gid)
+        if (idx < 0)
+            return false
+        return Boolean(listModel.data(listModel.index(idx, 0), SidebarListModel.IsExpandedRole))
+    }
+
+    // Computes the unified bounding geometry of an expanded folder (header + all visible children)
+    // in listView.contentItem coordinates for whole-folder hover & drag halos (RAV-32).
+    function expandedGroupBounds(gid, _rev) {
+        if (!gid || gid.length === 0)
+            return { valid: false, top: 0, bottom: 0, startIdx: -1, endIdx: -1 }
+        var startIdx = listModel.rowIndexForGroup(gid)
+        if (startIdx < 0)
+            return { valid: false, top: 0, bottom: 0, startIdx: -1, endIdx: -1 }
+
+        var startModelIdx = listModel.index(startIdx, 0)
+        if (!Boolean(listModel.data(startModelIdx, SidebarListModel.IsExpandedRole)))
+            return { valid: false, top: 0, bottom: 0, startIdx: -1, endIdx: -1 }
+
+        var headerDepth = Number(listModel.data(startModelIdx, SidebarListModel.DepthRole))
+        var endIdx = startIdx
+        for (var i = startIdx + 1; i < listModel.count; ++i) {
+            var d = Number(listModel.data(listModel.index(i, 0), SidebarListModel.DepthRole))
+            if (d <= headerDepth)
+                break
+            endIdx = i
+        }
+
+        var startItem = listView.itemAtIndex(startIdx)
+        var endItem = listView.itemAtIndex(endIdx)
+        var topY = startItem ? startItem.y : (startIdx * (Theme.rowH + Theme.rowGap))
+        var bottomY = endItem
+            ? (endItem.y + endItem.height)
+            : ((endIdx + 1) * (Theme.rowH + Theme.rowGap) - Theme.rowGap)
+
+        var padExtra = (sidebarList.dragTargetFolderId === gid
+            && sidebarList.dragFolderInsertIndex >= startIdx
+            && sidebarList.dragFolderInsertIndex <= endIdx + 1)
+            ? (Theme.rowH + Theme.rowGap)
+            : 0
+
+        return {
+            valid: true,
+            top: Math.max(0, topY - 3),
+            bottom: bottomY + padExtra + 4,
+            startIdx: startIdx,
+            endIdx: endIdx
+        }
+    }
+
+    function displacementForRowIndex(rowIndex, _rev) {
+        if (sidebarList.dragTargetFolderId.length === 0 || sidebarList.dragFolderInsertIndex < 0)
+            return 0
+        if (!isGroupExpanded(sidebarList.dragTargetFolderId))
+            return 0
+        if (rowIndex >= sidebarList.dragFolderInsertIndex)
+            return Theme.rowH + Theme.rowGap
+        return 0
+    }
+
+    function dropGapY(insertIdx, _rev) {
+        if (insertIdx < 0)
+            return 0
+        if (insertIdx < listModel.count) {
+            var item = listView.itemAtIndex(insertIdx)
+            if (item)
+                return item.y
+        }
+        if (insertIdx > 0 && insertIdx - 1 < listModel.count) {
+            var prev = listView.itemAtIndex(insertIdx - 1)
+            if (prev)
+                return prev.y + prev.height + Theme.rowGap
+        }
+        return insertIdx * (Theme.rowH + Theme.rowGap)
+    }
+
+    function syncGlidingHoverGeometry(snapNow) {
+        var item = sidebarList.hoveredRowItem
+        if (!item || sidebarList.hoveredRowKey.length === 0)
+            return
+        var targetX = item.pillX !== undefined ? Number(item.pillX) : 0
+        var targetW = item.pillWidth !== undefined ? Number(item.pillWidth) : listView.width
+        var targetY = item.y + (item.dragDisplacementY !== undefined ? Number(item.dragDisplacementY) : 0)
+        var targetH = item.height > 0 ? item.height : Theme.rowH
+
+        if (snapNow || !glidingHoverPill.glideEnabled || Motion.scale === 0.0) {
+            glidingHoverPill.glideEnabled = false
+            glidingHoverPill.x = targetX
+            glidingHoverPill.y = targetY
+            glidingHoverPill.width = targetW
+            glidingHoverPill.height = targetH
+            if (Motion.scale > 0.0) {
+                Qt.callLater(function() {
+                    if (sidebarList.hoveredRowKey.length > 0)
+                        glidingHoverPill.glideEnabled = true
+                })
+            }
+        } else {
+            glidingHoverPill.x = targetX
+            glidingHoverPill.y = targetY
+            glidingHoverPill.width = targetW
+            glidingHoverPill.height = targetH
+        }
+    }
+
+    function setRowHovered(rKey, rowIdx, itemRef, isNowHovered) {
+        if (isNowHovered) {
+            var wasEmpty = sidebarList.hoveredRowKey.length === 0
+            sidebarList.hoveredRowKey = rKey
+            sidebarList.hoveredRowItem = itemRef
+            sidebarList.hoveredGroupId = sidebarList.enclosingExpandedGroupIdForRow(rowIdx)
+            syncGlidingHoverGeometry(wasEmpty)
+        } else if (sidebarList.hoveredRowKey === rKey) {
+            clearRowHover()
+        }
+    }
+
+    function clearRowHover() {
+        sidebarList.hoveredRowKey = ""
+        sidebarList.hoveredRowItem = null
+        sidebarList.hoveredGroupId = ""
+        glidingHoverPill.glideEnabled = false
+    }
+
     function renameFocusedGroup() {
         if (lastFocusedGroupId.length > 0 && listModel.rowIndexForGroup(lastFocusedGroupId) >= 0)
             renamingGroupId = lastFocusedGroupId
@@ -70,10 +262,10 @@ Item {
             renamingGroupId = ""
     }
 
-    // Hit-test a point in sidebarList local coordinates for drag-and-drop (§3.6 & RAV-29).
+    // Hit-test a point in sidebarList local coordinates for drag-and-drop (§3.6, RAV-29, RAV-32).
     function hitTestLocal(localX, localY) {
         if (localX < 0 || localY < 0 || localX > width || localY > height)
-            return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", isPinned: false, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, zone: "none", aboveDivider: false }
+            return { kind: "none", index: -1, rowKey: "", tabId: -1, groupId: "", depth: 0, isPinned: false, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, zone: "none", aboveDivider: false }
 
         var contentY = localY + listView.contentY
         var idx = listView.indexAt(Math.max(4, Math.min(localX, listView.width - 4)), contentY)
@@ -89,7 +281,7 @@ Item {
         if (idx < 0) {
             var dividerItem = dividerIdx >= 0 ? listView.itemAtIndex(dividerIdx) : null
             var aboveDiv = dividerItem ? (contentY < dividerItem.y) : false
-            return { kind: "empty", index: -1, rowKey: "", tabId: -1, groupId: "", isPinned: aboveDiv, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, zone: "none", aboveDivider: aboveDiv }
+            return { kind: "empty", index: -1, rowKey: "", tabId: -1, groupId: "", depth: 0, isPinned: aboveDiv, isExpanded: true, isStack: false, stackId: "", splitGroupId: "", splitPaneCount: 0, relX: 0.5, zone: "none", aboveDivider: aboveDiv }
         }
 
         var modelIdx = listModel.index(idx, 0)
@@ -97,6 +289,7 @@ Item {
         var rowKey = String(listModel.data(modelIdx, SidebarListModel.RowKeyRole) || "")
         var tid = Number(listModel.data(modelIdx, SidebarListModel.TabIdRole))
         var gid = String(listModel.data(modelIdx, SidebarListModel.GroupIdRole) || "")
+        var rowDepth = Number(listModel.data(modelIdx, SidebarListModel.DepthRole))
         var pinned = Boolean(listModel.data(modelIdx, SidebarListModel.IsPinnedRole))
         var expanded = Boolean(listModel.data(modelIdx, SidebarListModel.IsExpandedRole))
         var stacked = Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
@@ -124,6 +317,7 @@ Item {
             rowKey: rowKey,
             tabId: tid,
             groupId: gid,
+            depth: rowDepth,
             isPinned: pinned,
             isExpanded: expanded,
             isStack: stacked,
@@ -176,12 +370,14 @@ Item {
         var idx = listModel.rowIndexForTab(tabId)
         var isPinned = false
         var isMuted = false
+        var isLoadedRow = true
         var isStackedRow = Boolean(isStack)
         var currentGroupId = ""
         if (idx >= 0) {
             var modelIdx = listModel.index(idx, 0)
             isPinned = Boolean(listModel.data(modelIdx, SidebarListModel.IsPinnedRole))
             isMuted = Boolean(listModel.data(modelIdx, SidebarListModel.IsMutedRole))
+            isLoadedRow = Boolean(listModel.data(modelIdx, SidebarListModel.IsLoadedRole))
             isStackedRow = isStackedRow || Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
             currentGroupId = String(listModel.data(modelIdx, SidebarListModel.GroupIdRole) || "")
         }
@@ -222,6 +418,8 @@ Item {
         items.push({ id: "duplicate", label: qsTr("Duplicate tab") })
         items.push({ id: "mute", label: isMuted ? qsTr("Unmute tab") : qsTr("Mute tab") })
         items.push({ separator: true })
+        if (!isStackedRow && isLoadedRow)
+            items.push({ id: "unload", label: qsTr("Unload tab") })
         items.push({ id: "close", label: qsTr("Close tab"), destructive: true })
 
         tabContextMenu.targetTabId = tabId
@@ -238,11 +436,15 @@ Item {
 
         var rowIdx = listModel.rowIndexForSplitGroup(splitGroupId)
         var paneCount = 2
+        var paneLoaded = true
         if (rowIdx >= 0) {
             var modelIdx = listModel.index(rowIdx, 0)
             var panes = listModel.data(modelIdx, SidebarListModel.SplitPanesRole)
-            if (panes && panes.length !== undefined)
+            if (panes && panes.length !== undefined) {
                 paneCount = Number(panes.length)
+                if (paneIndex >= 0 && paneIndex < panes.length && panes[paneIndex].isLoaded !== undefined)
+                    paneLoaded = Boolean(panes[paneIndex].isLoaded)
+            }
         }
 
         var items = []
@@ -252,6 +454,8 @@ Item {
         items.push({ id: "reset-ratios", label: qsTr("Reset pane widths") })
         items.push({ separator: true })
         items.push({ id: "unsplit-pane", label: qsTr("Unsplit this tab") })
+        if (paneLoaded)
+            items.push({ id: "unload-pane", label: qsTr("Unload this pane") })
         items.push({ id: "close-pane", label: qsTr("Close this pane") })
         items.push({ separator: true })
         items.push({ id: "close-split", label: qsTr("Close all split panes"), destructive: true })
@@ -324,6 +528,8 @@ Item {
             return []
         var sortMode = sidebarList.tabManager.todaySortMode
         var archiveSetting = RavelConfig.archiveAfter
+        var closeBehavior = RavelConfig.closeButtonBehavior
+        var showActiveClose = RavelConfig.showCloseOnActive
         return [
             { id: "new-group", label: qsTr("New Tab Group"), shortcut: "Ctrl+G" },
             { id: "tidy", label: qsTr("Tidy Today tabs") },
@@ -339,6 +545,16 @@ Item {
                     { id: "archive-after:7d", label: qsTr("7 days"), checked: archiveSetting === "7d", keepOpen: true },
                     { id: "archive-after:30d", label: qsTr("30 days"), checked: archiveSetting === "30d", keepOpen: true },
                     { id: "archive-after:never", label: qsTr("Never"), checked: archiveSetting === "never", keepOpen: true }
+                ]
+            },
+            {
+                id: "tab-close-behavior",
+                label: qsTr("Tab close button"),
+                submenu: [
+                    { id: "close-behavior:unload-then-close", label: qsTr("Unload (–) then close (×)"), checked: closeBehavior === "unload-then-close", keepOpen: true },
+                    { id: "close-behavior:close", label: qsTr("Close directly (×)"), checked: closeBehavior === "close", keepOpen: true },
+                    { separator: true },
+                    { id: "toggle-show-close-active", label: qsTr("Show on active tab"), checked: showActiveClose, keepOpen: true }
                 ]
             },
             { separator: true },
@@ -369,11 +585,16 @@ Item {
 
     Connections {
         target: listModel
+        function onRowsInserted() { sidebarList.bumpLayoutRevision() }
         function onRowsRemoved() {
             sidebarList.clearStaleRenamingGroup()
+            sidebarList.bumpLayoutRevision()
         }
+        function onDataChanged() { sidebarList.bumpLayoutRevision() }
         function onModelReset() {
             sidebarList.clearStaleRenamingGroup()
+            sidebarList.clearRowHover()
+            sidebarList.bumpLayoutRevision()
         }
     }
 
@@ -389,10 +610,201 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 400
 
+        HoverHandler {
+            id: listViewHover
+            onHoveredChanged: {
+                if (!hovered)
+                    sidebarList.clearRowHover()
+            }
+        }
+
+        // Whole-folder hover halo & drag-into-folder luminous container backdrop (RAV-32).
+        // Parented directly to listView.contentItem so it scrolls 1:1 with the rows with zero drift!
+        Rectangle {
+            id: folderHoverHalo
+            objectName: "folderHoverHalo"
+            parent: listView.contentItem
+            z: -12
+            enabled: false
+
+            readonly property bool isDragTarget: sidebarList.dragTargetFolderId.length > 0
+                && sidebarList.isGroupExpanded(sidebarList.dragTargetFolderId)
+            readonly property string targetGroupId: isDragTarget
+                ? sidebarList.dragTargetFolderId
+                : sidebarList.hoveredGroupId
+            readonly property var bounds: sidebarList.expandedGroupBounds(targetGroupId, sidebarList._layoutRevision)
+
+            x: 0
+            y: bounds.valid ? bounds.top : 0
+            width: listView.width
+            height: bounds.valid ? Math.max(Theme.rowH, bounds.bottom - bounds.top) : Theme.rowH
+            radius: 10
+            color: isDragTarget
+                ? Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.11 : 0.09)
+                : (Theme.dark ? Qt.rgba(1, 1, 1, 0.05) : Qt.rgba(0, 0, 0, 0.045))
+            border.width: isDragTarget ? 1.5 : 1
+            border.color: isDragTarget
+                ? Theme.withA(Theme.workspaceAccent, 0.80)
+                : (Theme.dark ? Qt.rgba(1, 1, 1, 0.085) : Qt.rgba(0, 0, 0, 0.08))
+            opacity: bounds.valid ? 1.0 : 0.0
+            visible: opacity > 0.001
+
+            Behavior on y {
+                enabled: folderHoverHalo.opacity > 0.01 && Motion.scale > 0.0
+                NumberAnimation {
+                    duration: Motion.folderDisplacementMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on height {
+                enabled: folderHoverHalo.opacity > 0.01 && Motion.scale > 0.0
+                NumberAnimation {
+                    duration: Motion.folderDisplacementMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on opacity {
+                OpacityAnimator {
+                    duration: folderHoverHalo.bounds.valid ? Motion.hoverInMs : Motion.hoverOutMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on color {
+                ColorAnimation {
+                    duration: Motion.quick
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on border.color {
+                ColorAnimation {
+                    duration: Motion.quick
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+        }
+
+        // Indented insertion slot indicator shown inside the live displaced gap during drag-into-folder (RAV-32)
+        Rectangle {
+            id: folderDropGapIndicator
+            objectName: "folderDropGapIndicator"
+            parent: listView.contentItem
+            z: -8
+            enabled: false
+            readonly property bool activeGap: folderHoverHalo.isDragTarget
+                && sidebarList.dragFolderInsertIndex >= 0
+                && folderHoverHalo.bounds.valid
+
+            x: 14
+            y: activeGap ? sidebarList.dropGapY(sidebarList.dragFolderInsertIndex, sidebarList._layoutRevision) : 0
+            width: Math.max(20, listView.width - 20)
+            height: Theme.rowH
+            radius: Theme.radiusRow
+            color: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.12 : 0.10)
+            border.width: 1
+            border.color: Theme.withA(Theme.workspaceAccent, 0.48)
+            opacity: activeGap ? 1.0 : 0.0
+            visible: opacity > 0.001
+
+            Behavior on y {
+                enabled: folderDropGapIndicator.opacity > 0.01 && Motion.scale > 0.0
+                NumberAnimation {
+                    duration: Motion.folderDisplacementMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on opacity {
+                OpacityAnimator {
+                    duration: Motion.hoverInMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+        }
+
+        // Single shared zero-lag gliding hover highlight pill (RAV-32, Ardia active_indicator / hover parity).
+        // Snaps cleanly on initial list entry, then glides over 95ms EmilEaseOut between rows and
+        // seamlessly indents when entering/leaving expanded folders.
+        Rectangle {
+            id: glidingHoverPill
+            objectName: "glidingHoverPill"
+            parent: listView.contentItem
+            z: -5
+            enabled: false
+
+            property bool glideEnabled: false
+            readonly property bool showing: sidebarList.hoveredRowKey.length > 0
+                && sidebarList.hoveredRowItem !== null
+                && !sidebarList.dragSuppressHover
+
+            x: 0
+            y: 0
+            width: listView.width
+            height: Theme.rowH
+            radius: Theme.radiusRow
+            color: Theme.fillHover
+            opacity: showing ? 1.0 : 0.0
+            visible: opacity > 0.001
+
+            Behavior on x {
+                enabled: glidingHoverPill.glideEnabled && Motion.scale > 0.0
+                NumberAnimation {
+                    duration: Motion.hoverGlideMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on y {
+                enabled: glidingHoverPill.glideEnabled && Motion.scale > 0.0
+                NumberAnimation {
+                    duration: Motion.hoverGlideMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on width {
+                enabled: glidingHoverPill.glideEnabled && Motion.scale > 0.0
+                NumberAnimation {
+                    duration: Motion.hoverGlideMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on height {
+                enabled: glidingHoverPill.glideEnabled && Motion.scale > 0.0
+                NumberAnimation {
+                    duration: Motion.hoverGlideMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            Behavior on opacity {
+                OpacityAnimator {
+                    duration: glidingHoverPill.showing ? Motion.hoverInMs : Motion.hoverOutMs
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+        }
+
         // Double-click empty list space below the last tab opens a new tab (§2.9)
         MouseArea {
             anchors.fill: parent
-            z: -1
+            z: -20
             onDoubleClicked: sidebarList.newTabRequested()
         }
 
@@ -434,7 +846,8 @@ Item {
                 roleValue: "tab"
                 TabRow {
                     id: tabDelegate
-                    required property string rowKey
+                    required property int index
+                    required rowKey
                     required tabId
                     required title
                     required url
@@ -462,14 +875,22 @@ Item {
                     dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey
                     splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
                     splitDropInsertLeft: sidebarList.splitDropInsertLeft
+                    dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
                     isBeingDragged: isStack
                         ? (sidebarList.draggingStackId.length > 0 && sidebarList.draggingStackId === stackId)
                         : (sidebarList.draggingTabId >= 0 && sidebarList.draggingTabId === tabId)
 
+                    onHoverStateChanged: function(isNowHovered) {
+                        sidebarList.setRowHovered(tabDelegate.rowKey, tabDelegate.index, tabDelegate, isNowHovered)
+                    }
                     onActivateRequested: function(id) {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.activateTab(id)
                         sidebarList.focusWebViewRequested()
+                    }
+                    onUnloadRequested: function(id) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.unloadTab(id)
                     }
                     onCloseRequested: function(id) {
                         if (sidebarList.tabManager)
@@ -506,7 +927,8 @@ Item {
                 SplitTabRow {
                     id: splitDelegate
                     objectName: "splitTabRow_" + splitGroupId
-                    required property string rowKey
+                    required property int index
+                    required rowKey
                     required splitGroupId
                     required splitPanes
                     required depth
@@ -518,12 +940,20 @@ Item {
                     width: listView.width
                     tabManager: sidebarList.tabManager
                     splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
+                    dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
                     isBeingDragged: sidebarList.draggingSplitGroupId.length > 0 && sidebarList.draggingSplitGroupId === splitGroupId
 
+                    onHoverStateChanged: function(isNowHovered) {
+                        sidebarList.setRowHovered(splitDelegate.rowKey, splitDelegate.index, splitDelegate, isNowHovered)
+                    }
                     onActivatePaneRequested: function(id) {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.activateTab(id)
                         sidebarList.focusWebViewRequested()
+                    }
+                    onUnloadPaneRequested: function(id) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.unloadTab(id)
                     }
                     onClosePaneRequested: function(id) {
                         if (sidebarList.tabManager)
@@ -549,7 +979,8 @@ Item {
                 TabGroupSection {
                     id: groupDelegate
                     objectName: "tabGroupRow_" + groupId
-                    required property string rowKey
+                    required property int index
+                    required rowKey
                     required groupId
                     required title
                     required depth
@@ -560,7 +991,13 @@ Item {
                     required activeInGroup
 
                     width: listView.width
-                    dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey
+                    dropTargetActive: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey)
+                        || (sidebarList.dragTargetFolderId.length > 0 && sidebarList.dragTargetFolderId === groupId)
+                    dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+
+                    onHoverStateChanged: function(isNowHovered) {
+                        sidebarList.setRowHovered(groupDelegate.rowKey, groupDelegate.index, groupDelegate, isNowHovered)
+                    }
 
                     Connections {
                         target: sidebarList
@@ -605,10 +1042,22 @@ Item {
                 roleValue: "divider"
                 SectionDivider {
                     objectName: "sectionDivider"
+                    required property int index
                     width: listView.width
                     pinnedCollapsed: sidebarList.tabManager ? sidebarList.tabManager.pinnedCollapsed : false
                     pinnedCount: sidebarList.tabManager ? sidebarList.tabManager.pinnedCount : 0
                     todayCount: sidebarList.tabManager ? sidebarList.tabManager.todayCount : 0
+                    transform: Translate {
+                        y: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                        Behavior on y {
+                            enabled: Motion.scale > 0.0
+                            NumberAnimation {
+                                duration: Motion.folderDisplacementMs
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.emilEaseOut
+                            }
+                        }
+                    }
                     onTogglePinnedCollapsed: {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.togglePinnedCollapsed()
@@ -719,6 +1168,8 @@ Item {
                 sidebarList.tabManager.duplicateTab(targetTabId)
             } else if (actionId === "mute") {
                 sidebarList.tabManager.toggleTabMuted(targetTabId)
+            } else if (actionId === "unload") {
+                sidebarList.tabManager.unloadTab(targetTabId)
             } else if (actionId === "close") {
                 sidebarList.tabManager.closeTab(targetTabId)
             }
@@ -748,6 +1199,8 @@ Item {
                 sidebarList.tabManager.resetSplitPaneRatios(targetSplitGroupId)
             } else if (actionId === "unsplit-pane" && targetPaneTabId >= 0) {
                 sidebarList.tabManager.unsplitTab(targetPaneTabId)
+            } else if (actionId === "unload-pane" && targetPaneTabId >= 0) {
+                sidebarList.tabManager.unloadTab(targetPaneTabId)
             } else if (actionId === "close-pane" && targetPaneTabId >= 0) {
                 sidebarList.tabManager.closeTab(targetPaneTabId)
             } else if (actionId === "close-split") {
@@ -790,7 +1243,7 @@ Item {
         }
     }
 
-    // Shared in-window PopoverCard for "+ New Tab" Today Menu (§2.9 & §4.4)
+    // Shared in-window PopoverCard for "+ New Tab" Today Menu (§2.9 & §4.4, RAV-32)
     PopoverCard {
         id: todayMenu
         objectName: "todayMenu"
@@ -819,6 +1272,12 @@ Item {
                 sidebarList.openArchiveDrawerRequested()
             } else if (actionId.startsWith("archive-after:")) {
                 RavelConfig.archiveAfter = actionId.slice("archive-after:".length)
+                sidebarList.refreshTodayMenuItems()
+            } else if (actionId.startsWith("close-behavior:")) {
+                RavelConfig.closeButtonBehavior = actionId.slice("close-behavior:".length)
+                sidebarList.refreshTodayMenuItems()
+            } else if (actionId === "toggle-show-close-active") {
+                RavelConfig.showCloseOnActive = !RavelConfig.showCloseOnActive
                 sidebarList.refreshTodayMenuItems()
             } else if (actionId.startsWith("sort:")) {
                 sidebarList.tabManager.sortTodayTabs(actionId.slice(5))

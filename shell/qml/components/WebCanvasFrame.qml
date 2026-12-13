@@ -124,6 +124,8 @@ Item {
                 objectName: "webCanvasPane_" + tabSlot.tabId
 
                 required property int tabId
+                required property string title
+                required property string url
                 required property string initialUrl
                 required property bool skipStartPage
                 required property bool isActive
@@ -175,6 +177,57 @@ Item {
                     Component.onDestruction: {
                         if (canvasFrame.tabManager)
                             canvasFrame.tabManager.detachWebView(tabSlot.tabId, tabWebView)
+                    }
+                }
+
+                // Clean lightweight sleeping-tab placeholder when the active sole tab or a split pane is unloaded (RAV-32)
+                Rectangle {
+                    id: sleepingPlaceholder
+                    objectName: "sleepingTabPlaceholder_" + tabSlot.tabId
+                    anchors.fill: parent
+                    z: 4
+                    visible: tabSlot.paneVisible && !tabSlot.isLoaded
+                    radius: canvasFrame.cornerRadius
+                    color: Theme.canvasBackdrop
+
+                    Column {
+                        anchors.centerIn: parent
+                        spacing: 8
+                        width: Math.min(340, Math.max(120, parent.width - 32))
+
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: tabSlot.title.length > 0 ? tabSlot.title : qsTr("Unloaded Tab")
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontBody + 2
+                            font.weight: Theme.fontWeightSemiBold
+                            font.hintingPreference: Font.PreferNoHinting
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: qsTr("Unloaded to save memory \u00B7 Click anywhere to reload")
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall + 1
+                            font.hintingPreference: Font.PreferNoHinting
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (canvasFrame.tabManager)
+                                canvasFrame.tabManager.activateTab(tabSlot.tabId)
+                        }
                     }
                 }
 

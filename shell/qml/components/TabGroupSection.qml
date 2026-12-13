@@ -2,10 +2,11 @@ import QtQuick
 import QtQuick.Shapes
 import Ravel.Shell
 
-// Zen / Mac-Ardia Tab Group folder row (34px tall, §2.6).
+// Zen / Mac-Ardia Tab Group folder row (34px tall, §2.6, RAV-32).
 Item {
     id: groupRow
 
+    property string rowKey: ""
     property string groupId: ""
     property string title: ""
     property int depth: 0
@@ -16,12 +17,14 @@ Item {
     property bool activeInGroup: false
     property bool renaming: false
     property bool dropTargetActive: false
+    property real dragDisplacementY: 0.0
 
     signal toggleRequested(string groupId)
     signal renameCommitted(string groupId, string newName)
     signal renameCancelled(string groupId)
     signal contextMenuRequested(string groupId, real localX, real localY, Item anchorItem)
     signal focusedGroupChanged(string groupId)
+    signal hoverStateChanged(bool hovered)
 
     readonly property bool hasGroupColor: groupColor !== undefined
         && groupColor.a > 0.01
@@ -29,9 +32,39 @@ Item {
     readonly property color iconColor: hasGroupColor ? groupColor : Theme.iconPrimary
     readonly property int iconX: Math.round(Theme.rowPadL + depth * Theme.indentStep)
     readonly property int nameX: iconX + Theme.favicon + Theme.iconTextGap
+    readonly property real pillX: depth > 0 ? Math.round(14 + (depth - 1) * Theme.indentStep) : 0
+    readonly property real pillWidth: Math.max(0, width - pillX - (depth > 0 ? 6 : 0))
+    readonly property bool rowHovered: groupHover.hovered
 
     height: Theme.rowH
     activeFocusOnTab: true
+    scale: (dropTargetActive && !isExpanded) ? 1.015 : 1.0
+
+    Behavior on scale {
+        ScaleAnimator {
+            duration: Motion.quick
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.emilEaseOut
+        }
+    }
+
+    transform: Translate {
+        y: groupRow.dragDisplacementY
+        Behavior on y {
+            enabled: Motion.scale > 0.0
+            NumberAnimation {
+                duration: Motion.folderDisplacementMs
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+    }
+
+    onRowHoveredChanged: groupRow.hoverStateChanged(rowHovered)
+    Component.onDestruction: {
+        if (rowHovered)
+            groupRow.hoverStateChanged(false)
+    }
 
     function startRename() {
         renameInput.text = groupRow.title
@@ -70,32 +103,18 @@ Item {
         }
     }
 
-    // Outer 2px accent drop ring during drag-into-folder dwell (§3.6)
+    // Collapsed folder drop highlight (expanded folders use SidebarList's unified whole-folder drop halo, RAV-32)
     Rectangle {
-        visible: groupRow.dropTargetActive
-        x: -2
-        y: -2
-        width: parent.width + 4
-        height: parent.height + 4
-        radius: Theme.radiusRow + 2
-        color: Theme.withA(Theme.workspaceAccent, 0.14)
-        border.width: 2
-        border.color: Theme.workspaceAccent
-    }
-
-    // Hover pill
-    Rectangle {
-        anchors.fill: parent
-        radius: Theme.radiusRow
-        color: groupHover.hovered ? Theme.fillHover : "transparent"
-
-        Behavior on color {
-            ColorAnimation {
-                duration: groupHover.hovered ? Motion.hoverIn : Motion.hoverOut
-                easing.type: Easing.BezierSpline
-                easing.bezierCurve: Motion.easeOutCurve
-            }
-        }
+        objectName: "collapsedFolderDropRing"
+        visible: groupRow.dropTargetActive && !groupRow.isExpanded
+        x: groupRow.pillX - 1
+        y: -1
+        width: groupRow.pillWidth + 2
+        height: parent.height + 2
+        radius: Theme.radiusRow + 1
+        color: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.14 : 0.11)
+        border.width: 1.5
+        border.color: Theme.withA(Theme.workspaceAccent, 0.85)
     }
 
     HoverHandler {

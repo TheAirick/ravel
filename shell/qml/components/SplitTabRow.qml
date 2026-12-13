@@ -1,11 +1,13 @@
 import QtQuick
+import QtQuick.Controls
 import Ravel.Shell
 
-// Single rounded capsule row showing 2–3 split-view mini-tabs side-by-side (RAV-29, Image #8).
+// Single rounded capsule row showing 2–3 split-view mini-tabs side-by-side (RAV-29, RAV-32).
 Item {
     id: splitRow
 
     property var tabManager: null
+    property string rowKey: ""
     property string splitGroupId: ""
     property var splitPanes: []
     property int depth: 0
@@ -15,19 +17,50 @@ Item {
     property string groupId: ""
     property bool splitDropTargetActive: false
     property bool isBeingDragged: false
+    property real dragDisplacementY: 0.0
 
     signal activatePaneRequested(int tabId)
+    signal unloadPaneRequested(int tabId)
     signal closePaneRequested(int tabId)
     signal contextMenuRequested(string splitGroupId, int paneTabId, int paneIndex, real localX, real localY, Item anchorItem)
     signal dragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
     signal dragMoved(real globalX, real globalY)
     signal dragEnded(real globalX, real globalY)
+    signal hoverStateChanged(bool hovered)
 
+    readonly property bool isSoftwareRenderer:
+        GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property int paneCount: splitPanes ? splitPanes.length : 0
-    readonly property int indentX: Math.round(depth * Theme.indentStep)
+    readonly property int pillLeftInset: depth > 0 ? Math.round(14 + (depth - 1) * Theme.indentStep) : 0
+    readonly property int pillRightInset: depth > 0 ? 6 : 0
+    readonly property real pillX: pillLeftInset
+    readonly property real pillWidth: Math.max(0, width - pillLeftInset - pillRightInset)
+    readonly property bool rowHovered: splitRowHover.hovered
 
     height: isPeek ? Math.max(24, Theme.rowH - 3) : Theme.rowH
     opacity: isBeingDragged ? 0.35 : 1.0
+
+    transform: Translate {
+        y: splitRow.dragDisplacementY
+        Behavior on y {
+            enabled: Motion.scale > 0.0
+            NumberAnimation {
+                duration: Motion.folderDisplacementMs
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+    }
+
+    onRowHoveredChanged: splitRow.hoverStateChanged(rowHovered)
+    Component.onDestruction: {
+        if (rowHovered)
+            splitRow.hoverStateChanged(false)
+    }
+
+    HoverHandler {
+        id: splitRowHover
+    }
 
     onSplitDropTargetActiveChanged: {
         if (splitDropTargetActive && Motion.scale > 0.0)
@@ -58,9 +91,9 @@ Item {
     Rectangle {
         objectName: "splitRowDropOutline"
         visible: splitRow.splitDropTargetActive
-        x: splitRow.indentX - 2
+        x: splitRow.pillX - 2
         y: -2
-        width: Math.max(0, splitRow.width - splitRow.indentX) + 4
+        width: splitRow.pillWidth + 4
         height: splitRow.height + 4
         radius: Theme.radiusRow + 2
         color: Theme.withA(Theme.workspaceAccent, 0.12)
@@ -68,24 +101,42 @@ Item {
         border.color: Theme.withA(Theme.workspaceAccent, 0.85)
     }
 
-    // Subtle bottom shadow when any pane in this split group is active
-    Rectangle {
+    // Active split row subtle ambient glow + grounding shadow (RAV-32)
+    Item {
         visible: splitRow.isActive
-        x: splitRow.indentX + 1
-        y: 2
-        width: Math.max(0, splitRow.width - splitRow.indentX - 2)
+        x: splitRow.pillX
+        y: 0
+        width: splitRow.pillWidth
         height: splitRow.height
-        radius: Theme.radiusRow
-        color: Qt.rgba(0, 0, 0, 0.24)
+        enabled: false
+
+        SoftShadow {
+            anchors.fill: parent
+            radius: Theme.radiusRow
+            blurSigma: 7.5
+            spread: 11.0
+            offsetY: 1.0
+            shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
+            active: splitRow.isActive && !splitRow.isSoftwareRenderer
+        }
+
+        Rectangle {
+            x: 1
+            y: 2
+            width: Math.max(0, parent.width - 2)
+            height: parent.height
+            radius: Theme.radiusRow
+            color: Qt.rgba(0, 0, 0, Theme.dark ? 0.22 : 0.09)
+        }
     }
 
     // Outer split capsule
     Rectangle {
         id: capsule
         objectName: "splitCapsule_" + splitRow.splitGroupId
-        x: splitRow.indentX
+        x: splitRow.pillX
         y: 0
-        width: Math.max(0, splitRow.width - splitRow.indentX)
+        width: splitRow.pillWidth
         height: splitRow.height
         radius: Theme.radiusRow
         color: splitRow.isActive
@@ -93,7 +144,7 @@ Item {
             : Theme.inkA(0.06)
         border.width: 1
         border.color: splitRow.isActive
-            ? Theme.elevatedStroke
+            ? Qt.tint(Theme.elevatedStroke, Theme.withA(Theme.workspaceAccent, 0.20))
             : Theme.inkA(0.10)
 
         Row {
@@ -119,6 +170,8 @@ Item {
                     readonly property bool paneLoading: Boolean(modelData.isLoading)
                     readonly property bool paneLoaded: modelData.isLoaded !== undefined ? Boolean(modelData.isLoaded) : true
                     readonly property bool pillHovered: pillHover.hovered || closeBtnMouse.containsMouse
+                    readonly property bool paneUnloadActive: paneLoaded && RavelConfig.closeButtonBehavior === "unload-then-close"
+                    readonly property bool showPaneAction: pillHovered || (RavelConfig.showCloseOnActive && paneActive)
 
                     objectName: "splitMiniTab_" + paneTabId
                     width: {
@@ -139,9 +192,9 @@ Item {
 
                     Behavior on color {
                         ColorAnimation {
-                            duration: miniPill.pillHovered ? Motion.hoverIn : Motion.hoverOut
+                            duration: miniPill.pillHovered ? Motion.hoverInMs : Motion.hoverOutMs
                             easing.type: Easing.BezierSpline
-                            easing.bezierCurve: Motion.easeOutCurve
+                            easing.bezierCurve: Motion.emilEaseOut
                         }
                     }
 
@@ -220,13 +273,14 @@ Item {
                         }
                     }
 
-                    // 14px favicon (Ardia split pane metric)
+                    // 14px favicon (Ardia split pane metric, dimmed when pane is unloaded)
                     Item {
                         id: miniFavicon
                         x: 6
                         width: 14
                         height: 14
                         anchors.verticalCenter: parent.verticalCenter
+                        opacity: miniPill.paneLoaded ? 1.0 : 0.55
 
                         Image {
                             id: miniFavImg
@@ -265,19 +319,21 @@ Item {
                         x: 6 + 14 + 6
                         width: Math.max(0, miniPill.width - x - 5)
                         height: parent.height
-                        rightInset: miniPill.pillHovered ? 18 : 0
+                        rightInset: miniPill.showPaneAction ? 18 : 0
                         text: miniPill.paneTitle.length > 0 ? miniPill.paneTitle : qsTr("New Tab")
                         color: miniPill.paneActive
-                            ? Theme.textActive
-                            : (miniPill.paneLoaded ? Theme.textRow : Theme.textSecondary)
+                            ? (miniPill.paneLoaded ? Theme.textActive : Theme.textSecondary)
+                            : (miniPill.paneLoaded ? Theme.textRow : Theme.inkA(Theme.dark ? 0.50 : 0.48))
                         fontPixelSize: Math.max(11, Theme.fontBody - 1)
                         fontWeight: Theme.fontWeightMedium
                     }
 
-                    // Compact 16x16 hover close button on each mini-tab pill
+                    // Compact 16x16 hover-only unload ("–") -> close ("×") button on each mini-tab pill (RAV-32)
                     Rectangle {
                         id: miniCloseBtn
                         objectName: "splitMiniClose_" + miniPill.paneTabId
+                        readonly property string actionKind: miniPill.paneUnloadActive ? "unload" : "close"
+
                         width: 16
                         height: 16
                         radius: 4
@@ -285,20 +341,25 @@ Item {
                         anchors.rightMargin: 3
                         anchors.verticalCenter: parent.verticalCenter
                         color: closeBtnMouse.containsMouse ? Theme.inkA(0.14) : "transparent"
-                        opacity: miniPill.pillHovered ? 1.0 : 0.0
+                        opacity: miniPill.showPaneAction ? 1.0 : 0.0
                         visible: opacity > 0.001
+                        scale: closeBtnMouse.pressed ? Motion.pressScaleIcon : 1.0
 
                         Behavior on opacity {
                             OpacityAnimator {
-                                duration: miniPill.pillHovered ? Motion.hoverIn : Motion.hoverOut
+                                duration: miniPill.showPaneAction ? Motion.hoverInMs : Motion.hoverOutMs
                                 easing.type: Easing.BezierSpline
-                                easing.bezierCurve: Motion.easeOutCurve
+                                easing.bezierCurve: Motion.emilEaseOut
                             }
                         }
 
+                        ToolTip.visible: closeBtnMouse.containsMouse
+                        ToolTip.delay: 450
+                        ToolTip.text: miniPill.paneUnloadActive ? qsTr("Unload pane") : qsTr("Close pane")
+
                         Text {
                             anchors.centerIn: parent
-                            text: "\u00D7"
+                            text: miniPill.paneUnloadActive ? "\u2013" : "\u00D7"
                             color: closeBtnMouse.containsMouse ? Theme.inkA(0.92) : Theme.inkA(0.60)
                             font.family: Theme.fontFamily
                             font.pixelSize: 11
@@ -311,7 +372,12 @@ Item {
                             anchors.fill: parent
                             hoverEnabled: true
                             cursorShape: Qt.PointingHandCursor
-                            onClicked: splitRow.closePaneRequested(miniPill.paneTabId)
+                            onClicked: function(mouse) {
+                                if (miniPill.paneUnloadActive && !(mouse.modifiers & Qt.ShiftModifier))
+                                    splitRow.unloadPaneRequested(miniPill.paneTabId)
+                                else
+                                    splitRow.closePaneRequested(miniPill.paneTabId)
+                            }
                         }
                     }
                 }
