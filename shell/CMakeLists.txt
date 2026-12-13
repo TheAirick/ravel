@@ -294,6 +294,11 @@ set_source_files_properties(qml/icons/settings-tab.svg
         QT_RESOURCE_ALIAS icons/settings-tab.svg
 )
 
+set_source_files_properties(qml/icons/wonder/WonderPaths.js
+    PROPERTIES
+        QT_RESOURCE_ALIAS icons/wonder/WonderPaths.js
+)
+
 qt_add_executable(ravel-shell
     src/main.cpp
     src/engine/BackingStoreRelease.h
@@ -444,6 +449,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ZeroChromeCommandBar.qml
     RESOURCES
         qml/icons/settings-tab.svg
+        qml/icons/wonder/WonderPaths.js
         qml/components/SettingsShortcutCatalog.js
 )
 
@@ -538,6 +544,26 @@ target_link_libraries(ravel-url-tests PRIVATE
 )
 
 add_test(NAME ravel-url-tests COMMAND ravel-url-tests)
+
+add_executable(ravel-wonder-icons-tests
+    tests/test_wonder_icons.cpp
+)
+
+target_compile_definitions(ravel-wonder-icons-tests PRIVATE
+    "RAVEL_SHELL_SOURCE_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}\""
+)
+
+target_compile_options(ravel-wonder-icons-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-wonder-icons-tests PRIVATE
+    Qt6::Core
+    Qt6::Qml
+)
+
+add_test(NAME ravel-wonder-icons-tests COMMAND ravel-wonder-icons-tests)
 
 add_executable(ravel-presentation-tests
     tests/test_wayland_presentation.cpp

@@ -1,0 +1,26 @@
+{
+  "download": {
+    "tray": { "fillNZ": [0] },
+    "arrow": { "fillNZ": [1] }
+  },
+  "refresh": {
+    "arc": { "fillNZ": [0] },
+    "head": { "fillNZ": [1] }
+  },
+  "sun": {
+    "core": { "fillNZ": [0, 1] },
+    "rays": { "fillNZ": [2, 3, 4, 5, 6, 7, 8, 9] }
+  },
+  "pip": {
+    "frame": { "stroke": [0] },
+    "inset": { "fillNZ": [0] }
+  },
+  "sound": {
+    "body": { "fillNZ": [0] },
+    "waves": { "stroke": [0, 1] }
+  },
+  "sound-muted": {
+    "body": { "fillNZ": [0] },
+    "cross": { "stroke": [0, 1] }
+  }
+}
