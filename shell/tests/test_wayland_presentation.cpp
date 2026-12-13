@@ -4048,10 +4048,11 @@ void test_hover_overlay_and_qml_policy()
                                                         "RAV-30 LayerShell QML: first-time layer-shell PiP opens at clean bottom-right (1476, 820) with default 420x236");
 
                                                     // Drag PiP via mouse events on pipSurfaceMoveArea -> exact (x, y) persists & restores,
-                                                    // and rapid multi-step pointer moves NEVER stall on m_waitingForFrameSwap!
+                                                    // each moving updateDrag immediately updates marginLeft/marginTop in the same call,
+                                                    // drag commits track each move, and commitInFlight clears cleanly on release!
                                                     QPointF const dragStart(210.0, 118.0);
-                                                    QPointF const dragStepMid(160.0, 88.0);
-                                                    QPointF const dragStep1(110.0, 58.0); // dx=-100, dy=-60 -> (1376, 760)
+                                                    QPointF const dragStepMid(160.0, 88.0); // dx=-50, dy=-30 -> (1426, 790)
+                                                    QPointF const dragStep1(110.0, 58.0);   // dx=-100, dy=-60 -> (1376, 760)
                                                     int const commitsBeforeDrag = pipLayerBridge->dragCommitCountForTesting();
                                                     QMouseEvent dp(QEvent::MouseButtonPress, dragStart, pipWin->mapToGlobal(dragStart), Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                                                     QMouseEvent dmMid(QEvent::MouseMove, dragStepMid, pipWin->mapToGlobal(dragStepMid), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
@@ -4059,13 +4060,17 @@ void test_hover_overlay_and_qml_policy()
                                                     QMouseEvent dr(QEvent::MouseButtonRelease, dragStep1, pipWin->mapToGlobal(dragStep1), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
                                                     QCoreApplication::sendEvent(pipWin, &dp);
                                                     QCoreApplication::sendEvent(pipWin, &dmMid);
-                                                    bool const neverWaitedSwapMid = !pipLayerBridge->waitingForFrameSwapForTesting();
+                                                    bool const step1Immediate = pipLayerBridge->marginLeft() == 1426
+                                                        && pipLayerBridge->marginTop() == 790
+                                                        && pipLayerBridge->dragCommitCountForTesting() == commitsBeforeDrag + 1;
                                                     QCoreApplication::sendEvent(pipWin, &dm);
-                                                    bool const neverWaitedSwapEnd = !pipLayerBridge->waitingForFrameSwapForTesting();
+                                                    bool const step2Immediate = pipLayerBridge->marginLeft() == 1376
+                                                        && pipLayerBridge->marginTop() == 760
+                                                        && pipLayerBridge->dragCommitCountForTesting() == commitsBeforeDrag + 2;
                                                     QCoreApplication::sendEvent(pipWin, &dr);
                                                     QCoreApplication::processEvents();
-                                                    bool const draggedToExpected = neverWaitedSwapMid && neverWaitedSwapEnd
-                                                        && pipLayerBridge->dragCommitCountForTesting() >= commitsBeforeDrag + 2
+                                                    bool const draggedToExpected = step1Immediate && step2Immediate
+                                                        && !pipLayerBridge->commitInFlightForTesting()
                                                         && pipLayerBridge->marginLeft() == 1376
                                                         && pipLayerBridge->marginTop() == 760
                                                         && pipGeomStore->userPositioned()
@@ -4229,6 +4234,7 @@ void test_hover_overlay_and_qml_policy()
                                                         QCoreApplication::processEvents();
                                                         bool const exitingKeepsHost = pipWin->isVisible()
                                                             && pipWin->property("pipTransitionExiting").toBool()
+                                                            && mediaCtrl->hasPendingPipCssRestoreForTesting()
                                                             && vidWebView != nullptr && vidWebView->pipHosted();
                                                         animTimer.restart();
                                                         while ((pipWin->isVisible() || (vidWebView && vidWebView->pipHosted()))
@@ -4238,9 +4244,10 @@ void test_hover_overlay_and_qml_policy()
                                                         }
                                                         bool const exitedCleanly = !pipWin->isVisible()
                                                             && !pipWin->property("pipTransitionExiting").toBool()
+                                                            && !mediaCtrl->hasPendingPipCssRestoreForTesting()
                                                             && vidWebView != nullptr && !vidWebView->pipHosted();
                                                         check(startedHiddenScaled && enteredSmoothly && exitingKeepsHost && exitedCleanly,
-                                                            "RAV-30: smooth PiP enter (0->1 opacity, 0.94->1.0 scale) and exit (130ms out before unmap/restore) work cleanly under full motion");
+                                                            "RAV-30: smooth PiP enter (0->1 opacity, 0.94->1.0 scale) and exit (130ms out + deferred CSS restore before unmap/restore) work cleanly under full motion");
 
                                                         Ravel::RavelConfig::instance()->loadFromTomlStrings(
                                                             QStringLiteral("[chrome]\nmode = \"sidebar\"\n[motion]\nmode = \"off\"\n"));

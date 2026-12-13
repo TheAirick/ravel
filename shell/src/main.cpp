@@ -242,7 +242,9 @@ void apply_standalone_qt_env_fallbacks()
 #endif
     // Preserve host NixOS Vulkan ICD / VA-API / EGL discovery outside `nix develop`.
     if (QDir(QStringLiteral("/run/opengl-driver/share/vulkan/icd.d")).exists()) {
-        QString const xdg = qEnvironmentVariable("XDG_DATA_DIRS");
+        QString xdg = qEnvironmentVariable("XDG_DATA_DIRS");
+        if (xdg.trimmed().isEmpty())
+            xdg = QStringLiteral("/usr/local/share:/usr/share");
         QStringList parts = xdg.split(QLatin1Char(':'), Qt::SkipEmptyParts);
         if (!parts.contains(QStringLiteral("/run/opengl-driver/share"))) {
             parts.append(QStringLiteral("/run/opengl-driver/share"));
@@ -1540,16 +1542,31 @@ int main(int argc, char* argv[])
                     int const expectedPipW = 600;
                     int const expectedPipH = 338;
                     if (expectedLayerShell) {
-                        // Exercise client-side drag API (verifying pointer moves NEVER stall on
-                        // m_waitingForFrameSwap) then place at exact target (184, 112, 600x338).
+                        // Exercise client-side drag API: verify margins update immediately on the
+                        // same updateDrag() call, drag commits advance, and commitInFlight clears
+                        // cleanly on endDrag(), then place at exact target (184, 112, 600x338).
+                        int const dragStartX = pipLayerBridge->marginLeft();
+                        int const dragStartY = pipLayerBridge->marginTop();
+                        int const commitsBefore = pipLayerBridge->dragCommitCountForTesting();
+                        QPoint const expectedDragPos = pipLayerBridge->clampPosition(
+                            dragStartX - 36, dragStartY - 24, pipWin->width(), pipWin->height());
                         pipLayerBridge->beginDrag(100.0, 60.0);
-                        pipLayerBridge->updateDrag(136.0, 84.0);
-                        bool const dragNonBlocking = !pipLayerBridge->waitingForFrameSwapForTesting();
+                        bool const dragMoved = pipLayerBridge->updateDrag(64.0, 36.0);
+                        bool const immediateTargetMatch = dragMoved
+                            && pipLayerBridge->marginLeft() == expectedDragPos.x()
+                            && pipLayerBridge->marginTop() == expectedDragPos.y()
+                            && pipLayerBridge->dragCommitCountForTesting() == commitsBefore + 1;
                         pipLayerBridge->endDrag();
-                        if (!dragNonBlocking) {
+                        bool const commitCleared = !pipLayerBridge->commitInFlightForTesting();
+                        if (!immediateTargetMatch || !commitCleared) {
                             completed = true;
                             renderTimeout.stop();
-                            std::cerr << "ravel-shell: verify-media-mpris FAILED (PipLayerBridge drag stalled on waitingForFrameSwap)\n";
+                            std::cerr << "ravel-shell: verify-media-mpris FAILED (PipLayerBridge drag observable check failed: "
+                                      << "moved=" << (dragMoved ? "true" : "false")
+                                      << " pos=" << pipLayerBridge->marginLeft() << "," << pipLayerBridge->marginTop()
+                                      << " expected=" << expectedDragPos.x() << "," << expectedDragPos.y()
+                                      << " commits=" << pipLayerBridge->dragCommitCountForTesting()
+                                      << " commitCleared=" << (commitCleared ? "true" : "false") << ")\n";
                             QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                             return;
                         }
@@ -1665,29 +1682,50 @@ int main(int argc, char* argv[])
                         }
 
                         // Verify live rendered PipWindow keeps all 4 outer corner pixels transparent (alpha == 0)
-                        // even while hover overlay scrims are visible (zero dark square corner bleed, RAV-30).
+                        // while proving an interior pixel is opaque (alpha == 255) once card & hover overlays have
+                        // fully faded in (non-vacuous pixel check, zero dark square corner bleed, RAV-30).
+                        bool pipCornerCheckRan = false;
                         if (!Ravel::GlassBridge::isOffscreenPlatform()) {
+                            auto* pipTopOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipTopOverlay"));
+                            auto* pipBotOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipBottomOverlay"));
                             pipWin->setProperty("forceControlsVisibleForTesting", true);
-                            QCoreApplication::processEvents();
+                            QElapsedTimer fadeWait;
+                            fadeWait.start();
+                            while (fadeWait.elapsed() < 800) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                bool const cardOpaque = pipWin->property("cardOpacity").toReal() >= 0.99;
+                                bool const topOpaque = pipTopOv && pipTopOv->opacity() >= 0.99;
+                                bool const botOpaque = pipBotOv && pipBotOv->opacity() >= 0.99;
+                                if (cardOpaque && topOpaque && botOpaque && fadeWait.elapsed() >= 200)
+                                    break;
+                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                            }
                             QImage const pipGrab = pipWin->grabWindow();
                             pipWin->setProperty("forceControlsVisibleForTesting", false);
-                            if (!pipGrab.isNull() && pipGrab.width() >= 32 && pipGrab.height() >= 32) {
-                                int const pw = pipGrab.width();
-                                int const ph = pipGrab.height();
-                                int const tlA = qAlpha(pipGrab.pixel(0, 0));
-                                int const trA = qAlpha(pipGrab.pixel(pw - 1, 0));
-                                int const blA = qAlpha(pipGrab.pixel(0, ph - 1));
-                                int const brA = qAlpha(pipGrab.pixel(pw - 1, ph - 1));
-                                if (tlA != 0 || trA != 0 || blA != 0 || brA != 0) {
-                                    completed = true;
-                                    renderTimeout.stop();
-                                    std::cerr << "ravel-shell: verify-media-mpris FAILED (PipWindow hover overlay painted outside 12px rounded corners; alphas="
-                                              << tlA << "," << trA << "," << blA << "," << brA << ")\n";
-                                    QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
-                                    return;
-                                }
+                            bool const grabValid = !pipGrab.isNull() && pipGrab.width() >= 32 && pipGrab.height() >= 32;
+                            int const pw = grabValid ? pipGrab.width() : 0;
+                            int const ph = grabValid ? pipGrab.height() : 0;
+                            int const centerA = grabValid ? qAlpha(pipGrab.pixel(pw / 2, ph / 2)) : -1;
+                            int const topBandA = grabValid ? qAlpha(pipGrab.pixel(pw / 2, std::min(16, ph / 2))) : -1;
+                            int const tlA = grabValid ? qAlpha(pipGrab.pixel(0, 0)) : -1;
+                            int const trA = grabValid ? qAlpha(pipGrab.pixel(pw - 1, 0)) : -1;
+                            int const blA = grabValid ? qAlpha(pipGrab.pixel(0, ph - 1)) : -1;
+                            int const brA = grabValid ? qAlpha(pipGrab.pixel(pw - 1, ph - 1)) : -1;
+                            if (!grabValid || centerA != 255 || topBandA != 255 || tlA != 0 || trA != 0 || blA != 0 || brA != 0) {
+                                completed = true;
+                                renderTimeout.stop();
+                                std::cerr << "ravel-shell: verify-media-mpris FAILED (PipWindow hovered corner/interior alpha check failed; "
+                                          << "grab=" << pw << "x" << ph
+                                          << " interiorA=" << centerA << "," << topBandA
+                                          << " cornerA=" << tlA << "," << trA << "," << blA << "," << brA
+                                          << " cardOpacity=" << pipWin->property("cardOpacity").toReal()
+                                          << " topOp=" << (pipTopOv ? pipTopOv->opacity() : -1.0) << ")\n";
+                                QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                                return;
                             }
+                            pipCornerCheckRan = true;
                         }
+                        Q_UNUSED(pipCornerCheckRan);
 
                         tabMgr->activateTab(videoTabId);
                         tabMgr->closeTab(secondTabId);

@@ -221,6 +221,8 @@ Window {
         cardOpacity = 0.0
         cardScale = 0.94
         pipWin.visible = false
+        if (pipWin.mediaController && pipWin.mediaController.finishPipExitCssRestore)
+            pipWin.mediaController.finishPipExitCssRestore()
         if (pendingAction === "return" && pipWin.mediaController)
             pipWin.mediaController.returnToPipTab()
         else if (pendingAction === "dismiss" && pipWin.mediaController)
@@ -326,6 +328,15 @@ Window {
                 geometrySaveDebounce.restart()
             }
         }
+    }
+
+    // Keep PiP video CSS applied during the 130ms exit fade so the card fades out cleanly
+    // instead of flashing the normal webpage layout mid-fade (RAV-30).
+    Binding {
+        target: pipWin.mediaController
+        property: "deferPipCssRestore"
+        value: pipWin.visible && !Motion.reducedMotion && !pipWin.mainWindowClosing
+        when: pipWin.mediaController !== null
     }
 
     Connections {

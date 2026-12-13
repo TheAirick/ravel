@@ -279,14 +279,23 @@ MediaController::MediaController(QObject* parent)
     m_pollTimer.setSingleShot(false);
     m_pollTimer.setInterval(500);
     connect(&m_pollTimer, &QTimer::timeout, this, &MediaController::onPollTimerTick);
+    m_pipCssRestoreFallbackTimer.setSingleShot(true);
+    m_pipCssRestoreFallbackTimer.setInterval(300);
+    connect(&m_pipCssRestoreFallbackTimer, &QTimer::timeout, this, &MediaController::finishPipExitCssRestore);
     connectConfigSignals();
 }
 
 MediaController::~MediaController()
 {
     m_pollTimer.stop();
+    m_pipCssRestoreFallbackTimer.stop();
     if (m_pipActive && m_pipTabId >= 0)
         applyPipVideoCss(m_pipTabId, false);
+    if (m_pendingCssRestoreTabId >= 0) {
+        int const pendingId = m_pendingCssRestoreTabId;
+        m_pendingCssRestoreTabId = -1;
+        applyPipVideoCss(pendingId, false);
+    }
     for (auto const& c : m_tabManagerConns)
         disconnect(c);
     for (auto const& list : m_webViewConns) {
@@ -541,6 +550,10 @@ void MediaController::handleTabClosed(int tabId)
 {
     if (m_autoPipSuppressedTabId == tabId)
         m_autoPipSuppressedTabId = -1;
+    if (m_pendingCssRestoreTabId == tabId) {
+        m_pendingCssRestoreTabId = -1;
+        m_pipCssRestoreFallbackTimer.stop();
+    }
     if (m_pipActive && m_pipTabId == tabId)
         exitPip(false);
     if (auto it = m_webViewConns.find(tabId); it != m_webViewConns.end()) {
@@ -553,6 +566,10 @@ void MediaController::handleTabClosed(int tabId)
 
 void MediaController::handleTabUnloaded(int tabId)
 {
+    if (m_pendingCssRestoreTabId == tabId) {
+        m_pendingCssRestoreTabId = -1;
+        m_pipCssRestoreFallbackTimer.stop();
+    }
     if (m_pipActive && m_pipTabId == tabId)
         exitPip(false);
     removeTabState(tabId);
@@ -1294,6 +1311,14 @@ bool MediaController::enterPip(int tabId)
     if (m_pipActive && m_pipTabId >= 0 && m_pipTabId != targetTabId)
         applyPipVideoCss(m_pipTabId, false);
 
+    if (m_pendingCssRestoreTabId >= 0) {
+        m_pipCssRestoreFallbackTimer.stop();
+        int const prevPending = m_pendingCssRestoreTabId;
+        m_pendingCssRestoreTabId = -1;
+        if (prevPending != targetTabId)
+            applyPipVideoCss(prevPending, false);
+    }
+
     m_pipTabId = targetTabId;
     m_pipActive = true;
     if (m_autoPipSuppressedTabId == targetTabId)
@@ -1304,6 +1329,25 @@ bool MediaController::enterPip(int tabId)
     return true;
 }
 
+void MediaController::setDeferPipCssRestore(bool defer)
+{
+    if (m_deferPipCssRestore == defer)
+        return;
+    m_deferPipCssRestore = defer;
+    emit deferPipCssRestoreChanged();
+}
+
+void MediaController::finishPipExitCssRestore()
+{
+    m_pipCssRestoreFallbackTimer.stop();
+    if (m_pendingCssRestoreTabId < 0)
+        return;
+    int const tabId = m_pendingCssRestoreTabId;
+    m_pendingCssRestoreTabId = -1;
+    if (!m_pipActive || m_pipTabId != tabId)
+        applyPipVideoCss(tabId, false);
+}
+
 void MediaController::exitPip(bool focusSourceTab)
 {
     if (!m_pipActive)
@@ -1311,8 +1355,16 @@ void MediaController::exitPip(bool focusSourceTab)
     int const prevTabId = m_pipTabId;
     m_pipActive = false;
     m_pipTabId = -1;
-    if (prevTabId >= 0)
-        applyPipVideoCss(prevTabId, false);
+    if (prevTabId >= 0) {
+        if (m_deferPipCssRestore) {
+            if (m_pendingCssRestoreTabId >= 0 && m_pendingCssRestoreTabId != prevTabId)
+                applyPipVideoCss(m_pendingCssRestoreTabId, false);
+            m_pendingCssRestoreTabId = prevTabId;
+            m_pipCssRestoreFallbackTimer.start();
+        } else {
+            applyPipVideoCss(prevTabId, false);
+        }
+    }
     emit pipStateChanged();
 
     if (focusSourceTab && prevTabId >= 0 && m_tabManager) {

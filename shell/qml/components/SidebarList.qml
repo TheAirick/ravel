@@ -26,6 +26,8 @@ Item {
     property Item hoveredRowItem: null
     property string hoveredGroupId: ""
     property int _layoutRevision: 0
+    property int _folderSpansCacheRev: -1
+    property var _folderSpansCache: []
 
     readonly property bool hasOpenOverlay: tabContextMenu.visible
         || tabContextMenu.hasOpenSubmenu
@@ -203,12 +205,12 @@ Item {
         return insertIdx * (Theme.rowH + Theme.rowGap)
     }
 
-    // Returns the top-level expanded group ID whose continuous bounding box (header + all children
-    // + inter-row gaps) contains contentY, or "" if none. Keeps folderHoverHalo rock-solid across
-    // 2-4px spacing gaps between sibling rows inside an expanded folder (RAV-32).
-    function expandedGroupIdAtContentY(contentY) {
-        if (contentY < 0)
-            return ""
+    // Cached expanded folder bounding spans per _layoutRevision so HoverHandler::pointChanged
+    // never walks the entire SidebarListModel on every pointer move (RAV-32).
+    function cachedExpandedFolderSpans() {
+        if (_folderSpansCacheRev === _layoutRevision)
+            return _folderSpansCache
+        var spans = []
         for (var i = 0; i < listModel.count; ++i) {
             var mi = listModel.index(i, 0)
             if (String(listModel.data(mi, SidebarListModel.KindRole)) !== "group")
@@ -218,9 +220,25 @@ Item {
             if (!Boolean(listModel.data(mi, SidebarListModel.IsExpandedRole)))
                 continue
             var gid = String(listModel.data(mi, SidebarListModel.GroupIdRole) || "")
-            var b = expandedGroupBounds(gid, sidebarList._layoutRevision)
-            if (b.valid && contentY >= b.top && contentY <= b.bottom)
-                return gid
+            var b = expandedGroupBounds(gid, _layoutRevision)
+            if (b.valid)
+                spans.push({ groupId: gid, top: b.top, bottom: b.bottom })
+        }
+        _folderSpansCache = spans
+        _folderSpansCacheRev = _layoutRevision
+        return spans
+    }
+
+    // Returns the top-level expanded group ID whose continuous bounding box (header + all children
+    // + inter-row gaps) contains contentY, or "" if none. Keeps folderHoverHalo rock-solid across
+    // 2-4px spacing gaps between sibling rows inside an expanded folder (RAV-32).
+    function expandedGroupIdAtContentY(contentY) {
+        if (contentY < 0)
+            return ""
+        var spans = cachedExpandedFolderSpans()
+        for (var i = 0; i < spans.length; ++i) {
+            if (contentY >= spans[i].top && contentY <= spans[i].bottom)
+                return spans[i].groupId
         }
         return ""
     }

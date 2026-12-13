@@ -61,6 +61,7 @@ class MediaController : public QObject {
     Q_PROPERTY(bool pipCanSeek READ pipCanSeek NOTIFY pipStateChanged)
     Q_PROPERTY(qreal pipVideoAspectRatio READ pipVideoAspectRatio NOTIFY pipStateChanged)
     Q_PROPERTY(bool autoPipEnabled READ autoPipEnabled WRITE setAutoPipEnabled NOTIFY autoPipEnabledChanged)
+    Q_PROPERTY(bool deferPipCssRestore READ deferPipCssRestore WRITE setDeferPipCssRestore NOTIFY deferPipCssRestoreChanged)
 
 public:
     explicit MediaController(QObject* parent = nullptr);
@@ -106,6 +107,9 @@ public:
     qreal pipVideoAspectRatio() const;
     bool autoPipEnabled() const;
     void setAutoPipEnabled(bool enabled);
+    bool deferPipCssRestore() const { return m_deferPipCssRestore; }
+    void setDeferPipCssRestore(bool defer);
+    bool hasPendingPipCssRestoreForTesting() const { return m_pendingCssRestoreTabId >= 0; }
 
     // Primary media transport controls (Mini Media Player + MPRIS)
     Q_INVOKABLE void togglePlayPause();
@@ -125,6 +129,7 @@ public:
     // Picture-in-Picture controls
     Q_INVOKABLE bool enterPip(int tabId = -1);
     Q_INVOKABLE void exitPip(bool focusSourceTab = false);
+    Q_INVOKABLE void finishPipExitCssRestore();
     Q_INVOKABLE bool togglePip();
     Q_INVOKABLE void dismissPipManually();
     Q_INVOKABLE void returnToPipTab();
@@ -155,6 +160,7 @@ signals:
     void visibleInTrayChanged();
     void pipStateChanged();
     void autoPipEnabledChanged();
+    void deferPipCssRestoreChanged();
     void raiseWindowRequested();
 
 private:
@@ -247,6 +253,9 @@ private:
     bool m_pipActive { false };
     int m_pipTabId { -1 };
     int m_autoPipSuppressedTabId { -1 };
+    bool m_deferPipCssRestore { false };
+    int m_pendingCssRestoreTabId { -1 };
+    QTimer m_pipCssRestoreFallbackTimer;
 };
 
 }
