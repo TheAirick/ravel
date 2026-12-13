@@ -177,7 +177,7 @@ Item {
                 onDoubleTapped: {
                     if (!utilityRow.targetWindow)
                         return
-                    if (utilityRow.windowControlsSide === "none")
+                    if (RavelConfig.tilingDesktop || utilityRow.windowControlsSide === "none")
                         return
                     if (utilityRow.targetWindow.visibility === Window.Maximized)
                         utilityRow.targetWindow.showNormal()

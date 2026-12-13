@@ -48,6 +48,7 @@ public:
         bool hasNiriSocket);
     static bool isTilingDesktop();
     static QString resolveWindowControls(QString const& configuredMode, bool tilingDesktop);
+    static void ensureNormalTiledWindow(QWindow* window);
 
     // Requests compositor blur behind the window minus the opaque web canvas rect
     // when ext_background_effect_manager_v1 is supported.

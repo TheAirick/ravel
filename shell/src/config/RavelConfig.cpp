@@ -1717,6 +1717,11 @@ void RavelConfig::setWindowControls(QString const& controls)
         [controls](ConfigState& s) { s.windowControls = controls; });
 }
 
+void RavelConfig::ensureNormalTiledWindow(QWindow* window) const
+{
+    GlassBridge::ensureNormalTiledWindow(window);
+}
+
 void RavelConfig::setWindowInset(int inset)
 {
     if (inset < 0 || inset > 32)
@@ -3030,6 +3035,7 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
         ? m_isTilingDesktop
         : GlassBridge::isTilingDesktop();
 
+    target.tilingDesktop = tiling;
     target.glassAvailable = GlassBridge::resolveGlassAvailable(target.glassMode, blurSupported, offscreen);
     target.effectiveWindowControls = GlassBridge::resolveWindowControls(target.windowControls, tiling);
 

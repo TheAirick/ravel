@@ -252,6 +252,30 @@ QString GlassBridge::resolveWindowControls(QString const& configuredMode, bool t
     return tilingDesktop ? QStringLiteral("none") : QStringLiteral("right");
 }
 
+void GlassBridge::ensureNormalTiledWindow(QWindow* window)
+{
+    if (!window)
+        return;
+
+    // Explicitly strip both FullScreen and Maximized states so Qt 6 Wayland reliably emits
+    // xdg_toplevel::unset_fullscreen AND unset_maximized (preventing Hyprland monocle lock).
+    Qt::WindowStates const currentStates = window->windowStates();
+    Qt::WindowStates const normalStates = currentStates & ~(Qt::WindowFullScreen | Qt::WindowMaximized);
+    if (normalStates != currentStates)
+        window->setWindowStates(normalStates);
+
+    if (window->flags().testFlag(Qt::WindowStaysOnTopHint))
+        window->setFlag(Qt::WindowStaysOnTopHint, false);
+
+    if (window->visibility() != QWindow::Hidden)
+        window->showNormal();
+
+    // Request a clean surface update/commit so tiling Wayland compositors immediately re-tile siblings.
+    window->requestUpdate();
+    if (auto* quickWindow = qobject_cast<QQuickWindow*>(window))
+        quickWindow->update();
+}
+
 void GlassBridge::updateBlurRegion(QWindow* window, QRect const& canvasRect, bool glassEnabled)
 {
     if (!m_blurState)

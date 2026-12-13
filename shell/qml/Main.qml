@@ -213,25 +213,41 @@ Window {
         return createdId
     }
 
+    function isTilingWmContext() {
+        return RavelConfig.tilingDesktop || RavelConfig.effectiveWindowControls === "none"
+    }
+
+    function sanitizePreFullscreenVisibility(vis) {
+        // On tiling desktops (Hyprland/Sway/Niri), NEVER capture or restore Window.Maximized
+        // (showMaximized sends xdg_toplevel::set_maximized which locks Hyprland into monocle mode
+        // covering tiled sibling windows, RAV-24).
+        if (root.isTilingWmContext())
+            return Window.Windowed
+        if (vis === Window.FullScreen)
+            return Window.Windowed
+        return vis
+    }
+
     function restoreWindowVisibility(targetVis) {
+        var tiling = root.isTilingWmContext()
         if (targetVis === Window.FullScreen) {
             if (root.visibility !== Window.FullScreen)
                 root.showFullScreen()
-        } else if (targetVis === Window.Maximized) {
+        } else if (targetVis === Window.Maximized && !tiling) {
             root.showMaximized()
         } else {
-            // Ensure normal tiled/windowed state on Hyprland/Wayland with zero stale FullScreen
-            // or WindowStaysOnTopHint flags (RAV-32 fullscreen exit stacking audit).
-            root.showNormal()
+            // Explicitly strip both WindowFullScreen and WindowMaximized and request a clean
+            // Wayland surface update so tiling WMs immediately re-tile sibling windows (RAV-24).
+            RavelConfig.ensureNormalTiledWindow(root)
         }
     }
 
     function enterHtmlFullscreenUi() {
         if (root._htmlFullscreenWindowManaged)
             return
-        root._preHtmlFullscreenVisibility = (!root.browserFullscreen && root.visibility === Window.FullScreen)
-            ? Window.Windowed
-            : root.visibility
+        root._preHtmlFullscreenVisibility = root.browserFullscreen
+            ? Window.FullScreen
+            : root.sanitizePreFullscreenVisibility(root.visibility)
         root._preHtmlFullscreenSidebarCollapsed = root.sidebarCollapsed
         root._htmlFullscreenWindowManaged = true
         root._sawWindowFullScreenDuringHtmlFs = (root.visibility === Window.FullScreen)
@@ -260,8 +276,8 @@ Window {
         if (restoreWindow) {
             if (root.browserFullscreen)
                 targetVis = Window.FullScreen
-            else if (targetVis === Window.FullScreen)
-                targetVis = Window.Windowed
+            else
+                targetVis = root.sanitizePreFullscreenVisibility(targetVis)
             root.restoreWindowVisibility(targetVis)
         }
         if (chromeHost && chromeHost.setSidebarCollapsedForFullscreen)
@@ -275,9 +291,7 @@ Window {
             if (root.browserFullscreen) {
                 root.browserFullscreen = false
                 root._sawWindowFullScreenDuringBrowserFs = false
-                root._preHtmlFullscreenVisibility = (root._preBrowserFullscreenVisibility === Window.FullScreen)
-                    ? Window.Windowed
-                    : root._preBrowserFullscreenVisibility
+                root._preHtmlFullscreenVisibility = root.sanitizePreFullscreenVisibility(root._preBrowserFullscreenVisibility)
                 root._preHtmlFullscreenSidebarCollapsed = root._preBrowserFullscreenSidebarCollapsed
             }
             tabManager.exitActiveHtmlFullscreen()
@@ -285,9 +299,7 @@ Window {
         }
 
         if (root.browserFullscreen) {
-            var targetVis = (root._preBrowserFullscreenVisibility === Window.FullScreen)
-                ? Window.Windowed
-                : root._preBrowserFullscreenVisibility
+            var targetVis = root.sanitizePreFullscreenVisibility(root._preBrowserFullscreenVisibility)
             var restoreCollapsed = root._preBrowserFullscreenSidebarCollapsed
             root.browserFullscreen = false
             root._sawWindowFullScreenDuringBrowserFs = false
@@ -300,13 +312,11 @@ Window {
         }
 
         if (root.visibility === Window.FullScreen) {
-            root.showNormal()
+            root.restoreWindowVisibility(Window.Windowed)
             return
         }
 
-        root._preBrowserFullscreenVisibility = (root.visibility === Window.FullScreen)
-            ? Window.Windowed
-            : root.visibility
+        root._preBrowserFullscreenVisibility = root.sanitizePreFullscreenVisibility(root.visibility)
         root._preBrowserFullscreenSidebarCollapsed = root.sidebarCollapsed
         root.browserFullscreen = true
         root._sawWindowFullScreenDuringBrowserFs = false
@@ -341,6 +351,8 @@ Window {
             root.browserFullscreen = false
             root._sawWindowFullScreenDuringBrowserFs = false
             fullscreenExitToast.dismiss()
+            if (root.isTilingWmContext() && root.visibility === Window.Maximized)
+                RavelConfig.ensureNormalTiledWindow(root)
             if (chromeHost && chromeHost.setSidebarCollapsedTransient)
                 chromeHost.setSidebarCollapsedTransient(restoreCollapsed)
             tabManager.exitActiveHtmlFullscreen()
@@ -349,6 +361,8 @@ Window {
         if (root.browserFullscreen && root._sawWindowFullScreenDuringBrowserFs) {
             root._sawWindowFullScreenDuringBrowserFs = false
             root.browserFullscreen = false
+            if (root.isTilingWmContext() && root.visibility === Window.Maximized)
+                RavelConfig.ensureNormalTiledWindow(root)
             if (chromeHost && chromeHost.setSidebarCollapsedTransient)
                 chromeHost.setSidebarCollapsedTransient(root._preBrowserFullscreenSidebarCollapsed)
         }

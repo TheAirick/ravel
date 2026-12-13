@@ -3003,7 +3003,9 @@ void test_hover_overlay_and_qml_policy()
                                             && !fsToast->property("showing").toBool(),
                                         "RAV-24: Esc exits HTML5 fullscreen, restores Windowed visibility, docked sidebar, rounded corners, and dismisses toast");
 
-                                    // 3. Enter HTML5 fullscreen from Maximized -> web-initiated exit restores Maximized
+                                    // 3. On a floating desktop, enter HTML5 fullscreen from Maximized -> web-initiated exit restores Maximized
+                                    Ravel::RavelConfig::instance()->setPlatformCapabilitiesForTesting(
+                                        /*compositorBlurSupported=*/false, /*offscreen=*/true, /*tilingDesktop=*/false);
                                     rootWindow->showMaximized();
                                     QCoreApplication::processEvents();
                                     check(rootWindow->visibility() == QWindow::Maximized,
@@ -3019,7 +3021,8 @@ void test_hover_overlay_and_qml_policy()
                                             && !root->property("sidebarCollapsed").toBool(),
                                         "RAV-24: web-initiated HTML5 fullscreen exit restores prior Maximized window and sidebar state");
 
-                                    // Back to Windowed for tab switch / close / F11 / external exit checks
+                                    // Back to Windowed and default platform capabilities for tab switch / close / F11 / external exit checks
+                                    Ravel::RavelConfig::instance()->refreshPlatformCapabilities();
                                     rootWindow->showNormal();
                                     QCoreApplication::processEvents();
 
@@ -5737,6 +5740,66 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         check(!uw->isWatching() && !uw->updateAvailable() && updateCard && !updateCard->isVisible(),
                             "RAV-36 UpdateWatcher: resetForTesting restores clean disabled state");
+                    }
+
+                    // RAV-24: Tiling desktop HTML5 & browser fullscreen exit must NEVER restore Window.Maximized
+                    {
+                        ravelCfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/true);
+                        ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"off\"\n"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(ravelCfg->isTilingDesktop() && ravelCfg->effectiveWindowControls() == QStringLiteral("none"),
+                            "RAV-24: RavelConfig exposes tilingDesktop == true on tiling WM");
+
+                        int const fsTabId = tabMgr->activeTabId();
+                        // Simulate pre-existing Window.Maximized state (e.g. compositor monocle / stray maximize)
+                        rootWindow->setWindowStates(Qt::WindowMaximized);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        // Enter HTML5 fullscreen -> _preHtmlFullscreenVisibility must be sanitized to Window.Windowed!
+                        tabMgr->setTabHtmlFullscreenForTesting(fsTabId, true);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(root->property("_preHtmlFullscreenVisibility").toInt() == static_cast<int>(QWindow::Windowed),
+                            "RAV-24: tiling desktop never captures Window.Maximized into _preHtmlFullscreenVisibility");
+
+                        // Even if _preHtmlFullscreenVisibility is forced to Window.Maximized, exiting HTML5 fullscreen
+                        // MUST restore Window.Windowed with both FullScreen & Maximized states cleared!
+                        root->setProperty("_preHtmlFullscreenVisibility", static_cast<int>(QWindow::Maximized));
+                        tabMgr->setTabHtmlFullscreenForTesting(fsTabId, false);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        Qt::WindowStates const postHtmlStates = rootWindow->windowStates();
+                        check(rootWindow->visibility() == QWindow::Windowed
+                                && !postHtmlStates.testFlag(Qt::WindowFullScreen)
+                                && !postHtmlStates.testFlag(Qt::WindowMaximized),
+                            "RAV-24: exiting HTML5 fullscreen on tiling desktop restores Window.Windowed with zero FullScreen/Maximized flags");
+
+                        // Direct ensureNormalTiledWindow clears combined FullScreen | Maximized cleanly
+                        rootWindow->setWindowStates(Qt::WindowFullScreen | Qt::WindowMaximized);
+                        ravelCfg->ensureNormalTiledWindow(rootWindow);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        Qt::WindowStates const cleanedStates = rootWindow->windowStates();
+                        check(rootWindow->visibility() == QWindow::Windowed
+                                && !cleanedStates.testFlag(Qt::WindowFullScreen)
+                                && !cleanedStates.testFlag(Qt::WindowMaximized),
+                            "RAV-24: ensureNormalTiledWindow clears both WindowFullScreen and WindowMaximized flags");
+
+                        // Floating desktop still preserves Window.Maximized in sanitizePreFullscreenVisibility
+                        ravelCfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
+                        ravelCfg->loadFromTomlStrings(QStringLiteral("[window]\ncontrols = \"right\"\n[motion]\nmode = \"off\"\n"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        QVariant floatingVis;
+                        QMetaObject::invokeMethod(
+                            root,
+                            "sanitizePreFullscreenVisibility",
+                            Q_RETURN_ARG(QVariant, floatingVis),
+                            Q_ARG(QVariant, static_cast<int>(QWindow::Maximized)));
+                        check(!ravelCfg->isTilingDesktop()
+                                && floatingVis.toInt() == static_cast<int>(QWindow::Maximized),
+                            "RAV-24: floating desktop preserves Window.Maximized on fullscreen exit");
+
+                        // Restore default capabilities & config
+                        ravelCfg->refreshPlatformCapabilities();
+                        ravelCfg->loadFromTomlStrings(QString());
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     }
 
                     // Check 7: Zero QML warnings matching WonderIcon/Animated/Shape/PathSvg/Animator

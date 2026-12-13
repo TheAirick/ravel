@@ -13,6 +13,7 @@
 #include <QStringList>
 #include <QTimer>
 #include <QVariantMap>
+#include <QWindow>
 
 #include <functional>
 #include <optional>
@@ -82,6 +83,7 @@ class RavelConfig : public QObject {
 
     Q_PROPERTY(QString windowControls READ windowControls WRITE setWindowControls NOTIFY configChanged)
     Q_PROPERTY(QString effectiveWindowControls READ effectiveWindowControls NOTIFY configChanged)
+    Q_PROPERTY(bool tilingDesktop READ isTilingDesktop NOTIFY configChanged)
     Q_PROPERTY(int windowInset READ windowInset WRITE setWindowInset NOTIFY configChanged)
     Q_PROPERTY(int windowRadius READ windowRadius WRITE setWindowRadius NOTIFY configChanged)
     Q_PROPERTY(QString motionMode READ motionMode WRITE setMotionMode NOTIFY configChanged)
@@ -249,6 +251,8 @@ public:
     QString windowControls() const { return m_state.windowControls; }
     Q_INVOKABLE void setWindowControls(QString const& controls);
     QString effectiveWindowControls() const { return m_state.effectiveWindowControls; }
+    bool isTilingDesktop() const { return m_state.tilingDesktop; }
+    Q_INVOKABLE void ensureNormalTiledWindow(QWindow* window) const;
     int windowInset() const { return m_state.windowInset; }
     Q_INVOKABLE void setWindowInset(int inset);
     int windowRadius() const { return m_state.windowRadius; }
@@ -394,6 +398,7 @@ private:
 
         QString windowControls { QStringLiteral("auto") };
         QString effectiveWindowControls { QStringLiteral("none") };
+        bool tilingDesktop { false };
         int windowInset { 6 };
         int windowRadius { 10 };
         QString motionMode { QStringLiteral("full") };
