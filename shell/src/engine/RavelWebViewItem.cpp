@@ -2587,6 +2587,8 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
 void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
 {
     forceActiveFocus(Qt::MouseFocusReason);
+    if (event->button() != Qt::NoButton)
+        emit activateRequested();
     m_lastHoverMoveTimer.restart();
     resetHiddenCursor();
     if (!m_pageView) {

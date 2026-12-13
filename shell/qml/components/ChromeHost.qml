@@ -148,11 +148,14 @@ Item {
         var wasPeeking = host.sidebarPeeking && host.peekSurfaceVisible
         var activeView = host.tabManager ? host.tabManager.activeWebView : null
 
-        if (nextCollapsed && activeView) {
-            // Canvas growing (§1.6): resize Ladybird viewport ONCE at animation start to final size.
+        if (nextCollapsed) {
+            // Canvas growing (§1.6): resize Ladybird viewport(s) ONCE at animation start to final size.
             var finalWidth = Math.max(2, host.width - 2 * host.effectiveInset)
             var finalHeight = Math.max(2, host.height - 2 * host.effectiveInset)
-            activeView.syncViewportToSize(finalWidth, finalHeight)
+            if (host.webCanvas && host.webCanvas.syncSplitViewportsToCanvasSize)
+                host.webCanvas.syncSplitViewportsToCanvasSize(finalWidth, finalHeight)
+            else if (activeView)
+                activeView.syncViewportToSize(finalWidth, finalHeight)
         }
 
         host._transitionGuard = true

@@ -1,8 +1,8 @@
 import QtQuick
 import Ravel.Shell
 
-// Inset web canvas hosting the live multi-tab RavelWebViewItem stack (§1.1 & §1.6).
-// Zero top toolbar above the web canvas.
+// Inset web canvas hosting the live multi-tab RavelWebViewItem stack & Multi-Pane Split View (§1.1, §1.6, RAV-29).
+// Zero top toolbar above the web canvas; preserves zero-copy qt-dmabuf rounded corners on every split pane.
 Item {
     id: canvasFrame
 
@@ -14,25 +14,98 @@ Item {
     property bool resizeThrottleActive: false
     property bool sidebarPeeking: false
     property bool sidebarHasOpenOverlay: false
+    property bool splitResizing: false
 
-    // Dark opaque canvas backdrop
+    readonly property var splitPanes: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPanes : []
+    readonly property bool isHtmlFullscreen: canvasFrame.tabManager ? Boolean(canvasFrame.tabManager.activeHtmlFullscreen) : false
+    readonly property int visiblePaneCount: (!isHtmlFullscreen && splitPanes && splitPanes.length >= 2) ? splitPanes.length : 1
+    readonly property bool isSplitView: visiblePaneCount >= 2
+    readonly property int paneGap: Theme.canvasInset
+
+    function paneLayoutForIndex(paneIdx, totalW) {
+        var count = canvasFrame.visiblePaneCount
+        if (count <= 1 || !canvasFrame.splitPanes || paneIdx < 0 || paneIdx >= count)
+            return { x: 0, width: Math.max(2, totalW) }
+
+        var gap = canvasFrame.paneGap
+        var usableW = Math.max(2, totalW - (count - 1) * gap)
+        var startRatio = 0.0
+        for (var i = 0; i < paneIdx; ++i)
+            startRatio += Number(canvasFrame.splitPanes[i].ratio || 0)
+        var endRatio = startRatio + Number(canvasFrame.splitPanes[paneIdx].ratio || 0)
+
+        var startX = (paneIdx === 0) ? 0 : Math.round(startRatio * usableW + paneIdx * gap)
+        var endX = (paneIdx === count - 1)
+            ? totalW
+            : (Math.round(endRatio * usableW + (paneIdx + 1) * gap) - gap)
+        return { x: startX, width: Math.max(2, endX - startX) }
+    }
+
+    function paneIndexForTab(tid) {
+        if (canvasFrame.isHtmlFullscreen || !canvasFrame.isSplitView)
+            return (canvasFrame.tabManager && canvasFrame.tabManager.activeTabId === tid) ? 0 : -1
+        var panes = canvasFrame.splitPanes
+        for (var i = 0; i < panes.length; ++i) {
+            if (Number(panes[i].tabId) === tid)
+                return i
+        }
+        return -1
+    }
+
+    function activePaneX() {
+        if (!canvasFrame.isSplitView || !canvasFrame.tabManager)
+            return 0
+        var idx = paneIndexForTab(canvasFrame.tabManager.activeTabId)
+        return idx >= 0 ? paneLayoutForIndex(idx, viewStack.width).x : 0
+    }
+
+    function activePaneWidth() {
+        if (!canvasFrame.isSplitView || !canvasFrame.tabManager)
+            return viewStack.width
+        var idx = paneIndexForTab(canvasFrame.tabManager.activeTabId)
+        return idx >= 0 ? paneLayoutForIndex(idx, viewStack.width).width : viewStack.width
+    }
+
+    function syncSplitViewportsToCanvasSize(finalW, finalH) {
+        if (!canvasFrame.tabManager)
+            return
+        if (!canvasFrame.isSplitView) {
+            var activeView = canvasFrame.tabManager.activeWebView
+            if (activeView)
+                activeView.syncViewportToSize(Math.max(2, finalW), Math.max(2, finalH))
+            return
+        }
+        for (var i = 0; i < tabRepeater.count; ++i) {
+            var slot = tabRepeater.itemAt(i)
+            if (!slot || !slot.paneVisible || !slot.webViewItem)
+                continue
+            var geom = canvasFrame.paneLayoutForIndex(slot.paneIndex, finalW)
+            slot.webViewItem.syncViewportToSize(geom.width, Math.max(2, finalH))
+        }
+    }
+
+    // Single-pane dark opaque canvas backdrop (hidden in Split View so the 6 px gutter lets Wayland glass show)
     Rectangle {
         anchors.fill: parent
+        visible: !canvasFrame.isSplitView
         radius: canvasFrame.cornerRadius
         color: Theme.canvasBackdrop
     }
 
-    // Live multi-tab stack: one RavelWebViewItem per open tab; only the active tab is visible.
+    // Live multi-tab stack: hosts 1 (normal/fullscreen) or 2–3 (Split View) simultaneously visible RavelWebViewItems.
+    // No opaque full-width backdrop in Split View so the 6 px gutter lets blurred Wayland glass show subtly.
     Item {
         id: viewStack
         anchors.fill: parent
         clip: true
 
         Repeater {
+            id: tabRepeater
             model: canvasFrame.tabManager
 
             delegate: Item {
                 id: tabSlot
+                objectName: "webCanvasPane_" + tabSlot.tabId
 
                 required property int tabId
                 required property string initialUrl
@@ -41,8 +114,25 @@ Item {
                 required property bool isLoaded
                 required property string workspaceProfileKey
 
-                anchors.fill: parent
-                visible: tabSlot.isActive
+                readonly property int paneIndex: canvasFrame.paneIndexForTab(tabSlot.tabId)
+                readonly property bool paneVisible: paneIndex >= 0
+                readonly property var paneGeom: paneVisible
+                    ? canvasFrame.paneLayoutForIndex(paneIndex, viewStack.width)
+                    : ({ x: 0, width: Math.max(2, viewStack.width) })
+                readonly property Item webViewItem: tabWebView
+
+                x: paneGeom.x
+                y: 0
+                width: paneGeom.width
+                height: viewStack.height
+                visible: paneVisible
+
+                // Per-pane dark opaque canvas backdrop matching the pane's rounded corners
+                Rectangle {
+                    anchors.fill: parent
+                    radius: canvasFrame.cornerRadius
+                    color: Theme.canvasBackdrop
+                }
 
                 RavelWebViewItem {
                     id: tabWebView
@@ -53,12 +143,13 @@ Item {
                     initialUrl: tabSlot.initialUrl
                     skipInitialStartPage: tabSlot.skipStartPage
                     deferredLoad: !tabSlot.isLoaded
-                    visible: tabSlot.isActive
+                    visible: tabSlot.paneVisible
                     viewportLocked: canvasFrame.viewportLocked
-                    resizeThrottleActive: canvasFrame.resizeThrottleActive
+                    resizeThrottleActive: canvasFrame.resizeThrottleActive || canvasFrame.splitResizing
                     edgeFillColor: Theme.canvasBackdrop
                     cornerRadius: canvasFrame.cornerRadius
-                    overlayCovered: (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay) && tabWebView.usesWaylandSubsurface
+                    overlayCovered: (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay || canvasFrame.isSplitView)
+                        && tabWebView.usesWaylandSubsurface
 
                     Component.onCompleted: {
                         if (canvasFrame.tabManager)
@@ -70,6 +161,133 @@ Item {
                             canvasFrame.tabManager.detachWebView(tabSlot.tabId, tabWebView)
                     }
                 }
+
+                // Per-pane framing rim drawn above the web canvas; enabled: false so it never eats input (§1.1, RAV-29).
+                Rectangle {
+                    objectName: "paneRim_" + tabSlot.tabId
+                    anchors.fill: parent
+                    z: 5
+                    visible: canvasFrame.rimVisible
+                    color: "transparent"
+                    radius: canvasFrame.cornerRadius
+                    border.width: (canvasFrame.isSplitView && tabSlot.isActive) ? 1.5 : Theme.borderWidth
+                    border.color: (canvasFrame.isSplitView && tabSlot.isActive)
+                        ? Theme.withA(Theme.workspaceAccent, 0.55)
+                        : Theme.canvasRim
+                    enabled: false
+                }
+            }
+        }
+
+        // Draggable Split View dividers centered on each 6 px transparent gutter (RAV-29)
+        Repeater {
+            id: dividerRepeater
+            model: canvasFrame.isSplitView ? (canvasFrame.visiblePaneCount - 1) : 0
+
+            delegate: Item {
+                id: splitDivider
+                required property int index
+                objectName: "splitDivider_" + index
+
+                readonly property var leftGeom: canvasFrame.paneLayoutForIndex(index, viewStack.width)
+                readonly property real gapCenterX: leftGeom.x + leftGeom.width + (canvasFrame.paneGap * 0.5)
+
+                x: Math.round(gapCenterX - width * 0.5)
+                y: 0
+                width: 10
+                height: viewStack.height
+                z: 15
+
+                Rectangle {
+                    id: dividerPill
+                    objectName: "splitDividerPill_" + splitDivider.index
+                    anchors.centerIn: parent
+                    width: Theme.resizeGripWidth
+                    height: Theme.resizeGripHeight
+                    radius: 1
+                    color: dividerMouse.dragging
+                        ? Theme.withA(Theme.workspaceAccent, 0.65)
+                        : Theme.resizeGrip
+                    opacity: (dividerMouse.containsMouse || dividerMouse.dragging) ? 1.0 : 0.0
+
+                    Behavior on opacity {
+                        OpacityAnimator {
+                            duration: Motion.fast
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.easeOutCurve
+                        }
+                    }
+
+                    Behavior on color {
+                        ColorAnimation {
+                            duration: Motion.fast
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.easeOutCurve
+                        }
+                    }
+                }
+
+                MouseArea {
+                    id: dividerMouse
+                    objectName: "splitDividerMouse_" + splitDivider.index
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    preventStealing: true
+                    cursorShape: Qt.SplitHCursor
+
+                    property real startGlobalX: 0
+                    property var startRatios: []
+                    property bool dragging: false
+
+                    onPressed: function(mouse) {
+                        startGlobalX = mapToGlobal(mouse.x, mouse.y).x
+                        var snapshot = []
+                        var panes = canvasFrame.splitPanes
+                        for (var i = 0; i < panes.length; ++i)
+                            snapshot.push(Number(panes[i].ratio || (1.0 / panes.length)))
+                        startRatios = snapshot
+                        dragging = true
+                        canvasFrame.splitResizing = true
+                    }
+
+                    onPositionChanged: function(mouse) {
+                        if (!pressed || !dragging || !canvasFrame.tabManager)
+                            return
+                        var idx = splitDivider.index
+                        if (idx < 0 || idx + 1 >= startRatios.length)
+                            return
+                        var usableW = Math.max(2, viewStack.width - (canvasFrame.visiblePaneCount - 1) * canvasFrame.paneGap)
+                        var currentGlobalX = mapToGlobal(mouse.x, mouse.y).x
+                        var deltaRatio = (currentGlobalX - startGlobalX) / usableW
+
+                        var minRatio = 0.18
+                        var pairSum = startRatios[idx] + startRatios[idx + 1]
+                        var nextLeft = Math.max(minRatio, Math.min(pairSum - minRatio, startRatios[idx] + deltaRatio))
+                        var nextRight = pairSum - nextLeft
+
+                        var nextRatios = startRatios.slice()
+                        nextRatios[idx] = nextLeft
+                        nextRatios[idx + 1] = nextRight
+                        canvasFrame.tabManager.setSplitPaneRatios(canvasFrame.tabManager.activeSplitGroupId, nextRatios)
+                    }
+
+                    onReleased: {
+                        dragging = false
+                        canvasFrame.splitResizing = false
+                    }
+
+                    onCanceled: {
+                        dragging = false
+                        canvasFrame.splitResizing = false
+                    }
+
+                    onDoubleClicked: {
+                        dragging = false
+                        canvasFrame.splitResizing = false
+                        if (canvasFrame.tabManager && canvasFrame.tabManager.activeSplitGroupId.length > 0)
+                            canvasFrame.tabManager.resetSplitPaneRatios(canvasFrame.tabManager.activeSplitGroupId)
+                    }
+                }
             }
         }
 
@@ -79,11 +297,12 @@ Item {
         Rectangle {
             id: hoverPreviewPill
             objectName: "hoverPreviewPill"
-            anchors.left: parent.left
+            x: canvasFrame.activePaneX() + Theme.spaceSm
             anchors.bottom: parent.bottom
-            anchors.margins: Theme.spaceSm
+            anchors.bottomMargin: Theme.spaceSm
+            z: 20
             height: Theme.rowHeight - Theme.spaceXs
-            width: Math.min(hoverText.implicitWidth + Theme.spaceMd, parent.width - Theme.spaceMd)
+            width: Math.min(hoverText.implicitWidth + Theme.spaceMd, Math.max(24, canvasFrame.activePaneWidth() - Theme.spaceMd))
             radius: Theme.radiusSm
             color: Theme.popover
             border.width: Theme.borderWidth
@@ -107,16 +326,5 @@ Item {
                 elide: Text.ElideMiddle
             }
         }
-    }
-
-    // 1 px inner framing rim drawn above the web canvas; enabled: false so it never eats input (§1.1).
-    Rectangle {
-        anchors.fill: parent
-        visible: canvasFrame.rimVisible
-        color: "transparent"
-        radius: canvasFrame.cornerRadius
-        border.width: Theme.borderWidth
-        border.color: Theme.canvasRim
-        enabled: false
     }
 }
