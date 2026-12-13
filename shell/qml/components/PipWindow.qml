@@ -4,11 +4,11 @@ import QtQuick.Shapes
 import Ravel.Shell
 
 // Frameless floating Picture-in-Picture window on Wayland (RAV-30).
-// Uses standard Wayland zwlr_layer_shell_v1 (LAYER_TOP, exclusive_zone=-1, scope="ravel-pip")
-// via PipLayerBridge whenever the compositor advertises it (Hyprland, Sway, Niri, River,
-// Wayfire, KDE Plasma) for exact (x, y) position memory and native cross-workspace pinning,
-// with automatic xdg_toplevel fallback on compositors without layer-shell (GNOME/Mutter) or
-// under offscreen / RAVEL_DISABLE_PIP_LAYER_SHELL=1.
+// Always runs as a native floating xdg_toplevel so compositor-native startSystemMove() and
+// startSystemResize() handle 100% of dragging and resizing with zero rubber-banding and
+// effortless multi-monitor dragging. On Hyprland, optional HyprlandPipPlacement IPC adds
+// cross-workspace pinning and exact global (x, y, w, h) memory across monitors and restarts
+// (clean zero-overhead no-op on GNOME/KDE/Sway/offscreen or RAVEL_DISABLE_HYPRLAND_PIP_IPC=1).
 // Hosts the live RavelWebViewItem cleanly (zero cross-context GL sharing hazards because
 // each QQuickWindow imports the Linux dma-buf into its own EGL/GL context), uses a passive
 // C++ WindowPointerTracker eventFilter so hovering anywhere over the live video reliably
@@ -24,9 +24,7 @@ Window {
     property bool mainWindowClosing: false
 
     readonly property Item videoHost: pipVideoHost
-    readonly property bool layerShellActive: pipLayerBridge.layerShellActive
-    readonly property int layerMarginLeft: pipLayerBridge.marginLeft
-    readonly property int layerMarginTop: pipLayerBridge.marginTop
+    readonly property bool hyprlandPlacementActive: hyprlandPlacement.hyprlandActive
     readonly property bool isPlaying: mediaController !== null && mediaController.pipIsPlaying
     readonly property bool isMuted: mediaController !== null && mediaController.pipIsMuted
     readonly property bool isLiveStream: mediaController !== null && mediaController.pipIsLiveStream
@@ -34,7 +32,7 @@ Window {
     readonly property real durationSec: mediaController !== null ? Math.max(0, Number(mediaController.pipDurationSec)) : 0
     readonly property real positionSec: mediaController !== null ? Math.max(0, Number(mediaController.pipPositionSec)) : 0
     readonly property bool autoPipEnabled: mediaController !== null && mediaController.autoPipEnabled
-    readonly property bool controlsVisible: !pipTransitionExiting && (pipHovered || scrubDragging || pipLayerBridge.dragging || pipLayerBridge.resizing || forceControlsVisibleForTesting)
+    readonly property bool controlsVisible: !pipTransitionExiting && (pipHovered || scrubDragging || forceControlsVisibleForTesting)
 
     property bool pipHovered: false
     property bool scrubDragging: false
@@ -49,7 +47,6 @@ Window {
     property Item _hostedWebView: null
     property bool _geometryInitialized: false
     property bool _userInteracted: false
-    property bool _userPositioned: false
 
     readonly property real effectivePositionSec: scrubDragging && durationSec > 0
         ? (scrubDragFraction * durationSec)
@@ -64,15 +61,16 @@ Window {
         return Math.max(0, Math.min(1, positionSec / durationSec))
     }
 
-    title: qsTr("Ravel \u2014 Picture-in-Picture")
+    title: qsTr("Picture-in-Picture \u2014 Ravel")
     flags: Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
+    transientParent: pipWin.mainWindow
     color: "transparent"
     visible: false
 
     minimumWidth: 280
     minimumHeight: 158
-    maximumWidth: pipLayerBridge.maxWidth
-    maximumHeight: pipLayerBridge.maxHeight
+    maximumWidth: hyprlandPlacement.maxWidth
+    maximumHeight: hyprlandPlacement.maxHeight
     width: 420
     height: 236
 
@@ -97,28 +95,13 @@ Window {
         var targetW = Math.max(minimumWidth, Math.min(maximumWidth, rawW))
         var targetH = Math.max(minimumHeight, Math.min(maximumHeight, rawH))
 
-        var targetX = 0
-        var targetY = 0
-        if (pipLayerBridge.layerShellAvailable) {
-            if (geometryStore && geometryStore.hasLayerMargins) {
-                var clamped = pipLayerBridge.clampPosition(geometryStore.x, geometryStore.y, targetW, targetH)
-                targetX = clamped.x
-                targetY = clamped.y
-            } else {
-                var defPos = pipLayerBridge.defaultPosition(targetW, targetH)
-                targetX = defPos.x
-                targetY = defPos.y
-            }
-        }
-
         pipWin.width = targetW
         pipWin.height = targetH
 
-        if (pipLayerBridge.configureForShow(targetX, targetY, targetW, targetH))
+        if (hyprlandPlacement.waylandPlatform)
             return
 
-        if (!pipLayerBridge.waylandPlatform
-                && geometryStore
+        if (geometryStore
                 && geometryStore.userPositioned
                 && geometryStore.positionSpace === "window-coords"
                 && (geometryStore.x !== 0 || geometryStore.y !== 0)) {
@@ -133,32 +116,22 @@ Window {
     function persistCurrentGeometry(saveImmediately) {
         if (!_geometryInitialized || !geometryStore)
             return
-        if (pipLayerBridge.layerShellActive) {
-            var persistW = pipLayerBridge.desiredWidth >= minimumWidth ? pipLayerBridge.desiredWidth : pipWin.width
-            var persistH = pipLayerBridge.desiredHeight >= minimumHeight ? pipLayerBridge.desiredHeight : pipWin.height
-            if (persistW < minimumWidth || persistH < minimumHeight)
+        if (hyprlandPlacement.hyprlandActive && pipWin.visible) {
+            if (hyprlandPlacement.captureGeometryBeforeHide(Boolean(saveImmediately)))
                 return
-            geometryStore.recordGeometry(
-                pipLayerBridge.marginLeft,
-                pipLayerBridge.marginTop,
-                persistW,
-                persistH,
-                pipWin._userPositioned,
-                "layer-margins")
-        } else {
-            if (pipWin.width < minimumWidth || pipWin.height < minimumHeight)
-                return
-            // Never record x/y or userPositioned in xdg_toplevel mode on Wayland: QtWayland
-            // cannot observe compositor moves and may expose multi-monitor origins (e.g. y=1080).
-            var allowWindowCoords = !pipLayerBridge.waylandPlatform && pipWin._userInteracted
-            geometryStore.recordGeometry(
-                allowWindowCoords ? pipWin.x : 0,
-                allowWindowCoords ? pipWin.y : 0,
-                pipWin.width,
-                pipWin.height,
-                allowWindowCoords,
-                allowWindowCoords ? "window-coords" : "")
         }
+        if (pipWin.width < minimumWidth || pipWin.height < minimumHeight)
+            return
+        // Never record x/y or userPositioned in plain xdg_toplevel mode on Wayland: QtWayland
+        // cannot observe compositor moves and may expose multi-monitor origins (e.g. y=1080).
+        var allowWindowCoords = !hyprlandPlacement.waylandPlatform && pipWin._userInteracted
+        geometryStore.recordGeometry(
+            allowWindowCoords ? pipWin.x : 0,
+            allowWindowCoords ? pipWin.y : 0,
+            pipWin.width,
+            pipWin.height,
+            allowWindowCoords,
+            allowWindowCoords ? "window-coords" : "")
         if (saveImmediately && geometryStore.persistenceEnabled)
             geometryStore.saveNow()
     }
@@ -201,14 +174,6 @@ Window {
         _waitingForEnterFrame = false
         var pendingAction = _pendingExitAction
         _pendingExitAction = ""
-        if (pipLayerBridge.dragging) {
-            if (pipLayerBridge.endDrag())
-                pipWin._userPositioned = true
-        }
-        if (pipLayerBridge.resizing) {
-            if (pipLayerBridge.endResize())
-                pipWin._userPositioned = true
-        }
         geometrySaveDebounce.stop()
         if (_geometryInitialized)
             persistCurrentGeometry(true)
@@ -221,6 +186,7 @@ Window {
         cardOpacity = 0.0
         cardScale = 0.94
         pipWin.visible = false
+        hyprlandPlacement.onPipHidden()
         if (pipWin.mediaController && pipWin.mediaController.finishPipExitCssRestore)
             pipWin.mediaController.finishPipExitCssRestore()
         if (pendingAction === "return" && pipWin.mediaController)
@@ -233,14 +199,6 @@ Window {
         enterFallbackTimer.stop()
         enterTransitionAnim.stop()
         _waitingForEnterFrame = false
-        if (pipLayerBridge.dragging) {
-            if (pipLayerBridge.endDrag())
-                pipWin._userPositioned = true
-        }
-        if (pipLayerBridge.resizing) {
-            if (pipLayerBridge.endResize())
-                pipWin._userPositioned = true
-        }
         geometrySaveDebounce.stop()
         persistCurrentGeometry(true)
         hoverHideTimer.stop()
@@ -283,7 +241,6 @@ Window {
             if (!pipWin.visible) {
                 _geometryInitialized = false
                 _userInteracted = false
-                _userPositioned = false
                 _pendingExitAction = ""
                 applyInitialGeometry()
                 if (Motion.reducedMotion) {
@@ -298,6 +255,12 @@ Window {
                 }
                 pipWin.visible = true
                 _geometryInitialized = true
+                hyprlandPlacement.onPipShown(
+                    pipWin.width,
+                    pipWin.height,
+                    Boolean(geometryStore && geometryStore.hasHyprlandGlobalPosition),
+                    geometryStore ? geometryStore.x : 0,
+                    geometryStore ? geometryStore.y : 0)
                 syncHostedWebViewRef()
             }
         } else if (pipWin.visible) {
@@ -318,16 +281,11 @@ Window {
 
     Component.onCompleted: syncPipVisibility()
 
-    PipLayerBridge {
-        id: pipLayerBridge
-        objectName: "pipLayerBridge"
+    HyprlandPipPlacement {
+        id: hyprlandPlacement
+        objectName: "hyprlandPipPlacement"
         targetWindow: pipWin
-        onUserPositionChanged: {
-            if (pipWin.visible && pipWin._geometryInitialized && layerShellActive) {
-                pipWin._userPositioned = true
-                geometrySaveDebounce.restart()
-            }
-        }
+        geometryStore: pipWin.geometryStore
     }
 
     // Keep PiP video CSS applied during the 130ms exit fade so the card fades out cleanly
@@ -425,6 +383,8 @@ Window {
         onPointerMoved: {
             hoverHideTimer.stop()
             pipWin.pipHovered = true
+            if (pipWin._userInteracted && hyprlandPlacement.hyprlandActive)
+                hyprlandPlacement.scheduleGeometryCapture()
         }
     }
 
@@ -434,7 +394,7 @@ Window {
         interval: 400
         repeat: false
         onTriggered: {
-            if (!pipPointerTracker.hovered && !pipWin.scrubDragging && !pipLayerBridge.dragging && !pipLayerBridge.resizing)
+            if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
                 pipWin.pipHovered = false
         }
     }
@@ -444,8 +404,12 @@ Window {
         interval: 150
         repeat: false
         onTriggered: {
-            if (pipWin.visible && pipWin._geometryInitialized)
-                pipWin.persistCurrentGeometry(false)
+            if (pipWin.visible && pipWin._geometryInitialized) {
+                if (hyprlandPlacement.hyprlandActive)
+                    hyprlandPlacement.scheduleGeometryCapture()
+                else
+                    pipWin.persistCurrentGeometry(false)
+            }
         }
     }
 
@@ -456,6 +420,7 @@ Window {
                 persistCurrentGeometry(true)
                 _geometryInitialized = false
             }
+            hyprlandPlacement.onPipHidden()
             hoverHideTimer.stop()
             pipHovered = false
             scrubDragging = false
@@ -463,7 +428,7 @@ Window {
     }
 
     onXChanged: {
-        if (visible && _geometryInitialized && !pipLayerBridge.layerShellActive && !pipLayerBridge.waylandPlatform) {
+        if (visible && _geometryInitialized && !hyprlandPlacement.waylandPlatform) {
             if (x !== 0 || y !== 0)
                 _userInteracted = true
             geometrySaveDebounce.restart()
@@ -471,7 +436,7 @@ Window {
     }
 
     onYChanged: {
-        if (visible && _geometryInitialized && !pipLayerBridge.layerShellActive && !pipLayerBridge.waylandPlatform) {
+        if (visible && _geometryInitialized && !hyprlandPlacement.waylandPlatform) {
             if (x !== 0 || y !== 0)
                 _userInteracted = true
             geometrySaveDebounce.restart()
@@ -480,16 +445,16 @@ Window {
 
     onWidthChanged: {
         if (visible && _geometryInitialized) {
-            if (pipLayerBridge.layerShellActive && !pipLayerBridge.resizing)
-                pipLayerBridge.syncWindowSize(width, height)
+            if (hyprlandPlacement.hyprlandActive)
+                hyprlandPlacement.scheduleGeometryCapture()
             geometrySaveDebounce.restart()
         }
     }
 
     onHeightChanged: {
         if (visible && _geometryInitialized) {
-            if (pipLayerBridge.layerShellActive && !pipLayerBridge.resizing)
-                pipLayerBridge.syncWindowSize(width, height)
+            if (hyprlandPlacement.hyprlandActive)
+                hyprlandPlacement.scheduleGeometryCapture()
             geometrySaveDebounce.restart()
         }
     }
@@ -543,46 +508,23 @@ Window {
             anchors.margins: 8
             z: 50
             acceptedButtons: Qt.LeftButton
-            cursorShape: (pressed && pipLayerBridge.layerShellActive) ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-            onPressed: function(mouse) {
+            cursorShape: Qt.OpenHandCursor
+            onPressed: {
                 pipWin._userInteracted = true
-                if (pipLayerBridge.layerShellActive) {
-                    var pt = mapToItem(pipFrame, mouse.x, mouse.y)
-                    pipLayerBridge.beginDrag(pt.x, pt.y)
-                } else {
-                    pipWin.startSystemMove()
-                }
-            }
-            onPositionChanged: function(mouse) {
-                if (pressed && pipLayerBridge.layerShellActive && pipLayerBridge.dragging) {
-                    var pt = mapToItem(pipFrame, mouse.x, mouse.y)
-                    if (pipLayerBridge.updateDrag(pt.x, pt.y)) {
-                        pipWin._userPositioned = true
-                        geometrySaveDebounce.restart()
-                    }
-                }
+                hyprlandPlacement.notifyUserInteractionStarted()
+                pipWin.startSystemMove()
             }
             onReleased: {
-                if (pipLayerBridge.dragging) {
-                    if (pipLayerBridge.endDrag())
-                        pipWin._userPositioned = true
-                    pipWin.persistCurrentGeometry(true)
-                    if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                        hoverHideTimer.restart()
-                }
+                hyprlandPlacement.scheduleGeometryCapture()
+                if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
+                    hoverHideTimer.restart()
             }
             onCanceled: {
-                if (pipLayerBridge.dragging) {
-                    if (pipLayerBridge.endDrag())
-                        pipWin._userPositioned = true
-                    pipWin.persistCurrentGeometry(true)
-                    if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                        hoverHideTimer.restart()
-                }
+                hyprlandPlacement.scheduleGeometryCapture()
+                if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
+                    hoverHideTimer.restart()
             }
             onDoubleClicked: {
-                if (pipLayerBridge.dragging)
-                    pipLayerBridge.endDrag()
                 pipWin.requestAnimatedExit("return")
             }
         }
@@ -625,46 +567,23 @@ Window {
                 anchors.fill: parent
                 z: 101
                 acceptedButtons: Qt.LeftButton
-                cursorShape: (pressed && pipLayerBridge.layerShellActive) ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-                onPressed: function(mouse) {
+                cursorShape: Qt.OpenHandCursor
+                onPressed: {
                     pipWin._userInteracted = true
-                    if (pipLayerBridge.layerShellActive) {
-                        var pt = mapToItem(pipFrame, mouse.x, mouse.y)
-                        pipLayerBridge.beginDrag(pt.x, pt.y)
-                    } else {
-                        pipWin.startSystemMove()
-                    }
-                }
-                onPositionChanged: function(mouse) {
-                    if (pressed && pipLayerBridge.layerShellActive && pipLayerBridge.dragging) {
-                        var pt = mapToItem(pipFrame, mouse.x, mouse.y)
-                        if (pipLayerBridge.updateDrag(pt.x, pt.y)) {
-                            pipWin._userPositioned = true
-                            geometrySaveDebounce.restart()
-                        }
-                    }
+                    hyprlandPlacement.notifyUserInteractionStarted()
+                    pipWin.startSystemMove()
                 }
                 onReleased: {
-                    if (pipLayerBridge.dragging) {
-                        if (pipLayerBridge.endDrag())
-                            pipWin._userPositioned = true
-                        pipWin.persistCurrentGeometry(true)
-                        if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                            hoverHideTimer.restart()
-                    }
+                    hyprlandPlacement.scheduleGeometryCapture()
+                    if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
+                        hoverHideTimer.restart()
                 }
                 onCanceled: {
-                    if (pipLayerBridge.dragging) {
-                        if (pipLayerBridge.endDrag())
-                            pipWin._userPositioned = true
-                        pipWin.persistCurrentGeometry(true)
-                        if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                            hoverHideTimer.restart()
-                    }
+                    hyprlandPlacement.scheduleGeometryCapture()
+                    if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
+                        hoverHideTimer.restart()
                 }
                 onDoubleClicked: {
-                    if (pipLayerBridge.dragging)
-                        pipLayerBridge.endDrag()
                     pipWin.requestAnimatedExit("return")
                 }
             }
@@ -1207,98 +1126,76 @@ Window {
             enabled: false
         }
 
-        // ---- Frameless Wayland edge & corner resize handles ----
+        // ---- Frameless Wayland edge & corner resize handles (zero overlap with Back, x, or Mute) ----
         component PipResizeHandle: MouseArea {
             required property int resizeEdges
             acceptedButtons: Qt.LeftButton
-            onPressed: function(mouse) {
+            onPressed: {
                 pipWin._userInteracted = true
-                if (pipLayerBridge.layerShellActive) {
-                    var pt = mapToItem(pipFrame, mouse.x, mouse.y)
-                    pipLayerBridge.beginResize(resizeEdges, pt.x, pt.y)
-                } else {
-                    pipWin.startSystemResize(resizeEdges)
-                }
-            }
-            onPositionChanged: function(mouse) {
-                if (pressed && pipLayerBridge.layerShellActive && pipLayerBridge.resizing) {
-                    var pt = mapToItem(pipFrame, mouse.x, mouse.y)
-                    if (pipLayerBridge.updateResize(pt.x, pt.y)) {
-                        if (resizeEdges & (Qt.LeftEdge | Qt.TopEdge))
-                            pipWin._userPositioned = true
-                        geometrySaveDebounce.restart()
-                    }
-                }
+                hyprlandPlacement.notifyUserInteractionStarted()
+                pipWin.startSystemResize(resizeEdges)
             }
             onReleased: {
-                if (pipLayerBridge.resizing) {
-                    if (pipLayerBridge.endResize() && (resizeEdges & (Qt.LeftEdge | Qt.TopEdge)))
-                        pipWin._userPositioned = true
-                    pipWin.persistCurrentGeometry(true)
-                    if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                        hoverHideTimer.restart()
-                }
+                hyprlandPlacement.scheduleGeometryCapture()
+                if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
+                    hoverHideTimer.restart()
             }
             onCanceled: {
-                if (pipLayerBridge.resizing) {
-                    if (pipLayerBridge.endResize() && (resizeEdges & (Qt.LeftEdge | Qt.TopEdge)))
-                        pipWin._userPositioned = true
-                    pipWin.persistCurrentGeometry(true)
-                    if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
-                        hoverHideTimer.restart()
-                }
+                hyprlandPlacement.scheduleGeometryCapture()
+                if (!pipPointerTracker.hovered && !pipWin.scrubDragging)
+                    hoverHideTimer.restart()
             }
         }
 
         PipResizeHandle {
             objectName: "pipResizeTopEdge"
             anchors.left: parent.left; anchors.right: parent.right; anchors.top: parent.top
-            anchors.leftMargin: 12; anchors.rightMargin: 12; height: 6; z: 130
+            anchors.leftMargin: 10; anchors.rightMargin: 10; height: 6; z: 130
             cursorShape: Qt.SizeVerCursor
             resizeEdges: Qt.TopEdge
         }
         PipResizeHandle {
             objectName: "pipResizeBottomEdge"
             anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-            anchors.leftMargin: 12; anchors.rightMargin: 12; height: 6; z: 130
+            anchors.leftMargin: 10; anchors.rightMargin: 10; height: 6; z: 130
             cursorShape: Qt.SizeVerCursor
             resizeEdges: Qt.BottomEdge
         }
         PipResizeHandle {
             objectName: "pipResizeLeftEdge"
             anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.left: parent.left
-            anchors.topMargin: 12; anchors.bottomMargin: 12; width: 6; z: 130
+            anchors.topMargin: 10; anchors.bottomMargin: 10; width: 6; z: 130
             cursorShape: Qt.SizeHorCursor
             resizeEdges: Qt.LeftEdge
         }
         PipResizeHandle {
             objectName: "pipResizeRightEdge"
             anchors.top: parent.top; anchors.bottom: parent.bottom; anchors.right: parent.right
-            anchors.topMargin: 12; anchors.bottomMargin: 12; width: 6; z: 130
+            anchors.topMargin: 10; anchors.bottomMargin: 10; width: 6; z: 130
             cursorShape: Qt.SizeHorCursor
             resizeEdges: Qt.RightEdge
         }
         PipResizeHandle {
             objectName: "pipResizeTopLeftCorner"
-            anchors.left: parent.left; anchors.top: parent.top; width: 12; height: 12; z: 131
+            anchors.left: parent.left; anchors.top: parent.top; width: 10; height: 10; z: 131
             cursorShape: Qt.SizeFDiagCursor
             resizeEdges: Qt.TopEdge | Qt.LeftEdge
         }
         PipResizeHandle {
             objectName: "pipResizeTopRightCorner"
-            anchors.right: parent.right; anchors.top: parent.top; width: 12; height: 12; z: 131
+            anchors.right: parent.right; anchors.top: parent.top; width: 10; height: 10; z: 131
             cursorShape: Qt.SizeBDiagCursor
             resizeEdges: Qt.TopEdge | Qt.RightEdge
         }
         PipResizeHandle {
             objectName: "pipResizeBottomLeftCorner"
-            anchors.left: parent.left; anchors.bottom: parent.bottom; width: 12; height: 12; z: 131
+            anchors.left: parent.left; anchors.bottom: parent.bottom; width: 10; height: 10; z: 131
             cursorShape: Qt.SizeBDiagCursor
             resizeEdges: Qt.BottomEdge | Qt.LeftEdge
         }
         PipResizeHandle {
             objectName: "pipResizeBottomRightCorner"
-            anchors.right: parent.right; anchors.bottom: parent.bottom; width: 12; height: 12; z: 131
+            anchors.right: parent.right; anchors.bottom: parent.bottom; width: 10; height: 10; z: 131
             cursorShape: Qt.SizeFDiagCursor
             resizeEdges: Qt.BottomEdge | Qt.RightEdge
         }

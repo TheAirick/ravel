@@ -22,11 +22,11 @@ class PipGeometryStore : public QObject {
     Q_PROPERTY(int y READ y NOTIFY geometryChanged)
     Q_PROPERTY(bool userPositioned READ userPositioned NOTIFY geometryChanged)
     Q_PROPERTY(QString positionSpace READ positionSpace NOTIFY geometryChanged)
-    Q_PROPERTY(bool hasLayerMargins READ hasLayerMargins NOTIFY geometryChanged)
+    Q_PROPERTY(bool hasHyprlandGlobalPosition READ hasHyprlandGlobalPosition NOTIFY geometryChanged)
 
 public:
     static constexpr int kSchemaVersion = 2;
-    static constexpr char const* kPositionSpaceLayerMargins = "layer-margins";
+    static constexpr char const* kPositionSpaceHyprlandGlobal = "hyprland-global";
     static constexpr char const* kPositionSpaceWindowCoords = "window-coords";
     static constexpr int kDefaultWidth = 420;
     static constexpr int kDefaultHeight = 236;
@@ -51,7 +51,10 @@ public:
     int y() const { return m_y; }
     bool userPositioned() const { return m_userPositioned; }
     QString positionSpace() const { return m_positionSpace; }
-    bool hasLayerMargins() const { return m_userPositioned && m_positionSpace == QLatin1String(kPositionSpaceLayerMargins); }
+    bool hasHyprlandGlobalPosition() const
+    {
+        return m_userPositioned && m_positionSpace == QLatin1String(kPositionSpaceHyprlandGlobal);
+    }
 
     Q_INVOKABLE QString geometryPath() const;
     Q_INVOKABLE void setGeometryPathForTesting(QString const& path);

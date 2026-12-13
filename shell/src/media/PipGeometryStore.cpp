@@ -105,13 +105,12 @@ bool PipGeometryStore::load()
     int const nextX = root.value(QStringLiteral("x")).toInt(0);
     int const nextY = root.value(QStringLiteral("y")).toInt(0);
     bool const nextUserPos = root.value(QStringLiteral("userPositioned")).toBool(false);
-    // Legacy v1 files from xdg-shell builds have no coordinate-space tag and may contain raw
-    // multi-monitor origin offsets (e.g. DP-1 y=1080) rather than layer-shell margins. Preserve
-    // their saved width/height while leaving positionSpace empty so layer-shell mode opens at
-    // the clean default bottom-right corner until the user explicitly drags PiP.
+    // Legacy v1 files (and older layer-margins files) have no Hyprland global coordinate tag.
+    // Preserve their saved width/height while leaving positionSpace empty so Hyprland IPC
+    // opens PiP cleanly at the default bottom-right corner of the active monitor until dragged.
     QString const rawSpace = root.value(QStringLiteral("positionSpace")).toString().trimmed();
     QString const nextSpace = (version >= 2 && nextUserPos
-                               && (rawSpace == QLatin1String(kPositionSpaceLayerMargins)
+                               && (rawSpace == QLatin1String(kPositionSpaceHyprlandGlobal)
                                    || rawSpace == QLatin1String(kPositionSpaceWindowCoords)))
         ? rawSpace
         : QString();
@@ -165,10 +164,13 @@ void PipGeometryStore::recordGeometry(
     // On Wayland xdg-shell, compositors intentionally hide global top-level window coordinates
     // from clients (and may report output origins like (0, 1080) rather than dragged positions).
     // Only record x/y + positionSpace when the caller explicitly provides real coordinates for a
-    // known space ("layer-margins" or "window-coords"), while ALWAYS persisting width and height.
-    bool const hasRealCoords = (x != 0 || y != 0);
-    bool const recordPos = markUserPositioned && hasRealCoords;
+    // known space ("hyprland-global" or "window-coords"), while ALWAYS persisting width and height.
+    // For "hyprland-global", (0, 0) is a valid compositor global origin; for untagged/window-coords,
+    // reject fake (0, 0) coordinates.
     QString const normalizedSpace = positionSpace.trimmed();
+    bool const isHyprlandGlobal = (normalizedSpace == QLatin1String(kPositionSpaceHyprlandGlobal));
+    bool const hasRealCoords = isHyprlandGlobal || (x != 0 || y != 0);
+    bool const recordPos = markUserPositioned && hasRealCoords;
     QString const effectiveSpace = recordPos
         ? (normalizedSpace.isEmpty() ? QString::fromLatin1(kPositionSpaceWindowCoords) : normalizedSpace)
         : m_positionSpace;
