@@ -487,9 +487,13 @@ void AutomationServer::handleNewConnection()
             handleClientReadable(client);
         });
         connect(client->timeoutTimer, &QTimer::timeout, this, [this, client]() {
+            if (client->writing) {
+                destroyClient(client);
+                return;
+            }
             writeResponseAndDestroy(
                 client,
-                encodeErrorEnvelope(0, QStringLiteral("timeout"), QStringLiteral("automation request timed out")));
+                encodeErrorEnvelope(client->reqId, QStringLiteral("timeout"), QStringLiteral("automation request timed out")));
         });
         client->timeoutTimer->start();
     }
@@ -735,7 +739,7 @@ void AutomationServer::writeResponseAndDestroy(PendingClient* client, QByteArray
 {
     if (!client)
         return;
-    if (client->fd < 0 || responseJsonLine.isEmpty()) {
+    if (client->writing || client->fd < 0 || responseJsonLine.isEmpty()) {
         destroyClient(client);
         return;
     }
@@ -749,14 +753,14 @@ void AutomationServer::writeResponseAndDestroy(PendingClient* client, QByteArray
     }
 
     // S4: Queue response bytes and flush non-blockingly via QSocketNotifier(Write)
-    // with a bounded 2s write deadline so slow local clients can never freeze the GUI thread.
+    // with a bounded write deadline so slow local clients can never freeze the GUI thread.
     client->writing = true;
     client->writeBuffer = responseJsonLine;
     client->writeOffset = 0;
     if (client->notifier)
         client->notifier->setEnabled(false);
     if (client->timeoutTimer)
-        client->timeoutTimer->start(kWriteTimeoutMs);
+        client->timeoutTimer->start(m_writeTimeoutMs);
 
     flushClientWrite(client);
 }

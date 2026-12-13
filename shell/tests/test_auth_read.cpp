@@ -13,10 +13,16 @@
 #include <QTemporaryDir>
 
 #include <atomic>
+#include <cerrno>
+#include <cstring>
 #include <iostream>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 using Ravel::AuthReadPolicy;
 using Ravel::AutomationServer;
@@ -507,6 +513,179 @@ void testInFlightCancelReturnsShellNotRunningAndSpaceMigration()
         QStringLiteral("removeSpaceAutomationPolicy removes section from memory and config.toml"));
 }
 
+void testSlowNonReadingClientWriteDeadlineClosesCleanly()
+{
+    // S4 regression test: a slow/non-reading client whose response fills the kernel Unix socket
+    // buffer MUST be closed cleanly at the write deadline without splicing a second timeout JSON
+    // envelope or leaking client slots (even across all 16 concurrent slots!).
+    class LargePayloadStubBackend final : public Ravel::AuthReadBackend {
+    public:
+        QString largeBody { 2 * 1024 * 1024, QLatin1Char('A') };
+        void startAuthRead(Ravel::AuthReadRequestParams const& params, CompletionCallback callback) override
+        {
+            if (callback) {
+                callback(AuthReadPolicy::buildSuccessJson(
+                    params.space,
+                    params.url,
+                    params.url,
+                    QStringLiteral("Large Response"),
+                    largeBody,
+                    QStringLiteral("ok"),
+                    QJsonObject {},
+                    false,
+                    false));
+            }
+        }
+        QJsonObject handleOpenVisible(QString const&, QString const&) override { return {}; }
+        QJsonObject handleSpaceAction(QString const&, QString const&) override { return {}; }
+        void cancelAll() override { }
+    };
+
+    QTemporaryDir tmp(QStringLiteral("/tmp/rav-ar-XXXXXX"));
+    expect(tmp.isValid(), QStringLiteral("temp dir valid for S4 slow-client test"));
+    QString const sockPath = tmp.filePath(QStringLiteral("rt/ravel/automation.sock"));
+
+    RavelConfig cfg(false);
+    cfg.setAutomationEnabled(true);
+    LargePayloadStubBackend stub;
+    AutomationServer server;
+    server.setConfig(&cfg);
+    server.setAuthReadService(&stub);
+    server.setWriteTimeoutForTesting(150);
+    expect(server.startListening(sockPath), QStringLiteral("server listening for S4 slow-client test"));
+
+    auto connectSlowClient = [&]() -> int {
+        int const fd = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (fd < 0)
+            return -1;
+        int const rcvBuf = 4096;
+        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &rcvBuf, sizeof(rcvBuf));
+        sockaddr_un addr {};
+        addr.sun_family = AF_UNIX;
+        QByteArray const pathBytes = QFile::encodeName(sockPath);
+        if (static_cast<size_t>(pathBytes.size()) >= sizeof(addr.sun_path)) {
+            ::close(fd);
+            return -1;
+        }
+        std::memcpy(addr.sun_path, pathBytes.constData(), static_cast<size_t>(pathBytes.size()));
+        if (::connect(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) != 0) {
+            ::close(fd);
+            return -1;
+        }
+        QByteArray const req = "{\"version\":1,\"id\":101,\"command\":{\"type\":\"read\",\"auth\":true,\"space\":\"automation\",\"url\":\"https://example.com/\"}}\n";
+        ssize_t const written = ::send(fd, req.constData(), static_cast<size_t>(req.size()), MSG_NOSIGNAL);
+        if (written != req.size()) {
+            ::close(fd);
+            return -1;
+        }
+        return fd;
+    };
+
+    // 1. Single slow non-reading client hits EAGAIN -> enters writing state -> closed cleanly at deadline.
+    int const slowFd = connectSlowClient();
+    expect(slowFd >= 0, QStringLiteral("connected slow non-reading client"));
+
+    QElapsedTimer t;
+    t.start();
+    bool sawBlockedWrite = false;
+    while (t.elapsed() < 80) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        if (server.activeClientCount() == 1)
+            sawBlockedWrite = true;
+        ::usleep(5000);
+    }
+    expect(sawBlockedWrite, QStringLiteral("slow client entered active writing state while kernel buffer full"));
+
+    // Wait past the 150ms write deadline -> server must destroy client cleanly.
+    while (server.activeClientCount() > 0 && t.elapsed() < 1500) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+        ::usleep(5000);
+    }
+    expect(server.activeClientCount() == 0, QStringLiteral("slow client destroyed cleanly at write deadline (slots == 0)"));
+
+    // Drain slowFd until EOF; verify server closed it and spliced ZERO timeout JSON!
+    QByteArray drained;
+    bool hitEof = false;
+    char buf[8192];
+    QElapsedTimer drainTimer;
+    drainTimer.start();
+    while (drainTimer.elapsed() < 1000) {
+        struct pollfd pfd {};
+        pfd.fd = slowFd;
+        pfd.events = POLLIN | POLLHUP;
+        int const pr = ::poll(&pfd, 1, 100);
+        if (pr <= 0)
+            break;
+        ssize_t const n = ::recv(slowFd, buf, sizeof(buf), 0);
+        if (n > 0) {
+            drained.append(buf, static_cast<qsizetype>(n));
+            continue;
+        }
+        if (n == 0 || (n < 0 && errno == ECONNRESET)) {
+            hitEof = true;
+            break;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+    ::close(slowFd);
+    expect(hitEof, QStringLiteral("slow client socket hit EOF after server write deadline"));
+    expect(!drained.isEmpty(), QStringLiteral("slow client received partial response prefix before cutoff"));
+    expect(!drained.contains("automation request timed out") && !drained.contains("\"code\":\"timeout\""),
+        QStringLiteral("no spliced timeout JSON envelope written onto half-sent response"));
+
+    // 2. Flood all 16 concurrent slots with non-reading clients -> all 16 expire cleanly -> 17th healthy client succeeds!
+    std::vector<int> floodFds;
+    floodFds.reserve(16);
+    for (int i = 0; i < 16; ++i) {
+        int const fd = connectSlowClient();
+        expect(fd >= 0, QStringLiteral("connected flood slow client %1").arg(i));
+        if (fd >= 0)
+            floodFds.push_back(fd);
+    }
+    QElapsedTimer floodTimer;
+    floodTimer.start();
+    while (floodTimer.elapsed() < 60) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        ::usleep(5000);
+    }
+    while (server.activeClientCount() > 0 && floodTimer.elapsed() < 1500) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+        ::usleep(5000);
+    }
+    expect(server.activeClientCount() == 0, QStringLiteral("all 16 non-reading client slots reclaimed cleanly after deadline"));
+    for (int fd : floodFds)
+        ::close(fd);
+
+    // Subsequent healthy client connects and succeeds immediately!
+    std::atomic<bool> pingDone { false };
+    QByteArray pingResp;
+    QString pingErr;
+    bool pingOk = false;
+    std::thread pingThread([&]() {
+        QByteArray const req = R"({"version":1,"id":202,"command":{"type":"ping"}})";
+        pingOk = AutomationServer::sendRawRequest(sockPath, req, pingResp, &pingErr, 3000);
+        pingDone.store(true, std::memory_order_release);
+    });
+    QElapsedTimer pingTimer;
+    pingTimer.start();
+    while (!pingDone.load(std::memory_order_acquire) && pingTimer.elapsed() < 3000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        ::usleep(5000);
+    }
+    pingThread.join();
+    expect(pingOk, QStringLiteral("subsequent healthy client succeeded immediately: %1").arg(pingErr));
+    QJsonObject const pingPayload = QJsonDocument::fromJson(pingResp).object()
+                                        .value(QStringLiteral("result")).toObject()
+                                        .value(QStringLiteral("payload")).toObject();
+    expect(pingPayload.value(QStringLiteral("ok")).toBool(false),
+        QStringLiteral("subsequent healthy client received valid pong"));
+    expect(server.activeClientCount() == 0, QStringLiteral("zero leaked client slots after healthy client"));
+
+    server.stop();
+}
+
 }
 
 int main(int argc, char** argv)
@@ -520,6 +699,7 @@ int main(int argc, char** argv)
     testPolicyAndReadOnlyGuard();
     testZeroSocketWhenDisabledAndDynamicBinding();
     testInFlightCancelReturnsShellNotRunningAndSpaceMigration();
+    testSlowNonReadingClientWriteDeadlineClosesCleanly();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";

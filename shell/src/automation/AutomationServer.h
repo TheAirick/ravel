@@ -75,6 +75,8 @@ public:
 
     bool isListening() const { return m_listenFd >= 0; }
     QString socketPath() const { return m_boundPath; }
+    int activeClientCount() const { return static_cast<int>(m_clients.size()); }
+    void setWriteTimeoutForTesting(int timeoutMs) { m_writeTimeoutMs = timeoutMs > 0 ? timeoutMs : kWriteTimeoutMs; }
 
     // Synchronous test/verification client helper for sending one NDJSON request line
     // and reading the single-line JSON response.
@@ -116,6 +118,7 @@ private:
     QString m_dynamicSocketPath;
     bool m_dynamicBound { false };
     bool m_stopping { false };
+    int m_writeTimeoutMs { kWriteTimeoutMs };
 
     int m_listenFd { -1 };
     QSocketNotifier* m_acceptNotifier { nullptr };
