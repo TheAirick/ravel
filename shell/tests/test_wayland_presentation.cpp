@@ -2,6 +2,7 @@
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
+#include "config/UpdateWatcher.h"
 #include "engine/BackingStoreRelease.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/HoverOverlayRenderer.h"
@@ -816,6 +817,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "TabLifecycleManager", Ravel::TabLifecycleManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "PaletteProvider", Ravel::PaletteProvider::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ContextActionsManager", Ravel::ContextActionsManager::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "UpdateWatcher", Ravel::UpdateWatcher::instance());
         QTemporaryDir cleanActionsDir;
         Ravel::ContextActionsManager::instance()->setActionsDirForTesting(cleanActionsDir.path(), false);
         Ravel::ContextActionsManager::instance()->setSearchPathsForTesting({});
@@ -5650,6 +5652,91 @@ void test_hover_overlay_and_qml_policy()
                             ravelCfg->loadFromTomlStrings(QString());
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         }
+                    }
+
+                    // RAV-36: UpdateWatcher + SidebarTray "Update ready" pill verification
+                    {
+                        auto* uw = Ravel::UpdateWatcher::instance();
+                        auto* updateCard = root->findChild<QQuickItem*>(QStringLiteral("updateReadyCard"));
+                        auto* updateRestartBtn = root->findChild<QQuickItem*>(QStringLiteral("updateRestartButton"));
+                        auto* updateDismissBtn = root->findChild<QQuickItem*>(QStringLiteral("updateDismissButton"));
+                        auto* updateIcon = root->findChild<QQuickItem*>(QStringLiteral("updateReadyIcon"));
+
+                        check(!uw->isWatching() && !uw->updateAvailable(),
+                            "RAV-36 UpdateWatcher: strictly disabled and updateAvailable==false by default in tests");
+                        check(updateCard && updateRestartBtn && updateDismissBtn && updateIcon
+                                && updateIcon->property("valid").toBool()
+                                && !updateCard->isVisible(),
+                            "RAV-36 UpdateWatcher: SidebarTray exposes hidden updateReadyCard with valid WonderIcon, Restart, and Dismiss controls");
+
+                        QTemporaryDir updateDir;
+                        QString const fakeBin = updateDir.filePath(QStringLiteral("ravel-shell"));
+                        auto writeFakeBinary = [&](QString const& path, QByteArray const& bytes, bool executable) {
+                            QFile f(path);
+                            if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                                f.write(bytes);
+                                f.flush();
+                                f.close();
+                            }
+                            ::chmod(QFile::encodeName(path).constData(), executable ? 0755 : 0644);
+                        };
+                        QByteArray const elfV1 = QByteArray("\x7f""ELF\x02\x01\x01\x00ravel-build-v1", 22);
+                        QByteArray const elfV2 = QByteArray("\x7f""ELF\x02\x01\x01\x00ravel-build-v2-longer", 29);
+                        QByteArray const elfV3 = QByteArray("\x7f""ELF\x02\x01\x01\x00ravel-build-v3-even-longer", 34);
+                        writeFakeBinary(fakeBin, elfV1, true);
+
+                        uw->setWatchedPathForTesting(fakeBin, /*debounceMs=*/30);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(uw->isWatching() && !uw->updateAvailable(),
+                            "RAV-36 UpdateWatcher: baseline ELF binary does not trigger false updateAvailable");
+
+                        // Mid-link partial / non-ELF / non-executable writes must NOT trigger updateAvailable!
+                        writeFakeBinary(fakeBin, QByteArrayLiteral("partial-not-elf"), true);
+                        uw->checkForUpdateNowForTesting();
+                        check(!uw->updateAvailable(),
+                            "RAV-36 UpdateWatcher: rejects non-ELF partial writes");
+
+                        writeFakeBinary(fakeBin, elfV2, false);
+                        uw->checkForUpdateNowForTesting();
+                        check(!uw->updateAvailable(),
+                            "RAV-36 UpdateWatcher: rejects non-executable binary writes");
+
+                        // Atomic replacement with a newer valid executable ELF triggers debounced updateAvailable + shows pill!
+                        QString const stagedV2 = updateDir.filePath(QStringLiteral("ravel-shell.new"));
+                        writeFakeBinary(stagedV2, elfV2, true);
+                        ::rename(QFile::encodeName(stagedV2).constData(), QFile::encodeName(fakeBin).constData());
+                        bool const detectedV2 = waitUntilRav34([&]() { return uw->updateAvailable(); }, 800);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(detectedV2 && updateCard && updateCard->isVisible(),
+                            "RAV-36 UpdateWatcher: atomic ELF replacement flips updateAvailable=true after debounce and reveals updateReadyCard");
+
+                        // Dismiss hides pill and stays hidden for the same build
+                        uw->dismissUpdate();
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        uw->checkForUpdateNowForTesting();
+                        check(!uw->updateAvailable() && updateCard && !updateCard->isVisible(),
+                            "RAV-36 UpdateWatcher: dismissUpdate hides pill and suppresses re-trigger for same build");
+
+                        // An even newer build v3 re-triggers updateAvailable!
+                        QString const stagedV3 = updateDir.filePath(QStringLiteral("ravel-shell.v3"));
+                        writeFakeBinary(stagedV3, elfV3, true);
+                        ::rename(QFile::encodeName(stagedV3).constData(), QFile::encodeName(fakeBin).constData());
+                        bool const detectedV3 = waitUntilRav34([&]() { return uw->updateAvailable(); }, 800);
+                        check(detectedV3 && updateCard && updateCard->isVisible(),
+                            "RAV-36 UpdateWatcher: newer build after dismiss re-triggers updateAvailable");
+
+                        // restartToUpdate in test mode invokes saveSessionCallback and records restart without quitting
+                        bool sessionSaved = false;
+                        uw->setSaveSessionCallback([&]() { sessionSaved = true; });
+                        bool const restarted = uw->restartToUpdate();
+                        check(restarted && sessionSaved && uw->restartRequestedForTesting()
+                                && uw->lastRestartProgramForTesting() == fakeBin,
+                            "RAV-36 UpdateWatcher: restartToUpdate flushes session callback and records restart cleanly in test mode");
+
+                        uw->resetForTesting();
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(!uw->isWatching() && !uw->updateAvailable() && updateCard && !updateCard->isVisible(),
+                            "RAV-36 UpdateWatcher: resetForTesting restores clean disabled state");
                     }
 
                     // Check 7: Zero QML warnings matching WonderIcon/Animated/Shape/PathSvg/Animator

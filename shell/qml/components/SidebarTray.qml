@@ -16,7 +16,8 @@ Item {
     readonly property bool showTidyBanner: tabManager !== null && tabManager.hasTidyUndo
     readonly property bool showChromeErrorBanner: chromeErrorMessage.length > 0
     readonly property bool showMiniPlayer: mediaController !== null && mediaController.visibleInTray
-    readonly property bool hasAnyBanner: showArchiveBanner || showTidyBanner || showChromeErrorBanner || showMiniPlayer
+    readonly property bool showUpdateBanner: UpdateWatcher.updateAvailable
+    readonly property bool hasAnyBanner: showArchiveBanner || showTidyBanner || showChromeErrorBanner || showMiniPlayer || showUpdateBanner
     readonly property bool hasOpenOverlay: miniMediaPlayer.hasOpenOverlay
 
     function showChromeError(msg) {
@@ -329,6 +330,109 @@ Item {
             Layout.fillWidth: true
             Layout.preferredHeight: implicitHeight
             mediaController: trayRoot.mediaController
+        }
+
+        // 5. Ardia-style "Update ready — Restart" pill directly above BottomStrip (RAV-36)
+        Rectangle {
+            id: updateReadyCard
+            objectName: "updateReadyCard"
+            visible: trayRoot.showUpdateBanner
+            Layout.fillWidth: true
+            Layout.preferredHeight: 36
+            radius: Theme.radiusControl
+            color: Theme.fillMuted
+            border.width: Theme.borderWidth
+            border.color: Theme.withA(Theme.workspaceAccent, 0.30)
+
+            Rectangle {
+                anchors.fill: parent
+                radius: parent.radius
+                color: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.10 : 0.08)
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 9
+                anchors.rightMargin: 6
+                spacing: 6
+
+                WonderIcon {
+                    id: updateReadyIcon
+                    objectName: "updateReadyIcon"
+                    name: "sparkle"
+                    opticalSize: 16
+                    color: Theme.workspaceAccent
+                    Layout.alignment: Qt.AlignVCenter
+                }
+
+                Text {
+                    id: updateReadyText
+                    objectName: "updateReadyText"
+                    Layout.fillWidth: true
+                    text: UpdateWatcher.updateSummary
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall + 1
+                    font.weight: Theme.fontWeightMedium
+                    font.hintingPreference: Font.PreferNoHinting
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                }
+
+                Rectangle {
+                    id: updateRestartBtn
+                    objectName: "updateRestartButton"
+                    Layout.preferredWidth: updateRestartLabel.implicitWidth + 14
+                    Layout.preferredHeight: 22
+                    radius: 11
+                    color: updateRestartMouse.pressed
+                        ? Theme.withA(Theme.workspaceAccent, 0.80)
+                        : (updateRestartMouse.containsMouse ? Theme.workspaceAccent : Theme.withA(Theme.workspaceAccent, 0.90))
+
+                    Text {
+                        id: updateRestartLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Restart")
+                        color: Theme.accentText
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightSemiBold
+                        font.hintingPreference: Font.PreferNoHinting
+                    }
+
+                    MouseArea {
+                        id: updateRestartMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: UpdateWatcher.restartToUpdate()
+                    }
+                }
+
+                Rectangle {
+                    id: updateDismissBtn
+                    objectName: "updateDismissButton"
+                    Layout.preferredWidth: 20
+                    Layout.preferredHeight: 20
+                    radius: Theme.radiusClose
+                    color: updateDismissMouse.containsMouse ? Theme.inkA(0.10) : "transparent"
+
+                    WonderIcon {
+                        anchors.centerIn: parent
+                        name: "close"
+                        opticalSize: 16
+                        color: updateDismissMouse.containsMouse ? Theme.textPrimary : Theme.iconSecondary
+                    }
+
+                    MouseArea {
+                        id: updateDismissMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: UpdateWatcher.dismissUpdate()
+                    }
+                }
+            }
         }
     }
 }

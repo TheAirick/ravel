@@ -366,6 +366,8 @@ qt_add_qml_module(ravel-shell
         src/config/SystemThemeBridge.h
         src/config/SystemThemeBridge.cpp
         src/config/TomlLite.h
+        src/config/UpdateWatcher.h
+        src/config/UpdateWatcher.cpp
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
         src/engine/WindowPointerTracker.h
@@ -621,6 +623,8 @@ add_executable(ravel-presentation-tests
     src/config/SystemThemeBridge.h
     src/config/SystemThemeBridge.cpp
     src/config/TomlLite.h
+    src/config/UpdateWatcher.h
+    src/config/UpdateWatcher.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -778,6 +782,8 @@ add_executable(ravel-tabmodel-tests
     src/config/SystemThemeBridge.h
     src/config/SystemThemeBridge.cpp
     src/config/TomlLite.h
+    src/config/UpdateWatcher.h
+    src/config/UpdateWatcher.cpp
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp

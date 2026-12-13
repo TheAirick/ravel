@@ -4,6 +4,7 @@
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
+#include "config/UpdateWatcher.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/GlassBridge.h"
 #include "engine/HeadlessRunner.h"
@@ -996,13 +997,19 @@ int main(int argc, char* argv[])
         }
 
         if (sessionPersistenceEnabled) {
+            auto* updateWatcher = Ravel::UpdateWatcher::instance();
             if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
                 QPointer<Ravel::TabManager> safeTabMgr(tabMgr);
                 QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [safeTabMgr]() {
                     if (safeTabMgr)
                         safeTabMgr->saveSessionNow();
                 });
+                updateWatcher->setSaveSessionCallback([safeTabMgr]() {
+                    if (safeTabMgr)
+                        safeTabMgr->saveSessionNow();
+                });
             }
+            updateWatcher->startWatching();
         }
 
         Ravel::GlassBridge glassBridge;
