@@ -20,6 +20,8 @@
 #include "model/SessionStore.h"
 #include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
+#include "palette/PaletteProvider.h"
+#include "palette/PaletteServer.h"
 
 #include <LibCore/EventLoop.h>
 #include <LibMain/Main.h>
@@ -398,12 +400,19 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyLifecycleOption(
         QStringLiteral("verify-lifecycle"),
         QStringLiteral("Verify two-stage Linux kernel cgroup v2 tab freezing (0.0% CPU, <50ms thaw), exemptions, and Stage-2 PSI 0-RAM discard with safe in-memory snapshot restore."));
+    const QCommandLineOption verifyPaletteOption(
+        QStringLiteral("verify-palette"),
+        QStringLiteral("Verify built-in Ctrl+K CommandPalette, external launcher auto-disable, sub-10ms isolated palette.sock IPC, and live ravel palette CLI E2E."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
     const QCommandLineOption handoffSocketOption(
         QStringLiteral("handoff-socket"),
         QStringLiteral("Override the local single-instance handoff Unix socket path (primarily for isolated testing)."),
+        QStringLiteral("path"));
+    const QCommandLineOption paletteSocketOption(
+        QStringLiteral("palette-socket"),
+        QStringLiteral("Override the local OS Palette Provider Unix socket path (primarily for isolated testing)."),
         QStringLiteral("path"));
     const QCommandLineOption temporaryProfileOption(
         QStringLiteral("temporary-profile"),
@@ -428,8 +437,10 @@ int main(int argc, char* argv[])
     parser.addOption(verifyThemeSyncOption);
     parser.addOption(verifySettingsOption);
     parser.addOption(verifyLifecycleOption);
+    parser.addOption(verifyPaletteOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
+    parser.addOption(paletteSocketOption);
     parser.addOption(temporaryProfileOption);
     parser.addOption(resetSessionOption);
     parser.addPositionalArgument(QStringLiteral("url"), QStringLiteral("Optional initial URL to open."));
@@ -462,8 +473,10 @@ int main(int argc, char* argv[])
     const bool verifyThemeSync = parser.isSet(verifyThemeSyncOption);
     const bool verifySettings = parser.isSet(verifySettingsOption);
     const bool verifyLifecycle = parser.isSet(verifyLifecycleOption);
+    const bool verifyPalette = parser.isSet(verifyPaletteOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
+    const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
     const bool renderCheck = parser.isSet(renderCheckOption) || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris;
     const bool printGraphicsInfo = parser.isSet(printGraphicsInfoOption);
     const bool exerciseHoverOverlay = parser.isSet(exerciseHoverOverlayOption);
@@ -472,7 +485,8 @@ int main(int argc, char* argv[])
     const bool temporaryProfile = parser.isSet(temporaryProfileOption);
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
-        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle;
+        || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
+        || verifySettings || verifyLifecycle || verifyPalette;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -553,13 +567,24 @@ int main(int argc, char* argv[])
         ? realUserRavelDirBefore.lastModified().toMSecsSinceEpoch()
         : -1;
 
-    // Sandbox XDG dirs BEFORE RavelConfig::instance() is first touched for --verify-settings
-    // and --verify-theme-sync so setters never touch Erik's live ~/.config/ravel (RAV-33 §3.6).
+    QString const realRuntimeBase = qEnvironmentVariable("XDG_RUNTIME_DIR").trimmed();
+    QString const realUserRavelRuntimeDir = (!realRuntimeBase.isEmpty() && realRuntimeBase.startsWith(QLatin1Char('/')))
+        ? QDir(realRuntimeBase).filePath(QStringLiteral("ravel"))
+        : QString();
+    QFileInfo const realRuntimeDirBefore(realUserRavelRuntimeDir);
+    bool const realRuntimeExistedBefore = !realUserRavelRuntimeDir.isEmpty() && realRuntimeDirBefore.exists();
+    qint64 const realRuntimeMtimeBefore = realRuntimeExistedBefore
+        ? realRuntimeDirBefore.lastModified().toMSecsSinceEpoch()
+        : -1;
+
+    // Sandbox XDG dirs BEFORE RavelConfig::instance() is first touched for --verify-settings,
+    // --verify-theme-sync, --verify-lifecycle, and --verify-palette so setters never touch
+    // Erik's live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel (RAV-33 §3.6).
     std::optional<QTemporaryDir> verifyConfigSandboxDir;
     QString verifySandboxConfigPath;
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
-    if (verifySettings || verifyThemeSync || verifyLifecycle) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -581,7 +606,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -627,7 +652,8 @@ int main(int argc, char* argv[])
         }
     }
 
-    const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo && !verifySettings && !verifyLifecycle
+    const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
+        && !verifySettings && !verifyLifecycle && !verifyPalette
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -923,6 +949,25 @@ int main(int argc, char* argv[])
                 std::cerr << "ravel-shell: warning: handoff socket unavailable ("
                           << listenErr.toStdString() << ")\n";
             }
+        }
+
+        // Local sub-10ms OS Palette Provider socket ($XDG_RUNTIME_DIR/ravel/palette.sock):
+        // STRICTLY DISABLED in tests, verify, smoke, and RAVEL_NO_SESSION unless an explicit
+        // temp `--palette-socket <path>` is passed or isolated inside `--verify-palette`.
+        QString activePaletteSocketPath;
+        if (!explicitPaletteSocket.isEmpty()) {
+            activePaletteSocketPath = explicitPaletteSocket;
+        } else if (verifyPalette && verifyConfigSandboxDir && verifyConfigSandboxDir->isValid()) {
+            activePaletteSocketPath = verifyConfigSandboxDir->filePath(QStringLiteral("runtime/ravel/palette.sock"));
+        } else if (sessionPersistenceEnabled) {
+            activePaletteSocketPath = Ravel::PaletteServer::defaultSocketPath();
+        }
+
+        Ravel::PaletteServer paletteServer;
+        paletteServer.setProvider(Ravel::PaletteProvider::instance());
+        if (!smokeTest && !activePaletteSocketPath.isEmpty()) {
+            paletteServer.bindDynamicConfig(activePaletteSocketPath, config);
+            QObject::connect(&app, &QCoreApplication::aboutToQuit, &paletteServer, &Ravel::PaletteServer::stop);
         }
 
         if (sessionPersistenceEnabled) {
@@ -2823,6 +2868,12 @@ int main(int argc, char* argv[])
                             QStringLiteral("helium"), QStringLiteral("browser = \"helium\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
                         { QStringLiteral("fallback"), QStringLiteral("settingsControl_fallback_auto_redirect"), QStringLiteral("fallback"), QStringLiteral("auto_redirect"),
                             false, QStringLiteral("auto_redirect = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("shortcuts"), QStringLiteral("settingsControl_palette_provider"), QStringLiteral("palette"), QStringLiteral("provider"),
+                            QStringLiteral("runic"), QStringLiteral("provider = \"runic\""), QStringLiteral("\"builtin\""), QStringLiteral("builtin") },
+                        { QStringLiteral("shortcuts"), QStringLiteral("settingsControl_palette_disable_builtin_when_external"), QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external"),
+                            false, QStringLiteral("disable_builtin_when_external = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("shortcuts"), QStringLiteral("settingsControl_palette_enabled"), QStringLiteral("palette"), QStringLiteral("enabled"),
+                            false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
                     };
 
                     auto variantMatches = [](QVariant const& actual, QVariant const& expected) -> bool {
@@ -3662,6 +3713,378 @@ int main(int argc, char* argv[])
             });
         }
 
+        if (verifyPalette) {
+            QTimer::singleShot(0, &app, [&]() {
+                auto* rootObj = engine.rootObjects().first();
+                auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* paletteObj = rootObj->findChild<QObject*>(QStringLiteral("commandPalette"));
+                auto* provider = Ravel::PaletteProvider::instance();
+
+                int palFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail = QString()) {
+                    if (ok) {
+                        std::cout << "PASS " << name.toStdString();
+                        if (!detail.isEmpty())
+                            std::cout << " (" << detail.toStdString() << ")";
+                        std::cout << "\n" << std::flush;
+                    } else {
+                        ++palFailures;
+                        std::cerr << "FAIL " << name.toStdString();
+                        if (!detail.isEmpty())
+                            std::cerr << " (" << detail.toStdString() << ")";
+                        std::cerr << "\n" << std::flush;
+                    }
+                };
+
+                auto writeTempFile = [](QString const& path, QByteArray const& data, bool executable = false) {
+                    QDir().mkpath(QFileInfo(path).absolutePath());
+                    QFile f(path);
+                    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        f.write(data);
+                        f.flush();
+                        f.close();
+                        if (executable)
+                            ::chmod(QFile::encodeName(path).constData(), 0755);
+                    }
+                };
+
+                if (!tabMgr || !paletteObj || !provider || !paletteServer.isListening()) {
+                    reportStep(QStringLiteral("bootstrap"), false, QStringLiteral("missing tabManager/commandPalette/paletteServer"));
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                // Seed tabs across two Spaces for deterministic search & exec tests.
+                QString const workWsId = tabMgr->createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#9ECE6A")));
+                int const tabAlpha = tabMgr->createTab(QStringLiteral("https://alpha.ravel.test"), true, -1, true);
+                int const tabBeta = tabMgr->createTabInWorkspace(workWsId, QStringLiteral("https://beta.ravel.test"), false);
+                int const tabGamma = tabMgr->createTab(QStringLiteral("https://gamma.ravel.test"), false, -1, true);
+                for (int i = 0; i < 12; ++i)
+                    tabMgr->createTab(QStringLiteral("https://extra-%1.ravel.test").arg(i), false, -1, true);
+                tabMgr->activateTab(tabGamma);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                // ---- Step 1: Built-in Ctrl+K CommandPalette opens, filters, executes tab switch, and closes on Esc ----
+                {
+                    QMetaObject::invokeMethod(rootObj, "toggleCommandPalette");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    bool const opened1 = paletteObj->property("isOpen").toBool();
+
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("alpha")));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QVariantList const filtered = paletteObj->property("results").toList();
+                    bool const topIsAlpha = !filtered.isEmpty()
+                        && filtered.first().toMap().value(QStringLiteral("id")).toString() == QStringLiteral("tab:%1").arg(tabAlpha);
+
+                    QVariant execOk;
+                    QMetaObject::invokeMethod(paletteObj, "executeSelected", Q_RETURN_ARG(QVariant, execOk));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    bool const switched = execOk.toBool()
+                        && tabMgr->activeTabId() == tabAlpha
+                        && !paletteObj->property("isOpen").toBool();
+
+                    QMetaObject::invokeMethod(rootObj, "openCommandPalette");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    bool const reopened = paletteObj->property("isOpen").toBool();
+                    QMetaObject::invokeMethod(rootObj, "handleEscapeAction");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    bool const closedEsc = !paletteObj->property("isOpen").toBool();
+
+                    reportStep(
+                        QStringLiteral("1.builtin-palette-ui"),
+                        opened1 && topIsAlpha && switched && reopened && closedEsc,
+                        QStringLiteral("opened=%1 topIsAlpha=%2 switched=%3 escClosed=%4")
+                            .arg(opened1 ? "true" : "false")
+                            .arg(topIsAlpha ? "true" : "false")
+                            .arg(switched ? "true" : "false")
+                            .arg(closedEsc ? "true" : "false"));
+                }
+
+                // ---- Step 2: Launcher auto-detection & external launcher auto-disable ----
+                {
+                    QString const binFixture = verifyConfigSandboxDir->filePath(QStringLiteral("launcher-bin"));
+                    writeTempFile(binFixture + QStringLiteral("/runic"), "#!/bin/sh\nexit 0\n", true);
+                    writeTempFile(binFixture + QStringLiteral("/walker"), "#!/bin/sh\nexit 0\n", true);
+                    writeTempFile(binFixture + QStringLiteral("/fuzzel"), "#!/bin/sh\nexit 0\n", true);
+
+                    provider->setLauncherSearchDirsForTesting({ binFixture });
+                    bool const detectedOk = (provider->detectedLauncherList().size() == 3)
+                        && (provider->topDetectedLauncherId() == QStringLiteral("runic"));
+
+                    config->setPaletteProvider(QStringLiteral("runic"));
+                    config->setPaletteDisableBuiltinWhenExternal(true);
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    bool const disabledProp = !provider->builtinPaletteActive();
+                    QMetaObject::invokeMethod(rootObj, "toggleCommandPalette");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    bool const stayedClosed = !paletteObj->property("isOpen").toBool();
+
+                    config->setPaletteProvider(QStringLiteral("builtin"));
+                    config->flushPendingWrites();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    reportStep(
+                        QStringLiteral("2.auto-disable-external"),
+                        detectedOk && disabledProp && stayedClosed && provider->builtinPaletteActive(),
+                        QStringLiteral("detected=%1 top=%2 disabled=%3 stayedClosed=%4")
+                            .arg(provider->detectedLauncherList().size())
+                            .arg(provider->topDetectedLauncherId())
+                            .arg(disabledProp ? "true" : "false")
+                            .arg(stayedClosed ? "true" : "false"));
+                }
+
+                // ---- Step 3: Live temp palette.sock (<10ms latency across 20 queries, exec, & security) ----
+                double medianMs = 999.0;
+                double p95Ms = 999.0;
+                {
+                    struct stat dirSt {};
+                    struct stat sockSt {};
+                    QString const sockDir = QFileInfo(activePaletteSocketPath).absolutePath();
+                    bool const permsOk = (::lstat(QFile::encodeName(sockDir).constData(), &dirSt) == 0)
+                        && ((dirSt.st_mode & 0777) == 0700)
+                        && (::lstat(QFile::encodeName(activePaletteSocketPath).constData(), &sockSt) == 0)
+                        && S_ISSOCK(sockSt.st_mode)
+                        && ((sockSt.st_mode & 0777) == 0600);
+
+                    QString const themeBefore = config->themeMode();
+                    std::atomic<bool> done { false };
+                    bool sockOk = true;
+                    QString sockErr;
+                    std::vector<double> latencies;
+                    latencies.reserve(20);
+
+                    std::thread worker([&]() {
+                        QByteArray const listReq = R"({"version":1,"id":1,"command":{"type":"palette_list","query":"beta","kind":"all","limit":20}})";
+                        for (int i = 0; i < 20; ++i) {
+                            auto const t0 = std::chrono::steady_clock::now();
+                            QByteArray resp;
+                            QString err;
+                            bool const ok = Ravel::PaletteServer::sendRawRequest(activePaletteSocketPath, listReq, resp, &err, 2000);
+                            auto const t1 = std::chrono::steady_clock::now();
+                            latencies.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+                            if (!ok) {
+                                sockOk = false;
+                                sockErr = QStringLiteral("query %1 failed: %2").arg(i).arg(err);
+                                break;
+                            }
+                            QJsonObject const res = QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject();
+                            if (res.value(QStringLiteral("status")).toString() != QStringLiteral("ok")) {
+                                sockOk = false;
+                                sockErr = QStringLiteral("query %1 non-ok").arg(i);
+                                break;
+                            }
+                        }
+
+                        // Switch tab across Spaces via palette_exec
+                        if (sockOk) {
+                            QByteArray resp;
+                            QByteArray const req = QStringLiteral(R"({"version":1,"id":2,"command":{"type":"palette_exec","item_id":"tab:%1"}})")
+                                                       .arg(tabBeta)
+                                                       .toUtf8();
+                            if (!Ravel::PaletteServer::sendRawRequest(activePaletteSocketPath, req, resp, nullptr, 2000)
+                                || QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject().value(QStringLiteral("status")).toString() != QStringLiteral("ok")) {
+                                sockOk = false;
+                                sockErr = QStringLiteral("palette_exec tab failed");
+                            }
+                        }
+
+                        // Switch Space via palette_exec
+                        if (sockOk) {
+                            QByteArray resp;
+                            if (!Ravel::PaletteServer::sendRawRequest(activePaletteSocketPath,
+                                    R"({"version":1,"id":3,"command":{"type":"palette_exec","item_id":"space:default"}})", resp, nullptr, 2000)
+                                || QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject().value(QStringLiteral("status")).toString() != QStringLiteral("ok")) {
+                                sockOk = false;
+                                sockErr = QStringLiteral("palette_exec space failed");
+                            }
+                        }
+
+                        // Execute allow-listed action
+                        if (sockOk) {
+                            QByteArray resp;
+                            if (!Ravel::PaletteServer::sendRawRequest(activePaletteSocketPath,
+                                    R"({"version":1,"id":4,"command":{"type":"palette_exec","item_id":"action:toggle-theme"}})", resp, nullptr, 2000)
+                                || QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject().value(QStringLiteral("status")).toString() != QStringLiteral("ok")) {
+                                sockOk = false;
+                                sockErr = QStringLiteral("palette_exec action failed");
+                            }
+                        }
+
+                        // Reject unknown & malicious IDs
+                        for (char const* badReq : {
+                                 R"json({"version":1,"id":5,"command":{"type":"palette_exec","item_id":"action:rm-rf"}})json",
+                                 R"json({"version":1,"id":6,"command":{"type":"palette_exec","item_id":"javascript:alert(1)"}})json" }) {
+                            if (!sockOk)
+                                break;
+                            QByteArray resp;
+                            if (!Ravel::PaletteServer::sendRawRequest(activePaletteSocketPath, QByteArray(badReq), resp, nullptr, 2000)
+                                || QJsonDocument::fromJson(resp).object().value(QStringLiteral("result")).toObject().value(QStringLiteral("status")).toString() != QStringLiteral("error")) {
+                                sockOk = false;
+                                sockErr = QStringLiteral("malicious ID was not rejected");
+                            }
+                        }
+                        done.store(true);
+                    });
+
+                    QElapsedTimer deadline;
+                    deadline.start();
+                    while (!done.load() && deadline.elapsed() < 5000) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                        QThread::msleep(1);
+                    }
+                    worker.join();
+
+                    if (!latencies.empty()) {
+                        std::sort(latencies.begin(), latencies.end());
+                        medianMs = latencies[latencies.size() / 2];
+                        p95Ms = latencies[(latencies.size() * 95) / 100];
+                    }
+                    bool const themeChanged = (config->themeMode() != themeBefore);
+                    bool const spaceSwitched = (tabMgr->activeWorkspaceId() == QStringLiteral("default"));
+                    bool const step3Ok = permsOk && sockOk && themeChanged && spaceSwitched && medianMs < 10.0 && p95Ms < 10.0;
+                    reportStep(
+                        QStringLiteral("3.socket-latency-and-exec"),
+                        step3Ok,
+                        QStringLiteral("perms=%1 median=%2ms p95=%3ms themeChanged=%4 err=%5")
+                            .arg(permsOk ? "0700/0600" : "bad")
+                            .arg(QString::number(medianMs, 'f', 3))
+                            .arg(QString::number(p95Ms, 'f', 3))
+                            .arg(themeChanged ? "true" : "false")
+                            .arg(sockErr.isEmpty() ? QStringLiteral("none") : sockErr));
+                }
+
+                // ---- Step 4: Live Rust `ravel` CLI E2E against running ravel-shell palette.sock ----
+                {
+                    QString cliBin = qEnvironmentVariable("RAVEL_CLI_BIN").trimmed();
+                    if (cliBin.isEmpty()) {
+                        QStringList const candidates = {
+                            QDir::current().filePath(QStringLiteral("target/debug/ravel")),
+                            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../../target/debug/ravel")),
+                            QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("../target/debug/ravel")),
+                        };
+                        for (QString const& cand : candidates) {
+                            QFileInfo const fi(cand);
+                            if (fi.exists() && fi.isExecutable()) {
+                                cliBin = fi.absoluteFilePath();
+                                break;
+                            }
+                        }
+                    }
+
+                    bool cliOk = false;
+                    QString cliDetail;
+                    if (cliBin.isEmpty()) {
+                        cliDetail = QStringLiteral("target/debug/ravel not found (build with cargo build -p ravel-cli)");
+                    } else {
+                        std::atomic<bool> cliDone { false };
+                        std::thread cliThread([&]() {
+                            auto runCli = [&](QStringList const& args, QByteArray& outStdout, QByteArray& outStderr) -> bool {
+                                QProcess proc;
+                                QProcessEnvironment penv = QProcessEnvironment::systemEnvironment();
+                                proc.setProcessEnvironment(penv);
+                                proc.start(cliBin, args);
+                                if (!proc.waitForFinished(4000)) {
+                                    proc.kill();
+                                    return false;
+                                }
+                                outStdout = proc.readAllStandardOutput();
+                                outStderr = proc.readAllStandardError();
+                                return proc.exitStatus() == QProcess::NormalExit && proc.exitCode() == 0;
+                            };
+
+                            QByteArray jsonOut, jsonErr;
+                            bool const okJson = runCli(
+                                { QStringLiteral("--config"), verifySandboxConfigPath, QStringLiteral("--json"),
+                                    QStringLiteral("palette"), QStringLiteral("list"),
+                                    QStringLiteral("--query"), QStringLiteral("beta"),
+                                    QStringLiteral("--palette-socket"), activePaletteSocketPath },
+                                jsonOut, jsonErr);
+                            QJsonObject const jsonDoc = QJsonDocument::fromJson(jsonOut).object();
+                            bool const hasBetaJson = okJson
+                                && jsonDoc.value(QStringLiteral("type")).toString() == QStringLiteral("palette_items")
+                                && !jsonDoc.value(QStringLiteral("items")).toArray().isEmpty();
+
+                            QByteArray dmenuOut, dmenuErr;
+                            bool const okDmenu = runCli(
+                                { QStringLiteral("--config"), verifySandboxConfigPath,
+                                    QStringLiteral("palette"), QStringLiteral("list"),
+                                    QStringLiteral("--dmenu"),
+                                    QStringLiteral("--palette-socket"), activePaletteSocketPath },
+                                dmenuOut, dmenuErr);
+                            bool const hasBetaDmenu = okDmenu
+                                && dmenuOut.contains(QStringLiteral("tab:%1\ttab").arg(tabBeta).toUtf8());
+
+                            QByteArray execOut, execErr;
+                            bool const okExec = runCli(
+                                { QStringLiteral("--config"), verifySandboxConfigPath,
+                                    QStringLiteral("palette"), QStringLiteral("exec"),
+                                    QStringLiteral("tab:%1").arg(tabBeta),
+                                    QStringLiteral("--palette-socket"), activePaletteSocketPath },
+                                execOut, execErr);
+
+                            cliOk = hasBetaJson && hasBetaDmenu && okExec;
+                            cliDetail = QStringLiteral("json=%1 dmenu=%2 exec=%3")
+                                            .arg(hasBetaJson ? "ok" : QString::fromUtf8(jsonErr).trimmed())
+                                            .arg(hasBetaDmenu ? "ok" : QString::fromUtf8(dmenuErr).trimmed())
+                                            .arg(okExec ? "ok" : QString::fromUtf8(execErr).trimmed());
+                            cliDone.store(true);
+                        });
+
+                        QElapsedTimer deadline;
+                        deadline.start();
+                        while (!cliDone.load() && deadline.elapsed() < 8000) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                            QThread::msleep(1);
+                        }
+                        cliThread.join();
+                    }
+                    bool const switchedByCli = (tabMgr->activeTabId() == tabBeta && tabMgr->activeWorkspaceId() == workWsId);
+                    reportStep(
+                        QStringLiteral("4.rust-cli-e2e"),
+                        cliOk && switchedByCli,
+                        cliDetail + QStringLiteral(" liveTabSwitched=%1").arg(switchedByCli ? "true" : "false"));
+                }
+
+                // ---- Step 5: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel ----
+                {
+                    provider->clearTestingOverrides();
+                    QFileInfo const cfgAfter(realUserRavelConfigDir);
+                    bool const cfgUntouched = (cfgAfter.exists() == realUserRavelExistedBefore)
+                        && ((!cfgAfter.exists()) || cfgAfter.lastModified().toMSecsSinceEpoch() == realUserRavelMtimeBefore);
+
+                    bool runtimeUntouched = true;
+                    if (!realUserRavelRuntimeDir.isEmpty()) {
+                        QFileInfo const rtAfter(realUserRavelRuntimeDir);
+                        runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
+                            && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
+                    }
+                    bool const step5Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
+                    reportStep(
+                        QStringLiteral("5.warnings-and-isolation"),
+                        step5Ok,
+                        QStringLiteral("qmlWarnings=%1 configUntouched=%2 runtimeUntouched=%3")
+                            .arg(qmlWarnings.size())
+                            .arg(cfgUntouched ? "true" : "false")
+                            .arg(runtimeUntouched ? "true" : "false"));
+                }
+
+                if (palFailures > 0) {
+                    std::cerr << "ravel-shell: verify-palette FAILED (" << palFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-palette OK (5/5 checks passed, median="
+                              << QString::number(medianMs, 'f', 3).toStdString()
+                              << "ms, p95="
+                              << QString::number(p95Ms, 'f', 3).toStdString()
+                              << "ms, warnings=0)\n"
+                              << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
         exitCode = app.exec();
         verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
@@ -3669,9 +4092,10 @@ int main(int argc, char* argv[])
             verifyPeekClientThread.join();
         verifyPeekHttpServer.stop();
         verifyLifecycleServerB.stop();
+        paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

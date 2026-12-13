@@ -481,6 +481,15 @@ Item {
             host.sidebarItem.renameFocusedGroup()
     }
 
+    function openArchiveDrawer() {
+        if (host.isZeroChrome)
+            return
+        if (host.sidebarCollapsed)
+            openSidebarPeek(false)
+        if (host.sidebarItem && host.sidebarItem.openArchiveDrawer)
+            host.sidebarItem.openArchiveDrawer()
+    }
+
     onWindowActiveChanged: {
         if (!windowActive) {
             sidebarPeekOpenTimer.stop()

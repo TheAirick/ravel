@@ -170,6 +170,27 @@ Window {
         return FallbackLauncher.openInFallback(activeUrl)
     }
 
+    function openCommandPalette() {
+        if (!PaletteProvider.builtinPaletteActive)
+            return
+        if (root.isHtmlFullscreen) {
+            tabManager.exitActiveHtmlFullscreen()
+            root.exitHtmlFullscreenUi(true)
+        }
+        commandPalette.openPalette()
+    }
+
+    function closeCommandPalette() {
+        commandPalette.closePalette()
+    }
+
+    function toggleCommandPalette() {
+        if (commandPalette.isOpen)
+            commandPalette.closePalette()
+        else
+            openCommandPalette()
+    }
+
     function openExternalUrlInMainWindow(url) {
         peekWindow.standaloneMode = false
         if (!root.visible)
@@ -345,6 +366,8 @@ Window {
     }
 
     function hasEscapeAction() {
+        if (commandPalette.isOpen)
+            return true
         if (tabManager.activeHtmlFullscreen)
             return true
         if (!chromeHost)
@@ -358,6 +381,10 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (commandPalette.isOpen) {
+            commandPalette.closePalette()
+            return
+        }
         if (tabManager.activeHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             return
@@ -488,6 +515,7 @@ Window {
         }
         tabManager.bindToWebApplication()
         TabLifecycleManager.bind(tabManager, mediaController)
+        PaletteProvider.bind(tabManager, RavelConfig, TabLifecycleManager, FallbackLauncher)
         var restored = false
         var startPeek = root.startInPeekMode && RavelConfig.peekEnabled
         if (root.sessionPersistenceEnabled && !root.resetSession)
@@ -852,5 +880,46 @@ Window {
     FullscreenToast {
         id: fullscreenExitToast
         objectName: "fullscreenExitToast"
+    }
+
+    // Built-in Arc-style frosted Command Palette (Ctrl+K, RAV-8).
+    CommandPalette {
+        id: commandPalette
+        objectName: "commandPalette"
+        parent: root.contentItem
+        backdropSourceItem: windowContentLayer
+        onClosed: tabManager.focusActiveWebView()
+    }
+
+    Connections {
+        target: PaletteProvider
+        function onOpenSettingsRequested(section) {
+            root.openSettings(section)
+        }
+        function onOpenPeekRequested() {
+            root.openPeekWindow("", true)
+        }
+        function onToggleSidebarRequested() {
+            root.setSidebarCollapsedAnimated(!root.sidebarCollapsed)
+        }
+        function onOpenArchiveRequested() {
+            if (chromeHost && chromeHost.openArchiveDrawer)
+                chromeHost.openArchiveDrawer()
+        }
+        function onNewSpaceRequested() {
+            var nextNum = tabManager.workspaceCount + 1
+            var newId = tabManager.createWorkspace(qsTr("Space %1").arg(nextNum))
+            if (newId && newId.length > 0)
+                tabManager.switchWorkspace(newId)
+        }
+        function onOpenFallbackRequested() {
+            root.openActiveTabInFallback()
+        }
+        function onRaiseMainWindowRequested() {
+            if (!root.visible)
+                root.visible = true
+            root.raise()
+            root.requestActivate()
+        }
     }
 }

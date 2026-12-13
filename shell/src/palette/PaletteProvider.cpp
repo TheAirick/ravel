@@ -373,8 +373,8 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
         int const subScore = scoreFuzzyMatch(queryLower, subtitle);
         int const wsScore = scoreFuzzyMatch(queryLower, workspace);
         int const bestSecondary = std::max(
-            subScore > 0 ? (subScore * 55) / 100 : 0,
-            wsScore > 0 ? (wsScore * 45) / 100 : 0);
+            subScore > 0 ? (subScore * 80) / 100 : 0,
+            wsScore > 0 ? (wsScore * 55) / 100 : 0);
         int const best = std::max(titleScore, bestSecondary);
         if (best <= 0)
             return 0;
@@ -409,7 +409,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             }
 
             QString title = tab.title.trimmed();
-            if (title.isEmpty())
+            if (title.isEmpty() || (title == QStringLiteral("New Tab") && !cleanSubtitle.isEmpty()))
                 title = !cleanSubtitle.isEmpty() ? cleanSubtitle : QStringLiteral("New Tab");
 
             QStringList badges;

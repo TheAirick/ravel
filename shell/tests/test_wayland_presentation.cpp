@@ -12,6 +12,7 @@
 #include "engine/WindowPointerTracker.h"
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/TabLifecycleManager.h"
+#include "palette/PaletteProvider.h"
 #include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
 #include "media/MprisService.h"
@@ -812,6 +813,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "Chrome", Ravel::ChromeResolver::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "FallbackLauncher", Ravel::FallbackLauncher::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "TabLifecycleManager", Ravel::TabLifecycleManager::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "PaletteProvider", Ravel::PaletteProvider::instance());
         QTemporaryDir cleanChromeDir;
         Ravel::ChromeResolver::instance()->setBuiltinBaseUrlForTesting(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/")));
@@ -839,6 +841,7 @@ void test_hover_overlay_and_qml_policy()
                  "ArchiveNoticeRow",
                  "BottomStrip",
                  "ChromeHost",
+                 "CommandPalette",
                  "DragGhost",
                  "EssentialTile",
                  "EssentialsGrid",
@@ -5488,6 +5491,79 @@ void test_hover_overlay_and_qml_policy()
 
             check(warnings.size() == warningsBeforeSettingsUi,
                 "RAV-33 Fix 1 & Fix 2: SettingsDropdown and SettingsPage regression tests emit 0 QML warnings");
+
+            // RAV-8: CommandPalette open/filter/execute/Esc & external launcher auto-disable in live Main.qml.
+            if (!engine.rootObjects().isEmpty()) {
+                int const warningsBeforePalette = warnings.size();
+                auto* cfg = Ravel::RavelConfig::instance();
+                auto* pp = Ravel::PaletteProvider::instance();
+                cfg->setPaletteProvider(QStringLiteral("builtin"));
+                cfg->setPaletteDisableBuiltinWhenExternal(true);
+                cfg->setPaletteEnabled(true);
+
+                auto* root = engine.rootObjects().first();
+                auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* paletteObj = root->findChild<QObject*>(QStringLiteral("commandPalette"));
+                if (tabMgr)
+                    pp->bind(tabMgr, cfg, Ravel::TabLifecycleManager::instance(), Ravel::FallbackLauncher::instance());
+                check(tabMgr != nullptr && paletteObj != nullptr,
+                    "RAV-8: Main.qml exposes tabManager and commandPalette");
+
+                if (tabMgr && paletteObj) {
+                    int const tabA = tabMgr->createTab(QStringLiteral("https://alpha.example.com"), true, -1, true);
+                    int const tabB = tabMgr->createTab(QStringLiteral("https://beta.example.com"), false, -1, true);
+                    check(tabMgr->activeTabId() == tabA, "RAV-8: tabA starts active");
+
+                    // 1. Open palette -> visible & populated
+                    QMetaObject::invokeMethod(root, "toggleCommandPalette");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    check(paletteObj->property("isOpen").toBool(),
+                        "RAV-8: CommandPalette opens on toggleCommandPalette()");
+                    check(paletteObj->property("results").toList().size() >= 2,
+                        "RAV-8: CommandPalette populates initial results");
+
+                    // 2. Filter for "beta" -> top item is tabB -> executeSelected() switches active tab and closes palette
+                    QMetaObject::invokeMethod(paletteObj, "setQueryText", Q_ARG(QVariant, QStringLiteral("beta")));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    QVariantList const filtered = paletteObj->property("results").toList();
+                    QString const firstId = filtered.isEmpty()
+                        ? QStringLiteral("<empty>")
+                        : filtered.first().toMap().value(QStringLiteral("id")).toString();
+                    check(!filtered.isEmpty() && firstId == QStringLiteral("tab:%1").arg(tabB),
+                        "RAV-8: filtering 'beta' ranks tabB first");
+
+                    QVariant execOk;
+                    QMetaObject::invokeMethod(paletteObj, "executeSelected", Q_RETURN_ARG(QVariant, execOk));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    check(execOk.toBool() && tabMgr->activeTabId() == tabB && !paletteObj->property("isOpen").toBool(),
+                        "RAV-8: executeSelected() switches to tabB and closes CommandPalette");
+
+                    // 3. Re-open and dismiss with handleEscapeAction() (Esc)
+                    QMetaObject::invokeMethod(root, "openCommandPalette");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    check(paletteObj->property("isOpen").toBool(), "RAV-8: CommandPalette re-opens cleanly");
+                    QMetaObject::invokeMethod(root, "handleEscapeAction");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    check(!paletteObj->property("isOpen").toBool(), "RAV-8: Escape closes CommandPalette");
+
+                    // 4. External OS launcher auto-disables built-in CommandPalette
+                    cfg->setPaletteProvider(QStringLiteral("runic"));
+                    cfg->setPaletteDisableBuiltinWhenExternal(true);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    check(!pp->builtinPaletteActive(),
+                        "RAV-8: builtinPaletteActive becomes false for runic + disable_builtin_when_external=true");
+                    QMetaObject::invokeMethod(root, "toggleCommandPalette");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    check(!paletteObj->property("isOpen").toBool(),
+                        "RAV-8: CommandPalette refuses to open when auto-disabled for external OS launcher");
+
+                    // Restore default config state cleanly
+                    cfg->setPaletteProvider(QStringLiteral("builtin"));
+                    cfg->setPaletteDisableBuiltinWhenExternal(true);
+                }
+                check(warnings.size() == warningsBeforePalette,
+                    "RAV-8: CommandPalette interactions emit 0 QML warnings");
+            }
         }
     }
 

@@ -230,6 +230,7 @@ foreach(_comp
     ArchiveNoticeRow.qml
     BottomStrip.qml
     ChromeHost.qml
+    CommandPalette.qml
     DragGhost.qml
     EssentialTile.qml
     EssentialsGrid.qml
@@ -390,6 +391,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ArchiveNoticeRow.qml
         qml/components/BottomStrip.qml
         qml/components/ChromeHost.qml
+        qml/components/CommandPalette.qml
         qml/components/DragGhost.qml
         qml/components/EssentialTile.qml
         qml/components/EssentialsGrid.qml

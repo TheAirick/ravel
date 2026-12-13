@@ -7,12 +7,21 @@ function shortcutGroups(config) {
     var toggleSidebar = config ? String(config.toggleSidebarKey || "Ctrl+Shift+S") : "Ctrl+Shift+S"
     var wsPrev = config ? String(config.workspacePrevKey || "Ctrl+Alt+Left") : "Ctrl+Alt+Left"
     var wsNext = config ? String(config.workspaceNextKey || "Ctrl+Alt+Right") : "Ctrl+Alt+Right"
+    var paletteKey = config ? String(config.paletteShortcut || "Ctrl+K") : "Ctrl+K"
+    var paletteBuiltinOn = config ? Boolean(config.builtinPaletteActive) : true
     var peekOn = config ? Boolean(config.peekEnabled) : true
 
     return [
         {
             title: "Navigation",
             items: [
+                {
+                    label: "Command Palette",
+                    sequences: [paletteKey],
+                    covered: [paletteKey, "RavelConfig.paletteShortcut"],
+                    custom: true,
+                    off: !paletteBuiltinOn
+                },
                 {
                     label: "Focus address bar",
                     sequences: ["Ctrl+L", "Alt+D"],

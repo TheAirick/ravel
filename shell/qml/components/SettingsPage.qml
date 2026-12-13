@@ -459,8 +459,9 @@ Rectangle {
                                     SettingsShortcuts {
                                         objectName: "settingsCategory_shortcuts"
                                         stacked: settingsPage.isNarrow
-                                        controlsEnabled: true
+                                        controlsEnabled: settingsPage.controlsEditable
                                         clampContainer: settingsPage
+                                        tabManager: settingsPage.tabManager
                                     }
                                 }
                             }

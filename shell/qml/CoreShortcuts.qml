@@ -103,6 +103,13 @@ Item {
         onActivated: shortcutsRoot.targetRoot.toggleSettings("")
     }
 
+    // Built-in Command Palette (RAV-8 — auto-disables when external OS launcher is active)
+    Shortcut {
+        sequence: RavelConfig.paletteShortcut
+        enabled: PaletteProvider.builtinPaletteActive
+        onActivated: shortcutsRoot.targetRoot.toggleCommandPalette()
+    }
+
     // Multi-Pane Split View shortcuts (RAV-29 — never steal Ctrl+Shift+V!)
     Shortcut {
         sequence: "Ctrl+Alt+S"
