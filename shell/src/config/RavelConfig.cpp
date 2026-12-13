@@ -1,17 +1,23 @@
 #include "config/RavelConfig.h"
 
+#include "config/SafeFileRead.h"
+#include "config/TomlLite.h"
 #include "engine/GlassBridge.h"
 
+#include <QCoreApplication>
+#include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QJSEngine>
+#include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 
 #include <algorithm>
 #include <cerrno>
 #include <cmath>
-#include <fcntl.h>
 #include <functional>
 #include <iostream>
 #include <sys/stat.h>
@@ -24,70 +30,6 @@ namespace {
 constexpr qint64 kMaxConfigFileBytes = 1024 * 1024;
 constexpr qint64 kMaxThemeFileBytes = 256 * 1024;
 constexpr int kMaxThemeIncludeDepth = 4;
-
-// Strips a TOML `# ...` comment outside single/double quotes.
-QString strip_toml_comment(QString const& line)
-{
-    bool inDouble = false;
-    bool inSingle = false;
-    bool escaped = false;
-    for (qsizetype i = 0; i < line.size(); ++i) {
-        QChar const ch = line.at(i);
-        if (escaped) {
-            escaped = false;
-            continue;
-        }
-        if (inDouble && ch == QLatin1Char('\\')) {
-            escaped = true;
-            continue;
-        }
-        if (!inSingle && ch == QLatin1Char('"')) {
-            inDouble = !inDouble;
-            continue;
-        }
-        if (!inDouble && ch == QLatin1Char('\'')) {
-            inSingle = !inSingle;
-            continue;
-        }
-        if (!inDouble && !inSingle && ch == QLatin1Char('#'))
-            return line.left(i);
-    }
-    return line;
-}
-
-bool is_balanced_toml_array(QString const& raw)
-{
-    int depth = 0;
-    bool inDouble = false;
-    bool inSingle = false;
-    bool escaped = false;
-    for (qsizetype i = 0; i < raw.size(); ++i) {
-        QChar const ch = raw.at(i);
-        if (escaped) {
-            escaped = false;
-            continue;
-        }
-        if (inDouble && ch == QLatin1Char('\\')) {
-            escaped = true;
-            continue;
-        }
-        if (!inSingle && ch == QLatin1Char('"')) {
-            inDouble = !inDouble;
-            continue;
-        }
-        if (!inDouble && ch == QLatin1Char('\'')) {
-            inSingle = !inSingle;
-            continue;
-        }
-        if (!inDouble && !inSingle) {
-            if (ch == QLatin1Char('['))
-                ++depth;
-            else if (ch == QLatin1Char(']'))
-                --depth;
-        }
-    }
-    return depth <= 0 && !inDouble && !inSingle;
-}
 
 bool parse_quoted_toml_string(QString const& raw, QString& out)
 {
@@ -263,25 +205,18 @@ bool is_valid_hex_rgb(QString const& value)
     return true;
 }
 
-bool has_ascii_control_chars(QString const& value)
-{
-    for (QChar const ch : value) {
-        ushort const u = ch.unicode();
-        if (u < 0x20 || u == 0x7f)
-            return true;
-    }
-    return false;
-}
-
 bool parse_simple_toml(
     QString const& content,
     std::function<void(QString const&, QString const&, QString const&)> const& visitor,
     QString* syntaxErrorOut = nullptr)
 {
     QString currentSection;
-    QStringList const lines = content.split(QLatin1Char('\n'));
+    bool inArrayOfTables = false;
+    QString normalized = content;
+    normalized.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    QStringList const lines = normalized.split(QLatin1Char('\n'));
     for (qsizetype lineIdx = 0; lineIdx < lines.size(); ++lineIdx) {
-        QString const line = strip_toml_comment(lines.at(lineIdx)).trimmed();
+        QString const line = TomlLite::stripTomlComment(lines.at(lineIdx)).trimmed();
         if (line.isEmpty())
             continue;
         if (line.startsWith(QLatin1Char('['))) {
@@ -290,9 +225,18 @@ bool parse_simple_toml(
                     *syntaxErrorOut = QStringLiteral("malformed section header '%1'").arg(line);
                 return false;
             }
-            // Skip array-of-tables [[...]] for now.
-            if (line.startsWith(QStringLiteral("[[")))
+            // Skip array-of-tables [[...]] and its keys.
+            if (line.startsWith(QStringLiteral("[["))) {
+                if (!line.endsWith(QStringLiteral("]]"))) {
+                    if (syntaxErrorOut)
+                        *syntaxErrorOut = QStringLiteral("malformed array table header '%1'").arg(line);
+                    return false;
+                }
+                inArrayOfTables = true;
+                currentSection.clear();
                 continue;
+            }
+            inArrayOfTables = false;
             currentSection = line.mid(1, line.size() - 2).trimmed();
             if (currentSection.isEmpty()) {
                 if (syntaxErrorOut)
@@ -301,6 +245,9 @@ bool parse_simple_toml(
             }
             continue;
         }
+        if (inArrayOfTables)
+            continue;
+
         qsizetype const eqIdx = line.indexOf(QLatin1Char('='));
         if (eqIdx <= 0) {
             if (syntaxErrorOut)
@@ -311,14 +258,14 @@ bool parse_simple_toml(
         QString value = line.mid(eqIdx + 1).trimmed();
 
         // Support multi-line TOML arrays (`domains = [\n "a",\n "b",\n]`).
-        if (value.startsWith(QLatin1Char('[')) && !is_balanced_toml_array(value)) {
-            while (lineIdx + 1 < lines.size() && !is_balanced_toml_array(value)) {
+        if (value.startsWith(QLatin1Char('[')) && !TomlLite::isBalancedTomlArray(value)) {
+            while (lineIdx + 1 < lines.size() && !TomlLite::isBalancedTomlArray(value)) {
                 ++lineIdx;
-                QString const nextPart = strip_toml_comment(lines.at(lineIdx)).trimmed();
+                QString const nextPart = TomlLite::stripTomlComment(lines.at(lineIdx)).trimmed();
                 if (!nextPart.isEmpty())
                     value += QLatin1Char(' ') + nextPart;
             }
-            if (!is_balanced_toml_array(value)) {
+            if (!TomlLite::isBalancedTomlArray(value)) {
                 if (syntaxErrorOut)
                     *syntaxErrorOut = QStringLiteral("unterminated array for key '%1'").arg(key);
                 return false;
@@ -346,101 +293,26 @@ QString expand_include_path(QString const& includeRaw, QString const& baseDir)
     return expanded;
 }
 
-enum class ReadFileStatus {
-    Ok,
-    NotFound,
-    NotRegularFile,
-    TooLarge,
-    IoError,
-};
-
-struct ReadFileResult {
-    ReadFileStatus status { ReadFileStatus::NotFound };
-    QString content;
-    QString error;
-};
-
-// Opens target non-blocking, verifies S_ISREG on the open fd (rejecting FIFOs,
-// character/block devices, sockets, and directories without ever blocking), and
-// performs a strictly bounded read up to maxBytes + 1 bytes.
-ReadFileResult read_regular_file_utf8(QString const& path, qint64 maxBytes)
+QByteArray sha256_bytes(QByteArray const& data)
 {
-    ReadFileResult result;
-    QByteArray const encoded = QFile::encodeName(path);
-    if (encoded.isEmpty()) {
-        result.status = ReadFileStatus::NotFound;
-        return result;
-    }
+    return QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+}
 
-    int const fd = ::open(encoded.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) {
-        int const errNo = errno;
-        if (errNo == ENOENT) {
-            result.status = ReadFileStatus::NotFound;
-            return result;
-        }
-        if (errNo == EISDIR || errNo == ENXIO || errNo == EOPNOTSUPP) {
-            result.status = ReadFileStatus::NotRegularFile;
-            result.error = QStringLiteral("'%1' is not a regular file").arg(path);
-            return result;
-        }
-        result.status = ReadFileStatus::IoError;
-        result.error = QStringLiteral("unable to open '%1'").arg(path);
-        return result;
-    }
+bool is_test_binary_name(QString const& appName)
+{
+    QString const lower = appName.trimmed().toLower();
+    return lower.contains(QStringLiteral("test"));
+}
 
-    struct stat st {};
-    if (::fstat(fd, &st) != 0) {
-        ::close(fd);
-        result.status = ReadFileStatus::IoError;
-        result.error = QStringLiteral("unable to stat '%1'").arg(path);
-        return result;
-    }
-
-    if (!S_ISREG(st.st_mode)) {
-        ::close(fd);
-        result.status = ReadFileStatus::NotRegularFile;
-        result.error = QStringLiteral("'%1' is not a regular file").arg(path);
-        return result;
-    }
-
-    if (maxBytes > 0 && st.st_size > maxBytes) {
-        ::close(fd);
-        result.status = ReadFileStatus::TooLarge;
-        result.error = QStringLiteral("'%1' exceeds maximum size of %2 bytes").arg(path).arg(maxBytes);
-        return result;
-    }
-
-    QByteArray data;
-    if (st.st_size > 0 && (maxBytes <= 0 || st.st_size <= maxBytes))
-        data.reserve(static_cast<qsizetype>(st.st_size));
-
-    char buf[8192];
-    for (;;) {
-        ssize_t const n = ::read(fd, buf, sizeof(buf));
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
-            ::close(fd);
-            result.status = ReadFileStatus::IoError;
-            result.error = QStringLiteral("failed reading '%1'").arg(path);
-            return result;
-        }
-        if (n == 0)
-            break;
-        if (maxBytes > 0 && static_cast<qint64>(data.size()) + static_cast<qint64>(n) > maxBytes) {
-            ::close(fd);
-            result.status = ReadFileStatus::TooLarge;
-            result.error = QStringLiteral("'%1' exceeds maximum size of %2 bytes").arg(path).arg(maxBytes);
-            return result;
-        }
-        data.append(buf, static_cast<qsizetype>(n));
-    }
-
-    ::close(fd);
-    result.status = ReadFileStatus::Ok;
-    result.content = QString::fromUtf8(data);
-    return result;
+bool path_is_under_dir(QString const& path, QString const& baseDir)
+{
+    if (path.isEmpty() || baseDir.isEmpty())
+        return false;
+    QString const cleanPath = QDir::cleanPath(QFileInfo(path).absoluteFilePath());
+    QString cleanBase = QDir::cleanPath(QFileInfo(baseDir).absoluteFilePath());
+    if (!cleanBase.endsWith(QLatin1Char('/')))
+        cleanBase.append(QLatin1Char('/'));
+    return cleanPath.startsWith(cleanBase);
 }
 
 }
@@ -451,7 +323,22 @@ RavelConfig::RavelConfig(bool autoLoadFromDisk, QObject* parent)
     m_reloadDebounceTimer.setSingleShot(true);
     m_reloadDebounceTimer.setInterval(120);
     connect(&m_reloadDebounceTimer, &QTimer::timeout, this, [this]() {
-        reloadInternal(/*preservePreviousOnError=*/m_hasLoadedSuccessfullyOnce);
+        reloadInternal(/*preservePreviousOnError=*/m_hasLoadedSuccessfullyOnce, /*allowDigestShortCircuit=*/true);
+    });
+
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(150);
+    connect(&m_saveTimer, &QTimer::timeout, this, &RavelConfig::flushPendingWrites);
+
+    m_saveMaxWaitTimer.setSingleShot(true);
+    m_saveMaxWaitTimer.setInterval(1000);
+    connect(&m_saveMaxWaitTimer, &QTimer::timeout, this, &RavelConfig::flushPendingWrites);
+
+    m_savedResetTimer.setSingleShot(true);
+    m_savedResetTimer.setInterval(1500);
+    connect(&m_savedResetTimer, &QTimer::timeout, this, [this]() {
+        if (m_saveState == QStringLiteral("saved") && m_pendingEdits.isEmpty())
+            setSaveState(QStringLiteral("idle"), {}, false);
     });
 
     auto scheduleReload = [this](QString const&) {
@@ -539,6 +426,13 @@ QString RavelConfig::normalizeFallbackDomainPattern(QString const& raw, bool* ok
     return lowered;
 }
 
+QString RavelConfig::normalizeFallbackDomain(QString const& raw) const
+{
+    bool ok = false;
+    QString const normalized = normalizeFallbackDomainPattern(raw, &ok);
+    return ok ? normalized : QString();
+}
+
 int RavelConfig::defaultSidebarWidthForDensityValue(QString const& density)
 {
     if (density == QStringLiteral("compact"))
@@ -553,21 +447,273 @@ int RavelConfig::defaultSidebarWidthForDensity() const
     return defaultSidebarWidthForDensityValue(m_state.density);
 }
 
+void RavelConfig::setPersistenceEnabled(bool enabled)
+{
+    if (enabled) {
+        QString const appName = QCoreApplication::instance() ? QCoreApplication::applicationName() : QString();
+        if (m_configPath == defaultConfigPath() && is_test_binary_name(appName)) {
+            std::cerr << "ravel-shell: refusing to enable config persistence against default user config in test binary '"
+                      << appName.toStdString() << "'\n";
+            m_persistenceEnabled = false;
+            refreshPersistenceStateFromDisk();
+            return;
+        }
+        if (qEnvironmentVariable("RAVEL_TEST_SANDBOX") == QStringLiteral("1")) {
+            QString tmpBase = QString::fromLocal8Bit(qgetenv("TMPDIR")).trimmed();
+            if (tmpBase.isEmpty())
+                tmpBase = QDir::tempPath();
+            if (!path_is_under_dir(m_configPath, tmpBase) && !path_is_under_dir(m_configPath, QDir::tempPath())) {
+                std::cerr << "ravel-shell: refusing to enable config persistence outside temp sandbox ('"
+                          << m_configPath.toStdString() << "')\n";
+                m_persistenceEnabled = false;
+                refreshPersistenceStateFromDisk();
+                return;
+            }
+        }
+    }
+
+    if (m_persistenceEnabled == enabled)
+        return;
+    m_persistenceEnabled = enabled;
+    refreshPersistenceStateFromDisk();
+}
+
+void RavelConfig::setStartupAlphaBuffer(bool enabled)
+{
+    if (m_startupAlphaBuffer == enabled)
+        return;
+    m_startupAlphaBuffer = enabled;
+    emit configChanged();
+}
+
+QString RavelConfig::configFileDisplayPath() const
+{
+    if (m_configPath.isEmpty())
+        return QStringLiteral("~/.config/ravel/config.toml");
+    QString const home = QDir::homePath();
+    if (!home.isEmpty() && m_configPath.startsWith(home + QLatin1Char('/')))
+        return QStringLiteral("~") + m_configPath.mid(home.size());
+    return m_configPath;
+}
+
+QString RavelConfig::themeFilePath() const
+{
+    return m_resolvedThemeFilePath;
+}
+
+QVariantMap RavelConfig::themeFileValues() const
+{
+    QVariantMap map;
+    if (m_state.hasThemeFileMode)
+        map.insert(QStringLiteral("mode"), m_state.themeFileMode);
+    if (m_state.themeFileAccent.has_value())
+        map.insert(QStringLiteral("accent"), m_state.themeFileAccent->name().toUpper());
+    if (m_state.themeFileGlassColor.has_value())
+        map.insert(QStringLiteral("glassColor"), m_state.themeFileGlassColor->name().toUpper());
+    if (m_state.themeFileGlassOpacity.has_value())
+        map.insert(QStringLiteral("glassOpacity"), *m_state.themeFileGlassOpacity);
+    return map;
+}
+
+void RavelConfig::setSaveState(QString const& state, QString const& message, bool readOnly)
+{
+    if (m_saveState == state && m_saveStateMessage == message && m_readOnlyConfig == readOnly)
+        return;
+    m_saveState = state;
+    m_saveStateMessage = message;
+    m_readOnlyConfig = readOnly;
+    emit persistenceStateChanged();
+}
+
+RavelConfig::TargetProbeResult RavelConfig::probeWriteTarget() const
+{
+    TargetProbeResult result;
+    if (m_configPath.isEmpty()) {
+        result.status = TargetProbeStatus::BlockedNoPath;
+        result.message = QStringLiteral("No config file path is configured.");
+        return result;
+    }
+
+    QByteArray const encodedPath = QFile::encodeName(m_configPath);
+    struct stat lst {};
+    if (::lstat(encodedPath.constData(), &lst) != 0) {
+        if (errno == ENOENT) {
+            // Walk up to the nearest existing ancestor directory and verify writability.
+            QDir dir = QFileInfo(m_configPath).dir();
+            while (!dir.exists()) {
+                QString const prev = dir.absolutePath();
+                if (!dir.cdUp() || dir.absolutePath() == prev)
+                    break;
+            }
+            if (::access(QFile::encodeName(dir.absolutePath()).constData(), W_OK | X_OK) != 0) {
+                result.status = TargetProbeStatus::ReadOnlyFile;
+                result.message = QStringLiteral("Your config directory is read-only. Changes last until you quit.");
+                return result;
+            }
+            result.status = TargetProbeStatus::WritableCreate;
+            result.targetPath = m_configPath;
+            return result;
+        }
+        result.status = TargetProbeStatus::BlockedNotRegular;
+        result.message = QStringLiteral("Unable to inspect config.toml.");
+        return result;
+    }
+
+    if (S_ISLNK(lst.st_mode)) {
+        QFileInfo const linkInfo(m_configPath);
+        QString const canonical = linkInfo.canonicalFilePath();
+        if (canonical.isEmpty()) {
+            result.status = TargetProbeStatus::ReadOnlySymlink;
+            result.message = QStringLiteral("Your config.toml is read-only (managed by another tool).");
+            return result;
+        }
+        QByteArray const encodedTarget = QFile::encodeName(canonical);
+        struct stat tst {};
+        if (::stat(encodedTarget.constData(), &tst) != 0) {
+            result.status = TargetProbeStatus::ReadOnlySymlink;
+            result.message = QStringLiteral("Your config.toml is read-only (managed by another tool).");
+            return result;
+        }
+        if (!S_ISREG(tst.st_mode)) {
+            result.status = TargetProbeStatus::BlockedNotRegular;
+            result.message = QStringLiteral("config.toml target is not a regular file.");
+            return result;
+        }
+        if (tst.st_size > kMaxConfigFileBytes) {
+            result.status = TargetProbeStatus::BlockedTooLarge;
+            result.message = QStringLiteral("config.toml exceeds 1 MiB.");
+            return result;
+        }
+        QString const targetDir = QFileInfo(canonical).absolutePath();
+        if (::access(encodedTarget.constData(), W_OK) == 0
+            && ::access(QFile::encodeName(targetDir).constData(), W_OK) == 0) {
+            result.status = TargetProbeStatus::WritableExisting;
+            result.targetPath = canonical;
+            return result;
+        }
+        result.status = TargetProbeStatus::ReadOnlySymlink;
+        result.message = QStringLiteral("Your config.toml is read-only (managed by another tool).");
+        return result;
+    }
+
+    if (!S_ISREG(lst.st_mode)) {
+        result.status = TargetProbeStatus::BlockedNotRegular;
+        result.message = QStringLiteral("config.toml is not a regular file.");
+        return result;
+    }
+
+    if (lst.st_size > kMaxConfigFileBytes) {
+        result.status = TargetProbeStatus::BlockedTooLarge;
+        result.message = QStringLiteral("config.toml exceeds 1 MiB.");
+        return result;
+    }
+
+    QString const parentDir = QFileInfo(m_configPath).absolutePath();
+    if (::access(encodedPath.constData(), W_OK) != 0
+        || ::access(QFile::encodeName(parentDir).constData(), W_OK) != 0) {
+        result.status = TargetProbeStatus::ReadOnlyFile;
+        result.message = QStringLiteral("Your config.toml is read-only (managed by another tool).");
+        return result;
+    }
+
+    result.status = TargetProbeStatus::WritableExisting;
+    result.targetPath = m_configPath;
+    return result;
+}
+
+void RavelConfig::refreshPersistenceStateFromDisk()
+{
+    if (!m_lastConfigFileValid) {
+        setSaveState(QStringLiteral("blocked"), m_lastConfigError, false);
+        return;
+    }
+    if (!m_persistenceEnabled) {
+        setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
+        return;
+    }
+
+    TargetProbeResult const probe = probeWriteTarget();
+    switch (probe.status) {
+    case TargetProbeStatus::WritableExisting:
+    case TargetProbeStatus::WritableCreate:
+        if (!m_pendingEdits.isEmpty())
+            setSaveState(QStringLiteral("pending"), {}, false);
+        else if (m_saveState != QStringLiteral("saved"))
+            setSaveState(QStringLiteral("idle"), {}, false);
+        else
+            m_readOnlyConfig = false;
+        break;
+    case TargetProbeStatus::ReadOnlySymlink:
+    case TargetProbeStatus::ReadOnlyFile:
+        setSaveState(QStringLiteral("session-only"), probe.message, true);
+        break;
+    case TargetProbeStatus::BlockedNotRegular:
+    case TargetProbeStatus::BlockedTooLarge:
+    case TargetProbeStatus::BlockedNoPath:
+        setSaveState(QStringLiteral("blocked"), probe.message, false);
+        break;
+    }
+}
+
+QMap<QString, QByteArray> RavelConfig::computeCurrentFileDigests(bool* allReadableOut) const
+{
+    QMap<QString, QByteArray> digests;
+    bool allReadable = true;
+
+    auto digestPath = [&](QString const& path, qint64 maxBytes) {
+        if (path.isEmpty() || digests.contains(path))
+            return;
+        ReadFileResult const res = readRegularFileUtf8(path, maxBytes);
+        if (res.status == ReadFileStatus::Ok) {
+            digests.insert(path, sha256_bytes(res.rawBytes));
+        } else if (res.status == ReadFileStatus::NotFound) {
+            digests.insert(path, QByteArrayLiteral("<missing>"));
+        } else {
+            allReadable = false;
+            digests.insert(path, QByteArrayLiteral("<error>"));
+        }
+    };
+
+    digestPath(m_configPath, kMaxConfigFileBytes);
+    digestPath(m_themePath, kMaxThemeFileBytes);
+    for (QString const& inc : m_includedThemePaths)
+        digestPath(inc, kMaxThemeFileBytes);
+
+    if (allReadableOut)
+        *allReadableOut = allReadable;
+    return digests;
+}
+
 void RavelConfig::loadFromPaths(QString const& configPath, QString const& themePath, bool watchFiles)
 {
     m_reloadDebounceTimer.stop();
+    m_saveTimer.stop();
+    m_saveMaxWaitTimer.stop();
+    m_savedResetTimer.stop();
+    m_pendingEdits.clear();
+    m_sessionOverrides.clear();
+    m_appliedDigests.clear();
     m_configPath = configPath;
     m_themePath = themePath;
+    m_resolvedThemeFilePath.clear();
     m_watchFiles = watchFiles;
     m_hasLoadedSuccessfullyOnce = false;
-    reloadInternal(/*preservePreviousOnError=*/false);
+    reloadInternal(/*preservePreviousOnError=*/false, /*allowDigestShortCircuit=*/false);
+    emit persistenceStateChanged();
 }
 
 bool RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& themeToml)
 {
     m_reloadDebounceTimer.stop();
+    m_saveTimer.stop();
+    m_saveMaxWaitTimer.stop();
+    m_savedResetTimer.stop();
+    m_pendingEdits.clear();
+    m_sessionOverrides.clear();
+    m_appliedDigests.clear();
     m_configPath.clear();
     m_themePath.clear();
+    m_resolvedThemeFilePath.clear();
     m_includedThemePaths.clear();
     m_watchFiles = false;
     m_hasLoadedSuccessfullyOnce = false;
@@ -579,13 +725,16 @@ bool RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& 
 
     ConfigState candidate;
     m_lastConfigValid = true;
+    m_lastConfigFileValid = true;
     m_lastConfigError.clear();
+    m_lastThemeError.clear();
 
     if (!configToml.isEmpty()) {
         QString err;
         if (!applyConfigToml(candidate, configToml, err)) {
             candidate = ConfigState {};
             m_lastConfigValid = false;
+            m_lastConfigFileValid = false;
             m_lastConfigError = err;
         }
     }
@@ -596,11 +745,13 @@ bool RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& 
         if (!applyThemeToml(candidate, themeToml, QString(), 0, visited, includes, themeErr)) {
             candidate = ConfigState {};
             m_lastConfigValid = false;
+            m_lastThemeError = themeErr;
             m_lastConfigError = themeErr;
         }
     }
     recomputeDerivedState(candidate);
     m_state = candidate;
+    refreshPersistenceStateFromDisk();
 
     emit configChanged();
     if (m_state.darkMode != prevDark)
@@ -614,27 +765,64 @@ bool RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& 
 
 void RavelConfig::reload()
 {
-    reloadInternal(/*preservePreviousOnError=*/m_hasLoadedSuccessfullyOnce);
+    reloadInternal(/*preservePreviousOnError=*/m_hasLoadedSuccessfullyOnce, /*allowDigestShortCircuit=*/false);
 }
 
-void RavelConfig::reloadInternal(bool preservePreviousOnError)
+void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestShortCircuit)
 {
+    if (allowDigestShortCircuit && m_hasLoadedSuccessfullyOnce && m_lastConfigValid && m_lastConfigFileValid
+        && !m_appliedDigests.isEmpty() && m_pendingEdits.isEmpty()) {
+        bool allReadable = false;
+        QMap<QString, QByteArray> const currentDigests = computeCurrentFileDigests(&allReadable);
+        if (allReadable && currentDigests == m_appliedDigests) {
+            updateFileWatchers();
+            refreshPersistenceStateFromDisk();
+            return;
+        }
+    }
+
     int const prevWidth = m_state.sidebarWidth;
     bool const prevCollapsed = m_state.sidebarCollapsed;
     bool const prevDark = m_state.darkMode;
 
     ConfigState candidate;
     bool valid = true;
+    bool configFileValid = true;
     QString failedFileLabel = QStringLiteral("config.toml");
     QString err;
 
+    ConfigEditMap overlay = m_sessionOverrides;
+    for (auto it = m_pendingEdits.constBegin(); it != m_pendingEdits.constEnd(); ++it)
+        overlay.insert(it.key(), it.value());
+
     if (!m_configPath.isEmpty()) {
-        ReadFileResult const cfgRead = read_regular_file_utf8(m_configPath, kMaxConfigFileBytes);
+        ReadFileResult const cfgRead = readRegularFileUtf8(m_configPath, kMaxConfigFileBytes);
         if (cfgRead.status == ReadFileStatus::Ok) {
-            if (!cfgRead.content.isEmpty() && !applyConfigToml(candidate, cfgRead.content, err))
+            // Validate raw disk config first so invalid files keep configEditable == false.
+            ConfigState rawCheck;
+            if (!cfgRead.content.isEmpty() && !applyConfigToml(rawCheck, cfgRead.content, err)) {
                 valid = false;
-        } else if (cfgRead.status != ReadFileStatus::NotFound) {
+                configFileValid = false;
+            } else {
+                QString const candidateText = overlay.isEmpty()
+                    ? cfgRead.content
+                    : ConfigTomlEditor::apply(cfgRead.content, overlay);
+                if (!candidateText.isEmpty() && !applyConfigToml(candidate, candidateText, err)) {
+                    valid = false;
+                    configFileValid = false;
+                }
+            }
+        } else if (cfgRead.status == ReadFileStatus::NotFound) {
+            if (!overlay.isEmpty()) {
+                QString const candidateText = ConfigTomlEditor::apply(QString(), overlay);
+                if (!candidateText.isEmpty() && !applyConfigToml(candidate, candidateText, err)) {
+                    valid = false;
+                    configFileValid = false;
+                }
+            }
+        } else {
             valid = false;
+            configFileValid = false;
             err = cfgRead.error;
         }
     }
@@ -643,6 +831,7 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError)
     // FIFO/special-file, or oversized-file error rolls back cleanly with zero half-applied state.
     QSet<QString> visitedThemeFiles;
     QStringList collectedIncludes;
+    QString resolvedThemePath;
     if (valid) {
         QString const configBaseDir = m_configPath.isEmpty() ? QString() : QFileInfo(m_configPath).absolutePath();
         if (!candidate.themeInclude.isEmpty()) {
@@ -650,9 +839,10 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError)
             QFileInfo const incInfo(includePath);
             QString const canonical = incInfo.exists() ? incInfo.canonicalFilePath() : incInfo.absoluteFilePath();
             collectedIncludes.append(includePath);
+            resolvedThemePath = includePath;
             if (!canonical.isEmpty() && !visitedThemeFiles.contains(canonical)) {
                 visitedThemeFiles.insert(canonical);
-                ReadFileResult const incRead = read_regular_file_utf8(includePath, kMaxThemeFileBytes);
+                ReadFileResult const incRead = readRegularFileUtf8(includePath, kMaxThemeFileBytes);
                 if (incRead.status == ReadFileStatus::Ok) {
                     if (!incRead.content.isEmpty()
                         && !applyThemeToml(
@@ -677,8 +867,9 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError)
             QString const canonical = themeInfo.exists() ? themeInfo.canonicalFilePath() : themeInfo.absoluteFilePath();
             if (!canonical.isEmpty())
                 visitedThemeFiles.insert(canonical);
-            ReadFileResult const themeRead = read_regular_file_utf8(m_themePath, kMaxThemeFileBytes);
+            ReadFileResult const themeRead = readRegularFileUtf8(m_themePath, kMaxThemeFileBytes);
             if (themeRead.status == ReadFileStatus::Ok) {
+                resolvedThemePath = m_themePath;
                 if (!themeRead.content.isEmpty()
                     && !applyThemeToml(
                         candidate,
@@ -701,11 +892,22 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError)
 
     if (!valid) {
         m_lastConfigValid = false;
-        m_lastConfigError = err;
+        if (!configFileValid) {
+            m_lastConfigFileValid = false;
+            m_lastConfigError = err;
+            setSaveState(QStringLiteral("blocked"), err, false);
+        } else {
+            m_lastConfigFileValid = true;
+            m_lastConfigError = err;
+            m_lastThemeError = err;
+            refreshPersistenceStateFromDisk();
+        }
         if (preservePreviousOnError) {
             std::cerr << "ravel-shell: invalid " << failedFileLabel.toStdString()
                       << " (" << err.toStdString() << "); keeping previous settings\n";
             updateFileWatchers();
+            emit configChanged();
+            emit persistenceStateChanged();
             emit configReloadWarning(
                 QStringLiteral("%1 error \u2014 keeping previous settings (%2)").arg(failedFileLabel, err));
             return;
@@ -714,16 +916,37 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError)
                   << " (" << err.toStdString() << "); using safe defaults\n";
         candidate = ConfigState {};
         collectedIncludes.clear();
+        resolvedThemePath.clear();
     } else {
         m_lastConfigValid = true;
+        m_lastConfigFileValid = true;
         m_lastConfigError.clear();
+        m_lastThemeError.clear();
+        // Carry runtime-only fields across reloads when not explicitly set in config.toml.
+        if (m_hasLoadedSuccessfullyOnce) {
+            if (!candidate.sidebarWidthExplicit)
+                candidate.sidebarWidth = m_state.sidebarWidth;
+            if (!candidate.sidebarCollapsedExplicit)
+                candidate.sidebarCollapsed = m_state.sidebarCollapsed;
+        }
         m_hasLoadedSuccessfullyOnce = true;
     }
 
     m_includedThemePaths = collectedIncludes;
+    m_resolvedThemeFilePath = resolvedThemePath;
     recomputeDerivedState(candidate);
     m_state = candidate;
+    if (valid)
+        m_appliedDigests = computeCurrentFileDigests();
     updateFileWatchers();
+    refreshPersistenceStateFromDisk();
+
+    if (valid && !m_pendingEdits.isEmpty() && m_persistenceEnabled && !m_readOnlyConfig) {
+        setSaveState(QStringLiteral("pending"), {}, false);
+        m_saveTimer.start();
+        if (!m_saveMaxWaitTimer.isActive())
+            m_saveMaxWaitTimer.start();
+    }
 
     emit configChanged();
     if (m_state.darkMode != prevDark)
@@ -732,6 +955,203 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError)
         emit sidebarWidthChanged();
     if (m_state.sidebarCollapsed != prevCollapsed)
         emit sidebarCollapsedChanged();
+}
+
+void RavelConfig::commitSetting(
+    QString const& section,
+    QString const& key,
+    ConfigTomlValue const& value,
+    std::function<void(ConfigState&)> const& mutate)
+{
+    bool const prevDark = m_state.darkMode;
+    mutate(m_state);
+    recomputeDerivedState(m_state);
+
+    emit configChanged();
+    if (m_state.darkMode != prevDark)
+        emit darkModeChanged();
+
+    m_savedResetTimer.stop();
+    m_pendingEdits.insert({ section, key }, value);
+
+    if (!m_persistenceEnabled) {
+        m_sessionOverrides.insert({ section, key }, value);
+        m_pendingEdits.remove({ section, key });
+        setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
+        return;
+    }
+
+    if (!m_lastConfigFileValid) {
+        setSaveState(QStringLiteral("blocked"), m_lastConfigError, false);
+        return;
+    }
+
+    setSaveState(QStringLiteral("pending"), {}, m_readOnlyConfig);
+    m_saveTimer.start();
+    if (!m_saveMaxWaitTimer.isActive())
+        m_saveMaxWaitTimer.start();
+}
+
+void RavelConfig::flushPendingWrites()
+{
+    m_saveTimer.stop();
+    m_saveMaxWaitTimer.stop();
+
+    if (m_pendingEdits.isEmpty())
+        return;
+
+    if (!m_persistenceEnabled) {
+        for (auto it = m_pendingEdits.constBegin(); it != m_pendingEdits.constEnd(); ++it)
+            m_sessionOverrides.insert(it.key(), it.value());
+        m_pendingEdits.clear();
+        setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
+        return;
+    }
+
+    if (!m_lastConfigFileValid) {
+        setSaveState(QStringLiteral("blocked"), m_lastConfigError, false);
+        return;
+    }
+
+    TargetProbeResult const probe = probeWriteTarget();
+    if (probe.status == TargetProbeStatus::ReadOnlySymlink || probe.status == TargetProbeStatus::ReadOnlyFile) {
+        for (auto it = m_pendingEdits.constBegin(); it != m_pendingEdits.constEnd(); ++it)
+            m_sessionOverrides.insert(it.key(), it.value());
+        m_pendingEdits.clear();
+        setSaveState(QStringLiteral("session-only"), probe.message, true);
+        return;
+    }
+    if (probe.status == TargetProbeStatus::BlockedNotRegular
+        || probe.status == TargetProbeStatus::BlockedTooLarge
+        || probe.status == TargetProbeStatus::BlockedNoPath) {
+        setSaveState(QStringLiteral("blocked"), probe.message, false);
+        return;
+    }
+
+    QString diskText;
+    QFileDevice::Permissions existingPerms = QFileDevice::ReadOwner | QFileDevice::WriteOwner;
+    bool const creatingNewFile = (probe.status == TargetProbeStatus::WritableCreate);
+
+    if (creatingNewFile) {
+        QFileInfo const fi(probe.targetPath);
+        QString const dirPath = fi.absolutePath();
+        bool const dirExistedBefore = QDir(dirPath).exists();
+        if (!dirExistedBefore) {
+            if (!QDir().mkpath(dirPath)) {
+                setSaveState(QStringLiteral("error"), QStringLiteral("Unable to create config directory."), false);
+                return;
+            }
+            ::chmod(QFile::encodeName(dirPath).constData(), 0700);
+        }
+        diskText = ConfigTomlEditor::defaultFileHeader();
+    } else {
+        existingPerms = QFile::permissions(probe.targetPath);
+        ReadFileResult const fresh = readRegularFileUtf8(probe.targetPath, kMaxConfigFileBytes);
+        if (fresh.status == ReadFileStatus::NotRegularFile || fresh.status == ReadFileStatus::TooLarge) {
+            setSaveState(QStringLiteral("blocked"), fresh.error, false);
+            return;
+        }
+        if (fresh.status != ReadFileStatus::Ok) {
+            setSaveState(QStringLiteral("error"), fresh.error, false);
+            return;
+        }
+        diskText = fresh.content;
+    }
+
+    QString const newText = ConfigTomlEditor::apply(diskText, m_pendingEdits);
+    if (!creatingNewFile && newText == diskText) {
+        m_pendingEdits.clear();
+        setSaveState(QStringLiteral("saved"), {}, false);
+        m_savedResetTimer.start();
+        emit configSaved();
+        return;
+    }
+
+    ConfigState validationScratch;
+    QString validationErr;
+    if (!applyConfigToml(validationScratch, newText, validationErr)) {
+        std::cerr << "ravel-shell: refusing to write invalid config (" << validationErr.toStdString() << ")\n";
+        setSaveState(QStringLiteral("error"), validationErr, false);
+        return;
+    }
+
+    QByteArray const newBytes = newText.toUtf8();
+    QSaveFile saveFile(probe.targetPath);
+    saveFile.setDirectWriteFallback(false);
+    if (!saveFile.open(QIODevice::WriteOnly)) {
+        setSaveState(QStringLiteral("error"), saveFile.errorString(), false);
+        return;
+    }
+    if (saveFile.write(newBytes) != newBytes.size()) {
+        saveFile.cancelWriting();
+        setSaveState(QStringLiteral("error"), saveFile.errorString(), false);
+        return;
+    }
+    saveFile.setPermissions(
+        creatingNewFile ? (QFileDevice::ReadOwner | QFileDevice::WriteOwner) : existingPerms);
+    if (!saveFile.commit()) {
+        setSaveState(QStringLiteral("error"), saveFile.errorString(), false);
+        return;
+    }
+
+    if (creatingNewFile) {
+        ::chmod(QFile::encodeName(probe.targetPath).constData(), 0600);
+    } else {
+        QFile::setPermissions(probe.targetPath, existingPerms);
+    }
+
+    m_appliedDigests[m_configPath] = sha256_bytes(newBytes);
+    m_pendingEdits.clear();
+    updateFileWatchers();
+    setSaveState(QStringLiteral("saved"), {}, false);
+    m_savedResetTimer.start();
+    emit configSaved();
+}
+
+bool RavelConfig::openConfigFile()
+{
+    if (m_configPath.isEmpty())
+        return false;
+    if (!QFileInfo::exists(m_configPath)) {
+        if (!m_persistenceEnabled)
+            return false;
+        QString const dirPath = QFileInfo(m_configPath).absolutePath();
+        bool const dirExisted = QDir(dirPath).exists();
+        if (!dirExisted) {
+            if (!QDir().mkpath(dirPath))
+                return false;
+            ::chmod(QFile::encodeName(dirPath).constData(), 0700);
+        }
+        QByteArray const headerBytes = ConfigTomlEditor::defaultFileHeader().toUtf8();
+        QSaveFile sf(m_configPath);
+        sf.setDirectWriteFallback(false);
+        if (!sf.open(QIODevice::WriteOnly) || sf.write(headerBytes) != headerBytes.size()) {
+            sf.cancelWriting();
+            return false;
+        }
+        sf.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        if (!sf.commit())
+            return false;
+        ::chmod(QFile::encodeName(m_configPath).constData(), 0600);
+        m_appliedDigests[m_configPath] = sha256_bytes(headerBytes);
+        updateFileWatchers();
+    }
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(m_configPath));
+}
+
+bool RavelConfig::openThemeFile()
+{
+    if (m_resolvedThemeFilePath.isEmpty() || !QFileInfo::exists(m_resolvedThemeFilePath))
+        return false;
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(m_resolvedThemeFilePath));
+}
+
+QString RavelConfig::pendingTomlSnippet() const
+{
+    ConfigEditMap combined = m_sessionOverrides;
+    for (auto it = m_pendingEdits.constBegin(); it != m_pendingEdits.constEnd(); ++it)
+        combined.insert(it.key(), it.value());
+    return ConfigTomlEditor::apply(QString(), combined);
 }
 
 void RavelConfig::refreshPlatformCapabilities()
@@ -774,19 +1194,50 @@ void RavelConfig::setOsThemeState(std::optional<bool> osDarkMode, QColor const& 
         emit darkModeChanged();
 }
 
+void RavelConfig::setChromeMode(QString const& mode)
+{
+    if (mode != QStringLiteral("sidebar") && mode != QStringLiteral("none"))
+        return;
+    if (m_state.chromeMode == mode)
+        return;
+    commitSetting(
+        QStringLiteral("chrome"),
+        QStringLiteral("mode"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
+        [mode](ConfigState& s) { s.chromeMode = mode; });
+}
+
+void RavelConfig::setDensity(QString const& density)
+{
+    if (density != QStringLiteral("compact")
+        && density != QStringLiteral("default")
+        && density != QStringLiteral("comfortable")) {
+        return;
+    }
+    if (m_state.density == density)
+        return;
+    // Deliberately does NOT alter runtime sidebarWidth.
+    commitSetting(
+        QStringLiteral("sidebar"),
+        QStringLiteral("density"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(density)),
+        [density](ConfigState& s) { s.density = density; });
+}
+
 void RavelConfig::setThemeMode(QString const& mode)
 {
     if (mode != QStringLiteral("system") && mode != QStringLiteral("dark") && mode != QStringLiteral("light"))
         return;
-    bool const prevDark = m_state.darkMode;
     if (m_state.themeMode == mode && m_state.themeModeExplicitInConfig)
         return;
-    m_state.themeMode = mode;
-    m_state.themeModeExplicitInConfig = true;
-    recomputeDerivedState(m_state);
-    emit configChanged();
-    if (m_state.darkMode != prevDark)
-        emit darkModeChanged();
+    commitSetting(
+        QStringLiteral("theme"),
+        QStringLiteral("mode"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
+        [mode](ConfigState& s) {
+            s.themeMode = mode;
+            s.themeModeExplicitInConfig = true;
+        });
 }
 
 void RavelConfig::cycleThemeMode()
@@ -797,6 +1248,67 @@ void RavelConfig::cycleThemeMode()
         setThemeMode(QStringLiteral("light"));
     else
         setThemeMode(QStringLiteral("system"));
+}
+
+void RavelConfig::setThemeAccent(QString const& accent)
+{
+    QString const trimmed = accent.trimmed();
+    if (trimmed != QStringLiteral("system") && !is_valid_hex_rgb(trimmed))
+        return;
+    if (m_state.themeAccent == trimmed && m_state.themeAccentExplicitInConfig)
+        return;
+    commitSetting(
+        QStringLiteral("theme"),
+        QStringLiteral("accent"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(trimmed)),
+        [trimmed](ConfigState& s) {
+            s.themeAccent = trimmed;
+            s.themeAccentExplicitInConfig = true;
+        });
+}
+
+void RavelConfig::setThemeGlassTint(QString const& tint)
+{
+    QString const trimmed = tint.trimmed();
+    if (!trimmed.isEmpty() && !is_valid_hex_rgb(trimmed))
+        return;
+    if (m_state.themeGlassTint == trimmed && m_state.themeGlassTintExplicitInConfig)
+        return;
+    commitSetting(
+        QStringLiteral("theme"),
+        QStringLiteral("glass_tint"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(trimmed)),
+        [trimmed](ConfigState& s) {
+            s.themeGlassTint = trimmed;
+            s.themeGlassTintExplicitInConfig = true;
+        });
+}
+
+void RavelConfig::setThemeGlassOpacity(qreal opacity)
+{
+    if (!std::isfinite(opacity) || opacity < 0.0 || opacity > 1.0)
+        return;
+    double const rounded = std::round(opacity * 100.0) / 100.0;
+    if (m_state.themeGlassOpacity.has_value() && std::abs(*m_state.themeGlassOpacity - rounded) < 1e-6)
+        return;
+    commitSetting(
+        QStringLiteral("theme"),
+        QStringLiteral("glass_opacity"),
+        ConfigTomlValue::fromLiteral(QString::number(rounded, 'f', 2)),
+        [rounded](ConfigState& s) { s.themeGlassOpacity = rounded; });
+}
+
+void RavelConfig::setGlassMode(QString const& mode)
+{
+    if (mode != QStringLiteral("auto") && mode != QStringLiteral("on") && mode != QStringLiteral("off"))
+        return;
+    if (m_state.glassMode == mode)
+        return;
+    commitSetting(
+        QStringLiteral("window"),
+        QStringLiteral("glass"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
+        [mode](ConfigState& s) { s.glassMode = mode; });
 }
 
 void RavelConfig::setSidebarWidth(int width)
@@ -817,6 +1329,61 @@ void RavelConfig::setSidebarCollapsed(bool collapsed)
     emit sidebarCollapsedChanged();
 }
 
+void RavelConfig::setSidebarSide(QString const& side)
+{
+    if (side != QStringLiteral("left") && side != QStringLiteral("right"))
+        return;
+    if (m_state.sidebarSide == side)
+        return;
+    commitSetting(
+        QStringLiteral("sidebar"),
+        QStringLiteral("side"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(side)),
+        [side](ConfigState& s) { s.sidebarSide = side; });
+}
+
+void RavelConfig::setNewTabPosition(QString const& position)
+{
+    if (position != QStringLiteral("bottom") && position != QStringLiteral("top"))
+        return;
+    if (m_state.newTabPosition == position)
+        return;
+    commitSetting(
+        QStringLiteral("sidebar"),
+        QStringLiteral("new_tab_position"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(position)),
+        [position](ConfigState& s) { s.newTabPosition = position; });
+}
+
+void RavelConfig::setStackPopoverTrigger(QString const& trigger)
+{
+    if (trigger != QStringLiteral("click") && trigger != QStringLiteral("hover"))
+        return;
+    if (m_state.stackPopoverTrigger == trigger)
+        return;
+    commitSetting(
+        QStringLiteral("sidebar"),
+        QStringLiteral("stack_popover_trigger"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(trigger)),
+        [trigger](ConfigState& s) { s.stackPopoverTrigger = trigger; });
+}
+
+void RavelConfig::setCollapsedGroupShows(QString const& mode)
+{
+    if (mode != QStringLiteral("active-and-loaded")
+        && mode != QStringLiteral("active")
+        && mode != QStringLiteral("none")) {
+        return;
+    }
+    if (m_state.collapsedGroupShows == mode)
+        return;
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("collapsed_group_shows"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
+        [mode](ConfigState& s) { s.collapsedGroupShows = mode; });
+}
+
 void RavelConfig::setArchiveAfter(QString const& value)
 {
     if (value != QStringLiteral("12h")
@@ -828,8 +1395,11 @@ void RavelConfig::setArchiveAfter(QString const& value)
     }
     if (m_state.archiveAfter == value)
         return;
-    m_state.archiveAfter = value;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("archive_after"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
+        [value](ConfigState& s) { s.archiveAfter = value; });
 }
 
 void RavelConfig::setCloseButtonBehavior(QString const& value)
@@ -838,16 +1408,22 @@ void RavelConfig::setCloseButtonBehavior(QString const& value)
         return;
     if (m_state.closeButtonBehavior == value)
         return;
-    m_state.closeButtonBehavior = value;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("close_button_behavior"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
+        [value](ConfigState& s) { s.closeButtonBehavior = value; });
 }
 
 void RavelConfig::setShowCloseOnActive(bool show)
 {
     if (m_state.showCloseOnActive == show)
         return;
-    m_state.showCloseOnActive = show;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("show_close_on_active"),
+        ConfigTomlValue::fromLiteral(show ? QStringLiteral("true") : QStringLiteral("false")),
+        [show](ConfigState& s) { s.showCloseOnActive = show; });
 }
 
 void RavelConfig::setEssentialGlow(QString const& mode)
@@ -860,8 +1436,11 @@ void RavelConfig::setEssentialGlow(QString const& mode)
     }
     if (m_state.essentialGlow == mode)
         return;
-    m_state.essentialGlow = mode;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("essential_glow"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
+        [mode](ConfigState& s) { s.essentialGlow = mode; });
 }
 
 void RavelConfig::setLinkOpenPosition(QString const& position)
@@ -873,75 +1452,161 @@ void RavelConfig::setLinkOpenPosition(QString const& position)
     }
     if (m_state.linkOpenPosition == position)
         return;
-    m_state.linkOpenPosition = position;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("link_open_position"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(position)),
+        [position](ConfigState& s) { s.linkOpenPosition = position; });
 }
 
 void RavelConfig::setInheritFolder(bool inherit)
 {
     if (m_state.inheritFolder == inherit)
         return;
-    m_state.inheritFolder = inherit;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("inherit_folder"),
+        ConfigTomlValue::fromLiteral(inherit ? QStringLiteral("true") : QStringLiteral("false")),
+        [inherit](ConfigState& s) { s.inheritFolder = inherit; });
+}
+
+void RavelConfig::setWindowControls(QString const& controls)
+{
+    if (controls != QStringLiteral("auto")
+        && controls != QStringLiteral("none")
+        && controls != QStringLiteral("left")
+        && controls != QStringLiteral("right")) {
+        return;
+    }
+    if (m_state.windowControls == controls)
+        return;
+    commitSetting(
+        QStringLiteral("window"),
+        QStringLiteral("controls"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(controls)),
+        [controls](ConfigState& s) { s.windowControls = controls; });
+}
+
+void RavelConfig::setWindowInset(int inset)
+{
+    if (inset < 0 || inset > 32)
+        return;
+    if (m_state.windowInset == inset)
+        return;
+    commitSetting(
+        QStringLiteral("window"),
+        QStringLiteral("inset"),
+        ConfigTomlValue::fromLiteral(QString::number(inset)),
+        [inset](ConfigState& s) { s.windowInset = inset; });
+}
+
+void RavelConfig::setWindowRadius(int radius)
+{
+    if (radius < 0 || radius > 32)
+        return;
+    if (m_state.windowRadius == radius)
+        return;
+    commitSetting(
+        QStringLiteral("window"),
+        QStringLiteral("radius"),
+        ConfigTomlValue::fromLiteral(QString::number(radius)),
+        [radius](ConfigState& s) { s.windowRadius = radius; });
+}
+
+void RavelConfig::setMotionMode(QString const& mode)
+{
+    if (mode != QStringLiteral("full")
+        && mode != QStringLiteral("reduced")
+        && mode != QStringLiteral("off")) {
+        return;
+    }
+    if (m_state.motionMode == mode)
+        return;
+    commitSetting(
+        QStringLiteral("motion"),
+        QStringLiteral("mode"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
+        [mode](ConfigState& s) { s.motionMode = mode; });
 }
 
 void RavelConfig::setMediaAutoPip(bool enabled)
 {
     if (m_state.mediaAutoPip == enabled)
         return;
-    m_state.mediaAutoPip = enabled;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("media"),
+        QStringLiteral("auto_pip"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.mediaAutoPip = enabled; });
 }
 
 void RavelConfig::setMediaMiniPlayer(bool enabled)
 {
     if (m_state.mediaMiniPlayer == enabled)
         return;
-    m_state.mediaMiniPlayer = enabled;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("media"),
+        QStringLiteral("mini_player"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.mediaMiniPlayer = enabled; });
 }
 
 void RavelConfig::setMediaMpris(bool enabled)
 {
     if (m_state.mediaMpris == enabled)
         return;
-    m_state.mediaMpris = enabled;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("media"),
+        QStringLiteral("mpris"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.mediaMpris = enabled; });
 }
 
 void RavelConfig::setPeekEnabled(bool enabled)
 {
     if (m_state.peekEnabled == enabled)
         return;
-    m_state.peekEnabled = enabled;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("peek"),
+        QStringLiteral("enabled"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.peekEnabled = enabled; });
 }
 
 void RavelConfig::setPeekOpenExternalLinks(bool enabled)
 {
     if (m_state.peekOpenExternalLinks == enabled)
         return;
-    m_state.peekOpenExternalLinks = enabled;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("peek"),
+        QStringLiteral("open_external_links_in_peek"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.peekOpenExternalLinks = enabled; });
 }
 
 void RavelConfig::setFallbackBrowser(QString const& browser)
 {
     QString const trimmed = browser.trimmed();
-    if (trimmed.isEmpty() || has_ascii_control_chars(trimmed))
+    if (trimmed.isEmpty() || TomlLite::hasAsciiControlChars(trimmed))
         return;
     if (m_state.fallbackBrowser == trimmed)
         return;
-    m_state.fallbackBrowser = trimmed;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("fallback"),
+        QStringLiteral("browser"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(trimmed)),
+        [trimmed](ConfigState& s) { s.fallbackBrowser = trimmed; });
 }
 
 void RavelConfig::setFallbackAutoRedirect(bool enabled)
 {
     if (m_state.fallbackAutoRedirect == enabled)
         return;
-    m_state.fallbackAutoRedirect = enabled;
-    emit configChanged();
+    commitSetting(
+        QStringLiteral("fallback"),
+        QStringLiteral("auto_redirect"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.fallbackAutoRedirect = enabled; });
 }
 
 bool RavelConfig::setFallbackDomainEnabled(QString const& domain, bool enabled)
@@ -954,8 +1619,13 @@ bool RavelConfig::setFallbackDomainEnabled(QString const& domain, bool enabled)
     if (enabled) {
         if (m_state.fallbackDomains.contains(normalized))
             return false;
-        m_state.fallbackDomains.append(normalized);
-        emit configChanged();
+        QStringList updated = m_state.fallbackDomains;
+        updated.append(normalized);
+        commitSetting(
+            QStringLiteral("fallback"),
+            QStringLiteral("domains"),
+            ConfigTomlValue::fromStringArray(updated),
+            [updated](ConfigState& s) { s.fallbackDomains = updated; });
         return true;
     }
 
@@ -978,9 +1648,271 @@ bool RavelConfig::setFallbackDomainEnabled(QString const& domain, bool enabled)
     }
     if (!removedAny)
         return false;
-    m_state.fallbackDomains = kept;
-    emit configChanged();
+
+    commitSetting(
+        QStringLiteral("fallback"),
+        QStringLiteral("domains"),
+        ConfigTomlValue::fromStringArray(kept),
+        [kept](ConfigState& s) { s.fallbackDomains = kept; });
     return true;
+}
+
+bool RavelConfig::removeFallbackDomain(QString const& exactPattern)
+{
+    bool ok = false;
+    QString const normalized = normalizeFallbackDomainPattern(exactPattern, &ok);
+    QString const target = ok ? normalized : exactPattern.trimmed().toLower();
+    if (target.isEmpty())
+        return false;
+
+    qsizetype const idx = m_state.fallbackDomains.indexOf(target);
+    if (idx < 0)
+        return false;
+
+    QStringList updated = m_state.fallbackDomains;
+    updated.removeAt(idx);
+    commitSetting(
+        QStringLiteral("fallback"),
+        QStringLiteral("domains"),
+        ConfigTomlValue::fromStringArray(updated),
+        [updated](ConfigState& s) { s.fallbackDomains = updated; });
+    return true;
+}
+
+bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QString const& key)
+{
+    if (section == QStringLiteral("chrome") && key == QStringLiteral("mode")) {
+        s.chromeMode = QStringLiteral("sidebar");
+        return true;
+    }
+    if (section == QStringLiteral("sidebar")) {
+        if (key == QStringLiteral("side")) {
+            s.sidebarSide = QStringLiteral("left");
+            return true;
+        }
+        if (key == QStringLiteral("density")) {
+            s.density = QStringLiteral("default");
+            return true;
+        }
+        if (key == QStringLiteral("new_tab_position")) {
+            s.newTabPosition = QStringLiteral("bottom");
+            return true;
+        }
+        if (key == QStringLiteral("stack_popover_trigger")) {
+            s.stackPopoverTrigger = QStringLiteral("click");
+            return true;
+        }
+        return false;
+    }
+    if (section == QStringLiteral("window")) {
+        if (key == QStringLiteral("glass")) {
+            s.glassMode = QStringLiteral("auto");
+            return true;
+        }
+        if (key == QStringLiteral("controls")) {
+            s.windowControls = QStringLiteral("auto");
+            return true;
+        }
+        if (key == QStringLiteral("inset")) {
+            s.windowInset = 6;
+            return true;
+        }
+        if (key == QStringLiteral("radius")) {
+            s.windowRadius = 10;
+            return true;
+        }
+        return false;
+    }
+    if (section == QStringLiteral("theme")) {
+        if (key == QStringLiteral("mode")) {
+            s.themeMode = QStringLiteral("system");
+            s.themeModeExplicitInConfig = false;
+            return true;
+        }
+        if (key == QStringLiteral("accent")) {
+            s.themeAccent = QStringLiteral("system");
+            s.themeAccentExplicitInConfig = false;
+            return true;
+        }
+        if (key == QStringLiteral("glass_opacity")) {
+            s.themeGlassOpacity.reset();
+            return true;
+        }
+        if (key == QStringLiteral("glass_tint")) {
+            s.themeGlassTint.clear();
+            s.themeGlassTintExplicitInConfig = false;
+            return true;
+        }
+        return false;
+    }
+    if (section == QStringLiteral("tabs")) {
+        if (key == QStringLiteral("essential_glow")) {
+            s.essentialGlow = QStringLiteral("favicon");
+            return true;
+        }
+        if (key == QStringLiteral("close_button_behavior")) {
+            s.closeButtonBehavior = QStringLiteral("unload-then-close");
+            return true;
+        }
+        if (key == QStringLiteral("show_close_on_active")) {
+            s.showCloseOnActive = false;
+            return true;
+        }
+        if (key == QStringLiteral("link_open_position")) {
+            s.linkOpenPosition = QStringLiteral("below-active");
+            return true;
+        }
+        if (key == QStringLiteral("inherit_folder")) {
+            s.inheritFolder = true;
+            return true;
+        }
+        if (key == QStringLiteral("archive_after")) {
+            s.archiveAfter = QStringLiteral("12h");
+            return true;
+        }
+        if (key == QStringLiteral("collapsed_group_shows")) {
+            s.collapsedGroupShows = QStringLiteral("active");
+            return true;
+        }
+        return false;
+    }
+    if (section == QStringLiteral("motion") && key == QStringLiteral("mode")) {
+        s.motionMode = QStringLiteral("full");
+        return true;
+    }
+    if (section == QStringLiteral("media")) {
+        if (key == QStringLiteral("auto_pip")) {
+            s.mediaAutoPip = true;
+            return true;
+        }
+        if (key == QStringLiteral("mini_player")) {
+            s.mediaMiniPlayer = true;
+            return true;
+        }
+        if (key == QStringLiteral("mpris")) {
+            s.mediaMpris = true;
+            return true;
+        }
+        return false;
+    }
+    if (section == QStringLiteral("peek")) {
+        if (key == QStringLiteral("enabled")) {
+            s.peekEnabled = true;
+            return true;
+        }
+        if (key == QStringLiteral("open_external_links_in_peek")) {
+            s.peekOpenExternalLinks = true;
+            return true;
+        }
+        return false;
+    }
+    if (section == QStringLiteral("fallback")) {
+        if (key == QStringLiteral("browser")) {
+            s.fallbackBrowser = QStringLiteral("auto");
+            return true;
+        }
+        if (key == QStringLiteral("auto_redirect")) {
+            s.fallbackAutoRedirect = true;
+            return true;
+        }
+        if (key == QStringLiteral("domains")) {
+            s.fallbackDomains.clear();
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+void RavelConfig::resetKey(QString const& section, QString const& key)
+{
+    ConfigState probe = m_state;
+    if (!resetKeyInState(probe, section, key))
+        return;
+
+    commitSetting(section, key, ConfigTomlValue::remove(), [section, key](ConfigState& s) {
+        resetKeyInState(s, section, key);
+    });
+}
+
+void RavelConfig::resetCategory(QString const& category)
+{
+    QVector<ConfigEditKey> keys;
+    if (category == QStringLiteral("appearance")) {
+        keys = {
+            { QStringLiteral("theme"), QStringLiteral("mode") },
+            { QStringLiteral("theme"), QStringLiteral("accent") },
+            { QStringLiteral("theme"), QStringLiteral("glass_opacity") },
+            { QStringLiteral("theme"), QStringLiteral("glass_tint") },
+            { QStringLiteral("window"), QStringLiteral("glass") },
+            { QStringLiteral("window"), QStringLiteral("controls") },
+            { QStringLiteral("window"), QStringLiteral("inset") },
+            { QStringLiteral("window"), QStringLiteral("radius") },
+            { QStringLiteral("chrome"), QStringLiteral("mode") },
+            { QStringLiteral("sidebar"), QStringLiteral("side") },
+            { QStringLiteral("sidebar"), QStringLiteral("density") },
+            { QStringLiteral("motion"), QStringLiteral("mode") },
+        };
+    } else if (category == QStringLiteral("tabs")) {
+        keys = {
+            { QStringLiteral("tabs"), QStringLiteral("essential_glow") },
+            { QStringLiteral("tabs"), QStringLiteral("close_button_behavior") },
+            { QStringLiteral("tabs"), QStringLiteral("show_close_on_active") },
+            { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
+            { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
+            { QStringLiteral("sidebar"), QStringLiteral("new_tab_position") },
+            { QStringLiteral("tabs"), QStringLiteral("archive_after") },
+            { QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger") },
+            { QStringLiteral("tabs"), QStringLiteral("collapsed_group_shows") },
+        };
+    } else if (category == QStringLiteral("media")) {
+        keys = {
+            { QStringLiteral("media"), QStringLiteral("auto_pip") },
+            { QStringLiteral("media"), QStringLiteral("mini_player") },
+            { QStringLiteral("media"), QStringLiteral("mpris") },
+            { QStringLiteral("peek"), QStringLiteral("enabled") },
+            { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
+        };
+    } else if (category == QStringLiteral("fallback")) {
+        keys = {
+            { QStringLiteral("fallback"), QStringLiteral("browser") },
+            { QStringLiteral("fallback"), QStringLiteral("auto_redirect") },
+            { QStringLiteral("fallback"), QStringLiteral("domains") },
+        };
+    } else {
+        return;
+    }
+
+    bool const prevDark = m_state.darkMode;
+    for (auto const& pair : keys)
+        resetKeyInState(m_state, pair.first, pair.second);
+    recomputeDerivedState(m_state);
+
+    emit configChanged();
+    if (m_state.darkMode != prevDark)
+        emit darkModeChanged();
+
+    m_savedResetTimer.stop();
+    for (auto const& pair : keys) {
+        if (!m_persistenceEnabled)
+            m_sessionOverrides.insert(pair, ConfigTomlValue::remove());
+        else
+            m_pendingEdits.insert(pair, ConfigTomlValue::remove());
+    }
+
+    if (!m_persistenceEnabled) {
+        setSaveState(QStringLiteral("session-only"), QStringLiteral("Saving is off for this session."), false);
+        return;
+    }
+    if (!m_lastConfigFileValid) {
+        setSaveState(QStringLiteral("blocked"), m_lastConfigError, false);
+        return;
+    }
+
+    setSaveState(QStringLiteral("pending"), {}, m_readOnlyConfig);
+    m_saveTimer.start();
+    if (!m_saveMaxWaitTimer.isActive())
+        m_saveMaxWaitTimer.start();
 }
 
 bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, QString& errorOut)
@@ -1062,10 +1994,12 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     }
                 } else if (key == QStringLiteral("collapsed")) {
                     bool collapsed = false;
-                    if (!parse_toml_bool(rawValue, collapsed))
+                    if (!parse_toml_bool(rawValue, collapsed)) {
                         fail(QStringLiteral("sidebar.collapsed must be a boolean"));
-                    else
+                    } else {
                         target.sidebarCollapsed = collapsed;
+                        target.sidebarCollapsedExplicit = true;
+                    }
                 } else if (key == QStringLiteral("density")) {
                     QString const v = unquote_toml_string(rawValue);
                     if (v == QStringLiteral("compact") || v == QStringLiteral("default") || v == QStringLiteral("comfortable"))
@@ -1155,6 +2089,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("invalid theme.glass_tint '%1' (expected \"\" or \"#rrggbb\")").arg(unquote_toml_string(rawValue)));
                     } else {
                         target.themeGlassTint = v;
+                        target.themeGlassTintExplicitInConfig = true;
                     }
                 } else if (key == QStringLiteral("font_family")) {
                     QString v;
@@ -1302,7 +2237,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
             if (section == QStringLiteral("fallback")) {
                 if (key == QStringLiteral("browser")) {
                     QString v;
-                    if (!parse_quoted_toml_string(rawValue, v) || v.trimmed().isEmpty() || has_ascii_control_chars(v))
+                    if (!parse_quoted_toml_string(rawValue, v) || v.trimmed().isEmpty() || TomlLite::hasAsciiControlChars(v))
                         fail(QStringLiteral("fallback.browser must be a non-empty string"));
                     else
                         target.fallbackBrowser = v.trimmed();
@@ -1443,7 +2378,7 @@ bool RavelConfig::applyThemeToml(
                     return;
                 if (!canonical.isEmpty())
                     visitedCanonicalPaths.insert(canonical);
-                ReadFileResult const incRead = read_regular_file_utf8(includePath, kMaxThemeFileBytes);
+                ReadFileResult const incRead = readRegularFileUtf8(includePath, kMaxThemeFileBytes);
                 if (incRead.status == ReadFileStatus::Ok) {
                     if (!incRead.content.isEmpty()) {
                         QString nestedErr;
@@ -1478,7 +2413,7 @@ bool RavelConfig::applyThemeToml(
             }
 
             if (section == QStringLiteral("colors") || section == QStringLiteral("theme")) {
-                auto parse_color = [&](QColor& dest, bool& flag) {
+                auto parse_color = [&](QColor& dest, bool& flag, std::optional<QColor>* themeRecord = nullptr) {
                     QString rawColor;
                     if (!parse_quoted_toml_string(rawValue, rawColor)) {
                         fail(QStringLiteral("invalid color value for '%1'").arg(key));
@@ -1491,9 +2426,11 @@ bool RavelConfig::applyThemeToml(
                     }
                     dest = c;
                     flag = true;
+                    if (themeRecord)
+                        *themeRecord = c;
                 };
                 if (key == QStringLiteral("glass") || key == QStringLiteral("glass_tint")) {
-                    parse_color(target.glassColor, target.hasCustomGlassColor);
+                    parse_color(target.glassColor, target.hasCustomGlassColor, &target.themeFileGlassColor);
                 } else if (key == QStringLiteral("glass_opacity")) {
                     double op = 0.0;
                     if (!parse_toml_double(rawValue, op) || op < 0.0 || op > 1.0) {
@@ -1501,13 +2438,14 @@ bool RavelConfig::applyThemeToml(
                     } else {
                         target.glassOpacity = op;
                         target.hasCustomGlassOpacity = true;
+                        target.themeFileGlassOpacity = op;
                     }
                 } else if (key == QStringLiteral("elevated")) {
                     parse_color(target.elevatedColor, target.hasCustomElevatedColor);
                 } else if (key == QStringLiteral("popover")) {
                     parse_color(target.popoverColor, target.hasCustomPopoverColor);
                 } else if (key == QStringLiteral("accent")) {
-                    parse_color(target.accent, target.hasCustomAccent);
+                    parse_color(target.accent, target.hasCustomAccent, &target.themeFileAccent);
                 } else if (key == QStringLiteral("accent_text")) {
                     parse_color(target.accentText, target.hasCustomAccentText);
                 } else if (key == QStringLiteral("danger")) {
@@ -1576,14 +2514,18 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
         QColor const c(target.themeGlassTint);
         if (c.isValid())
             target.glassColor = c;
-    } else if (!target.hasCustomGlassColor) {
+    } else if (target.themeFileGlassColor.has_value()) {
+        target.glassColor = *target.themeFileGlassColor;
+    } else {
         target.glassColor = target.darkMode ? QColor(QStringLiteral("#1E1D22")) : QColor(QStringLiteral("#F3F2F5"));
     }
 
     // Glass opacity precedence: [theme] glass_opacity > theme.toml [colors] glass_opacity > default.
     if (target.themeGlassOpacity.has_value())
         target.glassOpacity = std::clamp(*target.themeGlassOpacity, 0.0, 1.0);
-    else if (!target.hasCustomGlassOpacity)
+    else if (target.themeFileGlassOpacity.has_value())
+        target.glassOpacity = std::clamp(*target.themeFileGlassOpacity, 0.0, 1.0);
+    else
         target.glassOpacity = target.darkMode ? 0.78 : 0.80;
 
     if (!target.hasCustomElevatedColor)
@@ -1596,8 +2538,8 @@ void RavelConfig::recomputeDerivedState(ConfigState& target) const
         QColor const c(target.themeAccent);
         if (c.isValid())
             target.accent = c;
-    } else if (target.hasCustomAccent) {
-        // Keep theme.toml [colors] accent.
+    } else if (target.themeFileAccent.has_value()) {
+        target.accent = *target.themeFileAccent;
     } else {
         target.accent = m_resolvedOsAccent;
     }

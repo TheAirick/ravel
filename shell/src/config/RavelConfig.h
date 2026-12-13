@@ -1,35 +1,42 @@
 #pragma once
 
+#include "config/ConfigTomlEditor.h"
+
+#include <QByteArray>
 #include <QColor>
 #include <QFileSystemWatcher>
+#include <QMap>
 #include <QObject>
 #include <QQmlEngine>
 #include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QVariantMap>
 
+#include <functional>
 #include <optional>
 
 namespace Ravel {
 
 // Tier-1 declarative configuration and theme singleton (~/.config/ravel/config.toml
-// and ~/.config/ravel/theme.toml) with safe defaults and live QFileSystemWatcher reload.
+// and ~/.config/ravel/theme.toml) with safe defaults, live QFileSystemWatcher reload,
+// and atomic comment-preserving persistence.
 class RavelConfig : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
 
-    Q_PROPERTY(QString chromeMode READ chromeMode NOTIFY configChanged)
+    Q_PROPERTY(QString chromeMode READ chromeMode WRITE setChromeMode NOTIFY configChanged)
     Q_PROPERTY(bool zeroChromeCommandBar READ zeroChromeCommandBar NOTIFY configChanged)
-    Q_PROPERTY(QString density READ density NOTIFY configChanged)
+    Q_PROPERTY(QString density READ density WRITE setDensity NOTIFY configChanged)
     Q_PROPERTY(QString themeMode READ themeMode WRITE setThemeMode NOTIFY configChanged)
-    Q_PROPERTY(QString themeAccent READ themeAccent NOTIFY configChanged)
-    Q_PROPERTY(QString themeGlassTint READ themeGlassTint NOTIFY configChanged)
+    Q_PROPERTY(QString themeAccent READ themeAccent WRITE setThemeAccent NOTIFY configChanged)
+    Q_PROPERTY(QString themeGlassTint READ themeGlassTint WRITE setThemeGlassTint NOTIFY configChanged)
     Q_PROPERTY(QString themeInclude READ themeInclude NOTIFY configChanged)
     Q_PROPERTY(bool darkMode READ darkMode NOTIFY darkModeChanged)
     Q_PROPERTY(QColor osAccent READ osAccent NOTIFY configChanged)
-    Q_PROPERTY(QString glassMode READ glassMode NOTIFY configChanged)
+    Q_PROPERTY(QString glassMode READ glassMode WRITE setGlassMode NOTIFY configChanged)
     Q_PROPERTY(bool glassAvailable READ glassAvailable NOTIFY configChanged)
     Q_PROPERTY(QColor glassColor READ glassColor NOTIFY configChanged)
     Q_PROPERTY(qreal glassOpacity READ glassOpacity NOTIFY configChanged)
@@ -43,10 +50,10 @@ class RavelConfig : public QObject {
 
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY sidebarWidthChanged)
     Q_PROPERTY(bool sidebarCollapsed READ sidebarCollapsed WRITE setSidebarCollapsed NOTIFY sidebarCollapsedChanged)
-    Q_PROPERTY(QString sidebarSide READ sidebarSide NOTIFY configChanged)
-    Q_PROPERTY(QString newTabPosition READ newTabPosition NOTIFY configChanged)
-    Q_PROPERTY(QString stackPopoverTrigger READ stackPopoverTrigger NOTIFY configChanged)
-    Q_PROPERTY(QString collapsedGroupShows READ collapsedGroupShows NOTIFY configChanged)
+    Q_PROPERTY(QString sidebarSide READ sidebarSide WRITE setSidebarSide NOTIFY configChanged)
+    Q_PROPERTY(QString newTabPosition READ newTabPosition WRITE setNewTabPosition NOTIFY configChanged)
+    Q_PROPERTY(QString stackPopoverTrigger READ stackPopoverTrigger WRITE setStackPopoverTrigger NOTIFY configChanged)
+    Q_PROPERTY(QString collapsedGroupShows READ collapsedGroupShows WRITE setCollapsedGroupShows NOTIFY configChanged)
     Q_PROPERTY(QString archiveAfter READ archiveAfter WRITE setArchiveAfter NOTIFY configChanged)
     Q_PROPERTY(QString closeButtonBehavior READ closeButtonBehavior WRITE setCloseButtonBehavior NOTIFY configChanged)
     Q_PROPERTY(bool showCloseOnActive READ showCloseOnActive WRITE setShowCloseOnActive NOTIFY configChanged)
@@ -54,11 +61,11 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString linkOpenPosition READ linkOpenPosition WRITE setLinkOpenPosition NOTIFY configChanged)
     Q_PROPERTY(bool inheritFolder READ inheritFolder WRITE setInheritFolder NOTIFY configChanged)
 
-    Q_PROPERTY(QString windowControls READ windowControls NOTIFY configChanged)
+    Q_PROPERTY(QString windowControls READ windowControls WRITE setWindowControls NOTIFY configChanged)
     Q_PROPERTY(QString effectiveWindowControls READ effectiveWindowControls NOTIFY configChanged)
-    Q_PROPERTY(int windowInset READ windowInset NOTIFY configChanged)
-    Q_PROPERTY(int windowRadius READ windowRadius NOTIFY configChanged)
-    Q_PROPERTY(QString motionMode READ motionMode NOTIFY configChanged)
+    Q_PROPERTY(int windowInset READ windowInset WRITE setWindowInset NOTIFY configChanged)
+    Q_PROPERTY(int windowRadius READ windowRadius WRITE setWindowRadius NOTIFY configChanged)
+    Q_PROPERTY(QString motionMode READ motionMode WRITE setMotionMode NOTIFY configChanged)
     Q_PROPERTY(bool mediaAutoPip READ mediaAutoPip WRITE setMediaAutoPip NOTIFY configChanged)
     Q_PROPERTY(bool mediaMiniPlayer READ mediaMiniPlayer WRITE setMediaMiniPlayer NOTIFY configChanged)
     Q_PROPERTY(bool mediaMpris READ mediaMpris WRITE setMediaMpris NOTIFY configChanged)
@@ -72,6 +79,23 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString toggleSidebarKey READ toggleSidebarKey NOTIFY configChanged)
     Q_PROPERTY(QString workspacePrevKey READ workspacePrevKey NOTIFY configChanged)
     Q_PROPERTY(QString workspaceNextKey READ workspaceNextKey NOTIFY configChanged)
+
+    // Persistence & theme-file transparency properties (RAV-33)
+    Q_PROPERTY(QString configFilePath READ configFilePath NOTIFY persistenceStateChanged)
+    Q_PROPERTY(QString configFileDisplayPath READ configFileDisplayPath NOTIFY persistenceStateChanged)
+    Q_PROPERTY(QString saveState READ saveState NOTIFY persistenceStateChanged)
+    Q_PROPERTY(QString saveStateMessage READ saveStateMessage NOTIFY persistenceStateChanged)
+    Q_PROPERTY(bool readOnlyConfig READ readOnlyConfig NOTIFY persistenceStateChanged)
+    Q_PROPERTY(bool configEditable READ configEditable NOTIFY persistenceStateChanged)
+    Q_PROPERTY(QString lastConfigError READ lastConfigError NOTIFY persistenceStateChanged)
+    Q_PROPERTY(QString lastThemeError READ lastThemeError NOTIFY configChanged)
+    Q_PROPERTY(QString themeFilePath READ themeFilePath NOTIFY configChanged)
+    Q_PROPERTY(QVariantMap themeFileValues READ themeFileValues NOTIFY configChanged)
+    Q_PROPERTY(bool themeGlassOpacityExplicit READ themeGlassOpacityExplicit NOTIFY configChanged)
+    Q_PROPERTY(bool themeGlassTintExplicit READ themeGlassTintExplicit NOTIFY configChanged)
+    Q_PROPERTY(bool themeAccentExplicit READ themeAccentExplicit NOTIFY configChanged)
+    Q_PROPERTY(bool themeModeExplicit READ themeModeExplicit NOTIFY configChanged)
+    Q_PROPERTY(bool glassRestartRequired READ glassRestartRequired NOTIFY configChanged)
 
 public:
     explicit RavelConfig(bool autoLoadFromDisk = true, QObject* parent = nullptr);
@@ -90,8 +114,14 @@ public:
     // Returns false and falls back to safe defaults if configToml fails validation.
     bool loadFromTomlStrings(QString const& configToml, QString const& themeToml = QString());
 
+    // Persistence controls (defaults to false so unit/verify/smoke runs never touch live user config).
+    void setPersistenceEnabled(bool enabled);
+    bool persistenceEnabled() const { return m_persistenceEnabled; }
+    void setStartupAlphaBuffer(bool enabled);
+
     bool lastConfigValid() const { return m_lastConfigValid; }
     QString lastConfigError() const { return m_lastConfigError; }
+    QString lastThemeError() const { return m_lastThemeError; }
     QStringList watchedDirectoriesForTesting() const { return m_watcher.directories(); }
     QStringList watchedFilesForTesting() const { return m_watcher.files(); }
 
@@ -104,17 +134,23 @@ public:
     void setOsThemeState(std::optional<bool> osDarkMode, QColor const& osAccent);
 
     QString chromeMode() const { return m_state.chromeMode; }
+    Q_INVOKABLE void setChromeMode(QString const& mode);
     bool zeroChromeCommandBar() const { return m_state.zeroChromeCommandBar; }
     QString density() const { return m_state.density; }
+    Q_INVOKABLE void setDensity(QString const& density);
     QString themeMode() const { return m_state.themeMode; }
     Q_INVOKABLE void setThemeMode(QString const& mode);
     Q_INVOKABLE void cycleThemeMode();
     QString themeAccent() const { return m_state.themeAccent; }
+    Q_INVOKABLE void setThemeAccent(QString const& accent);
     QString themeGlassTint() const { return m_state.themeGlassTint; }
+    Q_INVOKABLE void setThemeGlassTint(QString const& tint);
+    Q_INVOKABLE void setThemeGlassOpacity(qreal opacity);
     QString themeInclude() const { return m_state.themeInclude; }
     bool darkMode() const { return m_state.darkMode; }
     QColor osAccent() const { return m_resolvedOsAccent; }
     QString glassMode() const { return m_state.glassMode; }
+    Q_INVOKABLE void setGlassMode(QString const& mode);
     bool glassAvailable() const { return m_state.glassAvailable; }
     QColor glassColor() const { return m_state.glassColor; }
     qreal glassOpacity() const { return m_state.glassOpacity; }
@@ -133,48 +169,79 @@ public:
     void setSidebarCollapsed(bool collapsed);
 
     QString sidebarSide() const { return m_state.sidebarSide; }
+    Q_INVOKABLE void setSidebarSide(QString const& side);
     QString newTabPosition() const { return m_state.newTabPosition; }
+    Q_INVOKABLE void setNewTabPosition(QString const& position);
     QString stackPopoverTrigger() const { return m_state.stackPopoverTrigger; }
+    Q_INVOKABLE void setStackPopoverTrigger(QString const& trigger);
     QString collapsedGroupShows() const { return m_state.collapsedGroupShows; }
+    Q_INVOKABLE void setCollapsedGroupShows(QString const& mode);
     QString archiveAfter() const { return m_state.archiveAfter; }
-    void setArchiveAfter(QString const& value);
+    Q_INVOKABLE void setArchiveAfter(QString const& value);
     QString closeButtonBehavior() const { return m_state.closeButtonBehavior; }
-    void setCloseButtonBehavior(QString const& value);
+    Q_INVOKABLE void setCloseButtonBehavior(QString const& value);
     bool showCloseOnActive() const { return m_state.showCloseOnActive; }
-    void setShowCloseOnActive(bool show);
+    Q_INVOKABLE void setShowCloseOnActive(bool show);
     QString essentialGlow() const { return m_state.essentialGlow; }
-    void setEssentialGlow(QString const& mode);
+    Q_INVOKABLE void setEssentialGlow(QString const& mode);
     QString linkOpenPosition() const { return m_state.linkOpenPosition; }
-    void setLinkOpenPosition(QString const& position);
+    Q_INVOKABLE void setLinkOpenPosition(QString const& position);
     bool inheritFolder() const { return m_state.inheritFolder; }
-    void setInheritFolder(bool inherit);
+    Q_INVOKABLE void setInheritFolder(bool inherit);
 
     QString windowControls() const { return m_state.windowControls; }
+    Q_INVOKABLE void setWindowControls(QString const& controls);
     QString effectiveWindowControls() const { return m_state.effectiveWindowControls; }
     int windowInset() const { return m_state.windowInset; }
+    Q_INVOKABLE void setWindowInset(int inset);
     int windowRadius() const { return m_state.windowRadius; }
+    Q_INVOKABLE void setWindowRadius(int radius);
     QString motionMode() const { return m_state.motionMode; }
+    Q_INVOKABLE void setMotionMode(QString const& mode);
     bool mediaAutoPip() const { return m_state.mediaAutoPip; }
-    void setMediaAutoPip(bool enabled);
+    Q_INVOKABLE void setMediaAutoPip(bool enabled);
     bool mediaMiniPlayer() const { return m_state.mediaMiniPlayer; }
-    void setMediaMiniPlayer(bool enabled);
+    Q_INVOKABLE void setMediaMiniPlayer(bool enabled);
     bool mediaMpris() const { return m_state.mediaMpris; }
-    void setMediaMpris(bool enabled);
+    Q_INVOKABLE void setMediaMpris(bool enabled);
     bool peekEnabled() const { return m_state.peekEnabled; }
-    void setPeekEnabled(bool enabled);
+    Q_INVOKABLE void setPeekEnabled(bool enabled);
     bool peekOpenExternalLinks() const { return m_state.peekOpenExternalLinks; }
-    void setPeekOpenExternalLinks(bool enabled);
+    Q_INVOKABLE void setPeekOpenExternalLinks(bool enabled);
 
     QString fallbackBrowser() const { return m_state.fallbackBrowser; }
-    void setFallbackBrowser(QString const& browser);
+    Q_INVOKABLE void setFallbackBrowser(QString const& browser);
     QStringList fallbackDomains() const { return m_state.fallbackDomains; }
     bool fallbackAutoRedirect() const { return m_state.fallbackAutoRedirect; }
-    void setFallbackAutoRedirect(bool enabled);
+    Q_INVOKABLE void setFallbackAutoRedirect(bool enabled);
     Q_INVOKABLE bool setFallbackDomainEnabled(QString const& domain, bool enabled);
+    Q_INVOKABLE bool removeFallbackDomain(QString const& exactPattern);
+    Q_INVOKABLE QString normalizeFallbackDomain(QString const& raw) const;
 
     QString toggleSidebarKey() const { return m_state.toggleSidebarKey; }
     QString workspacePrevKey() const { return m_state.workspacePrevKey; }
     QString workspaceNextKey() const { return m_state.workspaceNextKey; }
+
+    QString configFilePath() const { return m_configPath; }
+    QString configFileDisplayPath() const;
+    QString saveState() const { return m_saveState; }
+    QString saveStateMessage() const { return m_saveStateMessage; }
+    bool readOnlyConfig() const { return m_readOnlyConfig; }
+    bool configEditable() const { return m_lastConfigFileValid; }
+    QString themeFilePath() const;
+    QVariantMap themeFileValues() const;
+    bool themeGlassOpacityExplicit() const { return m_state.themeGlassOpacity.has_value(); }
+    bool themeGlassTintExplicit() const { return !m_state.themeGlassTint.isEmpty(); }
+    bool themeAccentExplicit() const { return m_state.themeAccentExplicitInConfig; }
+    bool themeModeExplicit() const { return m_state.themeModeExplicitInConfig; }
+    bool glassRestartRequired() const { return !m_startupAlphaBuffer && m_state.glassMode != QStringLiteral("off"); }
+
+    Q_INVOKABLE void resetKey(QString const& section, QString const& key);
+    Q_INVOKABLE void resetCategory(QString const& category);
+    Q_INVOKABLE void flushPendingWrites();
+    Q_INVOKABLE bool openConfigFile();
+    Q_INVOKABLE bool openThemeFile();
+    Q_INVOKABLE QString pendingTomlSnippet() const;
 
     Q_INVOKABLE void reload();
     Q_INVOKABLE int defaultSidebarWidthForDensity() const;
@@ -185,6 +252,8 @@ signals:
     void sidebarWidthChanged();
     void sidebarCollapsedChanged();
     void configReloadWarning(QString const& message);
+    void persistenceStateChanged();
+    void configSaved();
 
 private:
     struct ConfigState {
@@ -197,6 +266,7 @@ private:
         bool themeAccentExplicitInConfig { false };
         std::optional<double> themeGlassOpacity;
         QString themeGlassTint;
+        bool themeGlassTintExplicitInConfig { false };
         QString themeFontFamily;
         QString themeInclude;
 
@@ -218,6 +288,9 @@ private:
         // Track explicit theme.toml / [theme] overrides so mode switching applies proper light/dark defaults first.
         bool hasThemeFileMode { false };
         QString themeFileMode;
+        std::optional<QColor> themeFileGlassColor;
+        std::optional<double> themeFileGlassOpacity;
+        std::optional<QColor> themeFileAccent;
         bool hasCustomGlassColor { false };
         bool hasCustomGlassOpacity { false };
         bool hasCustomElevatedColor { false };
@@ -231,6 +304,7 @@ private:
         int sidebarWidth { 308 };
         bool sidebarWidthExplicit { false };
         bool sidebarCollapsed { false };
+        bool sidebarCollapsedExplicit { false };
         QString sidebarSide { QStringLiteral("left") };
         QString newTabPosition { QStringLiteral("bottom") };
         QString stackPopoverTrigger { QStringLiteral("click") };
@@ -262,6 +336,22 @@ private:
         QString workspaceNextKey { QStringLiteral("Ctrl+Alt+Right") };
     };
 
+    enum class TargetProbeStatus {
+        WritableExisting,
+        WritableCreate,
+        ReadOnlySymlink,
+        ReadOnlyFile,
+        BlockedNotRegular,
+        BlockedTooLarge,
+        BlockedNoPath,
+    };
+
+    struct TargetProbeResult {
+        TargetProbeStatus status { TargetProbeStatus::BlockedNoPath };
+        QString targetPath;
+        QString message;
+    };
+
     static int defaultSidebarWidthForDensityValue(QString const& density);
     static bool applyConfigToml(ConfigState& target, QString const& content, QString& errorOut);
     static bool applyThemeToml(
@@ -272,19 +362,47 @@ private:
         QSet<QString>& visitedCanonicalPaths,
         QStringList& collectedIncludePaths,
         QString& errorOut);
+    static bool resetKeyInState(ConfigState& state, QString const& section, QString const& key);
+
     void recomputeDerivedState(ConfigState& target) const;
-    void reloadInternal(bool preservePreviousOnError);
+    void reloadInternal(bool preservePreviousOnError, bool allowDigestShortCircuit);
     void updateFileWatchers();
+
+    void commitSetting(
+        QString const& section,
+        QString const& key,
+        ConfigTomlValue const& value,
+        std::function<void(ConfigState&)> const& mutate);
+    void setSaveState(QString const& state, QString const& message, bool readOnly);
+    void refreshPersistenceStateFromDisk();
+    TargetProbeResult probeWriteTarget() const;
+    QMap<QString, QByteArray> computeCurrentFileDigests(bool* allReadableOut = nullptr) const;
 
     QString m_configPath;
     QString m_themePath;
+    QString m_resolvedThemeFilePath;
     QStringList m_includedThemePaths;
     bool m_watchFiles { false };
     bool m_hasLoadedSuccessfullyOnce { false };
     QFileSystemWatcher m_watcher;
     QTimer m_reloadDebounceTimer;
     bool m_lastConfigValid { true };
+    bool m_lastConfigFileValid { true };
     QString m_lastConfigError;
+    QString m_lastThemeError;
+
+    // Persistence state
+    bool m_persistenceEnabled { false };
+    bool m_startupAlphaBuffer { true };
+    bool m_readOnlyConfig { false };
+    QString m_saveState { QStringLiteral("session-only") };
+    QString m_saveStateMessage { QStringLiteral("Saving is off for this session.") };
+    ConfigEditMap m_pendingEdits;
+    ConfigEditMap m_sessionOverrides;
+    QMap<QString, QByteArray> m_appliedDigests;
+    QTimer m_saveTimer;
+    QTimer m_saveMaxWaitTimer;
+    QTimer m_savedResetTimer;
 
     bool m_hasCapabilityOverride { false };
     bool m_compositorBlurSupported { false };

@@ -302,12 +302,17 @@ qt_add_qml_module(ravel-shell
     SOURCES
         src/config/ChromeResolver.h
         src/config/ChromeResolver.cpp
+        src/config/ConfigTomlEditor.h
+        src/config/ConfigTomlEditor.cpp
         src/config/FallbackLauncher.h
         src/config/FallbackLauncher.cpp
         src/config/RavelConfig.h
         src/config/RavelConfig.cpp
+        src/config/SafeFileRead.h
+        src/config/SafeFileRead.cpp
         src/config/SystemThemeBridge.h
         src/config/SystemThemeBridge.cpp
+        src/config/TomlLite.h
         src/engine/RavelWebViewItem.h
         src/engine/RavelWebViewItem.cpp
         src/engine/WindowPointerTracker.h
@@ -469,12 +474,17 @@ add_executable(ravel-presentation-tests
     tests/test_wayland_presentation.cpp
     src/config/ChromeResolver.h
     src/config/ChromeResolver.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
     src/config/SystemThemeBridge.h
     src/config/SystemThemeBridge.cpp
+    src/config/TomlLite.h
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -602,12 +612,17 @@ add_executable(ravel-tabmodel-tests
     tests/test_tab_model.cpp
     src/config/ChromeResolver.h
     src/config/ChromeResolver.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
     src/config/SystemThemeBridge.h
     src/config/SystemThemeBridge.cpp
+    src/config/TomlLite.h
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
@@ -718,3 +733,60 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-tabmodel-tests COMMAND ravel-tabmodel-tests)
+
+add_executable(ravel-config-writer-tests
+    tests/test_config_writer.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+)
+
+set_target_properties(ravel-config-writer-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-config-writer-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+)
+
+target_compile_definitions(ravel-config-writer-tests PRIVATE
+    "RAVEL_REPO_ROOT_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/..\""
+)
+
+target_compile_options(ravel-config-writer-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-config-writer-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-config-writer-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-config-writer-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-config-writer-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-config-writer-tests COMMAND ravel-config-writer-tests)

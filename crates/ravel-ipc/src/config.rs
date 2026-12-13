@@ -468,6 +468,15 @@ impl Default for PeekConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FallbackConfig {
+    /// Target browser launcher. Accepted forms (resolved in order by the shell):
+    /// 1. `"auto"` (or empty -> treated as `"auto"`): follows the desktop's default `https`
+    ///    handler when discovered and auto-eligible, else the priority list (never Ravel or Ladybird).
+    /// 2. Desktop entry ID ending in `.desktop` with no `/` (e.g. `"ardia-nightly.desktop"`,
+    ///    `"app.zen_browser.zen.desktop"`).
+    /// 3. Absolute/relative executable path (e.g. `"/run/current-system/sw/bin/helium"`).
+    /// 4. Multi-token command line (e.g. `"flatpak run org.mozilla.firefox"`), split with
+    ///    argv semantics (shells rejected; `%u` substituted or URL appended).
+    /// 5. Bare executable name resolved on `$PATH` (e.g. `"firefox"`).
     pub browser: String,
     pub domains: Vec<String>,
     pub auto_redirect: bool,
@@ -1052,5 +1061,55 @@ mod tests {
             RavelConfig::from_toml_str(toml_str)
                 .expect_err(&format!("must reject {label} strictly"));
         }
+    }
+
+    #[test]
+    fn settings_written_golden_fixture_parses_with_full_parity() {
+        let fixture_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/settings_written.toml");
+        let raw = fs::read_to_string(&fixture_path)
+            .expect("settings_written.toml golden fixture must exist");
+        let cfg = RavelConfig::from_toml_str(&raw)
+            .expect("settings_written.toml must parse cleanly in Rust");
+
+        assert_eq!(cfg.chrome.mode, ChromeMode::None);
+        assert_eq!(cfg.sidebar.density, SidebarDensity::Compact);
+        assert_eq!(cfg.sidebar.new_tab_position, NewTabPosition::Top);
+        assert_eq!(cfg.sidebar.side, SidebarPosition::Right);
+        assert_eq!(
+            cfg.sidebar.stack_popover_trigger,
+            StackPopoverTrigger::Hover
+        );
+        assert_eq!(cfg.window.controls, WindowControlsMode::Left);
+        assert_eq!(cfg.window.glass, GlassMode::On);
+        assert_eq!(cfg.window.inset, 8);
+        assert_eq!(cfg.window.radius, 14);
+        assert_eq!(cfg.theme.accent, "#BB9AF7");
+        assert_eq!(cfg.theme.glass_opacity, Some(0.72));
+        assert_eq!(cfg.theme.glass_tint, "#161B26");
+        assert_eq!(cfg.theme.mode, ThemeMode::Light);
+        assert_eq!(cfg.tabs.archive_after, "24h");
+        assert_eq!(cfg.tabs.close_button_behavior, CloseButtonBehavior::Close);
+        assert_eq!(
+            cfg.tabs.collapsed_group_shows,
+            CollapsedGroupShows::ActiveAndLoaded
+        );
+        assert_eq!(cfg.tabs.essential_glow, EssentialGlowMode::Workspace);
+        assert!(!cfg.tabs.inherit_folder);
+        assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::Top);
+        assert!(cfg.tabs.show_close_on_active);
+        assert_eq!(cfg.motion.mode, MotionMode::Reduced);
+        assert!(!cfg.media.auto_pip);
+        assert!(!cfg.media.mini_player);
+        assert!(!cfg.media.mpris);
+        assert!(!cfg.peek.enabled);
+        assert!(!cfg.peek.open_external_links_in_peek);
+        assert!(!cfg.fallback.auto_redirect);
+        assert_eq!(cfg.fallback.browser, "ardia-nightly.desktop");
+        assert_eq!(
+            cfg.fallback.domains,
+            vec!["netflix.com".to_owned(), "*.spotify.com".to_owned()]
+        );
+        assert!(!cfg.automation.enabled);
     }
 }

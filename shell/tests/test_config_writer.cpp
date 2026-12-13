@@ -1,0 +1,683 @@
+#include "config/ConfigTomlEditor.h"
+#include "config/RavelConfig.h"
+#include "config/SafeFileRead.h"
+#include "config/TomlLite.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QEventLoop>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
+#include <QTimer>
+
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <sys/stat.h>
+#include <unistd.h>
+
+using Ravel::ConfigEditMap;
+using Ravel::ConfigTomlEditor;
+using Ravel::ConfigTomlValue;
+using Ravel::RavelConfig;
+
+namespace {
+
+int g_failures = 0;
+
+void expect(bool cond, QString const& msg)
+{
+    if (!cond) {
+        std::cerr << "FAIL: " << msg.toStdString() << "\n";
+        ++g_failures;
+    }
+}
+
+bool writeTextFile(QString const& path, QByteArray const& bytes)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    return f.write(bytes) == bytes.size() && f.flush();
+}
+
+QByteArray readRawFile(QString const& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return f.readAll();
+}
+
+void pumpEvents(int ms)
+{
+    QEventLoop loop;
+    QTimer::singleShot(ms, &loop, &QEventLoop::quit);
+    loop.exec();
+}
+
+bool waitUntil(std::function<bool()> const& pred, int timeoutMs = 1500)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < timeoutMs) {
+        if (pred())
+            return true;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        ::usleep(10000);
+    }
+    return pred();
+}
+
+mode_t fileMode(QString const& path)
+{
+    struct stat st {};
+    if (::stat(QFile::encodeName(path).constData(), &st) != 0)
+        return 0;
+    return st.st_mode & 07777;
+}
+
+void testEditorSurgicalUpsertAndComments()
+{
+    QString const original = QStringLiteral(
+        "# Top comment\n"
+        "[theme]\n"
+        "  mode   =  \"dark\"  # user preference\n"
+        "accent = \"#7AA2F7\"\n"
+        "\n"
+        "# Tabs section header comment\n"
+        "[tabs]\n"
+        "archive_after = \"12h\"\n"
+        "\n"
+        "[automation]\n"
+        "enabled = false\n"
+        "\n"
+        "[workspaces]\n"
+        "default_workspace = \"Work\"\n"
+        "\n"
+        "[keys]\n"
+        "workspace_n = \"Alt+{n}\"\n"
+        "\n"
+        "[[custom_table]]\n"
+        "mode = \"untouched\"\n");
+
+    ConfigEditMap edits;
+    edits.insert({ QStringLiteral("theme"), QStringLiteral("mode") },
+        ConfigTomlValue::fromLiteral(QStringLiteral("\"light\"")));
+
+    QString const updated = ConfigTomlEditor::apply(original, edits);
+    QStringList const origLines = original.split(QLatin1Char('\n'));
+    QStringList const newLines = updated.split(QLatin1Char('\n'));
+    expect(origLines.size() == newLines.size(), QStringLiteral("upsert keeps exact line count"));
+    int diffs = 0;
+    for (qsizetype i = 0; i < origLines.size(); ++i) {
+        if (origLines.at(i) != newLines.at(i))
+            ++diffs;
+    }
+    expect(diffs == 1, QStringLiteral("upsert changes exactly 1 line"));
+    expect(newLines.at(2) == QStringLiteral("  mode   =  \"light\"  # user preference"),
+        QStringLiteral("upsert preserves indentation, '=' spacing, and trailing comment: got '%1'").arg(newLines.at(2)));
+    expect(updated.contains(QStringLiteral("[[custom_table]]\nmode = \"untouched\"\n")),
+        QStringLiteral("[[custom_table]] stays byte-identical"));
+    expect(updated.contains(QStringLiteral("[automation]\nenabled = false\n")),
+        QStringLiteral("[automation] stays byte-identical"));
+    expect(updated.contains(QStringLiteral("[workspaces]\ndefault_workspace = \"Work\"\n")),
+        QStringLiteral("[workspaces] stays byte-identical"));
+    expect(updated.contains(QStringLiteral("[keys]\nworkspace_n = \"Alt+{n}\"\n")),
+        QStringLiteral("[keys] workspace_n stays byte-identical"));
+
+    // Insert into existing [theme] lands after its last key, before the blank line + # Tabs section header comment.
+    ConfigEditMap insertEdits;
+    insertEdits.insert({ QStringLiteral("theme"), QStringLiteral("glass_opacity") },
+        ConfigTomlValue::fromLiteral(QStringLiteral("0.75")));
+    QString const inserted = ConfigTomlEditor::apply(updated, insertEdits);
+    expect(inserted.contains(QStringLiteral(
+               "accent = \"#7AA2F7\"\n"
+               "glass_opacity = 0.75\n"
+               "\n"
+               "# Tabs section header comment\n"
+               "[tabs]\n")),
+        QStringLiteral("insert into existing section lands before next section's leading comment block"));
+
+    // Remove deletes only the key extent and leaves the section header.
+    ConfigEditMap removeEdits;
+    removeEdits.insert({ QStringLiteral("theme"), QStringLiteral("glass_opacity") }, ConfigTomlValue::remove());
+    QString const removed = ConfigTomlEditor::apply(inserted, removeEdits);
+    expect(removed == updated, QStringLiteral("remove restores exact text before insert"));
+}
+
+void testEditorCanonicalOrderAndArraysAndCrlf()
+{
+    // Canonical section ordering when creating multiple sections.
+    ConfigEditMap edits;
+    edits.insert({ QStringLiteral("fallback"), QStringLiteral("auto_redirect") },
+        ConfigTomlValue::fromLiteral(QStringLiteral("false")));
+    edits.insert({ QStringLiteral("chrome"), QStringLiteral("mode") },
+        ConfigTomlValue::fromLiteral(QStringLiteral("\"none\"")));
+    edits.insert({ QStringLiteral("theme"), QStringLiteral("mode") },
+        ConfigTomlValue::fromLiteral(QStringLiteral("\"dark\"")));
+    edits.insert({ QStringLiteral("media"), QStringLiteral("mpris") },
+        ConfigTomlValue::fromLiteral(QStringLiteral("false")));
+
+    QString const res = ConfigTomlEditor::apply(QString(), edits);
+    qsizetype const idxChrome = res.indexOf(QStringLiteral("[chrome]"));
+    qsizetype const idxTheme = res.indexOf(QStringLiteral("[theme]"));
+    qsizetype const idxMedia = res.indexOf(QStringLiteral("[media]"));
+    qsizetype const idxFallback = res.indexOf(QStringLiteral("[fallback]"));
+    expect(idxChrome >= 0 && idxChrome < idxTheme && idxTheme < idxMedia && idxMedia < idxFallback,
+        QStringLiteral("missing sections appended in canonical order"));
+
+    // Multi-line domains stays multi-line on replacement.
+    QString const multiOrig = QStringLiteral(
+        "[fallback]\n"
+        "domains = [\n"
+        "    \"netflix.com\",\n"
+        "    \"*.spotify.com\",\n"
+        "]\n");
+    ConfigEditMap multiEdit;
+    multiEdit.insert({ QStringLiteral("fallback"), QStringLiteral("domains") },
+        ConfigTomlValue::fromStringArray({ QStringLiteral("netflix.com") }));
+    QString const multiUpdated = ConfigTomlEditor::apply(multiOrig, multiEdit);
+    expect(multiUpdated == QStringLiteral(
+               "[fallback]\n"
+               "domains = [\n"
+               "    \"netflix.com\",\n"
+               "]\n"),
+        QStringLiteral("multi-line array keeps multi-line style: got '%1'").arg(multiUpdated));
+
+    // Single-line array > 80 chars becomes multi-line.
+    QString const singleOrig = QStringLiteral("[fallback]\ndomains = [\"a.example.com\"]\n");
+    ConfigEditMap longArrayEdit;
+    longArrayEdit.insert({ QStringLiteral("fallback"), QStringLiteral("domains") },
+        ConfigTomlValue::fromStringArray({
+            QStringLiteral("streaming-one.example.com"),
+            QStringLiteral("streaming-two.example.com"),
+            QStringLiteral("streaming-three.example.com"),
+        }));
+    QString const longUpdated = ConfigTomlEditor::apply(singleOrig, longArrayEdit);
+    expect(longUpdated.contains(QStringLiteral("domains = [\n    \"streaming-one.example.com\",\n")),
+        QStringLiteral("single-line array over 80 chars turns multi-line"));
+
+    // CRLF files stay CRLF; missing final newline stays consistent.
+    QString const crlfOrig = QStringLiteral("[theme]\r\nmode = \"dark\"");
+    ConfigEditMap crlfEdit;
+    crlfEdit.insert({ QStringLiteral("theme"), QStringLiteral("mode") },
+        ConfigTomlValue::fromLiteral(QStringLiteral("\"light\"")));
+    QString const crlfOut = ConfigTomlEditor::apply(crlfOrig, crlfEdit);
+    expect(crlfOut == QStringLiteral("[theme]\r\nmode = \"light\""),
+        QStringLiteral("CRLF and missing final newline preserved"));
+}
+
+void testGoldenFixtureParity()
+{
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid for golden fixture"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("sub/config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("sub/theme.toml"));
+
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+
+    cfg.setChromeMode(QStringLiteral("none"));
+    cfg.setDensity(QStringLiteral("compact"));
+    cfg.setNewTabPosition(QStringLiteral("top"));
+    cfg.setSidebarSide(QStringLiteral("right"));
+    cfg.setStackPopoverTrigger(QStringLiteral("hover"));
+    cfg.setWindowControls(QStringLiteral("left"));
+    cfg.setGlassMode(QStringLiteral("on"));
+    cfg.setWindowInset(8);
+    cfg.setWindowRadius(14);
+    cfg.setThemeAccent(QStringLiteral("#BB9AF7"));
+    cfg.setThemeGlassOpacity(0.72);
+    cfg.setThemeGlassTint(QStringLiteral("#161B26"));
+    cfg.setThemeMode(QStringLiteral("light"));
+    cfg.setArchiveAfter(QStringLiteral("24h"));
+    cfg.setCloseButtonBehavior(QStringLiteral("close"));
+    cfg.setCollapsedGroupShows(QStringLiteral("active-and-loaded"));
+    cfg.setEssentialGlow(QStringLiteral("workspace"));
+    cfg.setInheritFolder(false);
+    cfg.setLinkOpenPosition(QStringLiteral("top"));
+    cfg.setShowCloseOnActive(true);
+    cfg.setMotionMode(QStringLiteral("reduced"));
+    cfg.setMediaAutoPip(false);
+    cfg.setMediaMiniPlayer(false);
+    cfg.setMediaMpris(false);
+    cfg.setPeekEnabled(false);
+    cfg.setPeekOpenExternalLinks(false);
+    cfg.setFallbackAutoRedirect(false);
+    cfg.setFallbackBrowser(QStringLiteral("ardia-nightly.desktop"));
+    cfg.setFallbackDomainEnabled(QStringLiteral("netflix.com"), true);
+    cfg.setFallbackDomainEnabled(QStringLiteral("*.spotify.com"), true);
+    cfg.flushPendingWrites();
+
+    QString const written = QString::fromUtf8(readRawFile(cfgPath));
+    QString const fixturePath = QStringLiteral(RAVEL_REPO_ROOT_DIR)
+        + QStringLiteral("/crates/ravel-ipc/tests/fixtures/settings_written.toml");
+    QString const fixture = QString::fromUtf8(readRawFile(fixturePath));
+    expect(!fixture.isEmpty(), QStringLiteral("golden fixture exists and is non-empty"));
+    expect(written == fixture,
+        QStringLiteral("writer output matches settings_written.toml byte-for-byte.\nGot:\n%1\nExpected:\n%2")
+            .arg(written, fixture));
+
+    // New directory gets 0700 and new file gets 0600.
+    expect(fileMode(tmp.filePath(QStringLiteral("sub"))) == 0700,
+        QStringLiteral("newly created config dir gets mode 0700 (got %1)")
+            .arg(fileMode(tmp.filePath(QStringLiteral("sub"))), 0, 8));
+    expect(fileMode(cfgPath) == 0600,
+        QStringLiteral("newly created config file gets mode 0600 (got %1)").arg(fileMode(cfgPath), 0, 8));
+
+    // Re-parse golden fixture cleanly with C++ parser.
+    RavelConfig parsed(false);
+    expect(parsed.loadFromTomlStrings(fixture), QStringLiteral("C++ parses settings_written.toml cleanly"));
+    expect(parsed.chromeMode() == QStringLiteral("none"), QStringLiteral("golden chromeMode"));
+    expect(parsed.density() == QStringLiteral("compact"), QStringLiteral("golden density"));
+    expect(parsed.themeMode() == QStringLiteral("light"), QStringLiteral("golden themeMode"));
+    expect(parsed.fallbackBrowser() == QStringLiteral("ardia-nightly.desktop"), QStringLiteral("golden fallbackBrowser"));
+}
+
+void testEscapingAndTableDrivenSetters()
+{
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+
+    // Escaping: browser command with quotes and backslashes round-trips; control chars rejected.
+    QString const complexCmd = QStringLiteral("my-browser --arg=\"a\\b\"");
+    cfg.setFallbackBrowser(complexCmd);
+    cfg.flushPendingWrites();
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    expect(reloaded.lastConfigValid(), QStringLiteral("escaped browser command parses cleanly"));
+    expect(reloaded.fallbackBrowser() == complexCmd, QStringLiteral("escaped browser command round-trips"));
+
+    cfg.setFallbackBrowser(QStringLiteral("bad\ncmd"));
+    expect(cfg.fallbackBrowser() == complexCmd, QStringLiteral("control chars rejected by setFallbackBrowser"));
+
+    struct SetterCase {
+        QString name;
+        std::function<void(RavelConfig&)> invalidCall;
+        std::function<void(RavelConfig&)> validCall;
+        QString expectedSection;
+        QString expectedLine;
+    };
+
+    QVector<SetterCase> const cases = {
+        { QStringLiteral("chrome.mode"),
+            [](RavelConfig& c) { c.setChromeMode(QStringLiteral("bogus")); },
+            [](RavelConfig& c) { c.setChromeMode(QStringLiteral("none")); },
+            QStringLiteral("[chrome]"), QStringLiteral("mode = \"none\"") },
+        { QStringLiteral("sidebar.density"),
+            [](RavelConfig& c) { c.setDensity(QStringLiteral("huge")); },
+            [](RavelConfig& c) { c.setDensity(QStringLiteral("comfortable")); },
+            QStringLiteral("[sidebar]"), QStringLiteral("density = \"comfortable\"") },
+        { QStringLiteral("sidebar.side"),
+            [](RavelConfig& c) { c.setSidebarSide(QStringLiteral("top")); },
+            [](RavelConfig& c) { c.setSidebarSide(QStringLiteral("right")); },
+            QStringLiteral("[sidebar]"), QStringLiteral("side = \"right\"") },
+        { QStringLiteral("sidebar.new_tab_position"),
+            [](RavelConfig& c) { c.setNewTabPosition(QStringLiteral("middle")); },
+            [](RavelConfig& c) { c.setNewTabPosition(QStringLiteral("top")); },
+            QStringLiteral("[sidebar]"), QStringLiteral("new_tab_position = \"top\"") },
+        { QStringLiteral("sidebar.stack_popover_trigger"),
+            [](RavelConfig& c) { c.setStackPopoverTrigger(QStringLiteral("drag")); },
+            [](RavelConfig& c) { c.setStackPopoverTrigger(QStringLiteral("hover")); },
+            QStringLiteral("[sidebar]"), QStringLiteral("stack_popover_trigger = \"hover\"") },
+        { QStringLiteral("window.glass"),
+            [](RavelConfig& c) { c.setGlassMode(QStringLiteral("blur")); },
+            [](RavelConfig& c) { c.setGlassMode(QStringLiteral("off")); },
+            QStringLiteral("[window]"), QStringLiteral("glass = \"off\"") },
+        { QStringLiteral("window.controls"),
+            [](RavelConfig& c) { c.setWindowControls(QStringLiteral("both")); },
+            [](RavelConfig& c) { c.setWindowControls(QStringLiteral("right")); },
+            QStringLiteral("[window]"), QStringLiteral("controls = \"right\"") },
+        { QStringLiteral("window.inset"),
+            [](RavelConfig& c) { c.setWindowInset(99); },
+            [](RavelConfig& c) { c.setWindowInset(12); },
+            QStringLiteral("[window]"), QStringLiteral("inset = 12") },
+        { QStringLiteral("window.radius"),
+            [](RavelConfig& c) { c.setWindowRadius(-1); },
+            [](RavelConfig& c) { c.setWindowRadius(16); },
+            QStringLiteral("[window]"), QStringLiteral("radius = 16") },
+        { QStringLiteral("theme.mode"),
+            [](RavelConfig& c) { c.setThemeMode(QStringLiteral("sepia")); },
+            [](RavelConfig& c) { c.setThemeMode(QStringLiteral("dark")); },
+            QStringLiteral("[theme]"), QStringLiteral("mode = \"dark\"") },
+        { QStringLiteral("theme.accent"),
+            [](RavelConfig& c) { c.setThemeAccent(QStringLiteral("#fff")); },
+            [](RavelConfig& c) { c.setThemeAccent(QStringLiteral("#9ECE6A")); },
+            QStringLiteral("[theme]"), QStringLiteral("accent = \"#9ECE6A\"") },
+        { QStringLiteral("theme.glass_opacity"),
+            [](RavelConfig& c) { c.setThemeGlassOpacity(1.5); },
+            [](RavelConfig& c) { c.setThemeGlassOpacity(0.65); },
+            QStringLiteral("[theme]"), QStringLiteral("glass_opacity = 0.65") },
+        { QStringLiteral("theme.glass_tint"),
+            [](RavelConfig& c) { c.setThemeGlassTint(QStringLiteral("red")); },
+            [](RavelConfig& c) { c.setThemeGlassTint(QStringLiteral("#211A26")); },
+            QStringLiteral("[theme]"), QStringLiteral("glass_tint = \"#211A26\"") },
+        { QStringLiteral("tabs.essential_glow"),
+            [](RavelConfig& c) { c.setEssentialGlow(QStringLiteral("neon")); },
+            [](RavelConfig& c) { c.setEssentialGlow(QStringLiteral("os-theme")); },
+            QStringLiteral("[tabs]"), QStringLiteral("essential_glow = \"os-theme\"") },
+        { QStringLiteral("tabs.close_button_behavior"),
+            [](RavelConfig& c) { c.setCloseButtonBehavior(QStringLiteral("hide")); },
+            [](RavelConfig& c) { c.setCloseButtonBehavior(QStringLiteral("close")); },
+            QStringLiteral("[tabs]"), QStringLiteral("close_button_behavior = \"close\"") },
+        { QStringLiteral("tabs.show_close_on_active"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setShowCloseOnActive(true); },
+            QStringLiteral("[tabs]"), QStringLiteral("show_close_on_active = true") },
+        { QStringLiteral("tabs.link_open_position"),
+            [](RavelConfig& c) { c.setLinkOpenPosition(QStringLiteral("next")); },
+            [](RavelConfig& c) { c.setLinkOpenPosition(QStringLiteral("bottom")); },
+            QStringLiteral("[tabs]"), QStringLiteral("link_open_position = \"bottom\"") },
+        { QStringLiteral("tabs.inherit_folder"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setInheritFolder(false); },
+            QStringLiteral("[tabs]"), QStringLiteral("inherit_folder = false") },
+        { QStringLiteral("tabs.archive_after"),
+            [](RavelConfig& c) { c.setArchiveAfter(QStringLiteral("2h")); },
+            [](RavelConfig& c) { c.setArchiveAfter(QStringLiteral("7d")); },
+            QStringLiteral("[tabs]"), QStringLiteral("archive_after = \"7d\"") },
+        { QStringLiteral("tabs.collapsed_group_shows"),
+            [](RavelConfig& c) { c.setCollapsedGroupShows(QStringLiteral("all")); },
+            [](RavelConfig& c) { c.setCollapsedGroupShows(QStringLiteral("none")); },
+            QStringLiteral("[tabs]"), QStringLiteral("collapsed_group_shows = \"none\"") },
+        { QStringLiteral("motion.mode"),
+            [](RavelConfig& c) { c.setMotionMode(QStringLiteral("fast")); },
+            [](RavelConfig& c) { c.setMotionMode(QStringLiteral("reduced")); },
+            QStringLiteral("[motion]"), QStringLiteral("mode = \"reduced\"") },
+        { QStringLiteral("media.auto_pip"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setMediaAutoPip(false); },
+            QStringLiteral("[media]"), QStringLiteral("auto_pip = false") },
+        { QStringLiteral("media.mini_player"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setMediaMiniPlayer(false); },
+            QStringLiteral("[media]"), QStringLiteral("mini_player = false") },
+        { QStringLiteral("media.mpris"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setMediaMpris(false); },
+            QStringLiteral("[media]"), QStringLiteral("mpris = false") },
+        { QStringLiteral("peek.enabled"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setPeekEnabled(false); },
+            QStringLiteral("[peek]"), QStringLiteral("enabled = false") },
+        { QStringLiteral("peek.open_external_links_in_peek"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setPeekOpenExternalLinks(false); },
+            QStringLiteral("[peek]"), QStringLiteral("open_external_links_in_peek = false") },
+        { QStringLiteral("fallback.browser"),
+            [](RavelConfig& c) { c.setFallbackBrowser(QStringLiteral("   ")); },
+            [](RavelConfig& c) { c.setFallbackBrowser(QStringLiteral("helium")); },
+            QStringLiteral("[fallback]"), QStringLiteral("browser = \"helium\"") },
+        { QStringLiteral("fallback.auto_redirect"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setFallbackAutoRedirect(false); },
+            QStringLiteral("[fallback]"), QStringLiteral("auto_redirect = false") },
+    };
+
+    for (auto const& tc : cases) {
+        QTemporaryDir caseDir;
+        QString const p = caseDir.filePath(QStringLiteral("config.toml"));
+        RavelConfig c(false);
+        c.loadFromPaths(p, caseDir.filePath(QStringLiteral("theme.toml")), false);
+        c.setPersistenceEnabled(true);
+
+        tc.invalidCall(c);
+        c.flushPendingWrites();
+        expect(!QFileInfo::exists(p), QStringLiteral("%1: invalid call must not write file").arg(tc.name));
+
+        tc.validCall(c);
+        c.flushPendingWrites();
+        QString const text = QString::fromUtf8(readRawFile(p));
+        expect(text.contains(tc.expectedSection) && text.contains(tc.expectedLine),
+            QStringLiteral("%1: expected '%2' / '%3' in:\n%4").arg(tc.name, tc.expectedSection, tc.expectedLine, text));
+
+        RavelConfig verify(false);
+        expect(verify.loadFromTomlStrings(text), QStringLiteral("%1: written TOML parses cleanly").arg(tc.name));
+    }
+
+    // removeFallbackDomain exact-match test.
+    QTemporaryDir domDir;
+    QString const domPath = domDir.filePath(QStringLiteral("config.toml"));
+    RavelConfig dc(false);
+    dc.loadFromPaths(domPath, domDir.filePath(QStringLiteral("theme.toml")), false);
+    dc.setPersistenceEnabled(true);
+    expect(dc.setFallbackDomainEnabled(QStringLiteral("netflix.com"), true), QStringLiteral("add netflix.com"));
+    expect(dc.setFallbackDomainEnabled(QStringLiteral("*.netflix.com"), true), QStringLiteral("add *.netflix.com"));
+    expect(dc.removeFallbackDomain(QStringLiteral("netflix.com")), QStringLiteral("remove exact netflix.com"));
+    expect(dc.fallbackDomains() == QStringList { QStringLiteral("*.netflix.com") },
+        QStringLiteral("removeFallbackDomain only removes exact pattern, leaving wildcard"));
+    dc.flushPendingWrites();
+    expect(QString::fromUtf8(readRawFile(domPath)).contains(QStringLiteral("domains = [\"*.netflix.com\"]")),
+        QStringLiteral("removeFallbackDomain persists updated array"));
+}
+
+void testAtomicPermissionsSymlinksFifoAndOversize()
+{
+    QTemporaryDir tmp;
+
+    // 1. Existing 0644 file stays 0644.
+    QString const p644 = tmp.filePath(QStringLiteral("c644.toml"));
+    expect(writeTextFile(p644, "[theme]\nmode = \"dark\"\n"), QStringLiteral("seed 0644 file"));
+    ::chmod(QFile::encodeName(p644).constData(), 0644);
+    RavelConfig c1(false);
+    c1.loadFromPaths(p644, tmp.filePath(QStringLiteral("t.toml")), false);
+    c1.setPersistenceEnabled(true);
+    c1.setThemeMode(QStringLiteral("light"));
+    c1.flushPendingWrites();
+    expect(fileMode(p644) == 0644, QStringLiteral("existing 0644 file preserves 0644 mode"));
+
+    // 2. Symlink to writable target updates target and preserves symlink.
+    QString const targetW = tmp.filePath(QStringLiteral("dotfile.toml"));
+    QString const linkW = tmp.filePath(QStringLiteral("link_w.toml"));
+    expect(writeTextFile(targetW, "[theme]\nmode = \"dark\"\n"), QStringLiteral("seed writable dotfile"));
+    expect(QFile::link(targetW, linkW), QStringLiteral("create writable symlink"));
+    RavelConfig c2(false);
+    c2.loadFromPaths(linkW, tmp.filePath(QStringLiteral("t.toml")), false);
+    c2.setPersistenceEnabled(true);
+    c2.setThemeMode(QStringLiteral("light"));
+    c2.flushPendingWrites();
+    expect(QFileInfo(linkW).isSymLink(), QStringLiteral("writable symlink stays a symlink"));
+    expect(QString::fromUtf8(readRawFile(targetW)).contains(QStringLiteral("mode = \"light\"")),
+        QStringLiteral("writable symlink target updated"));
+
+    // 3. Symlink to read-only target -> session-only, nothing written.
+    QString const targetRo = tmp.filePath(QStringLiteral("nixstore.toml"));
+    QString const linkRo = tmp.filePath(QStringLiteral("link_ro.toml"));
+    expect(writeTextFile(targetRo, "[theme]\nmode = \"dark\"\n"), QStringLiteral("seed read-only target"));
+    ::chmod(QFile::encodeName(targetRo).constData(), 0444);
+    expect(QFile::link(targetRo, linkRo), QStringLiteral("create read-only symlink"));
+    RavelConfig c3(false);
+    c3.loadFromPaths(linkRo, tmp.filePath(QStringLiteral("t.toml")), false);
+    c3.setPersistenceEnabled(true);
+    expect(c3.saveState() == QStringLiteral("session-only") && c3.readOnlyConfig(),
+        QStringLiteral("read-only symlink starts in session-only mode"));
+    c3.setThemeMode(QStringLiteral("light"));
+    c3.flushPendingWrites();
+    expect(c3.saveState() == QStringLiteral("session-only"), QStringLiteral("read-only symlink stays session-only"));
+    expect(QString::fromUtf8(readRawFile(targetRo)) == QStringLiteral("[theme]\nmode = \"dark\"\n"),
+        QStringLiteral("read-only symlink target unchanged"));
+    expect(c3.pendingTomlSnippet().contains(QStringLiteral("mode = \"light\"")),
+        QStringLiteral("pendingTomlSnippet includes session-only changes"));
+    ::chmod(QFile::encodeName(targetRo).constData(), 0644); // allow cleanup
+
+    // 4. FIFO -> blocked, no hang.
+    QString const fifoPath = tmp.filePath(QStringLiteral("config.fifo"));
+    expect(::mkfifo(QFile::encodeName(fifoPath).constData(), 0600) == 0, QStringLiteral("mkfifo"));
+    RavelConfig c4(false);
+    c4.loadFromPaths(fifoPath, tmp.filePath(QStringLiteral("t.toml")), false);
+    c4.setPersistenceEnabled(true);
+    expect(c4.saveState() == QStringLiteral("blocked"), QStringLiteral("FIFO is blocked without hang"));
+    c4.setThemeMode(QStringLiteral("light"));
+    c4.flushPendingWrites();
+    expect(c4.saveState() == QStringLiteral("blocked"), QStringLiteral("FIFO write stays blocked"));
+
+    // 5. > 1 MiB file -> blocked.
+    QString const bigPath = tmp.filePath(QStringLiteral("big.toml"));
+    QByteArray bigData(1024 * 1024 + 64, '#');
+    expect(writeTextFile(bigPath, bigData), QStringLiteral("seed oversized file"));
+    RavelConfig c5(false);
+    c5.loadFromPaths(bigPath, tmp.filePath(QStringLiteral("t.toml")), false);
+    c5.setPersistenceEnabled(true);
+    expect(c5.saveState() == QStringLiteral("blocked"), QStringLiteral(">1 MiB file is blocked"));
+}
+
+void testSelfWriteIgnoredAndExternalEditAndInvalidRecovery()
+{
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    expect(writeTextFile(cfgPath, "[theme]\nmode = \"dark\"\n"), QStringLiteral("seed watched config"));
+
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, /*watchFiles=*/true);
+    cfg.setPersistenceEnabled(true);
+
+    // Self-write ignored via digest gate.
+    int changedCount = 0;
+    QObject::connect(&cfg, &RavelConfig::configChanged, [&changedCount]() { ++changedCount; });
+
+    cfg.setThemeMode(QStringLiteral("light"));
+    expect(changedCount == 1, QStringLiteral("setter emits configChanged once"));
+    cfg.flushPendingWrites();
+    pumpEvents(320); // well past 120ms watcher debounce
+    expect(changedCount == 1, QStringLiteral("self-write watcher firing does NOT re-emit configChanged (got %1)").arg(changedCount));
+    expect(cfg.watchedFilesForTesting().contains(cfgPath),
+        QStringLiteral("watcher re-armed after atomic rename"));
+
+    // External edit applied within 300ms.
+    expect(writeTextFile(cfgPath, "[theme]\nmode = \"dark\"\n[sidebar]\nside = \"right\"\n"),
+        QStringLiteral("external edit"));
+    expect(waitUntil([&]() { return cfg.sidebarSide() == QStringLiteral("right") && cfg.themeMode() == QStringLiteral("dark"); }, 600),
+        QStringLiteral("external edit updates properties promptly"));
+
+    // Pending edit + external edit -> both end up on disk.
+    cfg.setWindowInset(14); // pending (not yet flushed; 150ms timer running)
+    expect(writeTextFile(cfgPath, "[theme]\nmode = \"dark\"\n[sidebar]\nside = \"left\"\n"),
+        QStringLiteral("external edit while pending"));
+    expect(waitUntil([&]() {
+        QString const disk = QString::fromUtf8(readRawFile(cfgPath));
+        return disk.contains(QStringLiteral("side = \"left\"")) && disk.contains(QStringLiteral("inset = 14"));
+    }, 1000),
+        QStringLiteral("both pending edit and external edit end up on disk"));
+    expect(cfg.sidebarSide() == QStringLiteral("left") && cfg.windowInset() == 14,
+        QStringLiteral("in-memory state matches merged disk state"));
+
+    // Runtime sidebarWidth & sidebarCollapsed survive external reload when file doesn't set them.
+    cfg.setSidebarWidth(350);
+    cfg.setSidebarCollapsed(true);
+    expect(writeTextFile(cfgPath, "[theme]\nmode = \"light\"\n[sidebar]\nside = \"left\"\n"),
+        QStringLiteral("external edit without sidebar width/collapsed"));
+    expect(waitUntil([&]() { return cfg.themeMode() == QStringLiteral("light"); }, 600),
+        QStringLiteral("external edit reloaded"));
+    expect(cfg.sidebarWidth() == 350, QStringLiteral("runtime sidebarWidth survived external reload"));
+    expect(cfg.sidebarCollapsed() == true, QStringLiteral("runtime sidebarCollapsed survived external reload"));
+
+    // Invalid file -> configEditable == false, setter changes memory only, file unchanged;
+    // after file is fixed, pending edit is flushed.
+    QByteArray const badBytes = "[nope]\nfoo = 1\n";
+    expect(writeTextFile(cfgPath, badBytes), QStringLiteral("write invalid config"));
+    expect(waitUntil([&]() { return !cfg.configEditable(); }, 600),
+        QStringLiteral("invalid file flips configEditable to false"));
+    cfg.setWindowRadius(22);
+    expect(cfg.windowRadius() == 22, QStringLiteral("setter still updates memory when invalid"));
+    cfg.flushPendingWrites();
+    expect(readRawFile(cfgPath) == badBytes, QStringLiteral("invalid file bytes untouched by setter/flush"));
+
+    // Fix file -> pending radius=22 should flush onto fixed file!
+    expect(writeTextFile(cfgPath, "[theme]\nmode = \"dark\"\n"), QStringLiteral("fix invalid config"));
+    expect(waitUntil([&]() {
+        QString const disk = QString::fromUtf8(readRawFile(cfgPath));
+        return cfg.configEditable() && disk.contains(QStringLiteral("radius = 22"));
+    }, 1000),
+        QStringLiteral("after file fixed, pending edit flushes to disk"));
+}
+
+void testPersistenceDefaultOffAndThemeFilePrecedence()
+{
+    QTemporaryDir sentinel;
+    QString const sentinelConfig = sentinel.filePath(QStringLiteral("ravel/config.toml"));
+    RavelConfig defaultOff(false);
+    expect(!defaultOff.persistenceEnabled(), QStringLiteral("persistenceEnabled defaults to false"));
+    defaultOff.loadFromPaths(sentinelConfig, sentinel.filePath(QStringLiteral("ravel/theme.toml")), false);
+    defaultOff.setThemeMode(QStringLiteral("light"));
+    defaultOff.flushPendingWrites();
+    expect(!QFileInfo::exists(sentinelConfig), QStringLiteral("RavelConfig(false) never creates files while persistence is off"));
+    expect(defaultOff.saveState() == QStringLiteral("session-only"), QStringLiteral("disabled persistence reports session-only"));
+
+    // theme.toml precedence + resetKey + System accent caption data.
+    QTemporaryDir themeDir;
+    QString const cfgPath = themeDir.filePath(QStringLiteral("config.toml"));
+    QString const themePath = themeDir.filePath(QStringLiteral("theme.toml"));
+    expect(writeTextFile(themePath,
+               "[colors]\n"
+               "glass_opacity = 0.7\n"
+               "accent = \"#BB9AF7\"\n"
+               "glass = \"#161B26\"\n"),
+        QStringLiteral("seed theme.toml"));
+
+    RavelConfig tc(false);
+    tc.loadFromPaths(cfgPath, themePath, false);
+    tc.setPersistenceEnabled(true);
+
+    expect(std::abs(tc.glassOpacity() - 0.7) < 0.001, QStringLiteral("theme.toml glassOpacity == 0.7"));
+    expect(std::abs(tc.themeFileValues().value(QStringLiteral("glassOpacity")).toDouble() - 0.7) < 0.001,
+        QStringLiteral("themeFileValues.glassOpacity == 0.7"));
+    expect(!tc.themeGlassOpacityExplicit(), QStringLiteral("themeGlassOpacityExplicit is false initially"));
+    expect(tc.themeAccent() == QStringLiteral("system"), QStringLiteral("default themeAccent is system"));
+    expect(tc.accent().name().toUpper() == QStringLiteral("#BB9AF7"),
+        QStringLiteral("accent == themeFileValues.accent when themeAccent is system"));
+
+    tc.setThemeGlassOpacity(0.5);
+    expect(std::abs(tc.glassOpacity() - 0.5) < 0.001, QStringLiteral("explicit setThemeGlassOpacity(0.5) overrides theme.toml"));
+    expect(tc.themeGlassOpacityExplicit(), QStringLiteral("themeGlassOpacityExplicit becomes true"));
+    tc.flushPendingWrites();
+    expect(QString::fromUtf8(readRawFile(cfgPath)).contains(QStringLiteral("glass_opacity = 0.50")),
+        QStringLiteral("config.toml records glass_opacity = 0.50"));
+
+    tc.resetKey(QStringLiteral("theme"), QStringLiteral("glass_opacity"));
+    expect(std::abs(tc.glassOpacity() - 0.7) < 0.001, QStringLiteral("resetKey restores theme.toml 0.7"));
+    expect(!tc.themeGlassOpacityExplicit(), QStringLiteral("themeGlassOpacityExplicit returns to false after resetKey"));
+    tc.flushPendingWrites();
+    expect(!QString::fromUtf8(readRawFile(cfgPath)).contains(QStringLiteral("glass_opacity")),
+        QStringLiteral("resetKey removes glass_opacity from config.toml"));
+
+    // aboutToQuit flushes pending slider edit.
+    tc.setThemeGlassOpacity(0.88);
+    expect(tc.saveState() == QStringLiteral("pending"), QStringLiteral("slider change enters pending state"));
+    QObject::connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, &tc, &RavelConfig::flushPendingWrites);
+    QMetaObject::invokeMethod(QCoreApplication::instance(), "aboutToQuit", Qt::DirectConnection);
+    expect(QString::fromUtf8(readRawFile(cfgPath)).contains(QStringLiteral("glass_opacity = 0.88")),
+        QStringLiteral("aboutToQuit flushes pending slider value"));
+}
+
+}
+
+int main(int argc, char** argv)
+{
+    QCoreApplication app(argc, argv);
+    app.setApplicationName(QStringLiteral("ravel-config-writer-tests"));
+
+    testEditorSurgicalUpsertAndComments();
+    testEditorCanonicalOrderAndArraysAndCrlf();
+    testGoldenFixtureParity();
+    testEscapingAndTableDrivenSetters();
+    testAtomicPermissionsSymlinksFifoAndOversize();
+    testSelfWriteIgnoredAndExternalEditAndInvalidRecovery();
+    testPersistenceDefaultOffAndThemeFilePrecedence();
+
+    if (g_failures > 0) {
+        std::cerr << g_failures << " config writer test(s) failed\n";
+        return 1;
+    }
+    std::cout << "All ravel-config-writer-tests passed!\n";
+    return 0;
+}

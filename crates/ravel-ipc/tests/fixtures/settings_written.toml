@@ -1,0 +1,49 @@
+# Ravel settings. Ravel's Settings page (Ctrl+,) edits this file, and so can you.
+# Comments and order are kept.
+
+[chrome]
+mode = "none"
+
+[sidebar]
+density = "compact"
+new_tab_position = "top"
+side = "right"
+stack_popover_trigger = "hover"
+
+[window]
+controls = "left"
+glass = "on"
+inset = 8
+radius = 14
+
+[theme]
+accent = "#BB9AF7"
+glass_opacity = 0.72
+glass_tint = "#161B26"
+mode = "light"
+
+[tabs]
+archive_after = "24h"
+close_button_behavior = "close"
+collapsed_group_shows = "active-and-loaded"
+essential_glow = "workspace"
+inherit_folder = false
+link_open_position = "top"
+show_close_on_active = true
+
+[motion]
+mode = "reduced"
+
+[media]
+auto_pip = false
+mini_player = false
+mpris = false
+
+[peek]
+enabled = false
+open_external_links_in_peek = false
+
+[fallback]
+auto_redirect = false
+browser = "ardia-nightly.desktop"
+domains = ["netflix.com", "*.spotify.com"]
