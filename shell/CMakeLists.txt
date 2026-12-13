@@ -14,6 +14,7 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Qml Quick QuickControls2 ShaderTools)
 find_package(Qt6 QUIET COMPONENTS DBus WaylandClient)
+find_package(LayerShellQt QUIET)
 find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
 
@@ -21,9 +22,17 @@ set(RAVEL_HAS_WAYLAND_DMABUF FALSE)
 set(RAVEL_HAS_EGL_DMABUF FALSE)
 set(RAVEL_HAS_WAYLAND_CLIENT FALSE)
 set(RAVEL_HAS_EXT_BACKGROUND_EFFECT FALSE)
+set(RAVEL_HAS_LAYER_SHELL_QT FALSE)
 set(RAVEL_WAYLAND_PROTOCOL_SOURCES "")
 set(RAVEL_WAYLAND_LINK_LIBS "")
 set(RAVEL_EGL_LINK_LIBS "")
+
+if(LayerShellQt_FOUND)
+    set(RAVEL_HAS_LAYER_SHELL_QT TRUE)
+    message(STATUS "Ravel: zwlr_layer_shell_v1 Auto-PiP integration enabled (LayerShellQt)")
+else()
+    message(STATUS "Ravel: LayerShellQt not found (Auto-PiP will use xdg_toplevel fallback)")
+endif()
 
 if(PkgConfig_FOUND)
     pkg_check_modules(WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
@@ -278,6 +287,8 @@ qt_add_qml_module(ravel-shell
         src/media/MprisService.cpp
         src/media/PipGeometryStore.h
         src/media/PipGeometryStore.cpp
+        src/media/PipLayerBridge.h
+        src/media/PipLayerBridge.cpp
         src/model/EssentialsModel.h
         src/model/EssentialsModel.cpp
         src/model/PeekGeometryStore.h
@@ -388,6 +399,11 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
 endif()
 
+if(RAVEL_HAS_LAYER_SHELL_QT)
+    target_link_libraries(ravel-shell PRIVATE LayerShellQt::Interface)
+    target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_LAYER_SHELL_QT=1)
+endif()
+
 enable_testing()
 
 add_executable(ravel-url-tests
@@ -449,6 +465,8 @@ add_executable(ravel-presentation-tests
     src/media/MprisService.cpp
     src/media/PipGeometryStore.h
     src/media/PipGeometryStore.cpp
+    src/media/PipLayerBridge.h
+    src/media/PipLayerBridge.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
     src/model/PeekGeometryStore.h
@@ -524,6 +542,11 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
 endif()
 
+if(RAVEL_HAS_LAYER_SHELL_QT)
+    target_link_libraries(ravel-presentation-tests PRIVATE LayerShellQt::Interface)
+    target_compile_definitions(ravel-presentation-tests PRIVATE RAVEL_HAS_LAYER_SHELL_QT=1)
+endif()
+
 add_test(NAME ravel-presentation-tests COMMAND ravel-presentation-tests)
 
 add_executable(ravel-tabmodel-tests
@@ -564,6 +587,8 @@ add_executable(ravel-tabmodel-tests
     src/media/MprisService.cpp
     src/media/PipGeometryStore.h
     src/media/PipGeometryStore.cpp
+    src/media/PipLayerBridge.h
+    src/media/PipLayerBridge.cpp
     src/model/EssentialsModel.h
     src/model/EssentialsModel.cpp
     src/model/PeekGeometryStore.h
@@ -637,6 +662,11 @@ endif()
 
 if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+if(RAVEL_HAS_LAYER_SHELL_QT)
+    target_link_libraries(ravel-tabmodel-tests PRIVATE LayerShellQt::Interface)
+    target_compile_definitions(ravel-tabmodel-tests PRIVATE RAVEL_HAS_LAYER_SHELL_QT=1)
 endif()
 
 add_test(NAME ravel-tabmodel-tests COMMAND ravel-tabmodel-tests)

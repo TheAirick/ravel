@@ -381,6 +381,7 @@ EOF
             pkgs.qt6.qtdeclarative
             pkgs.qt6.qtwayland
             pkgs.qt6.qtsvg
+            pkgs.kdePackages.layer-shell-qt
           ];
           qtPluginPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtPluginPrefix qtPackages;
           qtQmlPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtQmlPrefix qtPackages;

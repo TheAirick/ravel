@@ -1,0 +1,824 @@
+#include "media/PipLayerBridge.h"
+
+#include "engine/GlassBridge.h"
+#include "engine/WaylandGpu.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QMargins>
+#include <QQuickWindow>
+#include <QScreen>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+
+#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+#    include <wayland-client.h>
+#endif
+
+#if defined(RAVEL_HAS_LAYER_SHELL_QT)
+#    include <LayerShellQt/Window>
+#endif
+
+namespace Ravel {
+
+namespace {
+
+#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+
+struct LayerShellProbeState {
+    wl_display* display { nullptr };
+    bool probed { false };
+    bool advertised { false };
+};
+
+void handle_layer_probe_global(void* data, wl_registry*, uint32_t, char const* interface, uint32_t)
+{
+    auto& state = *static_cast<LayerShellProbeState*>(data);
+    if (interface && std::strcmp(interface, "zwlr_layer_shell_v1") == 0)
+        state.advertised = true;
+}
+
+void handle_layer_probe_global_remove(void*, wl_registry*, uint32_t)
+{
+}
+
+wl_registry_listener const s_layer_probe_registry_listener {
+    .global = handle_layer_probe_global,
+    .global_remove = handle_layer_probe_global_remove,
+};
+
+bool probe_wayland_layer_shell_global()
+{
+    static LayerShellProbeState state;
+    auto* waylandApp = wayland_application();
+    wl_display* display = waylandApp ? waylandApp->display() : nullptr;
+    if (!display)
+        return false;
+    if (state.probed && state.display == display)
+        return state.advertised;
+
+    state.display = display;
+    state.probed = true;
+    state.advertised = false;
+
+    // Probe on a private event queue so Qt's own Wayland event queue is never polluted.
+    wl_event_queue* queue = wl_display_create_queue(display);
+    if (!queue)
+        return false;
+
+    auto* displayWrapper = static_cast<wl_display*>(wl_proxy_create_wrapper(display));
+    if (!displayWrapper) {
+        wl_event_queue_destroy(queue);
+        return false;
+    }
+    wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(displayWrapper), queue);
+
+    wl_registry* registry = wl_display_get_registry(displayWrapper);
+    if (registry) {
+        wl_registry_add_listener(registry, &s_layer_probe_registry_listener, &state);
+        wl_display_roundtrip_queue(display, queue);
+        wl_registry_destroy(registry);
+    }
+
+    wl_proxy_wrapper_destroy(displayWrapper);
+    wl_event_queue_destroy(queue);
+    return state.advertised;
+}
+
+#endif
+
+}
+
+PipLayerBridge::PipLayerBridge(QObject* parent)
+    : QObject(parent)
+{
+    m_syncFallbackTimer.setSingleShot(true);
+    m_syncFallbackTimer.setInterval(40);
+    connect(&m_syncFallbackTimer, &QTimer::timeout, this, [this]() {
+        if (m_commitInFlight) {
+            cancelPendingSync();
+            onWaylandSyncDone();
+        }
+    });
+}
+
+PipLayerBridge::~PipLayerBridge()
+{
+    cancelPendingSync();
+}
+
+bool PipLayerBridge::isDisabledByEnvironment()
+{
+    QByteArray const raw = qgetenv("RAVEL_DISABLE_PIP_LAYER_SHELL").trimmed().toLower();
+    if (raw.isEmpty() || raw == "0" || raw == "false" || raw == "no" || raw == "off")
+        return false;
+    return true;
+}
+
+bool PipLayerBridge::isLayerShellPluginAvailable()
+{
+#if defined(RAVEL_HAS_LAYER_SHELL_QT)
+    QStringList searchRoots = QCoreApplication::libraryPaths();
+    QString const envPaths = qEnvironmentVariable("QT_PLUGIN_PATH");
+    if (!envPaths.isEmpty()) {
+        for (QString const& entry : envPaths.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+            if (!searchRoots.contains(entry))
+                searchRoots.append(entry);
+        }
+    }
+    for (QString const& root : searchRoots) {
+        QDir const dir(QDir(root).filePath(QStringLiteral("wayland-shell-integration")));
+        if (!dir.exists())
+            continue;
+        QStringList const matches = dir.entryList({ QStringLiteral("*layer-shell*") }, QDir::Files | QDir::Readable);
+        if (!matches.isEmpty())
+            return true;
+    }
+#endif
+    return false;
+}
+
+bool PipLayerBridge::compositorAdvertisesLayerShell()
+{
+#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+    if (!GlassBridge::isWaylandPlatform() || GlassBridge::isOffscreenPlatform())
+        return false;
+    return probe_wayland_layer_shell_global();
+#else
+    return false;
+#endif
+}
+
+bool PipLayerBridge::resolveLayerShellEnabled(
+    bool compiledIn,
+    bool waylandPlatform,
+    bool offscreen,
+    bool compositorHasLayerShell,
+    bool pluginAvailable,
+    bool disabledByEnv)
+{
+    return compiledIn
+        && waylandPlatform
+        && !offscreen
+        && compositorHasLayerShell
+        && pluginAvailable
+        && !disabledByEnv;
+}
+
+bool PipLayerBridge::compositorSupportsLayerShell()
+{
+#if defined(RAVEL_HAS_LAYER_SHELL_QT)
+    constexpr bool compiledIn = true;
+#else
+    constexpr bool compiledIn = false;
+#endif
+    bool const disabled = isDisabledByEnvironment();
+    bool const wayland = GlassBridge::isWaylandPlatform();
+    bool const offscreen = GlassBridge::isOffscreenPlatform();
+    if (!compiledIn || disabled || !wayland || offscreen)
+        return false;
+    bool const hasProtocol = compositorAdvertisesLayerShell();
+    bool const hasPlugin = isLayerShellPluginAvailable();
+    return resolveLayerShellEnabled(compiledIn, wayland, offscreen, hasProtocol, hasPlugin, disabled);
+}
+
+QSize PipLayerBridge::maxSizeForScreen(QSize const& screenSize)
+{
+    int const maxW = screenSize.width() > 0
+        ? std::clamp(qRound(screenSize.width() * 0.75), kMinWidth, kMaxWidthCap)
+        : kMaxWidthCap;
+    int const maxH = screenSize.height() > 0
+        ? std::clamp(qRound(screenSize.height() * 0.75), kMinHeight, kMaxHeightCap)
+        : kMaxHeightCap;
+    return QSize(maxW, maxH);
+}
+
+QSize PipLayerBridge::clampSizeForScreen(QSize const& desiredSize, QSize const& screenSize)
+{
+    QSize const maxSize = maxSizeForScreen(screenSize);
+    int const w = std::clamp(desiredSize.width(), kMinWidth, maxSize.width());
+    int const h = std::clamp(desiredSize.height(), kMinHeight, maxSize.height());
+    return QSize(w, h);
+}
+
+QPoint PipLayerBridge::clampPositionForScreen(QPoint const& pos, QSize const& pipSize, QSize const& screenSize)
+{
+    int const minX = kEdgeMargin;
+    int const minY = kEdgeMargin;
+    int const maxX = screenSize.width() > 0
+        ? std::max(minX, screenSize.width() - pipSize.width() - kEdgeMargin)
+        : std::max(minX, pos.x());
+    int const maxY = screenSize.height() > 0
+        ? std::max(minY, screenSize.height() - pipSize.height() - kEdgeMargin)
+        : std::max(minY, pos.y());
+    return QPoint(std::clamp(pos.x(), minX, maxX), std::clamp(pos.y(), minY, maxY));
+}
+
+QPoint PipLayerBridge::defaultPositionForScreen(QSize const& pipSize, QSize const& screenSize)
+{
+    if (screenSize.width() <= 0 || screenSize.height() <= 0)
+        return QPoint(kDefaultCornerInset, kDefaultCornerInset);
+    QPoint const raw(
+        screenSize.width() - pipSize.width() - kDefaultCornerInset,
+        screenSize.height() - pipSize.height() - kDefaultCornerInset);
+    return clampPositionForScreen(raw, pipSize, screenSize);
+}
+
+QPoint PipLayerBridge::computeDraggedPosition(
+    QPoint const& committedMargin,
+    QPointF const& localPos,
+    QPointF const& grabLocalPos,
+    QSize const& pipSize,
+    QSize const& screenSize)
+{
+    int const dx = qRound(localPos.x() - grabLocalPos.x());
+    int const dy = qRound(localPos.y() - grabLocalPos.y());
+    return clampPositionForScreen(
+        QPoint(committedMargin.x() + dx, committedMargin.y() + dy),
+        pipSize,
+        screenSize);
+}
+
+QRect PipLayerBridge::computeResizedGeometry(
+    QRect const& startRect,
+    QPoint const& committedMargin,
+    int edges,
+    QPointF const& localPos,
+    QPointF const& grabLocalPos,
+    QSize const& screenSize)
+{
+    QSize const maxSize = maxSizeForScreen(screenSize);
+    int const screenMaxRight = screenSize.width() > 0 ? (screenSize.width() - kEdgeMargin) : (startRect.x() + maxSize.width());
+    int const screenMaxBottom = screenSize.height() > 0 ? (screenSize.height() - kEdgeMargin) : (startRect.y() + maxSize.height());
+
+    int newLeft = startRect.x();
+    int newTop = startRect.y();
+    int newW = startRect.width();
+    int newH = startRect.height();
+
+    int const dx = qRound(localPos.x() - grabLocalPos.x());
+    int const dy = qRound(localPos.y() - grabLocalPos.y());
+
+    if (edges & Qt::RightEdge) {
+        int const maxAllowedW = std::clamp(screenMaxRight - newLeft, kMinWidth, maxSize.width());
+        newW = std::clamp(startRect.width() + dx, kMinWidth, maxAllowedW);
+    } else if (edges & Qt::LeftEdge) {
+        int const fixedRight = startRect.x() + startRect.width();
+        int const candidateLeft = committedMargin.x() + dx;
+        int const maxAllowedW = std::clamp(fixedRight - kEdgeMargin, kMinWidth, maxSize.width());
+        int const desiredW = fixedRight - candidateLeft;
+        newW = std::clamp(desiredW, kMinWidth, maxAllowedW);
+        newLeft = fixedRight - newW;
+    }
+
+    if (edges & Qt::BottomEdge) {
+        int const maxAllowedH = std::clamp(screenMaxBottom - newTop, kMinHeight, maxSize.height());
+        newH = std::clamp(startRect.height() + dy, kMinHeight, maxAllowedH);
+    } else if (edges & Qt::TopEdge) {
+        int const fixedBottom = startRect.y() + startRect.height();
+        int const candidateTop = committedMargin.y() + dy;
+        int const maxAllowedH = std::clamp(fixedBottom - kEdgeMargin, kMinHeight, maxSize.height());
+        int const desiredH = fixedBottom - candidateTop;
+        newH = std::clamp(desiredH, kMinHeight, maxAllowedH);
+        newTop = fixedBottom - newH;
+    }
+
+    QSize const finalSize = clampSizeForScreen(QSize(newW, newH), screenSize);
+    QPoint const finalPos = clampPositionForScreen(QPoint(newLeft, newTop), finalSize, screenSize);
+    return QRect(finalPos, finalSize);
+}
+
+void PipLayerBridge::setTargetWindow(QWindow* window)
+{
+    if (m_targetWindow == window)
+        return;
+    cancelPendingSync();
+    if (m_frameSwappedConn)
+        QObject::disconnect(m_frameSwappedConn);
+    m_targetWindow = window;
+    if (auto* quickWin = qobject_cast<QQuickWindow*>(m_targetWindow.data())) {
+        m_frameSwappedConn = connect(
+            quickWin,
+            &QQuickWindow::frameSwapped,
+            this,
+            &PipLayerBridge::onQuickWindowFrameSwapped,
+            Qt::QueuedConnection);
+    }
+    setLayerShellActiveInternal(false);
+    emit targetWindowChanged();
+}
+
+bool PipLayerBridge::layerShellAvailable() const
+{
+    if (m_forceLayerShellForTesting)
+        return !isDisabledByEnvironment();
+    return compositorSupportsLayerShell();
+}
+
+QSize PipLayerBridge::currentScreenSize() const
+{
+    if (m_forceLayerShellForTesting && m_fakeScreenSize.isValid() && !m_fakeScreenSize.isEmpty())
+        return m_fakeScreenSize;
+    if (m_targetWindow && m_targetWindow->screen()) {
+        QSize const avail = m_targetWindow->screen()->availableGeometry().size();
+        if (avail.isValid() && !avail.isEmpty())
+            return avail;
+        return m_targetWindow->screen()->size();
+    }
+    if (auto* primary = QGuiApplication::primaryScreen()) {
+        QSize const avail = primary->availableGeometry().size();
+        if (avail.isValid() && !avail.isEmpty())
+            return avail;
+        return primary->size();
+    }
+    return QSize(1920, 1080);
+}
+
+QSize PipLayerBridge::currentPipSize() const
+{
+    if (m_layerShellActive && m_desiredSize.isValid() && !m_desiredSize.isEmpty())
+        return m_desiredSize;
+    if (m_targetWindow && m_targetWindow->width() > 0 && m_targetWindow->height() > 0)
+        return m_targetWindow->size();
+    return QSize(PipGeometryStore::kDefaultWidth, PipGeometryStore::kDefaultHeight);
+}
+
+void PipLayerBridge::setLayerShellActiveInternal(bool active)
+{
+    if (m_layerShellActive == active)
+        return;
+    m_layerShellActive = active;
+    emit layerShellActiveChanged();
+}
+
+QPoint PipLayerBridge::clampPosition(int left, int top, int width, int height) const
+{
+    QSize const screenSize = currentScreenSize();
+    QSize const clampedSize = clampSizeForScreen(QSize(width, height), screenSize);
+    return clampPositionForScreen(QPoint(left, top), clampedSize, screenSize);
+}
+
+QPoint PipLayerBridge::defaultPosition(int width, int height) const
+{
+    QSize const screenSize = currentScreenSize();
+    QSize const clampedSize = clampSizeForScreen(QSize(width, height), screenSize);
+    return defaultPositionForScreen(clampedSize, screenSize);
+}
+
+bool PipLayerBridge::configureForShow(int left, int top, int width, int height)
+{
+    cancelPendingSync();
+    m_hasQueuedTarget = false;
+    m_queuedHasSize = false;
+
+    if (!m_targetWindow) {
+        setLayerShellActiveInternal(false);
+        return false;
+    }
+
+    QSize const screenSize = currentScreenSize();
+    QSize const clampedSize = clampSizeForScreen(QSize(width, height), screenSize);
+    QPoint const clampedPos = clampPositionForScreen(QPoint(left, top), clampedSize, screenSize);
+
+    if (m_forceLayerShellForTesting) {
+        bool const allow = !isDisabledByEnvironment();
+        setLayerShellActiveInternal(allow);
+        if (!allow)
+            return false;
+        bool const marginsDiff = (m_marginLeft != clampedPos.x() || m_marginTop != clampedPos.y());
+        bool const sizeDiff = (m_desiredSize != clampedSize);
+        m_marginLeft = clampedPos.x();
+        m_marginTop = clampedPos.y();
+        m_desiredSize = clampedSize;
+        m_lastCommittedSize = clampedSize;
+        m_awaitingDesiredConfigure = false;
+        m_committedMargin = clampedPos;
+        m_inFlightMargin = clampedPos;
+        m_targetWindow->resize(clampedSize);
+        if (marginsDiff)
+            emit marginsChanged();
+        if (sizeDiff)
+            emit desiredSizeChanged();
+        return true;
+    }
+
+#if defined(RAVEL_HAS_LAYER_SHELL_QT)
+    if (!compositorSupportsLayerShell()) {
+        setLayerShellActiveInternal(false);
+        return false;
+    }
+
+    auto* layerWin = LayerShellQt::Window::get(m_targetWindow.data());
+    if (!layerWin) {
+        setLayerShellActiveInternal(false);
+        return false;
+    }
+
+    layerWin->setLayer(LayerShellQt::Window::LayerTop);
+    layerWin->setAnchors(LayerShellQt::Window::Anchors(
+        LayerShellQt::Window::AnchorTop | LayerShellQt::Window::AnchorLeft));
+    layerWin->setExclusiveZone(0);
+    layerWin->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
+    layerWin->setActivateOnShow(false);
+    layerWin->setScope(QStringLiteral("ravel-pip"));
+    layerWin->setDesiredSize(clampedSize);
+    layerWin->setMargins(QMargins(clampedPos.x(), clampedPos.y(), 0, 0));
+
+    bool const marginsDiff = (m_marginLeft != clampedPos.x() || m_marginTop != clampedPos.y());
+    bool const sizeDiff = (m_desiredSize != clampedSize);
+    m_marginLeft = clampedPos.x();
+    m_marginTop = clampedPos.y();
+    m_desiredSize = clampedSize;
+    m_lastCommittedSize = clampedSize;
+    m_awaitingDesiredConfigure = false;
+    m_committedMargin = clampedPos;
+    m_inFlightMargin = clampedPos;
+    setLayerShellActiveInternal(true);
+    if (marginsDiff)
+        emit marginsChanged();
+    if (sizeDiff)
+        emit desiredSizeChanged();
+    return true;
+#else
+    Q_UNUSED(clampedPos);
+    setLayerShellActiveInternal(false);
+    return false;
+#endif
+}
+
+void PipLayerBridge::applyLayerState(QPoint const& margins, QSize const& size, bool applySize, bool paceWithCompositor)
+{
+    bool const marginsDiff = (m_marginLeft != margins.x() || m_marginTop != margins.y());
+    bool const sizeDiff = applySize && (m_desiredSize != size);
+    m_marginLeft = margins.x();
+    m_marginTop = margins.y();
+    if (applySize) {
+        if (size != m_desiredSize)
+            m_awaitingDesiredConfigure = true;
+        m_desiredSize = size;
+    }
+
+    if (m_targetWindow) {
+#if defined(RAVEL_HAS_LAYER_SHELL_QT)
+        if (m_layerShellActive && !m_forceLayerShellForTesting) {
+            if (auto* layerWin = LayerShellQt::Window::get(m_targetWindow.data())) {
+                layerWin->setMargins(QMargins(m_marginLeft, m_marginTop, 0, 0));
+                if (applySize)
+                    layerWin->setDesiredSize(size);
+            }
+        }
+#endif
+        if (applySize && m_targetWindow->size() != size)
+            m_targetWindow->resize(size);
+    }
+
+    if (marginsDiff)
+        emit marginsChanged();
+    if (sizeDiff)
+        emit desiredSizeChanged();
+
+    requestCommitAndTrackSync(margins, paceWithCompositor);
+}
+
+void PipLayerBridge::requestCommitAndTrackSync(QPoint const& targetMargin, bool paceWithCompositor)
+{
+    if (!m_targetWindow || !m_layerShellActive || m_forceLayerShellForTesting) {
+        m_commitInFlight = false;
+        m_waitingForFrameSwap = false;
+        m_committedMargin = targetMargin;
+        m_inFlightMargin = targetMargin;
+        return;
+    }
+
+    // Trigger a thread-safe scenegraph swap/commit on Qt Quick's render thread (or update on
+    // plain QWindow) so zwlr_layer_surface_v1_set_margin / set_size takes effect immediately
+    // even when video playback is paused. Before the window is exposed (render thread not yet
+    // active), commit wl_surface directly on the GUI thread so the compositor receives updated
+    // size/margin state immediately without waiting for an initial expose cycle.
+    auto* quickWin = qobject_cast<QQuickWindow*>(m_targetWindow.data());
+#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+    if (!m_targetWindow->isExposed()) {
+        if (wl_surface* surface = wayland_surface_for_window(*m_targetWindow))
+            wl_surface_commit(surface);
+    }
+#endif
+    if (quickWin) {
+        quickWin->update();
+    } else {
+        m_targetWindow->requestUpdate();
+    }
+
+#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+    auto* waylandApp = wayland_application();
+    wl_display* display = waylandApp ? waylandApp->display() : nullptr;
+    if (display)
+        wl_display_flush(display);
+
+    if (paceWithCompositor && display && m_targetWindow->isVisible()) {
+        cancelPendingSync();
+        m_commitInFlight = true;
+        m_inFlightMargin = targetMargin;
+        if (quickWin) {
+            // Wait for Qt Quick's render thread to finish eglSwapBuffers() -> wl_surface_commit
+            // before attaching wl_display_sync so we know the compositor processed this commit.
+            m_waitingForFrameSwap = true;
+            m_syncFallbackTimer.start();
+            return;
+        }
+        m_syncFallbackTimer.start();
+        attachWaylandSyncCallback();
+        return;
+    }
+#else
+    Q_UNUSED(paceWithCompositor);
+#endif
+
+    m_commitInFlight = false;
+    m_waitingForFrameSwap = false;
+    m_committedMargin = targetMargin;
+    m_inFlightMargin = targetMargin;
+}
+
+void PipLayerBridge::onQuickWindowFrameSwapped()
+{
+    if (!m_waitingForFrameSwap)
+        return;
+    m_waitingForFrameSwap = false;
+    attachWaylandSyncCallback();
+}
+
+void PipLayerBridge::attachWaylandSyncCallback()
+{
+#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+    auto* waylandApp = wayland_application();
+    wl_display* display = waylandApp ? waylandApp->display() : nullptr;
+    if (display && m_targetWindow && m_targetWindow->isVisible()) {
+        static wl_callback_listener const syncListener {
+            .done = &PipLayerBridge::handleWaylandSyncDone,
+        };
+        if (m_syncCallback) {
+            wl_callback_destroy(m_syncCallback);
+            m_syncCallback = nullptr;
+        }
+        m_syncCallback = wl_display_sync(display);
+        if (m_syncCallback) {
+            wl_callback_add_listener(m_syncCallback, &syncListener, this);
+            wl_display_flush(display);
+            return;
+        }
+    }
+#endif
+    onWaylandSyncDone();
+}
+
+void PipLayerBridge::cancelPendingSync()
+{
+    m_syncFallbackTimer.stop();
+    m_commitInFlight = false;
+    m_waitingForFrameSwap = false;
+#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+    if (m_syncCallback) {
+        wl_callback_destroy(m_syncCallback);
+        m_syncCallback = nullptr;
+    }
+#endif
+}
+
+void PipLayerBridge::handleWaylandSyncDone(void* data, wl_callback* callback, uint32_t)
+{
+    auto* self = static_cast<PipLayerBridge*>(data);
+#if defined(RAVEL_HAS_WAYLAND_CLIENT)
+    if (!self || self->m_syncCallback != callback) {
+        if (callback)
+            wl_callback_destroy(callback);
+        return;
+    }
+    wl_callback_destroy(callback);
+    self->m_syncCallback = nullptr;
+#else
+    Q_UNUSED(callback);
+    if (!self)
+        return;
+#endif
+    self->onWaylandSyncDone();
+}
+
+void PipLayerBridge::onWaylandSyncDone()
+{
+    m_syncFallbackTimer.stop();
+    m_commitInFlight = false;
+    m_waitingForFrameSwap = false;
+    m_committedMargin = m_inFlightMargin;
+    if (!m_hasQueuedTarget)
+        return;
+
+    QPoint const nextMargin = m_queuedTargetMargin;
+    QSize const nextSize = m_queuedTargetSize;
+    bool const hasSize = m_queuedHasSize;
+    m_hasQueuedTarget = false;
+    m_queuedHasSize = false;
+
+    bool const marginChanged = (nextMargin != m_committedMargin);
+    bool const sizeChanged = hasSize && m_targetWindow && m_targetWindow->size() != nextSize;
+    if (marginChanged || sizeChanged)
+        applyLayerState(nextMargin, nextSize, hasSize, m_dragging || m_resizing);
+}
+
+void PipLayerBridge::setPosition(int left, int top)
+{
+    QSize const screenSize = currentScreenSize();
+    QSize const pipSize = currentPipSize();
+    QPoint const clamped = clampPositionForScreen(QPoint(left, top), pipSize, screenSize);
+
+    m_hasQueuedTarget = false;
+    m_queuedHasSize = false;
+    applyLayerState(clamped, pipSize, false, false);
+}
+
+void PipLayerBridge::setGeometry(int left, int top, int width, int height)
+{
+    QSize const screenSize = currentScreenSize();
+    QSize const clampedSize = clampSizeForScreen(QSize(width, height), screenSize);
+    QPoint const clampedPos = clampPositionForScreen(QPoint(left, top), clampedSize, screenSize);
+
+    m_hasQueuedTarget = false;
+    m_queuedHasSize = false;
+    applyLayerState(clampedPos, clampedSize, true, false);
+}
+
+void PipLayerBridge::syncWindowSize(int width, int height)
+{
+    if (!m_layerShellActive || m_resizing)
+        return;
+    QSize const screenSize = currentScreenSize();
+    QSize const clampedSize = clampSizeForScreen(QSize(width, height), screenSize);
+    if (clampedSize == m_desiredSize) {
+        m_awaitingDesiredConfigure = false;
+        m_lastCommittedSize = m_desiredSize;
+        return;
+    }
+    // Ignore stale compositor zwlr_layer_surface_v1.configure callbacks echoing the previous
+    // committed size while our newer desired size is still in flight to the compositor.
+    if (m_awaitingDesiredConfigure && clampedSize == m_lastCommittedSize)
+        return;
+    QPoint const clampedPos = clampPositionForScreen(QPoint(m_marginLeft, m_marginTop), clampedSize, screenSize);
+    applyLayerState(clampedPos, clampedSize, true, false);
+}
+
+void PipLayerBridge::beginDrag(qreal localX, qreal localY)
+{
+    if (!m_layerShellActive)
+        return;
+    cancelPendingSync();
+    m_hasQueuedTarget = false;
+    m_queuedHasSize = false;
+    m_committedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_inFlightMargin = m_committedMargin;
+    m_grabLocalPos = QPointF(localX, localY);
+    m_dragMoved = false;
+    if (!m_dragging) {
+        m_dragging = true;
+        emit interactionChanged();
+    }
+}
+
+bool PipLayerBridge::updateDrag(qreal localX, qreal localY)
+{
+    if (!m_dragging || !m_layerShellActive)
+        return false;
+
+    QSize const screenSize = currentScreenSize();
+    QSize const pipSize = currentPipSize();
+    QPoint const target = computeDraggedPosition(
+        m_committedMargin,
+        QPointF(localX, localY),
+        m_grabLocalPos,
+        pipSize,
+        screenSize);
+
+    if (target.x() == m_marginLeft && target.y() == m_marginTop && !m_hasQueuedTarget)
+        return false;
+
+    m_dragMoved = true;
+    if (m_commitInFlight) {
+        m_queuedTargetMargin = target;
+        m_queuedHasSize = false;
+        m_hasQueuedTarget = true;
+        return true;
+    }
+
+    applyLayerState(target, pipSize, false, true);
+    return true;
+}
+
+bool PipLayerBridge::endDrag()
+{
+    bool const moved = m_dragMoved;
+    if (m_hasQueuedTarget && !m_queuedHasSize) {
+        QPoint const finalTarget = m_queuedTargetMargin;
+        m_hasQueuedTarget = false;
+        cancelPendingSync();
+        applyLayerState(finalTarget, currentPipSize(), false, false);
+    } else {
+        cancelPendingSync();
+    }
+    m_committedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_inFlightMargin = m_committedMargin;
+    m_dragMoved = false;
+    if (m_dragging) {
+        m_dragging = false;
+        emit interactionChanged();
+    }
+    return moved;
+}
+
+void PipLayerBridge::beginResize(int edges, qreal localX, qreal localY)
+{
+    if (!m_layerShellActive || edges == 0)
+        return;
+    cancelPendingSync();
+    m_hasQueuedTarget = false;
+    m_queuedHasSize = false;
+    m_committedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_inFlightMargin = m_committedMargin;
+    m_resizeEdges = edges;
+    m_grabLocalPos = QPointF(localX, localY);
+    m_resizeStartRect = QRect(QPoint(m_marginLeft, m_marginTop), currentPipSize());
+    m_resizeMoved = false;
+    if (!m_resizing) {
+        m_resizing = true;
+        emit interactionChanged();
+    }
+}
+
+bool PipLayerBridge::updateResize(qreal localX, qreal localY)
+{
+    if (!m_resizing || !m_layerShellActive || m_resizeEdges == 0)
+        return false;
+
+    QSize const screenSize = currentScreenSize();
+    QRect const nextRect = computeResizedGeometry(
+        m_resizeStartRect,
+        m_committedMargin,
+        m_resizeEdges,
+        QPointF(localX, localY),
+        m_grabLocalPos,
+        screenSize);
+
+    QSize const curSize = currentPipSize();
+    if (nextRect.x() == m_marginLeft
+        && nextRect.y() == m_marginTop
+        && nextRect.size() == curSize
+        && !m_hasQueuedTarget) {
+        return false;
+    }
+
+    m_resizeMoved = true;
+    if (m_commitInFlight) {
+        m_queuedTargetMargin = nextRect.topLeft();
+        m_queuedTargetSize = nextRect.size();
+        m_queuedHasSize = true;
+        m_hasQueuedTarget = true;
+        return true;
+    }
+
+    applyLayerState(nextRect.topLeft(), nextRect.size(), true, true);
+    return true;
+}
+
+bool PipLayerBridge::endResize()
+{
+    bool const moved = m_resizeMoved;
+    if (m_hasQueuedTarget && m_queuedHasSize) {
+        QPoint const finalMargin = m_queuedTargetMargin;
+        QSize const finalSize = m_queuedTargetSize;
+        m_hasQueuedTarget = false;
+        m_queuedHasSize = false;
+        cancelPendingSync();
+        applyLayerState(finalMargin, finalSize, true, false);
+    } else {
+        cancelPendingSync();
+    }
+    m_committedMargin = QPoint(m_marginLeft, m_marginTop);
+    m_inFlightMargin = m_committedMargin;
+    m_resizeEdges = 0;
+    m_resizeMoved = false;
+    if (m_resizing) {
+        m_resizing = false;
+        emit interactionChanged();
+    }
+    return moved;
+}
+
+void PipLayerBridge::setForceLayerShellForTesting(bool forced, QSize const& fakeScreenSize)
+{
+    m_forceLayerShellForTesting = forced;
+    m_fakeScreenSize = fakeScreenSize;
+    emit layerShellActiveChanged();
+}
+
+}
