@@ -51,6 +51,12 @@ shortcut = "Ctrl+Space"
 disabled = ["builtin:play-mpv"]
 enabled = false
 
+[credentials]
+enabled = false
+fill_totp = false
+inline_popup = false
+provider = "1password"
+
 [motion]
 mode = "reduced"
 

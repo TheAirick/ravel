@@ -1215,6 +1215,17 @@ bool RavelConfig::isValidPaletteProvider(QString const& provider)
         || isExternalPaletteProvider(provider);
 }
 
+bool RavelConfig::isValidCredentialsProvider(QString const& provider)
+{
+    return provider == QStringLiteral("auto")
+        || provider == QStringLiteral("1password")
+        || provider == QStringLiteral("secret-service")
+        || provider == QStringLiteral("bitwarden")
+        || provider == QStringLiteral("keepassxc")
+        || provider == QStringLiteral("pass")
+        || provider == QStringLiteral("none");
+}
+
 void RavelConfig::setTopDetectedPaletteLauncher(QString const& launcherId)
 {
     QString const normalized = isExternalPaletteProvider(launcherId) ? launcherId : QString();
@@ -1700,6 +1711,52 @@ bool RavelConfig::isActionDisabled(QString const& actionId) const
     return !trimmed.isEmpty() && m_state.actionsDisabled.contains(trimmed);
 }
 
+void RavelConfig::setCredentialsEnabled(bool enabled)
+{
+    if (m_state.credentialsEnabled == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("credentials"),
+        QStringLiteral("enabled"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.credentialsEnabled = enabled; });
+}
+
+void RavelConfig::setCredentialsProvider(QString const& provider)
+{
+    if (!isValidCredentialsProvider(provider))
+        return;
+    if (m_state.credentialsProvider == provider)
+        return;
+    commitSetting(
+        QStringLiteral("credentials"),
+        QStringLiteral("provider"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(provider)),
+        [provider](ConfigState& s) { s.credentialsProvider = provider; });
+}
+
+void RavelConfig::setCredentialsInlinePopup(bool enabled)
+{
+    if (m_state.credentialsInlinePopup == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("credentials"),
+        QStringLiteral("inline_popup"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.credentialsInlinePopup = enabled; });
+}
+
+void RavelConfig::setCredentialsFillTotp(bool enabled)
+{
+    if (m_state.credentialsFillTotp == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("credentials"),
+        QStringLiteral("fill_totp"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.credentialsFillTotp = enabled; });
+}
+
 void RavelConfig::setWindowControls(QString const& controls)
 {
     if (controls != QStringLiteral("auto")
@@ -2076,6 +2133,25 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("credentials")) {
+        if (key == QStringLiteral("enabled")) {
+            s.credentialsEnabled = true;
+            return true;
+        }
+        if (key == QStringLiteral("provider")) {
+            s.credentialsProvider = QStringLiteral("auto");
+            return true;
+        }
+        if (key == QStringLiteral("inline_popup")) {
+            s.credentialsInlinePopup = true;
+            return true;
+        }
+        if (key == QStringLiteral("fill_totp")) {
+            s.credentialsFillTotp = true;
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("motion") && key == QStringLiteral("mode")) {
         s.motionMode = QStringLiteral("full");
         return true;
@@ -2211,6 +2287,13 @@ void RavelConfig::resetCategory(QString const& category)
         keys = {
             { QStringLiteral("actions"), QStringLiteral("enabled") },
             { QStringLiteral("actions"), QStringLiteral("disabled") },
+        };
+    } else if (category == QStringLiteral("passwords") || category == QStringLiteral("credentials")) {
+        keys = {
+            { QStringLiteral("credentials"), QStringLiteral("enabled") },
+            { QStringLiteral("credentials"), QStringLiteral("provider") },
+            { QStringLiteral("credentials"), QStringLiteral("inline_popup") },
+            { QStringLiteral("credentials"), QStringLiteral("fill_totp") },
         };
     } else {
         return;
@@ -2642,6 +2725,37 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     }
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [actions]").arg(key));
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("credentials")) {
+                if (key == QStringLiteral("enabled")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("credentials.enabled must be a boolean"));
+                    else
+                        target.credentialsEnabled = enabled;
+                } else if (key == QStringLiteral("provider")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidCredentialsProvider(v))
+                        fail(QStringLiteral("invalid credentials.provider '%1'").arg(unquote_toml_string(rawValue)));
+                    else
+                        target.credentialsProvider = v;
+                } else if (key == QStringLiteral("inline_popup")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("credentials.inline_popup must be a boolean"));
+                    else
+                        target.credentialsInlinePopup = enabled;
+                } else if (key == QStringLiteral("fill_totp")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("credentials.fill_totp must be a boolean"));
+                    else
+                        target.credentialsFillTotp = enabled;
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [credentials]").arg(key));
                 }
                 return;
             }

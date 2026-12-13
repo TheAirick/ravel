@@ -81,6 +81,11 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool actionsEnabled READ actionsEnabled WRITE setActionsEnabled NOTIFY configChanged)
     Q_PROPERTY(QStringList actionsDisabled READ actionsDisabled NOTIFY configChanged)
 
+    Q_PROPERTY(bool credentialsEnabled READ credentialsEnabled WRITE setCredentialsEnabled NOTIFY configChanged)
+    Q_PROPERTY(QString credentialsProvider READ credentialsProvider WRITE setCredentialsProvider NOTIFY configChanged)
+    Q_PROPERTY(bool credentialsInlinePopup READ credentialsInlinePopup WRITE setCredentialsInlinePopup NOTIFY configChanged)
+    Q_PROPERTY(bool credentialsFillTotp READ credentialsFillTotp WRITE setCredentialsFillTotp NOTIFY configChanged)
+
     Q_PROPERTY(QString windowControls READ windowControls WRITE setWindowControls NOTIFY configChanged)
     Q_PROPERTY(QString effectiveWindowControls READ effectiveWindowControls NOTIFY configChanged)
     Q_PROPERTY(bool tilingDesktop READ isTilingDesktop NOTIFY configChanged)
@@ -157,6 +162,7 @@ public:
     void setTopDetectedPaletteLauncher(QString const& launcherId);
     static bool isValidPaletteProvider(QString const& provider);
     static bool isExternalPaletteProvider(QString const& provider);
+    static bool isValidCredentialsProvider(QString const& provider);
 
     QString chromeMode() const { return m_state.chromeMode; }
     Q_INVOKABLE void setChromeMode(QString const& mode);
@@ -247,6 +253,15 @@ public:
     QStringList actionsDisabled() const { return m_state.actionsDisabled; }
     Q_INVOKABLE bool setActionDisabled(QString const& actionId, bool disabled);
     Q_INVOKABLE bool isActionDisabled(QString const& actionId) const;
+
+    bool credentialsEnabled() const { return m_state.credentialsEnabled; }
+    Q_INVOKABLE void setCredentialsEnabled(bool enabled);
+    QString credentialsProvider() const { return m_state.credentialsProvider; }
+    Q_INVOKABLE void setCredentialsProvider(QString const& provider);
+    bool credentialsInlinePopup() const { return m_state.credentialsInlinePopup; }
+    Q_INVOKABLE void setCredentialsInlinePopup(bool enabled);
+    bool credentialsFillTotp() const { return m_state.credentialsFillTotp; }
+    Q_INVOKABLE void setCredentialsFillTotp(bool enabled);
 
     QString windowControls() const { return m_state.windowControls; }
     Q_INVOKABLE void setWindowControls(QString const& controls);
@@ -395,6 +410,11 @@ private:
 
         bool actionsEnabled { true };
         QStringList actionsDisabled;
+
+        bool credentialsEnabled { true };
+        QString credentialsProvider { QStringLiteral("auto") };
+        bool credentialsInlinePopup { true };
+        bool credentialsFillTotp { true };
 
         QString windowControls { QStringLiteral("auto") };
         QString effectiveWindowControls { QStringLiteral("none") };

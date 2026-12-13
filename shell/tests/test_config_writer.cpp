@@ -255,6 +255,10 @@ void testGoldenFixtureParity()
     cfg.setPaletteShortcut(QStringLiteral("Ctrl+Space"));
     cfg.setActionsEnabled(false);
     cfg.setActionDisabled(QStringLiteral("builtin:play-mpv"), true);
+    cfg.setCredentialsEnabled(false);
+    cfg.setCredentialsProvider(QStringLiteral("1password"));
+    cfg.setCredentialsInlinePopup(false);
+    cfg.setCredentialsFillTotp(false);
     cfg.setMotionMode(QStringLiteral("reduced"));
     cfg.setMediaAutoPip(false);
     cfg.setMediaMiniPlayer(false);
@@ -307,6 +311,10 @@ void testGoldenFixtureParity()
     expect(!parsed.actionsEnabled(), QStringLiteral("golden actionsEnabled"));
     expect(parsed.actionsDisabled() == QStringList { QStringLiteral("builtin:play-mpv") }, QStringLiteral("golden actionsDisabled"));
     expect(parsed.isActionDisabled(QStringLiteral("builtin:play-mpv")), QStringLiteral("golden isActionDisabled"));
+    expect(!parsed.credentialsEnabled(), QStringLiteral("golden credentialsEnabled"));
+    expect(parsed.credentialsProvider() == QStringLiteral("1password"), QStringLiteral("golden credentialsProvider"));
+    expect(!parsed.credentialsInlinePopup(), QStringLiteral("golden credentialsInlinePopup"));
+    expect(!parsed.credentialsFillTotp(), QStringLiteral("golden credentialsFillTotp"));
 
     // Verify derived effectivePaletteProvider & builtinPaletteActive rules.
     RavelConfig derived(false);

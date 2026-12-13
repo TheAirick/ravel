@@ -17,6 +17,7 @@ pub struct RavelConfig {
     pub lifecycle: LifecycleConfig,
     pub palette: PaletteConfig,
     pub actions: ActionsConfig,
+    pub credentials: CredentialsConfig,
     pub motion: MotionConfig,
     pub media: MediaConfig,
     pub peek: PeekConfig,
@@ -575,6 +576,58 @@ impl Default for ActionsConfig {
     }
 }
 
+/// Native password & TOTP autofill configuration (`[credentials]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CredentialsConfig {
+    pub enabled: bool,
+    pub provider: CredentialsProviderMode,
+    pub inline_popup: bool,
+    pub fill_totp: bool,
+}
+
+impl Default for CredentialsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider: CredentialsProviderMode::Auto,
+            inline_popup: true,
+            fill_totp: true,
+        }
+    }
+}
+
+/// Supported native password manager providers (`[credentials] provider`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CredentialsProviderMode {
+    #[default]
+    Auto,
+    #[serde(rename = "1password")]
+    OnePassword,
+    SecretService,
+    Bitwarden,
+    #[serde(rename = "keepassxc")]
+    KeePassXc,
+    Pass,
+    None,
+}
+
+impl CredentialsProviderMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::OnePassword => "1password",
+            Self::SecretService => "secret-service",
+            Self::Bitwarden => "bitwarden",
+            Self::KeePassXc => "keepassxc",
+            Self::Pass => "pass",
+            Self::None => "none",
+        }
+    }
+}
+
 /// Motion / animation scaling configuration (`[motion]`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -802,6 +855,10 @@ mod tests {
         assert_eq!(cfg.palette.shortcut, "Ctrl+K");
         assert!(cfg.actions.enabled);
         assert!(cfg.actions.disabled.is_empty());
+        assert!(cfg.credentials.enabled);
+        assert_eq!(cfg.credentials.provider, CredentialsProviderMode::Auto);
+        assert!(cfg.credentials.inline_popup);
+        assert!(cfg.credentials.fill_totp);
         assert_eq!(cfg.fallback.browser, "auto");
         assert!(cfg.fallback.domains.is_empty());
         assert!(cfg.fallback.auto_redirect);
@@ -1290,6 +1347,13 @@ mod tests {
         assert_eq!(cfg.palette.shortcut, "Ctrl+Space");
         assert!(!cfg.actions.enabled);
         assert_eq!(cfg.actions.disabled, vec!["builtin:play-mpv".to_owned()]);
+        assert!(!cfg.credentials.enabled);
+        assert_eq!(
+            cfg.credentials.provider,
+            CredentialsProviderMode::OnePassword
+        );
+        assert!(!cfg.credentials.inline_popup);
+        assert!(!cfg.credentials.fill_totp);
         assert_eq!(cfg.motion.mode, MotionMode::Reduced);
         assert!(!cfg.media.auto_pip);
         assert!(!cfg.media.mini_player);
@@ -1435,6 +1499,82 @@ mod tests {
             (
                 "control char disabled id",
                 "[actions]\ndisabled = [\"foo\\nbar\"]\n",
+            ),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str(toml_str).is_err(),
+                "must reject {label} strictly"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_and_validates_rav9_credentials_section_strictly() {
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [credentials]
+            enabled = false
+            provider = "1password"
+            inline_popup = false
+            fill_totp = false
+            "#,
+        )
+        .expect("parse valid [credentials] config");
+        assert!(!cfg.credentials.enabled);
+        assert_eq!(
+            cfg.credentials.provider,
+            CredentialsProviderMode::OnePassword
+        );
+        assert!(!cfg.credentials.inline_popup);
+        assert!(!cfg.credentials.fill_totp);
+        assert!(
+            !cfg.automation.enabled,
+            "credentials.enabled must remain independent of automation.enabled"
+        );
+
+        for provider in [
+            "auto",
+            "1password",
+            "secret-service",
+            "bitwarden",
+            "keepassxc",
+            "pass",
+            "none",
+        ] {
+            let parsed =
+                RavelConfig::from_toml_str(&format!("[credentials]\nprovider = \"{provider}\"\n"))
+                    .unwrap_or_else(|err| panic!("provider '{provider}' must parse: {err}"));
+            assert_eq!(parsed.credentials.provider.as_str(), provider);
+        }
+
+        for (label, toml_str) in [
+            (
+                "uppercase credentials section",
+                "[Credentials]\nenabled = false\n",
+            ),
+            (
+                "unknown credentials field",
+                "[credentials]\npassword = \"nope\"\n",
+            ),
+            (
+                "uppercase credentials bool",
+                "[credentials]\nenabled = FALSE\n",
+            ),
+            (
+                "uppercase inline_popup bool",
+                "[credentials]\ninline_popup = TRUE\n",
+            ),
+            (
+                "uppercase fill_totp bool",
+                "[credentials]\nfill_totp = FALSE\n",
+            ),
+            (
+                "invalid credentials provider",
+                "[credentials]\nprovider = \"lastpass\"\n",
+            ),
+            (
+                "uppercase credentials provider",
+                "[credentials]\nprovider = \"1Password\"\n",
             ),
         ] {
             assert!(
