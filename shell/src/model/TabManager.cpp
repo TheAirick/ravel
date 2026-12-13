@@ -618,13 +618,14 @@ QVariantList TabManager::activeSplitPanes() const
     if (!active)
         return out;
 
-    auto makePaneMap = [&](TabEntry const& tab, qreal ratio, qreal startRatio, int paneIndex, int paneCount) {
+    auto makePaneMap = [&](TabEntry const& tab, qreal ratio, qreal startRatio, int paneIndex, int paneCount, int splitPaneIndex) {
         QVariantMap m;
         m.insert(QStringLiteral("tabId"), tab.id);
         m.insert(QStringLiteral("ratio"), ratio);
         m.insert(QStringLiteral("startRatio"), startRatio);
         m.insert(QStringLiteral("paneIndex"), paneIndex);
         m.insert(QStringLiteral("paneCount"), paneCount);
+        m.insert(QStringLiteral("splitPaneIndex"), splitPaneIndex);
         m.insert(QStringLiteral("isActivePane"), tab.id == m_activeTabId);
         m.insert(QStringLiteral("title"), tab.title);
         m.insert(QStringLiteral("url"), tab.url);
@@ -636,28 +637,41 @@ QVariantList TabManager::activeSplitPanes() const
 
     if (!active->splitGroupId.isEmpty()) {
         if (auto const* sg = splitGroupById(active->splitGroupId); sg && sg->paneTabIds.size() >= 2) {
-            QVector<TabEntry const*> validPanes;
+            // Render ONLY awake (loaded) panes on the canvas so unloading a split sibling lets the
+            // remaining awake pane(s) expand smoothly to fill 100% of the canvas width while the
+            // sleeping pane stays paired & dimmed in SplitTabRow (RAV-29).
+            QVector<TabEntry const*> awakePanes;
             QVector<qreal> rawRatios;
+            QVector<int> origIndices;
             for (int i = 0; i < sg->paneTabIds.size(); ++i) {
-                if (auto const* pane = tabById(sg->paneTabIds.at(i))) {
-                    validPanes.append(pane);
+                if (auto const* pane = tabById(sg->paneTabIds.at(i)); pane && pane->isLoaded) {
+                    awakePanes.append(pane);
                     rawRatios.append(i < sg->paneRatios.size() ? sg->paneRatios.at(i) : (1.0 / static_cast<qreal>(sg->paneTabIds.size())));
+                    origIndices.append(i);
                 }
             }
-            if (validPanes.size() >= 2) {
-                QVector<qreal> const normRatios = normalizeSplitRatios(rawRatios, static_cast<int>(validPanes.size()));
+            if (awakePanes.size() >= 2) {
+                QVector<qreal> const normRatios = normalizeSplitRatios(rawRatios, static_cast<int>(awakePanes.size()));
                 qreal acc = 0.0;
-                int const count = static_cast<int>(validPanes.size());
+                int const count = static_cast<int>(awakePanes.size());
                 for (int i = 0; i < count; ++i) {
-                    out.append(makePaneMap(*validPanes.at(i), normRatios.at(i), acc, i, count));
+                    out.append(makePaneMap(*awakePanes.at(i), normRatios.at(i), acc, i, count, origIndices.at(i)));
                     acc += normRatios.at(i);
                 }
                 return out;
             }
+            if (awakePanes.size() == 1) {
+                out.append(makePaneMap(*awakePanes.first(), 1.0, 0.0, 0, 1, origIndices.first()));
+                return out;
+            }
+            // All panes in this split group are explicitly unloaded: show a single clean sleeping reload card for the active pane.
+            int const activeOrigIdx = sg->paneTabIds.indexOf(active->id);
+            out.append(makePaneMap(*active, 1.0, 0.0, 0, 1, activeOrigIdx >= 0 ? activeOrigIdx : 0));
+            return out;
         }
     }
 
-    out.append(makePaneMap(*active, 1.0, 0.0, 0, 1));
+    out.append(makePaneMap(*active, 1.0, 0.0, 0, 1, 0));
     return out;
 }
 
@@ -1633,6 +1647,8 @@ bool TabManager::unloadTab(int tabId)
             emit structureChanged();
         }
     } else {
+        if (!targetSplitGroupId.isEmpty() && targetSplitGroupId == activeSplitGroupId())
+            emit activeTabStateChanged();
         emit structureChanged();
     }
 
@@ -2546,6 +2562,48 @@ bool TabManager::setSplitPaneRatios(QString const& splitGroupId, QVariantList co
         raw.append(v.toReal());
 
     sg->paneRatios = normalizeSplitRatios(raw, static_cast<int>(sg->paneTabIds.size()));
+    emit splitRatiosChanged();
+    if (commitSession)
+        scheduleSessionSave();
+    return true;
+}
+
+bool TabManager::setVisibleSplitPaneRatios(
+    QString const& splitGroupId,
+    QVariantList const& visibleTabIds,
+    QVariantList const& visibleRatios,
+    bool commitSession)
+{
+    auto* sg = mutableSplitGroupById(splitGroupId);
+    if (!sg || sg->paneTabIds.size() < 2 || visibleTabIds.size() != visibleRatios.size() || visibleTabIds.size() < 2)
+        return false;
+    if (visibleTabIds.size() == sg->paneTabIds.size())
+        return setSplitPaneRatios(splitGroupId, visibleRatios, commitSession);
+
+    QVector<qreal> fullRatios = normalizeSplitRatios(sg->paneRatios, static_cast<int>(sg->paneTabIds.size()));
+    QVector<int> visIndices;
+    QVector<qreal> visRaw;
+    visIndices.reserve(visibleTabIds.size());
+    visRaw.reserve(visibleRatios.size());
+    for (int i = 0; i < visibleTabIds.size(); ++i) {
+        int const tid = visibleTabIds.at(i).toInt();
+        int const origIdx = sg->paneTabIds.indexOf(tid);
+        if (origIdx < 0)
+            return false;
+        visIndices.append(origIdx);
+        visRaw.append(visibleRatios.at(i).toReal());
+    }
+    QVector<qreal> const visNorm = normalizeSplitRatios(visRaw, static_cast<int>(visIndices.size()));
+    qreal sleepingSum = 0.0;
+    for (int i = 0; i < fullRatios.size(); ++i) {
+        if (!visIndices.contains(i))
+            sleepingSum += fullRatios.at(i);
+    }
+    qreal const awakeBudget = std::max(0.2, 1.0 - sleepingSum);
+    for (int i = 0; i < visIndices.size(); ++i)
+        fullRatios[visIndices.at(i)] = visNorm.at(i) * awakeBudget;
+
+    sg->paneRatios = normalizeSplitRatios(fullRatios, static_cast<int>(sg->paneTabIds.size()));
     emit splitRatiosChanged();
     if (commitSession)
         scheduleSessionSave();

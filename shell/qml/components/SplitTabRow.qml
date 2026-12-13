@@ -18,6 +18,10 @@ Item {
     property bool splitDropTargetActive: false
     property bool isBeingDragged: false
     property real dragDisplacementY: 0.0
+    // Intra-capsule horizontal drag-to-swap state (RAV-29)
+    property int intraDragPaneIndex: -1
+    property int intraDragTargetIndex: -1
+    property real intraDragOffsetX: 0.0
 
     signal activatePaneRequested(int tabId)
     signal unloadPaneRequested(int tabId)
@@ -101,8 +105,9 @@ Item {
         border.color: Theme.withA(Theme.workspaceAccent, 0.85)
     }
 
-    // Active split row subtle ambient glow + grounding shadow (RAV-32)
+    // Active split row subtle ambient glow (clean Workspace-accent soft halo, zero dark bleed, RAV-32)
     Item {
+        objectName: "splitRowActiveGlow"
         visible: splitRow.isActive
         x: splitRow.pillX
         y: 0
@@ -113,20 +118,11 @@ Item {
         SoftShadow {
             anchors.fill: parent
             radius: Theme.radiusRow
-            blurSigma: 7.5
-            spread: 11.0
-            offsetY: 1.0
+            blurSigma: 7.0
+            spread: 10.0
+            offsetY: 0.0
             shadowColor: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.20 : 0.16)
             active: splitRow.isActive && !splitRow.isSoftwareRenderer
-        }
-
-        Rectangle {
-            x: 1
-            y: 2
-            width: Math.max(0, parent.width - 2)
-            height: parent.height
-            radius: Theme.radiusRow
-            color: Qt.rgba(0, 0, 0, Theme.dark ? 0.22 : 0.09)
         }
     }
 
@@ -140,11 +136,11 @@ Item {
         height: splitRow.height
         radius: Theme.radiusRow
         color: splitRow.isActive
-            ? Theme.withA(Theme.elevated, 0.72)
+            ? Theme.splitActiveCapsuleFill
             : Theme.inkA(0.06)
         border.width: 1
         border.color: splitRow.isActive
-            ? Qt.tint(Theme.elevatedStroke, Theme.withA(Theme.workspaceAccent, 0.20))
+            ? Qt.tint(Theme.tabActiveBorder, Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.22 : 0.18))
             : Theme.inkA(0.10)
 
         Row {
@@ -173,7 +169,14 @@ Item {
                     readonly property bool paneUnloadActive: paneLoaded && RavelConfig.closeButtonBehavior === "unload-then-close"
                     readonly property bool showPaneAction: pillHovered || (RavelConfig.showCloseOnActive && paneActive)
 
+                    readonly property bool isIntraDragged: splitRow.intraDragPaneIndex === index
+                    readonly property bool isIntraSwapTarget: splitRow.intraDragPaneIndex >= 0
+                        && splitRow.intraDragTargetIndex === index
+                        && splitRow.intraDragPaneIndex !== index
+
                     objectName: "splitMiniTab_" + paneTabId
+                    z: isIntraDragged ? 5 : 0
+                    opacity: isIntraDragged ? 0.90 : 1.0
                     width: {
                         var n = Math.max(1, splitRow.paneCount)
                         var totalGaps = Math.max(0, n - 1) * pillsRow.spacing
@@ -184,11 +187,21 @@ Item {
                     }
                     height: pillsRow.height
                     radius: Math.max(4, Theme.radiusRow - 2)
-                    color: paneActive
-                        ? Theme.elevated
-                        : (pillHovered ? Theme.inkA(0.10) : Theme.inkA(0.06))
-                    border.width: paneActive ? 1 : 0
-                    border.color: paneActive ? Theme.withA(Theme.workspaceAccent, 0.55) : "transparent"
+                    color: isIntraSwapTarget
+                        ? Theme.withA(Theme.workspaceAccent, 0.22)
+                        : (paneActive
+                            ? Theme.splitActivePaneFill
+                            : (pillHovered ? Theme.inkA(0.10) : Theme.inkA(0.06)))
+                    border.width: (isIntraSwapTarget || isIntraDragged) ? 1.5 : (paneActive ? 1 : 0)
+                    border.color: isIntraSwapTarget
+                        ? Theme.withA(Theme.workspaceAccent, 0.85)
+                        : (isIntraDragged
+                            ? Theme.withA(Theme.workspaceAccent, 0.70)
+                            : (paneActive ? Theme.withA(Theme.workspaceAccent, 0.55) : "transparent"))
+
+                    transform: Translate {
+                        x: miniPill.isIntraDragged ? Math.round(splitRow.intraDragOffsetX * 0.35) : 0
+                    }
 
                     Behavior on color {
                         ColorAnimation {
@@ -208,43 +221,95 @@ Item {
                         anchors.fill: parent
                         acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
                         preventStealing: true
-                        cursorShape: Qt.PointingHandCursor
+                        cursorShape: dragMode === "intraSwap" ? Qt.ClosedHandCursor : Qt.PointingHandCursor
                         property real pressX: 0
                         property real pressY: 0
-                        property bool dragging: false
+                        property real pressCapsuleX: 0
+                        property string dragMode: "none" // "none" | "intraSwap" | "external"
+
+                        function resetIntraSwap() {
+                            splitRow.intraDragPaneIndex = -1
+                            splitRow.intraDragTargetIndex = -1
+                            splitRow.intraDragOffsetX = 0.0
+                        }
 
                         onPressed: function(mouse) {
                             if (mouse.button !== Qt.LeftButton)
                                 return
                             pressX = mouse.x
                             pressY = mouse.y
-                            dragging = false
+                            pressCapsuleX = miniPill.mapToItem(capsule, mouse.x, mouse.y).x
+                            dragMode = "none"
                         }
 
                         onPositionChanged: function(mouse) {
                             if (!(mouse.buttons & Qt.LeftButton))
                                 return
-                            var dist = Math.hypot(mouse.x - pressX, mouse.y - pressY)
-                            if (!dragging && dist >= Qt.styleHints.startDragDistance) {
-                                dragging = true
-                                var gStart = miniPill.mapToGlobal(mouse.x, mouse.y)
-                                splitRow.dragStarted(
-                                    splitRow.splitGroupId,
-                                    miniPill.paneTabId,
-                                    splitRow.isPinned,
-                                    miniPill.paneTitle,
-                                    miniPill.paneFavicon,
-                                    gStart.x,
-                                    gStart.y)
-                            } else if (dragging) {
+                            var dx = mouse.x - pressX
+                            var dy = mouse.y - pressY
+                            var dist = Math.hypot(dx, dy)
+                            if (dragMode === "none" && dist >= Qt.styleHints.startDragDistance) {
+                                // Predominantly horizontal drag inside a multi-pane SplitTabRow swaps pane order;
+                                // vertical drag out of the capsule moves/reorders the split row in the sidebar.
+                                if (splitRow.paneCount >= 2 && Math.abs(dx) >= Math.abs(dy)) {
+                                    dragMode = "intraSwap"
+                                    splitRow.intraDragPaneIndex = miniPill.index
+                                    splitRow.intraDragTargetIndex = miniPill.index
+                                    splitRow.intraDragOffsetX = 0.0
+                                } else {
+                                    dragMode = "external"
+                                    var gStart = miniPill.mapToGlobal(mouse.x, mouse.y)
+                                    splitRow.dragStarted(
+                                        splitRow.splitGroupId,
+                                        miniPill.paneTabId,
+                                        splitRow.isPinned,
+                                        miniPill.paneTitle,
+                                        miniPill.paneFavicon,
+                                        gStart.x,
+                                        gStart.y)
+                                    return
+                                }
+                            }
+                            if (dragMode === "intraSwap") {
+                                var pt = miniPill.mapToItem(capsule, mouse.x, mouse.y)
+                                if (pt.y < -14 || pt.y > capsule.height + 14) {
+                                    // Dragged vertically out of the split capsule -> hand off to sidebar row drag!
+                                    resetIntraSwap()
+                                    dragMode = "external"
+                                    var gHandoff = miniPill.mapToGlobal(mouse.x, mouse.y)
+                                    splitRow.dragStarted(
+                                        splitRow.splitGroupId,
+                                        miniPill.paneTabId,
+                                        splitRow.isPinned,
+                                        miniPill.paneTitle,
+                                        miniPill.paneFavicon,
+                                        gHandoff.x,
+                                        gHandoff.y)
+                                    return
+                                }
+                                var n = Math.max(1, splitRow.paneCount)
+                                var slotW = Math.max(1, pillsRow.width / n)
+                                var targetIdx = Math.max(0, Math.min(n - 1, Math.floor((pt.x - 3) / slotW)))
+                                splitRow.intraDragTargetIndex = targetIdx
+                                splitRow.intraDragOffsetX = Math.max(-pillsRow.width, Math.min(pillsRow.width, pt.x - pressCapsuleX))
+                            } else if (dragMode === "external") {
                                 var gMove = miniPill.mapToGlobal(mouse.x, mouse.y)
                                 splitRow.dragMoved(gMove.x, gMove.y)
                             }
                         }
 
                         onReleased: function(mouse) {
-                            if (dragging) {
-                                dragging = false
+                            if (dragMode === "intraSwap") {
+                                var fromIdx = splitRow.intraDragPaneIndex
+                                var toIdx = splitRow.intraDragTargetIndex
+                                dragMode = "none"
+                                resetIntraSwap()
+                                if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx && splitRow.tabManager)
+                                    splitRow.tabManager.swapSplitPanes(splitRow.splitGroupId, fromIdx, toIdx)
+                                return
+                            }
+                            if (dragMode === "external") {
+                                dragMode = "none"
                                 var gEnd = miniPill.mapToGlobal(mouse.x, mouse.y)
                                 splitRow.dragEnded(gEnd.x, gEnd.y)
                                 return
@@ -266,8 +331,11 @@ Item {
                         }
 
                         onCanceled: {
-                            if (dragging) {
-                                dragging = false
+                            if (dragMode === "intraSwap") {
+                                dragMode = "none"
+                                resetIntraSwap()
+                            } else if (dragMode === "external") {
+                                dragMode = "none"
                                 splitRow.dragEnded(-1, -1)
                             }
                         }

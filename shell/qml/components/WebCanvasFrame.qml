@@ -9,6 +9,7 @@ Item {
     property var tabManager: null
     property var mediaController: null
     property Item pipVideoHost: null
+    property bool pipControlsVisible: false
     property real inset: Theme.canvasInset
     property real cornerRadius: Theme.canvasRadius
     property bool rimVisible: true
@@ -222,8 +223,9 @@ Item {
                     resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !tabSlot.isInPip
                     edgeFillColor: Theme.canvasBackdrop
                     cornerRadius: tabSlot.isInPip ? 12 : canvasFrame.cornerRadius
-                    overlayCovered: !tabSlot.isInPip
-                        && (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay || canvasFrame.isSplitView)
+                    overlayCovered: (tabSlot.isInPip
+                            ? canvasFrame.pipControlsVisible
+                            : (canvasFrame.sidebarPeeking || canvasFrame.sidebarHasOpenOverlay || canvasFrame.isSplitView))
                         && tabWebView.usesWaylandSubsurface
 
                     Component.onCompleted: {
@@ -498,7 +500,15 @@ Item {
                         var nextRatios = startRatios.slice()
                         nextRatios[idx] = nextLeft
                         nextRatios[idx + 1] = nextRight
-                        canvasFrame.tabManager.setSplitPaneRatios(canvasFrame.tabManager.activeSplitGroupId, nextRatios, false)
+                        var visIds = []
+                        var curPanes = canvasFrame.splitPanes
+                        for (var p = 0; p < curPanes.length; ++p)
+                            visIds.push(Number(curPanes[p].tabId))
+                        canvasFrame.tabManager.setVisibleSplitPaneRatios(
+                            canvasFrame.tabManager.activeSplitGroupId,
+                            visIds,
+                            nextRatios,
+                            false)
                     }
 
                     onReleased: {

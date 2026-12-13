@@ -296,6 +296,11 @@ public:
     Q_INVOKABLE QString splitTabs(int targetTabId, int draggedTabId, bool insertBefore = false);
     Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString());
     Q_INVOKABLE bool setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios, bool commitSession = true);
+    Q_INVOKABLE bool setVisibleSplitPaneRatios(
+        QString const& splitGroupId,
+        QVariantList const& visibleTabIds,
+        QVariantList const& visibleRatios,
+        bool commitSession = true);
     Q_INVOKABLE void commitSplitPaneRatios();
     Q_INVOKABLE bool resetSplitPaneRatios(QString const& splitGroupId);
     Q_INVOKABLE bool swapSplitPanes(QString const& splitGroupId, int indexA, int indexB);
