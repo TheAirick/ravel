@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate shell/qml/icons/wonder/WonderPaths.js from vendored SVGs and parts.json.
+"""Generate shell/qml/icons/wonder/WonderPaths.js from vendored 24x24 Lucide SVGs and parts.json.
 
 Stdlib-only. Deterministic output so `ravel-wonder-icons-tests` can verify parity
 offline without network access.
@@ -9,13 +9,13 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 EMPTY = "M0 0"
+VIEWBOX = 24
 SUBPATH_SPLIT_RE = re.compile(r"(?=[Mm])")
 
 
@@ -32,6 +32,9 @@ def parse_svg_layers(svg_path: Path) -> dict[str, list[str]]:
     root = tree.getroot()
     layers: dict[str, list[str]] = {"fillNZ": [], "fillEO": [], "stroke": []}
 
+    root_stroke = root.attrib.get("stroke", "").strip()
+    root_fill = root.attrib.get("fill", "").strip()
+
     for elem in root.iter():
         tag = elem.tag.split("}")[-1]
         if tag != "path":
@@ -43,8 +46,8 @@ def parse_svg_layers(svg_path: Path) -> dict[str, list[str]]:
         if not subpaths:
             continue
 
-        stroke = elem.attrib.get("stroke", "").strip()
-        fill = elem.attrib.get("fill", "").strip()
+        stroke = elem.attrib.get("stroke", root_stroke).strip()
+        fill = elem.attrib.get("fill", root_fill).strip()
         fill_rule = elem.attrib.get("fill-rule", "").strip().lower()
 
         has_stroke = bool(stroke) and stroke.lower() != "none"
@@ -64,63 +67,51 @@ def join_or_empty(subpaths: list[str]) -> str:
     return "".join(subpaths) if subpaths else EMPTY
 
 
-def collect_svgs(wonder_dir: Path, sizes: list[int]) -> dict[str, dict[int, Path]]:
-    glyphs: dict[str, dict[int, Path]] = {}
-    for bucket in ("upstream", "ravel"):
-        for size in sizes:
-            size_dir = wonder_dir / bucket / str(size)
-            if not size_dir.is_dir():
-                continue
-            for svg_path in sorted(size_dir.glob("*.svg")):
-                name = svg_path.stem
-                if name in glyphs and size in glyphs[name]:
-                    raise RuntimeError(
-                        f"Duplicate glyph '{name}' at size {size} in both upstream and ravel"
-                    )
-                glyphs.setdefault(name, {})[size] = svg_path
+def collect_svgs(wonder_dir: Path) -> dict[str, Path]:
+    lucide_dir = wonder_dir / "lucide"
+    if not lucide_dir.is_dir():
+        raise RuntimeError(f"Lucide SVG directory does not exist: {lucide_dir}")
+    glyphs: dict[str, Path] = {}
+    for svg_path in sorted(lucide_dir.glob("*.svg")):
+        glyphs[svg_path.stem] = svg_path
     return glyphs
 
 
-def build_registry(wonder_dir: Path, sizes: list[int]) -> tuple[dict, list[str]]:
+def build_registry(wonder_dir: Path) -> tuple[dict, list[str]]:
     parts_spec_path = wonder_dir / "parts.json"
     parts_spec: dict = {}
     if parts_spec_path.is_file():
         parts_spec = json.loads(parts_spec_path.read_text(encoding="utf-8"))
 
-    svg_map = collect_svgs(wonder_dir, sizes)
+    svg_map = collect_svgs(wonder_dir)
     names = sorted(svg_map.keys())
-    icons: dict[str, dict[str, dict]] = {}
+    icons: dict[str, dict] = {}
 
     for name in names:
-        size_entries: dict[str, dict] = {}
-        for size in sizes:
-            if size not in svg_map[name]:
-                raise RuntimeError(f"Glyph '{name}' missing size {size}")
-            layers = parse_svg_layers(svg_map[name][size])
-            entry: dict = {
-                "fillNZ": join_or_empty(layers["fillNZ"]),
-                "fillEO": join_or_empty(layers["fillEO"]),
-                "stroke": join_or_empty(layers["stroke"]),
-            }
-            if name in parts_spec:
-                parts_out: dict[str, dict[str, str]] = {}
-                for part_name, layer_indices in sorted(parts_spec[name].items()):
-                    part_entry: dict[str, str] = {}
-                    for layer_key in ("fillNZ", "fillEO", "stroke"):
-                        idxs = layer_indices.get(layer_key, [])
-                        selected: list[str] = []
-                        for idx in idxs:
-                            if idx < 0 or idx >= len(layers[layer_key]):
-                                raise RuntimeError(
-                                    f"parts.json: {name}[{size}].{part_name}.{layer_key} "
-                                    f"index {idx} out of range (len={len(layers[layer_key])})"
-                                )
-                            selected.append(layers[layer_key][idx])
-                        part_entry[layer_key] = join_or_empty(selected)
-                    parts_out[part_name] = part_entry
-                entry["parts"] = parts_out
-            size_entries[str(size)] = entry
-        icons[name] = size_entries
+        layers = parse_svg_layers(svg_map[name])
+        entry: dict = {
+            "fillNZ": join_or_empty(layers["fillNZ"]),
+            "fillEO": join_or_empty(layers["fillEO"]),
+            "stroke": join_or_empty(layers["stroke"]),
+        }
+        if name in parts_spec:
+            parts_out: dict[str, dict[str, str]] = {}
+            for part_name, layer_indices in sorted(parts_spec[name].items()):
+                part_entry: dict[str, str] = {}
+                for layer_key in ("fillNZ", "fillEO", "stroke"):
+                    idxs = layer_indices.get(layer_key, [])
+                    selected: list[str] = []
+                    for idx in idxs:
+                        if idx < 0 or idx >= len(layers[layer_key]):
+                            raise RuntimeError(
+                                f"parts.json: {name}.{part_name}.{layer_key} "
+                                f"index {idx} out of range (len={len(layers[layer_key])})"
+                            )
+                        selected.append(layers[layer_key][idx])
+                    part_entry[layer_key] = join_or_empty(selected)
+                parts_out[part_name] = part_entry
+            entry["parts"] = parts_out
+        icons[name] = entry
 
     return icons, names
 
@@ -130,29 +121,25 @@ def render_js(icons: dict, names: list[str]) -> str:
         ".pragma library",
         "// GENERATED by shell/tools/wonder/gen_wonder_paths.py — do not edit.",
         f'var EMPTY = "{EMPTY}";',
+        f"var VIEWBOX = {VIEWBOX};",
         "var names = " + json.dumps(names, ensure_ascii=True) + ";",
         "var icons = {",
     ]
     for i, name in enumerate(names):
         comma = "," if i + 1 < len(names) else ""
-        size_map = icons[name]
-        lines.append(f"  {json.dumps(name)}: {{")
-        size_keys = sorted(size_map.keys(), key=lambda s: int(s))
-        for j, sz in enumerate(size_keys):
-            scomma = "," if j + 1 < len(size_keys) else ""
-            entry = size_map[sz]
-            serialized = json.dumps(entry, ensure_ascii=True, separators=(",", ":"))
-            lines.append(f"    {sz}: {serialized}{scomma}")
-        lines.append(f"  }}{comma}")
+        serialized = json.dumps(icons[name], ensure_ascii=True, separators=(",", ":"))
+        lines.append(f"  {json.dumps(name)}: {serialized}{comma}")
     lines.extend(
         [
             "};",
             "",
             "function lookup(name, size, part) {",
             "  if (!name || !icons.hasOwnProperty(name)) return null;",
-            "  var bySize = icons[name];",
-            "  var entry = bySize[size] || bySize[String(size)];",
-            "  if (!entry) return null;",
+            "  if (size !== undefined && size !== null) {",
+            "    var n = Number(size);",
+            "    if (!(n >= 8 && n <= 64)) return null;",
+            "  }",
+            "  var entry = icons[name];",
             "  if (part && part.length > 0) {",
             "    if (!entry.parts || !entry.parts.hasOwnProperty(part)) return null;",
             "    return entry.parts[part];",
@@ -166,12 +153,7 @@ def render_js(icons: dict, names: list[str]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Generate WonderPaths.js registry")
-    parser.add_argument(
-        "--sizes",
-        default="16,20",
-        help="Comma-separated optical sizes to embed (default: 16,20)",
-    )
+    parser = argparse.ArgumentParser(description="Generate WonderPaths.js registry from Lucide 24x24 SVGs")
     parser.add_argument(
         "--wonder-dir",
         type=Path,
@@ -185,8 +167,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    sizes = [int(s.strip()) for s in args.sizes.split(",") if s.strip()]
-    icons, names = build_registry(args.wonder_dir, sizes)
+    icons, names = build_registry(args.wonder_dir)
     rendered = render_js(icons, names)
     out_path = args.wonder_dir / "WonderPaths.js"
 
@@ -198,11 +179,11 @@ def main(argv: list[str] | None = None) -> int:
         if existing != rendered:
             print(f"error: {out_path} is out of date; re-run gen_wonder_paths.py", file=sys.stderr)
             return 1
-        print(f"OK: {out_path} matches {len(names)} glyphs x sizes {sizes}")
+        print(f"OK: {out_path} matches {len(names)} Lucide 24x24 glyphs")
         return 0
 
     out_path.write_text(rendered, encoding="utf-8")
-    print(f"Generated {out_path} ({len(names)} glyphs, sizes={sizes}, {len(rendered)} bytes)")
+    print(f"Generated {out_path} ({len(names)} Lucide 24x24 glyphs, {len(rendered)} bytes)")
     return 0
 
 

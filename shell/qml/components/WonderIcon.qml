@@ -3,15 +3,16 @@ import QtQuick.Shapes
 import Ravel.Shell
 import "../icons/wonder/WonderPaths.js" as WonderPaths
 
-// Static, tintable MIT Wonder glyph. Geometry is authored at opticalSize; it is NEVER scaled.
+// Static, tintable single-centerline stroked Lucide glyph (24x24 viewBox, ISC/MIT).
+// Keeps the WonderIcon component name & API so all call sites and animated composites stay seamless.
 Item {
     id: icon
 
     property string name: ""
-    property int opticalSize: 20                 // 16 | 20
+    property int opticalSize: 18
     property string part: ""                     // optional single part (animated composites)
     property color color: Theme.iconPrimary
-    property real weightStroke: 0.35             // visual weight reinforcement & CurveRenderer inner-corner pinhole seal
+    property real strokeWeight: 1.9              // Lucide 24x24 stroke width (~1.43-1.58px visual at 18-20px)
     property bool animateColor: true
 
     readonly property var entry: WonderPaths.lookup(name, opticalSize, part)
@@ -36,34 +37,37 @@ Item {
 
     Shape {
         id: glyphShape
-        anchors.fill: parent
+        x: 0
+        y: 0
+        width: 24
+        height: 24
         visible: icon.valid
         preferredRendererType: Shape.CurveRenderer
+        transform: Scale {
+            xScale: icon.width / 24.0
+            yScale: icon.height / 24.0
+        }
 
         ShapePath {
             fillRule: ShapePath.WindingFill
-            fillColor: icon.color
-            strokeColor: icon.color
-            strokeWidth: (icon.valid && icon.entry.fillNZ !== WonderPaths.EMPTY && icon.weightStroke > 0) ? icon.weightStroke : -1
-            capStyle: ShapePath.RoundCap
-            joinStyle: ShapePath.RoundJoin
+            fillColor: (icon.valid && icon.entry.fillNZ !== WonderPaths.EMPTY) ? icon.color : "transparent"
+            strokeColor: "transparent"
+            strokeWidth: -1
             PathSvg { path: icon.valid ? icon.entry.fillNZ : WonderPaths.EMPTY }
         }
 
         ShapePath {
             fillRule: ShapePath.OddEvenFill
-            fillColor: icon.color
-            strokeColor: icon.color
-            strokeWidth: (icon.valid && icon.entry.fillEO !== WonderPaths.EMPTY && icon.weightStroke > 0) ? icon.weightStroke : -1
-            capStyle: ShapePath.RoundCap
-            joinStyle: ShapePath.RoundJoin
+            fillColor: (icon.valid && icon.entry.fillEO !== WonderPaths.EMPTY) ? icon.color : "transparent"
+            strokeColor: "transparent"
+            strokeWidth: -1
             PathSvg { path: icon.valid ? icon.entry.fillEO : WonderPaths.EMPTY }
         }
 
         ShapePath {
             fillColor: "transparent"
             strokeColor: icon.color
-            strokeWidth: (icon.valid && icon.entry.stroke !== WonderPaths.EMPTY) ? (1 + Math.max(0, icon.weightStroke)) : -1
+            strokeWidth: (icon.valid && icon.entry.stroke !== WonderPaths.EMPTY) ? icon.strokeWeight : -1
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
             PathSvg { path: icon.valid ? icon.entry.stroke : WonderPaths.EMPTY }
