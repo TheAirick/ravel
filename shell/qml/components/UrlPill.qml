@@ -273,7 +273,7 @@ Rectangle {
         }
     }
 
-    function openUrlContextMenu(localX: real, localY: real): void {
+    function openUrlContextMenu(localX, localY) {
         var items = []
         var host = FallbackLauncher.hostForUrl(pill.url)
         if (host.length > 0) {

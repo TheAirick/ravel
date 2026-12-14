@@ -18,11 +18,13 @@ Item {
     property var pointerTracker: null
     property bool externalOverlayOpen: false
     property bool canvasMenuOpen: false
+    property bool windowActive: targetWindow ? Boolean(targetWindow.active) : true
 
     readonly property bool urlBarFocused: urlPill.editing
     readonly property bool resizing: resizeMouse.resizeDragging
     readonly property bool collapseSnapPending: resizeMouse.collapseSnapActive
     readonly property bool dragActive: dragState.active
+    readonly property bool siteControlsOpen: siteControls.visible
     readonly property bool hasOpenOverlay: utilityRow.hasOpenOverlay
         || sidebarList.hasOpenOverlay
         || essentialsGrid.hasOpenMenu
@@ -53,7 +55,7 @@ Item {
         || sidebarTray.hasOpenOverlay
         || externalOverlayOpen
         || canvasMenuOpen
-        || !(targetWindow && targetWindow.active)
+        || !windowActive
 
     signal toggleCollapsed()
     signal resizeWidthRequested(int newWidth)
@@ -72,6 +74,13 @@ Item {
 
     function openSiteControls() {
         siteControls.openNear(urlPill, false)
+    }
+
+    function dismissSiteControlsOnEscape() {
+        if (siteControls.hasSubmenuOpen)
+            siteControls.closeSubmenusInternally()
+        else if (siteControls.visible)
+            siteControls.close()
     }
 
     function focusUrlBar() {
@@ -128,9 +137,15 @@ Item {
         }
     }
 
+    property string _lastWorkspaceId: tabManager ? String(tabManager.activeWorkspaceId || "") : ""
+
     Connections {
         target: sidebar.tabManager
         function onActiveWorkspaceChanged() {
+            const nextWs = sidebar.tabManager ? String(sidebar.tabManager.activeWorkspaceId || "") : ""
+            if (nextWs === sidebar._lastWorkspaceId)
+                return
+            sidebar._lastWorkspaceId = nextWs
             stackPopover.close()
             siteControls.close()
             tabHoverCard.dismiss(true)

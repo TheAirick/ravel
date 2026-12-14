@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 import Ravel.Shell
@@ -150,12 +151,16 @@ Item {
                     visible: tile.hasCustomIcon && tile.valueText.length === 0
                 }
 
-                WonderIcon {
+                Loader {
                     anchors.centerIn: parent
-                    visible: !tile.hasCustomIcon && tile.valueText.length === 0 && tile.iconName.length > 0
-                    name: tile.iconName
-                    opticalSize: tile.glyphSize
-                    color: tile.resolvedGlyphColor
+                    active: !tile.hasCustomIcon && tile.valueText.length === 0 && tile.iconName.length > 0
+                    sourceComponent: Component {
+                        WonderIcon {
+                            name: tile.iconName
+                            opticalSize: tile.glyphSize
+                            color: tile.resolvedGlyphColor
+                        }
+                    }
                 }
 
                 Text {

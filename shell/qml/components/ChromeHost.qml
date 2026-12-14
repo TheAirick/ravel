@@ -93,6 +93,9 @@ Item {
     readonly property bool sidebarUrlBarFocused: sidebarItem ? Boolean(sidebarItem.urlBarFocused) : false
     readonly property bool sidebarResizing: sidebarItem ? Boolean(sidebarItem.resizing) : false
     readonly property bool sidebarDragActive: sidebarItem ? Boolean(sidebarItem.dragActive) : false
+    readonly property bool sidebarSiteControlsOpen: sidebarItem && sidebarItem.siteControlsOpen !== undefined
+        ? Boolean(sidebarItem.siteControlsOpen)
+        : false
     readonly property bool sidebarHasOpenOverlay: sidebarItem ? Boolean(sidebarItem.hasOpenOverlay) : false
     readonly property bool zeroChromeBarOpen: zeroChromeCommandBar.open
 
@@ -955,6 +958,12 @@ Item {
                     property: "canvasMenuOpen"
                     value: host.webCanvas ? Boolean(host.webCanvas.webContextMenuOpen || host.webCanvas.autofillPopupOpen) : false
                     when: sidebarLoader.item !== null && sidebarLoader.item.canvasMenuOpen !== undefined
+                }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "windowActive"
+                    value: host.windowActive
+                    when: sidebarLoader.item !== null && sidebarLoader.item.windowActive !== undefined
                 }
 
                 Connections {

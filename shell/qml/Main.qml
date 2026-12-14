@@ -589,6 +589,8 @@ Window {
             return false
         if (chromeHost.zeroChromeBarOpen)
             return true
+        if (chromeHost.sidebarSiteControlsOpen)
+            return true
         if (chromeHost.sidebarDragActive)
             return true
         return !root.isZeroChrome && root.sidebarCollapsed && root.sidebarPeeking
@@ -636,6 +638,10 @@ Window {
             return
         if (chromeHost.zeroChromeBarOpen) {
             chromeHost.closeZeroChromeCommandBar()
+            return
+        }
+        if (chromeHost.sidebarSiteControlsOpen && chromeHost.sidebarItem && chromeHost.sidebarItem.dismissSiteControlsOnEscape) {
+            chromeHost.sidebarItem.dismissSiteControlsOnEscape()
             return
         }
         if (chromeHost.sidebarDragActive) {

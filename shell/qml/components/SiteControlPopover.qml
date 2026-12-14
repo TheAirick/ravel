@@ -45,6 +45,7 @@ Popup {
     property bool _isOpenTransitionDone: false
     property real _maxHeight: 600
     property bool _scrollToThisSiteOnOpen: false
+    property string _openWorkspaceId: ""
 
     readonly property int cardRadius: Theme.popoutRadius
     readonly property int radius: cardRadius
@@ -193,17 +194,7 @@ Popup {
     }
 
     function resolveOverlayParent(anchor: Item): Item {
-        let targetParent = siteControls.Overlay ? siteControls.Overlay.overlay : null
-        if (!targetParent && anchor) {
-            const win = anchor.Window ? anchor.Window.window : null
-            if (win && win.Overlay && win.Overlay.overlay)
-                targetParent = win.Overlay.overlay
-        }
-        if (!targetParent && siteControls.sidebarItem) {
-            const swin = siteControls.sidebarItem.Window ? siteControls.sidebarItem.Window.window : null
-            if (swin && swin.Overlay && swin.Overlay.overlay)
-                targetParent = swin.Overlay.overlay
-        }
+        let targetParent = Overlay.overlay
         if (!targetParent) {
             let cur = anchor || siteControls.sidebarItem || siteControls.canvasItem
             while (cur && cur.parent)
@@ -285,6 +276,9 @@ Popup {
         siteControls._scrollToThisSiteOnOpen = Boolean(scrollToThisSite)
 
         siteControls.refresh()
+        siteControls._openWorkspaceId = siteControls.tabManager && siteControls.tabManager.activeWorkspaceId !== undefined
+            ? String(siteControls.tabManager.activeWorkspaceId || "")
+            : ""
         siteControls.updatePlacement()
         siteControls.open()
         cardContent.forceActiveFocus()
@@ -299,13 +293,12 @@ Popup {
     }
 
     function closeSubmenusInternally(): void {
-        if (sendToFlyout.visible)
-            sendToFlyout.closeInternally()
-        if (moreFlyout.visible)
-            moreFlyout.closeInternally()
+        sendToFlyout.closeInternally()
+        moreFlyout.closeInternally()
     }
 
     onAboutToShow: siteControls.refresh()
+    onOpened: cardContent.forceActiveFocus()
 
     onClosed: {
         siteControls.closeSubmenusInternally()
@@ -336,7 +329,15 @@ Popup {
         ignoreUnknownSignals: true
         function onActiveTabStateChanged() { siteControls.refresh() }
         function onActiveSplitPanesChanged() { siteControls.refresh() }
-        function onActiveWorkspaceChanged() { siteControls.close() }
+        function onActiveWorkspaceChanged() {
+            const nextWs = siteControls.tabManager && siteControls.tabManager.activeWorkspaceId !== undefined
+                ? String(siteControls.tabManager.activeWorkspaceId || "")
+                : ""
+            if (nextWs !== siteControls._openWorkspaceId)
+                siteControls.close()
+            else
+                siteControls.refresh()
+        }
         function onActiveTabChanged() { siteControls.close() }
     }
 
@@ -370,7 +371,9 @@ Popup {
     }
 
     Connections {
-        target: (siteControls.visible && siteControls.Window) ? siteControls.Window.window : null
+        target: (siteControls.visible && siteControls.canvasItem && siteControls.canvasItem.Window)
+            ? siteControls.canvasItem.Window.window
+            : null
         function onWidthChanged() { siteControls.updatePlacement() }
         function onHeightChanged() { siteControls.updatePlacement() }
     }
@@ -454,9 +457,19 @@ Popup {
 
     contentItem: FocusScope {
         id: cardContent
+        objectName: "siteControlsContent"
         anchors.fill: parent
         focus: true
 
+        Keys.onPressed: function(event) {
+            if (event.key === Qt.Key_Escape) {
+                if (siteControls.hasSubmenuOpen)
+                    siteControls.closeSubmenusInternally()
+                else
+                    siteControls.close()
+                event.accepted = true
+            }
+        }
         Keys.onEscapePressed: function(event) {
             if (siteControls.hasSubmenuOpen) {
                 siteControls.closeSubmenusInternally()
@@ -1187,6 +1200,7 @@ Popup {
         hostPopupItem: siteControls.contentItem
         z: 120
         onMenuItemTriggered: function(actionId) {
+            sendToFlyout.closeInternally()
             siteControls._suppressFocusReturnOnClose = true
             siteControls.close()
             siteControls.sendToRequested(actionId)
@@ -1200,6 +1214,7 @@ Popup {
         hostPopupItem: siteControls.contentItem
         z: 120
         onMenuItemTriggered: function(actionId) {
+            moreFlyout.closeInternally()
             if (actionId === "settings") {
                 siteControls._suppressFocusReturnOnClose = true
                 siteControls.close()

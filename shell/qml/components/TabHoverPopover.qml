@@ -38,6 +38,7 @@ Popup {
     property real _leaveY: -1
     property real _lastSampleX: -1
     property real _lastSampleY: -1
+    property string _openWorkspaceId: ""
 
     // Bound tab metadata
     property int tabId: -1
@@ -150,17 +151,7 @@ Popup {
     }
 
     function resolveOverlayParent(anchor: Item): Item {
-        let targetParent = hoverCard.Overlay ? hoverCard.Overlay.overlay : null
-        if (!targetParent && anchor) {
-            const win = anchor.Window ? anchor.Window.window : null
-            if (win && win.Overlay && win.Overlay.overlay)
-                targetParent = win.Overlay.overlay
-        }
-        if (!targetParent && hoverCard.sidebarItem) {
-            const swin = hoverCard.sidebarItem.Window ? hoverCard.sidebarItem.Window.window : null
-            if (swin && swin.Overlay && swin.Overlay.overlay)
-                targetParent = swin.Overlay.overlay
-        }
+        let targetParent = Overlay.overlay
         if (!targetParent) {
             let cur = anchor || hoverCard.sidebarItem || hoverCard.canvasItem
             while (cur && cur.parent)
@@ -233,6 +224,9 @@ Popup {
         hoverCard.x = rect.x
         hoverCard.y = rect.y
         hoverCard.stateName = "open"
+        hoverCard._openWorkspaceId = hoverCard.tabManager && hoverCard.tabManager.activeWorkspaceId !== undefined
+            ? String(hoverCard.tabManager.activeWorkspaceId || "")
+            : ""
         hoverCard.openCount += 1
         hoverCard.open()
         Qt.callLater(function() {
@@ -475,7 +469,13 @@ Popup {
         ignoreUnknownSignals: true
         function onActiveTabStateChanged() { hoverCard.refreshSplitEligibility() }
         function onActiveSplitPanesChanged() { hoverCard.refreshSplitEligibility() }
-        function onActiveWorkspaceChanged() { hoverCard.dismiss(true) }
+        function onActiveWorkspaceChanged() {
+            const nextWs = hoverCard.tabManager && hoverCard.tabManager.activeWorkspaceId !== undefined
+                ? String(hoverCard.tabManager.activeWorkspaceId || "")
+                : ""
+            if (nextWs !== hoverCard._openWorkspaceId)
+                hoverCard.dismiss(true)
+        }
     }
 
     Connections {
