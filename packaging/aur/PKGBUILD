@@ -1,0 +1,153 @@
+# Maintainer: Ravel Contributors <https://ravelbrowser.com>
+#
+# Builds Ravel and its pinned upstream Ladybird engine from source. The engine is built with
+# upstream's own Linux flow (Meta/ladybird.py + vcpkg), which downloads pinned third-party
+# sources while building, so build() needs network access. The engine is installed privately
+# under /usr/lib/ravel/ladybird and does not conflict with an Arch `ladybird` package.
+#
+# In-tree test build:  cd packaging/aur && makepkg -si
+# Published AUR build: set _ravel_git's default to the public repository URL (one line).
+
+pkgname=ravel
+pkgver=0.1.0
+pkgrel=1
+# Must equal "rev" in pins/ladybird.json for this Ravel release.
+_ladybird_rev=518646bc0c1478e015cda0a8218e570f20b9a789
+_ravel_git="${RAVEL_GIT_URL:-file://$(realpath ../..)}"
+_engine_prefix=/usr/lib/ravel/ladybird
+pkgdesc="Standalone Linux web browser on the upstream Ladybird engine (Composed for Linux)"
+arch=('x86_64' 'aarch64')
+url="https://ravelbrowser.com"
+license=('BSD-2-Clause')
+depends=(
+  'fontconfig'
+  'hicolor-icon-theme'
+  'libdrm'
+  'libgl'
+  'libpipewire'
+  'libpulse'
+  'libxkbcommon'
+  'qt6-base'
+  'qt6-declarative'
+  'qt6-svg'
+  'qt6-wayland'
+  'ttf-liberation'
+  'vulkan-icd-loader'
+  'wayland'
+  'xcb-util-wm'
+)
+makedepends=(
+  'autoconf-archive'
+  'cargo'
+  'cbindgen'
+  'clang'
+  'cmake'
+  'curl'
+  'git'
+  'nasm'
+  'ninja'
+  'pkgconf'
+  'python'
+  'qt6-positioning'
+  'qt6-shadertools'
+  'qt6-tools'
+  'tar'
+  'unzip'
+  'vulkan-headers'
+  'wayland-protocols'
+  'zip'
+)
+optdepends=(
+  '1password-cli: 1Password password autofill'
+  'libsecret: Secret Service password autofill'
+  'pass: pass password autofill'
+  'mpv: "Play in mpv" page action'
+)
+options=('!lto' '!debug')
+source=(
+  "ravel::git+${_ravel_git}#tag=v${pkgver}"
+  "ladybird::git+https://github.com/LadybirdBrowser/ladybird.git#commit=${_ladybird_rev}"
+)
+sha256sums=('SKIP' 'SKIP')
+
+prepare() {
+  cd "$srcdir/ravel"
+  local pinned
+  pinned="$(python -c 'import json; print(json.load(open("pins/ladybird.json"))["rev"])')"
+  if [ "$pinned" != "$_ladybird_rev" ]; then
+    echo "error: _ladybird_rev ($_ladybird_rev) != pins/ladybird.json rev ($pinned)" >&2
+    return 1
+  fi
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  # 1. Pinned upstream Ladybird engine (upstream's Linux build flow, unmodified sources).
+  cd "$srcdir/ladybird"
+  # CMake >= 3.29 takes the default install prefix from the environment on first configure.
+  CMAKE_INSTALL_PREFIX="$_engine_prefix" python Meta/ladybird.py build --preset Release
+  rm -rf "$srcdir/engine-stage"
+  DESTDIR="$srcdir/engine-stage" cmake --install Build/release
+
+  # 2. Build-time SDK overlay (same steps as the ladybirdSdk derivation in flake.nix).
+  rm -rf "$srcdir/ladybird-sdk"
+  bash "$srcdir/ravel/packaging/scripts/make-ladybird-sdk.sh" \
+    "$srcdir/engine-stage$_engine_prefix" "$srcdir/ladybird" "$srcdir/ladybird-sdk"
+
+  # 3. Qt Quick shell, linked against the staged engine but pointing at its final path.
+  cd "$srcdir/ravel"
+  cmake -S shell -B build-shell -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DRAVEL_LADYBIRD_SDK_DIR="$srcdir/ladybird-sdk" \
+    -DRAVEL_LADYBIRD_RUNTIME_PREFIX="$_engine_prefix" \
+    -DRAVEL_BUILD_TESTS=OFF \
+    -DRAVEL_EMBED_DEV_QT_PATHS=OFF
+  cmake --build build-shell
+
+  # 4. Rust CLI and opt-in automation daemon.
+  cargo build --release --locked --offline -p raveld -p ravel-cli
+}
+
+check() {
+  cd "$srcdir/ravel"
+  cargo test --release --locked --offline --workspace
+  QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+    LADYBIRD_LIBEXEC_DIR="$srcdir/engine-stage$_engine_prefix/libexec" \
+    LD_LIBRARY_PATH="$srcdir/engine-stage$_engine_prefix/lib" \
+    ./build-shell/ravel-shell --smoke-test
+}
+
+package() {
+  cd "$srcdir/ravel"
+  DESTDIR="$pkgdir" cmake --install build-shell
+  install -Dm755 target/release/raveld "$pkgdir/usr/bin/raveld"
+  install -Dm755 target/release/ravel "$pkgdir/usr/bin/ravel"
+
+  # Private engine runtime: libraries, helper processes and resources only.
+  install -dm755 "$pkgdir/usr/lib/ravel"
+  cp -a "$srcdir/engine-stage$_engine_prefix" "$pkgdir/usr/lib/ravel/"
+  rm -rf "$pkgdir$_engine_prefix/include" \
+    "$pkgdir$_engine_prefix/lib/cmake" \
+    "$pkgdir$_engine_prefix/lib/pkgconfig" \
+    "$pkgdir$_engine_prefix/share/applications" \
+    "$pkgdir$_engine_prefix/share/icons" \
+    "$pkgdir$_engine_prefix/share/metainfo"
+
+  install -Dm644 packaging/com.ravelbrowser.ravel.desktop \
+    "$pkgdir/usr/share/applications/com.ravelbrowser.ravel.desktop"
+  install -Dm644 packaging/flatpak/com.ravelbrowser.ravel.metainfo.xml \
+    "$pkgdir/usr/share/metainfo/com.ravelbrowser.ravel.metainfo.xml"
+  install -Dm644 packaging/ravel.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/ravel.svg"
+  local size variant
+  for size in 64 128 256 512; do
+    install -Dm644 "packaging/icons/hicolor/${size}x${size}/apps/ravel.png" \
+      "$pkgdir/usr/share/icons/hicolor/${size}x${size}/apps/ravel.png"
+  done
+  for variant in carbon vapor slate indigo; do
+    install -Dm644 "packaging/icons/variants/ravel-${variant}.png" \
+      "$pkgdir/usr/share/ravel/icons/ravel-${variant}.png"
+  done
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$srcdir/ladybird/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE.ladybird"
+}

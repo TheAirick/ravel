@@ -720,8 +720,12 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
 endif()
 
-set_property(TARGET ravel-shell APPEND PROPERTY INSTALL_RPATH "${RAVEL_LADYBIRD_LIB_DIR}")
-set_property(TARGET ravel-shell PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
+set_property(TARGET ravel-shell APPEND PROPERTY INSTALL_RPATH "${_ravel_ladybird_runtime_lib}")
+if(RAVEL_LADYBIRD_RUNTIME_PREFIX)
+    set_property(TARGET ravel-shell PROPERTY INSTALL_RPATH_USE_LINK_PATH FALSE)
+else()
+    set_property(TARGET ravel-shell PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
+endif()
 
 install(TARGETS ravel-shell
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
