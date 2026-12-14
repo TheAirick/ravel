@@ -4862,7 +4862,7 @@ QString RavelWebViewItem::startPageHtml()
         <div class="card-url">nixos.org</div>
       </a>
     </div>
-    <footer>Type any address in the bar above, or click a link to browse.</footer>
+    <footer>Search or enter any address in the sidebar, or click a link to browse.</footer>
   </main>
 </body>
 </html>)HTML");

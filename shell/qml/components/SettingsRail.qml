@@ -6,7 +6,7 @@ import Ravel.Shell
 // Responsive category navigation (§2.2 & §2.3):
 // - "wide"   (>= 820): 208 px labelled rail + 1 px right divider
 // - "medium" (600-819): 56 px icon rail with hover tooltips + 1 px right divider
-// - "narrow" (< 600): horizontal flickable pill bar (height 32)
+// - "narrow" (< 600): wrapping horizontal pill bar (all 7 sections visible & clickable)
 Item {
     id: railRoot
 
@@ -27,7 +27,7 @@ Item {
     readonly property bool isHorizontal: layoutMode === "narrow"
 
     implicitWidth: layoutMode === "wide" ? 208 : (layoutMode === "medium" ? 56 : 0)
-    implicitHeight: isHorizontal ? 36 : 0
+    implicitHeight: isHorizontal ? Math.max(30, pillFlow.implicitHeight) : 0
 
     // Lucide category glyph (18x18 in wide/medium rail, 16x16 in compact narrow pills)
     component CategoryGlyph: WonderIcon {
@@ -132,75 +132,66 @@ Item {
         }
     }
 
-    // Narrow (< 600 px) horizontal flickable pill bar
-    Flickable {
-        id: pillFlick
+    // Narrow (< 600 px) wrapping category pill bar so all 7 sections stay visible & clickable
+    Flow {
+        id: pillFlow
         objectName: "settingsNarrowPillBar"
         visible: railRoot.isHorizontal
-        anchors.fill: parent
-        contentWidth: pillRow.implicitWidth + 4
-        contentHeight: height
-        flickableDirection: Flickable.HorizontalFlick
-        boundsBehavior: Flickable.StopAtBounds
-        clip: true
+        anchors.left: parent.left
+        anchors.right: parent.right
+        spacing: 6
 
-        Row {
-            id: pillRow
-            anchors.verticalCenter: parent.verticalCenter
-            spacing: 6
+        Repeater {
+            model: railRoot.categories
 
-            Repeater {
-                model: railRoot.categories
+            delegate: Rectangle {
+                id: pillBtn
+                objectName: "settingsPillItem_" + modelData.id
+                required property var modelData
+                readonly property bool selected: railRoot.currentSection === modelData.id
 
-                delegate: Rectangle {
-                    id: pillBtn
-                    objectName: "settingsPillItem_" + modelData.id
-                    required property var modelData
-                    readonly property bool selected: railRoot.currentSection === modelData.id
+                implicitWidth: pillInner.implicitWidth + 18
+                width: Math.min(implicitWidth, Math.max(24, pillFlow.width))
+                height: 30
+                radius: 15
+                color: selected
+                    ? Theme.settingsRailSelFill
+                    : (pillMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
+                border.width: pillBtn.activeFocus ? 2 : (selected ? 1 : 0)
+                border.color: pillBtn.activeFocus ? Theme.focusRing : Theme.withA(Theme.workspaceAccent, 0.30)
+                activeFocusOnTab: true
 
-                    implicitWidth: pillInner.implicitWidth + 18
-                    width: implicitWidth
-                    height: 30
-                    radius: 15
-                    color: selected
-                        ? Theme.settingsRailSelFill
-                        : (pillMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
-                    border.width: pillBtn.activeFocus ? 2 : (selected ? 1 : 0)
-                    border.color: pillBtn.activeFocus ? Theme.focusRing : Theme.withA(Theme.workspaceAccent, 0.30)
-                    activeFocusOnTab: true
+                Keys.onSpacePressed: railRoot.sectionSelected(pillBtn.modelData.id)
+                Keys.onReturnPressed: railRoot.sectionSelected(pillBtn.modelData.id)
 
-                    Keys.onSpacePressed: railRoot.sectionSelected(pillBtn.modelData.id)
-                    Keys.onReturnPressed: railRoot.sectionSelected(pillBtn.modelData.id)
+                Row {
+                    id: pillInner
+                    anchors.centerIn: parent
+                    spacing: 6
 
-                    Row {
-                        id: pillInner
-                        anchors.centerIn: parent
-                        spacing: 6
-
-                        CategoryGlyph {
-                            anchors.verticalCenter: parent.verticalCenter
-                            kind: pillBtn.modelData.id
-                            color: pillBtn.selected ? Theme.workspaceAccent : Theme.iconSecondary
-                        }
-
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: pillBtn.modelData.shortLabel
-                            color: pillBtn.selected ? Theme.textActive : Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall + 1
-                            font.weight: pillBtn.selected ? Theme.fontWeightSemiBold : Theme.fontWeightMedium
-                            font.hintingPreference: Font.PreferNoHinting
-                        }
+                    CategoryGlyph {
+                        anchors.verticalCenter: parent.verticalCenter
+                        kind: pillBtn.modelData.id
+                        color: pillBtn.selected ? Theme.workspaceAccent : Theme.iconSecondary
                     }
 
-                    MouseArea {
-                        id: pillMouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: railRoot.sectionSelected(pillBtn.modelData.id)
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: pillBtn.modelData.shortLabel
+                        color: pillBtn.selected ? Theme.textActive : Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall + 1
+                        font.weight: pillBtn.selected ? Theme.fontWeightSemiBold : Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
                     }
+                }
+
+                MouseArea {
+                    id: pillMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: railRoot.sectionSelected(pillBtn.modelData.id)
                 }
             }
         }

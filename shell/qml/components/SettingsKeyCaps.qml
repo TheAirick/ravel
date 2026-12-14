@@ -2,7 +2,7 @@ import QtQuick
 import Ravel.Shell
 
 // Renders a shortcut sequence as individual key caps (e.g. "Ctrl+Alt+Left" -> [Ctrl] [Alt] [←], §2.5).
-Flow {
+Row {
     id: capsRoot
 
     property string sequence: ""
@@ -53,6 +53,8 @@ Flow {
         model: capsRoot.tokens
 
         delegate: Rectangle {
+            id: capBadge
+            objectName: "settingsKeyCapBadge"
             required property string modelData
             implicitWidth: Math.max(22, capLabel.implicitWidth + 10)
             width: implicitWidth
@@ -64,8 +66,9 @@ Flow {
 
             Text {
                 id: capLabel
+                objectName: "settingsKeyCapLabel"
                 anchors.centerIn: parent
-                text: modelData
+                text: capBadge.modelData
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall

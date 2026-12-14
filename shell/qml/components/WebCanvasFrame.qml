@@ -1099,7 +1099,7 @@ Item {
         id: webContextMenu
         objectName: "webContextMenu"
         cardMinWidth: 216
-        cardMaxWidth: 280
+        cardMaxWidth: 340
         onMenuItemTriggered: function(actionId) {
             canvasFrame.handleWebContextMenuAction(actionId)
         }

@@ -506,6 +506,7 @@ Column {
 
                 delegate: SettingsRow {
                     id: scRow
+                    objectName: "settingsShortcutRow_" + scRow.index
                     required property var modelData
                     required property int index
                     title: String(modelData.label || "")
@@ -514,8 +515,11 @@ Column {
                     rowEnabled: true
 
                     Flow {
+                        id: shortcutBadgesFlow
+                        objectName: "settingsShortcutBadgesFlow"
                         spacing: 8
                         width: scRow.availableControlWidth
+                        anchors.right: shortcutsRoot.stacked ? undefined : parent.right
                         layoutDirection: shortcutsRoot.stacked ? Qt.LeftToRight : Qt.RightToLeft
 
                         // Small "Off" tag when Mini Ravel or built-in Command Palette is disabled
@@ -567,8 +571,9 @@ Column {
                         Repeater {
                             model: scRow.modelData.sequences || []
                             delegate: SettingsKeyCaps {
+                                id: keyCapsDelegate
                                 required property string modelData
-                                sequence: modelData
+                                sequence: keyCapsDelegate.modelData
                             }
                         }
                     }

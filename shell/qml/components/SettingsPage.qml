@@ -284,12 +284,12 @@ Rectangle {
                             }
                         }
 
-                        // Narrow (< 600 px) horizontal pill bar under title (§2.3)
+                        // Narrow (< 600 px) wrapping pill bar under title (§2.3)
                         SettingsRail {
                             id: narrowRail
                             visible: settingsPage.isNarrow
                             width: parent.width
-                            height: 34
+                            height: implicitHeight
                             layoutMode: "narrow"
                             currentSection: settingsPage.activeCategory
                             onSectionSelected: function(secId) { settingsPage.selectCategory(secId) }

@@ -6211,6 +6211,142 @@ void test_hover_overlay_and_qml_policy()
             check(warnings.size() == warningsBeforeSettingsUi,
                 "RAV-33 Fix 1 & Fix 2: SettingsDropdown and SettingsPage regression tests emit 0 QML warnings");
 
+            // RAV-33 (#bug-01a272dc-77c5 & #bug-01a272dc-bab9): Shortcuts keycaps render visibly inside row bounds
+            // AND narrow Settings (460px & 280px) wraps all 7 category pills with zero clipping!
+            {
+                auto findQuickByPrefix = [](QQuickItem* rootItem, QString const& prefix) -> QVector<QQuickItem*> {
+                    QVector<QQuickItem*> out;
+                    if (!rootItem)
+                        return out;
+                    QVector<QQuickItem*> stack;
+                    stack.append(rootItem);
+                    while (!stack.isEmpty()) {
+                        QQuickItem* cur = stack.takeLast();
+                        if (cur->objectName().startsWith(prefix))
+                            out.append(cur);
+                        for (QQuickItem* ch : cur->childItems()) {
+                            if (ch)
+                                stack.append(ch);
+                        }
+                    }
+                    return out;
+                };
+                auto findQuickExact = [&](QQuickItem* rootItem, QString const& name) -> QQuickItem* {
+                    for (QQuickItem* item : findQuickByPrefix(rootItem, name)) {
+                        if (item->objectName() == name)
+                            return item;
+                    }
+                    return nullptr;
+                };
+
+                qsizetype const warningsBeforeQaSettings = warnings.size();
+                QQmlComponent qaSettingsComp(&engine);
+                qaSettingsComp.setData(QByteArrayLiteral(
+                    "import QtQuick\n"
+                    "import Ravel.Shell\n"
+                    "Window {\n"
+                    "    width: 960; height: 760; visible: true\n"
+                    "    SettingsPage {\n"
+                    "        id: sp\n"
+                    "        objectName: 'qaSettingsPage'\n"
+                    "        anchors.fill: parent\n"
+                    "        section: 'shortcuts'\n"
+                    "        hostMode: 'tab'\n"
+                    "    }\n"
+                    "}\n"),
+                    QUrl(QStringLiteral("qrc:/test_qa_settings.qml")));
+                QScopedPointer<QObject> qaWinObj(qaSettingsComp.create());
+                auto* qaWin = qobject_cast<QQuickWindow*>(qaWinObj.data());
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                auto* qaPage = qaWin ? findQuickExact(qaWin->contentItem(), QStringLiteral("qaSettingsPage")) : nullptr;
+                auto* scCat = qaPage ? findQuickExact(qaPage, QStringLiteral("settingsCategory_shortcuts")) : nullptr;
+                int scRows = 0;
+                int scCaps = 0;
+                int scBadRows = 0;
+                if (scCat) {
+                    for (auto* item : findQuickByPrefix(scCat, QStringLiteral("settingsShortcutRow_"))) {
+                        if (!item || !item->isVisible())
+                            continue;
+                        ++scRows;
+                        QPointF const rTL = item->mapToScene(QPointF(0.0, 0.0));
+                        QRectF const rRect(rTL.x(), rTL.y(), item->width(), item->height());
+                        int rowCapCount = 0;
+                        for (auto* cap : findQuickByPrefix(item, QStringLiteral("settingsKeyCapLabel"))) {
+                            if (!cap || cap->objectName() != QStringLiteral("settingsKeyCapLabel"))
+                                continue;
+                            QString const t = cap->property("text").toString().trimmed();
+                            QPointF const cTL = cap->mapToScene(QPointF(0.0, 0.0));
+                            QRectF const cRect(cTL.x(), cTL.y(), cap->width(), cap->height());
+                            if (cap->isVisible() && !t.isEmpty() && cap->width() > 0.0 && cap->height() > 0.0
+                                && cRect.left() >= rRect.left() - 1.5 && cRect.right() <= rRect.right() + 1.5) {
+                                ++rowCapCount;
+                                ++scCaps;
+                            }
+                        }
+                        if (rowCapCount == 0)
+                            ++scBadRows;
+                    }
+                }
+                check(scRows >= 25 && scCaps >= 50 && scBadRows == 0,
+                    "RAV-33 (#bug-01a272dc-77c5): SettingsShortcuts renders non-empty visible keycap badges strictly inside row bounds");
+
+                // Narrow 460px (720px window with sidebar) & 280px floor: all 7 pills visible, unclipped, and clickable!
+                QStringList const sections {
+                    QStringLiteral("appearance"),
+                    QStringLiteral("tabs"),
+                    QStringLiteral("media"),
+                    QStringLiteral("passwords"),
+                    QStringLiteral("fallback"),
+                    QStringLiteral("automation"),
+                    QStringLiteral("shortcuts"),
+                };
+                auto checkNarrowPills = [&](int winW) -> bool {
+                    if (!qaWin || !qaPage)
+                        return false;
+                    qaWin->resize(winW, 760);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    auto* bar = findQuickExact(qaPage, QStringLiteral("settingsNarrowPillBar"));
+                    if (!bar || !bar->isVisible() || bar->width() <= 0.0 || bar->height() <= 0.0)
+                        return false;
+                    QPointF const bTL = bar->mapToScene(QPointF(0.0, 0.0));
+                    QRectF const bRect(bTL.x(), bTL.y(), bar->width(), bar->height());
+                    for (QString const& sec : sections) {
+                        auto* pill = findQuickExact(qaPage, QStringLiteral("settingsPillItem_") + sec);
+                        if (!pill || !pill->isVisible() || pill->width() <= 0.0 || pill->height() <= 0.0)
+                            return false;
+                        QPointF const pTL = pill->mapToScene(QPointF(0.0, 0.0));
+                        QRectF const pRect(pTL.x(), pTL.y(), pill->width(), pill->height());
+                        if (pRect.left() < bRect.left() - 1.5 || pRect.right() > bRect.right() + 1.5
+                            || pRect.top() < bRect.top() - 1.5 || pRect.bottom() > bRect.bottom() + 1.5) {
+                            return false;
+                        }
+                    }
+                    return true;
+                };
+                bool const narrow460Ok = checkNarrowPills(460);
+                bool const narrow280Ok = checkNarrowPills(280);
+                if (qaWin && qaPage) {
+                    qaWin->resize(460, 760);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    if (auto* fbPill = findQuickExact(qaPage, QStringLiteral("settingsPillItem_fallback"))) {
+                        QPointF const c = fbPill->mapToScene(QPointF(fbPill->width() * 0.5, fbPill->height() * 0.5));
+                        QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(qaWin, &press);
+                        QCoreApplication::sendEvent(qaWin, &release);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    }
+                }
+                check(narrow460Ok && narrow280Ok && qaPage && qaPage->property("activeCategory").toString() == QStringLiteral("fallback"),
+                    "RAV-33 (#bug-01a272dc-bab9): narrow Settings (460px & 280px) wraps all 7 pills visibly with zero clipping and clickable Fallback section");
+                if (qaWin) {
+                    qaWin->close();
+                    QCoreApplication::processEvents();
+                }
+                check(warnings.size() == warningsBeforeQaSettings,
+                    "RAV-33 QA regression tests emit 0 QML warnings");
+            }
+
             // RAV-39: Live Search Engine dropdown & Custom URL validation in SettingsPage #tabs
             {
                 qsizetype const warningsBeforeSearchSettings = warnings.size();
@@ -7003,6 +7139,48 @@ void test_hover_overlay_and_qml_policy()
                                     && std::abs(liveShrinkHeight - expectedShortHeight) <= 2.0,
                                 "RAV-10 (#bug-01a272c1): PopoverCard handles short->tall, direct tall->short near bottom edge, and live menuItems resize/re-clamping cleanly");
 
+                            QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                            // 6) RAV-10 (#bug-01a272dc-7967): Dynamic width sizing fits long labels + shortcuts without premature truncation!
+                            QVariantList wideMenuItems;
+                            wideMenuItems.append(QVariantMap {
+                                { QStringLiteral("id"), QStringLiteral("split-next") },
+                                { QStringLiteral("label"), QStringLiteral("Split View with next tab") },
+                            });
+                            wideMenuItems.append(QVariantMap {
+                                { QStringLiteral("id"), QStringLiteral("open-fallback") },
+                                { QStringLiteral("label"), QStringLiteral("Open in Fallback Browser") },
+                                { QStringLiteral("shortcut"), QStringLiteral("Ctrl+Shift+F") },
+                            });
+                            webContextMenu->setProperty("menuItems", wideMenuItems);
+                            QMetaObject::invokeMethod(
+                                webContextMenu,
+                                "openAt",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                Q_ARG(QVariant, 80.0),
+                                Q_ARG(QVariant, 80.0));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            qreal const wideCardW = webContextMenu->property("width").toReal();
+                            QVariant fallbackRowVar;
+                            QMetaObject::invokeMethod(
+                                webContextMenu,
+                                "findRowById",
+                                Q_RETURN_ARG(QVariant, fallbackRowVar),
+                                Q_ARG(QVariant, QStringLiteral("open-fallback")));
+                            auto* fallbackRow = qobject_cast<QQuickItem*>(fallbackRowVar.value<QObject*>());
+                            bool fallbackNotTruncated = false;
+                            if (fallbackRow) {
+                                for (auto* child : fallbackRow->findChildren<QQuickItem*>()) {
+                                    if (child && child->property("text").toString() == QStringLiteral("Open in Fallback Browser")) {
+                                        fallbackNotTruncated = !child->property("truncated").toBool()
+                                            && child->width() >= child->implicitWidth() - 1.0;
+                                        break;
+                                    }
+                                }
+                            }
+                            check(wideCardW > 248.0 && wideCardW <= 340.0 && fallbackNotTruncated,
+                                "RAV-10 (#bug-01a272dc-7967): PopoverCard widens dynamically up to 340px so 'Open in Fallback Browser' + shortcut renders untruncated");
                             QMetaObject::invokeMethod(webContextMenu, "closeInternally");
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         }

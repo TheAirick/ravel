@@ -3547,14 +3547,44 @@ int main(int argc, char* argv[])
                     tabMgr->activateTab(settingsId);
                     pumpMs(60);
 
-                    // ---- Step 5: Narrow floor (280 px) -> no overflow & pill bar scrolls + Automation 280px & reactivity (S9) ----
+                    // ---- Step 5: Narrow mode (460 px & 280 px floor) -> all 7 pills visible/unclipped + no overflow + Automation 280px (RAV-33) ----
                     qreal const origW = settingsPage->width();
-                    settingsPage->setWidth(280);
-                    pumpMs(80);
+                    QStringList const allSectionIds {
+                        QStringLiteral("appearance"),
+                        QStringLiteral("tabs"),
+                        QStringLiteral("media"),
+                        QStringLiteral("passwords"),
+                        QStringLiteral("fallback"),
+                        QStringLiteral("automation"),
+                        QStringLiteral("shortcuts"),
+                    };
+                    auto verifyAllPillsVisibleUnclipped = [&](qreal testWidth) -> bool {
+                        settingsPage->setWidth(testWidth);
+                        pumpMs(80);
+                        auto* bar = findQuickItem(settingsPage, QStringLiteral("settingsNarrowPillBar"));
+                        if (!bar || !bar->isVisible() || bar->width() <= 0.0 || bar->height() <= 0.0)
+                            return false;
+                        QPointF const barTopLeft = bar->mapToScene(QPointF(0.0, 0.0));
+                        QRectF const barSceneRect(barTopLeft.x(), barTopLeft.y(), bar->width(), bar->height());
+                        for (QString const& secId : allSectionIds) {
+                            auto* pill = findQuickItem(settingsPage, QStringLiteral("settingsPillItem_") + secId);
+                            if (!pill || !pill->isVisible() || pill->width() <= 0.0 || pill->height() <= 0.0)
+                                return false;
+                            QPointF const pTL = pill->mapToScene(QPointF(0.0, 0.0));
+                            QRectF const pRect(pTL.x(), pTL.y(), pill->width(), pill->height());
+                            if (pRect.left() < barSceneRect.left() - 1.5
+                                || pRect.right() > barSceneRect.right() + 1.5
+                                || pRect.top() < barSceneRect.top() - 1.5
+                                || pRect.bottom() > barSceneRect.bottom() + 1.5) {
+                                return false;
+                            }
+                        }
+                        return true;
+                    };
+                    bool const pillsVisible460 = verifyAllPillsVisibleUnclipped(460.0);
+                    bool const pillsVisible280 = verifyAllPillsVisibleUnclipped(280.0);
                     bool const noOverflow280 = checkNoRowOverflow(settingsPage);
-                    auto* pillBar = findQuickItem(settingsPage, QStringLiteral("settingsNarrowPillBar"));
-                    bool const pillScrolls = pillBar
-                        && pillBar->property("contentWidth").toReal() > pillBar->width();
+                    bool const pillBarAllVisible = pillsVisible460 && pillsVisible280;
 
                     // Navigate to Automation category at 280px narrow floor, verify 0 overflow,
                     // idempotent Create Automation Space, and reactive visibility on Space rename!
@@ -3590,10 +3620,11 @@ int main(int argc, char* argv[])
                         && shownAfterDelete && hiddenAfterRenameToAuto && shownAfterRenameAway;
                     reportStep(
                         QStringLiteral("5.narrow-floor-280"),
-                        noOverflow280 && pillScrolls && autoSettingsOk,
-                        QStringLiteral("noOverflow=%1 pillScrolls=%2 auto280=%3 idempotent=%4 renameReactive=%5")
+                        noOverflow280 && pillBarAllVisible && autoSettingsOk,
+                        QStringLiteral("noOverflow=%1 pills460=%2 pills280=%3 auto280=%4 idempotent=%5 renameReactive=%6")
                             .arg(noOverflow280 ? "true" : "false")
-                            .arg(pillScrolls ? "true" : "false")
+                            .arg(pillsVisible460 ? "true" : "false")
+                            .arg(pillsVisible280 ? "true" : "false")
                             .arg(noOverflowAuto280 ? "true" : "false")
                             .arg(idempotentAuto ? "true" : "false")
                             .arg((shownAfterDelete && hiddenAfterRenameToAuto && shownAfterRenameAway) ? "true" : "false"));
@@ -3844,12 +3875,61 @@ int main(int argc, char* argv[])
                         if (!catalog.contains(QStringLiteral("\"") + seq + QStringLiteral("\"")))
                             missing.append(seq);
                     }
-                    bool const step12Ok = !catalog.isEmpty() && extracted.size() >= 20 && missing.isEmpty();
+
+                    // Also verify rendered Shortcuts page shows non-empty keycap labels with width>0 && height>0
+                    // strictly inside each shortcut row's visible bounds (regression for RAV-33 #bug-01a272dc-77c5).
+                    bool keycapsRenderedOk = false;
+                    int renderedShortcutRows = 0;
+                    int renderedKeycapCount = 0;
+                    if (settingsPage) {
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("shortcuts")));
+                        pumpMs(100);
+                        auto* scCat = findQuickItem(settingsPage, QStringLiteral("settingsCategory_shortcuts"));
+                        if (scCat) {
+                            auto const rowItems = findAllQuickItems(scCat, QStringLiteral("settingsShortcutRow_"));
+                            int invalidRows = 0;
+                            for (auto* item : rowItems) {
+                                if (!item || !item->isVisible())
+                                    continue;
+                                ++renderedShortcutRows;
+                                QPointF const rowTL = item->mapToScene(QPointF(0.0, 0.0));
+                                QRectF const rowRect(rowTL.x(), rowTL.y(), item->width(), item->height());
+                                int rowCaps = 0;
+                                for (auto* cap : findAllQuickItems(item, QStringLiteral("settingsKeyCapLabel"))) {
+                                    if (!cap || cap->objectName() != QStringLiteral("settingsKeyCapLabel"))
+                                        continue;
+                                    QString const txt = cap->property("text").toString().trimmed();
+                                    QPointF const capTL = cap->mapToScene(QPointF(0.0, 0.0));
+                                    QRectF const capRect(capTL.x(), capTL.y(), cap->width(), cap->height());
+                                    bool const inRow = capRect.left() >= rowRect.left() - 1.5
+                                        && capRect.right() <= rowRect.right() + 1.5
+                                        && capRect.top() >= rowRect.top() - 1.5
+                                        && capRect.bottom() <= rowRect.bottom() + 1.5;
+                                    if (cap->isVisible() && !txt.isEmpty() && cap->width() > 0.0 && cap->height() > 0.0 && inRow) {
+                                        ++rowCaps;
+                                        ++renderedKeycapCount;
+                                    }
+                                }
+                                if (rowCaps == 0)
+                                    ++invalidRows;
+                            }
+                            keycapsRenderedOk = renderedShortcutRows >= 25 && renderedKeycapCount >= 50 && invalidRows == 0;
+                        }
+                    }
+
+                    bool const step12Ok = !catalog.isEmpty() && extracted.size() >= 20 && missing.isEmpty() && keycapsRenderedOk;
                     reportStep(
                         QStringLiteral("12.shortcut-catalog"),
                         step12Ok,
-                        step12Ok ? QStringLiteral("%1 sequences verified").arg(extracted.size())
-                                 : QStringLiteral("missing: ") + missing.join(QStringLiteral(", ")));
+                        step12Ok ? QStringLiteral("%1 sequences verified, %2 shortcut rows / %3 keycaps visible")
+                                       .arg(extracted.size())
+                                       .arg(renderedShortcutRows)
+                                       .arg(renderedKeycapCount)
+                                 : QStringLiteral("missing=[%1] rows=%2 caps=%3 keycapsOk=%4")
+                                       .arg(missing.join(QStringLiteral(", ")))
+                                       .arg(renderedShortcutRows)
+                                       .arg(renderedKeycapCount)
+                                       .arg(keycapsRenderedOk ? "true" : "false"));
                 }
 
                 // ---- Step 13: Automation Settings AOT reactivity, button geometry & #automation nav ----

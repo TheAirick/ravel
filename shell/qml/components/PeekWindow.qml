@@ -1588,7 +1588,7 @@ Window {
         id: peekWebContextMenu
         objectName: "peekWebContextMenu"
         cardMinWidth: 216
-        cardMaxWidth: 280
+        cardMaxWidth: 340
         onMenuItemTriggered: function(actionId) {
             peekWin.handlePeekContextMenuAction(actionId)
         }

@@ -669,7 +669,7 @@ Item {
             spacing: 8
 
             Text {
-                text: workspaceEditorPopup.isEditing ? qsTr("Edit Workspace") : qsTr("New Workspace")
+                text: workspaceEditorPopup.isEditing ? qsTr("Edit Space") : qsTr("New Space")
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall + 1
@@ -726,7 +726,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         anchors.left: parent.left
                         anchors.leftMargin: 8
-                        text: qsTr("Workspace name")
+                        text: qsTr("Space name")
                         color: Theme.textTertiary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall + 1
@@ -844,7 +844,7 @@ Item {
 
                 Text {
                     anchors.centerIn: parent
-                    text: qsTr("Delete Workspace")
+                    text: qsTr("Delete Space")
                     color: parent.canDelete ? Theme.danger : Theme.textDisabled
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall

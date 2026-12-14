@@ -9,8 +9,8 @@ Popup {
     id: card
 
     property var menuItems: []
-    property int cardMinWidth: 196
-    property int cardMaxWidth: 248
+    property int cardMinWidth: 210
+    property int cardMaxWidth: 340
     property Item backdropSourceItem: null
     property Item _resolvedBackdropSource: null
     property Item hostPopupItem: null
@@ -108,6 +108,70 @@ Popup {
         }
     }
 
+    TextMetrics {
+        id: labelMetrics
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontBody - 1
+        font.weight: Theme.fontWeightMedium
+    }
+
+    TextMetrics {
+        id: shortcutMetrics
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontSmall
+        font.weight: Theme.fontWeightRegular
+    }
+
+    TextMetrics {
+        id: headerMetrics
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontSmall
+        font.weight: Theme.fontWeightSemiBold
+    }
+
+    function measureTextWidth(metrics, rawText) {
+        var s = rawText ? String(rawText) : ""
+        if (s.length === 0)
+            return 0
+        metrics.text = s
+        return Math.ceil(Math.max(metrics.advanceWidth, metrics.boundingRect.width))
+    }
+
+    function estimatedItemsWidth(items) {
+        if (!items || items.length === 0)
+            return 0
+        var maxRowW = 0
+        for (var i = 0; i < items.length; ++i) {
+            var m = items[i]
+            if (!m || m.separator)
+                continue
+            var rowW = 0
+            if (m.header) {
+                rowW = 20 + measureTextWidth(headerMetrics, m.header)
+            } else if (m.swatches) {
+                var sc = m.swatches.length || 0
+                rowW = 20 + sc * 18 + Math.max(0, sc - 1) * 7
+            } else {
+                var leftX = m.indent ? 18 : 10
+                if (m.dotColor)
+                    leftX += 15
+                var lblW = measureTextWidth(labelMetrics, m.label)
+                var hasSub = Boolean(m.submenu && m.submenu.length > 0)
+                var rightPad = 14
+                if (hasSub)
+                    rightPad = 32
+                else if (m.shortcut)
+                    rightPad = measureTextWidth(shortcutMetrics, m.shortcut) + 28
+                else if (m.checked)
+                    rightPad = 30
+                rowW = leftX + lblW + rightPad
+            }
+            if (rowW > maxRowW)
+                maxRowW = rowW
+        }
+        return maxRowW
+    }
+
     function estimatedMenuHeight() {
         if (!card.menuItems || card.menuItems.length === 0)
             return 0
@@ -145,11 +209,13 @@ Popup {
             : (card.contentItem ? card.contentItem.implicitHeight : menuColumn.implicitHeight)
         var contentW = (card.contentItem && card.contentItem !== menuScroll)
             ? card.contentItem.implicitWidth
-            : menuColumn.implicitWidth
+            : (hasMenuItems ? card.estimatedItemsWidth(card.menuItems) : menuColumn.implicitWidth)
         var maxAllowedH = Math.max(40, overlayParent.height - 2 * margin)
-        var naturalW = Math.max(contentW + card.leftPadding + card.rightPadding, card.cardMinWidth)
+        var maxAllowedW = Math.min(card.cardMaxWidth, Math.max(120, overlayParent.width - 2 * margin))
+        var minAllowedW = Math.min(card.cardMinWidth, maxAllowedW)
+        var naturalW = Math.max(contentW + card.leftPadding + card.rightPadding, minAllowedW)
         var naturalH = Math.max(contentH + card.topPadding + card.bottomPadding, 40)
-        var cardW = Math.min(naturalW, Math.max(card.cardMinWidth, overlayParent.width - 2 * margin))
+        var cardW = Math.min(naturalW, maxAllowedW)
         var cardH = Math.min(naturalH, maxAllowedH)
         var maxX = Math.max(margin, overlayParent.width - cardW - margin)
         var maxY = Math.max(margin, overlayParent.height - cardH - margin)
@@ -258,7 +324,9 @@ Popup {
             subItemsH += sm.separator ? 9 : (sm.header ? 22 : 28)
         }
         var margin = card.margins
-        var subW = Math.max(156, Math.min(220, submenuColumn.implicitWidth + submenuPopup.leftPadding + submenuPopup.rightPadding))
+        var subMaxW = Math.min(card.cardMaxWidth, Math.max(156, targetParent.width - 2 * margin))
+        var subMeasuredW = card.estimatedItemsWidth(rowData.submenu) + submenuPopup.leftPadding + submenuPopup.rightPadding
+        var subW = Math.max(156, Math.min(subMaxW, Math.max(subMeasuredW, submenuColumn.implicitWidth + submenuPopup.leftPadding + submenuPopup.rightPadding)))
         var subH = Math.min(Math.max(subItemsH + submenuPopup.topPadding + submenuPopup.bottomPadding, 36), Math.max(40, targetParent.height - 2 * margin))
 
         var rowPos = rowItem.mapToItem(targetParent, 0, 0)
@@ -443,7 +511,7 @@ Popup {
 
         Column {
             id: menuColumn
-            width: Math.max(card.cardMinWidth, menuScroll.width)
+            width: Math.max(1, menuScroll.width)
             spacing: 2
 
             onImplicitHeightChanged: {
@@ -594,7 +662,7 @@ Popup {
                                     return groupDot.x + groupDot.width + 7
                                 return menuEntry.modelData.indent ? 18 : 10
                             }
-                            width: Math.max(0, parent.width - x - (shortcutLabel.visible ? (shortcutLabel.implicitWidth + 16) : (checkMark.visible ? 24 : 10)))
+                            width: Math.max(0, parent.width - x - (submenuChevron.visible ? 26 : (shortcutLabel.visible ? (shortcutLabel.implicitWidth + 18) : (checkMark.visible ? 26 : 10))))
                             text: menuEntry.modelData.label ? String(menuEntry.modelData.label) : ""
                             color: !menuEntry.isEnabled
                                 ? Theme.textDisabled
