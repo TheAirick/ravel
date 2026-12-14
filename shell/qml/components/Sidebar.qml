@@ -34,6 +34,7 @@ Item {
     signal resizeWidthRequested(int newWidth)
     signal resetWidthRequested()
     signal newTabRequested()
+    signal focusUrlBarRequested()
     signal focusWebViewRequested()
     signal settingsRequested(string section)
     signal moveSettingsToPeekRequested(int tabId)
@@ -733,6 +734,7 @@ Item {
                 }
 
                 onNewTabRequested: sidebar.newTabRequested()
+                onFocusUrlBarRequested: sidebar.focusUrlBarRequested()
                 onFocusWebViewRequested: sidebar.focusWebViewRequested()
                 onOpenStackPopoverRequested: function(sid, sname, anchorItem) {
                     stackPopover.toggleOrOpenForStack(sid, sname, anchorItem, false)

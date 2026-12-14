@@ -1,5 +1,6 @@
 #include "ipc/ShellHandoff.h"
 
+#include "config/RavelConfig.h"
 #include "engine/StringUtils.h"
 
 #include <QDir>
@@ -329,7 +330,10 @@ bool ShellHandoff::validateHandoffUrl(QString const& rawUrl, QString& outNormali
 
     // Safe normalized search fallback for plain search text without an explicit unsafe scheme.
     QByteArray const encodedQuery = QUrl::toPercentEncoding(trimmed);
-    outNormalizedUrl = QStringLiteral("https://duckduckgo.com/?q=") + QString::fromLatin1(encodedQuery);
+    QString searchTemplate = RavelConfig::instance()->searchUrlTemplate();
+    if (!searchTemplate.contains(QStringLiteral("%s")))
+        searchTemplate = QStringLiteral("https://duckduckgo.com/?q=%s");
+    outNormalizedUrl = searchTemplate.replace(QStringLiteral("%s"), QString::fromLatin1(encodedQuery));
     return true;
 }
 

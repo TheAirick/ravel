@@ -1674,13 +1674,17 @@ void TabManager::navigateActive(QString const& rawUrl)
         return;
     }
 
-    QString const fallbackCandidate = FallbackLauncher::candidateHttpUrlFromInput(trimmed);
+    QString const resolvedUrl = RavelConfig::instance()->resolveAddressInput(trimmed);
+    if (resolvedUrl.isEmpty())
+        return;
+
+    QString const fallbackCandidate = FallbackLauncher::candidateHttpUrlFromInput(resolvedUrl);
     if (!fallbackCandidate.isEmpty()
         && FallbackLauncher::instance()->tryAutoRedirect(fallbackCandidate, /*fromNewTab=*/false, m_activeTabId, /*activateNewTab=*/true)) {
         return;
     }
     if (m_tabs.isEmpty()) {
-        createTab(trimmed, true);
+        createTab(resolvedUrl, true);
         return;
     }
     int const activeRow = activeIndex();
@@ -1689,13 +1693,13 @@ void TabManager::navigateActive(QString const& rawUrl)
         tab.internalPage.clear();
         tab.faviconSource.clear();
         tab.themeColor = QColor();
-        tab.url = trimmed;
-        tab.initialUrl = trimmed;
+        tab.url = resolvedUrl;
+        tab.initialUrl = resolvedUrl;
         tab.skipStartPage = true;
         tab.isLoaded = true;
         tab.explicitlyUnloaded = false;
-        QString const host = displayHostForUrl(trimmed);
-        tab.title = host.isEmpty() ? trimmed : host;
+        QString const host = displayHostForUrl(resolvedUrl);
+        tab.title = host.isEmpty() ? resolvedUrl : host;
         emitRowDataChanged(activeRow, {
             InternalPageRole,
             InitialUrlRole,
@@ -1725,14 +1729,14 @@ void TabManager::navigateActive(QString const& rawUrl)
     if (auto* view = activeWebView()) {
         if (view->deferredLoad())
             view->setDeferredLoad(false);
-        view->loadUrl(trimmed);
+        view->loadUrl(resolvedUrl);
         return;
     }
     int const row = activeIndex();
     if (row >= 0) {
-        m_tabs[row].url = trimmed;
-        m_tabs[row].initialUrl = trimmed;
-        QString const host = displayHostForUrl(trimmed);
+        m_tabs[row].url = resolvedUrl;
+        m_tabs[row].initialUrl = resolvedUrl;
+        QString const host = displayHostForUrl(resolvedUrl);
         if (!host.isEmpty())
             m_tabs[row].title = host;
         emitRowDataChanged(row, { UrlRole, InitialUrlRole, TitleRole });
@@ -5354,6 +5358,8 @@ QString TabManager::internalSectionForUrl(QString const& url)
     if (hashIdx < 0)
         return {};
     QString const frag = url.mid(hashIdx + 1).trimmed().toLower();
+    if (frag == QStringLiteral("search"))
+        return QStringLiteral("tabs");
     if (frag == QStringLiteral("appearance")
         || frag == QStringLiteral("tabs")
         || frag == QStringLiteral("media")

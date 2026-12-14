@@ -9,6 +9,8 @@ Column {
     property bool controlsEnabled: true
     property Item clampContainer: null
     property bool confirmReset: false
+    property string customSearchError: ""
+    property bool _syncingCustomSearch: false
 
     Timer {
         id: resetConfirmTimer
@@ -17,8 +19,148 @@ Column {
         onTriggered: tabsRoot.confirmReset = false
     }
 
+    Connections {
+        target: RavelConfig
+        function onConfigChanged() {
+            if (!customSearchUrlInput.activeFocus && customSearchUrlInput.text !== RavelConfig.searchCustomUrl) {
+                tabsRoot._syncingCustomSearch = true
+                customSearchUrlInput.text = RavelConfig.searchCustomUrl
+                tabsRoot._syncingCustomSearch = false
+                tabsRoot.customSearchError = (RavelConfig.searchEngine === "custom" && RavelConfig.searchCustomUrl.length > 0)
+                    ? RavelConfig.validateSearchCustomUrl(RavelConfig.searchCustomUrl)
+                    : ""
+            }
+        }
+    }
+
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupGap
+
+    // ---- Search (RAV-39) ----
+    SettingsCard {
+        groupTitle: qsTr("Search")
+
+        SettingsRow {
+            objectName: "settingsRow_search_engine"
+            title: qsTr("Default search engine")
+            subtitle: qsTr("Used when you type search words into the address bar.")
+            stacked: tabsRoot.stacked
+            showDivider: false
+            rowEnabled: tabsRoot.controlsEnabled
+
+            SettingsDropdown {
+                id: searchEngineDropdown
+                objectName: "settingsControl_search_engine"
+                clampContainer: tabsRoot.clampContainer
+                currentValue: RavelConfig.searchEngine
+                model: RavelConfig.searchEnginePresets
+                onActivated: function(v) {
+                    var next = String(v)
+                    RavelConfig.setSearchEngine(next)
+                    if (next === "custom") {
+                        tabsRoot.customSearchError = customSearchUrlInput.text.trim().length > 0
+                            ? RavelConfig.validateSearchCustomUrl(customSearchUrlInput.text)
+                            : ""
+                        Qt.callLater(function() {
+                            customSearchUrlInput.forceActiveFocus()
+                            customSearchUrlInput.selectAll()
+                        })
+                    } else {
+                        tabsRoot.customSearchError = ""
+                    }
+                }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_search_custom_url"
+            visible: RavelConfig.searchEngine === "custom"
+            title: qsTr("Custom search URL")
+            subtitle: qsTr("Enter a web address with %s where your search words go.")
+            caption: {
+                if (tabsRoot.customSearchError.length > 0)
+                    return tabsRoot.customSearchError
+                if (customSearchUrlInput.text.trim().length === 0)
+                    return qsTr("Include %s where your search words go")
+                return ""
+            }
+            captionDanger: tabsRoot.customSearchError.length > 0
+            stacked: true
+            rowEnabled: tabsRoot.controlsEnabled
+
+            Rectangle {
+                width: parent ? parent.width : 0
+                height: 30
+                radius: Theme.radiusControl
+                color: Theme.fillMuted
+                border.width: customSearchUrlInput.activeFocus || tabsRoot.customSearchError.length > 0 ? 1.5 : 1
+                border.color: tabsRoot.customSearchError.length > 0
+                    ? Theme.danger
+                    : (customSearchUrlInput.activeFocus ? Theme.focusRing : Theme.stroke)
+
+                Text {
+                    visible: customSearchUrlInput.text.length === 0
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    text: "https://example.com/search?q=%s"
+                    color: Theme.textTertiary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall + 1
+                    font.hintingPreference: Font.PreferNoHinting
+                    elide: Text.ElideRight
+                }
+
+                TextInput {
+                    id: customSearchUrlInput
+                    objectName: "settingsControl_search_custom_url"
+                    anchors.fill: parent
+                    anchors.leftMargin: 10
+                    anchors.rightMargin: 10
+                    verticalAlignment: TextInput.AlignVCenter
+                    color: Theme.textPrimary
+                    selectionColor: Theme.workspaceAccent
+                    selectedTextColor: Theme.accentText
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall + 1
+                    font.hintingPreference: Font.PreferNoHinting
+                    clip: true
+                    selectByMouse: true
+                    text: RavelConfig.searchCustomUrl
+
+                    onTextEdited: {
+                        if (tabsRoot._syncingCustomSearch)
+                            return
+                        var trimmed = text.trim()
+                        if (trimmed.length === 0) {
+                            tabsRoot.customSearchError = ""
+                            RavelConfig.setSearchCustomUrl("")
+                            return
+                        }
+                        var err = RavelConfig.validateSearchCustomUrl(trimmed)
+                        tabsRoot.customSearchError = err
+                        if (err.length === 0)
+                            RavelConfig.setSearchCustomUrl(trimmed)
+                    }
+
+                    onAccepted: {
+                        var trimmed = text.trim()
+                        if (trimmed.length === 0) {
+                            tabsRoot.customSearchError = ""
+                            RavelConfig.setSearchCustomUrl("")
+                            return
+                        }
+                        var err = RavelConfig.validateSearchCustomUrl(trimmed)
+                        tabsRoot.customSearchError = err
+                        if (err.length === 0)
+                            RavelConfig.setSearchCustomUrl(trimmed)
+                    }
+                }
+            }
+        }
+    }
 
     // ---- Essentials ----
     SettingsCard {

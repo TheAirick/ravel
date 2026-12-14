@@ -20,6 +20,8 @@ Rectangle {
 
     readonly property string effectiveSection: {
         var s = (section || "").trim().toLowerCase()
+        if (s === "search")
+            return "tabs"
         if (s === "appearance" || s === "tabs" || s === "media" || s === "passwords" || s === "fallback" || s === "automation" || s === "shortcuts")
             return s
         return "appearance"

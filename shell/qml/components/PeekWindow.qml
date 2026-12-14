@@ -48,6 +48,13 @@ Window {
     readonly property string presentationMode: activeWebView && activeWebView.presentationMode ? activeWebView.presentationMode : "none"
     readonly property bool urlBarFocused: peekUrlInput.activeFocus
     readonly property string hostLabel: isSettingsMode ? qsTr("Settings") : extractDisplayHost(currentUrl)
+    readonly property string editableUrl: {
+        var s = currentUrl ? currentUrl.trim() : ""
+        if (s.length === 0 || s.toLowerCase() === "about:blank")
+            return ""
+        return s
+    }
+    readonly property string searchPlaceholder: qsTr("Search with %1 or enter URL").arg(RavelConfig.searchEngineDisplayName)
     readonly property bool isInsecure: !isSettingsMode && currentUrl.toLowerCase().startsWith("http://")
     readonly property string activeSpaceName: tabManager && tabManager.activeWorkspaceName.length > 0
         ? tabManager.activeWorkspaceName
@@ -151,13 +158,13 @@ Window {
 
     function focusUrlBar() {
         peekWin.spacePickerOpen = false
-        peekUrlInput.text = peekWin.currentUrl
+        peekUrlInput.text = peekWin.editableUrl
         peekUrlInput.forceActiveFocus()
         peekUrlInput.selectAll()
     }
 
     function blurUrlBarToCanvas() {
-        peekUrlInput.text = peekWin.currentUrl
+        peekUrlInput.text = peekWin.editableUrl
         if (peekWin.activeWebView)
             peekWin.activeWebView.forceActiveFocus()
         else
@@ -179,22 +186,25 @@ Window {
                 settingsLoader.item.forceActiveFocus()
             return
         }
+        var resolved = RavelConfig.resolveAddressInput(trimmed)
+        if (!resolved || resolved.length === 0)
+            return
         var wasInternal = peekWin.internalPage.length > 0
         peekWin.internalPage = ""
         peekWin.internalSection = ""
-        peekWin.targetUrl = trimmed
+        peekWin.targetUrl = resolved
         if (wasInternal) {
-            peekWin._launchInitialUrl = trimmed
+            peekWin._launchInitialUrl = resolved
             Qt.callLater(function() {
                 if (peekWin.activeWebView) {
-                    peekWin.activeWebView.loadUrl(trimmed)
+                    peekWin.activeWebView.loadUrl(resolved)
                     peekWin.activeWebView.forceActiveFocus()
                 }
             })
             return
         }
         if (peekWin.activeWebView) {
-            peekWin.activeWebView.loadUrl(trimmed)
+            peekWin.activeWebView.loadUrl(resolved)
             peekWin.activeWebView.forceActiveFocus()
         }
     }
@@ -692,7 +702,7 @@ Window {
                         Text {
                             id: hostText
                             objectName: "peekHostLabel"
-                            text: peekWin.hostLabel.length > 0 ? peekWin.hostLabel : qsTr("Search or enter URL")
+                            text: peekWin.hostLabel.length > 0 ? peekWin.hostLabel : peekWin.searchPlaceholder
                             color: peekWin.hostLabel.length > 0 ? Theme.textPrimary : Theme.textTertiary
                             font.family: Theme.fontFamily
                             font.pixelSize: 12
@@ -739,6 +749,22 @@ Window {
                         onClicked: peekWin.focusUrlBar()
                     }
 
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        visible: peekWin.urlBarFocused && peekUrlInput.text.length === 0
+                        text: peekWin.searchPlaceholder
+                        color: Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: 12
+                        font.weight: Theme.fontWeightRegular
+                        font.hintingPreference: Font.PreferNoHinting
+                        elide: Text.ElideRight
+                    }
+
                     TextInput {
                         id: peekUrlInput
                         objectName: "peekUrlInput"
@@ -756,7 +782,7 @@ Window {
                         clip: true
                         selectByMouse: true
                         opacity: peekWin.urlBarFocused ? 1.0 : 0.0
-                        text: peekWin.currentUrl
+                        text: peekWin.editableUrl
 
                         Behavior on opacity {
                             enabled: Motion.scale > 0.0
@@ -769,10 +795,10 @@ Window {
 
                         onActiveFocusChanged: {
                             if (activeFocus) {
-                                text = peekWin.currentUrl
+                                text = peekWin.editableUrl
                                 selectAll()
                             } else {
-                                text = peekWin.currentUrl
+                                text = peekWin.editableUrl
                             }
                         }
 
@@ -793,7 +819,7 @@ Window {
                         target: peekWin
                         function onCurrentUrlChanged() {
                             if (!peekUrlInput.activeFocus)
-                                peekUrlInput.text = peekWin.currentUrl
+                                peekUrlInput.text = peekWin.editableUrl
                         }
                     }
                 }

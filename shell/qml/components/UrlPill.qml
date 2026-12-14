@@ -19,6 +19,15 @@ Rectangle {
     readonly property bool hasOpenMenu: urlContextMenu.visible
     readonly property bool isSettingsUrl: isInternalSettingsUrl(url)
     readonly property string hostLabel: extractDisplayHost(url)
+    readonly property string editableUrl: {
+        if (!url)
+            return ""
+        var s = url.trim()
+        if (s.length === 0 || s.toLowerCase() === "about:blank")
+            return ""
+        return s
+    }
+    readonly property string searchPlaceholder: qsTr("Search with %1 or enter URL").arg(RavelConfig.searchEngineDisplayName)
 
     function isInternalSettingsUrl(raw) {
         if (!raw)
@@ -57,7 +66,7 @@ Rectangle {
     }
 
     function focusAndSelect() {
-        urlInput.text = pill.url
+        urlInput.text = pill.editableUrl
         urlInput.forceActiveFocus()
         urlInput.selectAll()
     }
@@ -126,9 +135,11 @@ Rectangle {
         }
 
         Text {
+            id: idleUrlText
+            objectName: "urlPillIdleText"
             anchors.verticalCenter: parent.verticalCenter
             width: Math.max(0, idleRow.width - ((pill.isSettingsUrl || (!pill.isSecure && pill.url.length > 0)) ? (16 + Theme.iconTextGap) : 0))
-            text: pill.hostLabel.length > 0 ? pill.hostLabel : qsTr("Search or enter URL")
+            text: pill.hostLabel.length > 0 ? pill.hostLabel : pill.searchPlaceholder
             color: pill.hostLabel.length > 0 ? Theme.textPrimary : Theme.textTertiary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontBody
@@ -197,6 +208,25 @@ Rectangle {
         }
     }
 
+    // Focused placeholder when editing an empty/new tab URL
+    Text {
+        id: focusedPlaceholderText
+        objectName: "urlPillFocusedPlaceholder"
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.leftMargin: Theme.urlPadX
+        anchors.rightMargin: Theme.urlPadX
+        visible: pill.editing && urlInput.text.length === 0
+        text: pill.searchPlaceholder
+        color: Theme.textTertiary
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontBody
+        font.weight: Theme.fontWeightRegular
+        font.hintingPreference: Font.PreferNoHinting
+        elide: Text.ElideRight
+    }
+
     // Focused full-URL editor
     TextInput {
         id: urlInput
@@ -215,7 +245,7 @@ Rectangle {
         clip: true
         selectByMouse: true
         opacity: pill.editing ? 1.0 : 0.0
-        text: pill.url
+        text: pill.editableUrl
 
         Behavior on opacity {
             OpacityAnimator {
@@ -227,10 +257,10 @@ Rectangle {
 
         onActiveFocusChanged: {
             if (activeFocus) {
-                text = pill.url
+                text = pill.editableUrl
                 selectAll()
             } else {
-                text = pill.url
+                text = pill.editableUrl
             }
         }
 
@@ -242,14 +272,14 @@ Rectangle {
         }
 
         Keys.onEscapePressed: {
-            text = pill.url
+            text = pill.editableUrl
             pill.cancelEdit()
         }
     }
 
     onUrlChanged: {
         if (!urlInput.activeFocus)
-            urlInput.text = pill.url
+            urlInput.text = pill.editableUrl
     }
 
     LoadingLine {

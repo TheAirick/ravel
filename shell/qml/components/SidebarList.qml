@@ -47,6 +47,7 @@ Item {
         || dropTargetRowKey.length > 0
 
     signal newTabRequested()
+    signal focusUrlBarRequested()
     signal focusWebViewRequested()
     signal openStackPopoverRequested(string stackId, string stackName, Item anchorItem)
     signal openArchiveDrawerRequested()
@@ -1447,6 +1448,7 @@ Item {
                 sidebarList.renamingGroupId = targetGroupId
             } else if (actionId === "new-tab-in-group") {
                 sidebarList.tabManager.createTabInGroup(targetGroupId, "", true)
+                Qt.callLater(sidebarList.focusUrlBarRequested)
             } else if (actionId === "pin-group") {
                 sidebarList.tabManager.setGroupPinned(targetGroupId, !targetPinned)
             } else if (actionId === "close-group") {

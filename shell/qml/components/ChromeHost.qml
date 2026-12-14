@@ -959,6 +959,9 @@ Item {
                     function onNewTabRequested() {
                         host.openNewTabAndFocusUrl()
                     }
+                    function onFocusUrlBarRequested() {
+                        host.focusUrlBarAndReveal()
+                    }
                     function onFocusWebViewRequested() {
                         if (host.sidebarPeeking)
                             host.dismissSidebarPeek()
