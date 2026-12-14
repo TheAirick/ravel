@@ -54,7 +54,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Qml Quick QuickControls2 ShaderTools)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Qml Quick QuickControls2 ShaderTools Sql)
 find_package(Qt6 QUIET COMPONENTS DBus WaylandClient)
 find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
@@ -434,6 +434,17 @@ qt_add_qml_module(ravel-shell
         src/engine/RavelWebViewItem.cpp
         src/engine/WindowPointerTracker.h
         src/engine/WindowPointerTracker.cpp
+        src/importer/BookmarkParsers.h
+        src/importer/BookmarkParsers.cpp
+        src/importer/BrowserProfileDiscovery.h
+        src/importer/BrowserProfileDiscovery.cpp
+        src/importer/ImportPlanner.h
+        src/importer/ImportPlanner.cpp
+        src/importer/ImportSafety.h
+        src/importer/ImportSafety.cpp
+        src/importer/ImportTypes.h
+        src/importer/ProfileSnapshot.h
+        src/importer/ProfileSnapshot.cpp
         src/lifecycle/CgroupFreezer.h
         src/lifecycle/CgroupFreezer.cpp
         src/lifecycle/DiscardSnapshot.h
@@ -585,6 +596,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/importer"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
@@ -621,6 +633,7 @@ target_link_libraries(ravel-shell PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
+    Qt6::Sql
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -831,6 +844,7 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/importer"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
@@ -867,6 +881,7 @@ target_link_libraries(ravel-presentation-tests PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
+    Qt6::Sql
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1008,6 +1023,7 @@ target_include_directories(ravel-tabmodel-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/importer"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ipc"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
@@ -1031,6 +1047,7 @@ target_link_libraries(ravel-tabmodel-tests PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
+    Qt6::Sql
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1274,6 +1291,7 @@ target_link_libraries(ravel-lifecycle-tests PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
+    Qt6::Sql
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1407,6 +1425,7 @@ target_link_libraries(ravel-palette-tests PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
+    Qt6::Sql
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1668,6 +1687,7 @@ target_link_libraries(ravel-essentials-tests PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
+    Qt6::Sql
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1851,6 +1871,7 @@ target_link_libraries(ravel-boosts-vim-tests PRIVATE
     Qt6::Qml
     Qt6::Quick
     Qt6::QuickControls2
+    Qt6::Sql
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1883,4 +1904,40 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-boosts-vim-tests COMMAND ravel-boosts-vim-tests)
+
+add_executable(ravel-importer-tests
+    tests/test_importer.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/importer/BookmarkParsers.h
+    src/importer/BookmarkParsers.cpp
+    src/importer/BrowserProfileDiscovery.h
+    src/importer/BrowserProfileDiscovery.cpp
+    src/importer/ImportPlanner.h
+    src/importer/ImportPlanner.cpp
+    src/importer/ImportSafety.h
+    src/importer/ImportSafety.cpp
+    src/importer/ImportTypes.h
+    src/importer/ProfileSnapshot.h
+    src/importer/ProfileSnapshot.cpp
+)
+
+target_include_directories(ravel-importer-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/importer"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+)
+
+target_compile_options(ravel-importer-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-importer-tests PRIVATE
+    Qt6::Core
+    Qt6::Sql
+)
+
+add_test(NAME ravel-importer-tests COMMAND ravel-importer-tests)
 endif()
