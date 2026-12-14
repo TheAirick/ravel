@@ -763,6 +763,9 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     connect(jobPtr->graceTimer, &QTimer::timeout, this, [this, jobPtr]() {
         if (jobPtr->finished || jobPtr->extractRequested || jobPtr->waitingCaptionFetch)
             return;
+        // Skip grace extraction if no top-level response has arrived yet so timeoutTimer reports timeout cleanly.
+        if (jobPtr->httpStatusCode == 0 && !jobPtr->loadFinished)
+            return;
         if (!evaluateNavigationTarget(jobPtr, jobPtr->finalUrl))
             return;
         if (jobPtr->httpStatusCode == 401 || jobPtr->httpStatusCode == 403) {
@@ -1242,9 +1245,23 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
 
     QJsonObject const obj = doc.object();
     QString const extractedHref = obj.value(QStringLiteral("href")).toString().trimmed();
-    if (!extractedHref.isEmpty() && !extractedHref.startsWith(QStringLiteral("about:blank"), Qt::CaseInsensitive)) {
-        if (!evaluateNavigationTarget(job, extractedHref))
+    bool const isUncommittedBlank = extractedHref.isEmpty()
+        || extractedHref.startsWith(QStringLiteral("about:blank"), Qt::CaseInsensitive);
+    if (isUncommittedBlank) {
+        if (job->isFinalExtract) {
+            finishJob(
+                job,
+                AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("timeout"),
+                    QStringLiteral("Timed out waiting for signed-in background read."),
+                    job->spaceName,
+                    job->requestedUrl,
+                    job->finalUrl));
             return;
+        }
+    } else if (!evaluateNavigationTarget(job, extractedHref)) {
+        return;
     }
 
     QString title = AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false);
