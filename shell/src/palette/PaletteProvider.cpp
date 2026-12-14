@@ -31,6 +31,7 @@ constexpr ActionSpec kAllowedActions[] = {
     { "split-new-tab", "Split View with New Tab", "Open a new pane beside the active tab", "Ctrl+Alt+S" },
     { "open-peek", "Open Mini Ravel", "Open the floating quick-browse window", "Ctrl+Shift+L" },
     { "open-fallback", "Open Current Page in Fallback Browser", "Hand off the active page to your fallback browser", "Ctrl+Shift+F" },
+    { "site-controls", "Site Controls", "Open tools and per-site settings for this page", "" },
     { "new-space", "New Space", "Create a fresh Space for tabs", "" },
     { "open-archive", "Open Archive", "Browse and restore archived tabs", "" },
     { "pause-idle-tabs", "Pause Idle Background Tabs", "Freeze eligible background tabs to save CPU", "" },
@@ -836,6 +837,11 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
                 target,
                 ok ? QStringLiteral("Opened current page in fallback browser")
                    : QStringLiteral("No fallback browser available"));
+        }
+        if (target == QStringLiteral("site-controls")) {
+            emit openSiteControlsRequested();
+            emit raiseMainWindowRequested();
+            return makeExecResult(true, trimmed, target, QStringLiteral("Opened Site Controls"));
         }
         if (target == QStringLiteral("new-space")) {
             if (receivers(SIGNAL(newSpaceRequested())) > 0) {

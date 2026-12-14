@@ -365,6 +365,50 @@ QVariantList BoostsManager::discoveredDomains() const
     return out;
 }
 
+QVariantMap BoostsManager::boostStateForUrl(QString const& rawUrl) const
+{
+    QVariantMap result;
+    QString host;
+    bool const eligible = isWebBoostEligibleUrl(rawUrl, &host);
+    result.insert(QStringLiteral("eligible"), eligible);
+    result.insert(QStringLiteral("host"), host);
+    result.insert(QStringLiteral("exists"), false);
+    result.insert(QStringLiteral("domain"), QString());
+    result.insert(QStringLiteral("hasCss"), false);
+    result.insert(QStringLiteral("hasJs"), false);
+    result.insert(QStringLiteral("enabled"), false);
+    result.insert(QStringLiteral("fileLabel"), QString());
+
+    if (!eligible || host.isEmpty())
+        return result;
+
+    auto* cfg = effectiveConfig();
+    QStringList const candidates = matchingDomainsForHost(host);
+    for (QString const& candidate : candidates) {
+        auto it = m_boosts.constFind(candidate);
+        if (it == m_boosts.constEnd())
+            continue;
+        DomainBoostFiles const& files = it.value();
+        QString fileLabel;
+        if (files.hasCss && files.hasJs)
+            fileLabel = candidate + QStringLiteral(".css + .js");
+        else if (files.hasCss)
+            fileLabel = candidate + QStringLiteral(".css");
+        else if (files.hasJs)
+            fileLabel = candidate + QStringLiteral(".js");
+
+        result.insert(QStringLiteral("exists"), true);
+        result.insert(QStringLiteral("domain"), candidate);
+        result.insert(QStringLiteral("hasCss"), files.hasCss);
+        result.insert(QStringLiteral("hasJs"), files.hasJs);
+        result.insert(QStringLiteral("enabled"), cfg ? !cfg->isBoostDomainDisabled(candidate) : true);
+        result.insert(QStringLiteral("fileLabel"), fileLabel);
+        return result;
+    }
+
+    return result;
+}
+
 void BoostsManager::setDomainEnabled(QString const& domain, bool enabled)
 {
     auto* cfg = effectiveConfig();
@@ -427,6 +471,36 @@ QVariantMap BoostsManager::createStarterBoost(QString const& rawDomain)
     result.insert(QStringLiteral("created"), created);
     result.insert(QStringLiteral("error"), QString());
     return result;
+}
+
+bool BoostsManager::openBoostFile(QString const& domain)
+{
+    bool ok = false;
+    QString const normalized = RavelConfig::normalizeBoostDomain(domain, &ok);
+    if (!ok || normalized.isEmpty())
+        return false;
+
+    QString filePath;
+    auto it = m_boosts.constFind(normalized);
+    if (it != m_boosts.constEnd()) {
+        if (it->hasCss && !it->cssPath.isEmpty())
+            filePath = it->cssPath;
+        else if (it->hasJs && !it->jsPath.isEmpty())
+            filePath = it->jsPath;
+    }
+    if (filePath.isEmpty())
+        filePath = QDir(boostsDirPath()).filePath(normalized + QStringLiteral(".css"));
+
+    if (!QFileInfo::exists(filePath))
+        return false;
+
+    if (m_openFolderHook)
+        return m_openFolderHook(filePath);
+
+    if (isOffscreenOrSandboxMode())
+        return true;
+
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(filePath));
 }
 
 bool BoostsManager::openBoostsFolder()

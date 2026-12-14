@@ -31,6 +31,7 @@ archive_after = "24h"
 close_button_behavior = "close"
 collapsed_group_shows = "active-and-loaded"
 essential_glow = "workspace"
+hover_cards = false
 inherit_folder = false
 link_open_position = "top"
 show_close_on_active = true

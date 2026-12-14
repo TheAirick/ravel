@@ -916,6 +916,7 @@ pub struct TabsConfig {
     pub essential_glow: EssentialGlowMode,
     pub link_open_position: LinkOpenPosition,
     pub inherit_folder: bool,
+    pub hover_cards: bool,
 }
 
 impl Default for TabsConfig {
@@ -929,6 +930,7 @@ impl Default for TabsConfig {
             essential_glow: EssentialGlowMode::Favicon,
             link_open_position: LinkOpenPosition::BelowActive,
             inherit_folder: true,
+            hover_cards: true,
         }
     }
 }
@@ -1446,6 +1448,7 @@ mod tests {
         assert_eq!(cfg.tabs.essential_glow, EssentialGlowMode::Favicon);
         assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::BelowActive);
         assert!(cfg.tabs.inherit_folder);
+        assert!(cfg.tabs.hover_cards);
         assert!(cfg.lifecycle.enabled);
         assert_eq!(cfg.lifecycle.freeze_after, "2m");
         assert_eq!(cfg.lifecycle.discard_after, "30m");
@@ -1672,6 +1675,7 @@ mod tests {
             LinkOpenPosition::BelowActive
         );
         assert!(valid.config.tabs.inherit_folder);
+        assert!(valid.config.tabs.hover_cards);
         assert_eq!(valid.config.fallback.browser, "firefox");
         assert_eq!(
             valid.config.fallback.domains,
@@ -1828,6 +1832,7 @@ mod tests {
             essential_glow = "workspace"
             link_open_position = "top"
             inherit_folder = false
+            hover_cards = false
 
             [fallback]
             browser = "chromium"
@@ -1846,6 +1851,7 @@ mod tests {
         assert_eq!(cfg.tabs.essential_glow, EssentialGlowMode::Workspace);
         assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::Top);
         assert!(!cfg.tabs.inherit_folder);
+        assert!(!cfg.tabs.hover_cards);
         assert_eq!(cfg.fallback.browser, "chromium");
         assert_eq!(
             cfg.fallback.domains,
@@ -1877,6 +1883,10 @@ mod tests {
             (
                 "uppercase inherit_folder",
                 "[tabs]\ninherit_folder = TRUE\n",
+            ),
+            (
+                "non-bool hover_cards",
+                "[tabs]\nhover_cards = \"yes\"\n",
             ),
             (
                 "uppercase fallback section",
@@ -1937,6 +1947,7 @@ mod tests {
             CollapsedGroupShows::ActiveAndLoaded
         );
         assert_eq!(cfg.tabs.essential_glow, EssentialGlowMode::Workspace);
+        assert!(!cfg.tabs.hover_cards);
         assert!(!cfg.tabs.inherit_folder);
         assert_eq!(cfg.tabs.link_open_position, LinkOpenPosition::Top);
         assert!(cfg.tabs.show_close_on_active);

@@ -448,6 +448,20 @@ void testPolicyAndReadOnlyGuard()
     expect(!dBadDom.allowed && dBadDom.reason == QStringLiteral("domain_not_allowed"),
         QStringLiteral("unlisted domain denies with domain_not_allowed"));
 
+    // RAV-40: spaceAutomationMatchingDomain returns exact matching pattern or empty when blocked
+    expect(cfg.spaceAutomationMatchingDomain(QStringLiteral("automation"), QStringLiteral("https://www.netflix.com/browse"))
+            == QStringLiteral("netflix.com"),
+        QStringLiteral("spaceAutomationMatchingDomain returns parent pattern netflix.com for www.netflix.com"));
+    expect(cfg.spaceAutomationMatchingDomain(QStringLiteral("automation"), QStringLiteral("https://evil.com/phish")).isEmpty(),
+        QStringLiteral("spaceAutomationMatchingDomain returns empty string for blocked domain"));
+    cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("127.0.0.1"));
+    expect(cfg.spaceAutomationMatchingDomain(QStringLiteral("automation"), QStringLiteral("http://127.0.0.1:8080/popouts-page"))
+            == QStringLiteral("127.0.0.1"),
+        QStringLiteral("spaceAutomationMatchingDomain returns exact loopback pattern 127.0.0.1"));
+    cfg.removeSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("127.0.0.1"));
+    expect(cfg.spaceAutomationMatchingDomain(QStringLiteral("automation"), QStringLiteral("http://127.0.0.1:8080/popouts-page")).isEmpty(),
+        QStringLiteral("spaceAutomationMatchingDomain returns empty after removing 127.0.0.1"));
+
     // Valid allowlisted domain -> allowed
     PolicyDecision dOk = AuthReadPolicy::evaluateSpaceReadPolicy(
         &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://www.netflix.com/browse"));

@@ -227,6 +227,22 @@ Column {
                 onActivated: function(v) { RavelConfig.setShowCloseOnActive(Boolean(v)) }
             }
         }
+
+        SettingsRow {
+            objectName: "settingsRow_tabs_hover_cards"
+            title: qsTr("Show tab hover cards")
+            subtitle: qsTr("Pause on a tab to see its title and quick actions.")
+            stacked: tabsRoot.stacked
+            clickableRow: true
+            rowEnabled: tabsRoot.controlsEnabled
+            onRowClicked: RavelConfig.setTabHoverCards(!RavelConfig.tabHoverCards)
+
+            SettingsToggle {
+                objectName: "settingsControl_tabs_hover_cards"
+                currentValue: RavelConfig.tabHoverCards
+                onActivated: function(v) { RavelConfig.setTabHoverCards(Boolean(v)) }
+            }
+        }
     }
 
     // ---- Opening ----

@@ -36,6 +36,7 @@ show_close_on_active = true
 essential_glow = "os-theme"
 link_open_position = "below-active"
 inherit_folder = true
+hover_cards = true
 
 [motion]
 mode = "reduced"

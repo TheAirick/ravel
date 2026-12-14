@@ -241,6 +241,7 @@ void testGoldenFixtureParity()
     cfg.setCloseButtonBehavior(QStringLiteral("close"));
     cfg.setCollapsedGroupShows(QStringLiteral("active-and-loaded"));
     cfg.setEssentialGlow(QStringLiteral("workspace"));
+    cfg.setTabHoverCards(false);
     cfg.setInheritFolder(false);
     cfg.setLinkOpenPosition(QStringLiteral("top"));
     cfg.setShowCloseOnActive(true);
@@ -476,6 +477,10 @@ void testEscapingAndTableDrivenSetters()
             [](RavelConfig&) {},
             [](RavelConfig& c) { c.setInheritFolder(false); },
             QStringLiteral("[tabs]"), QStringLiteral("inherit_folder = false") },
+        { QStringLiteral("tabs.hover_cards"),
+            [](RavelConfig&) {},
+            [](RavelConfig& c) { c.setTabHoverCards(false); },
+            QStringLiteral("[tabs]"), QStringLiteral("hover_cards = false") },
         { QStringLiteral("tabs.archive_after"),
             [](RavelConfig& c) { c.setArchiveAfter(QStringLiteral("2h")); },
             [](RavelConfig& c) { c.setArchiveAfter(QStringLiteral("7d")); },
@@ -965,6 +970,36 @@ void testSearchConfigAndAddressResolution()
         QStringLiteral("resetKey restores default search engine"));
 }
 
+void testTabHoverCardsConfig()
+{
+    RavelConfig defCfg(false);
+    expect(defCfg.tabHoverCards(), QStringLiteral("tabs.hover_cards defaults to true"));
+
+    RavelConfig badCfg(false);
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[tabs]\nhover_cards = \"yes\"\n")),
+        QStringLiteral("tabs.hover_cards rejects non-boolean string"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[tabs]\nhover_cards = 1\n")),
+        QStringLiteral("tabs.hover_cards rejects integer"));
+
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+    cfg.setTabHoverCards(false);
+    cfg.flushPendingWrites();
+    expect(!cfg.tabHoverCards(), QStringLiteral("setTabHoverCards(false) updates state"));
+
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    expect(!reloaded.tabHoverCards(), QStringLiteral("tabs.hover_cards = false round-trips from disk"));
+
+    cfg.resetCategory(QStringLiteral("tabs"));
+    cfg.flushPendingWrites();
+    expect(cfg.tabHoverCards(), QStringLiteral("resetCategory(tabs) restores tabs.hover_cards to true"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -980,6 +1015,7 @@ int main(int argc, char** argv)
     testSelfWriteIgnoredAndExternalEditAndInvalidRecovery();
     testPersistenceDefaultOffAndThemeFilePrecedence();
     testSearchConfigAndAddressResolution();
+    testTabHoverCardsConfig();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

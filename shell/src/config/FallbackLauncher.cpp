@@ -281,17 +281,29 @@ QVariantMap FallbackLauncher::describeBrowserValue(QString const& value)
 
 bool FallbackLauncher::matchesConfiguredDomain(QString const& rawUrl) const
 {
+    return !fallbackMatchingDomain(rawUrl).isEmpty();
+}
+
+QString FallbackLauncher::fallbackMatchingDomain(QString const& rawUrl) const
+{
     QString const host = extractHttpHost(rawUrl);
     if (host.isEmpty())
-        return false;
+        return {};
     auto const* cfg = RavelConfig::instance();
     if (!cfg)
-        return false;
+        return {};
+    QString parentMatch;
     for (QString const& pattern : cfg->fallbackDomains()) {
-        if (domainMatchesPattern(host, pattern))
-            return true;
+        if (!domainMatchesPattern(host, pattern))
+            continue;
+        bool ok = false;
+        QString const cleanPattern = RavelConfig::normalizeFallbackDomainPattern(pattern, &ok);
+        if (ok && cleanPattern == host)
+            return pattern;
+        if (parentMatch.isEmpty())
+            parentMatch = pattern;
     }
-    return false;
+    return parentMatch;
 }
 
 QString FallbackLauncher::hostForUrl(QString const& rawUrl) const

@@ -1,4 +1,5 @@
 #include "model/TabManager.h"
+#include "model/UrlDisplayParts.h"
 
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
@@ -5546,26 +5547,12 @@ void TabManager::emitRowDataChanged(int row, QList<int> const& roles)
 
 QString TabManager::displayHostForUrl(QString const& rawUrl)
 {
-    QString const trimmed = rawUrl.trimmed();
-    if (trimmed.isEmpty() || trimmed == QStringLiteral("about:blank"))
-        return {};
-    if (internalPageForUrl(trimmed) == QStringLiteral("settings"))
-        return QStringLiteral("Settings");
-    if (trimmed.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive))
-        return QStringLiteral("data");
+    return display_host_for_url(rawUrl);
+}
 
-    QUrl const parsed = QUrl::fromUserInput(trimmed);
-    QString host = parsed.host();
-    if (!host.isEmpty()) {
-        if (host.startsWith(QStringLiteral("www."), Qt::CaseInsensitive) && host.size() > 4)
-            host = host.mid(4);
-        return host;
-    }
-
-    if (parsed.isLocalFile())
-        return parsed.fileName().isEmpty() ? QStringLiteral("file") : parsed.fileName();
-
-    return trimmed;
+QVariantMap TabManager::urlDisplayParts(QString const& rawUrl)
+{
+    return url_display_parts(rawUrl);
 }
 
 bool TabManager::isUrlInsecure(QString const& rawUrl)
@@ -5575,23 +5562,7 @@ bool TabManager::isUrlInsecure(QString const& rawUrl)
 
 QString TabManager::internalPageForUrl(QString const& url)
 {
-    QString const trimmed = url.trimmed();
-    if (trimmed.isEmpty())
-        return {};
-
-    // Strip fragment before matching scheme/host.
-    qsizetype const hashIdx = trimmed.indexOf(QLatin1Char('#'));
-    QString base = (hashIdx >= 0 ? trimmed.left(hashIdx) : trimmed).trimmed().toLower();
-    while (base.endsWith(QLatin1Char('/')))
-        base.chop(1);
-
-    if (base == QStringLiteral("ravel://settings")
-        || base == QStringLiteral("about:settings")
-        || base == QStringLiteral("about:preferences")
-        || base == QStringLiteral("chrome://settings")) {
-        return QStringLiteral("settings");
-    }
-    return {};
+    return internal_page_for_url(url);
 }
 
 namespace {

@@ -66,8 +66,10 @@ public:
 
     Q_INVOKABLE void bindTabManager(Ravel::TabManager* tabManager);
     Q_INVOKABLE QVariantList discoveredDomains() const;
+    Q_INVOKABLE QVariantMap boostStateForUrl(QString const& rawUrl) const;
     Q_INVOKABLE void setDomainEnabled(QString const& domain, bool enabled);
     Q_INVOKABLE QVariantMap createStarterBoost(QString const& rawDomain);
+    Q_INVOKABLE bool openBoostFile(QString const& domain);
     Q_INVOKABLE bool openBoostsFolder();
     Q_INVOKABLE void reload();
 

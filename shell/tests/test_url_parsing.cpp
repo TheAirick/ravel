@@ -1,6 +1,8 @@
 #include "engine/StringUtils.h"
+#include "model/UrlDisplayParts.h"
 
 #include <QString>
+#include <QVariantMap>
 
 #include <iostream>
 #include <string>
@@ -46,6 +48,58 @@ int main()
     expect_url(
         QStringLiteral("data:text/html,<h1>Hi</h1>"),
         "data:text/html,<h1>Hi</h1>");
+
+    auto expect_parts = [](QString const& rawUrl,
+                            QString const& expectedHost,
+                            QString const& expectedPath,
+                            QString const& expectedKind,
+                            bool expectedSecure,
+                            bool expectedShowMore) {
+        QVariantMap const parts = Ravel::url_display_parts(rawUrl);
+        QString const host = parts.value(QStringLiteral("host")).toString();
+        QString const path = parts.value(QStringLiteral("path")).toString();
+        QString const kind = parts.value(QStringLiteral("kind")).toString();
+        bool const secure = parts.value(QStringLiteral("secure")).toBool();
+        bool const showMore = parts.value(QStringLiteral("showMore")).toBool();
+        if (host != expectedHost || path != expectedPath || kind != expectedKind
+            || secure != expectedSecure || showMore != expectedShowMore) {
+            std::cerr << "FAIL: url_display_parts(\"" << rawUrl.toStdString()
+                      << "\") -> {host=\"" << host.toStdString()
+                      << "\", path=\"" << path.toStdString()
+                      << "\", kind=\"" << kind.toStdString()
+                      << "\", secure=" << (secure ? "true" : "false")
+                      << ", showMore=" << (showMore ? "true" : "false")
+                      << "}, expected {host=\"" << expectedHost.toStdString()
+                      << "\", path=\"" << expectedPath.toStdString()
+                      << "\", kind=\"" << expectedKind.toStdString()
+                      << "\", secure=" << (expectedSecure ? "true" : "false")
+                      << ", showMore=" << (expectedShowMore ? "true" : "false") << "}\n";
+            ++failures;
+            return;
+        }
+        std::cout << "PASS: url_display_parts(\"" << rawUrl.toStdString() << "\")\n";
+    };
+
+    expect_parts(QStringLiteral("https://www.nullbee.com/p/ravel?x=1#y"),
+        QStringLiteral("nullbee.com"), QStringLiteral("/p/ravel"), QStringLiteral("web"), true, true);
+    expect_parts(QStringLiteral("http://a.b/"),
+        QStringLiteral("a.b"), QString(), QStringLiteral("insecure"), false, true);
+    expect_parts(QStringLiteral("https://u:p@h.io/a/"),
+        QStringLiteral("h.io"), QStringLiteral("/a"), QStringLiteral("web"), true, true);
+    expect_parts(QStringLiteral("https://[::1]:8080/x"),
+        QStringLiteral("::1"), QStringLiteral("/x"), QStringLiteral("web"), true, true);
+    expect_parts(QStringLiteral("ravel://settings#tabs"),
+        QStringLiteral("Settings"), QString(), QStringLiteral("internal"), true, true);
+    expect_parts(QStringLiteral("about:blank"),
+        QString(), QString(), QStringLiteral("blank"), true, false);
+    expect_parts(QString(),
+        QString(), QString(), QStringLiteral("blank"), true, false);
+    expect_parts(QStringLiteral("data:text/html,<h1>Hi</h1>"),
+        QStringLiteral("data"), QString(), QStringLiteral("data"), true, true);
+    expect_parts(QStringLiteral("file:///home/u/a.html"),
+        QStringLiteral("a.html"), QString(), QStringLiteral("file"), true, true);
+    expect_parts(QStringLiteral("https://example.com/caf%C3%A9"),
+        QStringLiteral("example.com"), QStringLiteral("/caf\u00E9"), QStringLiteral("web"), true, true);
 
     if (failures > 0) {
         std::cerr << failures << " URL parsing test(s) failed\n";

@@ -69,6 +69,7 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString essentialGlow READ essentialGlow WRITE setEssentialGlow NOTIFY configChanged)
     Q_PROPERTY(QString linkOpenPosition READ linkOpenPosition WRITE setLinkOpenPosition NOTIFY configChanged)
     Q_PROPERTY(bool inheritFolder READ inheritFolder WRITE setInheritFolder NOTIFY configChanged)
+    Q_PROPERTY(bool tabHoverCards READ tabHoverCards WRITE setTabHoverCards NOTIFY configChanged)
 
     Q_PROPERTY(bool lifecycleEnabled READ lifecycleEnabled WRITE setLifecycleEnabled NOTIFY configChanged)
     Q_PROPERTY(QString lifecycleFreezeAfter READ lifecycleFreezeAfter WRITE setLifecycleFreezeAfter NOTIFY configChanged)
@@ -274,6 +275,8 @@ public:
     Q_INVOKABLE void setLinkOpenPosition(QString const& position);
     bool inheritFolder() const { return m_state.inheritFolder; }
     Q_INVOKABLE void setInheritFolder(bool inherit);
+    bool tabHoverCards() const { return m_state.tabHoverCards; }
+    Q_INVOKABLE void setTabHoverCards(bool enabled);
 
     bool lifecycleEnabled() const { return m_state.lifecycleEnabled; }
     Q_INVOKABLE void setLifecycleEnabled(bool enabled);
@@ -376,6 +379,8 @@ public:
     Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE bool spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QStringList spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName = QString()) const;
+    Q_INVOKABLE QString spaceAutomationMatchingDomain(QString const& spaceKey, QString const& rawUrl, QString const& spaceName = QString()) const;
+    static bool hostMatchesAutomationPattern(QString const& host, QString const& rawPattern);
     Q_INVOKABLE bool spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE void setSpaceAutomationTrust(QString const& spaceKey, QString const& trust);
     Q_INVOKABLE void setSpaceAutomationAllowAuth(QString const& spaceKey, bool allow);
@@ -481,6 +486,7 @@ private:
         QString essentialGlow { QStringLiteral("favicon") };
         QString linkOpenPosition { QStringLiteral("below-active") };
         bool inheritFolder { true };
+        bool tabHoverCards { true };
 
         bool lifecycleEnabled { true };
         QString lifecycleFreezeAfter { QStringLiteral("2m") };

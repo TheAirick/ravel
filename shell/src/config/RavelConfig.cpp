@@ -1941,6 +1941,17 @@ void RavelConfig::setInheritFolder(bool inherit)
         [inherit](ConfigState& s) { s.inheritFolder = inherit; });
 }
 
+void RavelConfig::setTabHoverCards(bool enabled)
+{
+    if (m_state.tabHoverCards == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("tabs"),
+        QStringLiteral("hover_cards"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.tabHoverCards = enabled; });
+}
+
 void RavelConfig::setLifecycleEnabled(bool enabled)
 {
     if (m_state.lifecycleEnabled == enabled)
@@ -2962,6 +2973,57 @@ QStringList RavelConfig::spaceAutomationAllowedDomains(QString const& spaceKey, 
     return policy.has_value() ? policy->allowedDomains : QStringList {};
 }
 
+bool RavelConfig::hostMatchesAutomationPattern(QString const& host, QString const& rawPattern)
+{
+    QString cleanHost = host.trimmed().toLower();
+    while (cleanHost.endsWith(QLatin1Char('.')))
+        cleanHost.chop(1);
+    if (cleanHost.isEmpty())
+        return false;
+
+    bool ok = false;
+    QString const cleanPattern = normalizeAutomationDomainPattern(rawPattern, &ok);
+    if (!ok || cleanPattern.isEmpty())
+        return false;
+
+    if (cleanPattern == QStringLiteral("localhost") || cleanPattern == QStringLiteral("127.0.0.1"))
+        return cleanHost == cleanPattern;
+
+    return cleanHost == cleanPattern || cleanHost.endsWith(QLatin1Char('.') + cleanPattern);
+}
+
+QString RavelConfig::spaceAutomationMatchingDomain(QString const& spaceKey, QString const& rawUrl, QString const& spaceName) const
+{
+    QString const trimmed = rawUrl.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    QUrl const parsed(trimmed);
+    if (!parsed.isValid() || parsed.isRelative())
+        return {};
+    QString const scheme = parsed.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+    QString cleanHost = parsed.host().trimmed().toLower();
+    while (cleanHost.endsWith(QLatin1Char('.')))
+        cleanHost.chop(1);
+    if (cleanHost.isEmpty())
+        return {};
+
+    QStringList const allowed = spaceAutomationAllowedDomains(spaceKey, spaceName);
+    QString parentMatch;
+    for (QString const& pattern : allowed) {
+        if (!hostMatchesAutomationPattern(cleanHost, pattern))
+            continue;
+        bool ok = false;
+        QString const cleanPattern = normalizeAutomationDomainPattern(pattern, &ok);
+        if (ok && cleanPattern == cleanHost)
+            return pattern;
+        if (parentMatch.isEmpty())
+            parentMatch = pattern;
+    }
+    return parentMatch;
+}
+
 bool RavelConfig::spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, QString const& spaceName) const
 {
     if (!m_state.automationEnabled)
@@ -3288,6 +3350,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.inheritFolder = true;
             return true;
         }
+        if (key == QStringLiteral("hover_cards")) {
+            s.tabHoverCards = true;
+            return true;
+        }
         if (key == QStringLiteral("archive_after")) {
             s.archiveAfter = QStringLiteral("12h");
             return true;
@@ -3527,6 +3593,7 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("tabs"), QStringLiteral("show_close_on_active") },
             { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
             { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
+            { QStringLiteral("tabs"), QStringLiteral("hover_cards") },
             { QStringLiteral("sidebar"), QStringLiteral("new_tab_position") },
             { QStringLiteral("tabs"), QStringLiteral("archive_after") },
             { QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger") },
@@ -3936,6 +4003,12 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("tabs.inherit_folder must be a boolean"));
                     else
                         target.inheritFolder = inherit;
+                } else if (key == QStringLiteral("hover_cards")) {
+                    bool hoverCards = true;
+                    if (!parse_toml_bool(rawValue, hoverCards))
+                        fail(QStringLiteral("tabs.hover_cards must be a boolean"));
+                    else
+                        target.tabHoverCards = hoverCards;
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [tabs]").arg(key));
                 }

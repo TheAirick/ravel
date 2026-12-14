@@ -128,6 +128,7 @@ signals:
     void openArchiveRequested();
     void newSpaceRequested();
     void openFallbackRequested();
+    void openSiteControlsRequested();
     void raiseMainWindowRequested();
 
 private:

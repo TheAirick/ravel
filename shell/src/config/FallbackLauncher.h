@@ -79,6 +79,7 @@ public:
 
     Q_INVOKABLE bool openInFallback(QString const& rawUrl);
     Q_INVOKABLE bool matchesConfiguredDomain(QString const& rawUrl) const;
+    Q_INVOKABLE QString fallbackMatchingDomain(QString const& rawUrl) const;
     Q_INVOKABLE QString hostForUrl(QString const& rawUrl) const;
     Q_INVOKABLE QString resolvedBrowserName() const;
     Q_INVOKABLE bool toggleDomainFallback(QString const& rawUrl);

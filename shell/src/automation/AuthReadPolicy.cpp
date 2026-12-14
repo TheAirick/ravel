@@ -112,23 +112,8 @@ bool AuthReadPolicy::hostMatchesAllowlist(QString const& host, QStringList const
     if (allowedDomains.isEmpty())
         return false;
 
-    QString cleanHost = host.trimmed().toLower();
-    while (cleanHost.endsWith(QLatin1Char('.')))
-        cleanHost.chop(1);
-    if (cleanHost.isEmpty())
-        return false;
-
     for (QString const& rawPattern : allowedDomains) {
-        bool ok = false;
-        QString const cleanPattern = RavelConfig::normalizeAutomationDomainPattern(rawPattern, &ok);
-        if (!ok)
-            continue;
-        if (cleanPattern == QStringLiteral("localhost") || cleanPattern == QStringLiteral("127.0.0.1")) {
-            if (cleanHost == cleanPattern)
-                return true;
-            continue;
-        }
-        if (host_is_or_subdomain_of(cleanHost, cleanPattern))
+        if (RavelConfig::hostMatchesAutomationPattern(host, rawPattern))
             return true;
     }
     return false;

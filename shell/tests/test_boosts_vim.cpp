@@ -209,6 +209,54 @@ void testBoostsManagerLoadingCapSymlinksAndStarterCreation()
         expect(!badRes.value(QStringLiteral("ok")).toBool(),
             QStringLiteral("createStarterBoost rejects invalid input '%1'").arg(badInput));
     }
+
+    // RAV-40: boostStateForUrl (parent-first match, disabled state, .css + .js label, ineligible URL) & openBoostFile hook
+    {
+        QVariantMap const parentState = mgr.boostStateForUrl(QStringLiteral("https://news.example.com/story"));
+        expect(parentState.value(QStringLiteral("eligible")).toBool()
+                && parentState.value(QStringLiteral("host")).toString() == QStringLiteral("news.example.com")
+                && parentState.value(QStringLiteral("exists")).toBool()
+                && parentState.value(QStringLiteral("domain")).toString() == QStringLiteral("example.com")
+                && parentState.value(QStringLiteral("hasCss")).toBool()
+                && parentState.value(QStringLiteral("hasJs")).toBool()
+                && parentState.value(QStringLiteral("enabled")).toBool()
+                && parentState.value(QStringLiteral("fileLabel")).toString() == QStringLiteral("example.com.css + .js"),
+            QStringLiteral("boostStateForUrl returns parent-first match with .css + .js label"));
+
+        mgr.setDomainEnabled(QStringLiteral("example.com"), false);
+        QVariantMap const disabledState = mgr.boostStateForUrl(QStringLiteral("https://news.example.com/story"));
+        expect(disabledState.value(QStringLiteral("exists")).toBool()
+                && !disabledState.value(QStringLiteral("enabled")).toBool(),
+            QStringLiteral("boostStateForUrl reflects disabled state"));
+        mgr.setDomainEnabled(QStringLiteral("example.com"), true);
+
+        QVariantMap const noBoostState = mgr.boostStateForUrl(QStringLiteral("https://unboosted.example.net/"));
+        expect(noBoostState.value(QStringLiteral("eligible")).toBool()
+                && noBoostState.value(QStringLiteral("host")).toString() == QStringLiteral("unboosted.example.net")
+                && !noBoostState.value(QStringLiteral("exists")).toBool()
+                && noBoostState.value(QStringLiteral("domain")).toString().isEmpty(),
+            QStringLiteral("boostStateForUrl reports eligible=true, exists=false when no files exist"));
+
+        QVariantMap const internalState = mgr.boostStateForUrl(QStringLiteral("ravel://settings"));
+        expect(!internalState.value(QStringLiteral("eligible")).toBool()
+                && !internalState.value(QStringLiteral("exists")).toBool(),
+            QStringLiteral("boostStateForUrl reports ineligible for ravel://settings"));
+
+        QString openedPath;
+        mgr.setOpenFolderHookForTesting([&openedPath](QString const& p) {
+            openedPath = p;
+            return true;
+        });
+        expect(mgr.openBoostFile(QStringLiteral("example.com")),
+            QStringLiteral("openBoostFile succeeds for existing domain"));
+        expect(openedPath.endsWith(QStringLiteral("/example.com.css")),
+            QStringLiteral("openBoostFile passes exact css path to hook (got %1)").arg(openedPath));
+        expect(!mgr.openBoostFile(QStringLiteral("../etc/passwd")),
+            QStringLiteral("openBoostFile rejects path traversal"));
+        expect(!mgr.openBoostFile(QStringLiteral("missing.example.org")),
+            QStringLiteral("openBoostFile returns false when file does not exist"));
+        mgr.setOpenFolderHookForTesting(nullptr);
+    }
 }
 
 void testVimHintLabelGenerator()

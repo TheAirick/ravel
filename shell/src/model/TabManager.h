@@ -479,6 +479,8 @@ public:
     Q_INVOKABLE bool isAutoSaveEnabled() const { return m_autoSaveEnabled; }
 
     Q_INVOKABLE static QString displayHostForUrl(QString const& rawUrl);
+    // RAV-40: two-tone pill display parts. kind: "web" | "insecure" | "file" | "internal" | "data" | "blank"
+    Q_INVOKABLE static QVariantMap urlDisplayParts(QString const& rawUrl);
     Q_INVOKABLE static bool isUrlInsecure(QString const& rawUrl);
     Q_INVOKABLE static QString internalPageForUrl(QString const& url);
     Q_INVOKABLE static QString internalSectionForUrl(QString const& url);
