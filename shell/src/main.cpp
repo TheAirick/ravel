@@ -89,6 +89,7 @@
 #include <sys/sysmacros.h>
 #include <thread>
 #include <unistd.h>
+#include <vector>
 
 namespace {
 
@@ -247,7 +248,34 @@ private:
             "</div></body></html>";
         static constexpr char kEssentialsDownloadBody[] = "RAVEL-DOWNLOAD-PAYLOAD-35\n";
 
+        struct HangingClient {
+            int fd { -1 };
+            std::chrono::steady_clock::time_point deadline {};
+        };
+        std::vector<HangingClient> hangingClients;
+        auto reapHanging = [&](bool closeAll) {
+            auto const now = std::chrono::steady_clock::now();
+            auto it = hangingClients.begin();
+            while (it != hangingClients.end()) {
+                bool remove = closeAll || now >= it->deadline;
+                if (!remove) {
+                    struct pollfd hpfd {};
+                    hpfd.fd = it->fd;
+                    hpfd.events = POLLHUP | POLLERR;
+                    if (::poll(&hpfd, 1, 0) > 0 && (hpfd.revents & (POLLHUP | POLLERR | POLLNVAL)))
+                        remove = true;
+                }
+                if (remove) {
+                    ::close(it->fd);
+                    it = hangingClients.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        };
+
         while (!m_stop.load(std::memory_order_acquire)) {
+            reapHanging(false);
             struct pollfd pfd {};
             pfd.fd = m_listenFd;
             pfd.events = POLLIN;
@@ -260,6 +288,22 @@ private:
             char reqBuf[4096];
             ssize_t const n = ::recv(clientFd, reqBuf, sizeof(reqBuf) - 1, 0);
             QByteArray req(n > 0 ? reqBuf : "", n > 0 ? static_cast<qsizetype>(n) : 0);
+
+            if (req.contains("/never-finishes")) {
+                // Keep subresource connection open for 30s (partial body) so window.onload never fires.
+                QByteArray const hdrs = QByteArrayLiteral(
+                    "HTTP/1.1 200 OK\r\n"
+                    "Content-Type: image/png\r\n"
+                    "Content-Length: 4096\r\n"
+                    "Connection: close\r\n\r\n");
+                (void)::send(clientFd, hdrs.constData(), static_cast<size_t>(hdrs.size()), MSG_NOSIGNAL);
+                hangingClients.push_back(HangingClient {
+                    clientFd,
+                    std::chrono::steady_clock::now() + std::chrono::seconds(30),
+                });
+                continue;
+            }
+
             QByteArray resp;
             if (req.contains("/clipboard-gmail")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
@@ -316,6 +360,51 @@ private:
                                          "Set-Cookie: ravel_session=signedin_secret_rav37; Path=/; HttpOnly\r\n"
                                          "Connection: close\r\n"
                                          "Content-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/auth-spa-netflix")) {
+                if (req.contains("ravel_session=signedin_secret_rav37")) {
+                    QByteArray const bodyBytes = QByteArrayLiteral(
+                        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Viewing Activity</title></head>"
+                        "<body>"
+                        "<div id=\"app\">Loading viewing activity...</div>"
+                        "<img src=\"/never-finishes\" alt=\"\">"
+                        "<script>"
+                        "setTimeout(function() {"
+                        "  var root = document.getElementById('app');"
+                        "  if (root) {"
+                        "    root.innerHTML = '<main><h1>Viewing Activity</h1><ul>'"
+                        "      + '<li>' + 'Dark: ' + 'Season 1 Episode 3 - Past and Present (Watched Yesterday)</li>'"
+                        "      + '<li>' + 'Andor: ' + 'Season 1 Episode 10 - One Way Out (Watched 2 days ago)</li>'"
+                        "      + '<li>' + 'Silo: ' + 'Season 1 Episode 1 - Freedom Day (Watched Last Week)</li>'"
+                        "      + '</ul></main>';"
+                        "  }"
+                        "}, 400);"
+                        "</script>"
+                        "</body></html>");
+                    resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                        + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                        + QByteArrayLiteral("\r\n\r\n")
+                        + bodyBytes;
+                } else {
+                    resp = QByteArrayLiteral("HTTP/1.1 302 Found\r\nLocation: /login\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                }
+            } else if (req.contains("/auth-spa-empty-shell")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Watchlist</title></head>"
+                    "<body>"
+                    "<div id=\"app\"></div>"
+                    "<script>"
+                    "setTimeout(function() {"
+                    "  var root = document.getElementById('app');"
+                    "  if (root) {"
+                    "    root.innerHTML = '<main><h1>My Watchlist</h1><p>' + 'Hydrated ' + 'Watchlist: ' + 'Fallout Episode 2 and Pluribus Episode 1 ready to resume.</p></main>';"
+                    "  }"
+                    "}, 400);"
+                    "</script>"
+                    "</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
@@ -464,6 +553,7 @@ private:
             }
             ::close(clientFd);
         }
+        reapHanging(true);
     }
 
     int m_listenFd { -1 };
@@ -6307,7 +6397,56 @@ Window {
                         .arg(tabMgr->activeWorkspaceId() == activeWsBeforeRead ? "true" : "false")
                         .arg(tabMgr->rowCount() == tabCountBeforeRead ? "true" : "false"));
 
-                // Step 4: Login redirect & CAPTCHA -> needs_attention (silent by default, surfaced when requested)
+                // Step 3b: Netflix-style React SPA with hanging subresource (/never-finishes) + 400ms hydration,
+                // plus near-empty SPA shell whose window.onload fires before React mounts!
+                QElapsedTimer spaTimer;
+                spaTimer.start();
+                QJsonObject const spaResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-spa-netflix") },
+                    { QStringLiteral("timeout_ms"), 12000 },
+                });
+                qint64 const spaElapsedMs = spaTimer.elapsed();
+                bool const spaTeardownDone = waitUntil([&]() { return authReadService.activeJobCount() == 0; }, 2000);
+                QString const spaText = spaResp.value(QStringLiteral("text")).toString();
+                bool const spaHangingOk = spaResp.value(QStringLiteral("ok")).toBool(false)
+                    && spaResp.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                    && spaText.contains(QStringLiteral("Dark: Season 1 Episode 3"))
+                    && spaText.contains(QStringLiteral("Andor: Season 1 Episode 10"))
+                    && spaElapsedMs < 6000
+                    && spaTeardownDone;
+
+                QElapsedTimer emptyShellTimer;
+                emptyShellTimer.start();
+                QJsonObject const emptyShellResp = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), baseUrl + QStringLiteral("/auth-spa-empty-shell") },
+                    { QStringLiteral("timeout_ms"), 10000 },
+                });
+                qint64 const emptyShellElapsedMs = emptyShellTimer.elapsed();
+                bool const emptyShellTeardownDone = waitUntil([&]() { return authReadService.activeJobCount() == 0; }, 2000);
+                QString const emptyShellText = emptyShellResp.value(QStringLiteral("text")).toString();
+                bool const emptyShellOk = emptyShellResp.value(QStringLiteral("ok")).toBool(false)
+                    && emptyShellResp.value(QStringLiteral("status")).toString() == QStringLiteral("ok")
+                    && emptyShellText.contains(QStringLiteral("Hydrated Watchlist: Fallout Episode 2"))
+                    && emptyShellElapsedMs < 5000
+                    && emptyShellTeardownDone;
+
+                reportStep(
+                    QStringLiteral("4.spa-hydration-and-hanging-subresource"),
+                    spaHangingOk && emptyShellOk,
+                    QStringLiteral("netflixSpaOk=%1(%2ms) emptyShellOk=%3(%4ms) activeJobs=%5")
+                        .arg(spaHangingOk ? "true" : "false")
+                        .arg(spaElapsedMs)
+                        .arg(emptyShellOk ? "true" : "false")
+                        .arg(emptyShellElapsedMs)
+                        .arg(authReadService.activeJobCount()));
+
+                // Step 5: Login redirect & CAPTCHA -> needs_attention (silent by default, surfaced when requested)
                 int const tabsBeforeAttention = tabMgr->rowCount();
                 QJsonObject const loginSilent = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("read") },
@@ -6350,17 +6489,17 @@ Window {
                     && tabMgr->activeWorkspaceId() == autoSpaceId
                     && tabMgr->activeUrl().contains(QStringLiteral("/login"));
 
-                bool const step4Ok = loginSilentOk && captchaSilentOk && loginSurfacedOk;
+                bool const step5Ok = loginSilentOk && captchaSilentOk && loginSurfacedOk;
                 reportStep(
-                    QStringLiteral("4.login-captcha-silent-and-surface"),
-                    step4Ok,
+                    QStringLiteral("5.login-captcha-silent-and-surface"),
+                    step5Ok,
                     QStringLiteral("loginSilent=%1 captchaSilent=%2(reason=%3) loginSurfaced=%4")
                         .arg(loginSilentOk ? "true" : "false")
                         .arg(captchaSilentOk ? "true" : "false")
                         .arg(captchaSilent.value(QStringLiteral("reason")).toString())
                         .arg(loginSurfacedOk ? "true" : "false"));
 
-                // Step 5: --include-embedded YouTube captionTracks zero-click extraction + open_visible reconnect tab
+                // Step 6: --include-embedded YouTube captionTracks zero-click extraction + open_visible reconnect tab
                 QJsonObject const embeddedResp = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("read") },
                     { QStringLiteral("auth"), true },
@@ -6424,10 +6563,10 @@ Window {
                     && tabMgr->activeWorkspaceId() == autoSpaceId
                     && tabMgr->activeUrl() == (baseUrl + QStringLiteral("/auth-dashboard"));
 
-                bool const step5Ok = captionsOk && capRedirectBlockedOk && openVisDeniedSpaceOk && openVisDeniedDomainOk && openVisOk;
+                bool const step6Ok = captionsOk && capRedirectBlockedOk && openVisDeniedSpaceOk && openVisDeniedDomainOk && openVisOk;
                 reportStep(
-                    QStringLiteral("5.embedded-captions-and-open-visible"),
-                    step5Ok,
+                    QStringLiteral("6.embedded-captions-and-open-visible"),
+                    step6Ok,
                     QStringLiteral("tracks=%1 transcriptOk=%2 capRedirBlocked=%3 openVisDeniedSpace=%4 openVisDeniedDom=%5 openVisible=%6")
                         .arg(tracks.size())
                         .arg(track0.value(QStringLiteral("transcript")).toString().contains(QStringLiteral("Welcome to Ravel signed-in captions")) ? "true" : "false")
@@ -6436,7 +6575,7 @@ Window {
                         .arg(openVisDeniedDomainOk ? "true" : "false")
                         .arg(openVisOk ? "true" : "false"));
 
-                // Step 6: Disable automation -> socket unlinked, 0 active jobs, 0 QML warnings, real XDG/runtime untouched
+                // Step 7: Disable automation -> socket unlinked, 0 active jobs, 0 QML warnings, real XDG/runtime untouched
                 if (seedTabId >= 0)
                     tabMgr->closeTab(seedTabId);
                 config->setAutomationEnabled(false);
@@ -6462,10 +6601,10 @@ Window {
                 bool const downloadsUntouched = (dlAfter.exists() == realUserDownloadsExistedBefore)
                     && ((!dlAfter.exists()) || dlAfter.lastModified().toMSecsSinceEpoch() == realUserDownloadsMtimeBefore);
 
-                bool const step6Ok = socketCleanedUp && zeroActiveJobs && qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && runtimeUntouched && downloadsUntouched;
+                bool const step7Ok = socketCleanedUp && zeroActiveJobs && qmlWarnings.isEmpty() && cfgUntouched && stateUntouched && runtimeUntouched && downloadsUntouched;
                 reportStep(
-                    QStringLiteral("6.warnings-isolation-and-cleanup"),
-                    step6Ok,
+                    QStringLiteral("7.warnings-isolation-and-cleanup"),
+                    step7Ok,
                     QStringLiteral("sockUnlinked=%1 activeJobs=%2 qmlWarnings=%3 cfgUntouched=%4 stateUntouched=%5 rtUntouched=%6 dlUntouched=%7")
                         .arg(socketCleanedUp ? "true" : "false")
                         .arg(authReadService.activeJobCount())
@@ -6479,7 +6618,7 @@ Window {
                     std::cerr << "ravel-shell: verify-auth-read FAILED (" << authFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-auth-read OK (6/6 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-auth-read OK (7/7 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

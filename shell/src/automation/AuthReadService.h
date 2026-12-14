@@ -45,6 +45,8 @@ public:
     int activeJobCount() const { return static_cast<int>(m_jobs.size()); }
 
     static QString buildAuthReadExtractScript(bool includeEmbedded);
+    static QString buildReadinessProbeScript();
+    static bool looksLikeLoadingShell(QString const& text);
 
 private:
     struct ActiveJob;
@@ -54,6 +56,10 @@ private:
     bool evaluateNavigationTarget(ActiveJob* job, QString const& targetUrl);
     void ensureDownloadGuardInstalled();
     void handleBlockedDownloadAttempt();
+    void startReadinessPolling(ActiveJob* job, int initialDelayMs, int intervalMs);
+    void sendReadinessProbe(ActiveJob* job);
+    void handleReadinessProbeResult(ActiveJob* job, QJsonObject const& probeObj);
+    void triggerFullExtraction(ActiveJob* job, bool isFinalExtract);
     void handleInitialExtractionResult(ActiveJob* job, QString const& jsonPayload);
     void startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex, bool isSameOrigin);
     void pollCaptionTranscriptFetch(ActiveJob* job);

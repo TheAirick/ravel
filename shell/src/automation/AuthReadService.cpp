@@ -13,13 +13,16 @@
 #include <LibWebView/Application.h>
 #include <LibWebView/HeadlessWebView.h>
 
+#include <QElapsedTimer>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonParseError>
+#include <QRegularExpression>
 #include <QTimer>
 #include <QUrl>
 
 #include <algorithm>
+#include <cmath>
 
 namespace Ravel {
 
@@ -29,6 +32,16 @@ constexpr int kCaptionFetchTimeoutMs = 2000;
 constexpr int kCaptionPollIntervalMs = 40;
 constexpr int kMaxCaptionBytes = 128 * 1024;
 constexpr int kMaxExtractedTextChars = 512 * 1024;
+
+// Bounded SPA DOM-readiness & hydration settle timings (RAV-37).
+constexpr int kReadinessInitialDelayMs = 2500;
+constexpr int kReadinessPollIntervalMs = 500;
+constexpr int kHydrationPostGrowthSettleMs = 600;
+constexpr int kHydrationMaxWaitMs = 2500;
+constexpr int kGraceBeforeTimeoutMs = 1500;
+constexpr int kSubstantialTextChars = 80;
+constexpr int kNearEmptyShellChars = 40;
+constexpr int kMaxInitialRedirectResets = 3;
 
 QString qstring_from_utf8_view(AK::StringView sv)
 {
@@ -78,9 +91,21 @@ struct AuthReadService::ActiveJob {
     bool hasTopLevelRequestId { false };
     u64 topLevelRequestId { 0 };
     bool loadRequested { false };
+    bool loadFinished { false };
     bool extractRequested { false };
     bool waitingCaptionFetch { false };
     bool finished { false };
+    bool readinessPollingStarted { false };
+    bool probeInFlight { false };
+    bool hydrationWaited { false };
+    bool isFinalExtract { false };
+    bool sawHydrationGrowth { false };
+    int initialUrlRedirectResets { 0 };
+    int readinessInitialDelayMs { kReadinessInitialDelayMs };
+    int readinessIntervalMs { kReadinessPollIntervalMs };
+    int lastProbeTextLen { -1 };
+    int stableTicks { 0 };
+    qint64 hydrationDeadlineMs { -1 };
     QString captionToken;
     int captionTrackIndex { -1 };
     QString extractedTitle;
@@ -89,8 +114,11 @@ struct AuthReadService::ActiveJob {
     QJsonObject extractedEmbedded;
     bool extractedTruncated { false };
 
+    QElapsedTimer elapsedTimer;
     OwnPtr<WebView::HeadlessWebView> view;
     QTimer* timeoutTimer { nullptr };
+    QTimer* graceTimer { nullptr };
+    QTimer* readinessPollTimer { nullptr };
     QTimer* captionPollTimer { nullptr };
     QTimer* captionTimeoutTimer { nullptr };
     CompletionCallback callback;
@@ -346,7 +374,10 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
     } catch (_) {}
 
     const root = document.body || document.documentElement;
-    let plainText = root ? stripCtrl(String(root.innerText || root.textContent || ''), true) : '';
+    const rawVisible = root
+        ? (typeof root.innerText === 'string' ? root.innerText : String(root.textContent || ''))
+        : '';
+    let plainText = stripCtrl(rawVisible, true);
     plainText = plainText.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
     let navStatus = 0;
@@ -469,6 +500,8 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
     }
 
     return JSON.stringify({
+        _kind: 'extract',
+        href: String(location.href || ''),
         title: mdTitle || stripCtrl(document.title || '', false),
         markdown,
         text: plainText,
@@ -481,6 +514,94 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
 )RAVEL_JS")
                          .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript);
     return script;
+}
+
+QString AuthReadService::buildReadinessProbeScript()
+{
+    return QStringLiteral(R"RAVEL_JS(
+(() => {
+    const href = String(location.href || '');
+    const readyState = String(document.readyState || '');
+    const title = String(document.title || '').replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
+    const root = document.body || document.documentElement;
+    const rawText = root
+        ? (typeof root.innerText === 'string' ? root.innerText : String(root.textContent || ''))
+        : '';
+    const trimmed = rawText.replace(/\s+/g, ' ').trim();
+
+    let hasCaptcha = false;
+    try {
+        const captchaSelectors = [
+            '.cf-turnstile',
+            '#cf-challenge-running',
+            '#challenge-running',
+            '#challenge-form',
+            '.g-recaptcha',
+            '.h-captcha',
+            'iframe[src*="challenges.cloudflare.com"]',
+            'iframe[src*="recaptcha"]',
+            'iframe[src*="hcaptcha"]',
+            '[data-sitekey]'
+        ];
+        for (const sel of captchaSelectors) {
+            if (document.querySelector(sel)) {
+                hasCaptcha = true;
+                break;
+            }
+        }
+    } catch (_) {}
+
+    let hasPasswordWall = false;
+    try {
+        const pwdInputs = Array.from(document.querySelectorAll('input[type="password"]')).filter(el => {
+            if (!el || el.nodeType !== 1 || el.hidden) return false;
+            if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
+            if (typeof getComputedStyle === 'function') {
+                try {
+                    const st = getComputedStyle(el);
+                    if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
+                } catch (_) {}
+            }
+            return true;
+        });
+        if (pwdInputs.length > 0) {
+            const titleLower = title.toLowerCase();
+            const headingText = Array.from(document.querySelectorAll('h1, h2, button, input[type="submit"]'))
+                .slice(0, 12)
+                .map(el => (el.textContent || el.getAttribute('value') || '').toLowerCase())
+                .join(' ');
+            const looksLikeLogin = /(sign\s*in|log\s*in|authenticate|enter\s+your\s+password|member\s+login)/.test(titleLower + ' ' + headingText);
+            if (looksLikeLogin || trimmed.length < 600) {
+                hasPasswordWall = true;
+            }
+        }
+    } catch (_) {}
+
+    return JSON.stringify({
+        _kind: 'probe',
+        readyState,
+        textLen: trimmed.length,
+        textSample: trimmed.slice(0, 160),
+        title,
+        href,
+        hasCaptcha,
+        hasPasswordWall,
+    });
+})()
+)RAVEL_JS");
+}
+
+bool AuthReadService::looksLikeLoadingShell(QString const& text)
+{
+    QString const collapsed = text.simplified().toLower();
+    if (collapsed.isEmpty())
+        return true;
+    if (collapsed.size() >= kSubstantialTextChars)
+        return false;
+    static QRegularExpression const kLoadingRe(
+        QStringLiteral(R"(^(?:loading|please\s+wait|one\s+moment|just\s+a\s+sec|fetching|initializing|spinner)(?:[\s.\x{2026}a-z0-9-]{0,40})?$)"),
+        QRegularExpression::CaseInsensitiveOption);
+    return kLoadingRe.match(collapsed).hasMatch();
 }
 
 void AuthReadService::startAuthRead(AuthReadRequestParams const& params, CompletionCallback callback)
@@ -614,6 +735,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         kMinTimeoutMs,
         kMaxTimeoutMs);
 
+    jobPtr->elapsedTimer.start();
     jobPtr->timeoutTimer = new QTimer(this);
     jobPtr->timeoutTimer->setSingleShot(true);
     jobPtr->timeoutTimer->setInterval(clampedTimeout);
@@ -627,6 +749,37 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
                 jobPtr->spaceName,
                 jobPtr->requestedUrl,
                 jobPtr->finalUrl));
+    });
+
+    // Final grace attempt ~1.5 s before hard timeout so a loaded, allowlisted SPA
+    // with continuously mutating DOM or hanging subresources is extracted instead of discarded.
+    int const graceDelay = std::clamp(
+        clampedTimeout - kGraceBeforeTimeoutMs,
+        500,
+        std::max(500, clampedTimeout - 300));
+    jobPtr->graceTimer = new QTimer(this);
+    jobPtr->graceTimer->setSingleShot(true);
+    jobPtr->graceTimer->setInterval(graceDelay);
+    connect(jobPtr->graceTimer, &QTimer::timeout, this, [this, jobPtr]() {
+        if (jobPtr->finished || jobPtr->extractRequested || jobPtr->waitingCaptionFetch)
+            return;
+        if (!evaluateNavigationTarget(jobPtr, jobPtr->finalUrl))
+            return;
+        if (jobPtr->httpStatusCode == 401 || jobPtr->httpStatusCode == 403) {
+            bool surfaced = false;
+            if (jobPtr->surfaceOnAuth)
+                surfaced = surfaceUrlInSpace(jobPtr->spaceId, jobPtr->finalUrl);
+            finishJob(
+                jobPtr,
+                AuthReadPolicy::buildNeedsAttentionJson(
+                    QStringLiteral("login_required"),
+                    jobPtr->spaceName,
+                    jobPtr->requestedUrl,
+                    jobPtr->finalUrl,
+                    surfaced));
+            return;
+        }
+        triggerFullExtraction(jobPtr, /*isFinalExtract=*/true);
     });
 
     // Enable network header observation on this short-lived view to inspect HTTP 401/403
@@ -710,7 +863,23 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             return;
 
         QString const urlStr = qstring_from_ak_string(nextUrl.serialize());
-        (void)evaluateNavigationTarget(jobPtr, urlStr);
+        if (!evaluateNavigationTarget(jobPtr, urlStr))
+            return;
+
+        // Navigation settled on a new allowlisted URL: reset DOM stability tracking so we
+        // do not treat pre-redirect text as settled, without extending the hard timeout.
+        jobPtr->loadFinished = false;
+        jobPtr->lastProbeTextLen = -1;
+        jobPtr->stableTicks = 0;
+        jobPtr->sawHydrationGrowth = false;
+        if (!jobPtr->extractRequested
+            && !jobPtr->readinessPollingStarted
+            && jobPtr->initialUrlRedirectResets < kMaxInitialRedirectResets
+            && jobPtr->readinessPollTimer) {
+            ++jobPtr->initialUrlRedirectResets;
+            jobPtr->readinessPollTimer->setSingleShot(true);
+            jobPtr->readinessPollTimer->start(jobPtr->readinessInitialDelayMs);
+        }
     };
 
     jobPtr->view->on_web_content_crashed = [this, jobPtr](auto) {
@@ -726,7 +895,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     };
 
     jobPtr->view->on_received_js_console_result = [this, jobPtr](WebView::DebuggerValue value) {
-        if (jobPtr->finished || !jobPtr->extractRequested)
+        if (jobPtr->finished)
             return;
         if (value.type != WebView::DebuggerValueType::String) {
             if (jobPtr->waitingCaptionFetch) {
@@ -744,6 +913,10 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
                         jobPtr->extractedTruncated));
                 return;
             }
+            if (!jobPtr->extractRequested) {
+                jobPtr->probeInFlight = false;
+                return;
+            }
             finishJob(
                 jobPtr,
                 AuthReadPolicy::buildDeniedOrErrorJson(
@@ -757,17 +930,31 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         }
 
         QString const payload = qstring_from_ak_string(value.text.to_utf8());
+        QJsonParseError kindErr {};
+        QJsonDocument const kindDoc = QJsonDocument::fromJson(payload.toUtf8(), &kindErr);
+        QString const kind = (kindErr.error == QJsonParseError::NoError && kindDoc.isObject())
+            ? kindDoc.object().value(QStringLiteral("_kind")).toString()
+            : QString();
+
+        if (kind == QStringLiteral("probe")) {
+            handleReadinessProbeResult(jobPtr, kindDoc.object());
+            return;
+        }
+
+        if (!jobPtr->extractRequested)
+            return;
+
         if (!jobPtr->waitingCaptionFetch) {
+            if (kind == QStringLiteral("caption"))
+                return;
             handleInitialExtractionResult(jobPtr, payload);
             return;
         }
 
         // Handle caption transcript poll response.
-        QJsonParseError parseErr {};
-        QJsonDocument const doc = QJsonDocument::fromJson(payload.toUtf8(), &parseErr);
-        if (parseErr.error != QJsonParseError::NoError || !doc.isObject())
+        if (kindErr.error != QJsonParseError::NoError || !kindDoc.isObject())
             return;
-        QJsonObject const statusObj = doc.object();
+        QJsonObject const statusObj = kindDoc.object();
         if (!statusObj.value(QStringLiteral("done")).toBool())
             return;
 
@@ -823,31 +1010,214 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
             return;
         }
 
-        if (jobPtr->extractRequested)
+        jobPtr->loadFinished = true;
+        if (jobPtr->extractRequested || jobPtr->waitingCaptionFetch)
             return;
-        jobPtr->extractRequested = true;
-
-        QString const script = buildAuthReadExtractScript(jobPtr->includeEmbedded);
-        QByteArray const utf8 = script.toUtf8();
-        auto akScript = AK::String::from_utf8(AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())));
-        if (akScript.is_error()) {
-            finishJob(
-                jobPtr,
-                AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"),
-                    QStringLiteral("load_failed"),
-                    QStringLiteral("Failed to prepare read-only extraction script."),
-                    jobPtr->spaceName,
-                    jobPtr->requestedUrl,
-                    jobPtr->finalUrl));
-            return;
-        }
-        jobPtr->view->js_console_input(akScript.release_value());
+        triggerFullExtraction(jobPtr, /*isFinalExtract=*/jobPtr->hydrationWaited);
     };
 
+    // Start bounded DOM-readiness polling so heavy React SPAs with hanging subresources
+    // (analytics/beacons/images preventing window.onload) still extract cleanly once settled.
+    int const initialReadinessDelay = std::min(
+        kReadinessInitialDelayMs,
+        std::max(500, clampedTimeout / 3));
+    startReadinessPolling(jobPtr, initialReadinessDelay, kReadinessPollIntervalMs);
+
     jobPtr->timeoutTimer->start();
+    jobPtr->graceTimer->start();
     jobPtr->loadRequested = true;
     jobPtr->view->load_from_browser_ui(*parsedUrl);
+}
+
+void AuthReadService::startReadinessPolling(ActiveJob* job, int initialDelayMs, int intervalMs)
+{
+    if (!job || job->finished)
+        return;
+
+    job->readinessInitialDelayMs = std::max(100, initialDelayMs);
+    job->readinessIntervalMs = std::max(100, intervalMs);
+    job->readinessPollingStarted = false;
+    job->probeInFlight = false;
+
+    if (!job->readinessPollTimer) {
+        job->readinessPollTimer = new QTimer(this);
+        connect(job->readinessPollTimer, &QTimer::timeout, this, [this, job]() {
+            if (job->finished || job->extractRequested || job->waitingCaptionFetch)
+                return;
+            if (!job->readinessPollingStarted) {
+                job->readinessPollingStarted = true;
+                job->readinessPollTimer->setSingleShot(false);
+                job->readinessPollTimer->setInterval(job->readinessIntervalMs);
+                job->readinessPollTimer->start();
+            }
+            sendReadinessProbe(job);
+        });
+    } else {
+        job->readinessPollTimer->stop();
+    }
+
+    job->readinessPollTimer->setSingleShot(true);
+    job->readinessPollTimer->start(job->readinessInitialDelayMs);
+}
+
+void AuthReadService::sendReadinessProbe(ActiveJob* job)
+{
+    if (!job || job->finished || !job->view || job->extractRequested || job->waitingCaptionFetch)
+        return;
+    if (job->hydrationDeadlineMs >= 0 && job->elapsedTimer.elapsed() >= job->hydrationDeadlineMs) {
+        triggerFullExtraction(job, /*isFinalExtract=*/true);
+        return;
+    }
+    if (job->probeInFlight)
+        return;
+
+    QString const probeScript = buildReadinessProbeScript();
+    QByteArray const utf8 = probeScript.toUtf8();
+    auto akScript = AK::String::from_utf8(AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())));
+    if (akScript.is_error())
+        return;
+    job->probeInFlight = true;
+    job->view->js_console_input(akScript.release_value());
+}
+
+void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject const& probeObj)
+{
+    if (!job || job->finished)
+        return;
+    job->probeInFlight = false;
+    if (job->extractRequested || job->waitingCaptionFetch)
+        return;
+
+    QString const href = probeObj.value(QStringLiteral("href")).toString().trimmed();
+    if (href.isEmpty() || href.startsWith(QStringLiteral("about:blank"), Qt::CaseInsensitive)) {
+        if (job->hydrationDeadlineMs >= 0 && job->elapsedTimer.elapsed() >= job->hydrationDeadlineMs)
+            triggerFullExtraction(job, /*isFinalExtract=*/true);
+        return;
+    }
+
+    // M1/S1: Re-check allowed_domains and login/SSO rules on every probe!
+    if (!evaluateNavigationTarget(job, href))
+        return;
+
+    if (job->httpStatusCode == 401 || job->httpStatusCode == 403) {
+        bool surfaced = false;
+        if (job->surfaceOnAuth)
+            surfaced = surfaceUrlInSpace(job->spaceId, job->finalUrl);
+        finishJob(
+            job,
+            AuthReadPolicy::buildNeedsAttentionJson(
+                QStringLiteral("login_required"),
+                job->spaceName,
+                job->requestedUrl,
+                job->finalUrl,
+                surfaced));
+        return;
+    }
+
+    QString const title = AuthReadPolicy::stripControlChars(probeObj.value(QStringLiteral("title")).toString(), false);
+    QString const textSample = AuthReadPolicy::stripControlChars(probeObj.value(QStringLiteral("textSample")).toString(), true);
+    bool const hasCaptcha = probeObj.value(QStringLiteral("hasCaptcha")).toBool(false);
+    bool const hasPasswordWall = probeObj.value(QStringLiteral("hasPasswordWall")).toBool(false);
+
+    PageAttentionKind const attention = AuthReadPolicy::classifyPageAttention(
+        job->finalUrl,
+        job->httpStatusCode,
+        title,
+        textSample,
+        hasPasswordWall,
+        hasCaptcha);
+    if (attention != PageAttentionKind::None) {
+        QString const reason = (attention == PageAttentionKind::Captcha)
+            ? QStringLiteral("captcha")
+            : QStringLiteral("login_required");
+        bool surfaced = false;
+        if (job->surfaceOnAuth) {
+            QString normFin;
+            QString finHost;
+            QString const safeSurfaceUrl = (AuthReadPolicy::validateAuthHttpUrl(job->finalUrl, normFin, finHost)
+                                               && AuthReadPolicy::hostMatchesAllowlist(finHost, job->allowedDomains))
+                ? normFin
+                : job->requestedUrl;
+            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl);
+        }
+        finishJob(
+            job,
+            AuthReadPolicy::buildNeedsAttentionJson(
+                reason,
+                job->spaceName,
+                job->requestedUrl,
+                job->finalUrl,
+                surfaced));
+        return;
+    }
+
+    QString const readyState = probeObj.value(QStringLiteral("readyState")).toString().trimmed().toLower();
+    bool const domReady = (readyState == QStringLiteral("interactive") || readyState == QStringLiteral("complete"));
+    int const textLen = probeObj.value(QStringLiteral("textLen")).toInt(0);
+    bool const loadingShell = (textLen <= 0) || (textLen < kSubstantialTextChars && looksLikeLoadingShell(textSample));
+
+    if (job->hydrationDeadlineMs >= 0 && job->elapsedTimer.elapsed() >= job->hydrationDeadlineMs) {
+        triggerFullExtraction(job, /*isFinalExtract=*/true);
+        return;
+    }
+
+    if (domReady && textLen > 0 && !loadingShell) {
+        // If on_load_finish already fired on a near-empty shell and React just populated DOM text,
+        // wait one ~600 ms settle tick so trailing list items finish mounting, then extract.
+        if (job->loadFinished && job->lastProbeTextLen >= 0 && textLen > job->lastProbeTextLen + 4) {
+            job->sawHydrationGrowth = true;
+            job->lastProbeTextLen = textLen;
+            job->stableTicks = 1;
+            if (job->readinessPollTimer) {
+                job->readinessPollTimer->setInterval(kHydrationPostGrowthSettleMs);
+                job->readinessPollTimer->start();
+            }
+            return;
+        }
+
+        if (job->lastProbeTextLen >= 0 && std::abs(textLen - job->lastProbeTextLen) <= 4) {
+            ++job->stableTicks;
+        } else {
+            job->lastProbeTextLen = textLen;
+            job->stableTicks = 1;
+        }
+
+        if (job->stableTicks >= 2 || (job->loadFinished && job->sawHydrationGrowth)) {
+            triggerFullExtraction(job, /*isFinalExtract=*/true);
+            return;
+        }
+    } else if (textLen >= 0 && job->lastProbeTextLen < 0) {
+        job->lastProbeTextLen = textLen;
+    }
+}
+
+void AuthReadService::triggerFullExtraction(ActiveJob* job, bool isFinalExtract)
+{
+    if (!job || job->finished || !job->view || job->extractRequested || job->waitingCaptionFetch)
+        return;
+
+    if (job->readinessPollTimer)
+        job->readinessPollTimer->stop();
+    job->probeInFlight = false;
+    job->extractRequested = true;
+    job->isFinalExtract = isFinalExtract;
+
+    QString const script = buildAuthReadExtractScript(job->includeEmbedded);
+    QByteArray const utf8 = script.toUtf8();
+    auto akScript = AK::String::from_utf8(AK::StringView(utf8.constData(), static_cast<size_t>(utf8.size())));
+    if (akScript.is_error()) {
+        finishJob(
+            job,
+            AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("load_failed"),
+                QStringLiteral("Failed to prepare read-only extraction script."),
+                job->spaceName,
+                job->requestedUrl,
+                job->finalUrl));
+        return;
+    }
+    job->view->js_console_input(akScript.release_value());
 }
 
 void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString const& jsonPayload)
@@ -871,6 +1241,12 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     }
 
     QJsonObject const obj = doc.object();
+    QString const extractedHref = obj.value(QStringLiteral("href")).toString().trimmed();
+    if (!extractedHref.isEmpty() && !extractedHref.startsWith(QStringLiteral("about:blank"), Qt::CaseInsensitive)) {
+        if (!evaluateNavigationTarget(job, extractedHref))
+            return;
+    }
+
     QString title = AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false);
     if (title.isEmpty() && job->view)
         title = AuthReadPolicy::stripControlChars(qstring_from_ak_string(job->view->title().to_utf8()), false);
@@ -911,6 +1287,23 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
                 job->requestedUrl,
                 job->finalUrl,
                 surfaced));
+        return;
+    }
+
+    // If on_load_finish fired early on a near-empty or loading SPA shell (e.g. React mounting
+    // <div id="app"></div>), allow up to ~2.5 s of bounded hydration polling before extracting.
+    qsizetype const visibleLen = text.trimmed().size();
+    bool const hasEmbedded = job->includeEmbedded && !obj.value(QStringLiteral("embedded")).toObject().isEmpty();
+    bool const isEmptyOrLoadingShell = (visibleLen < kNearEmptyShellChars)
+        || (visibleLen < kSubstantialTextChars && looksLikeLoadingShell(text));
+    if (!job->isFinalExtract && !job->hydrationWaited && !hasEmbedded && isEmptyOrLoadingShell) {
+        job->hydrationWaited = true;
+        job->extractRequested = false;
+        job->hydrationDeadlineMs = job->elapsedTimer.elapsed() + kHydrationMaxWaitMs;
+        job->lastProbeTextLen = static_cast<int>(visibleLen);
+        job->stableTicks = (visibleLen > 0 && !looksLikeLoadingShell(text)) ? 1 : 0;
+        job->sawHydrationGrowth = false;
+        startReadinessPolling(job, kReadinessPollIntervalMs, kReadinessPollIntervalMs);
         return;
     }
 
@@ -1058,7 +1451,7 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
     } catch (_) {
         state.done = true;
     }
-    return JSON.stringify({ done: state.done, text: state.text });
+    return JSON.stringify({ _kind: 'caption', done: state.done, text: state.text });
 })()
 )RAVEL_JS")
                                    .arg(
@@ -1125,13 +1518,13 @@ void AuthReadService::pollCaptionTranscriptFetch(ActiveJob* job)
 (() => {
     const key = %1;
     const st = window[key];
-    if (!st) return JSON.stringify({ done: true, text: '' });
+    if (!st) return JSON.stringify({ _kind: 'caption', done: true, text: '' });
     if (st.done) {
-        const res = { done: true, text: String(st.text || '') };
+        const res = { _kind: 'caption', done: true, text: String(st.text || '') };
         try { delete window[key]; } catch (_) {}
         return JSON.stringify(res);
     }
-    return JSON.stringify({ done: false, text: '' });
+    return JSON.stringify({ _kind: 'caption', done: false, text: '' });
 })()
 )RAVEL_JS")
                                    .arg(keyLiteral);
@@ -1152,6 +1545,16 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
         job->timeoutTimer->stop();
         job->timeoutTimer->deleteLater();
         job->timeoutTimer = nullptr;
+    }
+    if (job->graceTimer) {
+        job->graceTimer->stop();
+        job->graceTimer->deleteLater();
+        job->graceTimer = nullptr;
+    }
+    if (job->readinessPollTimer) {
+        job->readinessPollTimer->stop();
+        job->readinessPollTimer->deleteLater();
+        job->readinessPollTimer = nullptr;
     }
     if (job->captionPollTimer) {
         job->captionPollTimer->stop();
@@ -1309,6 +1712,16 @@ void AuthReadService::cancelAll()
             job->timeoutTimer->stop();
             delete job->timeoutTimer;
             job->timeoutTimer = nullptr;
+        }
+        if (job->graceTimer) {
+            job->graceTimer->stop();
+            delete job->graceTimer;
+            job->graceTimer = nullptr;
+        }
+        if (job->readinessPollTimer) {
+            job->readinessPollTimer->stop();
+            delete job->readinessPollTimer;
+            job->readinessPollTimer = nullptr;
         }
         if (job->captionPollTimer) {
             job->captionPollTimer->stop();
