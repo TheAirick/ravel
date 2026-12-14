@@ -22,6 +22,11 @@ Popup {
     property string activeSubmenuId: ""
     property var _pendingSubmenuData: null
     property Item _pendingSubmenuRow: null
+    property Item _anchorItem: null
+    property real _anchorLocalX: 0
+    property real _anchorLocalY: 0
+    property Item _overlayParent: null
+    property bool _hasAnchor: false
 
     readonly property bool hasOpenSubmenu: submenuPopup.visible
     readonly property var submenuPopupItem: submenuPopup
@@ -58,6 +63,10 @@ Popup {
     }
 
     onMenuItemsChanged: {
+        if (card.contentItem === menuScroll)
+            menuScroll.contentY = 0
+        if (card.visible && card._hasAnchor)
+            card.updateCardGeometry()
         if (!submenuPopup.visible || card.activeSubmenuId.length === 0 || !card.menuItems)
             return
         for (var i = 0; i < card.menuItems.length; ++i) {
@@ -89,10 +98,85 @@ Popup {
         submenuCloseTimer.stop()
         _pendingSubmenuData = null
         _pendingSubmenuRow = null
+        _anchorItem = null
+        _overlayParent = null
+        _hasAnchor = false
         activeSubmenuId = ""
         if (submenuPopup.visible) {
             submenuPopup.closedBySelection = true
             submenuPopup.close()
+        }
+    }
+
+    function estimatedMenuHeight() {
+        if (!card.menuItems || card.menuItems.length === 0)
+            return 0
+        var itemsH = 0
+        var spacing = menuColumn.spacing
+        for (var i = 0; i < card.menuItems.length; ++i) {
+            var m = card.menuItems[i]
+            if (i > 0)
+                itemsH += spacing
+            if (!m)
+                itemsH += 28
+            else if (m.separator)
+                itemsH += 9
+            else if (m.header)
+                itemsH += 22
+            else if (m.swatches)
+                itemsH += 30
+            else
+                itemsH += 28
+        }
+        return itemsH
+    }
+
+    function updateCardGeometry() {
+        var anchorItem = card._anchorItem
+        var overlayParent = card._overlayParent
+        if (!anchorItem || !overlayParent)
+            return
+
+        var mapped = anchorItem.mapToItem(overlayParent, card._anchorLocalX, card._anchorLocalY)
+        var margin = card.margins
+        var hasMenuItems = Boolean(card.menuItems && card.menuItems.length > 0)
+        var contentH = hasMenuItems
+            ? card.estimatedMenuHeight()
+            : (card.contentItem ? card.contentItem.implicitHeight : menuColumn.implicitHeight)
+        var contentW = (card.contentItem && card.contentItem !== menuScroll)
+            ? card.contentItem.implicitWidth
+            : menuColumn.implicitWidth
+        var maxAllowedH = Math.max(40, overlayParent.height - 2 * margin)
+        var naturalW = Math.max(contentW + card.leftPadding + card.rightPadding, card.cardMinWidth)
+        var naturalH = Math.max(contentH + card.topPadding + card.bottomPadding, 40)
+        var cardW = Math.min(naturalW, Math.max(card.cardMinWidth, overlayParent.width - 2 * margin))
+        var cardH = Math.min(naturalH, maxAllowedH)
+        var maxX = Math.max(margin, overlayParent.width - cardW - margin)
+        var maxY = Math.max(margin, overlayParent.height - cardH - margin)
+
+        var clampedX = Math.round(Math.max(margin, Math.min(mapped.x, maxX)))
+        var clampedY = Math.round(Math.max(margin, Math.min(mapped.y, maxY)))
+        card._backdropOffsetX = clampedX
+        card._backdropOffsetY = clampedY
+
+        if (card.hostPopupItem) {
+            var hostOrigin = card.hostPopupItem.mapToItem(overlayParent, 0, 0)
+            card.x = Math.round(clampedX - hostOrigin.x)
+            card.y = Math.round(clampedY - hostOrigin.y)
+        } else {
+            card.x = clampedX
+            card.y = clampedY
+        }
+
+        card.width = Math.round(cardW)
+        card.height = Math.round(cardH)
+    }
+
+    Connections {
+        target: card.contentItem
+        function onImplicitHeightChanged() {
+            if (card.visible && card._hasAnchor)
+                card.updateCardGeometry()
         }
     }
 
@@ -133,43 +217,20 @@ Popup {
         if (!overlayParent)
             return
 
-        var mapped = anchorItem.mapToItem(overlayParent, localX, localY)
-        var margin = card.margins
-        var itemsH = 0
-        if (card.menuItems && card.menuItems.length > 0) {
-            for (var i = 0; i < card.menuItems.length; ++i) {
-                var m = card.menuItems[i]
-                if (i > 0)
-                    itemsH += 2
-                itemsH += m.separator ? 9 : (m.header ? 22 : (m.swatches ? 30 : 28))
-            }
-        }
-        var maxAllowedH = Math.max(40, overlayParent.height - 2 * margin)
-        var naturalW = Math.max(menuColumn.implicitWidth + card.leftPadding + card.rightPadding, card.cardMinWidth)
-        var naturalH = Math.max(Math.max(menuColumn.implicitHeight, itemsH) + card.topPadding + card.bottomPadding, 40)
-        var cardW = Math.min(naturalW, Math.max(card.cardMinWidth, overlayParent.width - 2 * margin))
-        var cardH = Math.min(naturalH, maxAllowedH)
-        var maxX = Math.max(margin, overlayParent.width - cardW - margin)
-        var maxY = Math.max(margin, overlayParent.height - cardH - margin)
+        card._anchorItem = anchorItem
+        card._anchorLocalX = localX
+        card._anchorLocalY = localY
+        card._overlayParent = overlayParent
+        card._hasAnchor = true
+        if (card.contentItem === menuScroll)
+            menuScroll.contentY = 0
 
-        var clampedX = Math.round(Math.max(margin, Math.min(mapped.x, maxX)))
-        var clampedY = Math.round(Math.max(margin, Math.min(mapped.y, maxY)))
-        card._backdropOffsetX = clampedX
-        card._backdropOffsetY = clampedY
-
-        if (card.hostPopupItem) {
+        if (card.hostPopupItem)
             card.parent = card.hostPopupItem
-            var hostOrigin = card.hostPopupItem.mapToItem(overlayParent, 0, 0)
-            card.x = Math.round(clampedX - hostOrigin.x)
-            card.y = Math.round(clampedY - hostOrigin.y)
-        } else {
+        else
             card.parent = overlayParent
-            card.x = clampedX
-            card.y = clampedY
-        }
 
-        card.width = Math.round(cardW)
-        card.height = Math.round(cardH)
+        card.updateCardGeometry()
         card.open()
         menuColumn.forceLayout()
     }
@@ -351,12 +412,17 @@ Popup {
 
     contentItem: Flickable {
         id: menuScroll
+        objectName: "popoverMenuScroll"
         focus: true
         implicitWidth: menuColumn.implicitWidth
-        implicitHeight: menuColumn.implicitHeight
+        implicitHeight: (card.menuItems && card.menuItems.length > 0)
+            ? card.estimatedMenuHeight()
+            : menuColumn.implicitHeight
         clip: true
         contentWidth: width
-        contentHeight: menuColumn.implicitHeight
+        contentHeight: (card.menuItems && card.menuItems.length > 0)
+            ? card.estimatedMenuHeight()
+            : menuColumn.implicitHeight
         boundsBehavior: Flickable.StopAtBounds
 
         Keys.onEscapePressed: function(event) {
@@ -379,6 +445,11 @@ Popup {
             id: menuColumn
             width: Math.max(card.cardMinWidth, menuScroll.width)
             spacing: 2
+
+            onImplicitHeightChanged: {
+                if (card.visible && card._hasAnchor)
+                    card.updateCardGeometry()
+            }
 
             Repeater {
                 id: menuRepeater
