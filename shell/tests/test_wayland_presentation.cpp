@@ -1,6 +1,7 @@
 #include "actions/ContextActionsManager.h"
 #include "boosts/BoostsManager.h"
 #include "credentials/CredentialManager.h"
+#include "config/AppIconManager.h"
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
 #include "config/OnboardingManager.h"
@@ -821,6 +822,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterType<Ravel::EssentialsModel>("Ravel.Shell", 1, 0, "EssentialsModel");
         qmlRegisterType<Ravel::WorkspacesModel>("Ravel.Shell", 1, 0, "WorkspacesModel");
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "RavelConfig", Ravel::RavelConfig::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "AppIconManager", Ravel::AppIconManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "Chrome", Ravel::ChromeResolver::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "FallbackLauncher", Ravel::FallbackLauncher::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "TabLifecycleManager", Ravel::TabLifecycleManager::instance());
@@ -892,6 +894,7 @@ void test_hover_overlay_and_qml_policy()
                  "AnimatedSoundIcon",
                  "AnimatedSparkleIcon",
                  "AnimatedThemeIcon",
+                 "AppIconPicker",
                  "ArchiveDrawer",
                  "ArchiveNoticeRow",
                  "AutofillPopup",

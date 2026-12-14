@@ -263,10 +263,11 @@ Popup {
                         spacing: 10
 
                         Image {
+                            objectName: "onboardingAppIcon"
                             visible: wizardPopup.currentStep === 0
                             Layout.preferredWidth: 30
                             Layout.preferredHeight: 30
-                            source: "qrc:/qt/qml/Ravel/Shell/icons/ravel.svg"
+                            source: AppIconManager.iconSource
                             sourceSize: Qt.size(64, 64)
                             fillMode: Image.PreserveAspectFit
                             smooth: true

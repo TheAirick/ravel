@@ -4,6 +4,8 @@
 #include "automation/AuthReadService.h"
 #include "automation/AutomationServer.h"
 #include "boosts/BoostsManager.h"
+#include "config/AppIconManager.h"
+#include "config/AppIconOverride.h"
 #include "config/BrowserDiscovery.h"
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
@@ -69,6 +71,7 @@
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QMutex>
+#include <QPainter>
 #include <QProcess>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
@@ -77,6 +80,7 @@
 #include <QRegularExpression>
 #include <QSqlDatabase>
 #include <QSqlQuery>
+#include <QSvgRenderer>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QTimer>
@@ -1065,13 +1069,6 @@ int main(int argc, char* argv[])
     QGuiApplication::setOrganizationDomain(QStringLiteral("ravelbrowser.com"));
     QGuiApplication::setApplicationVersion(QStringLiteral(RAVEL_SHELL_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("com.ravelbrowser.ravel"));
-    {
-        QIcon appIcon;
-        appIcon.addFile(QStringLiteral(":/qt/qml/Ravel/Shell/icons/ravel-64.png"), QSize(64, 64));
-        appIcon.addFile(QStringLiteral(":/qt/qml/Ravel/Shell/icons/ravel-256.png"), QSize(256, 256));
-        appIcon.addFile(QStringLiteral(":/qt/qml/Ravel/Shell/icons/ravel.svg"));
-        QGuiApplication::setWindowIcon(appIcon);
-    }
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Ravel — Composed for Linux"));
@@ -1381,6 +1378,28 @@ int main(int argc, char* argv[])
         ? realUserRavelStateBefore.lastModified().toMSecsSinceEpoch()
         : -1;
 
+    // Snapshot real user icon & manifest paths before any sandbox override (RAV-13 §3.1).
+    QString const realUserHicolorDir = QDir::homePath() + QStringLiteral("/.local/share/icons/hicolor");
+    QFileInfo const realUserHicolorBefore(realUserHicolorDir);
+    bool const realUserHicolorExistedBefore = realUserHicolorBefore.exists();
+    qint64 const realUserHicolorMtimeBefore = realUserHicolorExistedBefore
+        ? realUserHicolorBefore.lastModified().toMSecsSinceEpoch()
+        : -1;
+
+    QString const realUserScalableIcon = QDir::homePath() + QStringLiteral("/.local/share/icons/hicolor/scalable/apps/ravel.svg");
+    QFileInfo const realUserScalableBefore(realUserScalableIcon);
+    bool const realUserScalableExistedBefore = realUserScalableBefore.exists();
+    qint64 const realUserScalableMtimeBefore = realUserScalableExistedBefore
+        ? realUserScalableBefore.lastModified().toMSecsSinceEpoch()
+        : -1;
+
+    QString const realUserAppIconManifest = QDir::homePath() + QStringLiteral("/.local/state/ravel/app-icon.json");
+    QFileInfo const realUserAppIconManifestBefore(realUserAppIconManifest);
+    bool const realUserAppIconManifestExistedBefore = realUserAppIconManifestBefore.exists();
+    qint64 const realUserAppIconManifestMtimeBefore = realUserAppIconManifestExistedBefore
+        ? realUserAppIconManifestBefore.lastModified().toMSecsSinceEpoch()
+        : -1;
+
     QString const realUserDownloadsDir = QDir::homePath() + QStringLiteral("/Downloads");
     QFileInfo const realUserDownloadsBefore(realUserDownloadsDir);
     bool const realUserDownloadsExistedBefore = realUserDownloadsBefore.exists();
@@ -1484,6 +1503,10 @@ int main(int argc, char* argv[])
         config->setPersistenceEnabled(sessionPersistenceEnabled);
     }
     config->refreshPlatformCapabilities();
+    bool const appIconDesktopWritesAllowed = sessionPersistenceEnabled
+        || verifyConfigSandboxDir.has_value();
+    QGuiApplication::setWindowIcon(Ravel::AppIconManager::iconFor(config->appIcon()));
+    Ravel::AppIconManager::instance()->bind(config, appIconDesktopWritesAllowed);
     Ravel::SystemThemeBridge::instance()->bindAndStart(config);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, config, &Ravel::RavelConfig::flushPendingWrites);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, Ravel::DownloadsManager::instance(), &Ravel::DownloadsManager::detachFromWebApplication);
@@ -4188,6 +4211,10 @@ int main(int argc, char* argv[])
                             QStringLiteral("light"), QStringLiteral("mode = \"light\""), QStringLiteral("\"dark\""), QStringLiteral("dark") },
                         { QStringLiteral("appearance"), QStringLiteral("settingsControl_theme_accent"), QStringLiteral("theme"), QStringLiteral("accent"),
                             QStringLiteral("#9ECE6A"), QStringLiteral("accent = \"#9ECE6A\""), QStringLiteral("\"#BB9AF7\""), QStringLiteral("#BB9AF7") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_appearance_app_icon"), QStringLiteral("appearance"), QStringLiteral("app_icon"),
+                            QStringLiteral("slate"), QStringLiteral("app_icon = \"slate\""), QStringLiteral("\"indigo\""), QStringLiteral("indigo") },
+                        { QStringLiteral("appearance"), QStringLiteral("settingsControl_appearance_app_icon_desktop"), QStringLiteral("appearance"), QStringLiteral("app_icon_desktop"),
+                            false, QStringLiteral("app_icon_desktop = false"), QStringLiteral("true"), true },
                         { QStringLiteral("appearance"), QStringLiteral("settingsControl_theme_glass_opacity"), QStringLiteral("theme"), QStringLiteral("glass_opacity"),
                             0.65, QStringLiteral("glass_opacity = 0.65"), QStringLiteral("0.82"), 0.82 },
                         { QStringLiteral("appearance"), QStringLiteral("settingsControl_theme_glass_tint"), QStringLiteral("theme"), QStringLiteral("glass_tint"),
@@ -5014,11 +5041,233 @@ int main(int argc, char* argv[])
                             .arg(qmlWarnings.size()));
                 }
 
+                // ---- Step 17: RAV-13 App Icon live window icon, safe XDG override & Onboarding sync ----
+                if (settingsPage && tabMgr) {
+                    QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
+                    pumpMs(80);
+                    auto* iconMgr = Ravel::AppIconManager::instance();
+                    QString const sandboxDataHome = Ravel::AppIconOverride::resolveXdgDataHome();
+                    QString const sandboxStateHome = Ravel::AppIconOverride::resolveXdgStateHome();
+                    QString const sandboxHicolor = QDir(sandboxDataHome).filePath(QStringLiteral("icons/hicolor"));
+                    QString const sandboxManifest = QDir(sandboxStateHome).filePath(QStringLiteral("ravel/app-icon.json"));
+
+                    // Review artifact grabs of the App Icon card in dark and light (non-blocking)
+                    if (auto* appIconCard = findQuickItem(settingsPage, QStringLiteral("settingsCard_app_icon"))) {
+                        config->setThemeMode(QStringLiteral("dark"));
+                        config->flushPendingWrites();
+                        pumpMs(80);
+                        QImage const fullDark = rootWindow->grabWindow();
+                        QPointF const cardPos = appIconCard->mapToScene(QPointF(0, 0));
+                        QRect const cardRect(
+                            std::max(0, static_cast<int>(std::round(cardPos.x()))),
+                            std::max(0, static_cast<int>(std::round(cardPos.y()))),
+                            std::min(fullDark.width(), std::max(1, static_cast<int>(std::round(appIconCard->width())))),
+                            std::min(fullDark.height(), std::max(1, static_cast<int>(std::round(appIconCard->height())))));
+                        fullDark.copy(cardRect).save(QStringLiteral("/tmp/ravel-verify-settings-app-icon.png"));
+
+                        config->setThemeMode(QStringLiteral("light"));
+                        config->flushPendingWrites();
+                        pumpMs(80);
+                        QImage const fullLight = rootWindow->grabWindow();
+                        fullLight.copy(cardRect).save(QStringLiteral("/tmp/ravel-verify-settings-app-icon-light.png"));
+                    }
+
+                    auto imagesMatchAt5Samples = [](QImage const& aRaw, QImage const& bRaw) -> bool {
+                        QImage const a = aRaw.convertToFormat(QImage::Format_ARGB32);
+                        QImage const b = bRaw.convertToFormat(QImage::Format_ARGB32);
+                        if (a.size() != b.size() || a.width() < 64 || a.height() < 64)
+                            return false;
+                        constexpr QPoint pts[5] = { { 32, 32 }, { 16, 16 }, { 48, 16 }, { 16, 48 }, { 48, 48 } };
+                        for (QPoint const& pt : pts) {
+                            if (a.pixel(pt) != b.pixel(pt))
+                                return false;
+                        }
+                        return true;
+                    };
+
+                    // (a) Switch to vapor -> live window icon matches QRC vapor-64 and differs from carbon-64
+                    qint64 const stepStartSec = QDateTime::currentSecsSinceEpoch() - 1;
+                    config->setAppIcon(QStringLiteral("vapor"));
+                    config->setAppIconDesktop(true);
+                    config->flushPendingWrites();
+                    iconMgr->applyNow();
+                    pumpMs(40);
+
+                    QImage const winIconVapor = QGuiApplication::windowIcon().pixmap(64, 64).toImage();
+                    QImage const qrcVapor64(QStringLiteral(":/qt/qml/Ravel/Shell/icons/variants/ravel-vapor-64.png"));
+                    QImage const qrcCarbon64(QStringLiteral(":/qt/qml/Ravel/Shell/icons/ravel-64.png"));
+                    bool const step17a = imagesMatchAt5Samples(winIconVapor, qrcVapor64)
+                        && !imagesMatchAt5Samples(winIconVapor, qrcCarbon64);
+
+                    // (b) Verify XDG override files, modes, decoded sizes, SVG render, manifest hashes, hicolor mtime
+                    auto readFileBytes = [](QString const& p) -> QByteArray {
+                        QFile f(p);
+                        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray {};
+                    };
+                    bool step17b = true;
+                    QStringList const requiredRels = {
+                        QStringLiteral("64x64/apps/ravel.png"),
+                        QStringLiteral("128x128/apps/ravel.png"),
+                        QStringLiteral("256x256/apps/ravel.png"),
+                        QStringLiteral("scalable/apps/ravel.svg"),
+                    };
+                    QJsonObject const manifestFilesObj = QJsonDocument::fromJson(readFileBytes(sandboxManifest))
+                                                             .object()
+                                                             .value(QStringLiteral("files"))
+                                                             .toObject();
+                    for (QString const& rel : requiredRels) {
+                        QString const full = QDir(sandboxHicolor).filePath(rel);
+                        struct stat st {};
+                        if (::lstat(QFile::encodeName(full).constData(), &st) != 0
+                            || !S_ISREG(st.st_mode)
+                            || (st.st_mode & 0777) != 0644) {
+                            step17b = false;
+                            break;
+                        }
+                        QByteArray const bytes = readFileBytes(full);
+                        if (manifestFilesObj.value(rel).toString() != Ravel::AppIconOverride::sha256Hex(bytes)) {
+                            step17b = false;
+                            break;
+                        }
+                    }
+                    QImage const img64(QDir(sandboxHicolor).filePath(QStringLiteral("64x64/apps/ravel.png")));
+                    QImage const img128(QDir(sandboxHicolor).filePath(QStringLiteral("128x128/apps/ravel.png")));
+                    QImage const img256(QDir(sandboxHicolor).filePath(QStringLiteral("256x256/apps/ravel.png")));
+                    step17b = step17b
+                        && img64.size() == QSize(64, 64)
+                        && img128.size() == QSize(128, 128)
+                        && img256.size() == QSize(256, 256);
+                    QSvgRenderer svgRenderer(QDir(sandboxHicolor).filePath(QStringLiteral("scalable/apps/ravel.svg")));
+                    QImage svgImg(256, 256, QImage::Format_ARGB32);
+                    svgImg.fill(Qt::transparent);
+                    if (svgRenderer.isValid()) {
+                        QPainter painter(&svgImg);
+                        svgRenderer.render(&painter, QRectF(0, 0, 256, 256));
+                    }
+                    QImage const img256Argb = img256.convertToFormat(QImage::Format_ARGB32);
+                    step17b = step17b
+                        && svgRenderer.isValid()
+                        && svgImg.pixel(128, 128) == img256Argb.pixel(128, 128);
+                    struct stat hicolorSt {};
+                    step17b = step17b
+                        && ::stat(QFile::encodeName(sandboxHicolor).constData(), &hicolorSt) == 0
+                        && hicolorSt.st_mtim.tv_sec >= stepStartSec;
+
+                    // (c) Pre-seed foreign 128x128 and symlink 512x512 -> outside.png, then switch to slate
+                    QByteArray const foreign128Bytes("ravel-verify-foreign-128-icon-bytes");
+                    QString const path128 = QDir(sandboxHicolor).filePath(QStringLiteral("128x128/apps/ravel.png"));
+                    writeTempFile(path128, foreign128Bytes);
+                    QByteArray const outsideBytes("ravel-verify-outside-symlink-target");
+                    QString const outsidePath = verifyConfigSandboxDir->filePath(QStringLiteral("outside.png"));
+                    writeTempFile(outsidePath, outsideBytes);
+                    QString const path512 = QDir(sandboxHicolor).filePath(QStringLiteral("512x512/apps/ravel.png"));
+                    QDir().mkpath(QFileInfo(path512).absolutePath());
+                    QFile::remove(path512);
+                    bool const linked512 = ::symlink(
+                        QFile::encodeName(outsidePath).constData(),
+                        QFile::encodeName(path512).constData()) == 0;
+
+                    config->setAppIcon(QStringLiteral("slate"));
+                    config->flushPendingWrites();
+                    iconMgr->applyNow();
+                    pumpMs(40);
+
+                    struct stat sym512St {};
+                    bool const stillSymlink512 = ::lstat(QFile::encodeName(path512).constData(), &sym512St) == 0
+                        && S_ISLNK(sym512St.st_mode);
+                    QByteArray const qrcSlate64Bytes = readFileBytes(QStringLiteral(":/qt/qml/Ravel/Shell/icons/variants/ravel-slate-64.png"));
+                    bool const step17c = linked512
+                        && readFileBytes(path128) == foreign128Bytes
+                        && stillSymlink512
+                        && readFileBytes(outsidePath) == outsideBytes
+                        && iconMgr->desktopStatus() == QStringLiteral("partial-custom")
+                        && readFileBytes(QDir(sandboxHicolor).filePath(QStringLiteral("64x64/apps/ravel.png"))) == qrcSlate64Bytes;
+
+                    // (d) Revert to carbon -> owned files & empty dirs removed, foreign & symlink kept, manifest gone, Carbon icon back
+                    config->setAppIcon(QStringLiteral("carbon"));
+                    config->flushPendingWrites();
+                    iconMgr->applyNow();
+                    pumpMs(40);
+
+                    QImage const winIconCarbon = QGuiApplication::windowIcon().pixmap(64, 64).toImage();
+                    bool const step17d = !QFileInfo::exists(QDir(sandboxHicolor).filePath(QStringLiteral("64x64/apps/ravel.png")))
+                        && !QFileInfo::exists(QDir(sandboxHicolor).filePath(QStringLiteral("256x256/apps/ravel.png")))
+                        && !QFileInfo::exists(QDir(sandboxHicolor).filePath(QStringLiteral("scalable/apps/ravel.svg")))
+                        && !QFileInfo::exists(QDir(sandboxHicolor).filePath(QStringLiteral("64x64")))
+                        && readFileBytes(path128) == foreign128Bytes
+                        && (::lstat(QFile::encodeName(path512).constData(), &sym512St) == 0 && S_ISLNK(sym512St.st_mode))
+                        && !QFileInfo::exists(sandboxManifest)
+                        && iconMgr->desktopStatus() == QStringLiteral("default")
+                        && imagesMatchAt5Samples(winIconCarbon, qrcCarbon64);
+
+                    // (e) app_icon_desktop = false with vapor writes nothing, status = off
+                    config->setAppIconDesktop(false);
+                    config->setAppIcon(QStringLiteral("vapor"));
+                    config->flushPendingWrites();
+                    iconMgr->applyNow();
+                    pumpMs(40);
+
+                    bool const step17e = !QFileInfo::exists(QDir(sandboxHicolor).filePath(QStringLiteral("64x64/apps/ravel.png")))
+                        && !QFileInfo::exists(sandboxManifest)
+                        && iconMgr->desktopStatus() == QStringLiteral("off");
+
+                    // (f) Onboarding Image.source equals AppIconManager.iconSource (.../variants/ravel-vapor-256.png)
+                    Ravel::OnboardingManager::instance()->openWizard();
+                    pumpMs(60);
+                    QObject* onboardingImg = nullptr;
+                    auto* wizardObj = rootObj->findChild<QObject*>(QStringLiteral("onboardingWizard"));
+                    if (wizardObj) {
+                        onboardingImg = wizardObj->findChild<QObject*>(QStringLiteral("onboardingAppIcon"));
+                        if (!onboardingImg) {
+                            if (auto* wizardContent = wizardObj->property("contentItem").value<QQuickItem*>())
+                                onboardingImg = findQuickItem(wizardContent, QStringLiteral("onboardingAppIcon"));
+                        }
+                        if (!onboardingImg) {
+                            if (auto* popupItem = wizardObj->property("popupItem").value<QQuickItem*>())
+                                onboardingImg = findQuickItem(popupItem, QStringLiteral("onboardingAppIcon"));
+                        }
+                    }
+                    if (!onboardingImg)
+                        onboardingImg = findQuickItem(rootWindow->contentItem(), QStringLiteral("onboardingAppIcon"));
+                    QUrl const onboardingSrc = onboardingImg ? onboardingImg->property("source").toUrl() : QUrl();
+                    bool const step17f = onboardingImg != nullptr
+                        && onboardingSrc == iconMgr->iconSource()
+                        && onboardingSrc.toString().endsWith(QStringLiteral("/variants/ravel-vapor-256.png"));
+                    Ravel::OnboardingManager::instance()->skipWizard();
+                    pumpMs(40);
+
+                    // (g) Real-home snapshots unchanged & zero QML warnings
+                    auto snapshotUnchanged = [](QString const& p, bool existedBefore, qint64 mtimeBefore) -> bool {
+                        QFileInfo const fi(p);
+                        bool const existedAfter = fi.exists();
+                        qint64 const mtimeAfter = existedAfter ? fi.lastModified().toMSecsSinceEpoch() : -1;
+                        return existedAfter == existedBefore && mtimeAfter == mtimeBefore;
+                    };
+                    bool const step17g = snapshotUnchanged(realUserHicolorDir, realUserHicolorExistedBefore, realUserHicolorMtimeBefore)
+                        && snapshotUnchanged(realUserScalableIcon, realUserScalableExistedBefore, realUserScalableMtimeBefore)
+                        && snapshotUnchanged(realUserAppIconManifest, realUserAppIconManifestExistedBefore, realUserAppIconManifestMtimeBefore)
+                        && qmlWarnings.isEmpty();
+
+                    bool const step17Ok = step17a && step17b && step17c && step17d && step17e && step17f && step17g;
+                    reportStep(
+                        QStringLiteral("17.app-icon"),
+                        step17Ok,
+                        QStringLiteral("a=%1 b=%2 c=%3 d=%4 e=%5 f=%6 g=%7 warnings=%8")
+                            .arg(step17a ? "true" : "false")
+                            .arg(step17b ? "true" : "false")
+                            .arg(step17c ? "true" : "false")
+                            .arg(step17d ? "true" : "false")
+                            .arg(step17e ? "true" : "false")
+                            .arg(step17f ? "true" : "false")
+                            .arg(step17g ? "true" : "false")
+                            .arg(qmlWarnings.size()));
+                }
+
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (16/16 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (17/17 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });
