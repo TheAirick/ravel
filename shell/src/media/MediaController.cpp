@@ -236,10 +236,12 @@ QString build_pip_css_script(bool enable)
         document.querySelectorAll('[data-ravel-pip-video]').forEach(el => el.removeAttribute('data-ravel-pip-video'));
         document.querySelectorAll('[data-ravel-pip-ancestor]').forEach(el => el.removeAttribute('data-ravel-pip-ancestor'));
         best.setAttribute('data-ravel-pip-video', '1');
-        let cur = best.parentElement;
+        const ancestors = [];
+        let cur = best.parentElement || (best.getRootNode && best.getRootNode().host ? best.getRootNode().host : null);
         while (cur && cur !== document.body && cur !== document.documentElement) {
             cur.setAttribute('data-ravel-pip-ancestor', '1');
-            cur = cur.parentElement;
+            ancestors.push(cur);
+            cur = cur.parentElement || (cur.getRootNode && cur.getRootNode().host ? cur.getRootNode().host : null);
         }
         document.documentElement.classList.add('__ravel_pip_active');
 
@@ -256,6 +258,14 @@ QString build_pip_css_script(bool enable)
                 background: #000 !important;
                 margin: 0 !important;
                 padding: 0 !important;
+                width: 100vw !important;
+                height: 100vh !important;
+                max-width: 100vw !important;
+                max-height: 100vh !important;
+                min-width: 0 !important;
+                min-height: 0 !important;
+                transform: none !important;
+                translate: none !important;
             }
             html.__ravel_pip_active body * {
                 visibility: hidden !important;
@@ -263,14 +273,34 @@ QString build_pip_css_script(bool enable)
             html.__ravel_pip_active [data-ravel-pip-ancestor="1"] {
                 visibility: visible !important;
                 opacity: 1 !important;
+                position: fixed !important;
+                inset: 0 !important;
+                top: 0 !important;
+                left: 0 !important;
+                right: 0 !important;
+                bottom: 0 !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                width: 100vw !important;
+                height: 100vh !important;
+                max-width: 100vw !important;
+                max-height: 100vh !important;
+                min-width: 0 !important;
+                min-height: 0 !important;
                 transform: none !important;
+                translate: none !important;
+                scale: none !important;
+                rotate: none !important;
                 filter: none !important;
                 clip-path: none !important;
                 contain: none !important;
+                container-type: normal !important;
+                content-visibility: visible !important;
                 will-change: auto !important;
                 perspective: none !important;
                 backdrop-filter: none !important;
-                overflow: visible !important;
+                overflow: hidden !important;
+                background: #000 !important;
                 z-index: 2147483646 !important;
             }
             html.__ravel_pip_active [data-ravel-pip-ancestor="1"]::before,
@@ -290,46 +320,78 @@ QString build_pip_css_script(bool enable)
                 height: 100vh !important;
                 max-width: 100vw !important;
                 max-height: 100vh !important;
-                min-width: 100vw !important;
-                min-height: 100vh !important;
+                min-width: 0 !important;
+                min-height: 0 !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 transform: none !important;
+                translate: none !important;
+                scale: none !important;
+                rotate: none !important;
                 object-fit: contain !important;
                 background: #000 !important;
                 z-index: 2147483647 !important;
             }
         `;
 
-        const hadInlineStyle = best.hasAttribute('style');
-        const savedInlineStyle = hadInlineStyle ? best.getAttribute('style') : null;
+        const trackedNodes = [best, ...ancestors];
+        const savedInlineStyles = trackedNodes.map((el) => ({
+            el,
+            had: el.hasAttribute('style'),
+            val: el.hasAttribute('style') ? el.getAttribute('style') : null,
+        }));
         let observer = null;
+
+        const applyViewportLock = (el, isVideo) => {
+            el.style.setProperty('visibility', 'visible', 'important');
+            el.style.setProperty('opacity', '1', 'important');
+            el.style.setProperty('position', 'fixed', 'important');
+            el.style.setProperty('inset', '0', 'important');
+            el.style.setProperty('top', '0', 'important');
+            el.style.setProperty('left', '0', 'important');
+            el.style.setProperty('right', '0', 'important');
+            el.style.setProperty('bottom', '0', 'important');
+            el.style.setProperty('margin', '0', 'important');
+            el.style.setProperty('padding', '0', 'important');
+            el.style.setProperty('width', '100vw', 'important');
+            el.style.setProperty('height', '100vh', 'important');
+            el.style.setProperty('max-width', '100vw', 'important');
+            el.style.setProperty('max-height', '100vh', 'important');
+            el.style.setProperty('min-width', '0', 'important');
+            el.style.setProperty('min-height', '0', 'important');
+            el.style.setProperty('transform', 'none', 'important');
+            el.style.setProperty('translate', 'none', 'important');
+            el.style.setProperty('scale', 'none', 'important');
+            el.style.setProperty('rotate', 'none', 'important');
+            el.style.setProperty('background', '#000', 'important');
+            if (isVideo) {
+                el.style.setProperty('object-fit', 'contain', 'important');
+                el.style.setProperty('z-index', '2147483647', 'important');
+            } else {
+                el.style.setProperty('filter', 'none', 'important');
+                el.style.setProperty('clip-path', 'none', 'important');
+                el.style.setProperty('contain', 'none', 'important');
+                el.style.setProperty('container-type', 'normal', 'important');
+                el.style.setProperty('content-visibility', 'visible', 'important');
+                el.style.setProperty('will-change', 'auto', 'important');
+                el.style.setProperty('perspective', 'none', 'important');
+                el.style.setProperty('backdrop-filter', 'none', 'important');
+                el.style.setProperty('overflow', 'hidden', 'important');
+                el.style.setProperty('z-index', '2147483646', 'important');
+            }
+        };
 
         const enforceInline = () => {
             if (observer) observer.disconnect();
             try {
-                best.style.setProperty('visibility', 'visible', 'important');
-                best.style.setProperty('opacity', '1', 'important');
-                best.style.setProperty('position', 'fixed', 'important');
-                best.style.setProperty('inset', '0', 'important');
-                best.style.setProperty('top', '0', 'important');
-                best.style.setProperty('left', '0', 'important');
-                best.style.setProperty('right', '0', 'important');
-                best.style.setProperty('bottom', '0', 'important');
-                best.style.setProperty('width', '100vw', 'important');
-                best.style.setProperty('height', '100vh', 'important');
-                best.style.setProperty('max-width', '100vw', 'important');
-                best.style.setProperty('max-height', '100vh', 'important');
-                best.style.setProperty('min-width', '100vw', 'important');
-                best.style.setProperty('min-height', '100vh', 'important');
-                best.style.setProperty('margin', '0', 'important');
-                best.style.setProperty('padding', '0', 'important');
-                best.style.setProperty('transform', 'none', 'important');
-                best.style.setProperty('object-fit', 'contain', 'important');
-                best.style.setProperty('background', '#000', 'important');
-                best.style.setProperty('z-index', '2147483647', 'important');
+                for (let i = 0; i < ancestors.length; ++i)
+                    applyViewportLock(ancestors[i], false);
+                applyViewportLock(best, true);
             } finally {
-                if (observer) observer.observe(best, { attributes: true, attributeFilter: ['style'] });
+                if (observer) {
+                    for (let i = 0; i < trackedNodes.length; ++i)
+                        observer.observe(trackedNodes[i], { attributes: true, attributeFilter: ['style', 'class'] });
+                }
             }
         };
 
@@ -351,12 +413,15 @@ QString build_pip_css_script(bool enable)
                 }
             } catch (_) {}
             try { window.removeEventListener('resize', onResize, true); } catch (_) {}
-            try {
-                if (hadInlineStyle && savedInlineStyle !== null)
-                    best.setAttribute('style', savedInlineStyle);
-                else
-                    best.removeAttribute('style');
-            } catch (_) {}
+            for (let i = 0; i < savedInlineStyles.length; ++i) {
+                const entry = savedInlineStyles[i];
+                try {
+                    if (entry.had && entry.val !== null)
+                        entry.el.setAttribute('style', entry.val);
+                    else
+                        entry.el.removeAttribute('style');
+                } catch (_) {}
+            }
         };
     } catch (_) {}
 })();

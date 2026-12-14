@@ -547,8 +547,8 @@ Window {
             opacity: pipWin.controlsVisible ? 1.0 : 0.0
             visible: opacity > 0.005
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.68) }
-                GradientStop { position: 0.55; color: Qt.rgba(0.03, 0.04, 0.06, 0.28) }
+                GradientStop { position: 0.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.80) }
+                GradientStop { position: 0.55; color: Qt.rgba(0.03, 0.04, 0.06, 0.36) }
                 GradientStop { position: 1.0; color: Qt.rgba(0.03, 0.04, 0.06, 0.0) }
             }
 
@@ -605,10 +605,10 @@ Window {
                     Layout.preferredWidth: backToTabRow.implicitWidth + 18
                     radius: 13
                     color: backMouse.pressed
-                        ? Qt.rgba(1, 1, 1, 0.28)
-                        : (backMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0.08, 0.09, 0.13, 0.64))
+                        ? Qt.rgba(0.08, 0.09, 0.13, 0.94)
+                        : (backMouse.containsMouse ? Qt.rgba(0.10, 0.12, 0.17, 0.88) : Qt.rgba(0.05, 0.06, 0.09, 0.82))
                     border.width: 1
-                    border.color: Qt.rgba(1, 1, 1, backMouse.containsMouse ? 0.30 : 0.18)
+                    border.color: Qt.rgba(1, 1, 1, backMouse.containsMouse ? 0.36 : 0.24)
 
                     Row {
                         id: backToTabRow
@@ -653,26 +653,32 @@ Window {
 
                 Item { Layout.fillWidth: true }
 
-                // Compact Auto-PiP toggle pill
+                // Compact Auto-PiP toggle pill (dark frosted scrim backing ensures legibility on bright white frames)
                 Rectangle {
                     id: autoPipToggleBtn
                     objectName: "pipAutoPipToggle"
                     Layout.preferredHeight: 26
                     Layout.preferredWidth: autoPipLabel.implicitWidth + 18
                     radius: 13
-                    color: pipWin.autoPipEnabled
-                        ? Theme.withA(Theme.workspaceAccent, autoPipToggleMouse.containsMouse ? 0.44 : 0.30)
-                        : (autoPipToggleMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0.08, 0.09, 0.13, 0.64))
+                    color: Qt.rgba(0.05, 0.06, 0.09, 0.82)
                     border.width: 1
                     border.color: pipWin.autoPipEnabled
-                        ? Theme.withA(Theme.workspaceAccent, 0.72)
-                        : Qt.rgba(1, 1, 1, 0.18)
+                        ? Theme.withA(Theme.workspaceAccent, 0.85)
+                        : Qt.rgba(1, 1, 1, autoPipToggleMouse.containsMouse ? 0.36 : 0.24)
+
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: parent.radius
+                        color: pipWin.autoPipEnabled
+                            ? Theme.withA(Theme.workspaceAccent, autoPipToggleMouse.containsMouse ? 0.42 : 0.28)
+                            : (autoPipToggleMouse.containsMouse ? Qt.rgba(1, 1, 1, 0.12) : "transparent")
+                    }
 
                     Text {
                         id: autoPipLabel
                         anchors.centerIn: parent
                         text: qsTr("Auto-PiP")
-                        color: pipWin.autoPipEnabled ? "#FFFFFF" : Qt.rgba(1, 1, 1, 0.78)
+                        color: pipWin.autoPipEnabled ? "#FFFFFF" : Qt.rgba(1, 1, 1, 0.88)
                         font.family: Theme.fontFamily
                         font.pixelSize: 10
                         font.weight: Theme.fontWeightSemiBold
@@ -691,7 +697,7 @@ Window {
                     }
                 }
 
-                // Crisp circular Close PiP button (stroked vector x)
+                // Crisp circular Close PiP button (high-contrast dark frosted scrim + bright white stroked vector x)
                 Rectangle {
                     id: closePipBtn
                     objectName: "pipCloseButton"
@@ -699,18 +705,21 @@ Window {
                     Layout.preferredHeight: 26
                     radius: 13
                     color: closePipMouse.pressed
-                        ? Qt.rgba(0.95, 0.35, 0.35, 0.50)
-                        : (closePipMouse.containsMouse ? Qt.rgba(0.95, 0.35, 0.35, 0.34) : Qt.rgba(0.08, 0.09, 0.13, 0.64))
+                        ? Qt.rgba(0.86, 0.22, 0.24, 0.92)
+                        : (closePipMouse.containsMouse ? Qt.rgba(0.82, 0.24, 0.26, 0.86) : Qt.rgba(0.05, 0.06, 0.09, 0.86))
                     border.width: 1
                     border.color: closePipMouse.containsMouse
-                        ? Qt.rgba(1, 0.65, 0.65, 0.45)
-                        : Qt.rgba(1, 1, 1, 0.18)
+                        ? Qt.rgba(1, 0.72, 0.72, 0.60)
+                        : Qt.rgba(1, 1, 1, 0.32)
 
                     WonderIcon {
+                        id: closePipIcon
+                        objectName: "pipCloseButtonIcon"
                         anchors.centerIn: parent
                         name: "close"
-                        opticalSize: 20
-                        color: Theme.iconOnMedia
+                        opticalSize: 16
+                        strokeWeight: 2.2
+                        color: "#FFFFFF"
                         scale: (!Motion.reducedMotion && closePipMouse.pressed) ? Motion.pressScaleIcon : 1.0
 
                         Behavior on scale {

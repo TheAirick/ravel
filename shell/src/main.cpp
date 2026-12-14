@@ -877,10 +877,14 @@ int main(int argc, char* argv[])
     } else if (verifyMediaMpris && renderCheckUrl.isEmpty()) {
         QByteArray const html = QByteArrayLiteral(
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel Media Verify</title>"
-            "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#111827;display:flex;align-items:center;justify-content:center}"
-            "video{width:640px;height:360px;background:linear-gradient(135deg,#2563eb,#9333ea);border-radius:8px}"
+            "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#111827;overflow:hidden}"
+            "video{background:linear-gradient(135deg,#2563eb,#9333ea);border-radius:8px}"
             "#prime-banner{position:fixed;bottom:0;left:0;right:0;height:48px;background:#fff;color:#000;z-index:9999}</style>"
-            "</head><body><div id=\"player-wrap\"><video id=\"v\" width=\"640\" height=\"360\" muted playsinline></video></div>"
+            "</head><body>"
+            "<div id=\"movie_player\" class=\"html5-video-player\" style=\"position:relative;left:240px;width:2600px;height:1351px;transform:translateX(60px)\">"
+            "<div class=\"html5-video-container\" style=\"position:relative;left:180px;width:2300px;height:1294px;translate:40px 0\">"
+            "<video id=\"v\" width=\"640\" height=\"360\" style=\"position:absolute;left:520px;width:2300px;height:1294px;transform:translateX(120px)\" muted playsinline></video>"
+            "</div></div>"
             "<div id=\"prime-banner\">Join Prime to get FREE delivery</div>"
             "<script>"
             "if (navigator.mediaSession && typeof MediaMetadata === 'function') {"
@@ -2344,14 +2348,38 @@ int main(int argc, char* argv[])
                         }
                         Q_UNUSED(pipCornerCheckRan);
 
-                        // RAV-30 regression check: simulate YouTube player JS mutating inline style on <video>
-                        // (top: 56px, height: 180px) while PiP is active and verify MutationObserver + CSS keep
-                        // <video> filling the full PiP viewport AND keep bottom banners visibility: hidden!
+                        // RAV-30 regression check: simulate ultrawide YouTube theater-mode inline styles on BOTH
+                        // <video> and its .html5-video-container/.html5-video-player ancestors while PiP is active,
+                        // and verify MutationObserver + CSS keep <video> filling the full PiP viewport (left≈0, top≈0,
+                        // width≈innerWidth, height≈innerHeight), keep banners hidden, AND give pipCloseButton crisp contrast!
                         {
+                            auto* closeBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipCloseButton"));
+                            auto* closeIcon = pipWin->findChild<QQuickItem*>(QStringLiteral("pipCloseButtonIcon"));
+                            QColor const closeBg = closeBtn ? closeBtn->property("color").value<QColor>() : QColor();
+                            QColor const closeFg = closeIcon ? closeIcon->property("color").value<QColor>() : QColor();
+                            bool const closeContrastOk = closeBtn && closeIcon
+                                && closeBg.alphaF() >= 0.80
+                                && closeBg.red() < 60 && closeBg.green() < 60 && closeBg.blue() < 60
+                                && closeFg.red() >= 245 && closeFg.green() >= 245 && closeFg.blue() >= 245;
+                            if (!closeContrastOk) {
+                                completed = true;
+                                renderTimeout.stop();
+                                std::cerr << "ravel-shell: verify-media-mpris FAILED (RAV-30 pipCloseButton contrast check failed; bg="
+                                          << closeBg.name(QColor::HexArgb).toStdString()
+                                          << " fg=" << closeFg.name(QColor::HexArgb).toStdString() << ")\n";
+                                QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                                return;
+                            }
+
                             webView->runJavaScript(QStringLiteral(
-                                "(() => { const v = document.getElementById('v'); if (v) { "
-                                "v.style.top = '56px'; v.style.left = '20px'; v.style.width = '240px'; v.style.height = '180px'; v.style.transform = 'translateY(32px)'; "
-                                "} })();"));
+                                "(() => {"
+                                "const p = document.getElementById('movie_player');"
+                                "const c = document.querySelector('.html5-video-container');"
+                                "const v = document.getElementById('v');"
+                                "if (p) { p.style.left = '240px'; p.style.width = '2600px'; p.style.height = '1351px'; p.style.transform = 'translateX(60px)'; }"
+                                "if (c) { c.style.left = '180px'; c.style.width = '2300px'; c.style.height = '1294px'; c.style.translate = '40px 0'; }"
+                                "if (v) { v.style.position = 'absolute'; v.style.left = '520px'; v.style.top = '56px'; v.style.width = '2300px'; v.style.height = '1294px'; v.style.transform = 'translateX(120px)'; }"
+                                "})();"));
                             bool pipStyleProbeDone = false;
                             QString pipStyleProbeJson;
                             QElapsedTimer mutateWait;
@@ -2400,7 +2428,7 @@ int main(int argc, char* argv[])
                             if (!pipCssHeld) {
                                 completed = true;
                                 renderTimeout.stop();
-                                std::cerr << "ravel-shell: verify-media-mpris FAILED (RAV-30 PiP CSS mutation guard failed; raw="
+                                std::cerr << "ravel-shell: verify-media-mpris FAILED (RAV-30 ultrawide theater PiP CSS mutation guard failed; raw="
                                           << pipStyleProbeJson.toStdString() << ")\n";
                                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                                 return;

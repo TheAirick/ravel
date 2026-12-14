@@ -3207,6 +3207,28 @@ void test_hover_overlay_and_qml_policy()
                                             && fsSidebarContainer->isVisible(),
                                         "RAV-24: second F11 exits browser fullscreen and restores Windowed visibility + docked sidebar");
 
+                                    // Regression (RAV-24): on tiling desktops (Hyprland), exiting F11 fullscreen guards
+                                    // against an async fullscreen=2 -> fullscreen=1 (Maximized) bounce and strips it back to Windowed!
+                                    Ravel::RavelConfig::instance()->setPlatformCapabilitiesForTesting(
+                                        /*compositorBlurSupported=*/false, /*offscreen=*/true, /*tilingDesktop=*/true);
+                                    QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
+                                    QCoreApplication::processEvents();
+                                    check(rootWindow->visibility() == QWindow::FullScreen && root->property("browserFullscreen").toBool(),
+                                        "RAV-24: tiling F11 enter promotes window to FullScreen");
+                                    QMetaObject::invokeMethod(root, "toggleBrowserFullscreen");
+                                    QCoreApplication::processEvents();
+                                    // Simulate Hyprland asynchronously sending xdg_toplevel::configure(maximized) after unset_fullscreen
+                                    rootWindow->showMaximized();
+                                    QCoreApplication::processEvents();
+                                    QCoreApplication::processEvents();
+                                    check(!root->property("browserFullscreen").toBool()
+                                            && rootWindow->visibility() == QWindow::Windowed
+                                            && !rootWindow->windowStates().testFlag(Qt::WindowMaximized)
+                                            && !rootWindow->windowStates().testFlag(Qt::WindowFullScreen),
+                                        "RAV-24: tiling F11 exit strips async Maximized bounce back to normal tiled Windowed state");
+                                    Ravel::RavelConfig::instance()->setPlatformCapabilitiesForTesting(
+                                        /*compositorBlurSupported=*/false, /*offscreen=*/true, /*tilingDesktop=*/false);
+
                                     // Pressing F11 while in HTML5 fullscreen exits HTML5 fullscreen cleanly (never stuck!)
                                     activeView->setHtmlFullscreenForTesting(true);
                                     QCoreApplication::processEvents();
