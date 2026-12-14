@@ -272,6 +272,11 @@ void testGoldenFixtureParity()
     cfg.setFallbackBrowser(QStringLiteral("ardia-nightly.desktop"));
     cfg.setFallbackDomainEnabled(QStringLiteral("netflix.com"), true);
     cfg.setFallbackDomainEnabled(QStringLiteral("*.spotify.com"), true);
+    cfg.setBoostsEnabled(false);
+    cfg.setBoostsAllowJs(true);
+    cfg.setBoostDomainDisabled(QStringLiteral("news.ycombinator.com"), true);
+    cfg.setVimEnabled(false);
+    expect(cfg.setVimHintChars(QStringLiteral("JFKDLS")), QStringLiteral("valid vim.hint_chars accepted"));
     cfg.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("read-only"));
     cfg.setSpaceAutomationAllowAuth(QStringLiteral("automation"), true);
     cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("netflix.com"));
@@ -325,6 +330,11 @@ void testGoldenFixtureParity()
     expect(parsed.credentialsProvider() == QStringLiteral("1password"), QStringLiteral("golden credentialsProvider"));
     expect(!parsed.credentialsInlinePopup(), QStringLiteral("golden credentialsInlinePopup"));
     expect(!parsed.credentialsFillTotp(), QStringLiteral("golden credentialsFillTotp"));
+    expect(!parsed.boostsEnabled(), QStringLiteral("golden boostsEnabled"));
+    expect(parsed.boostsAllowJs(), QStringLiteral("golden boostsAllowJs"));
+    expect(parsed.boostsDisabledDomains() == QStringList { QStringLiteral("news.ycombinator.com") }, QStringLiteral("golden boostsDisabledDomains"));
+    expect(!parsed.vimEnabled(), QStringLiteral("golden vimEnabled"));
+    expect(parsed.vimHintChars() == QStringLiteral("jfkdls"), QStringLiteral("golden vimHintChars"));
     expect(!parsed.automationEnabled(), QStringLiteral("golden automationEnabled remains false by default"));
     expect(parsed.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only"), QStringLiteral("golden space automation trust"));
     expect(parsed.spaceAutomationAllowAuth(QStringLiteral("automation")), QStringLiteral("golden space allow_agent_auth"));

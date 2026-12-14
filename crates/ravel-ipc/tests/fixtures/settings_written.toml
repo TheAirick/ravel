@@ -78,6 +78,15 @@ auto_redirect = false
 browser = "ardia-nightly.desktop"
 domains = ["netflix.com", "*.spotify.com"]
 
+[boosts]
+allow_js = true
+disabled_domains = ["news.ycombinator.com"]
+enabled = false
+
+[vim]
+enabled = false
+hint_chars = "jfkdls"
+
 [automation.spaces.automation]
 allow_agent_auth = true
 allowed_domains = ["netflix.com", "youtube.com"]

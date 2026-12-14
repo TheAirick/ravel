@@ -198,6 +198,8 @@ int ConfigTomlEditor::canonicalSectionRank(QString const& section)
         QStringLiteral("peek"),
         QStringLiteral("fallback"),
         QStringLiteral("keys"),
+        QStringLiteral("boosts"),
+        QStringLiteral("vim"),
         QStringLiteral("automation"),
     };
     int const idx = static_cast<int>(kOrder.indexOf(section));

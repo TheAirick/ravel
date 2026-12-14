@@ -802,6 +802,56 @@ QString RavelConfig::extractAutomationDomainFromUserInput(QString const& raw, bo
     return normalizeAutomationDomainPattern(host, ok);
 }
 
+QString RavelConfig::normalizeBoostDomain(QString const& raw, bool* ok)
+{
+    return normalizeAutomationDomainPattern(raw, ok);
+}
+
+QString RavelConfig::extractBoostDomainFromUserInput(QString const& raw, bool* ok)
+{
+    auto fail = [&]() -> QString {
+        if (ok)
+            *ok = false;
+        return {};
+    };
+
+    QString host;
+    if (!extract_host_from_user_url_input(raw, host))
+        return fail();
+
+    return normalizeBoostDomain(host, ok);
+}
+
+QString RavelConfig::normalizeVimHintChars(QString const& raw, bool* ok)
+{
+    static const QString kDefaultHintChars = QStringLiteral("asdfghjkl");
+    auto fail = [&]() -> QString {
+        if (ok)
+            *ok = false;
+        return kDefaultHintChars;
+    };
+
+    QString const trimmed = raw.trimmed();
+    if (trimmed.size() < 4 || trimmed.size() > 26)
+        return fail();
+
+    QString const lowered = trimmed.toLower();
+    bool seen[26] {};
+    for (QChar const ch : lowered) {
+        ushort const u = ch.unicode();
+        if (u < 'a' || u > 'z')
+            return fail();
+        int const idx = static_cast<int>(u - 'a');
+        if (seen[idx])
+            return fail();
+        seen[idx] = true;
+    }
+
+    if (ok)
+        *ok = true;
+    return lowered;
+}
+
 QString RavelConfig::normalizeAutomationDomain(QString const& raw) const
 {
     bool ok = false;
@@ -2090,6 +2140,87 @@ bool RavelConfig::isActionDisabled(QString const& actionId) const
     return !trimmed.isEmpty() && m_state.actionsDisabled.contains(trimmed);
 }
 
+void RavelConfig::setBoostsEnabled(bool enabled)
+{
+    if (m_state.boostsEnabled == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("boosts"),
+        QStringLiteral("enabled"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.boostsEnabled = enabled; });
+}
+
+void RavelConfig::setBoostsAllowJs(bool allowJs)
+{
+    if (m_state.boostsAllowJs == allowJs)
+        return;
+    commitSetting(
+        QStringLiteral("boosts"),
+        QStringLiteral("allow_js"),
+        ConfigTomlValue::fromLiteral(allowJs ? QStringLiteral("true") : QStringLiteral("false")),
+        [allowJs](ConfigState& s) { s.boostsAllowJs = allowJs; });
+}
+
+bool RavelConfig::setBoostDomainDisabled(QString const& domain, bool disabled)
+{
+    bool ok = false;
+    QString const clean = normalizeBoostDomain(domain, &ok);
+    if (!ok)
+        return false;
+
+    bool const currentlyDisabled = m_state.boostsDisabledDomains.contains(clean);
+    if (currentlyDisabled == disabled)
+        return false;
+
+    QStringList updated = m_state.boostsDisabledDomains;
+    if (disabled)
+        updated.append(clean);
+    else
+        updated.removeAll(clean);
+
+    commitSetting(
+        QStringLiteral("boosts"),
+        QStringLiteral("disabled_domains"),
+        ConfigTomlValue::fromStringArray(updated),
+        [updated](ConfigState& s) { s.boostsDisabledDomains = updated; });
+    return true;
+}
+
+bool RavelConfig::isBoostDomainDisabled(QString const& domain) const
+{
+    bool ok = false;
+    QString const clean = normalizeBoostDomain(domain, &ok);
+    return ok && m_state.boostsDisabledDomains.contains(clean);
+}
+
+void RavelConfig::setVimEnabled(bool enabled)
+{
+    if (m_state.vimEnabled == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("vim"),
+        QStringLiteral("enabled"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.vimEnabled = enabled; });
+}
+
+bool RavelConfig::setVimHintChars(QString const& chars)
+{
+    bool ok = false;
+    QString const clean = normalizeVimHintChars(chars, &ok);
+    if (!ok)
+        return false;
+    if (m_state.vimHintChars == clean)
+        return true;
+    commitSetting(
+        QStringLiteral("vim"),
+        QStringLiteral("hint_chars"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(clean)),
+        [clean](ConfigState& s) { s.vimHintChars = clean; });
+    return true;
+}
+
 void RavelConfig::setCredentialsEnabled(bool enabled)
 {
     if (m_state.credentialsEnabled == enabled)
@@ -3296,6 +3427,32 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("boosts")) {
+        if (key == QStringLiteral("enabled")) {
+            s.boostsEnabled = true;
+            return true;
+        }
+        if (key == QStringLiteral("allow_js")) {
+            s.boostsAllowJs = false;
+            return true;
+        }
+        if (key == QStringLiteral("disabled_domains")) {
+            s.boostsDisabledDomains.clear();
+            return true;
+        }
+        return false;
+    }
+    if (section == QStringLiteral("vim")) {
+        if (key == QStringLiteral("enabled")) {
+            s.vimEnabled = true;
+            return true;
+        }
+        if (key == QStringLiteral("hint_chars")) {
+            s.vimHintChars = QStringLiteral("asdfghjkl");
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("automation")) {
         if (key == QStringLiteral("enabled")) {
             s.automationEnabled = false;
@@ -3421,11 +3578,37 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("palette"), QStringLiteral("shortcut") },
             { QStringLiteral("actions"), QStringLiteral("enabled") },
             { QStringLiteral("actions"), QStringLiteral("disabled") },
+            { QStringLiteral("vim"), QStringLiteral("enabled") },
+            { QStringLiteral("vim"), QStringLiteral("hint_chars") },
+        };
+    } else if (category == QStringLiteral("boosts")) {
+        keys = {
+            { QStringLiteral("boosts"), QStringLiteral("enabled") },
+            { QStringLiteral("boosts"), QStringLiteral("allow_js") },
+            { QStringLiteral("boosts"), QStringLiteral("disabled_domains") },
+        };
+    } else if (category == QStringLiteral("vim")) {
+        keys = {
+            { QStringLiteral("vim"), QStringLiteral("enabled") },
+            { QStringLiteral("vim"), QStringLiteral("hint_chars") },
         };
     } else if (category == QStringLiteral("actions")) {
         keys = {
             { QStringLiteral("actions"), QStringLiteral("enabled") },
             { QStringLiteral("actions"), QStringLiteral("disabled") },
+            { QStringLiteral("vim"), QStringLiteral("enabled") },
+            { QStringLiteral("vim"), QStringLiteral("hint_chars") },
+        };
+    } else if (category == QStringLiteral("boosts")) {
+        keys = {
+            { QStringLiteral("boosts"), QStringLiteral("enabled") },
+            { QStringLiteral("boosts"), QStringLiteral("allow_js") },
+            { QStringLiteral("boosts"), QStringLiteral("disabled_domains") },
+        };
+    } else if (category == QStringLiteral("vim")) {
+        keys = {
+            { QStringLiteral("vim"), QStringLiteral("enabled") },
+            { QStringLiteral("vim"), QStringLiteral("hint_chars") },
         };
     } else if (category == QStringLiteral("passwords") || category == QStringLiteral("credentials")) {
         keys = {
@@ -4051,6 +4234,65 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     // Accepted keys from shared [keys] schema.
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [keys]").arg(key));
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("boosts")) {
+                if (key == QStringLiteral("enabled")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("boosts.enabled must be a boolean"));
+                    else
+                        target.boostsEnabled = enabled;
+                } else if (key == QStringLiteral("allow_js")) {
+                    bool allowJs = false;
+                    if (!parse_toml_bool(rawValue, allowJs))
+                        fail(QStringLiteral("boosts.allow_js must be a boolean"));
+                    else
+                        target.boostsAllowJs = allowJs;
+                } else if (key == QStringLiteral("disabled_domains")) {
+                    QStringList rawDomains;
+                    if (!parse_toml_string_array(rawValue, rawDomains)) {
+                        fail(QStringLiteral("boosts.disabled_domains must be a string array"));
+                    } else {
+                        QStringList normalized;
+                        normalized.reserve(rawDomains.size());
+                        for (QString const& item : rawDomains) {
+                            bool ok = false;
+                            QString const clean = normalizeBoostDomain(item, &ok);
+                            if (!ok) {
+                                fail(QStringLiteral("invalid boosts.disabled_domains entry '%1'").arg(item));
+                                return;
+                            }
+                            if (!normalized.contains(clean))
+                                normalized.append(clean);
+                        }
+                        target.boostsDisabledDomains = normalized;
+                    }
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [boosts]").arg(key));
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("vim")) {
+                if (key == QStringLiteral("enabled")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("vim.enabled must be a boolean"));
+                    else
+                        target.vimEnabled = enabled;
+                } else if (key == QStringLiteral("hint_chars")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)) {
+                        fail(QStringLiteral("vim.hint_chars must be a string"));
+                    } else {
+                        bool ok = false;
+                        target.vimHintChars = normalizeVimHintChars(v, &ok);
+                    }
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [vim]").arg(key));
                 }
                 return;
             }

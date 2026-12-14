@@ -114,6 +114,13 @@ class RavelConfig : public QObject {
     Q_PROPERTY(QString workspacePrevKey READ workspacePrevKey NOTIFY configChanged)
     Q_PROPERTY(QString workspaceNextKey READ workspaceNextKey NOTIFY configChanged)
 
+    // Declarative Per-Site Boosts & Built-in Vim Link Hints (RAV-12)
+    Q_PROPERTY(bool boostsEnabled READ boostsEnabled WRITE setBoostsEnabled NOTIFY configChanged)
+    Q_PROPERTY(bool boostsAllowJs READ boostsAllowJs WRITE setBoostsAllowJs NOTIFY configChanged)
+    Q_PROPERTY(QStringList boostsDisabledDomains READ boostsDisabledDomains NOTIFY configChanged)
+    Q_PROPERTY(bool vimEnabled READ vimEnabled WRITE setVimEnabled NOTIFY configChanged)
+    Q_PROPERTY(QString vimHintChars READ vimHintChars NOTIFY configChanged)
+
     // Opt-in local automation & per-Space access policy (RAV-37)
     Q_PROPERTY(bool automationEnabled READ automationEnabled WRITE setAutomationEnabled NOTIFY configChanged)
     Q_PROPERTY(QString automationDefaultTrust READ automationDefaultTrust WRITE setAutomationDefaultTrust NOTIFY configChanged)
@@ -152,6 +159,9 @@ public:
     static QString slugifySpaceName(QString const& raw);
     static QString normalizeAutomationDomainPattern(QString const& raw, bool* ok = nullptr);
     static QString extractAutomationDomainFromUserInput(QString const& raw, bool* ok = nullptr);
+    static QString normalizeBoostDomain(QString const& raw, bool* ok = nullptr);
+    static QString extractBoostDomainFromUserInput(QString const& raw, bool* ok = nullptr);
+    static QString normalizeVimHintChars(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
     static bool isValidSearchEngine(QString const& engine);
     static bool isValidSearchCustomUrl(QString const& url, QString* outError = nullptr);
@@ -343,6 +353,19 @@ public:
     QString workspacePrevKey() const { return m_state.workspacePrevKey; }
     QString workspaceNextKey() const { return m_state.workspaceNextKey; }
 
+    bool boostsEnabled() const { return m_state.boostsEnabled; }
+    Q_INVOKABLE void setBoostsEnabled(bool enabled);
+    bool boostsAllowJs() const { return m_state.boostsAllowJs; }
+    Q_INVOKABLE void setBoostsAllowJs(bool allowJs);
+    QStringList boostsDisabledDomains() const { return m_state.boostsDisabledDomains; }
+    Q_INVOKABLE bool setBoostDomainDisabled(QString const& domain, bool disabled);
+    Q_INVOKABLE bool isBoostDomainDisabled(QString const& domain) const;
+
+    bool vimEnabled() const { return m_state.vimEnabled; }
+    Q_INVOKABLE void setVimEnabled(bool enabled);
+    QString vimHintChars() const { return m_state.vimHintChars; }
+    Q_INVOKABLE bool setVimHintChars(QString const& chars);
+
     bool automationEnabled() const { return m_state.automationEnabled; }
     Q_INVOKABLE void setAutomationEnabled(bool enabled);
     QString automationDefaultTrust() const { return m_state.automationDefaultTrust; }
@@ -505,6 +528,13 @@ private:
         QString toggleSidebarKey { QStringLiteral("Ctrl+Shift+S") };
         QString workspacePrevKey { QStringLiteral("Ctrl+Alt+Left") };
         QString workspaceNextKey { QStringLiteral("Ctrl+Alt+Right") };
+
+        bool boostsEnabled { true };
+        bool boostsAllowJs { false };
+        QStringList boostsDisabledDomains;
+
+        bool vimEnabled { true };
+        QString vimHintChars { QStringLiteral("asdfghjkl") };
 
         bool automationEnabled { false };
         QString automationDefaultTrust { QStringLiteral("off") };

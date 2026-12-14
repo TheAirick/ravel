@@ -25,6 +25,8 @@ pub struct RavelConfig {
     pub peek: PeekConfig,
     pub fallback: FallbackConfig,
     pub keys: KeysConfig,
+    pub boosts: BoostsConfig,
+    pub vim: VimConfig,
     pub workspaces: WorkspacesConfig,
     pub automation: AutomationConfig,
 }
@@ -345,6 +347,58 @@ pub fn normalize_automation_domain(raw: &str) -> Result<String, ConfigError> {
     Ok(lowered)
 }
 
+/// Validates and lowercases a `[boosts]` domain (`"example.com"`, `"sub.example.com"`,
+/// `"localhost"`, or `"127.0.0.1"`).
+///
+/// Strictly rejects wildcards (`*`), schemes, userinfo (`@`), ports (`:`), paths/queries,
+/// bare TLDs, bare public suffixes, and malformed labels.
+pub fn normalize_boost_domain(raw: &str) -> Result<String, ConfigError> {
+    normalize_automation_domain(raw).map_err(|err| {
+        let ConfigError::Validation(msg) = err else {
+            return err;
+        };
+        ConfigError::Validation(msg.replace("automation allowed_domains", "boosts"))
+    })
+}
+
+/// Default Vim link hint alphabet (`[vim] hint_chars`).
+pub const DEFAULT_VIM_HINT_CHARS: &str = "asdfghjkl";
+
+/// Validates and lowercases `[vim] hint_chars`.
+///
+/// Requires 4..=26 unique ASCII lowercase letters (`a..=z`).
+pub fn normalize_vim_hint_chars(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 4 || trimmed.len() > 26 {
+        return Err(ConfigError::Validation(format!(
+            "invalid vim.hint_chars '{raw}' (expected 4..=26 unique ASCII letters)"
+        )));
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let mut seen = [false; 26];
+    for b in lowered.bytes() {
+        if !b.is_ascii_lowercase() {
+            return Err(ConfigError::Validation(format!(
+                "invalid vim.hint_chars '{raw}' (expected ASCII letters a-z only)"
+            )));
+        }
+        let idx = usize::from(b - b'a');
+        if seen[idx] {
+            return Err(ConfigError::Validation(format!(
+                "invalid vim.hint_chars '{raw}' (duplicate letters are not allowed)"
+            )));
+        }
+        seen[idx] = true;
+    }
+    Ok(lowered)
+}
+
+/// Returns normalized `vim.hint_chars`, falling back to [`DEFAULT_VIM_HINT_CHARS`] if invalid.
+#[must_use]
+pub fn sanitize_vim_hint_chars(raw: &str) -> String {
+    normalize_vim_hint_chars(raw).unwrap_or_else(|_| DEFAULT_VIM_HINT_CHARS.to_owned())
+}
+
 /// Validates that `raw` is a strict `https://` URL (or `http://` ONLY for loopback
 /// `localhost` / `127.0.0.1`) without userinfo or control chars.
 /// Returns `(normalized_url, lowercase_host)`.
@@ -573,6 +627,10 @@ impl RavelConfig {
         for pattern in &self.fallback.domains {
             let _ = normalize_fallback_domain_pattern(pattern)?;
         }
+        for domain in &self.boosts.disabled_domains {
+            let _ = normalize_boost_domain(domain)?;
+        }
+        let _ = normalize_vim_hint_chars(&self.vim.hint_chars)?;
         for (space_key, policy) in &self.automation.spaces {
             let normalized_key = normalize_space_automation_key(space_key)?;
             if normalized_key != *space_key {
@@ -607,6 +665,15 @@ impl RavelConfig {
             }
         }
         self.fallback.domains = normalized;
+        let mut normalized_boost_disabled = Vec::with_capacity(self.boosts.disabled_domains.len());
+        for raw in &self.boosts.disabled_domains {
+            let clean = normalize_boost_domain(raw)?;
+            if !normalized_boost_disabled.contains(&clean) {
+                normalized_boost_disabled.push(clean);
+            }
+        }
+        self.boosts.disabled_domains = normalized_boost_disabled;
+        self.vim.hint_chars = normalize_vim_hint_chars(&self.vim.hint_chars)?;
         for policy in self.automation.spaces.values_mut() {
             let mut normalized_domains = Vec::with_capacity(policy.allowed_domains.len());
             for raw in &policy.allowed_domains {
@@ -1193,6 +1260,42 @@ impl Default for KeysConfig {
             workspace_prev: "Ctrl+Alt+Left".to_owned(),
             workspace_next: "Ctrl+Alt+Right".to_owned(),
             workspace_n: "Alt+{n}".to_owned(),
+        }
+    }
+}
+
+/// Declarative per-site Boosts (`~/.config/ravel/boosts/`) configuration (`[boosts]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BoostsConfig {
+    pub enabled: bool,
+    pub allow_js: bool,
+    pub disabled_domains: Vec<String>,
+}
+
+impl Default for BoostsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_js: false,
+            disabled_domains: Vec::new(),
+        }
+    }
+}
+
+/// Built-in Vim link hints (`f` / `F` / `Esc`) configuration (`[vim]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VimConfig {
+    pub enabled: bool,
+    pub hint_chars: String,
+}
+
+impl Default for VimConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hint_chars: DEFAULT_VIM_HINT_CHARS.to_owned(),
         }
     }
 }
@@ -1870,6 +1973,14 @@ mod tests {
             cfg.fallback.domains,
             vec!["netflix.com".to_owned(), "*.spotify.com".to_owned()]
         );
+        assert!(!cfg.boosts.enabled);
+        assert!(cfg.boosts.allow_js);
+        assert_eq!(
+            cfg.boosts.disabled_domains,
+            vec!["news.ycombinator.com".to_owned()]
+        );
+        assert!(!cfg.vim.enabled);
+        assert_eq!(cfg.vim.hint_chars, "jfkdls");
         assert!(!cfg.automation.enabled);
         let auto_space = cfg
             .automation
@@ -2340,6 +2451,96 @@ mod tests {
             (
                 "invalid trust",
                 "[automation.spaces.auto]\ntrust = \"admin\"\n",
+            ),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str(toml_str).is_err(),
+                "must reject {label} strictly"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_and_validates_rav12_boosts_and_vim_sections() {
+        // Safe defaults
+        let defaults = RavelConfig::default();
+        assert!(defaults.boosts.enabled);
+        assert!(
+            !defaults.boosts.allow_js,
+            "boosts.allow_js must default strictly to false"
+        );
+        assert!(defaults.boosts.disabled_domains.is_empty());
+        assert!(defaults.vim.enabled);
+        assert_eq!(defaults.vim.hint_chars, "asdfghjkl");
+
+        // Round-trip parsing + normalization + dedupe
+        let parsed = RavelConfig::from_toml_str(
+            r#"
+            [boosts]
+            enabled = true
+            allow_js = true
+            disabled_domains = ["Example.COM", "sub.example.com", "example.com", "localhost"]
+
+            [vim]
+            enabled = false
+            hint_chars = "JFKDLS"
+            "#,
+        )
+        .expect("valid [boosts] and [vim] config must parse");
+        assert!(parsed.boosts.enabled);
+        assert!(parsed.boosts.allow_js);
+        assert_eq!(
+            parsed.boosts.disabled_domains,
+            vec![
+                "example.com".to_owned(),
+                "sub.example.com".to_owned(),
+                "localhost".to_owned(),
+            ]
+        );
+        assert!(!parsed.vim.enabled);
+        assert_eq!(parsed.vim.hint_chars, "jfkdls");
+
+        // Sanitizer fallback helper
+        assert_eq!(sanitize_vim_hint_chars("ASDF"), "asdf");
+        assert_eq!(sanitize_vim_hint_chars("abc"), DEFAULT_VIM_HINT_CHARS);
+        assert_eq!(sanitize_vim_hint_chars("aabbcc"), DEFAULT_VIM_HINT_CHARS);
+        assert_eq!(sanitize_vim_hint_chars("asdf1"), DEFAULT_VIM_HINT_CHARS);
+
+        // Validation rejections
+        for (label, toml_str) in [
+            ("unknown boosts field", "[boosts]\nfoo = true\n"),
+            ("uppercase boosts section", "[Boosts]\nenabled = false\n"),
+            ("invalid boosts bool", "[boosts]\nallow_js = \"yes\"\n"),
+            (
+                "boosts path traversal domain",
+                "[boosts]\ndisabled_domains = [\"../etc/passwd\"]\n",
+            ),
+            (
+                "boosts wildcard domain",
+                "[boosts]\ndisabled_domains = [\"*.example.com\"]\n",
+            ),
+            (
+                "boosts domain with port",
+                "[boosts]\ndisabled_domains = [\"example.com:443\"]\n",
+            ),
+            (
+                "boosts bare public suffix",
+                "[boosts]\ndisabled_domains = [\"co.uk\"]\n",
+            ),
+            ("unknown vim field", "[vim]\nscroll = true\n"),
+            ("uppercase vim section", "[Vim]\nenabled = false\n"),
+            ("vim hint_chars too short", "[vim]\nhint_chars = \"asd\"\n"),
+            (
+                "vim hint_chars duplicates",
+                "[vim]\nhint_chars = \"aasdf\"\n",
+            ),
+            (
+                "vim hint_chars non-ascii/digits",
+                "[vim]\nhint_chars = \"asdf12\"\n",
+            ),
+            (
+                "vim hint_chars whitespace",
+                "[vim]\nhint_chars = \"as df\"\n",
             ),
         ] {
             assert!(
