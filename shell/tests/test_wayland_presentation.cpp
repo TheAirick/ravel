@@ -8657,6 +8657,61 @@ void test_hover_overlay_and_qml_policy()
                             QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
                             QCoreApplication::processEvents();
 
+                            // 12b. Leave-before-110ms sideways-retarget regression: leaving tile0 (entering "grace"),
+                            // crossing tile1 toward the card (<110ms), then leaving tile1 without entering the card
+                            // must NEVER leave TabHoverPopover stranded open in "grace".
+                            {
+                                QMouseEvent evReset0(QEvent::MouseMove, t0Scene, t0Scene, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(quickWin, &evReset0);
+                                tile0->setProperty("forceHoverForTesting", true);
+                                QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                    Q_ARG(QVariant, gridRowIdx),
+                                    Q_ARG(QVariant, true));
+                                bool const reopened0 = waitUntilRav43([&]() {
+                                    return tabHoverCard->property("visible").toBool()
+                                        && tabHoverCard->property("tabId").toInt() == bt0
+                                        && tabHoverCard->property("stateName").toString() == QStringLiteral("open");
+                                }, 800);
+
+                                // Leave tile0 (enters "grace"), move sideways toward card onto tile1 (<110ms), then leave tile1 away from card.
+                                QMouseEvent evToward1(QEvent::MouseMove, t1Scene, t1Scene, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(quickWin, &evToward1);
+                                tile0->setProperty("forceHoverForTesting", false);
+                                QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                    Q_ARG(QVariant, gridRowIdx),
+                                    Q_ARG(QVariant, false));
+                                tile1->setProperty("forceHoverForTesting", true);
+                                QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile1))),
+                                    Q_ARG(QVariant, gridRowIdx),
+                                    Q_ARG(QVariant, true));
+                                waitMsRav43(35);
+                                QMouseEvent evAway(QEvent::MouseMove, QPointF(6.0, 6.0), QPointF(6.0, 6.0), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(quickWin, &evAway);
+                                tile1->setProperty("forceHoverForTesting", false);
+                                QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile1))),
+                                    Q_ARG(QVariant, gridRowIdx),
+                                    Q_ARG(QVariant, false));
+
+                                bool const closedCleanly = waitUntilRav43([&]() {
+                                    return !tabHoverCard->property("visible").toBool()
+                                        && tabHoverCard->property("stateName").toString() == QStringLiteral("idle");
+                                }, 600);
+                                check(reopened0 && closedCleanly,
+                                    "RAV-43 #12b: leaving transient sideways-retarget tile before 110ms dismisses hover card cleanly after grace delay (never stuck in 'grace')");
+                            }
+
+                            // Reactive folderName nit check: renaming the folder updates tile.folderName live
+                            tabMgr->renameGroup(bankGid, QStringLiteral("Banking Renamed"));
+                            QCoreApplication::processEvents();
+                            check(tile0->property("folderName").toString() == QStringLiteral("Banking Renamed"),
+                                "RAV-43: renaming grid folder updates FolderTile.folderName reactively");
+                            tabMgr->renameGroup(bankGid, QStringLiteral("Banking"));
+                            QCoreApplication::processEvents();
+
                             // 13. DnD reorder inside grid: right 25% of tile2 sets gridReorderRowKey="tab:<bt2>", edge="right",
                             //     folderDropGapIndicator.opacity == 0, and preserves tile1 & tile2 delegate objects (move diff!)
                             QPointer<QQuickItem> keepTile1(tile1);

@@ -1495,6 +1495,7 @@ Item {
                     required property int index
                     required rowKey
                     required groupId
+                    required property string title
                     required depth
                     required isPinned
                     required isPeek
@@ -1505,7 +1506,7 @@ Item {
                     width: listView.width
                     tabManager: sidebarList.tabManager
                     gridRowIndex: index
-                    folderName: sidebarList.groupTitleById(groupId)
+                    folderName: title
                     morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
                     suppressHoverHighlight: sidebarList.dragSuppressHover

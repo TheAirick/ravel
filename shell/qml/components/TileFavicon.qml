@@ -61,6 +61,7 @@ Item {
             objectName: "tileMonogramText"
             anchors.centerIn: parent
             text: root.monogramText
+            textFormat: Text.PlainText
             color: root.isActive ? Theme.textActive : Theme.textSecondary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSmall

@@ -265,14 +265,12 @@ Popup {
         if (rowItem.isStack !== undefined && Boolean(rowItem.isStack))
             return
 
-        graceTimer.stop()
-        bridgeMaxTimer.stop()
-        confirmCloseTimer.stop()
-
         if (hoverCard.visible && hoverCard.stateName !== "idle") {
             // RAV-43 §4.3: Sideways tile retarget guard — when moving across same-line tiles toward
             // the hover card, hold retargeting for tabHoverTileRetargetDelay (110ms) so the user can
             // reach the card's action tiles without accidental swaps.
+            // Do NOT stop graceTimer/bridgeMaxTimer before returning here, so leaving the transient
+            // tile before 110ms never leaves the card stranded open in "grace".
             const sameLine = rowItem.tileLineKey !== undefined
                 && hoverCard.targetRowItem
                 && hoverCard.targetRowItem.tileLineKey === rowItem.tileLineKey
@@ -291,6 +289,9 @@ Popup {
                 return
             }
 
+            graceTimer.stop()
+            bridgeMaxTimer.stop()
+            confirmCloseTimer.stop()
             retargetTimer.stop()
             hoverCard._pendingRetarget = null
             // Instant retarget while already open: glide y only, never close/reopen (§4.3)
@@ -300,6 +301,10 @@ Popup {
             hoverCard.updatePlacement()
             return
         }
+
+        graceTimer.stop()
+        bridgeMaxTimer.stop()
+        confirmCloseTimer.stop()
 
         if (hoverCard._warmActive) {
             warmTimer.stop()
@@ -318,6 +323,8 @@ Popup {
         if (rowItem && rowItem === hoverCard._pendingRetarget) {
             retargetTimer.stop()
             hoverCard._pendingRetarget = null
+            if (hoverCard.stateName === "grace" && !hoverCard._pointerInsideCard && !cardHover.hovered)
+                hoverCard.enterGrace()
         }
         if (hoverCard.stateName === "arming") {
             if (!rowItem || rowItem === hoverCard._pendingRowItem) {
@@ -476,6 +483,9 @@ Popup {
             const r = hoverCard._pendingRetarget
             hoverCard._pendingRetarget = null
             if (r && r.isHovered && hoverCard.visible && !hoverCard.suppressed) {
+                graceTimer.stop()
+                bridgeMaxTimer.stop()
+                confirmCloseTimer.stop()
                 hoverCard.stateName = "open"
                 hoverCard.bindFromRow(r)
                 hoverCard.updatePlacement()

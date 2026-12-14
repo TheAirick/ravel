@@ -646,6 +646,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         gridRow.kind = QStringLiteral("tileGrid");
         gridRow.rowKey = QStringLiteral("tiles:%1").arg(grp.id);
         gridRow.groupId = grp.id;
+        gridRow.title = grp.name;
         gridRow.depth = tileDepth;
         gridRow.isPinned = grp.isPinned;
         gridRow.isPeek = isPeek;

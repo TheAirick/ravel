@@ -103,10 +103,12 @@ Item {
         easing.bezierCurve: Motion.emilEaseOut
         onFinished: {
             grid._morphing = false
+            grid._startedWithMorph = false
             grid._displayHeight = Qt.binding(function() { return grid.targetHeight })
         }
         onStopped: {
             grid._morphing = false
+            grid._startedWithMorph = false
             grid._displayHeight = Qt.binding(function() { return grid.targetHeight })
         }
     }
