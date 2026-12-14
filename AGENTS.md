@@ -50,6 +50,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-auth-read
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-agent-bridge
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-ricing-onboarding
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-popouts
 
 # 4. Opt-in local daemon + starter CLI (automation.enabled = false by default)
 nix develop --command cargo run -p raveld -- --enable-automation

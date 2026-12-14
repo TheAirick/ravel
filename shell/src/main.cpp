@@ -313,7 +313,25 @@ private:
             }
 
             QByteArray resp;
-            if (req.contains("/clipboard-gmail")) {
+            if (req.contains("/popouts-page")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+                    "<title>Popouts page title that is long enough to fade</title></head>"
+                    "<body><h1>RAV-40 Popouts Primary</h1><p>Primary page content.</p></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/popouts-other")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+                    "<title>Popouts secondary tab for hover glide test</title></head>"
+                    "<body><h1>RAV-40 Popouts Secondary</h1><p>Secondary page content.</p></body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/clipboard-gmail")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Verification Code</title></head>"
                     "<body>"
@@ -904,6 +922,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyRicingOnboardingOption(
         QStringLiteral("verify-ricing-onboarding"),
         QStringLiteral("Verify RAV-12 Site Boosts hot-reload & JS opt-in, Vim link hints f/F + editable/URL guards, 5-step skippable Onboarding Wizard with read-only config tolerance, and strict isolation."));
+    const QCommandLineOption verifyPopoutsOption(
+        QStringLiteral("verify-popouts"),
+        QStringLiteral("Verify RAV-40 URL pill hover reveal, sidebar-adjacent frosted Site Controls card, concentric corner nesting, and sidebar tab hover quick-action card."));
     const QCommandLineOption showOnboardingOption(
         QStringLiteral("show-onboarding"),
         QStringLiteral("Open the First-Run Onboarding Wizard on launch."));
@@ -954,6 +975,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyAgentBridgeOption);
     parser.addOption(verifyClipboardOption);
     parser.addOption(verifyRicingOnboardingOption);
+    parser.addOption(verifyPopoutsOption);
     parser.addOption(showOnboardingOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
@@ -1000,6 +1022,7 @@ int main(int argc, char* argv[])
     const bool verifyAgentBridge = parser.isSet(verifyAgentBridgeOption);
     const bool verifyClipboard = parser.isSet(verifyClipboardOption);
     const bool verifyRicingOnboarding = parser.isSet(verifyRicingOnboardingOption);
+    const bool verifyPopouts = parser.isSet(verifyPopoutsOption);
     const bool showOnboarding = parser.isSet(showOnboardingOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
@@ -1015,7 +1038,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding;
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -1134,7 +1157,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1159,7 +1182,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1212,7 +1235,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyPalette && !verifyIcons
+        && !verifySettings && !verifyLifecycle && !verifyPalette && !verifyIcons && !verifyPopouts
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -9755,6 +9778,693 @@ Window {
             });
         }
 
+        // End-to-end RAV-40 offscreen pop-outs verification (`--verify-popouts`):
+        // 21-step gate covering URL pill hover reveal, Site Controls frosted card, concentric
+        // geometry & right-sidebar mirroring, real C++ API wiring, and TabHoverPopover dwell/glide/grace/bridge/tiles.
+        if (verifyPopouts && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(150, &app, [&, rootWindow = engine.rootObjects().first()]() {
+                int popFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    std::cout << "ravel-shell: verify-popouts [" << name.toStdString() << "] "
+                              << (ok ? "PASS" : "FAIL")
+                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
+                              << std::flush;
+                    if (!ok)
+                        ++popFailures;
+                };
+                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        if (pred())
+                            return true;
+                        QThread::msleep(10);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                    return pred();
+                };
+                auto waitMs = [&](int ms) {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < ms) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                        QThread::msleep(8);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                };
+
+                auto* quickWin = qobject_cast<QQuickWindow*>(rootWindow);
+                auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* webCanvas = rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                auto* chromeHost = rootWindow->findChild<QQuickItem*>(QStringLiteral("chromeHost"));
+                auto* sidebar = rootWindow->findChild<QQuickItem*>(QStringLiteral("sidebar"));
+                auto* urlPill = rootWindow->findChild<QQuickItem*>(QStringLiteral("urlPill"));
+                auto* siteControls = rootWindow->findChild<QObject*>(QStringLiteral("siteControlsPopover"));
+                auto* tabHoverCard = rootWindow->findChild<QObject*>(QStringLiteral("tabHoverPopover"));
+                auto* clipboard = QGuiApplication::clipboard();
+                auto* boostsMgr = Ravel::BoostsManager::instance();
+                auto* actionsMgr = Ravel::ContextActionsManager::instance();
+                if (!quickWin || !tabMgr || !webCanvas || !chromeHost || !sidebar || !urlPill
+                    || !siteControls || !tabHoverCard || !clipboard || !boostsMgr || !actionsMgr
+                    || !verifyConfigSandboxDir.has_value()) {
+                    std::cerr << "ravel-shell: verify-popouts FAILED: missing core shell components\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                // Ensure windowActive=true under offscreen QPA so tab hover cards are not suppressed.
+                chromeHost->setProperty("windowActiveOverride", true);
+                quickWin->requestActivate();
+                QCoreApplication::processEvents();
+
+                // Configure sandboxed Boosts + Send-To Actions hooks (zero touches to live ~/.config/ravel).
+                QString const sandboxRoot = verifyConfigSandboxDir->path();
+                QString const boostsDir = sandboxRoot + QStringLiteral("/boosts");
+                QString const actionsDir = sandboxRoot + QStringLiteral("/actions");
+                QDir().mkpath(boostsDir);
+                QDir().mkpath(actionsDir);
+                QStringList openedBoostPaths;
+                boostsMgr->setBoostsDirForTesting(boostsDir, /*watchDir=*/false);
+                boostsMgr->setOpenFolderHookForTesting([&](QString const& path) {
+                    openedBoostPaths.append(path);
+                    return true;
+                });
+                {
+                    QFile f(actionsDir + QStringLiteral("/copy-title.toml"));
+                    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        f.write(
+                            "id = \"copy-title\"\n"
+                            "label = \"Copy Page Title\"\n"
+                            "scopes = [\"page\"]\n"
+                            "template = \"{title}\"\n"
+                            "enabled = true\n");
+                        f.close();
+                    }
+                }
+                actionsMgr->setActionsDirForTesting(actionsDir, /*watchDir=*/false);
+                QString lastActionSucceededId;
+                QObject::connect(actionsMgr, &Ravel::ContextActionsManager::actionSucceeded, &app,
+                    [&](QString const& actionId, QString const&, QString const&) {
+                        lastActionSucceededId = actionId;
+                    });
+                actionsMgr->setClipboardHookForTesting([&](QString const&) { return true; });
+
+                config->setSidebarSide(QStringLiteral("left"));
+                config->setSidebarCollapsed(false);
+                config->setMotionMode(QStringLiteral("full"));
+                config->setAutomationEnabled(false);
+                config->setActionsEnabled(true);
+                config->setBoostsEnabled(true);
+                config->setTabHoverCards(true);
+
+                if (!verifyPeekHttpServer.start()) {
+                    std::cerr << "ravel-shell: verify-popouts FAILED: could not start local HTTP server\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                QString const baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
+                QString const pageUrl = baseUrl + QStringLiteral("/popouts-page");
+                QString const otherUrl = baseUrl + QStringLiteral("/popouts-other");
+
+                // Helper to find items inside Popup contentItem or window tree
+                std::function<QQuickItem*(QQuickItem*, QString const&)> findVisual = [&](QQuickItem* node, QString const& name) -> QQuickItem* {
+                    if (!node)
+                        return nullptr;
+                    if (node->objectName() == name)
+                        return node;
+                    for (QQuickItem* child : node->childItems()) {
+                        if (auto* f = findVisual(child, name))
+                            return f;
+                    }
+                    return nullptr;
+                };
+                auto popupItem = [](QObject* popup) -> QQuickItem* {
+                    return qobject_cast<QQuickItem*>(popup->property("contentItem").value<QObject*>());
+                };
+
+                // Step 1: Load /popouts-page -> verify two-tone URL pill at rest
+                int const pageTabId = tabMgr->createTab(pageUrl, true);
+                bool const pageLoaded = waitUntil([&]() {
+                    auto* v = tabMgr->activeWebView();
+                    return v && v->hasLivePageView() && v->url() == pageUrl && !v->isLoading()
+                        && v->title() == QStringLiteral("Popouts page title that is long enough to fade");
+                }, 12000);
+                waitMs(60);
+
+                auto* idleText = findVisual(urlPill, QStringLiteral("urlPillIdleText"));
+                auto* pathText = findVisual(urlPill, QStringLiteral("urlPillPathText"));
+                auto* pillMore = findVisual(urlPill, QStringLiteral("urlPillMore"));
+                auto* pillActions = findVisual(urlPill, QStringLiteral("urlPillActions"));
+                auto* pillCopyBtn = findVisual(urlPill, QStringLiteral("urlPillCopyButton"));
+                auto* pillSiteBtn = findVisual(urlPill, QStringLiteral("urlPillSiteControlsButton"));
+                auto* urlInput = findVisual(urlPill, QStringLiteral("urlInput"));
+
+                waitUntil([&]() {
+                    return pillMore && qAbs(pillMore->opacity() - 1.0) < 0.05;
+                }, 600);
+
+                qreal const step1IdleX = idleText ? idleText->mapToItem(urlPill, QPointF(0, 0)).x() : -1.0;
+                bool const step1Ok = pageLoaded && idleText && pathText && pillMore && pillActions
+                    && idleText->property("text").toString() == QStringLiteral("127.0.0.1")
+                    && pathText->property("text").toString() == QStringLiteral("/popouts-page")
+                    && qAbs(pillMore->opacity() - 1.0) < 0.05
+                    && pillActions->opacity() < 0.05;
+                reportStep(QStringLiteral("1.pill-rest-two-tone"), step1Ok,
+                    QStringLiteral("host='%1' path='%2' moreOp=%3 actOp=%4")
+                        .arg(idleText ? idleText->property("text").toString() : QString())
+                        .arg(pathText ? pathText->property("text").toString() : QString())
+                        .arg(pillMore ? pillMore->opacity() : -1.0)
+                        .arg(pillActions ? pillActions->opacity() : -1.0));
+
+                // Step 2: Reveal via forceRevealForTesting -> check opacity, right-to-left order, text x unchanged
+                urlPill->setProperty("forceRevealForTesting", true);
+                bool const revealSettled = waitUntil([&]() {
+                    return pillActions && pillMore
+                        && qAbs(pillActions->opacity() - 1.0) < 0.05
+                        && pillMore->opacity() < 0.05;
+                }, 1500);
+                qreal const step2IdleX = idleText ? idleText->mapToItem(urlPill, QPointF(0, 0)).x() : -2.0;
+                qreal const siteBtnX = pillSiteBtn ? pillSiteBtn->mapToItem(urlPill, QPointF(0, 0)).x() : -1.0;
+                qreal const copyBtnX = pillCopyBtn ? pillCopyBtn->mapToItem(urlPill, QPointF(0, 0)).x() : -1.0;
+                bool const step2Ok = revealSettled && pillSiteBtn && pillCopyBtn
+                    && pillSiteBtn->isVisible() && pillCopyBtn->isVisible()
+                    && siteBtnX > copyBtnX
+                    && qAbs(step2IdleX - step1IdleX) < 0.5;
+                reportStep(QStringLiteral("2.pill-hover-reveal"), step2Ok,
+                    QStringLiteral("siteX=%1 copyX=%2 idleX=%3->%4").arg(siteBtnX).arg(copyBtnX).arg(step1IdleX).arg(step2IdleX));
+
+                // Step 3: Invoke urlPillCopyButton.clicked() -> clipboard + copy morph + no edit focus
+                clipboard->setText(QStringLiteral("STALE"), QClipboard::Clipboard);
+                if (pillCopyBtn)
+                    QMetaObject::invokeMethod(pillCopyBtn, "clicked");
+                auto* copyIcon = findVisual(urlPill, QStringLiteral("urlPillCopyIcon"));
+                bool const step3Ok = waitUntil([&]() {
+                    return clipboard->text(QClipboard::Clipboard) == pageUrl;
+                }, 1000) && copyIcon && copyIcon->property("copied").toBool()
+                    && urlInput && !urlInput->hasActiveFocus();
+                reportStep(QStringLiteral("3.pill-copy-action"), step3Ok,
+                    QStringLiteral("clip='%1' copied=%2 editFocus=%3")
+                        .arg(clipboard->text(QClipboard::Clipboard))
+                        .arg(copyIcon ? copyIcon->property("copied").toBool() : false)
+                        .arg(urlInput ? urlInput->hasActiveFocus() : true));
+
+                // Step 4: Open Site Controls -> verify concentric geometry, sidebar clearance, overlayCovered, active button
+                if (pillSiteBtn)
+                    QMetaObject::invokeMethod(pillSiteBtn, "clicked");
+                bool const scOpen = waitUntil([&]() {
+                    return siteControls->property("visible").toBool()
+                        && siteControls->property("opacity").toDouble() > 0.9;
+                }, 1500);
+                qreal const gap = 8.0; // default density sidebarPadX
+                qreal const scX = siteControls->property("x").toDouble();
+                qreal const scY = siteControls->property("y").toDouble();
+                int const scRadius = siteControls->property("radius").toInt();
+                int const expectedRadius = std::min(18, std::max(10, config->windowRadius() - static_cast<int>(gap)));
+                QPointF const canvasPos = webCanvas->mapToScene(QPointF(0, 0));
+                qreal const sidebarRightEdge = sidebar->mapToScene(QPointF(sidebar->width(), 0)).x();
+                auto* activeView = tabMgr->activeWebView();
+                bool const subsurfaceCoveredOk = (!activeView || !activeView->usesWaylandSubsurface())
+                    || activeView->overlayCovered();
+                bool const step4Ok = scOpen
+                    && qAbs(scX - (canvasPos.x() + gap)) <= 0.5
+                    && qAbs(scY - (canvasPos.y() + gap)) <= 0.5
+                    && scX >= sidebarRightEdge + gap - 0.5
+                    && scRadius == expectedRadius
+                    && webCanvas->property("sidebarHasOpenOverlay").toBool()
+                    && subsurfaceCoveredOk
+                    && pillSiteBtn && pillSiteBtn->property("active").toBool();
+                reportStep(QStringLiteral("4.site-controls-geometry"), step4Ok,
+                    QStringLiteral("pos=(%1,%2) canvas=(%3,%4) r=%5/%6 overlay=%7")
+                        .arg(scX).arg(scY).arg(canvasPos.x()).arg(canvasPos.y())
+                        .arg(scRadius).arg(expectedRadius)
+                        .arg(webCanvas->property("sidebarHasOpenOverlay").toBool()));
+
+                // Step 5: Real mouse click on sliders button again -> closes and stays closed after 300ms (toggle guard)
+                if (pillSiteBtn) {
+                    QPointF const btnCenter = pillSiteBtn->mapToScene(QPointF(pillSiteBtn->width() / 2.0, pillSiteBtn->height() / 2.0));
+                    QMouseEvent press(QEvent::MouseButtonPress, btnCenter, btnCenter, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                    QMouseEvent release(QEvent::MouseButtonRelease, btnCenter, btnCenter, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &press);
+                    QCoreApplication::sendEvent(quickWin, &release);
+                }
+                bool const closedAfterClick = waitUntil([&]() {
+                    return !siteControls->property("visible").toBool();
+                }, 1000);
+                waitMs(320);
+                bool const step5Ok = closedAfterClick && !siteControls->property("visible").toBool();
+                reportStep(QStringLiteral("5.site-controls-toggle-guard"), step5Ok,
+                    QStringLiteral("visible=%1").arg(siteControls->property("visible").toBool()));
+
+                // Step 6: Reopen; Zoom tile wheel +1 -> 110%, stepper open, reset -> 1.0 + zoom-in icon
+                if (pillSiteBtn)
+                    QMetaObject::invokeMethod(pillSiteBtn, "clicked");
+                waitUntil([&]() { return siteControls->property("opened").toBool(); }, 1000);
+                QQuickItem* scRoot = popupItem(siteControls);
+                auto* zoomTile = findVisual(scRoot, QStringLiteral("siteControlsTile_zoom"));
+                auto* zoomStepper = findVisual(scRoot, QStringLiteral("siteControlsZoomStepper"));
+                auto* zoomResetBtn = findVisual(scRoot, QStringLiteral("siteControlsZoomReset"));
+                if (zoomTile)
+                    QMetaObject::invokeMethod(zoomTile, "wheel", Q_ARG(int, 1));
+                waitMs(60);
+                double const zoomedLvl = tabMgr->activeZoomLevel();
+                QString const zoomedText = zoomTile ? zoomTile->property("valueText").toString() : QString();
+                if (zoomTile)
+                    QMetaObject::invokeMethod(zoomTile, "clicked");
+                waitUntil([&]() { return zoomStepper && zoomStepper->height() > 20.0; }, 800);
+                if (zoomResetBtn)
+                    QMetaObject::invokeMethod(zoomResetBtn, "triggerReset");
+                waitMs(60);
+                double const resetLvl = tabMgr->activeZoomLevel();
+                QString const resetIcon = zoomTile ? zoomTile->property("iconName").toString() : QString();
+                bool const step6Ok = qAbs(zoomedLvl - 1.1) < 0.02
+                    && zoomedText == QStringLiteral("110%")
+                    && qAbs(resetLvl - 1.0) < 0.02
+                    && resetIcon == QStringLiteral("zoom-in");
+                reportStep(QStringLiteral("6.site-controls-zoom"), step6Ok,
+                    QStringLiteral("zoom=%1 text='%2' reset=%3 icon='%4'").arg(zoomedLvl).arg(zoomedText).arg(resetLvl).arg(resetIcon));
+
+                // Step 7: Always Open in Fallback toggle on -> config contains 127.0.0.1, subtitle starts with "On", toggle off -> removed
+                auto* fallbackRow = findVisual(scRoot, QStringLiteral("siteControlRow_fallback"));
+                auto* fallbackToggle = findVisual(scRoot, QStringLiteral("siteControlsFallbackToggle"));
+                if (fallbackToggle)
+                    QMetaObject::invokeMethod(fallbackToggle, "flip");
+                waitMs(50);
+                bool const fbAdded = config->fallbackDomains().contains(QStringLiteral("127.0.0.1"));
+                QString const fbSubOn = fallbackRow ? fallbackRow->property("subtitle").toString() : QString();
+                if (fallbackToggle)
+                    QMetaObject::invokeMethod(fallbackToggle, "flip");
+                waitMs(50);
+                bool const fbRemoved = !config->fallbackDomains().contains(QStringLiteral("127.0.0.1"));
+                bool const step7Ok = fbAdded && fbSubOn.startsWith(QStringLiteral("On")) && fbRemoved;
+                reportStep(QStringLiteral("7.site-controls-fallback"), step7Ok,
+                    QStringLiteral("added=%1 sub='%2' removed=%3")
+                        .arg(fbAdded).arg(fbSubOn).arg(fbRemoved));
+
+                // Step 8: Boost row "Create" -> file exists, subtitle "On · 127.0.0.1.css", toggle off -> disabled, Tools Boost tile -> open hook
+                auto* boostRow = findVisual(scRoot, QStringLiteral("siteControlRow_boost"));
+                auto* boostCreateBtn = findVisual(scRoot, QStringLiteral("siteControlsBoostCreateButton"));
+                auto* boostToggle = findVisual(scRoot, QStringLiteral("siteControlsBoostToggle"));
+                auto* boostTool = findVisual(scRoot, QStringLiteral("siteControlsTool_boost"));
+                if (boostCreateBtn)
+                    QMetaObject::invokeMethod(boostCreateBtn, "createNow");
+                waitMs(60);
+                bool const cssFileExists = QFileInfo::exists(boostsDir + QStringLiteral("/127.0.0.1.css"));
+                QString const boostSubOn = boostRow ? boostRow->property("subtitle").toString() : QString();
+                if (boostToggle)
+                    QMetaObject::invokeMethod(boostToggle, "flip");
+                waitMs(50);
+                bool const boostDisabled = config->isBoostDomainDisabled(QStringLiteral("127.0.0.1"));
+                if (boostTool)
+                    QMetaObject::invokeMethod(boostTool, "clicked");
+                waitMs(40);
+                bool const openHookHit = !openedBoostPaths.isEmpty()
+                    && openedBoostPaths.last().endsWith(QStringLiteral("/127.0.0.1.css"));
+                bool const step8Ok = cssFileExists
+                    && boostSubOn == QStringLiteral("On \u00B7 127.0.0.1.css")
+                    && boostDisabled && openHookHit;
+                reportStep(QStringLiteral("8.site-controls-boost"), step8Ok,
+                    QStringLiteral("exists=%1 sub='%2' disabled=%3 hook='%4'")
+                        .arg(cssFileExists).arg(boostSubOn).arg(boostDisabled)
+                        .arg(openedBoostPaths.isEmpty() ? QString() : openedBoostPaths.last()));
+
+                // Step 9: Automation Background Reads row
+                auto* readsRow = findVisual(scRoot, QStringLiteral("siteControlRow_backgroundReads"));
+                bool const readsHiddenWhenOff = !readsRow || !readsRow->isVisible();
+                config->setAutomationEnabled(true);
+                QString const activeSpaceId = tabMgr->activeWorkspaceId();
+                config->setSpaceAutomationTrust(activeSpaceId, QStringLiteral("read-only"));
+                waitMs(60);
+                bool const readsVisibleWhenOn = readsRow && readsRow->isVisible();
+                QString const readsSubBlocked = readsRow ? readsRow->property("subtitle").toString() : QString();
+                auto* readsToggle = findVisual(scRoot, QStringLiteral("siteControlsReadsToggle"));
+                if (readsToggle)
+                    QMetaObject::invokeMethod(readsToggle, "flip");
+                waitMs(50);
+                bool const readsDomainAdded = config->spaceAutomationAllowedDomains(activeSpaceId).contains(QStringLiteral("127.0.0.1"));
+                if (readsToggle)
+                    QMetaObject::invokeMethod(readsToggle, "flip");
+                waitMs(50);
+                bool const readsDomainRemoved = !config->spaceAutomationAllowedDomains(activeSpaceId).contains(QStringLiteral("127.0.0.1"));
+                config->setAutomationEnabled(false);
+                bool const step9Ok = readsHiddenWhenOff && readsVisibleWhenOn
+                    && readsSubBlocked.startsWith(QStringLiteral("Blocked in "))
+                    && readsDomainAdded && readsDomainRemoved;
+                reportStep(QStringLiteral("9.site-controls-reads"), step9Ok,
+                    QStringLiteral("hiddenOff=%1 visOn=%2 sub='%3' added=%4 removed=%5")
+                        .arg(readsHiddenWhenOff).arg(readsVisibleWhenOn)
+                        .arg(readsSubBlocked)
+                        .arg(readsDomainAdded).arg(readsDomainRemoved));
+
+                // Step 10: Send To flyout -> trigger copy-title -> actionSucceeded + card closed
+                auto* sendToTile = findVisual(scRoot, QStringLiteral("siteControlsTool_sendTo"));
+                auto* sendToFlyout = siteControls->findChild<QObject*>(QStringLiteral("siteControlsSendToFlyout"));
+                lastActionSucceededId.clear();
+                if (sendToTile)
+                    QMetaObject::invokeMethod(sendToTile, "clicked");
+                waitUntil([&]() { return sendToFlyout && sendToFlyout->property("visible").toBool(); }, 800);
+                if (sendToFlyout)
+                    QMetaObject::invokeMethod(sendToFlyout, "menuItemTriggered", Q_ARG(QString, QStringLiteral("copy-title")));
+                bool const step10Ok = waitUntil([&]() {
+                    return lastActionSucceededId == QStringLiteral("copy-title")
+                        && !siteControls->property("visible").toBool();
+                }, 1500);
+                reportStep(QStringLiteral("10.site-controls-send-to"), step10Ok,
+                    QStringLiteral("action='%1' cardVisible=%2")
+                        .arg(lastActionSucceededId).arg(siteControls->property("visible").toBool()));
+
+                // Step 11: Status pill ("Not Secure" on http, "Ravel Page" on ravel://settings with Zoom/Fallback disabled & Tools hidden)
+                waitMs(240);
+                if (pillSiteBtn)
+                    QMetaObject::invokeMethod(pillSiteBtn, "clicked");
+                waitUntil([&]() { return siteControls->property("visible").toBool(); }, 1000);
+                auto* statusText = findVisual(scRoot, QStringLiteral("siteControlsStatusText"));
+                QString const httpStatus = statusText ? statusText->property("text").toString() : QString();
+                int const settingsTabId = tabMgr->createTab(QStringLiteral("ravel://settings"), true);
+                waitUntil([&]() { return tabMgr->activeTabId() == settingsTabId; }, 2000);
+                waitMs(260);
+                if (pillSiteBtn)
+                    QMetaObject::invokeMethod(pillSiteBtn, "clicked");
+                waitUntil([&]() { return siteControls->property("visible").toBool(); }, 1000);
+                QString const internalStatus = statusText ? statusText->property("text").toString() : QString();
+                auto* fallbackTile = findVisual(scRoot, QStringLiteral("siteControlsTile_fallback"));
+                auto* toolsSection = findVisual(scRoot, QStringLiteral("siteControlsToolsSection"));
+                bool const step11Ok = httpStatus == QStringLiteral("Not Secure")
+                    && internalStatus == QStringLiteral("Ravel Page")
+                    && zoomTile && !zoomTile->isEnabled()
+                    && fallbackTile && !fallbackTile->isEnabled()
+                    && toolsSection && !toolsSection->isVisible();
+                reportStep(QStringLiteral("11.site-controls-status-internal"), step11Ok,
+                    QStringLiteral("http='%1' internal='%2' zoomEn=%3 fbEn=%4 toolsVis=%5")
+                        .arg(httpStatus).arg(internalStatus)
+                        .arg(zoomTile ? zoomTile->isEnabled() : true)
+                        .arg(fallbackTile ? fallbackTile->isEnabled() : true)
+                        .arg(toolsSection ? toolsSection->isVisible() : true));
+
+                // Close settings tab and return to pageTabId
+                tabMgr->closeTab(settingsTabId);
+                tabMgr->activateTab(pageTabId);
+                waitUntil([&]() { return tabMgr->activeTabId() == pageTabId; }, 1500);
+
+                // Step 12: Right sidebar mirroring
+                config->setSidebarSide(QStringLiteral("right"));
+                waitMs(260);
+                if (pillSiteBtn)
+                    QMetaObject::invokeMethod(pillSiteBtn, "clicked");
+                waitUntil([&]() { return siteControls->property("visible").toBool(); }, 1000);
+                QPointF const rightCanvasPos = webCanvas->mapToScene(QPointF(0, 0));
+                qreal const rScX = siteControls->property("x").toDouble();
+                qreal const rScW = siteControls->property("width").toDouble();
+                int const rOrigin = siteControls->property("transformOrigin").toInt();
+                bool const step12Ok = qAbs((rScX + rScW) - (rightCanvasPos.x() + webCanvas->width() - gap)) <= 0.5
+                    && rOrigin == static_cast<int>(QQuickItem::TopRight);
+                reportStep(QStringLiteral("12.site-controls-right-mirror"), step12Ok,
+                    QStringLiteral("rightEdge=%1 expected=%2 origin=%3")
+                        .arg(rScX + rScW).arg(rightCanvasPos.x() + webCanvas->width() - gap).arg(rOrigin));
+                config->setSidebarSide(QStringLiteral("left"));
+                waitMs(260);
+
+                // Step 13: Dismissals (Esc, tab switch, collapse sidebar, command palette)
+                int const otherTabId = tabMgr->createTab(otherUrl, false);
+                int const thirdTabId = tabMgr->createTab(otherUrl + QStringLiteral("?n=3"), false);
+                waitUntil([&]() {
+                    auto* list = rootWindow->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
+                    QVariant r1, r2;
+                    if (list) {
+                        QMetaObject::invokeMethod(list, "rowItemForTab", Q_RETURN_ARG(QVariant, r1), Q_ARG(QVariant, pageTabId));
+                        QMetaObject::invokeMethod(list, "rowItemForTab", Q_RETURN_ARG(QVariant, r2), Q_ARG(QVariant, otherTabId));
+                    }
+                    return r1.value<QQuickItem*>() != nullptr && r2.value<QQuickItem*>() != nullptr;
+                }, 4000);
+
+                auto openSc = [&]() -> bool {
+                    waitMs(240);
+                    QMetaObject::invokeMethod(sidebar, "openSiteControls");
+                    return waitUntil([&]() { return siteControls->property("opened").toBool(); }, 1000);
+                };
+                bool dEsc = false, dTab = false, dCollapse = false, dPalette = false;
+                if (openSc()) {
+                    QKeyEvent escP(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                    QKeyEvent escR(QEvent::KeyRelease, Qt::Key_Escape, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &escP);
+                    QCoreApplication::sendEvent(quickWin, &escR);
+                    dEsc = waitUntil([&]() { return !siteControls->property("visible").toBool(); }, 1000);
+                }
+                if (openSc()) {
+                    tabMgr->activateTab(otherTabId);
+                    dTab = waitUntil([&]() { return !siteControls->property("visible").toBool(); }, 1000);
+                    tabMgr->activateTab(pageTabId);
+                    waitUntil([&]() { return tabMgr->activeTabId() == pageTabId; }, 1000);
+                }
+                if (openSc()) {
+                    QMetaObject::invokeMethod(rootWindow, "setSidebarCollapsedAnimated", Q_ARG(QVariant, true));
+                    dCollapse = waitUntil([&]() { return !siteControls->property("visible").toBool(); }, 1000);
+                    QMetaObject::invokeMethod(rootWindow, "setSidebarCollapsedAnimated", Q_ARG(QVariant, false));
+                    waitMs(320);
+                }
+                if (openSc()) {
+                    QMetaObject::invokeMethod(rootWindow, "toggleCommandPalette");
+                    dPalette = waitUntil([&]() { return !siteControls->property("visible").toBool(); }, 1000);
+                    QMetaObject::invokeMethod(rootWindow, "closeCommandPalette");
+                    waitMs(150);
+                }
+                bool const step13Ok = dEsc && dTab && dCollapse && dPalette;
+                reportStep(QStringLiteral("13.site-controls-dismissals"), step13Ok,
+                    QStringLiteral("esc=%1 tab=%2 collapse=%3 palette=%4").arg(dEsc).arg(dTab).arg(dCollapse).arg(dPalette));
+
+                // Clear urlPill test force reveal now that Part A/B tests finished.
+                urlPill->setProperty("forceRevealForTesting", false);
+                waitMs(200);
+
+                // Step 14: Tab hover dwell (420ms: hidden at 300ms, visible at 500ms, title aligned to row center)
+                auto* sidebarList = rootWindow->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
+                auto getRowItem = [&](int tid) -> QQuickItem* {
+                    QVariant res;
+                    if (sidebarList)
+                        QMetaObject::invokeMethod(sidebarList, "rowItemForTab", Q_RETURN_ARG(QVariant, res), Q_ARG(QVariant, tid));
+                    return res.value<QQuickItem*>();
+                };
+                QQuickItem* row1 = getRowItem(pageTabId);
+                QQuickItem* row2 = getRowItem(otherTabId);
+                QQuickItem* row3 = getRowItem(thirdTabId);
+                Q_UNUSED(row3);
+
+                if (row1)
+                    QMetaObject::invokeMethod(tabHoverCard, "hoverRow", Q_ARG(QVariant, QVariant::fromValue(row1)));
+                waitMs(300);
+                bool const notYetAt300 = !tabHoverCard->property("visible").toBool();
+                waitMs(220);
+                bool const openAt520 = tabHoverCard->property("visible").toBool();
+                qreal const row1CenterY = row1 ? row1->mapToScene(QPointF(0, row1->height() / 2.0)).y() : -100.0;
+                qreal const cardTitleCenterY = tabHoverCard->property("titleCenterYInOverlay").toDouble();
+                qreal const hcX = tabHoverCard->property("x").toDouble();
+                QPointF const hcCanvasPos = webCanvas->mapToScene(QPointF(0, 0));
+                bool const step14Ok = row1 && row2 && notYetAt300 && openAt520
+                    && qAbs(cardTitleCenterY - row1CenterY) <= 1.0
+                    && qAbs(hcX - (hcCanvasPos.x() + gap)) <= 0.5;
+                reportStep(QStringLiteral("14.tab-hover-dwell-align"), step14Ok,
+                    QStringLiteral("notAt300=%1 open520=%2 dY=%3 x=%4/%5")
+                        .arg(notYetAt300).arg(openAt520).arg(qAbs(cardTitleCenterY - row1CenterY))
+                        .arg(hcX).arg(hcCanvasPos.x() + gap));
+
+                // Step 15: Instant retarget glide while open (openCount unchanged, y glides to row2, title updates)
+                int const openCountBefore = tabHoverCard->property("openCount").toInt();
+                if (row2)
+                    QMetaObject::invokeMethod(tabHoverCard, "hoverRow", Q_ARG(QVariant, QVariant::fromValue(row2)));
+                waitMs(180);
+                int const openCountAfter = tabHoverCard->property("openCount").toInt();
+                qreal const row2CenterY = row2 ? row2->mapToScene(QPointF(0, row2->height() / 2.0)).y() : -100.0;
+                qreal const cardTitleCenterY2 = tabHoverCard->property("titleCenterYInOverlay").toDouble();
+                QQuickItem* hcRoot = popupItem(tabHoverCard);
+                auto* hcTitle = findVisual(hcRoot, QStringLiteral("tabHoverTitle"));
+                QString const hcTitle2 = hcTitle ? hcTitle->property("text").toString() : QString();
+                QString const expectedTitle2 = row2 ? row2->property("title").toString() : QString();
+                bool const step15Ok = tabHoverCard->property("visible").toBool()
+                    && openCountAfter == openCountBefore
+                    && qAbs(cardTitleCenterY2 - row2CenterY) <= 1.5
+                    && !hcTitle2.isEmpty()
+                    && hcTitle2 == expectedTitle2;
+                reportStep(QStringLiteral("15.tab-hover-glide"), step15Ok,
+                    QStringLiteral("openCount=%1->%2 dY=%3 title='%4'")
+                        .arg(openCountBefore).arg(openCountAfter)
+                        .arg(qAbs(cardTitleCenterY2 - row2CenterY)).arg(hcTitle2));
+
+                // Step 16: Grace (180ms) + Warm re-open (< 50ms within 320ms)
+                // Put pointer far away (outside bridge triangle) before leaveRow.
+                {
+                    QMouseEvent farMove(QEvent::MouseMove, QPointF(10, 10), QPointF(10, 10), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &farMove);
+                }
+                if (row2)
+                    QMetaObject::invokeMethod(tabHoverCard, "leaveRow", Q_ARG(QVariant, QVariant::fromValue(row2)));
+                waitMs(110);
+                bool const stillOpenAt110 = tabHoverCard->property("visible").toBool();
+                bool const closedBy260 = waitUntil([&]() {
+                    return !tabHoverCard->property("visible").toBool();
+                }, 300);
+                // Warm re-open within 320ms -> immediate (< 50ms)
+                QElapsedTimer warmElapsed;
+                warmElapsed.start();
+                if (row1)
+                    QMetaObject::invokeMethod(tabHoverCard, "hoverRow", Q_ARG(QVariant, QVariant::fromValue(row1)));
+                QCoreApplication::processEvents();
+                bool const warmImmediate = tabHoverCard->property("visible").toBool() && warmElapsed.elapsed() < 80;
+                bool const step16Ok = stillOpenAt110 && closedBy260 && warmImmediate;
+                reportStep(QStringLiteral("16.tab-hover-grace-warm"), step16Ok,
+                    QStringLiteral("open110=%1 closed260=%2 warmImm=%3").arg(stillOpenAt110).arg(closedBy260).arg(warmImmediate));
+
+                // Step 17: Bridge triangle keeps grace alive while moving diagonally toward card, and entering card holds open
+                qreal const cardX = tabHoverCard->property("x").toDouble();
+                qreal const cardY = tabHoverCard->property("y").toDouble();
+                qreal const startX = std::max(4.0, cardX - 44.0);
+                qreal const startY = cardY + 17.0; // aligned to row1's title line (never straying onto row2)
+                {
+                    QMouseEvent startMove(QEvent::MouseMove, QPointF(startX, startY), QPointF(startX, startY), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &startMove);
+                }
+                if (row1)
+                    QMetaObject::invokeMethod(tabHoverCard, "leaveRow", Q_ARG(QVariant, QVariant::fromValue(row1)));
+                // Feed pointer samples every ~38ms moving steadily toward the card inside the triangle (~380-400ms total < 450ms cap)
+                QElapsedTimer bridgeClock;
+                bridgeClock.start();
+                bool stillOpenAt400 = true;
+                for (int s = 1; s <= 10; ++s) {
+                    int const targetMs = s * 38;
+                    while (bridgeClock.elapsed() < targetMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 8);
+                        QThread::msleep(4);
+                    }
+                    qreal const px = startX + s * 4.0;
+                    qreal const py = startY + (s % 2 == 0 ? 1.0 : -1.0);
+                    QMouseEvent mv(QEvent::MouseMove, QPointF(px, py), QPointF(px, py), Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &mv);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 8);
+                    if (!tabHoverCard->property("visible").toBool())
+                        stillOpenAt400 = false;
+                }
+                while (bridgeClock.elapsed() < 405) {
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 8);
+                    QThread::msleep(4);
+                }
+                stillOpenAt400 = stillOpenAt400 && tabHoverCard->property("visible").toBool();
+                // Enter live card bounds before the 450ms bridge cap expires
+                {
+                    qreal const liveX = tabHoverCard->property("x").toDouble();
+                    qreal const liveY = tabHoverCard->property("y").toDouble();
+                    QPointF const insideCard(liveX + 20.0, liveY + 20.0);
+                    QMouseEvent enterMv(QEvent::MouseMove, insideCard, insideCard, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &enterMv);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                }
+                waitMs(260);
+                bool const staysOpenInCard = tabHoverCard->property("visible").toBool();
+                bool const step17Ok = stillOpenAt400 && staysOpenInCard;
+                reportStep(QStringLiteral("17.tab-hover-bridge"), step17Ok,
+                    QStringLiteral("open400=%1 staysInCard=%2").arg(stillOpenAt400).arg(staysOpenInCard));
+
+                // Step 18: Suppression (tabContextMenu, tabHoverCards=false)
+                if (sidebarList && row1) {
+                    QMetaObject::invokeMethod(sidebarList, "openTabContextMenu",
+                        Q_ARG(QVariant, pageTabId), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                        Q_ARG(QVariant, 10.0), Q_ARG(QVariant, 10.0), Q_ARG(QVariant, QVariant::fromValue(row1)));
+                }
+                waitMs(60);
+                bool const closedOnCtxMenu = !tabHoverCard->property("visible").toBool();
+                if (row1)
+                    QMetaObject::invokeMethod(tabHoverCard, "hoverRow", Q_ARG(QVariant, QVariant::fromValue(row1)));
+                waitMs(480);
+                bool const suppressedWhileCtxOpen = !tabHoverCard->property("visible").toBool();
+                if (auto* tabCtx = sidebarList ? sidebarList->findChild<QObject*>(QStringLiteral("tabContextMenu")) : nullptr)
+                    QMetaObject::invokeMethod(tabCtx, "close");
+                waitMs(160);
+                config->setTabHoverCards(false);
+                waitMs(40);
+                if (row1)
+                    QMetaObject::invokeMethod(tabHoverCard, "hoverRow", Q_ARG(QVariant, QVariant::fromValue(row1)));
+                waitMs(480);
+                bool const suppressedWhenConfigOff = !tabHoverCard->property("visible").toBool() && !config->tabHoverCards();
+                config->setTabHoverCards(true);
+                waitMs(40);
+                bool const step18Ok = closedOnCtxMenu && suppressedWhileCtxOpen && suppressedWhenConfigOff;
+                reportStep(QStringLiteral("18.tab-hover-suppression"), step18Ok,
+                    QStringLiteral("ctxClosed=%1 ctxSupp=%2 cfgOff=%3")
+                        .arg(closedOnCtxMenu).arg(suppressedWhileCtxOpen).arg(suppressedWhenConfigOff));
+
+                // Step 19: Hover card tiles (Pin, Essential, Split)
+                QQuickItem* pinTile = findVisual(hcRoot, QStringLiteral("tabHoverTile_pin"));
+                QQuickItem* essTile = findVisual(hcRoot, QStringLiteral("tabHoverTile_essential"));
+                QQuickItem* splitTile = findVisual(hcRoot, QStringLiteral("tabHoverTile_split"));
+
+                auto openHoverForTab = [&](int tid) -> bool {
+                    QQuickItem* r = getRowItem(tid);
+                    if (!r)
+                        return false;
+                    QMetaObject::invokeMethod(tabHoverCard, "openForRow", Q_ARG(QVariant, QVariant::fromValue(r)));
+                    return waitUntil([&]() { return tabHoverCard->property("visible").toBool(); }, 800);
+                };
+
+                bool pinOk = false, essOk = false, splitOk = false;
+                if (openHoverForTab(otherTabId) && pinTile) {
+                    QMetaObject::invokeMethod(pinTile, "clicked");
+                    waitUntil([&]() { return !tabHoverCard->property("visible").toBool(); }, 800);
+                    QQuickItem* rPinned = getRowItem(otherTabId);
+                    pinOk = rPinned && rPinned->property("isPinned").toBool();
+                }
+                if (openHoverForTab(thirdTabId) && essTile) {
+                    QMetaObject::invokeMethod(essTile, "clicked");
+                    waitUntil([&]() { return !tabHoverCard->property("visible").toBool(); }, 800);
+                    essOk = tabMgr->isTabEssential(thirdTabId);
+                }
+                // Split hovered (otherTabId, non-active) with active (pageTabId)
+                tabMgr->activateTab(pageTabId);
+                waitUntil([&]() { return tabMgr->activeTabId() == pageTabId; }, 800);
+                if (openHoverForTab(otherTabId) && splitTile) {
+                    QMetaObject::invokeMethod(splitTile, "clicked");
+                    waitUntil([&]() { return !tabHoverCard->property("visible").toBool(); }, 800);
+                    splitOk = tabMgr->activeTabIsSplit() && tabMgr->activeSplitPanes().size() == 2;
+                }
+                bool const step19Ok = pinOk && essOk && splitOk;
+                reportStep(QStringLiteral("19.tab-hover-tiles"), step19Ok,
+                    QStringLiteral("pin=%1 essential=%2 split=%3").arg(pinOk).arg(essOk).arg(splitOk));
+
+                // Step 20: Reduced motion -> pill reveal and card open settle immediately (<= 1 turn)
+                config->setMotionMode(QStringLiteral("reduced"));
+                QCoreApplication::processEvents();
+                urlPill->setProperty("forceRevealForTesting", true);
+                QCoreApplication::processEvents();
+                bool const rmPillOk = pillActions && qAbs(pillActions->opacity() - 1.0) < 0.01;
+                waitMs(240);
+                QMetaObject::invokeMethod(sidebar, "openSiteControls");
+                QCoreApplication::processEvents();
+                bool const rmCardOk = siteControls->property("visible").toBool()
+                    && qAbs(siteControls->property("opacity").toDouble() - 1.0) < 0.01;
+                QMetaObject::invokeMethod(siteControls, "close");
+                urlPill->setProperty("forceRevealForTesting", false);
+                bool const step20Ok = rmPillOk && rmCardOk;
+                reportStep(QStringLiteral("20.reduced-motion-instant"), step20Ok,
+                    QStringLiteral("pillOp=%1 cardOp=%2")
+                        .arg(pillActions ? pillActions->opacity() : -1.0)
+                        .arg(siteControls->property("opacity").toDouble()));
+
+                // Step 21: Hygiene (0 QML warnings + sandboxed config only)
+                boostsMgr->clearTestingOverrides();
+                actionsMgr->clearTestingOverrides();
+                bool const step21Ok = qmlWarnings.isEmpty()
+                    && config->configFilePath().startsWith(sandboxRoot);
+                reportStep(QStringLiteral("21.hygiene-warnings-sandbox"), step21Ok,
+                    QStringLiteral("warnings=%1 cfg='%2'").arg(qmlWarnings.size()).arg(config->configFilePath()));
+
+                if (popFailures > 0) {
+                    std::cerr << "ravel-shell: verify-popouts FAILED (" << popFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-popouts OK (21/21 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
         exitCode = app.exec();
         verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
@@ -9768,7 +10478,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

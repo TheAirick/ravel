@@ -897,6 +897,7 @@ void test_hover_overlay_and_qml_policy()
                  "PeekWindow",
                  "PipWindow",
                  "PopoverCard",
+                 "PopoutTile",
                  "SectionDivider",
                  "SettingsAppearance",
                  "SettingsAutomation",
@@ -921,11 +922,14 @@ void test_hover_overlay_and_qml_policy()
                  "Sidebar",
                  "SidebarList",
                  "SidebarTray",
+                 "SiteControlPopover",
+                 "SiteControlRow",
                  "SoftShadow",
                  "SpaceSwitcher",
                  "SplitTabRow",
                  "StackPopover",
                  "TabGroupSection",
+                 "TabHoverPopover",
                  "TabRow",
                  "TileSurface",
                  "ToastBanner",
@@ -7483,6 +7487,311 @@ void test_hover_overlay_and_qml_policy()
 
                 check(warnings.size() == warningsBeforeActions,
                     "RAV-10: web context menu & Settings Right-Click Actions emit 0 QML warnings");
+            }
+
+            // RAV-40: Concentric PopoutGeometry, UrlPill isolated + HoverHandler regression,
+            // SiteControlPopover AOT reactivity, and FadeText backward-compatibility checks (§7.2).
+            {
+                int const warningsBeforeRav40 = static_cast<int>(warnings.size());
+                auto* ravelCfg = Ravel::RavelConfig::instance();
+                QString const prevMotion40 = ravelCfg->motionMode();
+                ravelCfg->setMotionMode(QStringLiteral("full"));
+
+                std::function<QQuickItem*(QQuickItem*, QString const&)> findVis40 =
+                    [&](QQuickItem* node, QString const& name) -> QQuickItem* {
+                    if (!node)
+                        return nullptr;
+                    if (node->objectName() == name)
+                        return node;
+                    for (QQuickItem* child : node->childItems()) {
+                        if (auto* f = findVis40(child, name))
+                            return f;
+                    }
+                    return nullptr;
+                };
+
+                // 1. Geometry (pure JS PopoutGeometry.js): radius table, left/right mirroring, clamping, diagonal d >= g
+                {
+                    QQmlComponent geoComp(&engine);
+                    QString const geoJsUrl = QUrl::fromLocalFile(
+                        QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/PopoutGeometry.js")).toString();
+                    QString const geoQml = QStringLiteral(
+                        "import QtQuick\n"
+                        "import \"%1\" as PopoutGeometry\n"
+                        "QtObject {\n"
+                        "    function testRadius(R, g, rMin, rMax) { return PopoutGeometry.concentricRadius(R, g, rMin, rMax) }\n"
+                        "    function testSite(cx, cy, cw, ch, sx, side, w, h, g) {\n"
+                        "        return PopoutGeometry.siteControlsRect({ x: cx, y: cy, width: cw, height: ch }, sx, side, w, h, g)\n"
+                        "    }\n"
+                        "    function testHover(cx, cy, cw, ch, sx, side, w, h, g, rcy, off) {\n"
+                        "        return PopoutGeometry.tabHoverRect({ x: cx, y: cy, width: cw, height: ch }, sx, side, w, h, g, rcy, off)\n"
+                        "    }\n"
+                        "}\n").arg(geoJsUrl);
+                    geoComp.setData(geoQml.toUtf8(), QUrl(QStringLiteral("qrc:/test_rav40_geometry.qml")));
+                    QScopedPointer<QObject> geoObj(geoComp.create());
+                    check(!geoObj.isNull(), "RAV-40: PopoutGeometry.js component loads cleanly");
+                    if (!geoObj.isNull()) {
+                        struct RadiusRow { int R; int g; int rMin; int expected; };
+                        std::vector<RadiusRow> const rows = {
+                            { 0, 8, 10, 10 },
+                            { 10, 6, 8, 8 },
+                            { 10, 8, 10, 10 },
+                            { 10, 10, 12, 12 },
+                            { 20, 8, 10, 12 },
+                            { 24, 8, 10, 16 },
+                            { 40, 8, 10, 18 },
+                        };
+                        bool allRadiusOk = true;
+                        for (auto const& row : rows) {
+                            QVariant rv;
+                            QMetaObject::invokeMethod(geoObj.data(), "testRadius", Q_RETURN_ARG(QVariant, rv),
+                                Q_ARG(QVariant, row.R), Q_ARG(QVariant, row.g), Q_ARG(QVariant, row.rMin), Q_ARG(QVariant, 18));
+                            int const r = rv.toInt();
+                            // Check diagonal separation d >= g for every non-capped concentric case
+                            double const invSqrt2 = 1.0 / std::sqrt(2.0);
+                            double const d = std::sqrt(2.0) * (row.g + (r - row.R) * (1.0 - invSqrt2));
+                            bool const diagOk = (row.R - row.g > 18) || (d >= row.g - 1e-6);
+                            if (r != row.expected || !diagOk)
+                                allRadiusOk = false;
+                        }
+                        check(allRadiusOk, "RAV-40: PopoutGeometry concentricRadius table matches spec and guarantees d >= g");
+
+                        QVariant leftRectV, rightRectV, clampTopV, clampBotV;
+                        QMetaObject::invokeMethod(geoObj.data(), "testSite", Q_RETURN_ARG(QVariant, leftRectV),
+                            Q_ARG(QVariant, 308), Q_ARG(QVariant, 6), Q_ARG(QVariant, 966), Q_ARG(QVariant, 788),
+                            Q_ARG(QVariant, 308), Q_ARG(QVariant, QStringLiteral("left")),
+                            Q_ARG(QVariant, 288), Q_ARG(QVariant, 300), Q_ARG(QVariant, 8));
+                        QMetaObject::invokeMethod(geoObj.data(), "testSite", Q_RETURN_ARG(QVariant, rightRectV),
+                            Q_ARG(QVariant, 6), Q_ARG(QVariant, 6), Q_ARG(QVariant, 966), Q_ARG(QVariant, 788),
+                            Q_ARG(QVariant, 972), Q_ARG(QVariant, QStringLiteral("right")),
+                            Q_ARG(QVariant, 288), Q_ARG(QVariant, 300), Q_ARG(QVariant, 8));
+                        QMetaObject::invokeMethod(geoObj.data(), "testHover", Q_RETURN_ARG(QVariant, clampTopV),
+                            Q_ARG(QVariant, 308), Q_ARG(QVariant, 6), Q_ARG(QVariant, 966), Q_ARG(QVariant, 788),
+                            Q_ARG(QVariant, 308), Q_ARG(QVariant, QStringLiteral("left")),
+                            Q_ARG(QVariant, 260), Q_ARG(QVariant, 103), Q_ARG(QVariant, 8),
+                            Q_ARG(QVariant, 10), Q_ARG(QVariant, 17));
+                        QMetaObject::invokeMethod(geoObj.data(), "testHover", Q_RETURN_ARG(QVariant, clampBotV),
+                            Q_ARG(QVariant, 308), Q_ARG(QVariant, 6), Q_ARG(QVariant, 966), Q_ARG(QVariant, 788),
+                            Q_ARG(QVariant, 308), Q_ARG(QVariant, QStringLiteral("left")),
+                            Q_ARG(QVariant, 260), Q_ARG(QVariant, 103), Q_ARG(QVariant, 8),
+                            Q_ARG(QVariant, 790), Q_ARG(QVariant, 17));
+                        QVariantMap const lr = leftRectV.toMap();
+                        QVariantMap const rr = rightRectV.toMap();
+                        QVariantMap const ct = clampTopV.toMap();
+                        QVariantMap const cb = clampBotV.toMap();
+                        check(lr.value(QStringLiteral("x")).toInt() == 316
+                                && lr.value(QStringLiteral("y")).toInt() == 14
+                                && lr.value(QStringLiteral("origin")).toString() == QStringLiteral("topLeft")
+                                && rr.value(QStringLiteral("x")).toInt() == 676
+                                && rr.value(QStringLiteral("origin")).toString() == QStringLiteral("topRight")
+                                && ct.value(QStringLiteral("y")).toInt() == 14
+                                && cb.value(QStringLiteral("y")).toInt() == (6 + 788 - 8 - 103),
+                            "RAV-40: PopoutGeometry left/right mirroring and top/bottom clamping exact");
+                    }
+                }
+
+                // 2 & 3. UrlPill isolated (two-tone, anti-spoof ElideLeft, reveal + 120ms collapse, quickActionsEnabled=false, HoverHandler regression)
+                {
+                    QQmlComponent pillComp(&engine);
+                    pillComp.setData(
+                        "import QtQuick\n"
+                        "import Ravel.Shell\n"
+                        "Window {\n"
+                        "    width: 300; height: 140; visible: true\n"
+                        "    UrlPill {\n"
+                        "        id: p1\n"
+                        "        objectName: 'testPill'\n"
+                        "        x: 10; y: 10; width: 280\n"
+                        "        quickActionsEnabled: true\n"
+                        "        url: 'https://www.nullbee.com/p/ravel?x=1#y'\n"
+                        "    }\n"
+                        "    UrlPill {\n"
+                        "        id: p2\n"
+                        "        objectName: 'testZeroChromePill'\n"
+                        "        x: 10; y: 64; width: 280\n"
+                        "        quickActionsEnabled: false\n"
+                        "        url: 'https://www.nullbee.com/p/ravel'\n"
+                        "    }\n"
+                        "}\n",
+                        QUrl(QStringLiteral("qrc:/test_rav40_urlpill.qml")));
+                    QScopedPointer<QObject> pillWinObj(pillComp.create());
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    auto* pillWin = qobject_cast<QQuickWindow*>(pillWinObj.data());
+                    QQuickItem* pillRoot = pillWin ? pillWin->contentItem() : nullptr;
+                    auto* p1 = findVis40(pillRoot, QStringLiteral("testPill"));
+                    auto* p2 = findVis40(pillRoot, QStringLiteral("testZeroChromePill"));
+                    check(pillWin && p1 && p2, "RAV-40: isolated UrlPill window instantiates cleanly");
+                    if (pillWin && p1 && p2) {
+                        auto* hostTxt = findVis40(p1, QStringLiteral("urlPillIdleText"));
+                        auto* pathTxt = findVis40(p1, QStringLiteral("urlPillPathText"));
+                        auto* p2More = findVis40(p2, QStringLiteral("urlPillMore"));
+                        auto* p2Acts = findVis40(p2, QStringLiteral("urlPillActions"));
+                        check(hostTxt && pathTxt
+                                && hostTxt->property("text").toString() == QStringLiteral("nullbee.com")
+                                && pathTxt->property("text").toString() == QStringLiteral("/p/ravel")
+                                && p2More && !p2More->isVisible()
+                                && p2Acts && !p2Acts->isVisible(),
+                            "RAV-40: UrlPill renders two-tone host+path and hides all quick actions when quickActionsEnabled=false");
+
+                        // Anti-spoof 85-char valid multi-label host -> ElideLeft, path hidden
+                        p1->setProperty("url", QStringLiteral("https://login-verify-account-security-check-1234567890.abcdef-ghijkl-mnopqr.paypal.com.evil.io/login"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        check(hostTxt && hostTxt->property("elide").toInt() == static_cast<int>(Qt::ElideLeft)
+                                && pathTxt && !pathTxt->isVisible(),
+                            "RAV-40: anti-spoof 90-char host switches to ElideLeft and hides path");
+
+                        // Restore normal URL, test reveal + 120ms collapse delay
+                        p1->setProperty("url", QStringLiteral("https://www.nullbee.com/p/ravel"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        p1->setProperty("forceRevealForTesting", true);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        check(p1->property("revealed").toBool(), "RAV-40: UrlPill reveals immediately on forceRevealForTesting");
+                        p1->setProperty("forceRevealForTesting", false);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        check(p1->property("revealed").toBool(), "RAV-40: UrlPill holds reveal during 120ms collapse delay");
+                        QElapsedTimer tCol;
+                        tCol.start();
+                        while (tCol.elapsed() < 260 && p1->property("revealed").toBool()) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            QThread::msleep(10);
+                        }
+                        check(!p1->property("revealed").toBool(), "RAV-40: UrlPill collapses cleanly after 120ms delay");
+
+                        // HoverHandler regression: hover pill text, then move directly onto urlPillCopyButton -> stays revealed!
+                        QPointF const textPt = p1->mapToScene(QPointF(40.0, p1->height() * 0.5));
+                        QHoverEvent enterText(QEvent::HoverMove, textPt, textPt, textPt, Qt::NoModifier);
+                        QCoreApplication::sendEvent(pillWin, &enterText);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        auto* copyBtn = findVis40(p1, QStringLiteral("urlPillCopyButton"));
+                        bool hoverStayedRevealed = p1->property("revealed").toBool() && copyBtn != nullptr;
+                        if (copyBtn) {
+                            QPointF const btnPt = copyBtn->mapToScene(QPointF(copyBtn->width() * 0.5, copyBtn->height() * 0.5));
+                            QHoverEvent moveToBtn(QEvent::HoverMove, btnPt, btnPt, textPt, Qt::NoModifier);
+                            QCoreApplication::sendEvent(pillWin, &moveToBtn);
+                            QElapsedTimer tHold;
+                            tHold.start();
+                            while (tHold.elapsed() < 180) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                QThread::msleep(10);
+                            }
+                            hoverStayedRevealed = hoverStayedRevealed && p1->property("revealed").toBool();
+                        }
+                        check(hoverStayedRevealed,
+                            "RAV-40 HoverHandler regression: moving pointer from pill text onto urlPillCopyButton keeps cluster revealed");
+
+                        pillWin->close();
+                        QCoreApplication::processEvents();
+                    }
+                }
+
+                // 4. SiteControlPopover AOT reactivity against stub TabManager (BoostsManager.setDomainEnabled flips subtitle without reopening)
+                {
+                    QTemporaryDir boostTmp;
+                    QString const bDir = boostTmp.filePath(QStringLiteral("boosts"));
+                    QDir().mkpath(bDir);
+                    {
+                        QFile f(bDir + QStringLiteral("/example.com.css"));
+                        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                            f.write("body { color: #fff; }\n");
+                            f.close();
+                        }
+                    }
+                    auto* bMgr = Ravel::BoostsManager::instance();
+                    bMgr->setBoostsDirForTesting(bDir, /*watchDir=*/false);
+                    ravelCfg->setBoostsEnabled(true);
+                    bMgr->setDomainEnabled(QStringLiteral("example.com"), true);
+
+                    QQmlComponent scAotComp(&engine);
+                    scAotComp.setData(
+                        "import QtQuick\n"
+                        "import Ravel.Shell\n"
+                        "Window {\n"
+                        "    width: 900; height: 640; visible: true\n"
+                        "    QtObject {\n"
+                        "        id: stubTm\n"
+                        "        property string activeUrl: 'https://example.com/article'\n"
+                        "        property string activeTitle: 'Example Article'\n"
+                        "        property int activeTabId: 1\n"
+                        "        property string activeWorkspaceId: 'default'\n"
+                        "        property string activeWorkspaceName: 'Work'\n"
+                        "        property real activeZoomLevel: 1.0\n"
+                        "        property bool activeTabIsSplit: false\n"
+                        "        property var activeSplitPanes: []\n"
+                        "        property string activeInternalPage: ''\n"
+                        "    }\n"
+                        "    Item { id: fakeSidebar; x: 0; y: 0; width: 280; height: parent.height }\n"
+                        "    Item { id: fakeCanvas; x: 280; y: 6; width: 614; height: 628 }\n"
+                        "    SiteControlPopover {\n"
+                        "        id: scPop\n"
+                        "        objectName: 'aotSiteControls'\n"
+                        "        tabManager: stubTm\n"
+                        "        canvasItem: fakeCanvas\n"
+                        "        sidebarItem: fakeSidebar\n"
+                        "        side: 'left'\n"
+                        "    }\n"
+                        "}\n",
+                        QUrl(QStringLiteral("qrc:/test_rav40_sitecontrols_aot.qml")));
+                    QScopedPointer<QObject> scAotObj(scAotComp.create());
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    auto* scAotWin = qobject_cast<QQuickWindow*>(scAotObj.data());
+                    auto* scPop = scAotObj ? scAotObj->findChild<QObject*>(QStringLiteral("aotSiteControls")) : nullptr;
+                    if (scAotWin && scPop) {
+                        QMetaObject::invokeMethod(scPop, "openNear",
+                            Q_ARG(QQuickItem*, nullptr),
+                            Q_ARG(bool, false));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        auto* scContent = qobject_cast<QQuickItem*>(scPop->property("contentItem").value<QObject*>());
+                        auto* boostRow = findVis40(scContent, QStringLiteral("siteControlRow_boost"));
+                        QString const beforeSub = boostRow ? boostRow->property("subtitle").toString() : QString();
+                        bMgr->setDomainEnabled(QStringLiteral("example.com"), false);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        QString const afterSub = boostRow ? boostRow->property("subtitle").toString() : QString();
+                        check(scPop->property("visible").toBool()
+                                && beforeSub == QStringLiteral("On \u00B7 example.com.css")
+                                && afterSub == QStringLiteral("Off \u00B7 example.com.css"),
+                            "RAV-40 AOT reactivity: BoostsManager.setDomainEnabled flips SiteControlPopover row subtitle live without reopening");
+                        QMetaObject::invokeMethod(scPop, "close");
+                        scAotWin->close();
+                        QCoreApplication::processEvents();
+                    } else {
+                        check(false, "RAV-40 AOT reactivity: SiteControlPopover instantiated cleanly");
+                    }
+                    bMgr->setDomainEnabled(QStringLiteral("example.com"), true);
+                    bMgr->clearTestingOverrides();
+                }
+
+                // 5. FadeText backward compatibility: single-text implicitWidth unchanged when secondaryText is empty
+                {
+                    QQmlComponent ftComp(&engine);
+                    ftComp.setData(
+                        "import QtQuick\n"
+                        "import Ravel.Shell\n"
+                        "Item {\n"
+                        "    width: 240; height: 40\n"
+                        "    FadeText { id: ftSingle; objectName: 'ftSingle'; text: 'Ravel Browser'; width: 200; height: 24 }\n"
+                        "    FadeText { id: ftTwo; objectName: 'ftTwo'; text: 'Ravel Browser'; secondaryText: '/docs'; width: 200; height: 24 }\n"
+                        "    Text {\n"
+                        "        id: refTxt; objectName: 'refTxt'; text: 'Ravel Browser'\n"
+                        "        font.family: Theme.fontFamily; font.pixelSize: Theme.fontBody; font.weight: Theme.fontWeightMedium\n"
+                        "        font.hintingPreference: Font.PreferNoHinting\n"
+                        "    }\n"
+                        "}\n",
+                        QUrl(QStringLiteral("qrc:/test_rav40_fadetext_compat.qml")));
+                    QScopedPointer<QObject> ftObj(ftComp.create());
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    auto* ftRoot = qobject_cast<QQuickItem*>(ftObj.data());
+                    auto* ftSingle = findVis40(ftRoot, QStringLiteral("ftSingle"));
+                    auto* ftTwo = findVis40(ftRoot, QStringLiteral("ftTwo"));
+                    auto* refTxt = findVis40(ftRoot, QStringLiteral("refTxt"));
+                    check(ftSingle && ftTwo && refTxt
+                            && qAbs(ftSingle->implicitWidth() - refTxt->implicitWidth()) < 0.5
+                            && ftTwo->implicitWidth() > ftSingle->implicitWidth() + 10.0,
+                        "RAV-40 FadeText back-compat: single-text implicitWidth matches plain Text and two-tone extends cleanly");
+                }
+
+                ravelCfg->setMotionMode(prevMotion40);
+                check(warnings.size() == warningsBeforeRav40,
+                    "RAV-40: PopoutGeometry, UrlPill, SiteControlPopover, and FadeText tests emit 0 QML warnings");
             }
 
             // RAV-35: Daily-Driver Browser Essentials QML presentation & overlayCovered checks
