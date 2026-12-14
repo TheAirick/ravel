@@ -5893,6 +5893,12 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         check(!uw->isWatching() && !uw->updateAvailable() && updateCard && !updateCard->isVisible(),
                             "RAV-36 UpdateWatcher: resetForTesting restores clean disabled state");
+
+                        // RAV-13a: Immutable /nix/store paths must be ignored cleanly without watching or false prompts.
+                        uw->startWatching(QStringLiteral("/nix/store/00000000000000000000000000000000-ravel-shell-0.1.0/bin/.ravel-shell-wrapped"), /*debounceMs=*/30);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(!uw->isWatching() && !uw->updateAvailable() && uw->watchedPath().isEmpty(),
+                            "RAV-13a UpdateWatcher: skips immutable /nix/store binary cleanly without false update prompts");
                     }
 
                     // RAV-24: Tiling desktop HTML5 & browser fullscreen exit must NEVER restore Window.Maximized

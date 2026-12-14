@@ -10,6 +10,12 @@ set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+include(GNUInstallDirs)
+
+option(RAVEL_BUILD_TESTS
+    "Build Ravel shell unit test executables"
+    ON)
+
 option(RAVEL_EMBED_DEV_QT_PATHS
     "Embed build-time Qt plugin and QML import fallback paths when runtime env vars are unset (for direct runs outside nix develop)"
     ON)
@@ -608,6 +614,14 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
 endif()
 
+set_property(TARGET ravel-shell APPEND PROPERTY INSTALL_RPATH "${RAVEL_LADYBIRD_LIB_DIR}")
+set_property(TARGET ravel-shell PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
+
+install(TARGETS ravel-shell
+    RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+)
+
+if(RAVEL_BUILD_TESTS)
 enable_testing()
 
 add_executable(ravel-url-tests
@@ -1828,3 +1842,4 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-boosts-vim-tests COMMAND ravel-boosts-vim-tests)
+endif()

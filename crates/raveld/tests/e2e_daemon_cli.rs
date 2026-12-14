@@ -209,7 +209,7 @@ fn timeout_kills_stuck_shell_process_group_cleanly() {
     fs::write(
         &mock_shell,
         format!(
-            "#!/usr/bin/env bash\nsleep 30 &\necho $! > \"{}\"\nwait\n",
+            "#!/bin/sh\nsleep 30 &\necho $! > \"{}\"\nwait\n",
             child_pid_file.display()
         ),
     )

@@ -14,6 +14,11 @@ namespace Ravel {
 
 namespace {
 
+bool is_immutable_store_path(QString const& filePath)
+{
+    return filePath.startsWith(QStringLiteral("/nix/store/"));
+}
+
 bool has_elf_magic(QString const& filePath)
 {
     QFile file(filePath);
@@ -94,7 +99,14 @@ void UpdateWatcher::startWatching(QString const& binaryPath, int debounceMs)
         return;
 
     QFileInfo const info(targetPath);
-    m_watchedPath = info.absoluteFilePath();
+    QString const absolutePath = info.absoluteFilePath();
+    if (is_immutable_store_path(absolutePath)) {
+        // Read-only /nix/store binaries never mutate in place; skip filesystem
+        // watches so packaged installs emit zero warnings and zero false prompts.
+        return;
+    }
+
+    m_watchedPath = absolutePath;
     m_watchedDir = info.absolutePath();
     m_baselineStamp = probeBinary(m_watchedPath);
     m_latestStamp = m_baselineStamp;

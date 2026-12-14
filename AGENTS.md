@@ -57,4 +57,14 @@ nix develop --command cargo run -p ravel-cli -- status
 
 # 5. Upstream Ladybird engine pin verification
 nix develop --command ./scripts/verify-ladybird-pin.sh
+
+# 6. Standalone NixOS flake package build & outside-devShell verification
+nix build .#ladybird-sdk --no-link
+nix build .#ravel -o /tmp/ravel-pkg-verify
+env -i HOME=/tmp/ravel-pkg-sandbox XDG_CONFIG_HOME=/tmp/ravel-pkg-sandbox/config \
+  XDG_DATA_HOME=/tmp/ravel-pkg-sandbox/data XDG_STATE_HOME=/tmp/ravel-pkg-sandbox/state \
+  XDG_RUNTIME_DIR=/tmp/ravel-pkg-sandbox/run PATH=/run/wrappers/bin:/run/current-system/sw/bin \
+  QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+  /tmp/ravel-pkg-verify/bin/ravel-shell --smoke-test
+rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
 ```

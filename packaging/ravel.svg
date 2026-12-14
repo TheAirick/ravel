@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="ravel-bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#191E2A"/>
+      <stop offset="100%" stop-color="#0D1017"/>
+    </linearGradient>
+    <linearGradient id="ravel-stem" x1="17" y1="14" x2="25" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F9FC"/>
+      <stop offset="100%" stop-color="#CFD8E8"/>
+    </linearGradient>
+    <linearGradient id="ravel-loop" x1="25" y1="14" x2="47" y2="33.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9BC0FF"/>
+      <stop offset="100%" stop-color="#4F7DF3"/>
+    </linearGradient>
+    <linearGradient id="ravel-leg" x1="29" y1="31" x2="47" y2="50" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#DCE8FF"/>
+      <stop offset="100%" stop-color="#6B96FA"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#ravel-bg)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.25" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1.5"/>
+  <path d="M28.5 30.5H36.6L47.35 47.55C48.05 48.66 47.25 50 45.94 50H39.55C38.68 50 37.86 49.55 37.39 48.82L28.5 34.8V30.5Z" fill="url(#ravel-leg)"/>
+  <path d="M28.5 30.5H36.6L38.3 33.5H28.5V30.5Z" fill="#0B1224" fill-opacity="0.32"/>
+  <path d="M25 14H36.8C43.1 14 47 17.75 47 23.75C47 29.75 43.1 33.5 36.8 33.5H25V26.5H36.2C38.65 26.5 40 25.4 40 23.75C40 22.1 38.65 21 36.2 21H25V14Z" fill="url(#ravel-loop)"/>
+  <path d="M25 14H27.5V21H25V14ZM25 26.5H27.5V33.5H25V26.5Z" fill="#0B1224" fill-opacity="0.22"/>
+  <path d="M17 16.5C17 15.12 18.12 14 19.5 14H25V50H19.5C18.12 50 17 48.88 17 47.5V16.5Z" fill="url(#ravel-stem)"/>
+</svg>

@@ -364,10 +364,184 @@ EOF
                   exit 1
                 fi
               '';
+
+          ravelVersion = "0.1.0";
+          qtPackages = [
+            pkgs.qt6.qtbase
+            pkgs.qt6.qtdeclarative
+            pkgs.qt6.qtwayland
+            pkgs.qt6.qtsvg
+          ];
+          qtQmlPath = pkgs.lib.makeSearchPath pkgs.qt6.qtbase.qtQmlPrefix qtPackages;
+          fontsConf = pkgs.makeFontsConf {
+            fontDirectories = [
+              pkgs.inter
+              pkgs.dejavu_fonts
+            ];
+          };
+
+          ravelShell = pkgs.stdenv.mkDerivation {
+            pname = "ravel-shell";
+            version = ravelVersion;
+
+            src = pkgs.lib.fileset.toSource {
+              root = ./shell;
+              fileset = ./shell;
+            };
+
+            nativeBuildInputs = [
+              pkgs.cmake
+              pkgs.ninja
+              pkgs.pkg-config
+              pkgs.wayland-scanner
+              pkgs.qt6.qtshadertools
+              pkgs.qt6.wrapQtAppsHook
+              pkgs.makeBinaryWrapper
+            ];
+
+            buildInputs = qtPackages ++ [
+              pkgs.wayland
+              pkgs.wayland-protocols
+              pkgs.libdrm
+              pkgs.libglvnd
+              pkgs.vulkan-headers
+              pkgs.vulkan-loader
+              pkgs.libxkbcommon
+              pkgs.angle
+              ladybirdEngine
+              ladybirdSdk
+            ];
+
+            cmakeFlags = [
+              (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_SDK_DIR" "${ladybirdSdk}")
+              (pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" false)
+              (pkgs.lib.cmakeBool "RAVEL_EMBED_DEV_QT_PATHS" false)
+            ];
+
+            preConfigure = ''
+              export PKG_CONFIG_PATH="${pkgs.angle}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+            '';
+
+            # wrapQtAppsHook compiles a real ELF binary wrapper via makeBinaryWrapper
+            # (root-owned 0555 in /nix/store) and never modifies user PATH so host
+            # wrappers such as /run/wrappers/bin/op remain first in PATH.
+            qtWrapperArgs = [
+              "--prefix"
+              "QML_IMPORT_PATH"
+              ":"
+              "${qtQmlPath}"
+              "--prefix"
+              "QML2_IMPORT_PATH"
+              ":"
+              "${qtQmlPath}"
+              "--set-default"
+              "FONTCONFIG_FILE"
+              "${fontsConf}"
+              "--set"
+              "LADYBIRD_PREFIX"
+              "${ladybirdEngine}"
+              "--set"
+              "LADYBIRD_LIBEXEC_DIR"
+              "${ladybirdEngine}/libexec"
+              "--suffix"
+              "XDG_DATA_DIRS"
+              ":"
+              "/run/opengl-driver/share"
+              "--set-default"
+              "LIBVA_DRIVERS_PATH"
+              "/run/opengl-driver/lib/dri"
+              "--suffix"
+              "__EGL_VENDOR_LIBRARY_DIRS"
+              ":"
+              "/run/opengl-driver/share/glvnd/egl_vendor.d"
+              "--suffix"
+              "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS"
+              ":"
+              "/run/opengl-driver/share/egl/egl_external_platform.d"
+            ];
+
+            meta = {
+              description = "Ravel — Composed for Linux (Qt Quick / QML Wayland shell)";
+              homepage = "https://ravelbrowser.com";
+              license = pkgs.lib.licenses.bsd2;
+              platforms = supportedSystems;
+              mainProgram = "ravel-shell";
+            };
+          };
+
+          ravelRust = pkgs.rustPlatform.buildRustPackage {
+            pname = "ravel-rust";
+            version = ravelVersion;
+
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./crates
+                ./tests
+              ];
+            };
+
+            cargoLock.lockFile = ./Cargo.lock;
+
+            meta = {
+              description = "Ravel CLI and opt-in local automation daemon";
+              homepage = "https://ravelbrowser.com";
+              license = pkgs.lib.licenses.bsd2;
+              platforms = supportedSystems;
+              mainProgram = "ravel";
+            };
+          };
+
+          ravelAssets = pkgs.runCommand "ravel-desktop-assets-${ravelVersion}" { } ''
+            install -Dm644 ${./packaging/ravel.desktop} "$out/share/applications/ravel.desktop"
+            install -Dm644 ${./packaging/ravel.svg} "$out/share/icons/hicolor/scalable/apps/ravel.svg"
+          '';
+
+          ravel = pkgs.symlinkJoin {
+            name = "ravel-${ravelVersion}";
+            paths = [
+              ravelShell
+              ravelRust
+              ravelAssets
+            ];
+            passthru = {
+              shell = ravelShell;
+              rust = ravelRust;
+              assets = ravelAssets;
+              engine = ladybirdEngine;
+              sdk = ladybirdSdk;
+            };
+            meta = {
+              description = "Ravel — Composed for Linux (standalone Linux browser on pinned upstream Ladybird)";
+              homepage = "https://ravelbrowser.com";
+              license = pkgs.lib.licenses.bsd2;
+              platforms = supportedSystems;
+              mainProgram = "ravel-shell";
+            };
+          };
         in
         {
           ladybird-engine = ladybirdEngine;
           ladybird-sdk = ladybirdSdk;
+          ravel-shell = ravelShell;
+          ravel-rust = ravelRust;
+          inherit ravel;
+          default = ravel;
+        }
+      );
+
+      apps = forAllSystems (
+        { system, ... }:
+        {
+          default = {
+            type = "app";
+            program = "${self.packages.${system}.ravel}/bin/ravel-shell";
+            meta = {
+              description = "Ravel — Composed for Linux";
+            };
+          };
         }
       );
 
