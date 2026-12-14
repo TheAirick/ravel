@@ -31,6 +31,7 @@ struct SidebarRow {
     QString lifecycleState { QStringLiteral("awake") };
     bool agentActive { false };
     bool agentPaused { false };
+    bool agentTakenOver { false };
     bool isAudible { false };
     bool isMuted { false };
     bool isInPip { false };
@@ -103,6 +104,7 @@ public:
         LifecycleStateRole,
         AgentActiveRole,
         AgentPausedRole,
+        AgentTakenOverRole,
     };
     Q_ENUM(Roles)
 

@@ -23,7 +23,8 @@ struct TabEntry;
 // Interactive live-shell Agent Bridge (RAV-11b).
 // Enforces global `automation.enabled == true`, per-Space trust (`read-only` vs `full-control`),
 // `allowed_domains` (HTTPS-only remote or loopback), per-tab user Pause / Take Over, CAPTCHA
-// detection, password value redaction, and TabLifecycleManager wake/sleep integration.
+// detection, sensitive input redaction, origin-isolated console logs, and TabLifecycleManager
+// wake/sleep integration.
 class AgentBridgeService final : public QObject, public AgentBridgeBackend {
     Q_OBJECT
 
@@ -45,6 +46,7 @@ public:
 
     void handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback) override;
     void cancelAll() override;
+    int pendingOpCount() const { return static_cast<int>(m_pendingOps.size()); }
 
     static bool isSupportedCommand(QString const& cmdType);
 
@@ -57,6 +59,7 @@ private:
         QString spaceId;
         QString spaceName;
         QString tabUrl;
+        QString expectedHost;
         QJsonObject errorJson;
     };
 
@@ -66,6 +69,12 @@ private:
     void markTabAgentDriven(int tabId);
     void clearTabAgentTimer(int tabId);
     void clearAllAgentTimers();
+    void syncConsoleCaptureForTab(int tabId);
+    void syncConsoleCaptureAllTabs();
+
+    PendingOp* findOpById(quint64 opId) const;
+    void finishOpById(quint64 opId, QJsonObject const& result);
+    void cancelOpsForTab(int tabId, QString const& reason, QString const& message, bool takenOver);
 
     void handleTabs(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSnapshot(QJsonObject const& cmdObj, CompletionCallback callback);
@@ -80,13 +89,12 @@ private:
     void handleSwitchSpace(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSleepTab(QJsonObject const& cmdObj, CompletionCallback callback);
 
-    void finishOp(PendingOp* op, QJsonObject const& result);
-
     QPointer<RavelConfig> m_config;
     QPointer<TabManager> m_tabManager;
     QPointer<TabLifecycleManager> m_lifecycleManager;
     QHash<int, QTimer*> m_agentIdleTimers;
     int m_agentIdleTimeoutMs { kDefaultAgentIdleMs };
+    quint64 m_nextOpId { 1 };
     std::vector<std::unique_ptr<PendingOp>> m_pendingOps;
 };
 

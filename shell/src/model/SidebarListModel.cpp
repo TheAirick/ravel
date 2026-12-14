@@ -97,6 +97,8 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.agentActive;
     case AgentPausedRole:
         return row.agentPaused;
+    case AgentTakenOverRole:
+        return row.agentTakenOver;
     default:
         return {};
     }
@@ -138,6 +140,7 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { LifecycleStateRole, QByteArrayLiteral("lifecycleState") },
         { AgentActiveRole, QByteArrayLiteral("agentActive") },
         { AgentPausedRole, QByteArrayLiteral("agentPaused") },
+        { AgentTakenOverRole, QByteArrayLiteral("agentTakenOver") },
     };
 }
 
@@ -336,6 +339,7 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.lifecycleState = lifecycleStateToString(tab.lifecycleState);
         row.agentActive = tab.agentActive;
         row.agentPaused = tab.agentPaused;
+        row.agentTakenOver = tab.agentTakenOver;
         row.isAudible = tab.isAudible;
         row.isMuted = tab.isMuted;
         row.isInPip = tab.isInPip;
@@ -761,6 +765,8 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(AgentActiveRole);
     if (a.agentPaused != b.agentPaused)
         roles.append(AgentPausedRole);
+    if (a.agentTakenOver != b.agentTakenOver)
+        roles.append(AgentTakenOverRole);
     return roles;
 }
 

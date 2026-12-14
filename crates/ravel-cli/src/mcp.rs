@@ -1,16 +1,69 @@
 use crate::{send_request_raw, unwrap_response, CliError};
 use ravel_ipc::{
-    read_bounded_line, resolve_automation_socket_path, resolve_socket_path, validate_auth_http_url,
-    validate_url, AgentResponse, AuthReadResponse, ClickRequest, Command, FillRequest, KeyRequest,
+    resolve_automation_socket_path, resolve_socket_path, validate_auth_http_url, validate_url,
+    AgentResponse, AuthReadResponse, ClickRequest, Command, FillRequest, KeyRequest,
     LiveTabsRequest, OpenVisibleRequest, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
     ResponsePayload, ScreenshotRequest, SleepTabRequest, SnapshotRequest, TypeRequest, WaitRequest,
     MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, ErrorKind, Write};
 use std::path::Path;
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+const MAX_JSONRPC_BATCH_ITEMS: usize = 64;
+
+enum RawLine {
+    Eof,
+    Line(Vec<u8>),
+    TooLarge,
+}
+
+fn read_bounded_raw_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Result<RawLine> {
+    let mut out = Vec::new();
+    let mut too_large = false;
+    let mut saw_any = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if !saw_any {
+                return Ok(RawLine::Eof);
+            }
+            return Ok(if too_large {
+                RawLine::TooLarge
+            } else {
+                RawLine::Line(out)
+            });
+        }
+        saw_any = true;
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if !too_large {
+                if out.len() + pos > max_bytes {
+                    too_large = true;
+                } else {
+                    out.extend_from_slice(&available[..pos]);
+                }
+            }
+            reader.consume(take);
+            return Ok(if too_large {
+                RawLine::TooLarge
+            } else {
+                RawLine::Line(out)
+            });
+        }
+        let len = available.len();
+        if !too_large {
+            if out.len() + len > max_bytes {
+                too_large = true;
+                out.clear();
+            } else {
+                out.extend_from_slice(available);
+            }
+        }
+        reader.consume(len);
+    }
+}
 
 /// Runs the opt-in stdio JSON-RPC 2.0 MCP server on stdin/stdout.
 pub fn run_mcp_stdio(config_path: &Path, socket_override: Option<&Path>) -> Result<(), CliError> {
@@ -29,7 +82,40 @@ pub fn serve_mcp<R: BufRead, W: Write>(
     socket_override: Option<&Path>,
 ) -> Result<(), CliError> {
     let mut next_ipc_id: u64 = 1;
-    while let Some(line) = read_bounded_line(reader, MAX_FRAME_BYTES)? {
+    loop {
+        let raw_bytes = match read_bounded_raw_line(reader, MAX_FRAME_BYTES)
+            .map_err(ravel_ipc::FrameError::Io)?
+        {
+            RawLine::Eof => break,
+            RawLine::TooLarge => {
+                write_jsonrpc_value(
+                    writer,
+                    &jsonrpc_error_frame(
+                        Value::Null,
+                        -32700,
+                        "parse error: frame exceeds maximum size",
+                    ),
+                )?;
+                continue;
+            }
+            RawLine::Line(bytes) => bytes,
+        };
+
+        let line = match std::str::from_utf8(&raw_bytes) {
+            Ok(s) => s,
+            Err(err) => {
+                write_jsonrpc_value(
+                    writer,
+                    &jsonrpc_error_frame(
+                        Value::Null,
+                        -32700,
+                        &format!("parse error: invalid UTF-8 ({err})"),
+                    ),
+                )?;
+                continue;
+            }
+        };
+
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -37,74 +123,61 @@ pub fn serve_mcp<R: BufRead, W: Write>(
         let parsed: Value = match serde_json::from_str(trimmed) {
             Ok(v) => v,
             Err(err) => {
-                write_jsonrpc_error(writer, Value::Null, -32700, &format!("parse error: {err}"))?;
+                write_jsonrpc_value(
+                    writer,
+                    &jsonrpc_error_frame(Value::Null, -32700, &format!("parse error: {err}")),
+                )?;
                 continue;
             }
         };
 
-        let id = parsed.get("id").cloned();
-        let Some(method) = parsed.get("method").and_then(Value::as_str) else {
-            if let Some(req_id) = id {
-                write_jsonrpc_error(writer, req_id, -32600, "missing JSON-RPC method")?;
+        match parsed {
+            Value::Object(_) => {
+                if let Some(resp) =
+                    handle_jsonrpc_object(&parsed, &mut next_ipc_id, config_path, socket_override)
+                {
+                    write_jsonrpc_value(writer, &resp)?;
+                }
             }
-            continue;
-        };
-
-        // JSON-RPC notifications (no `id`) must not produce a response frame.
-        let Some(req_id) = id else {
-            continue;
-        };
-
-        let params = parsed.get("params").cloned().unwrap_or_else(|| json!({}));
-        match method {
-            "initialize" => {
-                write_jsonrpc_result(
+            Value::Array(items) => {
+                if items.is_empty() {
+                    write_jsonrpc_value(
+                        writer,
+                        &jsonrpc_error_frame(Value::Null, -32600, "invalid request: empty batch"),
+                    )?;
+                    continue;
+                }
+                if items.len() > MAX_JSONRPC_BATCH_ITEMS {
+                    write_jsonrpc_value(
+                        writer,
+                        &jsonrpc_error_frame(
+                            Value::Null,
+                            -32600,
+                            "invalid request: batch exceeds maximum size",
+                        ),
+                    )?;
+                    continue;
+                }
+                let mut responses = Vec::with_capacity(items.len());
+                for item in &items {
+                    if let Some(resp) =
+                        handle_jsonrpc_object(item, &mut next_ipc_id, config_path, socket_override)
+                    {
+                        responses.push(resp);
+                    }
+                }
+                if !responses.is_empty() {
+                    write_jsonrpc_value(writer, &Value::Array(responses))?;
+                }
+            }
+            _ => {
+                write_jsonrpc_value(
                     writer,
-                    req_id,
-                    json!({
-                        "protocolVersion": MCP_PROTOCOL_VERSION,
-                        "capabilities": {
-                            "tools": {}
-                        },
-                        "serverInfo": {
-                            "name": "ravel",
-                            "version": env!("CARGO_PKG_VERSION")
-                        }
-                    }),
-                )?;
-            }
-            "ping" => {
-                write_jsonrpc_result(writer, req_id, json!({}))?;
-            }
-            "tools/list" => {
-                write_jsonrpc_result(writer, req_id, json!({ "tools": mcp_tool_definitions() }))?;
-            }
-            "tools/call" => {
-                let tool_name = params
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .trim();
-                let arguments = params
-                    .get("arguments")
-                    .cloned()
-                    .unwrap_or_else(|| json!({}));
-                let call_result = execute_mcp_tool(
-                    next_ipc_id,
-                    tool_name,
-                    &arguments,
-                    config_path,
-                    socket_override,
-                );
-                next_ipc_id = next_ipc_id.saturating_add(1);
-                write_jsonrpc_result(writer, req_id, call_result)?;
-            }
-            other => {
-                write_jsonrpc_error(
-                    writer,
-                    req_id,
-                    -32601,
-                    &format!("method not found: {other}"),
+                    &jsonrpc_error_frame(
+                        Value::Null,
+                        -32600,
+                        "invalid request: expected JSON-RPC object or batch array",
+                    ),
                 )?;
             }
         }
@@ -112,40 +185,95 @@ pub fn serve_mcp<R: BufRead, W: Write>(
     Ok(())
 }
 
-fn write_jsonrpc_result<W: Write>(
-    writer: &mut W,
-    id: Value,
-    result: Value,
-) -> Result<(), CliError> {
-    let frame = json!({
+fn handle_jsonrpc_object(
+    parsed: &Value,
+    next_ipc_id: &mut u64,
+    config_path: &Path,
+    socket_override: Option<&Path>,
+) -> Option<Value> {
+    if !parsed.is_object() {
+        return Some(jsonrpc_error_frame(
+            Value::Null,
+            -32600,
+            "invalid request: batch element must be a JSON object",
+        ));
+    }
+
+    let id = parsed.get("id").cloned();
+    let Some(method) = parsed.get("method").and_then(Value::as_str) else {
+        return Some(jsonrpc_error_frame(
+            id.unwrap_or(Value::Null),
+            -32600,
+            "missing JSON-RPC method",
+        ));
+    };
+
+    // JSON-RPC notifications (no `id`) must not produce a response frame.
+    let req_id = id?;
+
+    let params = parsed.get("params").cloned().unwrap_or_else(|| json!({}));
+    let frame = match method {
+        "initialize" => jsonrpc_result_frame(
+            req_id,
+            json!({
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {
+                    "tools": {}
+                },
+                "serverInfo": {
+                    "name": "ravel",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }),
+        ),
+        "ping" => jsonrpc_result_frame(req_id, json!({})),
+        "tools/list" => jsonrpc_result_frame(req_id, json!({ "tools": mcp_tool_definitions() })),
+        "tools/call" => {
+            let tool_name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let arguments = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let call_result = execute_mcp_tool(
+                *next_ipc_id,
+                tool_name,
+                &arguments,
+                config_path,
+                socket_override,
+            );
+            *next_ipc_id = next_ipc_id.saturating_add(1);
+            jsonrpc_result_frame(req_id, call_result)
+        }
+        other => jsonrpc_error_frame(req_id, -32601, &format!("method not found: {other}")),
+    };
+    Some(frame)
+}
+
+fn jsonrpc_result_frame(id: Value, result: Value) -> Value {
+    json!({
         "jsonrpc": "2.0",
         "id": id,
         "result": result,
-    });
-    let bytes = serde_json::to_vec(&frame)?;
-    writer
-        .write_all(&bytes)
-        .map_err(ravel_ipc::FrameError::Io)?;
-    writer.write_all(b"\n").map_err(ravel_ipc::FrameError::Io)?;
-    writer.flush().map_err(ravel_ipc::FrameError::Io)?;
-    Ok(())
+    })
 }
 
-fn write_jsonrpc_error<W: Write>(
-    writer: &mut W,
-    id: Value,
-    code: i64,
-    message: &str,
-) -> Result<(), CliError> {
-    let frame = json!({
+fn jsonrpc_error_frame(id: Value, code: i64, message: &str) -> Value {
+    json!({
         "jsonrpc": "2.0",
         "id": id,
         "error": {
             "code": code,
             "message": message,
         }
-    });
-    let bytes = serde_json::to_vec(&frame)?;
+    })
+}
+
+fn write_jsonrpc_value<W: Write>(writer: &mut W, frame: &Value) -> Result<(), CliError> {
+    let bytes = serde_json::to_vec(frame)?;
     writer
         .write_all(&bytes)
         .map_err(ravel_ipc::FrameError::Io)?;
@@ -164,6 +292,19 @@ fn tool_text_result(payload: &Value, is_error: bool) -> Value {
             }
         ],
         "isError": is_error
+    })
+}
+
+fn tool_image_result(png_base64: &str) -> Value {
+    json!({
+        "content": [
+            {
+                "type": "image",
+                "data": png_base64,
+                "mimeType": "image/png"
+            }
+        ],
+        "isError": false
     })
 }
 
@@ -224,6 +365,17 @@ fn execute_mcp_tool(
     match response {
         Ok(resp_env) => match unwrap_response(resp_env) {
             Ok(payload) => {
+                if tool_name == "ravel_screenshot" {
+                    if let ResponsePayload::Agent(ref ar) = payload {
+                        if ar.ok {
+                            if let Some(ref b64) = ar.png_base64 {
+                                if !b64.is_empty() {
+                                    return tool_image_result(b64);
+                                }
+                            }
+                        }
+                    }
+                }
                 let (val, ok) = match payload {
                     ResponsePayload::Agent(ar) => {
                         let ok = ar.ok;
@@ -275,13 +427,31 @@ fn dispatch_mcp_envelope(
     if let Some(custom) = socket_override {
         return send_request_raw(custom, envelope);
     }
-    if let Ok(daemon_sock) = resolve_socket_path() {
-        if let Ok(resp) = send_request_raw(&daemon_sock, envelope) {
-            return Ok(resp);
+    let daemon_sock = resolve_socket_path().ok();
+    let auto_sock = resolve_automation_socket_path()?;
+    dispatch_mcp_envelope_with_paths(envelope, daemon_sock.as_deref(), &auto_sock)
+}
+
+fn dispatch_mcp_envelope_with_paths(
+    envelope: &RequestEnvelope,
+    daemon_sock: Option<&Path>,
+    auto_sock: &Path,
+) -> Result<ravel_ipc::ResponseEnvelope, CliError> {
+    if let Some(daemon_path) = daemon_sock {
+        match send_request_raw(daemon_path, envelope) {
+            Ok(resp) => return Ok(resp),
+            // Only fall back to automation.sock when raveld is not running/listening.
+            // Never fall back on read timeout, EOF, or protocol errors so mutating commands
+            // (click/fill/type/key) can never be executed twice.
+            Err(CliError::SocketConnect { ref source, .. })
+                if matches!(
+                    source.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) => {}
+            Err(err) => return Err(err),
         }
     }
-    let auto_sock = resolve_automation_socket_path()?;
-    send_request_raw(&auto_sock, envelope)
+    send_request_raw(auto_sock, envelope)
 }
 
 fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<AgentResponse>> {
@@ -297,7 +467,7 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                             "domain_not_allowed",
                             msg,
                             space.clone(),
-                            Some(u),
+                            None,
                         ))
                     })?;
                     Some(norm)
@@ -307,7 +477,7 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                             "invalid_url",
                             e.to_string(),
                             space.clone(),
-                            Some(u),
+                            None,
                         ))
                     })?;
                     Some(norm)
@@ -432,7 +602,7 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                     "domain_not_allowed",
                     msg,
                     space.clone(),
-                    Some(raw_url),
+                    None,
                 ))
             })?;
             Ok(Command::OpenVisible(OpenVisibleRequest {
@@ -473,6 +643,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ravel_read",
             "description": "Read clean structured Markdown from a signed-in Space URL (strictly gated by Space trust and allowed_domains).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -489,6 +665,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ravel_tabs",
             "description": "List open tabs in automation-enabled Spaces (never exposes internal ravel:// settings or passwords).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -498,7 +680,13 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_snapshot",
-            "description": "Capture a structured interactive DOM snapshot with deterministic @eN refs (password values are always redacted).",
+            "description": "Capture a structured interactive DOM snapshot with deterministic @eN refs (sensitive values are always redacted).",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -512,6 +700,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ravel_click",
             "description": "Click an element by @eN ref or CSS selector in a full-control Space tab.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -525,6 +719,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ravel_fill",
             "description": "Fill an input field by @eN ref or CSS selector using React/SPA-safe native setters in a full-control Space tab.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -540,6 +740,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ravel_type",
             "description": "Type text into the currently focused editable element in a full-control Space tab.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -553,6 +759,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ravel_key",
             "description": "Send an allow-listed key press (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space) in a full-control Space tab.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -565,7 +777,13 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_screenshot",
-            "description": "Capture a base64 PNG screenshot of an allowlisted tab.",
+            "description": "Capture a PNG screenshot of an allowlisted tab as native MCP image content.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -577,6 +795,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ravel_wait",
             "description": "Wait (bounded <= 15000ms) for a CSS selector, text, or delay in a full-control Space tab.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -592,6 +816,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ravel_open_visible",
             "description": "Open a visible tab in an allowlisted Space so the user can interact or sign in.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -604,6 +834,12 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         json!({
             "name": "ravel_sleep_tab",
             "description": "Freeze or unload a full-control Space tab back to 0% CPU / ~0 MB RAM after automation.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -619,11 +855,14 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ravel_ipc::{write_ndjson_frame, ResponseEnvelope};
+    use ravel_ipc::{read_bounded_line, write_ndjson_frame, ResponseEnvelope};
     use std::fs;
     use std::io::{BufReader, BufWriter, Cursor};
     use std::os::unix::net::UnixListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
     use std::thread;
+    use std::time::Duration;
 
     #[test]
     fn mcp_initialize_ping_and_tools_list_exposes_all_safe_tools() {
@@ -760,5 +999,216 @@ mod tests {
         let inner: Value = serde_json::from_str(txt).expect("inner");
         assert_eq!(inner["ok"], true);
         assert_eq!(inner["tabs"][0]["tab_id"], 7);
+    }
+
+    #[test]
+    fn mcp_tools_list_includes_annotations_on_every_tool() {
+        let tools = mcp_tool_definitions();
+        assert_eq!(tools.len(), 11);
+        for tool in &tools {
+            let name = tool["name"].as_str().expect("name");
+            let ann = tool
+                .get("annotations")
+                .and_then(Value::as_object)
+                .unwrap_or_else(|| panic!("missing annotations on {name}"));
+            for key in [
+                "readOnlyHint",
+                "destructiveHint",
+                "idempotentHint",
+                "openWorldHint",
+            ] {
+                assert!(
+                    ann.get(key).and_then(Value::as_bool).is_some(),
+                    "tool {name} missing boolean annotation {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_screenshot_returns_native_image_content() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "[automation]\nenabled = true\n").expect("write cfg");
+
+        let sock_path = dir.path().join("mock_shot.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind mock sock");
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let write_stream = stream.try_clone().expect("clone");
+            let mut r = BufReader::new(stream);
+            let mut w = BufWriter::new(write_stream);
+            let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+                .expect("read")
+                .expect("line");
+            let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+            assert!(matches!(req.command, Command::Screenshot(_)));
+            let payload = ResponsePayload::Agent(Box::new(AgentResponse {
+                ok: true,
+                status: "ok".to_owned(),
+                png_base64: Some("iVBORw0KGgoAAAANSUhEUg==".to_owned()),
+                ..AgentResponse::default()
+            }));
+            let resp = ResponseEnvelope::ok(req.id, payload);
+            write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+        });
+
+        let input = r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"ravel_screenshot","arguments":{"space":"Automation"}}}"#;
+        let mut reader = Cursor::new(format!("{input}\n").into_bytes());
+        let mut output = Vec::new();
+        serve_mcp(&mut reader, &mut output, &cfg_path, Some(&sock_path)).expect("serve_mcp");
+        server_thread.join().expect("join");
+
+        let line: Value =
+            serde_json::from_str(String::from_utf8(output).expect("utf8").trim()).expect("json");
+        assert_eq!(line["id"], 42);
+        assert_eq!(line["result"]["isError"], false);
+        assert_eq!(line["result"]["content"][0]["type"], "image");
+        assert_eq!(line["result"]["content"][0]["mimeType"], "image/png");
+        assert_eq!(
+            line["result"]["content"][0]["data"],
+            "iVBORw0KGgoAAAANSUhEUg=="
+        );
+    }
+
+    #[test]
+    fn mcp_invalid_utf8_returns_parse_error_and_stays_alive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+
+        let mut input = Vec::new();
+        input.extend_from_slice(&[0xff, 0xfe, 0x80, b'\n']);
+        input.extend_from_slice(br#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#);
+        input.push(b'\n');
+
+        let mut reader = Cursor::new(input);
+        let mut output = Vec::new();
+        serve_mcp(&mut reader, &mut output, &cfg_path, None).expect("serve_mcp must stay alive");
+
+        let lines: Vec<Value> = String::from_utf8(output)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["error"]["code"], -32700);
+        assert_eq!(lines[1]["id"], 7);
+        assert_eq!(lines[1]["result"], json!({}));
+    }
+
+    #[test]
+    fn mcp_jsonrpc_batch_array_is_handled_cleanly() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+
+        let input = concat!(
+            "[]\n",
+            r#"[{"jsonrpc":"2.0","id":1,"method":"ping"},{"jsonrpc":"2.0","method":"notifications/initialized"},{"jsonrpc":"2.0","id":2,"method":"ping"}]"#,
+            "\n",
+        );
+        let mut reader = Cursor::new(input.as_bytes());
+        let mut output = Vec::new();
+        serve_mcp(&mut reader, &mut output, &cfg_path, None).expect("serve_mcp");
+
+        let lines: Vec<Value> = String::from_utf8(output)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["error"]["code"], -32600);
+        let batch_resp = lines[1].as_array().expect("batch response array");
+        assert_eq!(batch_resp.len(), 2);
+        assert_eq!(batch_resp[0]["id"], 1);
+        assert_eq!(batch_resp[1]["id"], 2);
+    }
+
+    #[test]
+    fn mcp_dispatch_does_not_fallback_after_daemon_accepts_and_drops() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let daemon_sock = dir.path().join("daemon.sock");
+        let auto_sock = dir.path().join("auto.sock");
+
+        // Daemon socket accepts and immediately closes without replying (simulating mid-flight failure).
+        let daemon_listener = UnixListener::bind(&daemon_sock).expect("bind daemon");
+        let daemon_thread = thread::spawn(move || {
+            let (stream, _) = daemon_listener.accept().expect("accept daemon");
+            let mut r = BufReader::new(stream);
+            let _ = read_bounded_line(&mut r, MAX_FRAME_BYTES);
+            // Drop without writing response -> triggers CliError::EmptyResponse
+        });
+
+        // Canary automation.sock must receive ZERO connections when daemon already accepted.
+        let auto_listener = UnixListener::bind(&auto_sock).expect("bind auto");
+        auto_listener
+            .set_nonblocking(true)
+            .expect("set_nonblocking");
+        let canary_hits = Arc::new(AtomicUsize::new(0));
+        let canary_hits_bg = Arc::clone(&canary_hits);
+        let canary_thread = thread::spawn(move || {
+            for _ in 0..20 {
+                if auto_listener.accept().is_ok() {
+                    canary_hits_bg.fetch_add(1, Ordering::SeqCst);
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        let env = RequestEnvelope::new(
+            1,
+            Command::Click(ClickRequest {
+                tab_id: Some("1".to_owned()),
+                space: None,
+                ref_id: Some("@e1".to_owned()),
+                selector: None,
+            }),
+        );
+        let res = dispatch_mcp_envelope_with_paths(&env, Some(&daemon_sock), &auto_sock);
+        assert!(
+            matches!(res, Err(CliError::EmptyResponse)),
+            "expected EmptyResponse without fallback, got: {res:?}"
+        );
+
+        daemon_thread.join().expect("daemon join");
+        canary_thread.join().expect("canary join");
+        assert_eq!(
+            canary_hits.load(Ordering::SeqCst),
+            0,
+            "mutating command must NEVER fall back to automation.sock after daemon accepted it"
+        );
+    }
+
+    #[test]
+    fn mcp_dispatch_falls_back_to_automation_sock_when_daemon_absent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing_daemon = dir.path().join("missing_daemon.sock");
+        let auto_sock = dir.path().join("auto.sock");
+
+        let listener = UnixListener::bind(&auto_sock).expect("bind auto");
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept auto");
+            let write_stream = stream.try_clone().expect("clone");
+            let mut r = BufReader::new(stream);
+            let mut w = BufWriter::new(write_stream);
+            let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+                .expect("read")
+                .expect("line");
+            let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+            let resp = ResponseEnvelope::ok(
+                req.id,
+                ResponsePayload::Agent(Box::new(AgentResponse {
+                    ok: true,
+                    status: "ok".to_owned(),
+                    ..AgentResponse::default()
+                })),
+            );
+            write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+        });
+
+        let env = RequestEnvelope::new(2, Command::Tabs(LiveTabsRequest { space: None }));
+        let resp = dispatch_mcp_envelope_with_paths(&env, Some(&missing_daemon), &auto_sock)
+            .expect("should fall back when daemon socket is NotFound");
+        server_thread.join().expect("join");
+        assert!(matches!(resp.result, ravel_ipc::ResponseResult::Ok { .. }));
     }
 }

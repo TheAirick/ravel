@@ -2209,9 +2209,10 @@ void TabManager::takeOverAgentTab(int tabId)
 void TabManager::clearAgentTakeOver(int tabId)
 {
     int const row = findIndexById(tabId);
-    if (row < 0)
+    if (row < 0 || !m_tabs[row].agentTakenOver)
         return;
     m_tabs[row].agentTakenOver = false;
+    emit structureChanged();
 }
 
 void TabManager::clearAllAgentStates()

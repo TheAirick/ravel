@@ -571,6 +571,7 @@ Item {
         var isMuted = false
         var isLoadedRow = true
         var isActiveRow = false
+        var isAgentTakenOverRow = false
         var rowLifecycleState = "awake"
         var isStackedRow = Boolean(isStack)
         var currentGroupId = ""
@@ -581,6 +582,7 @@ Item {
             isMuted = Boolean(listModel.data(modelIdx, SidebarListModel.IsMutedRole))
             isLoadedRow = Boolean(listModel.data(modelIdx, SidebarListModel.IsLoadedRole))
             isActiveRow = Boolean(listModel.data(modelIdx, SidebarListModel.IsActiveRole))
+            isAgentTakenOverRow = Boolean(listModel.data(modelIdx, SidebarListModel.AgentTakenOverRole))
             rowLifecycleState = String(listModel.data(modelIdx, SidebarListModel.LifecycleStateRole) || "awake")
             isStackedRow = isStackedRow || Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
             currentGroupId = String(listModel.data(modelIdx, SidebarListModel.GroupIdRole) || "")
@@ -651,6 +653,8 @@ Item {
             else if (TabLifecycleManager.canFreezeTab(tabId))
                 items.push({ id: "freeze", label: qsTr("Pause Tab") })
         }
+        if (RavelConfig.automationEnabled && !isStackedRow && !isInternalRow && isAgentTakenOverRow)
+            items.push({ id: "allow-agent-again", label: qsTr("Allow assistant on this tab again") })
         if (!isStackedRow && isLoadedRow && !isInternalRow)
             items.push({ id: "unload", label: qsTr("Unload tab") })
         items.push({ id: "close", label: qsTr("Close tab"), destructive: true })
@@ -1390,6 +1394,8 @@ Item {
                 TabLifecycleManager.freezeTabNow(targetTabId)
             } else if (actionId === "thaw") {
                 TabLifecycleManager.thawTabNow(targetTabId)
+            } else if (actionId === "allow-agent-again") {
+                sidebarList.tabManager.clearAgentTakeOver(targetTabId)
             } else if (actionId === "unload") {
                 sidebarList.tabManager.unloadTab(targetTabId)
             } else if (actionId === "close") {

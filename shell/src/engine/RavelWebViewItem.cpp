@@ -885,6 +885,8 @@ void RavelWebViewItem::unloadPageView()
         cancelPendingPasteConfirmation(false);
         m_consoleCaptureActive = false;
         m_consoleEntries.clear();
+        m_lastConsoleOrigin.clear();
+        ++m_navigationGeneration;
         if (m_htmlFullscreen) {
             m_htmlFullscreen = false;
             if (m_pageView->has_traversable()) {
@@ -1054,6 +1056,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
         auto timedOut = std::move(m_jsEvalQueue.front());
         m_jsEvalQueue.pop_front();
         m_jsEvalInFlight = false;
+        m_jsEvalInFlightId = 0;
         if (timedOut.callback)
             timedOut.callback(QString());
         dispatchNextJsEvaluation();
@@ -1184,6 +1187,8 @@ void RavelWebViewItem::shutdown()
         cancelPendingPasteConfirmation(false);
         m_consoleCaptureActive = false;
         m_consoleEntries.clear();
+        m_lastConsoleOrigin.clear();
+        ++m_navigationGeneration;
         if (m_htmlFullscreen) {
             m_htmlFullscreen = false;
             if (m_pageView->has_traversable()) {
@@ -1757,6 +1762,13 @@ void RavelWebViewItem::ensurePageView()
         }
         m_showingStartPage = false;
         if (m_url != serialized) {
+            QString const prevOrigin = normalizedOriginKey(m_url);
+            QString const nextOrigin = normalizedOriginKey(serialized);
+            if (prevOrigin != nextOrigin) {
+                m_consoleEntries.clear();
+                m_lastConsoleOrigin = nextOrigin;
+            }
+            ++m_navigationGeneration;
             m_url = serialized;
             emit urlChanged();
         }
@@ -1773,6 +1785,8 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_load_start = [this]() {
         m_autofillFocusProbeTimer.stop();
         cancelPendingJsEvaluations();
+        m_consoleEntries.clear();
+        ++m_navigationGeneration;
         resetHiddenCursor();
         resetFindState();
         setLoadProgress(0.0);
@@ -1793,6 +1807,13 @@ void RavelWebViewItem::ensurePageView()
             || serialized == QStringLiteral("about:srcdoc")
             || serialized.startsWith(QStringLiteral("data:"));
         if (!(m_showingStartPage && isStartPageInternal) && m_url != serialized) {
+            QString const prevOrigin = normalizedOriginKey(m_url);
+            QString const nextOrigin = normalizedOriginKey(serialized);
+            if (prevOrigin != nextOrigin) {
+                m_consoleEntries.clear();
+                m_lastConsoleOrigin = nextOrigin;
+            }
+            ++m_navigationGeneration;
             m_showingStartPage = false;
             m_url = serialized;
             emit urlChanged();
@@ -1890,24 +1911,54 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->on_received_js_console_result = [safeThis](WebView::DebuggerValue value) {
         if (!safeThis || !safeThis->m_jsEvalInFlight || safeThis->m_jsEvalQueue.empty())
             return;
+        if (value.type != WebView::DebuggerValueType::String)
+            return;
+        QString const rawText = qstring_from_ak_string(value.text.to_utf8());
+        static QString const kPrefix = QStringLiteral("\x1eRAVEL_EVAL:");
+        if (!rawText.startsWith(kPrefix))
+            return;
+        qsizetype const sep = rawText.indexOf(QLatin1Char(':'), kPrefix.size());
+        if (sep <= kPrefix.size())
+            return;
+        bool okId = false;
+        quint64 const replyId = rawText.mid(kPrefix.size(), sep - kPrefix.size()).toULongLong(&okId);
+        // S4: Strictly match replyId against the active in-flight eval; late results from
+        // timed-out or cancelled evals are discarded and NEVER misattributed to the next callback!
+        if (!okId || replyId == 0 || replyId != safeThis->m_jsEvalInFlightId)
+            return;
+        QString const payload = rawText.mid(sep + 1);
         safeThis->m_jsEvalTimeoutTimer.stop();
         auto current = std::move(safeThis->m_jsEvalQueue.front());
         safeThis->m_jsEvalQueue.pop_front();
         safeThis->m_jsEvalInFlight = false;
-        if (current.generation == safeThis->m_jsEvalGeneration && current.callback) {
-            if (value.type == WebView::DebuggerValueType::String)
-                current.callback(qstring_from_ak_string(value.text.to_utf8()));
-            else
-                current.callback(QString());
-        }
+        safeThis->m_jsEvalInFlightId = 0;
+        if (current.generation == safeThis->m_jsEvalGeneration && current.callback)
+            current.callback(payload);
         if (safeThis)
             safeThis->dispatchNextJsEvaluation();
     };
 
     m_pageView->on_console_message = [safeThis](WebView::ConsoleOutput output) {
-        if (!safeThis)
+        if (!safeThis || !safeThis->m_consoleCaptureAllowed)
             return;
+        auto* cfg = RavelConfig::instance();
+        if (!cfg || !cfg->automationEnabled()) {
+            safeThis->m_consoleEntries.clear();
+            return;
+        }
+        if (safeThis->m_url.isEmpty())
+            return;
+        if (safeThis->m_consoleOriginValidator && !safeThis->m_consoleOriginValidator(safeThis->m_url))
+            return;
+        QString const curOrigin = normalizedOriginKey(safeThis->m_url);
+        if (curOrigin.isEmpty())
+            return;
+        if (safeThis->m_lastConsoleOrigin != curOrigin) {
+            safeThis->m_consoleEntries.clear();
+            safeThis->m_lastConsoleOrigin = curOrigin;
+        }
         ConsoleEntry entry;
+        entry.origin = curOrigin;
         entry.timestampMs = static_cast<qint64>(output.timestamp.milliseconds_since_epoch());
         output.output.visit(
             [&entry](WebView::ConsoleLog const& log) {
@@ -1957,12 +2008,15 @@ void RavelWebViewItem::ensurePageView()
             safeThis->m_consoleEntries.pop_front();
         safeThis->m_consoleEntries.push_back(std::move(entry));
     };
-    if (auto* cfg = RavelConfig::instance(); cfg && cfg->automationEnabled())
+    if (m_consoleCaptureAllowed)
         enableConsoleCapture();
 
     m_pageView->on_web_content_process_change_for_cross_site_navigation = [safeThis]() {
         if (!safeThis)
             return;
+        safeThis->m_consoleEntries.clear();
+        safeThis->m_lastConsoleOrigin.clear();
+        ++safeThis->m_navigationGeneration;
         safeThis->updateWebContentPid();
         if (safeThis->m_pageView) {
             bool const visibleNow = safeThis->isVisible() || safeThis->m_pipHosted;
@@ -3333,8 +3387,18 @@ void RavelWebViewItem::dispatchNextJsEvaluation()
         cancelPendingJsEvaluations();
         return;
     }
-    auto const& next = m_jsEvalQueue.front();
-    auto const utf8 = ak_byte_string_from_qstring(next.script);
+    auto& next = m_jsEvalQueue.front();
+    quint64 const reqId = m_nextJsEvalId++;
+    next.requestId = reqId;
+    QString trimmed = next.script.trimmed();
+    while (trimmed.endsWith(QLatin1Char(';')))
+        trimmed.chop(1);
+    QString const wrapped = QStringLiteral(
+        "(() => { try { const __rv = (%1); return \"\\u001eRAVEL_EVAL:%2:\" + (typeof __rv === \"string\" ? __rv : \"\"); } "
+        "catch (_) { return \"\\u001eRAVEL_EVAL:%2:\"; } })()")
+                                .arg(trimmed)
+                                .arg(reqId);
+    auto const utf8 = ak_byte_string_from_qstring(wrapped);
     auto akScript = AK::String::from_utf8(utf8.view());
     if (akScript.is_error()) {
         auto bad = std::move(m_jsEvalQueue.front());
@@ -3345,6 +3409,7 @@ void RavelWebViewItem::dispatchNextJsEvaluation()
         return;
     }
     m_jsEvalInFlight = true;
+    m_jsEvalInFlightId = reqId;
     m_jsEvalTimeoutTimer.start();
     m_pageView->js_console_input(akScript.release_value());
 }
@@ -3354,6 +3419,7 @@ void RavelWebViewItem::cancelPendingJsEvaluations()
     ++m_jsEvalGeneration;
     m_jsEvalTimeoutTimer.stop();
     m_jsEvalInFlight = false;
+    m_jsEvalInFlightId = 0;
     auto cancelled = std::move(m_jsEvalQueue);
     m_jsEvalQueue.clear();
     for (auto& pending : cancelled) {
@@ -3362,18 +3428,59 @@ void RavelWebViewItem::cancelPendingJsEvaluations()
     }
 }
 
+QString RavelWebViewItem::normalizedOriginKey(QString const& rawUrl)
+{
+    QUrl const u(rawUrl.trimmed(), QUrl::StrictMode);
+    if (!u.isValid() || u.scheme().isEmpty() || u.host().isEmpty())
+        return {};
+    QString const scheme = u.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+    int const port = u.port(scheme == QStringLiteral("https") ? 443 : 80);
+    return QStringLiteral("%1://%2:%3").arg(scheme, u.host().toLower()).arg(port);
+}
+
 void RavelWebViewItem::enableConsoleCapture()
 {
+    m_consoleCaptureAllowed = true;
     if (!m_pageView || m_consoleCaptureActive)
         return;
     m_pageView->start_sending_console_output(true, true);
     m_consoleCaptureActive = true;
 }
 
+void RavelWebViewItem::setConsoleCaptureAllowed(bool allowed)
+{
+    m_consoleCaptureAllowed = allowed;
+    if (!allowed) {
+        m_consoleEntries.clear();
+        m_lastConsoleOrigin.clear();
+        if (m_pageView && m_consoleCaptureActive) {
+            m_pageView->start_sending_console_output(false, false);
+            m_consoleCaptureActive = false;
+        }
+    } else if (m_pageView && !m_consoleCaptureActive) {
+        m_pageView->start_sending_console_output(true, true);
+        m_consoleCaptureActive = true;
+    }
+}
+
+void RavelWebViewItem::setConsoleOriginValidator(std::function<bool(QString const& url)> validator)
+{
+    m_consoleOriginValidator = std::move(validator);
+}
+
 QJsonArray RavelWebViewItem::consoleMessages() const
 {
     QJsonArray out;
+    if (!m_consoleCaptureAllowed || m_url.isEmpty())
+        return out;
+    QString const curOrigin = normalizedOriginKey(m_url);
+    if (curOrigin.isEmpty())
+        return out;
     for (auto const& e : m_consoleEntries) {
+        if (e.origin != curOrigin)
+            continue;
         QJsonObject obj;
         obj.insert(QStringLiteral("level"), e.level);
         obj.insert(QStringLiteral("text"), e.text);

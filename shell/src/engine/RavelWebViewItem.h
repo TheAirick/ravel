@@ -233,7 +233,11 @@ public:
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
     Q_INVOKABLE void runJavaScript(QString const& script);
     void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
+    void cancelPendingJsEvaluations();
+    quint64 navigationGeneration() const { return m_navigationGeneration; }
     void enableConsoleCapture();
+    void setConsoleCaptureAllowed(bool allowed);
+    void setConsoleOriginValidator(std::function<bool(QString const& url)> validator);
     QJsonArray consoleMessages() const;
     void clearConsoleMessages();
     bool dispatchAutomationKey(QString const& keyName);
@@ -362,24 +366,26 @@ private:
     void runSensitiveJavaScript(QString& script);
     void closeActiveFileDialog();
     void dispatchNextJsEvaluation();
-    void cancelPendingJsEvaluations();
     void updateWebContentPid();
     void resetFindState();
     void setZoomLevelInternal(double zoom, bool notifyUser);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
 
     struct PendingJsEvaluation {
+        quint64 requestId { 0 };
         quint64 generation { 0 };
         QString script;
         std::function<void(QString const&)> callback;
     };
 
     struct ConsoleEntry {
+        QString origin;
         QString level;
         QString text;
         qint64 timestampMs { 0 };
     };
     static constexpr size_t kMaxConsoleEntries = 100;
+    static QString normalizedOriginKey(QString const& rawUrl);
 
     struct PendingBackingStoreRelease {
         u64 page_id { 0 };
@@ -483,6 +489,9 @@ private:
     std::deque<PendingJsEvaluation> m_jsEvalQueue;
     bool m_jsEvalInFlight { false };
     quint64 m_jsEvalGeneration { 0 };
+    quint64 m_nextJsEvalId { 1 };
+    quint64 m_jsEvalInFlightId { 0 };
+    quint64 m_navigationGeneration { 0 };
 
     QColor m_edgeFillColor { QColor(0x11, 0x13, 0x18) };
     QColor m_backgroundColor { QColor(0x11, 0x13, 0x18) };
@@ -522,6 +531,9 @@ private:
     bool m_pasteConfirmationPending { false };
     std::deque<ConsoleEntry> m_consoleEntries;
     bool m_consoleCaptureActive { false };
+    bool m_consoleCaptureAllowed { false };
+    QString m_lastConsoleOrigin;
+    std::function<bool(QString const& url)> m_consoleOriginValidator;
 };
 
 }

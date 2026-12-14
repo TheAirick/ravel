@@ -322,7 +322,7 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
         if (dec.allowedDomains.isEmpty() || !hostMatchesAllowlist(dec.host, dec.allowedDomains)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
-            dec.message = QStringLiteral("Host '%1' is not in this Space's allowed_domains list.").arg(dec.host);
+            dec.message = QStringLiteral("The target website is not in this Space's allowed websites list.");
             return dec;
         }
     }

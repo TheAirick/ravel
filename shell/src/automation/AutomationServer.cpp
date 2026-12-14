@@ -656,14 +656,10 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
     };
 
     if (cmdType.compare(QStringLiteral("eval"), Qt::CaseInsensitive) == 0) {
-        QString const space = cmdObj.value(QStringLiteral("space")).toString();
-        PolicyDecision const dec = AuthReadPolicy::evaluateSpaceMutationPolicy(
-            cfg, true, space, space, QStringLiteral("eval"));
         QJsonObject res = AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
-            dec.allowed ? QStringLiteral("unsupported_action") : dec.reason,
-            dec.allowed ? QStringLiteral("Arbitrary JavaScript evaluation is not supported.") : dec.message,
-            space);
+            QStringLiteral("eval_disabled"),
+            QStringLiteral("Arbitrary JavaScript evaluation is disabled."));
         res.insert(QStringLiteral("type"), QStringLiteral("agent"));
         writeResponseAndDestroy(client, encodeOkEnvelope(reqId, res));
         return;

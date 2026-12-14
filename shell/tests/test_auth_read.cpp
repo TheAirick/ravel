@@ -855,6 +855,16 @@ void testRav11bLiveTabPolicyAndAgentBridgeDispatch()
     PolicyDecision fileBlocked = AuthReadPolicy::evaluateLiveTabPolicy(&cfg, true, QStringLiteral("full"), QStringLiteral("Full"), QStringLiteral("file:///etc/passwd"), false);
     expect(!fileBlocked.allowed && fileBlocked.reason == QStringLiteral("domain_not_allowed"), QStringLiteral("file:// blocked with domain_not_allowed"));
 
+    // S1: domain_not_allowed message must NEVER echo raw URLs, query tokens, or hostnames.
+    PolicyDecision secretDomainBlocked = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("full"), QStringLiteral("Full"),
+        QStringLiteral("https://secret-bank.example.org/account?session_token=SUPERSECRET"), false);
+    expect(!secretDomainBlocked.allowed
+            && secretDomainBlocked.reason == QStringLiteral("domain_not_allowed")
+            && !secretDomainBlocked.message.contains(QStringLiteral("SUPERSECRET"))
+            && !secretDomainBlocked.message.contains(QStringLiteral("secret-bank.example.org")),
+        QStringLiteral("S1: domain_not_allowed message does not leak raw URL or query token"));
+
     PolicyDecision fullOk = AuthReadPolicy::evaluateLiveTabPolicy(&cfg, true, QStringLiteral("full"), QStringLiteral("Full"), QStringLiteral("https://app.example.com/home"), true, false);
     expect(fullOk.allowed, QStringLiteral("full-control allowlisted https host allowed"));
 
@@ -913,8 +923,8 @@ void testRav11bLiveTabPolicyAndAgentBridgeDispatch()
     QJsonObject const evalPayload = sendReq(R"JSON({"version":1,"id":2,"command":{"type":"eval","space":"full","script":"alert(1)"}})JSON");
     expect(!evalPayload.value(QStringLiteral("ok")).toBool(true)
             && evalPayload.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
-            && evalPayload.value(QStringLiteral("reason")).toString() == QStringLiteral("unsupported_action"),
-        QStringLiteral("AutomationServer strictly blocks arbitrary eval even on full-control Space"));
+            && evalPayload.value(QStringLiteral("reason")).toString() == QStringLiteral("eval_disabled"),
+        QStringLiteral("AutomationServer strictly blocks arbitrary eval with eval_disabled even on full-control Space"));
 
     server.stop();
 }
