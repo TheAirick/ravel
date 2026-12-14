@@ -55,6 +55,7 @@ Item {
     signal dragMoved(real globalX, real globalY)
     signal dragEnded(real globalX, real globalY)
     signal hoverStateChanged(bool hovered)
+    signal pressedForHoverCard()
 
     // Indented child pill geometry inside expanded folders (RAV-32, Ardia parity)
     readonly property int pillLeftInset: depth > 0 ? Math.round(14 + (depth - 1) * Theme.indentStep) : 0
@@ -111,7 +112,7 @@ Item {
             tabRow.hoverStateChanged(false)
     }
 
-    ToolTip.visible: rowHovered && !closeMouse.containsMouse && archiveMinutesRemaining > 0 && !isPinned && !isActive
+    ToolTip.visible: rowHovered && !closeMouse.containsMouse && archiveMinutesRemaining > 0 && !isPinned && !isActive && !RavelConfig.tabHoverCards
     ToolTip.delay: 600
     ToolTip.text: qsTr("Archives in %1 min \u00B7 Pin to keep").arg(archiveMinutesRemaining)
 
@@ -386,6 +387,7 @@ Item {
         property bool dragging: false
 
         onPressed: function(mouse) {
+            tabRow.pressedForHoverCard()
             if (mouse.button !== Qt.LeftButton)
                 return
             pressX = mouse.x

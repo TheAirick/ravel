@@ -14,6 +14,10 @@ Item {
     property string side: RavelConfig.sidebarSide
     property string newTabPosition: RavelConfig.newTabPosition
     property int maxAllowedWidth: Theme.sidebarMaxWidth
+    property Item canvasItem: null
+    property var pointerTracker: null
+    property bool externalOverlayOpen: false
+    property bool canvasMenuOpen: false
 
     readonly property bool urlBarFocused: urlPill.editing
     readonly property bool resizing: resizeMouse.resizeDragging
@@ -25,10 +29,31 @@ Item {
         || urlPill.hasOpenMenu
         || stackPopover.visible
         || stackPopover.hasSubmenuOpen
+        || siteControls.visible
+        || siteControls.hasSubmenuOpen
+        || tabHoverCard.visible
         || archiveDrawer.open
         || sidebarTray.hasOpenOverlay
         || bottomStrip.hasOpenOverlay
         || dragState.active
+
+    // Tab hover card suppression (§4.2): intentionally excludes tabHoverCard.visible itself.
+    readonly property bool tabHoverSuppressed: !RavelConfig.tabHoverCards
+        || dragState.active
+        || resizeMouse.resizeDragging
+        || resizeMouse.collapseSnapActive
+        || sidebarList.hasOpenOverlay
+        || stackPopover.visible
+        || siteControls.visible
+        || urlPill.hasOpenMenu
+        || utilityRow.hasOpenOverlay
+        || essentialsGrid.hasOpenMenu
+        || archiveDrawer.open
+        || bottomStrip.hasOpenOverlay
+        || sidebarTray.hasOpenOverlay
+        || externalOverlayOpen
+        || canvasMenuOpen
+        || !(targetWindow && targetWindow.active)
 
     signal toggleCollapsed()
     signal resizeWidthRequested(int newWidth)
@@ -41,8 +66,17 @@ Item {
     signal commandPaletteRequested()
     signal miniRavelRequested()
     signal historyRequested()
+    signal autofillRequested()
+    signal sendToRequested(string actionId)
+    signal boostCreatedToastRequested(string domain)
+
+    function openSiteControls() {
+        siteControls.openNear(urlPill, false)
+    }
 
     function focusUrlBar() {
+        siteControls.close()
+        tabHoverCard.dismiss(true)
         urlPill.focusAndSelect()
     }
 
@@ -52,12 +86,16 @@ Item {
 
     function openArchiveDrawer() {
         stackPopover.close()
+        siteControls.close()
+        tabHoverCard.dismiss(true)
         archiveDrawer.openDrawer()
     }
 
     function closeTransientPopovers() {
         utilityRow.closeAppMenu()
         stackPopover.close()
+        siteControls.close()
+        tabHoverCard.dismiss(true)
         if (archiveDrawer.open)
             archiveDrawer.closeDrawer()
         cancelActiveDrag()
@@ -74,10 +112,17 @@ Item {
             stackPopover.close()
     }
 
+    onExternalOverlayOpenChanged: {
+        if (externalOverlayOpen)
+            siteControls.close()
+    }
+
     onCollapsedChanged: {
         if (collapsed) {
             utilityRow.closeAppMenu()
             stackPopover.close()
+            siteControls.close()
+            tabHoverCard.dismiss(true)
             if (archiveDrawer.open)
                 archiveDrawer.closeDrawer()
         }
@@ -87,6 +132,12 @@ Item {
         target: sidebar.tabManager
         function onActiveWorkspaceChanged() {
             stackPopover.close()
+            siteControls.close()
+            tabHoverCard.dismiss(true)
+        }
+        function onStructureChanged() {
+            if (tabHoverCard.visible && tabHoverCard.tabId >= 0 && !sidebarList.hasRowForTab(tabHoverCard.tabId))
+                tabHoverCard.dismiss(true)
         }
     }
 
@@ -649,10 +700,12 @@ Item {
             id: urlPill
             objectName: "urlPill"
             Layout.fillWidth: true
+            tabManager: sidebar.tabManager
             activeTabId: sidebar.tabManager ? sidebar.tabManager.activeTabId : -1
             url: sidebar.tabManager ? sidebar.tabManager.activeUrl : ""
             isLoading: sidebar.tabManager ? sidebar.tabManager.activeIsLoading : false
             loadProgress: sidebar.tabManager ? sidebar.tabManager.activeLoadProgress : 0.0
+            siteControlsOpen: siteControls.visible
             onNavigate: function(rawUrl) {
                 if (sidebar.tabManager)
                     sidebar.tabManager.navigateActive(rawUrl)
@@ -661,6 +714,15 @@ Item {
             onOpenSettingsRequested: function(section) {
                 sidebar.settingsRequested(section)
             }
+            onSiteControlsToggleRequested: function(anchor) {
+                tabHoverCard.dismiss(true)
+                siteControls.toggle(anchor)
+            }
+            onSiteControlsFocusThisSiteRequested: function(anchor) {
+                tabHoverCard.dismiss(true)
+                siteControls.openNear(anchor, true)
+            }
+            onAutofillRequested: sidebar.autofillRequested()
         }
 
         // Global 3-column Essentials grid (§2.5 & §3.1–§3.4); collapses cleanly to 0 height when empty.
@@ -756,6 +818,14 @@ Item {
                 onRowDragEnded: function(gx, gy) {
                     sidebar.finishDrag(gx, gy)
                 }
+                onRowHoverChanged: function(rowItem, isNowHovered) {
+                    if (isNowHovered)
+                        tabHoverCard.hoverRow(rowItem)
+                    else
+                        tabHoverCard.leaveRow(rowItem)
+                }
+                onRowPressed: tabHoverCard.dismiss(true)
+                onListScrolled: tabHoverCard.dismiss(true)
             }
 
             // Dark-glass Archive Drawer sliding up over the list region (§4.4)
@@ -806,6 +876,35 @@ Item {
         onMemberDragOutEnded: function(gx, gy) {
             sidebar.finishDrag(gx, gy)
         }
+    }
+
+    // RAV-40 Part B: Sidebar-adjacent frosted Site Controls pop-out card
+    SiteControlPopover {
+        id: siteControls
+        objectName: "siteControlsPopover"
+        tabManager: sidebar.tabManager
+        canvasItem: sidebar.canvasItem
+        sidebarItem: sidebar
+        side: sidebar.side
+        onAutofillRequested: sidebar.autofillRequested()
+        onSendToRequested: function(actionId) { sidebar.sendToRequested(actionId) }
+        onSettingsRequested: function(section) { sidebar.settingsRequested(section) }
+        onFocusUrlBarRequested: sidebar.focusUrlBarRequested()
+        onFocusWebViewRequested: sidebar.focusWebViewRequested()
+        onBoostCreatedToastRequested: function(domain) { sidebar.boostCreatedToastRequested(domain) }
+    }
+
+    // RAV-40 Part C: Sidebar tab hover quick-action pop-out card
+    TabHoverPopover {
+        id: tabHoverCard
+        objectName: "tabHoverPopover"
+        tabManager: sidebar.tabManager
+        canvasItem: sidebar.canvasItem
+        sidebarItem: sidebar
+        side: sidebar.side
+        pointerTracker: sidebar.pointerTracker
+        suppressed: sidebar.tabHoverSuppressed
+        onFocusUrlBarRequested: sidebar.focusUrlBarRequested()
     }
 
     // Floating drag proxy visual (§3.6 & RAV-29)

@@ -56,6 +56,9 @@ Item {
     signal splitRowDragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
     signal rowDragMoved(real globalX, real globalY)
     signal rowDragEnded(real globalX, real globalY)
+    signal rowHoverChanged(Item rowItem, bool isNowHovered)
+    signal rowPressed()
+    signal listScrolled()
 
     function bumpLayoutRevision() {
         _layoutRevision += 1
@@ -67,6 +70,10 @@ Item {
     function rowItemForTab(tabId) {
         var idx = listModel.rowIndexForTab(tabId)
         return idx >= 0 ? listView.itemAtIndex(idx) : null
+    }
+
+    function hasRowForTab(tabId) {
+        return listModel.rowIndexForTab(tabId) >= 0
     }
 
     function rowItemForGroup(groupId) {
@@ -266,6 +273,16 @@ Item {
     }
 
     function setRowHovered(rKey, rowIdx, itemRef, isNowHovered) {
+        var eligibleTabRow = false
+        if (rowIdx >= 0 && rowIdx < listModel.count) {
+            var mi = listModel.index(rowIdx, 0)
+            var kind = String(listModel.data(mi, SidebarListModel.KindRole) || "")
+            var isStack = Boolean(listModel.data(mi, SidebarListModel.IsStackRole))
+            eligibleTabRow = (kind === "tab" && !isStack)
+        } else if (!isNowHovered && itemRef && itemRef.tabId !== undefined && !Boolean(itemRef.isStack)) {
+            eligibleTabRow = true
+        }
+
         if (isNowHovered) {
             var nextGroupId = sidebarList.enclosingExpandedGroupIdForRow(rowIdx)
             folderHaloLeaveTimer.stop()
@@ -283,6 +300,9 @@ Item {
                 sidebarList.hoveredRowItem = null
             }
         }
+
+        if (eligibleTabRow && itemRef)
+            sidebarList.rowHoverChanged(itemRef, isNowHovered)
     }
 
     function clearRowHoverImmediate() {
@@ -847,6 +867,7 @@ Item {
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         cacheBuffer: 400
+        onContentYChanged: sidebarList.listScrolled()
 
         HoverHandler {
             id: listViewHover
@@ -1068,6 +1089,7 @@ Item {
                     onHoverStateChanged: function(isNowHovered) {
                         sidebarList.setRowHovered(tabDelegate.rowKey, tabDelegate.index, tabDelegate, isNowHovered)
                     }
+                    onPressedForHoverCard: sidebarList.rowPressed()
                     onActivateRequested: function(id) {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.activateTab(id)

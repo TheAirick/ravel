@@ -1,0 +1,1216 @@
+import QtQuick
+import QtQuick.Controls
+import Ravel.Shell
+import "PopoutGeometry.js" as PopoutGeometry
+
+// Part B: Sidebar-adjacent frosted Site Controls pop-out card (RAV-40 §3).
+// Nested inside the web canvas corner at Theme.popoutGap from both the canvas edge and the
+// sidebar inner edge (mirrored on right sidebar, beside floating peek card in peek mode).
+Popup {
+    id: siteControls
+    objectName: "siteControlsPopover"
+
+    property var tabManager: null
+    property Item canvasItem: null
+    property Item sidebarItem: null
+    property string side: RavelConfig.sidebarSide
+    property Item backdropSourceItem: null
+    property Item _resolvedBackdropSource: null
+
+    // AOT-safe merged site snapshot refreshed via Connections + refresh().
+    property var site: ({
+        url: "",
+        parts: { host: "", path: "", kind: "blank", secure: true, showMore: false },
+        boost: { eligible: false, host: "", exists: false, domain: "", hasCss: false, hasJs: false, enabled: false, fileLabel: "" },
+        fallbackHost: "",
+        fallbackBrowser: "",
+        fallbackOn: false,
+        fallbackPattern: "",
+        readsTrust: "off",
+        readsPattern: "",
+        spaceId: "",
+        spaceName: "",
+        autofillEligible: false,
+        activeTabIsSplit: false,
+        activeSplitCount: 0,
+        activeTabIsEssential: false,
+        activeInternalPage: "",
+        sendTo: []
+    })
+    property real zoomLevel: 1.0
+    property bool zoomStepperOpen: false
+    property bool _copied: false
+    property double lastCloseTimestamp: 0
+    property bool _suppressFocusReturnOnClose: false
+    property bool _isOpenTransitionDone: false
+    property real _maxHeight: 600
+    property bool _scrollToThisSiteOnOpen: false
+
+    readonly property int cardRadius: Theme.popoutRadius
+    readonly property int radius: cardRadius
+    readonly property bool hasSubmenuOpen: sendToFlyout.visible || moreFlyout.visible
+    readonly property int contentW: Math.max(180, Theme.siteControlsW - 2 * Theme.popoutPad)
+    readonly property int tileGap: 6
+    readonly property int tileW: Math.floor((contentW - 3 * tileGap) / 4)
+
+    readonly property string urlKind: String(siteControls.site.parts ? siteControls.site.parts.kind : "blank")
+    readonly property bool isInternalPage: siteControls.urlKind === "internal"
+        || String(siteControls.site.activeInternalPage || "").length > 0
+    readonly property bool isWebUrl: siteControls.urlKind === "web" || siteControls.urlKind === "insecure"
+    readonly property int zoomPercent: Math.round(siteControls.zoomLevel * 100)
+
+    readonly property bool showAutofillTool: !siteControls.isInternalPage && siteControls.isWebUrl && RavelConfig.credentialsEnabled
+    readonly property bool showBoostTool: !siteControls.isInternalPage && RavelConfig.boostsEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
+    readonly property bool showSendToTool: !siteControls.isInternalPage && RavelConfig.actionsEnabled && Boolean(siteControls.site.sendTo && siteControls.site.sendTo.length > 0)
+    readonly property bool showToolsSection: siteControls.showAutofillTool || siteControls.showBoostTool || siteControls.showSendToTool
+
+    readonly property bool showBoostRow: !siteControls.isInternalPage && RavelConfig.boostsEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
+    readonly property bool showFallbackRow: !siteControls.isInternalPage && String(siteControls.site.fallbackHost || "").length > 0
+    readonly property bool showReadsRow: !siteControls.isInternalPage && RavelConfig.automationEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
+    readonly property bool showThisSiteSection: siteControls.showBoostRow || siteControls.showFallbackRow || siteControls.showReadsRow
+
+    readonly property string fallbackPatternRaw: String(siteControls.site.fallbackPattern || "")
+    readonly property string fallbackDisplayPattern: siteControls.fallbackPatternRaw.indexOf("*.") === 0
+        ? siteControls.fallbackPatternRaw.slice(2)
+        : siteControls.fallbackPatternRaw
+    readonly property bool fallbackIsWiderRule: Boolean(siteControls.site.fallbackOn)
+        && siteControls.fallbackPatternRaw.length > 0
+        && siteControls.fallbackPatternRaw.toLowerCase() !== String(siteControls.site.fallbackHost || "").toLowerCase()
+
+    readonly property string readsTrust: String(siteControls.site.readsTrust || "off")
+    readonly property string readsPattern: String(siteControls.site.readsPattern || "")
+    readonly property string readsHost: String(siteControls.site.boost ? siteControls.site.boost.host : "")
+    readonly property bool readsAllowed: siteControls.readsPattern.length > 0
+    readonly property bool readsIsWiderRule: siteControls.readsAllowed
+        && siteControls.readsPattern.toLowerCase() !== siteControls.readsHost.toLowerCase()
+
+    readonly property int footerBlockH: 1 + 8 + 28
+    readonly property int desiredHeight: Math.round(Theme.popoutPad + bodyCol.implicitHeight + 10 + footerBlockH + Theme.popoutPad)
+
+    signal autofillRequested()
+    signal sendToRequested(string actionId)
+    signal settingsRequested(string section)
+    signal focusUrlBarRequested()
+    signal focusWebViewRequested()
+    signal boostCreatedToastRequested(string domain)
+
+    popupType: Popup.Item
+    modal: false
+    focus: true
+    padding: 0
+    margins: 0
+    clip: false
+    z: 112
+    closePolicy: siteControls.hasSubmenuOpen
+        ? Popup.CloseOnEscape
+        : (Popup.CloseOnEscape | Popup.CloseOnPressOutside)
+
+    width: Theme.siteControlsW
+    height: Math.min(siteControls.desiredHeight, Math.max(120, Math.round(siteControls._maxHeight)))
+    transformOrigin: siteControls.side === "right" ? Item.TopRight : Item.TopLeft
+
+    Behavior on height {
+        enabled: siteControls._isOpenTransitionDone && !Motion.reducedMotion
+        NumberAnimation {
+            duration: Motion.base
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.emilEaseOut
+        }
+    }
+
+    function pageCtx(url: string): var {
+        const title = (siteControls.tabManager && siteControls.tabManager.activeTitle !== undefined)
+            ? String(siteControls.tabManager.activeTitle || "")
+            : ""
+        const tid = (siteControls.tabManager && siteControls.tabManager.activeTabId !== undefined)
+            ? Number(siteControls.tabManager.activeTabId)
+            : -1
+        return {
+            pageUrl: url,
+            pageTitle: title,
+            scopes: ["page"],
+            tabId: tid,
+            x: -1,
+            y: -1,
+            hasSelection: false,
+            isEditable: false
+        }
+    }
+
+    function refresh(): void {
+        if (!siteControls.tabManager)
+            return
+        const url = String(siteControls.tabManager.activeUrl || "")
+        const parts = RavelConfig.urlDisplayParts(url)
+        const boost = BoostsManager.boostStateForUrl(url)
+        const spaceId = siteControls.tabManager.activeWorkspaceId !== undefined
+            ? String(siteControls.tabManager.activeWorkspaceId || "")
+            : ""
+        const spaceName = siteControls.tabManager.activeWorkspaceName !== undefined
+            ? String(siteControls.tabManager.activeWorkspaceName || "")
+            : ""
+        const tid = siteControls.tabManager.activeTabId !== undefined
+            ? Number(siteControls.tabManager.activeTabId)
+            : -1
+        const isSplit = siteControls.tabManager.activeTabIsSplit !== undefined
+            ? Boolean(siteControls.tabManager.activeTabIsSplit)
+            : false
+        const splitPanes = siteControls.tabManager.activeSplitPanes !== undefined
+            ? siteControls.tabManager.activeSplitPanes
+            : []
+        const isEss = (tid >= 0 && typeof siteControls.tabManager.isTabEssential === "function")
+            ? Boolean(siteControls.tabManager.isTabEssential(tid))
+            : false
+        const internalPg = siteControls.tabManager.activeInternalPage !== undefined
+            ? String(siteControls.tabManager.activeInternalPage || "")
+            : ""
+        const sendToList = (RavelConfig.actionsEnabled && url.length > 0 && String(parts.kind || "") !== "internal")
+            ? ContextActionsManager.matchingActions(siteControls.pageCtx(url))
+            : []
+
+        siteControls.site = {
+            url: url,
+            parts: parts,
+            boost: boost,
+            fallbackHost: FallbackLauncher.hostForUrl(url),
+            fallbackBrowser: FallbackLauncher.resolvedBrowserName(),
+            fallbackOn: FallbackLauncher.matchesConfiguredDomain(url),
+            fallbackPattern: FallbackLauncher.fallbackMatchingDomain(url),
+            readsTrust: spaceId.length > 0 ? RavelConfig.spaceAutomationTrust(spaceId, spaceName) : "off",
+            readsPattern: spaceId.length > 0 ? RavelConfig.spaceAutomationMatchingDomain(spaceId, url, spaceName) : "",
+            spaceId: spaceId,
+            spaceName: spaceName,
+            autofillEligible: RavelConfig.credentialsEnabled && url.length > 0 && CredentialManager.isOriginEligible(url),
+            activeTabIsSplit: isSplit,
+            activeSplitCount: splitPanes ? Number(splitPanes.length) : 0,
+            activeTabIsEssential: isEss,
+            activeInternalPage: internalPg,
+            sendTo: sendToList
+        }
+        siteControls.zoomLevel = siteControls.tabManager.activeZoomLevel !== undefined
+            ? Number(siteControls.tabManager.activeZoomLevel)
+            : 1.0
+    }
+
+    function resolveOverlayParent(anchor: Item): Item {
+        let targetParent = siteControls.Overlay ? siteControls.Overlay.overlay : null
+        if (!targetParent && anchor) {
+            const win = anchor.Window ? anchor.Window.window : null
+            if (win && win.Overlay && win.Overlay.overlay)
+                targetParent = win.Overlay.overlay
+        }
+        if (!targetParent && siteControls.sidebarItem) {
+            const swin = siteControls.sidebarItem.Window ? siteControls.sidebarItem.Window.window : null
+            if (swin && swin.Overlay && swin.Overlay.overlay)
+                targetParent = swin.Overlay.overlay
+        }
+        if (!targetParent) {
+            let cur = anchor || siteControls.sidebarItem || siteControls.canvasItem
+            while (cur && cur.parent)
+                cur = cur.parent
+            targetParent = cur
+        }
+        return targetParent
+    }
+
+    function updatePlacement(): void {
+        const targetParent = siteControls.parent
+        if (!targetParent)
+            return
+        let canvasRect = { x: 0, y: 0, width: targetParent.width, height: targetParent.height }
+        if (siteControls.canvasItem) {
+            const cTopLeft = siteControls.canvasItem.mapToItem(targetParent, 0, 0)
+            canvasRect = {
+                x: cTopLeft.x,
+                y: cTopLeft.y,
+                width: siteControls.canvasItem.width,
+                height: siteControls.canvasItem.height
+            }
+        }
+        let sidebarEdgeX = siteControls.side === "right"
+            ? (canvasRect.x + canvasRect.width)
+            : canvasRect.x
+        if (siteControls.sidebarItem) {
+            sidebarEdgeX = siteControls.side === "right"
+                ? siteControls.sidebarItem.mapToItem(targetParent, 0, 0).x
+                : siteControls.sidebarItem.mapToItem(targetParent, siteControls.sidebarItem.width, 0).x
+        }
+        const rect = PopoutGeometry.siteControlsRect(
+            canvasRect,
+            sidebarEdgeX,
+            siteControls.side,
+            Theme.siteControlsW,
+            siteControls.desiredHeight,
+            Theme.popoutGap)
+        siteControls.x = rect.x
+        siteControls.y = rect.y
+        siteControls._maxHeight = Math.max(120, canvasRect.height - 2 * Theme.popoutGap)
+    }
+
+    function toggle(anchor: Item): void {
+        if (siteControls.visible) {
+            siteControls.close()
+            return
+        }
+        if ((Date.now() - siteControls.lastCloseTimestamp) < 220)
+            return
+        siteControls.openNear(anchor, false)
+    }
+
+    function openNear(anchor: Item, scrollToThisSite: bool): void {
+        if (!siteControls.tabManager)
+            return
+        const url = String(siteControls.tabManager.activeUrl || "")
+        const parts = RavelConfig.urlDisplayParts(url)
+        const kind = String(parts.kind || "blank")
+        if (!parts.showMore || kind === "blank" || kind === "data")
+            return
+
+        siteControls.closeSubmenusInternally()
+        const targetParent = siteControls.resolveOverlayParent(anchor)
+        if (!targetParent)
+            return
+        siteControls.parent = targetParent
+
+        const refItem = anchor || siteControls.sidebarItem || siteControls.canvasItem
+        const refWin = refItem && refItem.Window ? refItem.Window.window : null
+        siteControls._resolvedBackdropSource = siteControls.backdropSourceItem
+            ? siteControls.backdropSourceItem
+            : (refWin && refWin.popoverBackdropSource ? refWin.popoverBackdropSource : null)
+
+        siteControls.zoomStepperOpen = false
+        siteControls._copied = false
+        siteControls._suppressFocusReturnOnClose = false
+        siteControls._isOpenTransitionDone = false
+        siteControls._scrollToThisSiteOnOpen = Boolean(scrollToThisSite)
+
+        siteControls.refresh()
+        siteControls.updatePlacement()
+        siteControls.open()
+        cardContent.forceActiveFocus()
+        Qt.callLater(function() {
+            if (!siteControls || !siteControls.visible)
+                return
+            siteControls._isOpenTransitionDone = true
+            if (siteControls._scrollToThisSiteOnOpen && bodyFlickable.contentHeight > bodyFlickable.height)
+                bodyFlickable.contentY = Math.max(0, bodyFlickable.contentHeight - bodyFlickable.height)
+            siteControls._scrollToThisSiteOnOpen = false
+        })
+    }
+
+    function closeSubmenusInternally(): void {
+        if (sendToFlyout.visible)
+            sendToFlyout.closeInternally()
+        if (moreFlyout.visible)
+            moreFlyout.closeInternally()
+    }
+
+    onAboutToShow: siteControls.refresh()
+
+    onClosed: {
+        siteControls.closeSubmenusInternally()
+        siteControls.lastCloseTimestamp = Date.now()
+        siteControls.zoomStepperOpen = false
+        siteControls._isOpenTransitionDone = false
+        siteControls._copied = false
+        copyTimer.stop()
+        if (!siteControls._suppressFocusReturnOnClose)
+            siteControls.focusWebViewRequested()
+        siteControls._suppressFocusReturnOnClose = false
+    }
+
+    onSideChanged: {
+        if (siteControls.visible)
+            siteControls.close()
+    }
+
+    Timer {
+        id: copyTimer
+        interval: 1200
+        repeat: false
+        onTriggered: siteControls._copied = false
+    }
+
+    Connections {
+        target: siteControls.visible ? siteControls.tabManager : null
+        ignoreUnknownSignals: true
+        function onActiveTabStateChanged() { siteControls.refresh() }
+        function onActiveSplitPanesChanged() { siteControls.refresh() }
+        function onActiveWorkspaceChanged() { siteControls.close() }
+        function onActiveTabChanged() { siteControls.close() }
+    }
+
+    Connections {
+        target: siteControls.visible ? RavelConfig : null
+        function onConfigChanged() { siteControls.refresh() }
+    }
+
+    Connections {
+        target: siteControls.visible ? BoostsManager : null
+        function onBoostsChanged() { siteControls.refresh() }
+    }
+
+    Connections {
+        target: siteControls.visible ? ContextActionsManager : null
+        function onActionsChanged() { siteControls.refresh() }
+    }
+
+    Connections {
+        target: siteControls.visible ? siteControls.canvasItem : null
+        function onXChanged() { siteControls.updatePlacement() }
+        function onYChanged() { siteControls.updatePlacement() }
+        function onWidthChanged() { siteControls.updatePlacement() }
+        function onHeightChanged() { siteControls.updatePlacement() }
+    }
+
+    Connections {
+        target: siteControls.visible ? siteControls.sidebarItem : null
+        function onXChanged() { siteControls.updatePlacement() }
+        function onWidthChanged() { siteControls.updatePlacement() }
+    }
+
+    Connections {
+        target: (siteControls.visible && siteControls.Window) ? siteControls.Window.window : null
+        function onWidthChanged() { siteControls.updatePlacement() }
+        function onHeightChanged() { siteControls.updatePlacement() }
+    }
+
+    enter: Motion.scale > 0.0 ? enterTransition : null
+    exit: Motion.scale > 0.0 ? exitTransition : null
+
+    Transition {
+        id: enterTransition
+        ParallelAnimation {
+            OpacityAnimator {
+                from: 0.0
+                to: 1.0
+                duration: Motion.popoutIn
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+            ScaleAnimator {
+                from: 0.96
+                to: 1.0
+                duration: Motion.popoutIn
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+            XAnimator {
+                target: cardContent
+                from: siteControls.side === "right" ? 6 : -6
+                to: 0
+                duration: Motion.popoutIn
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+    }
+
+    Transition {
+        id: exitTransition
+        ParallelAnimation {
+            OpacityAnimator {
+                from: 1.0
+                to: 0.0
+                duration: Motion.popoutOut
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeInCurve
+            }
+            ScaleAnimator {
+                from: 1.0
+                to: 0.98
+                duration: Motion.popoutOut
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.easeInCurve
+            }
+        }
+    }
+
+    background: Item {
+        SoftShadow {
+            objectName: "siteControlsSoftShadow"
+            anchors.fill: parent
+            radius: siteControls.cardRadius
+            blurSigma: 12.0
+            spread: 28.0
+            offsetY: 6.0
+            active: siteControls.visible && siteControls.opacity > 0.01
+        }
+        FrostedBackdrop {
+            objectName: "siteControlsFrostedBackdrop"
+            anchors.fill: parent
+            sourceItem: siteControls.backdropSourceItem
+                ? siteControls.backdropSourceItem
+                : (siteControls._resolvedBackdropSource
+                    ? siteControls._resolvedBackdropSource
+                    : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null))
+            active: siteControls.visible && siteControls.opacity > 0.01
+            sourceOffsetX: siteControls.x
+            sourceOffsetY: siteControls.y
+            radius: siteControls.cardRadius
+            borderWidth: Theme.borderWidth
+        }
+    }
+
+    contentItem: FocusScope {
+        id: cardContent
+        anchors.fill: parent
+        focus: true
+
+        Keys.onEscapePressed: function(event) {
+            if (siteControls.hasSubmenuOpen) {
+                siteControls.closeSubmenusInternally()
+            } else {
+                siteControls.close()
+            }
+            event.accepted = true
+        }
+
+        // Scrollable body when viewport is tight; footer stays pinned below (§3.1)
+        Flickable {
+            id: bodyFlickable
+            anchors.top: parent.top
+            anchors.topMargin: Theme.popoutPad
+            anchors.left: parent.left
+            anchors.leftMargin: Theme.popoutPad
+            anchors.right: parent.right
+            anchors.rightMargin: Theme.popoutPad
+            anchors.bottom: footerBlock.top
+            anchors.bottomMargin: 10
+            contentWidth: width
+            contentHeight: bodyCol.implicitHeight
+            clip: contentHeight > height + 1
+            interactive: contentHeight > height + 1
+            boundsBehavior: Flickable.StopAtBounds
+
+            Column {
+                id: bodyCol
+                width: bodyFlickable.width
+                spacing: 0
+
+                // ---- Top 4 quick-action tiles (§3.3) ----
+                Row {
+                    id: topTilesRow
+                    width: parent.width
+                    spacing: siteControls.tileGap
+
+                    PopoutTile {
+                        id: copyTile
+                        objectName: "siteControlsTile_copy"
+                        width: siteControls.tileW
+                        height: Theme.popoutTileH
+                        enabled: String(siteControls.site.url || "").length > 0
+                        tooltipText: qsTr("Copy URL  Ctrl+Shift+C")
+                        KeyNavigation.right: zoomTile
+                        onClicked: {
+                            if (siteControls.tabManager && siteControls.tabManager.copyActiveUrl)
+                                siteControls.tabManager.copyActiveUrl()
+                            siteControls._copied = true
+                            copyTimer.restart()
+                        }
+
+                        AnimatedCopyIcon {
+                            anchors.centerIn: parent
+                            opticalSize: 18
+                            copied: siteControls._copied
+                            hovered: copyTile.hovered
+                            color: copyTile.resolvedGlyphColor
+                        }
+                    }
+
+                    PopoutTile {
+                        id: zoomTile
+                        objectName: "siteControlsTile_zoom"
+                        width: siteControls.tileW
+                        height: Theme.popoutTileH
+                        enabled: !siteControls.isInternalPage
+                        iconName: siteControls.zoomPercent === 100 ? "zoom-in" : ""
+                        valueText: siteControls.zoomPercent === 100 ? "" : (siteControls.zoomPercent + "%")
+                        active: siteControls.zoomStepperOpen || siteControls.zoomPercent !== 100
+                        tooltipText: qsTr("Zoom")
+                        KeyNavigation.left: copyTile
+                        KeyNavigation.right: splitTile
+                        onClicked: siteControls.zoomStepperOpen = !siteControls.zoomStepperOpen
+                        onWheel: function(steps) {
+                            if (!siteControls.tabManager || siteControls.isInternalPage)
+                                return
+                            if (steps > 0 && siteControls.tabManager.zoomInActive)
+                                siteControls.tabManager.zoomInActive()
+                            else if (steps < 0 && siteControls.tabManager.zoomOutActive)
+                                siteControls.tabManager.zoomOutActive()
+                            siteControls.refresh()
+                        }
+                    }
+
+                    PopoutTile {
+                        id: splitTile
+                        objectName: "siteControlsTile_split"
+                        width: siteControls.tileW
+                        height: Theme.popoutTileH
+                        iconName: "split-view"
+                        active: Boolean(siteControls.site.activeTabIsSplit)
+                        enabled: !Boolean(siteControls.site.activeTabIsEssential)
+                            && (Boolean(siteControls.site.activeTabIsSplit) || Number(siteControls.site.activeSplitCount) < 3)
+                        tooltipText: Boolean(siteControls.site.activeTabIsSplit)
+                            ? qsTr("Exit Split View")
+                            : qsTr("Split View  Ctrl+Alt+S")
+                        KeyNavigation.left: zoomTile
+                        KeyNavigation.right: fallbackTile
+                        onClicked: {
+                            if (!siteControls.tabManager)
+                                return
+                            const tid = Number(siteControls.tabManager.activeTabId)
+                            if (Boolean(siteControls.site.activeTabIsSplit)) {
+                                siteControls.tabManager.unsplitTab(tid)
+                                siteControls.refresh()
+                            } else {
+                                siteControls._suppressFocusReturnOnClose = true
+                                siteControls.tabManager.createSplitWithNewTab(tid)
+                                siteControls.close()
+                                siteControls.focusUrlBarRequested()
+                            }
+                        }
+                    }
+
+                    PopoutTile {
+                        id: fallbackTile
+                        objectName: "siteControlsTile_fallback"
+                        width: Math.max(siteControls.tileW, topTilesRow.width - 3 * (siteControls.tileW + siteControls.tileGap))
+                        height: Theme.popoutTileH
+                        iconName: "external-link"
+                        enabled: String(siteControls.site.fallbackHost || "").length > 0
+                        tooltipText: String(siteControls.site.fallbackBrowser || "").length > 0
+                            ? qsTr("Open in %1  Ctrl+Shift+F").arg(String(siteControls.site.fallbackBrowser))
+                            : qsTr("Open in Fallback Browser  Ctrl+Shift+F")
+                        KeyNavigation.left: splitTile
+                        onClicked: {
+                            siteControls._suppressFocusReturnOnClose = true
+                            FallbackLauncher.openInFallback(String(siteControls.site.url || ""))
+                            siteControls.close()
+                        }
+                    }
+                }
+
+                // ---- Expandable Zoom stepper row (§3.3) ----
+                Item {
+                    id: zoomStepperWrap
+                    objectName: "siteControlsZoomStepper"
+                    width: parent.width
+                    height: (siteControls.zoomStepperOpen && !siteControls.isInternalPage) ? 38 : 0
+                    opacity: (siteControls.zoomStepperOpen && !siteControls.isInternalPage) ? 1.0 : 0.0
+                    visible: height > 0.5 || opacity > 0.01
+                    clip: true
+
+                    Behavior on height {
+                        enabled: !Motion.reducedMotion
+                        NumberAnimation {
+                            duration: Motion.base
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
+                        }
+                    }
+
+                    Behavior on opacity {
+                        enabled: !Motion.reducedMotion
+                        OpacityAnimator {
+                            duration: Motion.base
+                            easing.type: Easing.BezierSpline
+                            easing.bezierCurve: Motion.emilEaseOut
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.bottom: parent.bottom
+                        height: 32
+                        radius: Theme.popoutTileRadius
+                        color: Theme.popoutTileFill
+                        border.width: Theme.borderWidth
+                        border.color: Theme.popoutTileStroke
+
+                        IconButton {
+                            id: zoomOutBtn
+                            objectName: "siteControlsZoomOut"
+                            anchors.left: parent.left
+                            anchors.leftMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            iconOpticalSize: 15
+                            iconName: "minus"
+                            activeFocusOnTab: siteControls.zoomStepperOpen
+                            onClicked: {
+                                if (siteControls.tabManager && siteControls.tabManager.zoomOutActive) {
+                                    siteControls.tabManager.zoomOutActive()
+                                    siteControls.refresh()
+                                }
+                            }
+                        }
+
+                        Item {
+                            id: zoomResetBtn
+                            objectName: "siteControlsZoomReset"
+                            anchors.centerIn: parent
+                            width: zoomResetLabel.implicitWidth + 16
+                            height: 24
+                            activeFocusOnTab: siteControls.zoomStepperOpen
+
+                            ToolTip.visible: zoomResetMouse.containsMouse
+                            ToolTip.delay: 450
+                            ToolTip.text: qsTr("Reset to 100%")
+
+                            Keys.onReturnPressed: zoomResetBtn.triggerReset()
+                            Keys.onSpacePressed: zoomResetBtn.triggerReset()
+
+                            function triggerReset(): void {
+                                if (siteControls.tabManager && siteControls.tabManager.resetZoomActive) {
+                                    siteControls.tabManager.resetZoomActive()
+                                    siteControls.refresh()
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.fill: parent
+                                radius: Theme.radiusButton
+                                color: zoomResetMouse.containsMouse ? Theme.fillButtonHover : "transparent"
+                            }
+
+                            Text {
+                                id: zoomResetLabel
+                                anchors.centerIn: parent
+                                text: siteControls.zoomPercent + "%"
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontBody
+                                font.weight: Theme.fontWeightSemiBold
+                                font.features: ({ "tnum": 1 })
+                                font.hintingPreference: Font.PreferNoHinting
+                                textFormat: Text.PlainText
+                            }
+
+                            MouseArea {
+                                id: zoomResetMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: zoomResetBtn.triggerReset()
+                            }
+                        }
+
+                        IconButton {
+                            id: zoomInBtn
+                            objectName: "siteControlsZoomIn"
+                            anchors.right: parent.right
+                            anchors.rightMargin: 4
+                            anchors.verticalCenter: parent.verticalCenter
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            iconOpticalSize: 15
+                            iconName: "plus"
+                            activeFocusOnTab: siteControls.zoomStepperOpen
+                            onClicked: {
+                                if (siteControls.tabManager && siteControls.tabManager.zoomInActive) {
+                                    siteControls.tabManager.zoomInActive()
+                                    siteControls.refresh()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Tools section (§3.4) ----
+                Column {
+                    id: toolsSection
+                    objectName: "siteControlsToolsSection"
+                    width: parent.width
+                    visible: siteControls.showToolsSection
+                    topPadding: Theme.popoutSectionGap
+                    spacing: 6
+
+                    Item {
+                        width: parent.width
+                        height: 18
+
+                        Text {
+                            anchors.left: parent.left
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Tools")
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightSemiBold
+                            font.hintingPreference: Font.PreferNoHinting
+                            textFormat: Text.PlainText
+                        }
+
+                        Text {
+                            id: manageLink
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: qsTr("Manage")
+                            color: manageMouse.containsMouse ? Theme.textPrimary : Theme.workspaceAccent
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                            textFormat: Text.PlainText
+
+                            MouseArea {
+                                id: manageMouse
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    const onlyAutofill = siteControls.showAutofillTool
+                                        && !siteControls.showBoostTool
+                                        && !siteControls.showSendToTool
+                                    siteControls._suppressFocusReturnOnClose = true
+                                    siteControls.close()
+                                    siteControls.settingsRequested(onlyAutofill ? "passwords" : "")
+                                }
+                            }
+                        }
+                    }
+
+                    Row {
+                        width: parent.width
+                        spacing: siteControls.tileGap
+
+                        PopoutTile {
+                            id: autofillToolTile
+                            objectName: "siteControlsTool_autofill"
+                            visible: siteControls.showAutofillTool
+                            width: siteControls.tileW
+                            height: Theme.popoutTileH
+                            iconName: "key-round"
+                            enabled: Boolean(siteControls.site.autofillEligible)
+                            tooltipText: Boolean(siteControls.site.autofillEligible)
+                                ? qsTr("Fill Password  Ctrl+Shift+\\")
+                                : qsTr("Autofill works on HTTPS pages")
+                            onClicked: {
+                                siteControls._suppressFocusReturnOnClose = true
+                                siteControls.close()
+                                Qt.callLater(function() { siteControls.autofillRequested() })
+                            }
+                        }
+
+                        PopoutTile {
+                            id: boostToolTile
+                            objectName: "siteControlsTool_boost"
+                            visible: siteControls.showBoostTool
+                            width: siteControls.tileW
+                            height: Theme.popoutTileH
+                            iconName: "paintbrush"
+                            active: Boolean(siteControls.site.boost && siteControls.site.boost.exists && siteControls.site.boost.enabled)
+                            tooltipText: Boolean(siteControls.site.boost && siteControls.site.boost.exists)
+                                ? qsTr("Edit Boost (%1)").arg(String(siteControls.site.boost.fileLabel))
+                                : qsTr("Create Boost for %1").arg(String(siteControls.site.boost ? siteControls.site.boost.host : ""))
+                            onClicked: {
+                                const b = siteControls.site.boost
+                                if (!b)
+                                    return
+                                if (!b.exists) {
+                                    const res = BoostsManager.createStarterBoost(String(b.host || ""))
+                                    if (res && res.ok)
+                                        siteControls.boostCreatedToastRequested(String(res.domain || b.host || ""))
+                                    siteControls.refresh()
+                                } else {
+                                    BoostsManager.openBoostFile(String(b.domain || ""))
+                                }
+                            }
+                        }
+
+                        PopoutTile {
+                            id: sendToToolTile
+                            objectName: "siteControlsTool_sendTo"
+                            visible: siteControls.showSendToTool
+                            width: siteControls.tileW
+                            height: Theme.popoutTileH
+                            iconName: "send"
+                            active: sendToFlyout.visible
+                            tooltipText: qsTr("Send To\u2026")
+                            onClicked: {
+                                const list = siteControls.site.sendTo || []
+                                var items = []
+                                for (var i = 0; i < list.length; ++i) {
+                                    items.push({
+                                        id: String(list[i].id || ""),
+                                        label: String(list[i].label || "")
+                                    })
+                                }
+                                sendToFlyout.menuItems = items
+                                sendToFlyout.openAt(sendToToolTile, 0, sendToToolTile.height + 4)
+                            }
+                        }
+                    }
+                }
+
+                // ---- This Site section (§3.5) ----
+                Column {
+                    id: thisSiteSection
+                    objectName: "siteControlsThisSiteSection"
+                    width: parent.width
+                    visible: siteControls.showThisSiteSection
+                    topPadding: Theme.popoutSectionGap
+                    spacing: 2
+
+                    Text {
+                        width: parent.width
+                        height: 20
+                        verticalAlignment: Text.AlignVCenter
+                        text: qsTr("This Site")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightSemiBold
+                        font.hintingPreference: Font.PreferNoHinting
+                        textFormat: Text.PlainText
+                    }
+
+                    // 1. Boost row
+                    SiteControlRow {
+                        id: boostRow
+                        objectName: "siteControlRow_boost"
+                        visible: siteControls.showBoostRow
+                        iconName: "paintbrush"
+                        active: Boolean(siteControls.site.boost && siteControls.site.boost.exists && siteControls.site.boost.enabled)
+                        title: qsTr("Boost")
+                        subtitle: {
+                            const b = siteControls.site.boost
+                            if (!b || !b.exists)
+                                return qsTr("No boost for this site")
+                            return (b.enabled ? qsTr("On") : qsTr("Off")) + " \u00B7 " + String(b.fileLabel || "")
+                        }
+                        clickableRow: Boolean(siteControls.site.boost && siteControls.site.boost.exists)
+                        onRowClicked: {
+                            const b = siteControls.site.boost
+                            if (b && b.exists)
+                                BoostsManager.setDomainEnabled(String(b.domain || ""), !Boolean(b.enabled))
+                        }
+
+                        SettingsToggle {
+                            id: boostToggle
+                            objectName: "siteControlsBoostToggle"
+                            visible: Boolean(siteControls.site.boost && siteControls.site.boost.exists)
+                            currentValue: Boolean(siteControls.site.boost && siteControls.site.boost.enabled)
+                            onActivated: function(v) {
+                                const b = siteControls.site.boost
+                                if (b && b.exists)
+                                    BoostsManager.setDomainEnabled(String(b.domain || ""), Boolean(v))
+                            }
+                        }
+
+                        Rectangle {
+                            id: boostCreateBtn
+                            objectName: "siteControlsBoostCreateButton"
+                            visible: !Boolean(siteControls.site.boost && siteControls.site.boost.exists)
+                            width: boostCreateText.implicitWidth + 16
+                            height: 24
+                            radius: Theme.radiusButton
+                            color: boostCreateMouse.containsMouse
+                                ? Theme.withA(Theme.workspaceAccent, 0.20)
+                                : Theme.withA(Theme.workspaceAccent, 0.12)
+                            activeFocusOnTab: visible
+
+                            Keys.onReturnPressed: boostCreateBtn.createNow()
+                            Keys.onSpacePressed: boostCreateBtn.createNow()
+
+                            function createNow(): void {
+                                const b = siteControls.site.boost
+                                if (!b)
+                                    return
+                                BoostsManager.createStarterBoost(String(b.host || ""))
+                                siteControls.refresh()
+                            }
+
+                            Text {
+                                id: boostCreateText
+                                anchors.centerIn: parent
+                                text: qsTr("Create")
+                                color: Theme.workspaceAccent
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSmall
+                                font.weight: Theme.fontWeightSemiBold
+                                font.hintingPreference: Font.PreferNoHinting
+                                textFormat: Text.PlainText
+                            }
+
+                            MouseArea {
+                                id: boostCreateMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: boostCreateBtn.createNow()
+                            }
+                        }
+                    }
+
+                    // 2. Always Open in Fallback row
+                    SiteControlRow {
+                        id: fallbackRow
+                        objectName: "siteControlRow_fallback"
+                        visible: siteControls.showFallbackRow
+                        iconName: "external-link"
+                        active: Boolean(siteControls.site.fallbackOn)
+                        title: qsTr("Always Open in Fallback")
+                        subtitle: {
+                            if (siteControls.fallbackIsWiderRule)
+                                return qsTr("On via %1").arg(siteControls.fallbackDisplayPattern)
+                            if (Boolean(siteControls.site.fallbackOn)) {
+                                const b = String(siteControls.site.fallbackBrowser || "")
+                                return b.length > 0 ? qsTr("On \u00B7 %1").arg(b) : qsTr("On")
+                            }
+                            return qsTr("Off")
+                        }
+                        clickableRow: !siteControls.fallbackIsWiderRule
+                        rowEnabled: !siteControls.fallbackIsWiderRule
+                        tooltipText: siteControls.fallbackIsWiderRule
+                            ? qsTr("Set by a wider rule in Settings \u2192 Fallback")
+                            : ""
+                        onRowClicked: {
+                            if (!siteControls.fallbackIsWiderRule)
+                                FallbackLauncher.toggleDomainFallback(String(siteControls.site.url || ""))
+                        }
+
+                        SettingsToggle {
+                            id: fallbackToggle
+                            objectName: "siteControlsFallbackToggle"
+                            currentValue: Boolean(siteControls.site.fallbackOn)
+                            enabled: !siteControls.fallbackIsWiderRule
+                            opacity: enabled ? 1.0 : 0.45
+                            onActivated: function() {
+                                if (!siteControls.fallbackIsWiderRule)
+                                    FallbackLauncher.toggleDomainFallback(String(siteControls.site.url || ""))
+                            }
+                        }
+                    }
+
+                    // 3. Background Reads row (only when automation.enabled == true)
+                    SiteControlRow {
+                        id: readsRow
+                        objectName: "siteControlRow_backgroundReads"
+                        visible: siteControls.showReadsRow
+                        iconName: "eye"
+                        active: siteControls.readsTrust !== "off" && siteControls.readsAllowed
+                        title: qsTr("Background Reads")
+                        subtitle: {
+                            if (siteControls.readsTrust === "off")
+                                return qsTr("Space access is Off")
+                            const sp = String(siteControls.site.spaceName || qsTr("Space"))
+                            if (siteControls.readsIsWiderRule)
+                                return qsTr("Allowed via %1 in %2").arg(siteControls.readsPattern).arg(sp)
+                            if (siteControls.readsAllowed)
+                                return qsTr("Allowed in %1").arg(sp)
+                            return qsTr("Blocked in %1").arg(sp)
+                        }
+                        clickableRow: siteControls.readsTrust === "off" || !siteControls.readsIsWiderRule
+                        rowEnabled: siteControls.readsTrust === "off" || !siteControls.readsIsWiderRule
+                        tooltipText: siteControls.readsIsWiderRule
+                            ? qsTr("Set by a wider rule in Settings \u2192 Automation")
+                            : ""
+                        onRowClicked: {
+                            if (siteControls.readsTrust === "off") {
+                                siteControls._suppressFocusReturnOnClose = true
+                                siteControls.close()
+                                siteControls.settingsRequested("automation")
+                                return
+                            }
+                            if (siteControls.readsIsWiderRule)
+                                return
+                            const sid = String(siteControls.site.spaceId || "")
+                            if (siteControls.readsAllowed)
+                                RavelConfig.removeSpaceAutomationDomain(sid, siteControls.readsPattern)
+                            else
+                                RavelConfig.addSpaceAutomationDomain(sid, siteControls.readsHost)
+                        }
+
+                        IconButton {
+                            id: readsSettingsChevron
+                            objectName: "siteControlsReadsSettingsButton"
+                            visible: siteControls.readsTrust === "off"
+                            implicitWidth: 24
+                            implicitHeight: 24
+                            iconOpticalSize: 15
+                            iconName: "chevron-right"
+                            activeGlyphColor: Theme.iconSecondary
+                            hoverGlyphColor: Theme.iconPrimary
+                            onClicked: {
+                                siteControls._suppressFocusReturnOnClose = true
+                                siteControls.close()
+                                siteControls.settingsRequested("automation")
+                            }
+                        }
+
+                        SettingsToggle {
+                            id: readsToggle
+                            objectName: "siteControlsReadsToggle"
+                            visible: siteControls.readsTrust !== "off"
+                            currentValue: siteControls.readsAllowed
+                            enabled: !siteControls.readsIsWiderRule
+                            opacity: enabled ? 1.0 : 0.45
+                            onActivated: function(v) {
+                                if (siteControls.readsIsWiderRule)
+                                    return
+                                const sid = String(siteControls.site.spaceId || "")
+                                if (Boolean(v))
+                                    RavelConfig.addSpaceAutomationDomain(sid, siteControls.readsHost)
+                                else
+                                    RavelConfig.removeSpaceAutomationDomain(sid, siteControls.readsPattern)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Pinned Footer (§3.6) ----
+        Item {
+            id: footerBlock
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Theme.popoutPad
+            anchors.rightMargin: Theme.popoutPad
+            anchors.bottomMargin: Theme.popoutPad
+            height: siteControls.footerBlockH
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: Theme.popoutDivider
+            }
+
+            Item {
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                height: 28
+
+                // Status pill
+                Rectangle {
+                    id: statusPill
+                    objectName: "siteControlsStatusPill"
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 24
+                    width: statusRow.implicitWidth + 16
+                    radius: Theme.radiusButton
+                    color: Theme.inkA(0.06)
+
+                    Row {
+                        id: statusRow
+                        anchors.centerIn: parent
+                        spacing: 5
+
+                        WonderIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            opticalSize: 14
+                            name: {
+                                if (siteControls.urlKind === "insecure")
+                                    return "warning"
+                                if (siteControls.urlKind === "file")
+                                    return "globe"
+                                if (siteControls.urlKind === "internal")
+                                    return "shield-check"
+                                return "lock"
+                            }
+                            color: siteControls.urlKind === "insecure"
+                                ? Theme.settingsWarningTone
+                                : Theme.textSecondary
+                        }
+
+                        Text {
+                            id: statusText
+                            objectName: "siteControlsStatusText"
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: {
+                                if (siteControls.urlKind === "insecure")
+                                    return qsTr("Not Secure")
+                                if (siteControls.urlKind === "file")
+                                    return qsTr("Local File")
+                                if (siteControls.urlKind === "internal")
+                                    return qsTr("Ravel Page")
+                                return qsTr("Secure")
+                            }
+                            color: siteControls.urlKind === "insecure"
+                                ? Theme.settingsWarningTone
+                                : Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightSemiBold
+                            font.hintingPreference: Font.PreferNoHinting
+                            textFormat: Text.PlainText
+                        }
+                    }
+                }
+
+                // More ("...") flyout button
+                IconButton {
+                    id: moreBtn
+                    objectName: "siteControlsMoreButton"
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    implicitWidth: 28
+                    implicitHeight: 28
+                    buttonRadius: 14
+                    iconOpticalSize: 16
+                    iconName: "more"
+                    active: moreFlyout.visible
+                    activeGlyphColor: Theme.iconSecondary
+                    hoverGlyphColor: Theme.iconPrimary
+                    activeFocusOnTab: true
+                    tooltipText: qsTr("More options")
+                    onClicked: {
+                        var items = [
+                            { id: "settings", label: qsTr("Settings\u2026"), shortcut: "Ctrl+," }
+                        ]
+                        if (RavelConfig.boostsEnabled)
+                            items.push({ id: "open-boosts", label: qsTr("Open Boosts Folder") })
+                        if (RavelConfig.actionsEnabled)
+                            items.push({ id: "open-actions", label: qsTr("Open Send-To Actions Folder") })
+                        moreFlyout.menuItems = items
+                        moreFlyout.openAt(moreBtn, 0, moreBtn.height + 4)
+                    }
+                }
+            }
+        }
+    }
+
+    // Send-To flyout anchored to the Send To tile (§3.4)
+    PopoverCard {
+        id: sendToFlyout
+        objectName: "siteControlsSendToFlyout"
+        hostPopupItem: siteControls.contentItem
+        z: 120
+        onMenuItemTriggered: function(actionId) {
+            siteControls._suppressFocusReturnOnClose = true
+            siteControls.close()
+            siteControls.sendToRequested(actionId)
+        }
+    }
+
+    // Footer "..." flyout (§3.6)
+    PopoverCard {
+        id: moreFlyout
+        objectName: "siteControlsMoreFlyout"
+        hostPopupItem: siteControls.contentItem
+        z: 120
+        onMenuItemTriggered: function(actionId) {
+            if (actionId === "settings") {
+                siteControls._suppressFocusReturnOnClose = true
+                siteControls.close()
+                siteControls.settingsRequested("")
+            } else if (actionId === "open-boosts") {
+                BoostsManager.openBoostsFolder()
+                siteControls.close()
+            } else if (actionId === "open-actions") {
+                ContextActionsManager.openActionsFolder()
+                siteControls.close()
+            }
+        }
+    }
+}

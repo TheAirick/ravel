@@ -18,6 +18,7 @@ Item {
     property var targetWindow: null
     property Item webCanvas: null
     property bool externalCanvasAnimating: false
+    property bool externalOverlayOpen: false
 
     property bool sidebarCollapsed: RavelConfig.sidebarCollapsed
     property bool sidebarPeeking: false
@@ -145,6 +146,8 @@ Item {
             sidebarPeekCloseTimer.stop()
             host._hotZoneArmedForOuterSlam = false
             zeroChromeCommandBar.open = false
+            if (host.sidebarItem && host.sidebarItem.closeTransientPopovers)
+                host.sidebarItem.closeTransientPopovers()
         }
 
         host._transitionGuard = true
@@ -516,6 +519,8 @@ Item {
         sidebarPeekOpenTimer.stop()
         sidebarPeekCloseTimer.stop()
         if (isZeroChrome) {
+            if (host.sidebarItem && host.sidebarItem.closeTransientPopovers)
+                host.sidebarItem.closeTransientPopovers()
             host.sidebarPeeking = false
             host.peekSurfaceVisible = false
             host.canvasAnimating = false
@@ -927,6 +932,30 @@ Item {
                     value: Math.min(Theme.sidebarMaxWidth, Math.floor(host.width * 0.4))
                     when: sidebarLoader.item !== null
                 }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "canvasItem"
+                    value: host.webCanvas
+                    when: sidebarLoader.item !== null && sidebarLoader.item.canvasItem !== undefined
+                }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "pointerTracker"
+                    value: windowHover
+                    when: sidebarLoader.item !== null && sidebarLoader.item.pointerTracker !== undefined
+                }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "externalOverlayOpen"
+                    value: host.externalOverlayOpen
+                    when: sidebarLoader.item !== null && sidebarLoader.item.externalOverlayOpen !== undefined
+                }
+                Binding {
+                    target: sidebarLoader.item
+                    property: "canvasMenuOpen"
+                    value: host.webCanvas ? Boolean(host.webCanvas.webContextMenuOpen || host.webCanvas.autofillPopupOpen) : false
+                    when: sidebarLoader.item !== null && sidebarLoader.item.canvasMenuOpen !== undefined
+                }
 
                 Connections {
                     target: sidebarLoader.item
@@ -1001,6 +1030,22 @@ Item {
                             host.dismissSidebarPeek()
                         if (host.targetWindow && host.targetWindow.openHistoryPopover)
                             host.targetWindow.openHistoryPopover()
+                    }
+                    function onAutofillRequested() {
+                        if (host.sidebarPeeking)
+                            host.dismissSidebarPeek()
+                        if (host.webCanvas && host.webCanvas.triggerManualAutofill)
+                            host.webCanvas.triggerManualAutofill()
+                    }
+                    function onSendToRequested(actionId) {
+                        if (host.sidebarPeeking)
+                            host.dismissSidebarPeek()
+                        if (host.webCanvas && host.webCanvas.runPageContextAction)
+                            host.webCanvas.runPageContextAction(actionId)
+                    }
+                    function onBoostCreatedToastRequested(domain) {
+                        if (host.targetWindow && host.targetWindow.showBoostCreatedToast)
+                            host.targetWindow.showBoostCreatedToast(domain)
                     }
                 }
             }

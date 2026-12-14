@@ -278,7 +278,7 @@ Rectangle {
         var host = FallbackLauncher.hostForUrl(pill.url)
         if (host.length > 0) {
             items.push({ id: "open-fallback", label: qsTr("Open in Fallback Browser"), shortcut: "Ctrl+Shift+F" })
-            var matched = FallbackLauncher.matchesConfiguredDomain(pill.url)
+            const matched = FallbackLauncher.matchesConfiguredDomain(pill.url)
             items.push({
                 id: "toggle-fallback-domain",
                 label: matched

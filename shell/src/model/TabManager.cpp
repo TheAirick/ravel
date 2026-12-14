@@ -2286,6 +2286,18 @@ bool TabManager::isTabInActiveSplit(int tabId) const
     return tab && tab->splitGroupId == activeSplit;
 }
 
+bool TabManager::isTabEssential(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab && tab->isEssential;
+}
+
+bool TabManager::isTabStacked(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab && !tab->stackId.isEmpty();
+}
+
 bool TabManager::discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot)
 {
     int const row = findIndexById(tabId);

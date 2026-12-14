@@ -271,6 +271,7 @@ foreach(_comp
     PipWindow.qml
     PopoverCard.qml
     PopoutGeometry.js
+    PopoutTile.qml
     SectionDivider.qml
     SettingsAppearance.qml
     SettingsAutomation.qml
@@ -296,11 +297,14 @@ foreach(_comp
     Sidebar.qml
     SidebarList.qml
     SidebarTray.qml
+    SiteControlPopover.qml
+    SiteControlRow.qml
     SoftShadow.qml
     SpaceSwitcher.qml
     SplitTabRow.qml
     StackPopover.qml
     TabGroupSection.qml
+    TabHoverPopover.qml
     TabRow.qml
     TileSurface.qml
     ToastBanner.qml
@@ -495,6 +499,7 @@ qt_add_qml_module(ravel-shell
         qml/components/PeekWindow.qml
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
+        qml/components/PopoutTile.qml
         qml/components/SectionDivider.qml
         qml/components/SettingsAppearance.qml
         qml/components/SettingsAutomation.qml
@@ -519,11 +524,14 @@ qt_add_qml_module(ravel-shell
         qml/components/Sidebar.qml
         qml/components/SidebarList.qml
         qml/components/SidebarTray.qml
+        qml/components/SiteControlPopover.qml
+        qml/components/SiteControlRow.qml
         qml/components/SoftShadow.qml
         qml/components/SpaceSwitcher.qml
         qml/components/SplitTabRow.qml
         qml/components/StackPopover.qml
         qml/components/TabGroupSection.qml
+        qml/components/TabHoverPopover.qml
         qml/components/TabRow.qml
         qml/components/TileSurface.qml
         qml/components/ToastBanner.qml

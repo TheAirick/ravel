@@ -213,6 +213,8 @@ Window {
         VimHintController.dismiss()
         if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
             webCanvas.autofillPopupItem.closeInternally()
+        if (chromeHost && chromeHost.sidebarItem && chromeHost.sidebarItem.closeTransientPopovers)
+            chromeHost.sidebarItem.closeTransientPopovers()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)
@@ -235,6 +237,8 @@ Window {
         VimHintController.dismiss()
         if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
             webCanvas.autofillPopupItem.closeInternally()
+        if (chromeHost && chromeHost.sidebarItem && chromeHost.sidebarItem.closeTransientPopovers)
+            chromeHost.sidebarItem.closeTransientPopovers()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)
@@ -325,6 +329,14 @@ Window {
         actionToast.pendingPrimaryAction = ""
         actionToast.showToast(qsTr("Copied URL"), true, "", "", "check")
         return true
+    }
+
+    function showBoostCreatedToast(domain) {
+        var dom = String(domain || "")
+        if (dom.length === 0)
+            return
+        actionToast.pendingPrimaryAction = "open-boost:" + dom
+        actionToast.showToast(qsTr("Created boost %1").arg(dom), true, qsTr("Open"), "", "check")
     }
 
     function openExternalUrlInMainWindow(url) {
@@ -1056,6 +1068,12 @@ Window {
                     || webCanvasRimAnim.running
                 when: chromeHostLoader.item !== null
             }
+            Binding {
+                target: chromeHostLoader.item
+                property: "externalOverlayOpen"
+                value: commandPalette.isOpen || historyPopover.isOpen || onboardingWizard.isOpen
+                when: chromeHostLoader.item !== null && chromeHostLoader.item.externalOverlayOpen !== undefined
+            }
         }
     }
 
@@ -1167,6 +1185,10 @@ Window {
             if (pendingPrimaryAction === "reset-zoom") {
                 pendingPrimaryAction = ""
                 root.resetZoomActiveTab()
+            } else if (pendingPrimaryAction.indexOf("open-boost:") === 0) {
+                var boostDomain = pendingPrimaryAction.slice("open-boost:".length)
+                pendingPrimaryAction = ""
+                BoostsManager.openBoostFile(boostDomain)
             }
         }
     }
@@ -1252,6 +1274,13 @@ Window {
         }
         function onOpenFallbackRequested() {
             root.openActiveTabInFallback()
+        }
+        function onOpenSiteControlsRequested() {
+            if (chromeHost && chromeHost.sidebarItem && chromeHost.sidebarItem.openSiteControls) {
+                if (root.sidebarCollapsed && !root.sidebarPeeking && chromeHost.openSidebarPeek)
+                    chromeHost.openSidebarPeek(false)
+                chromeHost.sidebarItem.openSiteControls()
+            }
         }
         function onRaiseMainWindowRequested() {
             if (!root.visible)

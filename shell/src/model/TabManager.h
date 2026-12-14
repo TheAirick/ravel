@@ -351,7 +351,9 @@ public:
     void setTabLifecycleState(int tabId, LifecycleState state);
     bool discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot);
     void setBeforeTabWakeCallback(std::function<void(int tabId)> callback);
-    bool isTabInActiveSplit(int tabId) const;
+    Q_INVOKABLE bool isTabInActiveSplit(int tabId) const;
+    Q_INVOKABLE bool isTabEssential(int tabId) const;
+    Q_INVOKABLE bool isTabStacked(int tabId) const;
     Q_INVOKABLE bool toggleTabMuted(int tabId);
     Q_INVOKABLE bool setTabMuted(int tabId, bool muted);
     Q_INVOKABLE void setTabInPip(int tabId, bool inPip);

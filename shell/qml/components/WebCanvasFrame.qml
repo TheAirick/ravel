@@ -326,45 +326,75 @@ Item {
         }
         if (actionId.indexOf("action:") === 0) {
             var customActionId = actionId.slice("action:".length)
-            var spaceName = (canvasFrame.tabManager && canvasFrame.tabManager.activeWorkspaceName)
-                ? String(canvasFrame.tabManager.activeWorkspaceName)
-                : "Default"
-            var basePayload = {
-                url: pageUrl,
-                title: String(ctx.pageTitle || ""),
-                link_url: linkUrl,
-                link_text: String(ctx.linkText || ""),
-                selection_text: selectedText,
-                selection_markdown: selectedText,
-                page_markdown: "",
-                image_url: imageUrl,
-                media_url: String(ctx.mediaUrl || "").trim(),
-                space: spaceName,
-                scopes: ctx.scopes || ["page"]
-            }
-            var needsDom = ContextActionsManager.actionNeedsDomExtraction(customActionId)
-            var needsEmbedded = ContextActionsManager.actionNeedsJsonPayload(customActionId)
-            if (needsDom && view && view.extractReadabilityPayload) {
-                view.extractReadabilityPayload(function(extracted) {
-                    if (extracted) {
-                        if (extracted.selection_text && String(extracted.selection_text).length > 0)
-                            basePayload.selection_text = String(extracted.selection_text)
-                        if (extracted.selection_markdown && String(extracted.selection_markdown).length > 0)
-                            basePayload.selection_markdown = String(extracted.selection_markdown)
-                        if (extracted.page_markdown && String(extracted.page_markdown).length > 0)
-                            basePayload.page_markdown = String(extracted.page_markdown)
-                        if (extracted.link_text && String(extracted.link_text).length > 0 && basePayload.link_text.length === 0)
-                            basePayload.link_text = String(extracted.link_text)
-                        if (needsEmbedded && extracted.embedded && typeof extracted.embedded === "object")
-                            basePayload.embedded = extracted.embedded
-                    }
-                    ContextActionsManager.executeAction(customActionId, basePayload)
-                }, Number(ctx.x !== undefined ? ctx.x : -1), Number(ctx.y !== undefined ? ctx.y : -1), needsEmbedded)
-            } else {
-                ContextActionsManager.executeAction(customActionId, basePayload)
-            }
+            canvasFrame.runContextAction(customActionId, ctx, view)
             return
         }
+    }
+
+    function runContextAction(customActionId, ctx, view) {
+        if (!customActionId || customActionId.length === 0)
+            return
+        var pageUrl = String((ctx && ctx.pageUrl) || "").trim()
+        var linkUrl = String((ctx && ctx.linkUrl) || "").trim()
+        var imageUrl = String((ctx && ctx.imageUrl) || "").trim()
+        var selectedText = String((ctx && ctx.selectedText) || "")
+        var spaceName = (canvasFrame.tabManager && canvasFrame.tabManager.activeWorkspaceName)
+            ? String(canvasFrame.tabManager.activeWorkspaceName)
+            : "Default"
+        var basePayload = {
+            url: pageUrl,
+            title: String((ctx && ctx.pageTitle) || ""),
+            link_url: linkUrl,
+            link_text: String((ctx && ctx.linkText) || ""),
+            selection_text: selectedText,
+            selection_markdown: selectedText,
+            page_markdown: "",
+            image_url: imageUrl,
+            media_url: String((ctx && ctx.mediaUrl) || "").trim(),
+            space: spaceName,
+            scopes: (ctx && ctx.scopes) || ["page"]
+        }
+        var needsDom = ContextActionsManager.actionNeedsDomExtraction(customActionId)
+        var needsEmbedded = ContextActionsManager.actionNeedsJsonPayload(customActionId)
+        if (needsDom && view && view.extractReadabilityPayload) {
+            view.extractReadabilityPayload(function(extracted) {
+                if (extracted) {
+                    if (extracted.selection_text && String(extracted.selection_text).length > 0)
+                        basePayload.selection_text = String(extracted.selection_text)
+                    if (extracted.selection_markdown && String(extracted.selection_markdown).length > 0)
+                        basePayload.selection_markdown = String(extracted.selection_markdown)
+                    if (extracted.page_markdown && String(extracted.page_markdown).length > 0)
+                        basePayload.page_markdown = String(extracted.page_markdown)
+                    if (extracted.link_text && String(extracted.link_text).length > 0 && basePayload.link_text.length === 0)
+                        basePayload.link_text = String(extracted.link_text)
+                    if (needsEmbedded && extracted.embedded && typeof extracted.embedded === "object")
+                        basePayload.embedded = extracted.embedded
+                }
+                ContextActionsManager.executeAction(customActionId, basePayload)
+            }, Number((ctx && ctx.x !== undefined) ? ctx.x : -1), Number((ctx && ctx.y !== undefined) ? ctx.y : -1), needsEmbedded)
+        } else {
+            ContextActionsManager.executeAction(customActionId, basePayload)
+        }
+    }
+
+    function runPageContextAction(customActionId) {
+        if (!canvasFrame.tabManager)
+            return
+        var view = canvasFrame.tabManager.activeWebView
+        var ctx = {
+            pageUrl: String(canvasFrame.tabManager.activeUrl || ""),
+            pageTitle: String(canvasFrame.tabManager.activeTitle || ""),
+            linkUrl: "",
+            linkText: "",
+            imageUrl: "",
+            mediaUrl: "",
+            selectedText: "",
+            scopes: ["page"],
+            tabId: Number(canvasFrame.tabManager.activeTabId),
+            x: -1,
+            y: -1
+        }
+        canvasFrame.runContextAction(customActionId, ctx, view)
     }
 
     function focusInternalPage(tabId) {
