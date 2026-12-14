@@ -1884,10 +1884,7 @@ mod tests {
                 "uppercase inherit_folder",
                 "[tabs]\ninherit_folder = TRUE\n",
             ),
-            (
-                "non-bool hover_cards",
-                "[tabs]\nhover_cards = \"yes\"\n",
-            ),
+            ("non-bool hover_cards", "[tabs]\nhover_cards = \"yes\"\n"),
             (
                 "uppercase fallback section",
                 "[Fallback]\nbrowser = \"firefox\"\n",
