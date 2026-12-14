@@ -466,6 +466,7 @@ Popup {
     }
 
     background: Item {
+        RavelToolTipHost {}
         SoftShadow {
             objectName: "siteControlsSoftShadow"
             anchors.fill: parent

@@ -454,6 +454,7 @@ Popup {
     exit: Motion.scale > 0 ? _cardExitTransition : null
 
     background: Item {
+        RavelToolTipHost {}
         SoftShadow {
             objectName: "popoverSoftShadow"
             anchors.fill: parent
