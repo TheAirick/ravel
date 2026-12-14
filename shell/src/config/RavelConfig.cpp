@@ -3596,19 +3596,6 @@ void RavelConfig::resetCategory(QString const& category)
         keys = {
             { QStringLiteral("actions"), QStringLiteral("enabled") },
             { QStringLiteral("actions"), QStringLiteral("disabled") },
-            { QStringLiteral("vim"), QStringLiteral("enabled") },
-            { QStringLiteral("vim"), QStringLiteral("hint_chars") },
-        };
-    } else if (category == QStringLiteral("boosts")) {
-        keys = {
-            { QStringLiteral("boosts"), QStringLiteral("enabled") },
-            { QStringLiteral("boosts"), QStringLiteral("allow_js") },
-            { QStringLiteral("boosts"), QStringLiteral("disabled_domains") },
-        };
-    } else if (category == QStringLiteral("vim")) {
-        keys = {
-            { QStringLiteral("vim"), QStringLiteral("enabled") },
-            { QStringLiteral("vim"), QStringLiteral("hint_chars") },
         };
     } else if (category == QStringLiteral("passwords") || category == QStringLiteral("credentials")) {
         keys = {
@@ -4289,7 +4276,11 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("vim.hint_chars must be a string"));
                     } else {
                         bool ok = false;
-                        target.vimHintChars = normalizeVimHintChars(v, &ok);
+                        QString const normalized = normalizeVimHintChars(v, &ok);
+                        if (!ok)
+                            fail(QStringLiteral("invalid vim.hint_chars '%1' (expected 4..=26 unique ASCII letters)").arg(v));
+                        else
+                            target.vimHintChars = normalized;
                     }
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [vim]").arg(key));

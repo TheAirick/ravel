@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSet>
@@ -258,6 +259,102 @@ void testVimHintLabelGenerator()
         expect(fallbackLabels == defaultLabels,
             QStringLiteral("generateHintLabels falls back cleanly for '%1'").arg(badChars));
     }
+
+    // S1: Hard C++ hint-count cap at 250 (protects shell UI against hostile 20k-hint pages)
+    QJsonArray hugeTargets;
+    for (int i = 0; i < 1500; ++i) {
+        QJsonObject t;
+        t.insert(QStringLiteral("idx"), i);
+        t.insert(QStringLiteral("x"), 10.0);
+        t.insert(QStringLiteral("y"), 10.0 + i);
+        t.insert(QStringLiteral("w"), 80.0);
+        t.insert(QStringLiteral("h"), 20.0);
+        t.insert(QStringLiteral("href"), QStringLiteral("https://example.com/item/%1").arg(i));
+        t.insert(QStringLiteral("isEditable"), false);
+        hugeTargets.append(t);
+    }
+    auto const capped = VimHintController::parseAndCapTargets(
+        hugeTargets,
+        /*backgroundMode=*/false,
+        QStringLiteral("asdfghjkl"));
+    expect(capped.size() == VimHintController::kMaxHintTargets,
+        QStringLiteral("S1: >250 targets hard-capped at 250 in C++ (got %1)").arg(capped.size()));
+    QSet<QString> cappedLabels;
+    for (auto const& item : capped)
+        cappedLabels.insert(item.label);
+    expect(cappedLabels.size() == VimHintController::kMaxHintTargets,
+        QStringLiteral("S1: all 250 capped hint labels are unique"));
+
+    // N2: Background-tab mode (`F`) strictly filters to navigable http:// and https:// links only
+    QJsonArray mixedTargets;
+    auto addTarget = [&](int idx, QString const& href, bool editable = false) {
+        QJsonObject t;
+        t.insert(QStringLiteral("idx"), idx);
+        t.insert(QStringLiteral("x"), 10.0);
+        t.insert(QStringLiteral("y"), 10.0);
+        t.insert(QStringLiteral("w"), 100.0);
+        t.insert(QStringLiteral("h"), 24.0);
+        t.insert(QStringLiteral("href"), href);
+        t.insert(QStringLiteral("isEditable"), editable);
+        mixedTargets.append(t);
+    };
+    addTarget(0, QStringLiteral("https://example.com/good"));
+    addTarget(1, QStringLiteral("http://127.0.0.1:8080/local"));
+    addTarget(2, QStringLiteral("javascript:alert(1)"));
+    addTarget(3, QStringLiteral("file:///etc/passwd"));
+    addTarget(4, QStringLiteral("ravel://settings"));
+    addTarget(5, QString(), /*editable=*/false); // plain button
+    addTarget(6, QString(), /*editable=*/true);  // plain input
+
+    auto const bgTargets = VimHintController::parseAndCapTargets(
+        mixedTargets,
+        /*backgroundMode=*/true,
+        QStringLiteral("asdfghjkl"));
+    expect(bgTargets.size() == 2
+            && bgTargets.at(0).href == QStringLiteral("https://example.com/good")
+            && bgTargets.at(1).href == QStringLiteral("http://127.0.0.1:8080/local"),
+        QStringLiteral("N2: background-tab mode keeps only http/https links (got %1)").arg(bgTargets.size()));
+
+    // M1: Editable probe script guards IFRAME/FRAME/OBJECT/EMBED and document.designMode
+    QString const probeScript = VimHintController::buildCollectHintsScript(42, false);
+    expect(probeScript.contains(QStringLiteral("designMode"))
+            && probeScript.contains(QStringLiteral("IFRAME"))
+            && probeScript.contains(QStringLiteral("FRAME"))
+            && probeScript.contains(QStringLiteral("OBJECT"))
+            && probeScript.contains(QStringLiteral("EMBED")),
+        QStringLiteral("M1: collect script fails closed on iframe/frame/object/embed and designMode"));
+
+    // S4 & N1: C++/Rust [vim] hint_chars validation parity and clean category resets
+    RavelConfig cfgValid(false);
+    expect(cfgValid.loadFromTomlStrings(QStringLiteral("[vim]\nenabled = false\nhint_chars = \"JFKDLS\"\n")),
+        QStringLiteral("S4: valid uppercase hint_chars normalizes to lowercase"));
+    expect(!cfgValid.vimEnabled() && cfgValid.vimHintChars() == QStringLiteral("jfkdls"),
+        QStringLiteral("S4: parsed vim config values match expected"));
+
+    for (QString const& badToml : {
+             QStringLiteral("[vim]\nhint_chars = \"\"\n"),
+             QStringLiteral("[vim]\nhint_chars = \"abc\"\n"),
+             QStringLiteral("[vim]\nhint_chars = \"aabbcc\"\n"),
+             QStringLiteral("[vim]\nhint_chars = \"asdf12\"\n"),
+             QStringLiteral("[vim]\nhint_chars = \"as df\"\n"),
+         }) {
+        RavelConfig cfgBad(false);
+        expect(!cfgBad.loadFromTomlStrings(badToml),
+            QStringLiteral("S4: C++ rejects invalid vim.hint_chars identically to Rust: %1").arg(badToml.trimmed()));
+    }
+
+    // N1: resetCategory("actions") does NOT reset vim keys, while resetCategory("vim") does
+    RavelConfig cfgReset(false);
+    cfgReset.setActionsEnabled(false);
+    cfgReset.setVimEnabled(false);
+    expect(cfgReset.setVimHintChars(QStringLiteral("jfkdls")), QStringLiteral("N1: set custom vim hint_chars"));
+    cfgReset.resetCategory(QStringLiteral("actions"));
+    expect(cfgReset.actionsEnabled(), QStringLiteral("N1: resetCategory(actions) resets actions.enabled"));
+    expect(!cfgReset.vimEnabled() && cfgReset.vimHintChars() == QStringLiteral("jfkdls"),
+        QStringLiteral("N1: resetCategory(actions) leaves vim settings untouched"));
+    cfgReset.resetCategory(QStringLiteral("vim"));
+    expect(cfgReset.vimEnabled() && cfgReset.vimHintChars() == QStringLiteral("asdfghjkl"),
+        QStringLiteral("N1: resetCategory(vim) resets vim settings cleanly"));
 }
 
 void testOnboardingPersistenceAndReadOnlyConfig()

@@ -67,12 +67,17 @@ QStringList VimHintController::generateHintLabels(int count, QString const& hint
     return labels;
 }
 
-QString VimHintController::buildCollectHintsScript(quint64 generation)
+QString VimHintController::buildCollectHintsScript(quint64 generation, bool backgroundMode)
 {
     QString const genStr = QString::number(generation);
+    QString const bgFlag = backgroundMode ? QStringLiteral("true") : QStringLiteral("false");
+    QString const maxTargetsStr = QString::number(kMaxHintTargets);
     return QStringLiteral(
                "(() => {"
                "  try {"
+               "    if (String(document.designMode || '').toLowerCase() === 'on') {"
+               "      return JSON.stringify({ editable: true, targets: [] });"
+               "    }"
                "    let active = document.activeElement;"
                "    while (active && active.shadowRoot && active.shadowRoot.activeElement) {"
                "      active = active.shadowRoot.activeElement;"
@@ -81,7 +86,7 @@ QString VimHintController::buildCollectHintsScript(quint64 generation)
                "      if (!el || el === document.body || el === document.documentElement) return false;"
                "      if (el.isContentEditable) return true;"
                "      const tag = (el.tagName || '').toUpperCase();"
-               "      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;"
+               "      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'IFRAME' || tag === 'FRAME' || tag === 'OBJECT' || tag === 'EMBED') return true;"
                "      if (el.getAttribute) {"
                "        const ce = el.getAttribute('contenteditable');"
                "        if (ce !== null && String(ce).toLowerCase() !== 'false') return true;"
@@ -93,42 +98,53 @@ QString VimHintController::buildCollectHintsScript(quint64 generation)
                "    if (isEditable(active)) {"
                "      return JSON.stringify({ editable: true, targets: [] });"
                "    }"
-               "    const sel = 'a[href], button, [role=\"button\"], [role=\"link\"], input:not([type=\"hidden\"]), select, textarea, summary, [tabindex]:not([tabindex=\"-1\"])';"
-               "    const nodes = document.querySelectorAll(sel);"
-               "    const vw = window.innerWidth || document.documentElement.clientWidth || 0;"
-               "    const vh = window.innerHeight || document.documentElement.clientHeight || 0;"
-               "    const elements = [];"
-               "    const targets = [];"
-               "    const seen = new Set();"
-               "    for (let i = 0; i < nodes.length && targets.length < 250; ++i) {"
-               "      const el = nodes[i];"
-               "      if (!el || seen.has(el)) continue;"
-               "      seen.add(el);"
-               "      if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) continue;"
-               "      const st = window.getComputedStyle ? window.getComputedStyle(el) : null;"
-               "      if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0)) continue;"
-               "      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;"
-               "      if (!r || r.width < 2 || r.height < 2) continue;"
-               "      if (r.bottom <= 0 || r.right <= 0 || r.top >= vh || r.left >= vw) continue;"
-               "      const idx = elements.length;"
-               "      elements.push(el);"
-               "      const tag = (el.tagName || '').toUpperCase();"
-               "      let href = '';"
-               "      if (tag === 'A' && el.hasAttribute('href')) {"
-               "        const rawHref = String(el.getAttribute('href') || '').trim();"
-               "        href = rawHref.toLowerCase().startsWith('javascript:') ? rawHref : String(el.href || rawHref);"
-               "      }"
-               "      targets.push({"
-               "        idx: idx,"
-               "        x: Math.max(0, Math.round(r.left * 10) / 10),"
-               "        y: Math.max(0, Math.round(r.top * 10) / 10),"
-               "        w: Math.round(r.width * 10) / 10,"
-               "        h: Math.round(r.height * 10) / 10,"
-               "        href: href,"
-               "        isEditable: isEditable(el)"
-               "      });"
-               "    }"
-               "    window.__ravelVimHints = { gen: ")
+               "    const bgOnly = ")
+        + bgFlag
+        + QStringLiteral(
+            ";"
+            "    const sel = bgOnly ? 'a[href]' : 'a[href], button, [role=\"button\"], [role=\"link\"], input:not([type=\"hidden\"]), select, textarea, summary, [tabindex]:not([tabindex=\"-1\"])';"
+            "    const nodes = document.querySelectorAll(sel);"
+            "    const vw = window.innerWidth || document.documentElement.clientWidth || 0;"
+            "    const vh = window.innerHeight || document.documentElement.clientHeight || 0;"
+            "    const elements = [];"
+            "    const targets = [];"
+            "    const seen = new Set();"
+            "    for (let i = 0; i < nodes.length && targets.length < ")
+        + maxTargetsStr
+        + QStringLiteral(
+            "; ++i) {"
+            "      const el = nodes[i];"
+            "      if (!el || seen.has(el)) continue;"
+            "      seen.add(el);"
+            "      if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) continue;"
+            "      const st = window.getComputedStyle ? window.getComputedStyle(el) : null;"
+            "      if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0)) continue;"
+            "      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;"
+            "      if (!r || r.width < 2 || r.height < 2) continue;"
+            "      if (r.bottom <= 0 || r.right <= 0 || r.top >= vh || r.left >= vw) continue;"
+            "      const tag = (el.tagName || '').toUpperCase();"
+            "      let href = '';"
+            "      if (tag === 'A' && el.hasAttribute('href')) {"
+            "        const rawHref = String(el.getAttribute('href') || '').trim();"
+            "        href = rawHref.toLowerCase().startsWith('javascript:') ? rawHref : String(el.href || rawHref);"
+            "      }"
+            "      if (bgOnly) {"
+            "        const lowHref = href.toLowerCase();"
+            "        if (!lowHref.startsWith('http://') && !lowHref.startsWith('https://')) continue;"
+            "      }"
+            "      const idx = elements.length;"
+            "      elements.push(el);"
+            "      targets.push({"
+            "        idx: idx,"
+            "        x: Math.max(0, Math.round(r.left * 10) / 10),"
+            "        y: Math.max(0, Math.round(r.top * 10) / 10),"
+            "        w: Math.round(r.width * 10) / 10,"
+            "        h: Math.round(r.height * 10) / 10,"
+            "        href: href,"
+            "        isEditable: isEditable(el)"
+            "      });"
+            "    }"
+            "    window.__ravelVimHints = { gen: ")
         + genStr
         + QStringLiteral(
             ", elements: elements };"
@@ -140,6 +156,63 @@ QString VimHintController::buildCollectHintsScript(quint64 generation)
             "    return JSON.stringify({ editable: false, targets: [] });"
             "  }"
             "})()");
+}
+
+QVector<VimHintController::HintTarget> VimHintController::parseAndCapTargets(
+    QJsonArray const& rawTargets,
+    bool backgroundMode,
+    QString const& alphabet,
+    double zoomLevel,
+    qreal itemWidth,
+    qreal itemHeight)
+{
+    QVector<HintTarget> parsed;
+    if (rawTargets.isEmpty())
+        return parsed;
+
+    int const scanLimit = std::min(static_cast<int>(rawTargets.size()), kMaxRawTargetScan);
+    parsed.reserve(std::min(scanLimit, kMaxHintTargets));
+
+    for (int i = 0; i < scanLimit && parsed.size() < kMaxHintTargets; ++i) {
+        QJsonObject const obj = rawTargets.at(i).toObject();
+        int const domIdx = obj.value(QStringLiteral("idx")).toInt(-1);
+        if (domIdx < 0)
+            continue;
+
+        QString const href = obj.value(QStringLiteral("href")).toString().trimmed();
+        if (backgroundMode && (href.isEmpty() || !TabManager::isWebNavigableUrl(href)))
+            continue;
+
+        QRectF const cssRect(
+            obj.value(QStringLiteral("x")).toDouble(0.0),
+            obj.value(QStringLiteral("y")).toDouble(0.0),
+            obj.value(QStringLiteral("w")).toDouble(0.0),
+            obj.value(QStringLiteral("h")).toDouble(0.0));
+        QRectF const logicalRect = (itemWidth > 1.0 && itemHeight > 1.0)
+            ? RavelWebViewItem::mapCssRectToLogicalItem(cssRect, zoomLevel, itemWidth, itemHeight)
+            : cssRect;
+
+        HintTarget t;
+        t.domIndex = domIdx;
+        t.x = logicalRect.x();
+        t.y = logicalRect.y();
+        t.width = logicalRect.width();
+        t.height = logicalRect.height();
+        t.href = href;
+        t.isEditable = obj.value(QStringLiteral("isEditable")).toBool(false);
+        parsed.append(std::move(t));
+    }
+
+    if (parsed.isEmpty())
+        return parsed;
+
+    QStringList const labels = generateHintLabels(static_cast<int>(parsed.size()), alphabet);
+    int const assignedCount = std::min(static_cast<int>(parsed.size()), static_cast<int>(labels.size()));
+    parsed.resize(assignedCount);
+    for (int i = 0; i < assignedCount; ++i)
+        parsed[i].label = labels.at(i);
+
+    return parsed;
 }
 
 QString VimHintController::buildActivateHintScript(quint64 generation, int index)
@@ -254,43 +327,13 @@ void VimHintController::startHintsForView(
         return;
 
     QString const alphabet = RavelConfig::normalizeVimHintChars(cfg->vimHintChars());
-    QStringList const labels = generateHintLabels(static_cast<int>(rawTargets.size()), alphabet);
-    if (labels.isEmpty())
-        return;
-
-    double const zoom = view->zoomLevel();
-    qreal const itemW = view->width();
-    qreal const itemH = view->height();
-
-    QVector<HintTarget> parsed;
-    parsed.reserve(labels.size());
-    int const limit = std::min(static_cast<int>(rawTargets.size()), static_cast<int>(labels.size()));
-    for (int i = 0; i < limit; ++i) {
-        QJsonObject const obj = rawTargets.at(i).toObject();
-        int const domIdx = obj.value(QStringLiteral("idx")).toInt(-1);
-        if (domIdx < 0)
-            continue;
-        QRectF const cssRect(
-            obj.value(QStringLiteral("x")).toDouble(0.0),
-            obj.value(QStringLiteral("y")).toDouble(0.0),
-            obj.value(QStringLiteral("w")).toDouble(0.0),
-            obj.value(QStringLiteral("h")).toDouble(0.0));
-        QRectF const logicalRect = (itemW > 1.0 && itemH > 1.0)
-            ? RavelWebViewItem::mapCssRectToLogicalItem(cssRect, zoom, itemW, itemH)
-            : cssRect;
-
-        HintTarget t;
-        t.domIndex = domIdx;
-        t.label = labels.at(parsed.size());
-        t.x = logicalRect.x();
-        t.y = logicalRect.y();
-        t.width = logicalRect.width();
-        t.height = logicalRect.height();
-        t.href = obj.value(QStringLiteral("href")).toString().trimmed();
-        t.isEditable = obj.value(QStringLiteral("isEditable")).toBool(false);
-        parsed.append(std::move(t));
-    }
-
+    QVector<HintTarget> parsed = parseAndCapTargets(
+        rawTargets,
+        backgroundMode,
+        alphabet,
+        view->zoomLevel(),
+        view->width(),
+        view->height());
     if (parsed.isEmpty())
         return;
 

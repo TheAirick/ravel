@@ -570,7 +570,7 @@ QString BoostsManager::combinedJsForUrl(QString const& rawUrl) const
 
 void BoostsManager::applyCssToView(RavelWebViewItem* view)
 {
-    if (!view || !view->hasLivePageView())
+    if (!view || !view->hasLivePageView() || view->isLoading())
         return;
 
     QString const url = view->url();
@@ -590,9 +590,10 @@ void BoostsManager::applyBoostsOnLoadFinished(RavelWebViewItem* view, QString co
     if (!isWebBoostEligibleUrl(effectiveUrl))
         return;
 
+    // Always send apply-or-remove CSS script on load finish so navigating from a boosted domain
+    // to a non-boosted/disabled page never leaves stale #ravel-boost-css behind.
     QString const css = combinedCssForUrl(effectiveUrl);
-    if (!css.isEmpty())
-        view->runJavaScript(buildCssInjectionScript(css));
+    view->runJavaScript(buildCssInjectionScript(css));
 
     QString const js = combinedJsForUrl(effectiveUrl);
     if (!js.isEmpty()) {
@@ -611,7 +612,7 @@ void BoostsManager::applyCssToAllOpenViews()
         return;
 
     for (TabEntry const& tab : m_tabManager->tabs()) {
-        if (!tab.internalPage.isEmpty() || !tab.webView || !tab.webView->hasLivePageView())
+        if (!tab.internalPage.isEmpty() || !tab.webView || !tab.webView->hasLivePageView() || tab.webView->isLoading())
             continue;
         if (!isWebBoostEligibleUrl(tab.webView->url()))
             continue;

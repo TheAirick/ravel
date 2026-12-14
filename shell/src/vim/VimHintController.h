@@ -36,6 +36,9 @@ class VimHintController : public QObject {
     Q_PROPERTY(int totalHintCount READ totalHintCount NOTIFY hintsChanged)
 
 public:
+    static constexpr int kMaxHintTargets = 250;
+    static constexpr int kMaxRawTargetScan = 1000;
+
     struct HintTarget {
         int domIndex { -1 };
         QString label;
@@ -57,9 +60,18 @@ public:
     // Invalid hintChars safely fall back to "asdfghjkl".
     static QStringList generateHintLabels(int count, QString const& hintChars);
 
-    // Single-roundtrip JS probe checking editable activeElement (including open shadow roots)
-    // and collecting visible clickable viewport targets.
-    static QString buildCollectHintsScript(quint64 generation);
+    // Single-roundtrip JS probe checking editable activeElement (including open shadow roots,
+    // iframes/frames/objects/embeds, and designMode) and collecting visible viewport targets.
+    // When backgroundMode is true, collects ONLY navigable http:// and https:// a[href] links.
+    static QString buildCollectHintsScript(quint64 generation, bool backgroundMode = false);
+    // Parses, validates, and hard-caps raw targets at kMaxHintTargets (250) in C++.
+    static QVector<HintTarget> parseAndCapTargets(
+        QJsonArray const& rawTargets,
+        bool backgroundMode,
+        QString const& alphabet,
+        double zoomLevel = 1.0,
+        qreal itemWidth = 0.0,
+        qreal itemHeight = 0.0);
     // Activates (clicks or focuses) a collected target by generation + index.
     static QString buildActivateHintScript(quint64 generation, int index);
     static QString buildClearHintsScript();

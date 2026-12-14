@@ -59,6 +59,7 @@
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QMutex>
 #include <QProcess>
 #include <QQmlApplicationEngine>
@@ -345,7 +346,7 @@ private:
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
-            } else if (req.contains("/ricing-boost")) {
+            } else if (req.startsWith("GET /ricing-boost")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Boost Probe</title>"
                     "<style>body{background-color:rgb(200,200,200);color:#111;margin:0;padding:24px}</style></head>"
@@ -354,22 +355,34 @@ private:
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
-            } else if (req.contains("/ricing-vim")) {
+            } else if (req.startsWith("GET /ricing-iframe")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Iframe Input</title></head>"
+                    "<body style=\"margin:0;padding:8px;background:#1e293b;\">"
+                    "<input id=\"iframe-input\" type=\"text\" value=\"\" style=\"width:220px;padding:6px;\">"
+                    "</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.startsWith("GET /ricing-vim")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Vim Hints Probe</title>"
                     "<style>body{background:#111318;color:#eef2ff;font-family:sans-serif;padding:24px;}"
-                    "input,button,a{display:block;margin:12px 0;padding:10px 14px;font-size:15px;width:240px;}</style></head>"
+                    "input,button,a{display:block;margin:12px 0;padding:10px 14px;font-size:15px;width:240px;}"
+                    "iframe{display:block;margin:12px 0;width:300px;height:80px;border:1px solid #444;}</style></head>"
                     "<body><main>"
                     "<input id=\"vim-search\" type=\"text\" value=\"\" placeholder=\"Search\">"
                     "<button id=\"vim-btn\" type=\"button\" onclick=\"window.__vimBtnClicked = true;\">Trigger Action</button>"
                     "<a id=\"vim-http-link\" href=\"/ricing-dest\">Destination Link</a>"
                     "<a id=\"vim-js-link\" href=\"javascript:window.__vimJsLinkRan = true;\">Unsafe JS Link</a>"
+                    "<iframe id=\"vim-iframe\" src=\"/ricing-iframe\"></iframe>"
                     "</main></body></html>");
                 resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
-            } else if (req.contains("/ricing-dest")) {
+            } else if (req.startsWith("GET /ricing-dest")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Vim Destination</title></head>"
                     "<body><h1>Opened in Background Tab</h1></body></html>");
@@ -8264,10 +8277,40 @@ Window {
                 }, 4000);
                 boostsMgr->setDomainEnabled(QStringLiteral("127.0.0.1"), true);
 
+                // S3 regression: navigating from a boosted domain (127.0.0.1) to a non-boosted domain
+                // (localhost) must leave zero stale #ravel-boost-css behind!
+                QString const unboostedUrl = QStringLiteral("http://localhost:%1/ricing-boost").arg(ricingServer.port());
+                quint64 const genBeforeNav = boostView ? boostView->navigationGeneration() : 0;
+                if (boostView)
+                    boostView->loadUrl(unboostedUrl);
+                waitUntil([&]() {
+                    return boostView && boostView->navigationGeneration() > genBeforeNav
+                        && boostView->url().contains(QStringLiteral("localhost"))
+                        && !boostView->isLoading();
+                }, 6000);
+                QString unboostedState;
+                bool const unboostedCleanOk = waitUntil([&]() {
+                    unboostedState = evalJsSync(
+                        boostView,
+                        QStringLiteral("(() => { const s = document.getElementById('ravel-boost-css'); return (s ? 'HAS:' : 'NONE:') + getComputedStyle(document.body).backgroundColor; })()"),
+                        1500);
+                    return unboostedState.startsWith(QStringLiteral("NONE:")) && unboostedState.contains(QStringLiteral("200, 200, 200"));
+                }, 4000);
+
+                // Navigate back to 127.0.0.1 for Check 2
+                quint64 const genBeforeBack = boostView ? boostView->navigationGeneration() : 0;
+                if (boostView)
+                    boostView->loadUrl(boostUrl);
+                waitUntil([&]() {
+                    return boostView && boostView->navigationGeneration() > genBeforeBack
+                        && boostView->url().contains(QStringLiteral("127.0.0.1"))
+                        && !boostView->isLoading();
+                }, 6000);
+
                 reportStep(
                     QStringLiteral("1.boost-css-hot-reload"),
-                    initialCssOk && hotReloadOk && disableRemovedOk,
-                    QStringLiteral("init=%1 hot=%2 disabled=%3").arg(bgInitial, bgHotReload, afterDisable));
+                    initialCssOk && hotReloadOk && disableRemovedOk && unboostedCleanOk,
+                    QStringLiteral("init=%1 hot=%2 disabled=%3 unboosted=%4").arg(bgInitial, bgHotReload, afterDisable, unboostedState));
 
                 // Check 2: Boost JS opt-in & scheme safety
                 writeTextFile(jsPath, "window.__ravelBoostJsRuns = (window.__ravelBoostJsRuns || 0) + 1;\n");
@@ -8346,8 +8389,69 @@ Window {
                     return !vimCtrl->isActive() && inputValAfterF == QStringLiteral("f");
                 }, 3000) && !vimCtrl->isActive();
 
-                // Blur input, press 'f' -> hints open, type button's hint label -> button clicks!
-                evalJsSync(vimView, QStringLiteral("(() => { if (document.activeElement) document.activeElement.blur(); window.__vimBtnClicked = false; return 'ok'; })()"));
+                // M1 regression: typing "offx" inside an <input> inside an <iframe> must NOT open hints
+                // and must deliver the full "offx" text cleanly into the iframe input!
+                QString iframeClickCoords;
+                bool const iframeReady = waitUntil([&]() {
+                    iframeClickCoords = evalJsSync(
+                        vimView,
+                        QStringLiteral("(() => { const fr = document.getElementById('vim-iframe'); const inp = fr && fr.contentDocument && fr.contentDocument.getElementById('iframe-input'); if (!inp) return ''; inp.value = ''; const r = fr.getBoundingClientRect(); if (r.width < 10 || r.height < 10) return ''; return Math.round(r.left + 36) + ',' + Math.round(r.top + 24); })()"),
+                        1000);
+                    return iframeClickCoords.contains(QLatin1Char(','));
+                }, 4000);
+                if (vimView && iframeReady) {
+                    QStringList const xy = iframeClickCoords.split(QLatin1Char(','));
+                    qreal const cx = xy.at(0).toDouble();
+                    qreal const cy = xy.at(1).toDouble();
+                    vimView->sendSyntheticClickForTesting(cx, cy);
+                    waitUntil([&]() {
+                        QString const activeTag = evalJsSync(
+                            vimView,
+                            QStringLiteral("(() => { const fr = document.getElementById('vim-iframe'); const inp = fr && fr.contentDocument && fr.contentDocument.getElementById('iframe-input'); return (document.activeElement ? document.activeElement.tagName : '') + ':' + (fr && fr.contentDocument && fr.contentDocument.activeElement === inp ? 'INP' : 'NO'); })()"),
+                            1000);
+                        return activeTag == QStringLiteral("IFRAME:INP");
+                    }, 2000);
+                    QString const word = QStringLiteral("offx");
+                    for (QChar const ch : word) {
+                        Qt::Key const k = static_cast<Qt::Key>(Qt::Key_A + (ch.toLatin1() - 'a'));
+                        QKeyEvent kp(QEvent::KeyPress, k, Qt::NoModifier, QString(ch));
+                        QKeyEvent kr(QEvent::KeyRelease, k, Qt::NoModifier, QString(ch));
+                        QCoreApplication::sendEvent(vimView, &kp);
+                        QCoreApplication::sendEvent(vimView, &kr);
+                    }
+                }
+                QString iframeInputVal;
+                bool const iframeGuardOk = iframeReady && waitUntil([&]() {
+                    iframeInputVal = evalJsSync(
+                        vimView,
+                        QStringLiteral("(() => { const fr = document.getElementById('vim-iframe'); const inp = fr && fr.contentDocument && fr.contentDocument.getElementById('iframe-input'); return inp ? inp.value : ''; })()"),
+                        1000);
+                    return !vimCtrl->isActive() && iframeInputVal == QStringLiteral("offx");
+                }, 3000) && !vimCtrl->isActive();
+
+                // Blur iframe & input, press 'f' -> hints open, test S2 wheel dismiss, then re-open & click button!
+                evalJsSync(vimView, QStringLiteral("(() => { const fr = document.getElementById('vim-iframe'); if (fr && fr.contentDocument && fr.contentDocument.activeElement) fr.contentDocument.activeElement.blur(); if (document.activeElement) document.activeElement.blur(); window.__vimBtnClicked = false; return 'ok'; })()"));
+                if (vimView) {
+                    QKeyEvent pressF(QEvent::KeyPress, Qt::Key_F, Qt::NoModifier, QStringLiteral("f"));
+                    QKeyEvent releaseF(QEvent::KeyRelease, Qt::Key_F, Qt::NoModifier, QStringLiteral("f"));
+                    QCoreApplication::sendEvent(vimView, &pressF);
+                    QCoreApplication::sendEvent(vimView, &releaseF);
+                }
+                bool const hintsOpenedForWheel = waitUntil([&]() { return vimCtrl->isActive() && vimCtrl->totalHintCount() >= 3; }, 4000);
+                if (vimView && hintsOpenedForWheel) {
+                    QWheelEvent wheelEvt(
+                        QPointF(50, 50),
+                        QPointF(50, 50),
+                        QPoint(0, -120),
+                        QPoint(0, -120),
+                        Qt::NoButton,
+                        Qt::NoModifier,
+                        Qt::NoScrollPhase,
+                        false);
+                    QCoreApplication::sendEvent(vimView, &wheelEvt);
+                }
+                bool const wheelDismissedOk = hintsOpenedForWheel && !vimCtrl->isActive();
+
                 if (vimView) {
                     QKeyEvent pressF(QEvent::KeyPress, Qt::Key_F, Qt::NoModifier, QStringLiteral("f"));
                     QKeyEvent releaseF(QEvent::KeyRelease, Qt::Key_F, Qt::NoModifier, QStringLiteral("f"));
@@ -8384,11 +8488,11 @@ Window {
 
                 reportStep(
                     QStringLiteral("3.vim-hints-f-and-editable-guard"),
-                    editableGuardOk && hintsOpenedF && btnClickedOk,
-                    QStringLiteral("inputVal='%1' opened=%2 btnLabel='%3' clicked=%4")
-                        .arg(inputValAfterF, hintsOpenedF ? "true" : "false", btnLabel, btnClickedStr));
+                    editableGuardOk && iframeGuardOk && wheelDismissedOk && hintsOpenedF && btnClickedOk,
+                    QStringLiteral("inputVal='%1' iframeVal='%2' wheelDismiss=%3 opened=%4 btnLabel='%5' clicked=%6")
+                        .arg(inputValAfterF, iframeInputVal, wheelDismissedOk ? "true" : "false", hintsOpenedF ? "true" : "false", btnLabel, btnClickedStr));
 
-                // Check 4: Vim background-tab hints `F` + URL safety (refuses javascript:)
+                // Check 4: Vim background-tab hints `F` + N2 navigable-link filtering + URL safety
                 int const tabCountBeforeF = tabMgr->rowCount();
                 int const activeTabBeforeF = tabMgr->activeTabId();
                 if (vimView) {
@@ -8398,19 +8502,19 @@ Window {
                     QCoreApplication::sendEvent(vimView, &releaseShiftF);
                 }
                 bool const hintsOpenedBg = waitUntil([&]() {
-                    return vimCtrl->isActive() && vimCtrl->backgroundMode() && vimCtrl->totalHintCount() >= 3;
+                    return vimCtrl->isActive() && vimCtrl->backgroundMode() && vimCtrl->totalHintCount() >= 1;
                 }, 4000);
 
                 QString httpLinkLabel;
-                QString jsLinkLabel;
+                bool onlyNavigableLinksHinted = hintsOpenedBg && (vimCtrl->totalHintCount() == 1);
                 if (hintsOpenedBg) {
                     for (QVariant const& v : vimCtrl->visibleHints()) {
                         QVariantMap const m = v.toMap();
                         QString const href = m.value(QStringLiteral("href")).toString();
+                        if (!Ravel::TabManager::isWebNavigableUrl(href))
+                            onlyNavigableLinksHinted = false;
                         if (href.contains(QStringLiteral("/ricing-dest")))
                             httpLinkLabel = m.value(QStringLiteral("label")).toString();
-                        if (href.startsWith(QStringLiteral("javascript:"), Qt::CaseInsensitive))
-                            jsLinkLabel = m.value(QStringLiteral("label")).toString();
                     }
                     for (QChar const ch : httpLinkLabel) {
                         Qt::Key const k = static_cast<Qt::Key>(Qt::Key_A + (ch.toLatin1() - 'a'));
@@ -8432,37 +8536,18 @@ Window {
                     }
                 }
 
-                // Now trigger Shift+F again and select the javascript: link -> MUST be refused!
-                int const tabCountBeforeJs = tabMgr->rowCount();
-                if (vimView) {
-                    QKeyEvent pressShiftF(QEvent::KeyPress, Qt::Key_F, Qt::ShiftModifier, QStringLiteral("F"));
-                    QKeyEvent releaseShiftF(QEvent::KeyRelease, Qt::Key_F, Qt::ShiftModifier, QStringLiteral("F"));
-                    QCoreApplication::sendEvent(vimView, &pressShiftF);
-                    QCoreApplication::sendEvent(vimView, &releaseShiftF);
-                }
-                bool const hintsOpenedBg2 = waitUntil([&]() {
-                    return vimCtrl->isActive() && vimCtrl->backgroundMode();
-                }, 4000);
-                if (hintsOpenedBg2 && !jsLinkLabel.isEmpty()) {
-                    for (QChar const ch : jsLinkLabel) {
-                        Qt::Key const k = static_cast<Qt::Key>(Qt::Key_A + (ch.toLatin1() - 'a'));
-                        QKeyEvent kp(QEvent::KeyPress, k, Qt::NoModifier, QString(ch));
-                        QKeyEvent kr(QEvent::KeyRelease, k, Qt::NoModifier, QString(ch));
-                        QCoreApplication::sendEvent(vimView, &kp);
-                        QCoreApplication::sendEvent(vimView, &kr);
-                    }
-                }
-                waitUntil([&]() { return !vimCtrl->isActive(); }, 2000);
                 QString const jsLinkRan = evalJsSync(vimView, QStringLiteral("String(Boolean(window.__vimJsLinkRan))"));
-                bool const jsRefusedOk = hintsOpenedBg2 && !jsLinkLabel.isEmpty()
-                    && tabMgr->rowCount() == tabCountBeforeJs
-                    && jsLinkRan == QStringLiteral("false");
+                bool const jsNeverRan = (jsLinkRan == QStringLiteral("false"));
 
                 reportStep(
                     QStringLiteral("4.vim-hints-shift-f-url-safety"),
-                    hintsOpenedBg && bgOpenedOk && bgTabHasDestUrl && jsRefusedOk,
-                    QStringLiteral("httpLabel='%1' bgOpened=%2 jsLabel='%3' jsRefused=%4")
-                        .arg(httpLinkLabel, (bgOpenedOk && bgTabHasDestUrl) ? "true" : "false", jsLinkLabel, jsRefusedOk ? "true" : "false"));
+                    hintsOpenedBg && onlyNavigableLinksHinted && bgOpenedOk && bgTabHasDestUrl && jsNeverRan,
+                    QStringLiteral("bgHintCount=%1 onlyNav=%2 httpLabel='%3' bgOpened=%4 jsRan=%5")
+                        .arg(QString::number(onlyNavigableLinksHinted ? 1 : 0),
+                            onlyNavigableLinksHinted ? "true" : "false",
+                            httpLinkLabel,
+                            (bgOpenedOk && bgTabHasDestUrl) ? "true" : "false",
+                            jsLinkRan));
 
                 // Check 5: Onboarding Wizard 5-step flow & read-only config tolerance
                 QString const roStoreFile = verifyConfigSandboxDir->filePath(QStringLiteral("nix-store/ro-config.toml"));

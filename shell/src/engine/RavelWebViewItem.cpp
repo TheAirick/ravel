@@ -1071,13 +1071,21 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             cancelPendingVimProbe(/*replayKeys=*/true);
     });
 
-    QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool) {
+    QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool focused) {
+        if (!focused) {
+            cancelPendingVimProbe(/*replayKeys=*/false);
+            if (VimHintController::instance()->isActiveForView(this))
+                VimHintController::instance()->dismiss();
+        }
         syncSystemFocus();
     });
 
     QObject::connect(this, &QQuickItem::visibleChanged, this, [this]() {
         bool const nowVisible = isVisible();
         if (!nowVisible) {
+            cancelPendingVimProbe(/*replayKeys=*/false);
+            if (VimHintController::instance()->isActiveForView(this))
+                VimHintController::instance()->dismiss();
             m_pointerHovered = false;
             m_hasLastHoverPosition = false;
             resetHiddenCursor();
@@ -3816,6 +3824,9 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
         });
         m_windowActiveConnection = QObject::connect(win, &QWindow::activeChanged, this, [this, win]() {
             if (!win->isActive()) {
+                cancelPendingVimProbe(/*replayKeys=*/false);
+                if (VimHintController::instance()->isActiveForView(this))
+                    VimHintController::instance()->dismiss();
                 m_pointerHovered = false;
                 m_hasLastHoverPosition = false;
                 resetHiddenCursor();
@@ -4461,6 +4472,9 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
 
 void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
 {
+    cancelPendingVimProbe(/*replayKeys=*/false);
+    if (VimHintController::instance()->isActiveForView(this))
+        VimHintController::instance()->dismiss();
     forceActiveFocus(Qt::MouseFocusReason);
     if (event->button() != Qt::NoButton)
         emit activateRequested();
@@ -4729,6 +4743,8 @@ void RavelWebViewItem::hoverLeaveEvent(QHoverEvent* event)
 
 void RavelWebViewItem::wheelEvent(QWheelEvent* event)
 {
+    if (VimHintController::instance()->isActiveForView(this))
+        VimHintController::instance()->dismiss();
     if (!m_pageView) {
         event->ignore();
         return;
@@ -4952,24 +4968,33 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 
         QPointer<RavelWebViewItem> self(this);
         evaluateJavaScript(
-            VimHintController::buildCollectHintsScript(probeGen),
+            VimHintController::buildCollectHintsScript(probeGen, bgMode),
             [self, probeGen, bgMode](QString const& rawJson) {
                 if (!self || !self->m_vimProbeInFlight || self->m_vimProbeGeneration != probeGen)
                     return;
                 self->m_vimProbeTimeoutTimer.stop();
                 self->m_vimProbeInFlight = false;
 
-                QJsonParseError parseErr {};
-                QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &parseErr);
-                if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
-                    QJsonObject const obj = doc.object();
-                    bool const editable = obj.value(QStringLiteral("editable")).toBool(true);
-                    QJsonArray const targets = obj.value(QStringLiteral("targets")).toArray();
-                    if (!editable && !targets.isEmpty() && !self->m_vimInputBlocked && RavelConfig::instance()->vimEnabled()) {
-                        self->m_vimBufferedKeys.clear();
-                        self->m_swallowNextVimKeyUps.insert(Qt::Key_F);
-                        VimHintController::instance()->startHintsForView(self.data(), bgMode, targets, probeGen);
-                        return;
+                constexpr qsizetype kMaxVimProbePayloadBytes = 512 * 1024;
+                if (rawJson.size() <= kMaxVimProbePayloadBytes) {
+                    QJsonParseError parseErr {};
+                    QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &parseErr);
+                    if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
+                        QJsonObject const obj = doc.object();
+                        bool const editable = obj.value(QStringLiteral("editable")).toBool(true);
+                        QJsonArray const targets = obj.value(QStringLiteral("targets")).toArray();
+                        if (!editable && !targets.isEmpty() && !self->m_vimInputBlocked && RavelConfig::instance()->vimEnabled()) {
+                            QJsonArray capped;
+                            int const limit = std::min(static_cast<int>(targets.size()), VimHintController::kMaxRawTargetScan);
+                            for (int i = 0; i < limit; ++i)
+                                capped.append(targets.at(i));
+                            VimHintController::instance()->startHintsForView(self.data(), bgMode, capped, probeGen);
+                            if (VimHintController::instance()->isActiveForView(self.data())) {
+                                self->m_vimBufferedKeys.clear();
+                                self->m_swallowNextVimKeyUps.insert(Qt::Key_F);
+                                return;
+                            }
+                        }
                     }
                 }
                 self->replayBufferedVimKeys();
