@@ -189,6 +189,7 @@ public:
     void setContextActionsHtml(QByteArray html) { m_contextActionsHtml = std::move(html); }
     void setContextActionsHostileHtml(QByteArray html) { m_contextActionsHostileHtml = std::move(html); }
     void setAutofillLoginHtml(QByteArray html) { m_autofillLoginHtml = std::move(html); }
+    void setAutofillSpaHtml(QByteArray html) { m_autofillSpaHtml = std::move(html); }
     void setAutofillOtherHtml(QByteArray html) { m_autofillOtherHtml = std::move(html); }
 
 private:
@@ -682,6 +683,8 @@ private:
                     bodyBytes = m_contextActionsHtml;
                 } else if (req.contains("/autofill-login") && !m_autofillLoginHtml.isEmpty()) {
                     bodyBytes = m_autofillLoginHtml;
+                } else if (req.contains("/autofill-spa") && !m_autofillSpaHtml.isEmpty()) {
+                    bodyBytes = m_autofillSpaHtml;
                 } else if (req.contains("/autofill-other") && !m_autofillOtherHtml.isEmpty()) {
                     bodyBytes = m_autofillOtherHtml;
                 } else if (req.contains("/context-linked")) {
@@ -728,6 +731,7 @@ private:
     QByteArray m_contextActionsHtml;
     QByteArray m_contextActionsHostileHtml;
     QByteArray m_autofillLoginHtml;
+    QByteArray m_autofillSpaHtml;
     QByteArray m_autofillOtherHtml;
 };
 
@@ -6353,6 +6357,24 @@ Window {
                     "hook('user', 'uIn', 'uCh'); hook('pass', 'pIn', 'pCh'); hook('otp', 'oIn', 'oCh');"
                     "</script></body></html>");
 
+                QByteArray const spaHtml = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel SPA Login</title>"
+                    "<style>html,body{margin:0;padding:24px;background:#0f172a;color:#f8fafc;font:500 15px sans-serif}"
+                    "input{display:block;width:280px;height:34px;margin:10px 0;padding:6px 10px}</style>"
+                    "</head><body>"
+                    "<header><input id=\"nav-search\" type=\"text\" placeholder=\"Search docs...\"></header>"
+                    "<div id=\"step1\"><input id=\"spa-email\" type=\"email\" placeholder=\"Email\" value=\"\"></div>"
+                    "<div id=\"step2\" style=\"display:none\">"
+                    "<label for=\"spa-u\">Email</label><input id=\"spa-u\" type=\"text\" value=\"\">"
+                    "<label for=\"spa-p\">Password</label><input id=\"spa-p\" type=\"password\" value=\"\">"
+                    "</div>"
+                    "<script>"
+                    "window.showStep2 = () => {"
+                    "  document.getElementById('step1').style.display = 'none';"
+                    "  document.getElementById('step2').style.display = 'block';"
+                    "};"
+                    "</script></body></html>");
+
                 QByteArray const otherHtml = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Other Origin Page</title>"
                     "<style>html,body{margin:0;padding:24px;background:#1e1b4b;color:#f8fafc}"
@@ -6363,6 +6385,7 @@ Window {
                     "</form></body></html>");
 
                 verifyPeekHttpServer.setAutofillLoginHtml(loginHtml);
+                verifyPeekHttpServer.setAutofillSpaHtml(spaHtml);
                 verifyLifecycleServerB.setAutofillOtherHtml(otherHtml);
                 if (!verifyPeekHttpServer.start() || !verifyLifecycleServerB.start()) {
                     restoreMsgHandler();
@@ -6372,6 +6395,7 @@ Window {
                 }
 
                 QString const loginUrl = QStringLiteral("http://127.0.0.1:%1/autofill-login").arg(verifyPeekHttpServer.port());
+                QString const spaUrl = QStringLiteral("http://127.0.0.1:%1/autofill-spa").arg(verifyPeekHttpServer.port());
                 QString const loginOrigin = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
                 QString const otherUrl = QStringLiteral("http://127.0.0.1:%1/autofill-other").arg(verifyLifecycleServerB.port());
 
@@ -6494,7 +6518,212 @@ Window {
                         .arg(afterTotp.value(QStringLiteral("o")).toString() == testTotp ? "true" : "false")
                         .arg(toastAfterTotp));
 
-                // Step 4: Navigation-race abort (post-commit AND M1 pre-commit pending-navigation race) + plain HTTP refusal
+                // Step 4: Ctrl+Shift+\ / Ctrl+Shift+| shortcut delivery while WebView focused + Right-click "Fill Password…"
+                bool directBarIgnored = false;
+                bool directBackslashIgnored = false;
+                bool directCtrlBarIgnored = false;
+                bool keyBarOpenedPopup = false;
+                bool keyBackslashOpenedPopup = false;
+                bool ctxMenuVisibleOnEligible = false;
+                bool ctxMenuHiddenWhenDisabledOrIneligible = false;
+                bool ctxMenuTriggeredPopup = false;
+                auto* quickWin = qobject_cast<QQuickWindow*>(rootObj);
+                if (webView && loadedLogin && quickWin) {
+                    QMetaObject::invokeMethod(autofillPopup, "closeInternally");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    quickWin->requestActivate();
+                    webView->forceActiveFocus();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    // Direct QKeyEvent checks: RavelWebViewItem must ignore all autofill shortcut variants
+                    QKeyEvent directBar(QEvent::KeyPress, Qt::Key_Bar, Qt::ControlModifier | Qt::ShiftModifier, QStringLiteral("|"));
+                    QCoreApplication::sendEvent(webView, &directBar);
+                    directBarIgnored = !directBar.isAccepted();
+
+                    QKeyEvent directBackslash(QEvent::KeyPress, Qt::Key_Backslash, Qt::ControlModifier | Qt::ShiftModifier, QStringLiteral("\\"));
+                    QCoreApplication::sendEvent(webView, &directBackslash);
+                    directBackslashIgnored = !directBackslash.isAccepted();
+
+                    QKeyEvent directCtrlBar(QEvent::KeyPress, Qt::Key_Bar, Qt::ControlModifier, QStringLiteral("|"));
+                    QCoreApplication::sendEvent(webView, &directCtrlBar);
+                    directCtrlBarIgnored = !directCtrlBar.isAccepted();
+
+                    // Real Shortcut activation via QQuickWindow while RavelWebViewItem has active focus
+                    auto sendWindowShortcut = [&](Qt::Key key, Qt::KeyboardModifiers mods, QString const& text) {
+                        QKeyEvent kp(QEvent::KeyPress, key, mods, text);
+                        QKeyEvent kr(QEvent::KeyRelease, key, mods, text);
+                        QCoreApplication::sendEvent(quickWin, &kp);
+                        QCoreApplication::sendEvent(quickWin, &kr);
+                    };
+
+                    webView->forceActiveFocus();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    sendWindowShortcut(Qt::Key_Bar, Qt::ControlModifier | Qt::ShiftModifier, QStringLiteral("|"));
+                    keyBarOpenedPopup = waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("entryCount").toInt() == 1;
+                    }, 2000);
+
+                    QMetaObject::invokeMethod(autofillPopup, "closeInternally");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    webView->forceActiveFocus();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    sendWindowShortcut(Qt::Key_Backslash, Qt::ControlModifier | Qt::ShiftModifier, QStringLiteral("\\"));
+                    keyBackslashOpenedPopup = waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("entryCount").toInt() == 1;
+                    }, 2000);
+
+                    QMetaObject::invokeMethod(autofillPopup, "closeInternally");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    // Right-click "Fill Password…" menu item presence, gating, ordering, and action
+                    QVariantMap editableCtx;
+                    editableCtx.insert(QStringLiteral("tabId"), tabId);
+                    editableCtx.insert(QStringLiteral("pageUrl"), loginUrl);
+                    editableCtx.insert(QStringLiteral("isEditable"), true);
+                    editableCtx.insert(QStringLiteral("hasSelection"), true);
+                    editableCtx.insert(QStringLiteral("x"), 40.0);
+                    editableCtx.insert(QStringLiteral("y"), 40.0);
+                    QVariant itemsVar;
+                    QMetaObject::invokeMethod(webCanvas, "buildWebContextMenuItems", Q_RETURN_ARG(QVariant, itemsVar), Q_ARG(QVariant, editableCtx));
+                    int pasteIdx = -1;
+                    int fillIdx = -1;
+                    bool fillIconOk = false;
+                    QVariantList const itemsList = itemsVar.toList();
+                    for (int i = 0; i < itemsList.size(); ++i) {
+                        QVariantMap const m = itemsList.at(i).toMap();
+                        QString const id = m.value(QStringLiteral("id")).toString();
+                        if (id == QStringLiteral("web:paste"))
+                            pasteIdx = i;
+                        if (id == QStringLiteral("web:fill-password")) {
+                            fillIdx = i;
+                            fillIconOk = !m.value(QStringLiteral("icon")).toString().isEmpty()
+                                && m.value(QStringLiteral("label")).toString().contains(QStringLiteral("Fill Password"));
+                        }
+                    }
+                    ctxMenuVisibleOnEligible = (pasteIdx >= 0 && fillIdx > pasteIdx && fillIconOk);
+
+                    // Must be hidden when non-editable, ineligible HTTP, or credentialsEnabled == false
+                    auto hasFillItem = [&](QVariantMap const& c) -> bool {
+                        QVariant iv;
+                        QMetaObject::invokeMethod(webCanvas, "buildWebContextMenuItems", Q_RETURN_ARG(QVariant, iv), Q_ARG(QVariant, c));
+                        for (QVariant const& v : iv.toList()) {
+                            if (v.toMap().value(QStringLiteral("id")).toString() == QStringLiteral("web:fill-password"))
+                                return true;
+                        }
+                        return false;
+                    };
+                    QVariantMap nonEditableCtx = editableCtx;
+                    nonEditableCtx.insert(QStringLiteral("isEditable"), false);
+                    QVariantMap httpCtx = editableCtx;
+                    httpCtx.insert(QStringLiteral("pageUrl"), QStringLiteral("http://example.com/login"));
+                    bool const hiddenNonEditable = !hasFillItem(nonEditableCtx);
+                    bool const hiddenHttp = !hasFillItem(httpCtx);
+                    config->setCredentialsEnabled(false);
+                    bool const hiddenDisabled = !hasFillItem(editableCtx);
+                    config->setCredentialsEnabled(true);
+                    ctxMenuHiddenWhenDisabledOrIneligible = hiddenNonEditable && hiddenHttp && hiddenDisabled;
+
+                    // Triggering "web:fill-password" opens AutofillPopup
+                    QMetaObject::invokeMethod(webCanvas, "openWebContextMenu", Q_ARG(QVariant, QVariant::fromValue<QObject*>(webView)), Q_ARG(QVariant, editableCtx));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    QMetaObject::invokeMethod(webCanvas, "handleWebContextMenuAction", Q_ARG(QVariant, QStringLiteral("web:fill-password")));
+                    ctxMenuTriggeredPopup = waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("entryCount").toInt() == 1;
+                    }, 2000);
+                    QMetaObject::invokeMethod(autofillPopup, "closeInternally");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                }
+                reportStep(
+                    QStringLiteral("4.shortcut-and-context-menu-autofill"),
+                    directBarIgnored && directBackslashIgnored && directCtrlBarIgnored
+                        && keyBarOpenedPopup && keyBackslashOpenedPopup
+                        && ctxMenuVisibleOnEligible && ctxMenuHiddenWhenDisabledOrIneligible && ctxMenuTriggeredPopup,
+                    QStringLiteral("ignored=(%1,%2,%3) keyBar=%4 keyBackslash=%5 menuEligible=%6 menuGated=%7 menuTrigger=%8")
+                        .arg(directBarIgnored ? "1" : "0")
+                        .arg(directBackslashIgnored ? "1" : "0")
+                        .arg(directCtrlBarIgnored ? "1" : "0")
+                        .arg(keyBarOpenedPopup ? "true" : "false")
+                        .arg(keyBackslashOpenedPopup ? "true" : "false")
+                        .arg(ctxMenuVisibleOnEligible ? "true" : "false")
+                        .arg(ctxMenuHiddenWhenDisabledOrIneligible ? "true" : "false")
+                        .arg(ctxMenuTriggeredPopup ? "true" : "false"));
+
+                // Step 5: Modern SPA form-less email-only & email+password login detection (ignoring navbar search box)
+                bool loadedSpa = false;
+                bool spaStep1Detected = false;
+                bool spaStep1FilledClean = false;
+                bool spaStep2Detected = false;
+                bool spaStep2FilledClean = false;
+                if (webView) {
+                    webView->setUsesWaylandSubsurfaceForTesting(false);
+                    QObject::connect(webView, &Ravel::RavelWebViewItem::loadFinished, &connGuard, [&](QString const& u) {
+                        if (u.contains(QStringLiteral("/autofill-spa")))
+                            loadedSpa = true;
+                    });
+                    webView->loadUrl(spaUrl);
+                    waitUntil([&]() { return loadedSpa && webView->title().contains(QStringLiteral("Ravel SPA Login")); }, 8000);
+                }
+                if (webView && loadedSpa) {
+                    bool p1Done = false;
+                    webView->probeAutofillField(true, [&](QVariantMap const& pctx) {
+                        spaStep1Detected = pctx.value(QStringLiteral("eligible")).toBool()
+                            && pctx.value(QStringLiteral("fieldKind")).toString() == QStringLiteral("username")
+                            && pctx.value(QStringLiteral("hasUsernameField")).toBool();
+                        p1Done = true;
+                    });
+                    waitUntil([&]() { return p1Done; }, 1500);
+
+                    bool spaFill1Done = false;
+                    QObject::connect(credMgr, &Ravel::CredentialManager::autofillSucceeded, &connGuard,
+                        [&](int tid, QString const&, bool totpOnly) {
+                            if (tid == tabId && !totpOnly)
+                                spaFill1Done = true;
+                        });
+                    credMgr->fillCredential(tabId, loginOrigin, QStringLiteral("1password"), QStringLiteral("verify-login-1"), false, QStringLiteral("username"));
+                    waitUntil([&]() { return spaFill1Done; }, 2000);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                    QJsonObject const s1 = evalJson(QStringLiteral(
+                        "JSON.stringify({ email: document.getElementById('spa-email').value, search: document.getElementById('nav-search').value })"));
+                    spaStep1FilledClean = s1.value(QStringLiteral("email")).toString() == testUser
+                        && s1.value(QStringLiteral("search")).toString().isEmpty();
+
+                    // Switch to form-less <label>Email</label><input type="text"> + <input type="password"> view
+                    webView->runJavaScript(QStringLiteral("window.showStep2();"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                    bool p2Done = false;
+                    webView->probeAutofillField(true, [&](QVariantMap const& pctx) {
+                        spaStep2Detected = pctx.value(QStringLiteral("eligible")).toBool()
+                            && pctx.value(QStringLiteral("fieldKind")).toString() == QStringLiteral("username")
+                            && pctx.value(QStringLiteral("hasUsernameField")).toBool()
+                            && pctx.value(QStringLiteral("hasPasswordField")).toBool();
+                        p2Done = true;
+                    });
+                    waitUntil([&]() { return p2Done; }, 1500);
+
+                    spaFill1Done = false;
+                    credMgr->fillCredential(tabId, loginOrigin, QStringLiteral("1password"), QStringLiteral("verify-login-1"), false, QStringLiteral("username"));
+                    waitUntil([&]() { return spaFill1Done; }, 2000);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                    QJsonObject const s2 = evalJson(QStringLiteral(
+                        "JSON.stringify({ u: document.getElementById('spa-u').value, p: document.getElementById('spa-p').value, search: document.getElementById('nav-search').value })"));
+                    spaStep2FilledClean = s2.value(QStringLiteral("u")).toString() == testUser
+                        && s2.value(QStringLiteral("p")).toString() == testPass
+                        && s2.value(QStringLiteral("search")).toString().isEmpty();
+                }
+                reportStep(
+                    QStringLiteral("5.spa-formless-login-detection"),
+                    loadedSpa && spaStep1Detected && spaStep1FilledClean && spaStep2Detected && spaStep2FilledClean,
+                    QStringLiteral("loaded=%1 step1=(%2,%3) step2=(%4,%5)")
+                        .arg(loadedSpa ? "true" : "false")
+                        .arg(spaStep1Detected ? "det" : "FAIL")
+                        .arg(spaStep1FilledClean ? "fill" : "FAIL")
+                        .arg(spaStep2Detected ? "det" : "FAIL")
+                        .arg(spaStep2FilledClean ? "fill" : "FAIL"));
+
+                // Step 6: Navigation-race abort (post-commit AND M1 pre-commit pending-navigation race) + plain HTTP refusal
                 bool loadedOther = false;
                 if (webView) {
                     webView->setUsesWaylandSubsurfaceForTesting(false);
@@ -6557,7 +6786,7 @@ Window {
                 waitUntil([&]() { return httpQueryEmpty; }, 1000);
 
                 reportStep(
-                    QStringLiteral("4.navigation-race-and-http-refusal"),
+                    QStringLiteral("6.navigation-race-and-http-refusal"),
                     loadedOther && raceAborted && pendingProbeRefused && pendingRaceBlockedInDom && otherStillEmpty && plainHttpRefused && httpQueryEmpty,
                     QStringLiteral("loadedOther=%1 aborted=%2 pendingProbeRefused=%3 pendingDomBlocked=%4 httpRefused=%5")
                         .arg(loadedOther ? "true" : "false")
@@ -6566,7 +6795,7 @@ Window {
                         .arg(pendingRaceBlockedInDom ? "true" : "false")
                         .arg((plainHttpRefused && httpQueryEmpty) ? "true" : "false"));
 
-                // Step 5: ZERO secret strings on disk (session.json, config.toml, site-prefs.json) or logs,
+                // Step 7: ZERO secret strings on disk (session.json, config.toml, site-prefs.json) or logs,
                 //         ZERO QML warnings, ZERO touches to real ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
                 tabMgr->setSessionPathForTesting(verifySandboxSessionPath);
                 tabMgr->saveSessionNow();
@@ -6605,7 +6834,7 @@ Window {
                 }
                 bool const step5Ok = !secretOnDisk && !secretInLogs && qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                 reportStep(
-                    QStringLiteral("5.zero-secrets-logs-warnings-isolation"),
+                    QStringLiteral("7.zero-secrets-logs-warnings-isolation"),
                     step5Ok,
                     QStringLiteral("diskClean=%1 logsClean=%2 qmlWarnings=%3 cfgUntouched=%4 rtUntouched=%5")
                         .arg(!secretOnDisk ? "true" : "false")
@@ -6618,7 +6847,7 @@ Window {
                     std::cerr << "ravel-shell: verify-autofill FAILED (" << afFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-autofill OK (5/5 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-autofill OK (7/7 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

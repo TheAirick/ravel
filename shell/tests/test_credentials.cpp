@@ -64,14 +64,26 @@ public:
     QMap<QString, QString> totps;
     std::atomic<int> listCalls { 0 };
     std::atomic<int> fetchCalls { 0 };
+    std::atomic<bool> failList { false };
+    std::atomic<bool> emptyWithError { false };
+    QString listError { QStringLiteral("1Password is locked") };
 
     QString providerId() const override { return id; }
     QString providerName() const override { return name; }
 
     bool listEntries(QVector<Ravel::CredentialEntry>& out, QString& errorOut) override
     {
-        Q_UNUSED(errorOut);
         ++listCalls;
+        if (failList.load()) {
+            errorOut = listError;
+            out.clear();
+            return false;
+        }
+        if (emptyWithError.load()) {
+            errorOut = listError;
+            out.clear();
+            return true;
+        }
         out = entries;
         return true;
     }
@@ -805,6 +817,148 @@ void testCredentialsConfigRoundTripAndReset()
         QStringLiteral("resetCategory('passwords') restores credentials defaults"));
 }
 
+void testIndexFailureRecoveryAndLargeVaultCaps()
+{
+    using Ravel::CredentialBackends;
+
+    // 1. Verify timeout & stdout cap constants for real-world 1Password desktop auth & large vaults
+    expect(CredentialBackends::kOnePasswordTimeoutMs == 25000,
+        QStringLiteral("1Password subprocess timeout is 25000ms for desktop/Polkit auth prompts"));
+    expect(CredentialBackends::kMaxListStdoutBytes == 8 * 1024 * 1024,
+        QStringLiteral("metadata list stdout cap is 8 MiB"));
+    expect(CredentialBackends::kMaxSecretStdoutBytes == 256 * 1024,
+        QStringLiteral("secret fetch stdout cap is strictly 256 KiB"));
+
+    // 2. Fake `op` binary in temp sandbox: >1.2 MiB list JSON succeeds, >256 KiB secret fetch is rejected
+    {
+        QTemporaryDir tmp;
+        QString const bigListPath = tmp.filePath(QStringLiteral("big-list.json"));
+        {
+            QByteArray json = "[";
+            // Pad entries to exceed 1.2 MiB (> old 1 MiB cap, < new 8 MiB cap)
+            QByteArray const pad(400, 'x');
+            for (int i = 0; i < 2800; ++i) {
+                if (i > 0)
+                    json.append(',');
+                json.append("{\"id\":\"op-big-");
+                json.append(QByteArray::number(i));
+                json.append("\",\"title\":\"Obsidian ");
+                json.append(pad);
+                json.append("\",\"additional_information\":\"user@obsidian.md\",\"urls\":[{\"href\":\"https://obsidian.md/account\"}]}");
+            }
+            json.append("]");
+            QFile f(bigListPath);
+            expect(f.open(QIODevice::WriteOnly | QIODevice::Truncate), QStringLiteral("write big-list.json"));
+            f.write(json);
+            f.close();
+        }
+        QString const fakeOp = tmp.filePath(QStringLiteral("op"));
+        QByteArray const script = QByteArrayLiteral("#!/bin/sh\n"
+                                                    "if [ \"$1\" = \"item\" ] && [ \"$2\" = \"list\" ]; then\n"
+                                                    "  cat \"")
+            + QFile::encodeName(bigListPath)
+            + QByteArrayLiteral("\"\n"
+                                "  exit 0\n"
+                                "fi\n"
+                                "if [ \"$1\" = \"item\" ] && [ \"$2\" = \"get\" ]; then\n"
+                                "  head -c 300000 /dev/zero | tr '\\0' 'A'\n"
+                                "  exit 0\n"
+                                "fi\n"
+                                "exit 1\n");
+        writeExecutable(fakeOp, script);
+
+        QVector<Ravel::CredentialEntry> bigEntries;
+        QString err;
+        expect(CredentialBackends::listEntriesForBackend(QStringLiteral("1password"), fakeOp, bigEntries, err),
+            QStringLiteral("1Password metadata list >1.2 MiB succeeds under 8 MiB cap"));
+        expect(bigEntries.size() == 2800,
+            QStringLiteral("1Password large vault parser returned all 2800 entries"));
+
+        Ravel::CredentialSecret oversizeSecret;
+        expect(!CredentialBackends::fetchSecretForBackend(
+                   QStringLiteral("1password"),
+                   fakeOp,
+                   QStringLiteral("op-big-1"),
+                   false,
+                   QStringLiteral("user@obsidian.md"),
+                   oversizeSecret,
+                   err),
+            QStringLiteral("1Password secret fetch >256 KiB is rejected cleanly"));
+        expect(!oversizeSecret.hasLoginSecret() && err.contains(QStringLiteral("256 KiB")),
+            QStringLiteral("oversized secret fetch wipes secret and reports 256 KiB safety limit"));
+    }
+
+    // 3. Automatic recovery after initial failed index (1Password unlocked after Ravel started)
+    {
+        auto* cfg = Ravel::RavelConfig::instance();
+        cfg->setCredentialsEnabled(true);
+        cfg->setCredentialsProvider(QStringLiteral("auto"));
+
+        auto mock = std::make_shared<MockCredentialBackend>();
+        Ravel::CredentialEntry obsEntry;
+        obsEntry.providerId = QStringLiteral("1password");
+        obsEntry.providerName = QStringLiteral("1Password");
+        obsEntry.itemId = QStringLiteral("obs-1");
+        obsEntry.title = QStringLiteral("Obsidian");
+        obsEntry.username = QStringLiteral("erik@obsidian.md");
+        obsEntry.hosts = { QStringLiteral("obsidian.md") };
+        mock->entries = { obsEntry };
+        mock->failList.store(true);
+
+        Ravel::CredentialManager mgr(false);
+        mgr.setTestProviderForTesting(mock);
+        mgr.setFailureBackoffMsForTesting(80);
+
+        int gotTab = -1;
+        QVariantList gotEntries;
+        QString gotStatus;
+        QObject::connect(&mgr, &Ravel::CredentialManager::originQueryReady,
+            [&](int tabId, QString const&, QVariantList const& entries, QString const& status) {
+                gotTab = tabId;
+                gotEntries = entries;
+                gotStatus = status;
+            });
+
+        // Initial query while 1Password is locked fails cleanly
+        mgr.queryForOrigin(QStringLiteral("https://obsidian.md/account"), 70);
+        expect(waitUntil([&]() { return gotTab == 70; }), QStringLiteral("failed initial index delivers error"));
+        expect(gotEntries.isEmpty() && gotStatus.contains(QStringLiteral("locked")) && mock->listCalls.load() == 1,
+            QStringLiteral("failed initial index records error and invokes listEntries once"));
+
+        // Immediate retry inside backoff window returns error without spamming backend
+        gotTab = -1;
+        gotStatus.clear();
+        mgr.queryForOrigin(QStringLiteral("https://obsidian.md/account"), 71);
+        expect(gotTab == 71 && gotEntries.isEmpty() && mock->listCalls.load() == 1,
+            QStringLiteral("consecutive query inside failure backoff window does not spam backend"));
+
+        // Simulate user unlocking 1Password, wait for backoff window to elapse, and trigger next probe
+        mock->failList.store(false);
+        QThread::msleep(100);
+        gotTab = -1;
+        gotEntries.clear();
+        gotStatus.clear();
+        mgr.queryForOrigin(QStringLiteral("https://obsidian.md/account"), 72);
+        expect(waitUntil([&]() { return gotTab == 72; }), QStringLiteral("post-backoff query automatically re-indexes"));
+        expect(gotEntries.size() == 1 && mock->listCalls.load() == 2 && gotStatus.isEmpty(),
+            QStringLiteral("CredentialManager automatically recovers after failed index and returns matching login"));
+
+        // Also verify 0-entries-with-error recovery
+        mock->emptyWithError.store(true);
+        mgr.refreshIndex();
+        expect(waitUntil([&]() { return !mgr.indexing() && mock->listCalls.load() == 3; }),
+            QStringLiteral("explicit refreshIndex runs even with warm cache"));
+        mock->emptyWithError.store(false);
+        QThread::msleep(100);
+        gotTab = -1;
+        gotEntries.clear();
+        mgr.queryForOrigin(QStringLiteral("https://obsidian.md/account"), 73);
+        expect(waitUntil([&]() { return gotTab == 73; }), QStringLiteral("0-entries-with-error recovers after backoff"));
+        expect(gotEntries.size() == 1 && mock->listCalls.load() == 4,
+            QStringLiteral("CredentialManager recovers from 0-entries-with-error state automatically"));
+    }
+}
+
 }
 
 int main(int argc, char** argv)
@@ -821,6 +975,7 @@ int main(int argc, char** argv)
     testSecretServiceMetadataOnlyIndexingAndSingleFetch();
     testCredentialManagerDetectionAndSecurityFlow();
     testCredentialsConfigRoundTripAndReset();
+    testIndexFailureRecoveryAndLargeVaultCaps();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " credentials test(s) failed\n";
