@@ -6222,6 +6222,160 @@ void test_hover_overlay_and_qml_policy()
                     "RAV-39: Settings Search card dropdown and custom URL validation emit 0 QML warnings");
             }
 
+            // RAV-37 AOT UI regression: real SettingsAutomation.qml layout (Create Automation Space
+            // button not squished across Wide/Medium/Narrow) AND per-Space card reactivity on click!
+            {
+                int const warningsBeforeAutoUi = warnings.size();
+                auto* cfg = Ravel::RavelConfig::instance();
+                bool const prevAutoEnabled = cfg->automationEnabled();
+                cfg->resetCategory(QStringLiteral("automation"));
+                cfg->setAutomationEnabled(true);
+
+                QQmlComponent autoComp(&engine);
+                autoComp.setData(
+                    "import QtQuick\n"
+                    "import Ravel.Shell\n"
+                    "Window {\n"
+                    "    id: autoWin\n"
+                    "    width: 900\n"
+                    "    height: 760\n"
+                    "    visible: true\n"
+                    "    TabManager {\n"
+                    "        id: autoTm\n"
+                    "        objectName: 'autoTestTabManager'\n"
+                    "    }\n"
+                    "    Item {\n"
+                    "        id: host\n"
+                    "        anchors.fill: parent\n"
+                    "        anchors.margins: 16\n"
+                    "        SettingsAutomation {\n"
+                    "            id: autoView\n"
+                    "            objectName: 'testSettingsAutomation'\n"
+                    "            width: parent.width\n"
+                    "            stacked: autoWin.width < 600\n"
+                    "            controlsEnabled: true\n"
+                    "            clampContainer: host\n"
+                    "            tabManager: autoTm\n"
+                    "        }\n"
+                    "    }\n"
+                    "}\n",
+                    QUrl(QStringLiteral("qrc:/test_settings_automation_aot.qml")));
+
+                QScopedPointer<QObject> autoWinObj(autoComp.create());
+                check(!autoWinObj.isNull(),
+                    "RAV-37 AOT: standalone SettingsAutomation test window instantiates cleanly");
+                if (!autoWinObj.isNull()) {
+                    auto* autoWin = qobject_cast<QQuickWindow*>(autoWinObj.data());
+                    auto* autoTm = autoWinObj->findChild<Ravel::TabManager*>(QStringLiteral("autoTestTabManager"));
+                    std::function<QQuickItem*(QQuickItem*, QString const&)> findVisual = [&](QQuickItem* node, QString const& name) -> QQuickItem* {
+                        if (!node)
+                            return nullptr;
+                        if (node->objectName() == name)
+                            return node;
+                        for (QQuickItem* child : node->childItems()) {
+                            if (auto* found = findVisual(child, name))
+                                return found;
+                        }
+                        return nullptr;
+                    };
+                    QCoreApplication::processEvents();
+                    QQuickItem* autoRoot = autoWin ? autoWin->contentItem() : nullptr;
+                    auto* createBtn = findVisual(autoRoot, QStringLiteral("settingsButton_create_automation_space"));
+                    auto* defaultCard = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceCard_default"));
+                    auto* trustSeg = findVisual(autoRoot, QStringLiteral("settingsControl_space_trust_default"));
+                    auto* allowToggle = findVisual(autoRoot, QStringLiteral("settingsControl_space_allow_auth_default"));
+                    auto* domChips = findVisual(autoRoot, QStringLiteral("settingsControl_space_domains_default"));
+                    check(autoWin && autoTm && createBtn && defaultCard && trustSeg && allowToggle && domChips,
+                        "RAV-37 AOT: SettingsAutomation exposes create button, default Space card, trust control, toggle, and domain chips");
+
+                    if (autoWin && autoTm && createBtn && defaultCard && trustSeg && allowToggle && domChips) {
+                        QCoreApplication::processEvents();
+                        qreal const wideW = createBtn->width();
+                        check(wideW >= 150.0 && wideW <= 300.0,
+                            "RAV-37 AOT: Create Automation Space button is not squished at Wide width (900px)");
+
+                        autoWin->resize(650, 760);
+                        QCoreApplication::processEvents();
+                        qreal const medW = createBtn->width();
+                        check(medW >= 150.0 && medW <= 300.0,
+                            "RAV-37 AOT: Create Automation Space button is not squished at Medium width (650px)");
+
+                        autoWin->resize(280, 760);
+                        QCoreApplication::processEvents();
+                        qreal const narrowW = createBtn->width();
+                        check(narrowW >= 140.0 && narrowW <= 250.0,
+                            "RAV-37 AOT: Create Automation Space button fits cleanly without overflow at Narrow width (280px)");
+
+                        autoWin->resize(900, 760);
+                        QCoreApplication::processEvents();
+
+                        // Initially default Space trust is "off", so allow_auth toggle and domain chips are disabled.
+                        check(defaultCard->property("currentTrust").toString() == QStringLiteral("off")
+                                && !allowToggle->isEnabled()
+                                && !domChips->isEnabled(),
+                            "RAV-37 AOT: default Space starts at trust='off' with allow_auth and domains disabled");
+
+                        // Click "Read-only" segment inside SettingsSegmented via real QMouseEvent!
+                        std::function<QQuickItem*(QQuickItem*)> findReadOnlySeg = [&](QQuickItem* node) -> QQuickItem* {
+                            if (!node)
+                                return nullptr;
+                            if (node->isVisible() && node->property("text").toString() == QStringLiteral("Read-only"))
+                                return node->parentItem();
+                            for (QQuickItem* child : node->childItems()) {
+                                if (auto* found = findReadOnlySeg(child))
+                                    return found;
+                            }
+                            return nullptr;
+                        };
+                        QQuickItem* readOnlySegItem = findReadOnlySeg(trustSeg);
+                        check(readOnlySegItem != nullptr,
+                            "RAV-37 AOT: located clickable 'Read-only' segment in SettingsSegmented");
+                        if (readOnlySegItem) {
+                            QPointF const pt = readOnlySegItem->mapToScene(
+                                QPointF(readOnlySegItem->width() * 0.5, readOnlySegItem->height() * 0.5));
+                            QMouseEvent press(QEvent::MouseButtonPress, pt, pt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            QMouseEvent release(QEvent::MouseButtonRelease, pt, pt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(autoWin, &press);
+                            QCoreApplication::sendEvent(autoWin, &release);
+                            QCoreApplication::processEvents();
+                        }
+
+                        check(defaultCard->property("currentTrust").toString() == QStringLiteral("read-only")
+                                && allowToggle->isEnabled()
+                                && domChips->isEnabled(),
+                            "RAV-37 AOT: clicking 'Read-only' immediately updates spaceCard.currentTrust and enables SettingsToggle & SettingsDomainChips without recreating page");
+
+                        // Click "Create Automation Space" -> new Automation Space card immediately renders Read-only + allow_auth=true + empty icon!
+                        QPointF const createPt = createBtn->mapToScene(QPointF(createBtn->width() * 0.5, createBtn->height() * 0.5));
+                        QMouseEvent cPress(QEvent::MouseButtonPress, createPt, createPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent cRelease(QEvent::MouseButtonRelease, createPt, createPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(autoWin, &cPress);
+                        QCoreApplication::sendEvent(autoWin, &cRelease);
+                        QCoreApplication::processEvents();
+
+                        auto* autoCard = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceCard_automation"));
+                        QString autoIcon = QStringLiteral("unset");
+                        for (auto const& ws : autoTm->workspaces()) {
+                            if (ws.id == QStringLiteral("automation"))
+                                autoIcon = ws.icon;
+                        }
+                        check(autoCard != nullptr
+                                && autoCard->property("currentTrust").toString() == QStringLiteral("read-only")
+                                && autoCard->property("currentAllowAuth").toBool()
+                                && autoIcon.isEmpty(),
+                            "RAV-37 AOT: brand-new Automation Space card renders immediately as read-only + allowAuth=true with empty Space icon");
+                    }
+
+                    autoWin->close();
+                    QCoreApplication::processEvents();
+                }
+
+                cfg->resetCategory(QStringLiteral("automation"));
+                cfg->setAutomationEnabled(prevAutoEnabled);
+                check(warnings.size() == warningsBeforeAutoUi,
+                    "RAV-37 AOT: SettingsAutomation regression test emits 0 QML warnings");
+            }
+
             // RAV-8: CommandPalette open/filter/execute/Esc & external launcher auto-disable in live Main.qml.
             if (!engine.rootObjects().isEmpty()) {
                 int const warningsBeforePalette = warnings.size();

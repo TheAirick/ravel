@@ -3824,7 +3824,65 @@ int main(int argc, char* argv[])
                                  : QStringLiteral("missing: ") + missing.join(QStringLiteral(", ")));
                 }
 
-                // ---- Step 13: CLI internal-URL rejection, zero QML warnings & untouched real ~/.config/ravel ----
+                // ---- Step 13: Automation Settings AOT reactivity, button geometry & #automation nav ----
+                if (settingsPage && tabMgr) {
+                    config->resetCategory(QStringLiteral("automation"));
+                    config->setAutomationEnabled(true);
+                    QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("automation")));
+                    QQuickItem* autoCreateBtn = nullptr;
+                    QQuickItem* defaultCard = nullptr;
+                    QQuickItem* defaultTrustSeg = nullptr;
+                    QQuickItem* defaultAllowToggle = nullptr;
+                    QQuickItem* defaultDomains = nullptr;
+                    pumpUntil([&]() {
+                        autoCreateBtn = findQuickItem(settingsPage, QStringLiteral("settingsButton_create_automation_space"));
+                        defaultCard = findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_default"));
+                        defaultTrustSeg = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_trust_default"));
+                        defaultAllowToggle = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_allow_auth_default"));
+                        defaultDomains = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_domains_default"));
+                        return autoCreateBtn && defaultCard && defaultTrustSeg && defaultAllowToggle && defaultDomains;
+                    }, 800);
+
+                    bool const urlIsAuto = tabMgr->activeUrl() == QStringLiteral("ravel://settings#automation");
+                    qreal const autoBtnW = autoCreateBtn ? autoCreateBtn->width() : 0.0;
+                    bool const btnNotSquished = autoBtnW >= 150.0;
+                    bool clickReactiveOk = false;
+                    if (defaultCard && defaultTrustSeg && defaultAllowToggle && defaultDomains) {
+                        QMetaObject::invokeMethod(defaultTrustSeg, "activate", Q_ARG(QVariant, QStringLiteral("read-only")));
+                        pumpMs(40);
+                        clickReactiveOk = defaultCard->property("currentTrust").toString() == QStringLiteral("read-only")
+                            && defaultAllowToggle->isEnabled()
+                            && defaultDomains->isEnabled();
+                    }
+
+                    // Leaving automation -> tabs MUST stay on #tabs without snapping back to #appearance!
+                    QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("tabs")));
+                    pumpMs(40);
+                    bool const leftAutoCleanly = settingsPage->property("activeCategory").toString() == QStringLiteral("tabs")
+                        && tabMgr->activeUrl() == QStringLiteral("ravel://settings#tabs");
+
+                    // Switching back to automation keeps the button un-squished.
+                    QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("automation")));
+                    pumpMs(40);
+                    qreal const autoBtnWAfterReturn = autoCreateBtn ? autoCreateBtn->width() : 0.0;
+                    bool const btnStaysWideOnReturn = autoBtnWAfterReturn >= 150.0;
+
+                    config->resetCategory(QStringLiteral("automation"));
+                    config->flushPendingWrites();
+
+                    bool const step13AutoOk = urlIsAuto && btnNotSquished && btnStaysWideOnReturn && clickReactiveOk && leftAutoCleanly;
+                    reportStep(
+                        QStringLiteral("13.automation-ui-and-section-nav"),
+                        step13AutoOk,
+                        QStringLiteral("urlAuto=%1 btnW=%2 returnBtnW=%3 reactive=%4 leftToTabs=%5")
+                            .arg(urlIsAuto ? "true" : "false")
+                            .arg(autoBtnW, 0, 'f', 1)
+                            .arg(autoBtnWAfterReturn, 0, 'f', 1)
+                            .arg(clickReactiveOk ? "true" : "false")
+                            .arg(leftAutoCleanly ? "true" : "false"));
+                }
+
+                // ---- Step 14: CLI internal-URL rejection, zero QML warnings & untouched real ~/.config/ravel ----
                 {
                     auto runCliReject = [](QStringList const& args) -> bool {
                         QProcess proc;
@@ -3848,10 +3906,10 @@ int main(int argc, char* argv[])
                     qint64 const mtimeAfter = existedAfter ? afterInfo.lastModified().toMSecsSinceEpoch() : -1;
                     bool const userConfigUntouched = (existedAfter == realUserRavelExistedBefore)
                         && (mtimeAfter == realUserRavelMtimeBefore);
-                    bool const step13Ok = cliRejected && qmlWarnings.isEmpty() && userConfigUntouched;
+                    bool const step14Ok = cliRejected && qmlWarnings.isEmpty() && userConfigUntouched;
                     reportStep(
-                        QStringLiteral("13.warnings-and-user-config"),
-                        step13Ok,
+                        QStringLiteral("14.warnings-and-user-config"),
+                        step14Ok,
                         QStringLiteral("cliRejected=%1 qmlWarnings=%2 userConfigUntouched=%3")
                             .arg(cliRejected ? "true" : "false")
                             .arg(qmlWarnings.size())
@@ -3862,7 +3920,7 @@ int main(int argc, char* argv[])
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (13/13 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (14/14 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

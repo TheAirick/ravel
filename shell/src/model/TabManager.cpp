@@ -3606,11 +3606,21 @@ bool TabManager::hasAutomationSpace() const
 
 QString TabManager::ensureAutomationSpace()
 {
-    for (WorkspaceEntry const& ws : m_workspaces) {
+    for (WorkspaceEntry& ws : m_workspaces) {
         if (ws.id.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
             || ws.name.compare(QStringLiteral("Automation"), Qt::CaseInsensitive) == 0) {
+            bool iconHealed = false;
+            if (ws.id.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
+                && ws.icon == QStringLiteral("sparkle")) {
+                ws.icon.clear();
+                iconHealed = true;
+            }
             if (auto* cfg = effectiveConfig())
                 cfg->configureAutomationSpaceDefaults(ws.id);
+            if (iconHealed) {
+                emit workspacesChanged();
+                scheduleSessionSave();
+            }
             return ws.id;
         }
     }
@@ -3618,17 +3628,19 @@ QString TabManager::ensureAutomationSpace()
     WorkspaceEntry ws;
     ws.id = QStringLiteral("automation");
     ws.name = QStringLiteral("Automation");
-    ws.icon = QStringLiteral("sparkle");
+    ws.icon = QString();
     ws.accent = QColor(QStringLiteral("#7AA2F7"));
     ws.lastActiveTabId = -1;
     ws.profileKey = ws.id;
 
+    // Configure Automation defaults BEFORE emitting workspacesChanged() so newly-created
+    // SettingsAutomation Space cards immediately render Read-only + allow_agent_auth = true.
+    if (auto* cfg = effectiveConfig())
+        cfg->configureAutomationSpaceDefaults(ws.id);
+
     m_workspaces.append(ws);
     emit workspacesChanged();
     scheduleSessionSave();
-
-    if (auto* cfg = effectiveConfig())
-        cfg->configureAutomationSpaceDefaults(ws.id);
     return ws.id;
 }
 
@@ -5350,6 +5362,21 @@ QString TabManager::internalPageForUrl(QString const& url)
     return {};
 }
 
+namespace {
+
+bool is_valid_settings_section(QString const& section)
+{
+    return section == QStringLiteral("appearance")
+        || section == QStringLiteral("tabs")
+        || section == QStringLiteral("media")
+        || section == QStringLiteral("passwords")
+        || section == QStringLiteral("fallback")
+        || section == QStringLiteral("automation")
+        || section == QStringLiteral("shortcuts");
+}
+
+}
+
 QString TabManager::internalSectionForUrl(QString const& url)
 {
     if (internalPageForUrl(url) != QStringLiteral("settings"))
@@ -5360,16 +5387,7 @@ QString TabManager::internalSectionForUrl(QString const& url)
     QString const frag = url.mid(hashIdx + 1).trimmed().toLower();
     if (frag == QStringLiteral("search"))
         return QStringLiteral("tabs");
-    if (frag == QStringLiteral("appearance")
-        || frag == QStringLiteral("tabs")
-        || frag == QStringLiteral("media")
-        || frag == QStringLiteral("passwords")
-        || frag == QStringLiteral("fallback")
-        || frag == QStringLiteral("automation")
-        || frag == QStringLiteral("shortcuts")) {
-        return frag;
-    }
-    return {};
+    return is_valid_settings_section(frag) ? frag : QString();
 }
 
 bool TabManager::isInternalUrl(QString const& url)
@@ -5425,12 +5443,7 @@ int TabManager::openSettings(QString const& section, QString const& workspaceId)
         switchWorkspace(targetWorkspace);
 
     QString const cleanSection = section.trimmed().toLower();
-    QString const validSection = (cleanSection == QStringLiteral("appearance")
-                                     || cleanSection == QStringLiteral("tabs")
-                                     || cleanSection == QStringLiteral("media")
-                                     || cleanSection == QStringLiteral("passwords")
-                                     || cleanSection == QStringLiteral("fallback")
-                                     || cleanSection == QStringLiteral("shortcuts"))
+    QString const validSection = is_valid_settings_section(cleanSection)
         ? cleanSection
         : QString();
 
@@ -5527,12 +5540,7 @@ void TabManager::setInternalPageSection(int tabId, QString const& section)
         return;
 
     QString const clean = section.trimmed().toLower();
-    QString const validSection = (clean == QStringLiteral("appearance")
-                                     || clean == QStringLiteral("tabs")
-                                     || clean == QStringLiteral("media")
-                                     || clean == QStringLiteral("passwords")
-                                     || clean == QStringLiteral("fallback")
-                                     || clean == QStringLiteral("shortcuts"))
+    QString const validSection = is_valid_settings_section(clean)
         ? clean
         : QString();
 
@@ -5721,6 +5729,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     QVector<WorkspaceEntry> nextWorkspaces;
     QSet<QString> seenWorkspaceIds;
     int maxSpaceNum = 0;
+    bool healedAutomationIcon = false;
     QJsonArray const workspacesArr = root.value(QStringLiteral("workspaces")).toArray();
     for (auto const& v : workspacesArr) {
         if (!v.isObject())
@@ -5738,6 +5747,12 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         if (ws.name.isEmpty())
             ws.name = (id == QStringLiteral("default")) ? QStringLiteral("Personal") : QStringLiteral("Space");
         ws.icon = obj.value(QStringLiteral("icon")).toString().trimmed();
+        // Auto-heal legacy Automation Space created with literal "sparkle" icon text (RAV-37).
+        if (ws.id.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
+            && ws.icon == QStringLiteral("sparkle")) {
+            ws.icon.clear();
+            healedAutomationIcon = true;
+        }
         ws.accent = parse_optional_color(obj.value(QStringLiteral("accent")).toString());
         ws.lastActiveTabId = obj.value(QStringLiteral("lastActiveTabId")).toInt(-1);
         ws.profileKey = obj.value(QStringLiteral("profileKey")).toString().trimmed();
@@ -6147,6 +6162,8 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     emit structureChanged();
 
     m_restoringSession = false;
+    if (healedAutomationIcon)
+        scheduleSessionSave();
     return true;
 }
 

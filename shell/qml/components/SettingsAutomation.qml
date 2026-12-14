@@ -59,15 +59,18 @@ Column {
             visible: automationRoot.tabManager !== null && !automationRoot.hasAutomationSpace
             title: qsTr("Dedicated Automation Space")
             subtitle: qsTr("Creates a read-only Space named Automation to keep background-read tabs neatly out of your main tabs while reusing your signed-in Ravel sessions for allowed websites.")
-            stacked: automationRoot.stacked
+            stacked: automationRoot.stacked || automationRoot.width < 460
             rowEnabled: automationRoot.controlsEnabled
 
             Rectangle {
                 id: createAutoSpaceBtn
                 objectName: "settingsButton_create_automation_space"
-                implicitWidth: Math.min(parent ? parent.width : 240, createAutoSpaceInner.implicitWidth + 24)
-                width: implicitWidth
+                implicitWidth: createAutoSpaceIcon.implicitWidth + createAutoSpaceInner.spacing + createAutoSpaceLabel.implicitWidth + 24
+                Layout.preferredWidth: implicitWidth
+                width: (parent && parent.width > 0) ? Math.min(parent.width, implicitWidth) : implicitWidth
+                implicitHeight: 30
                 height: 30
+                clip: true
                 radius: Theme.radiusControl
                 color: createAutoSpaceMouse.pressed
                     ? Theme.withA(Theme.workspaceAccent, 0.85)
@@ -98,6 +101,7 @@ Column {
                     spacing: 6
 
                     WonderIcon {
+                        id: createAutoSpaceIcon
                         anchors.verticalCenter: parent.verticalCenter
                         name: "sparkle"
                         opticalSize: 16
@@ -105,13 +109,16 @@ Column {
                     }
 
                     Text {
+                        id: createAutoSpaceLabel
                         anchors.verticalCenter: parent.verticalCenter
+                        width: Math.min(implicitWidth, Math.max(0, createAutoSpaceBtn.width - 24 - createAutoSpaceIcon.width - createAutoSpaceInner.spacing))
                         text: qsTr("Create Automation Space")
                         color: Theme.accentText
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall + 1
                         font.weight: Theme.fontWeightSemiBold
                         font.hintingPreference: Font.PreferNoHinting
+                        elide: Text.ElideRight
                     }
                 }
 
@@ -145,21 +152,27 @@ Column {
             required property color accent
             required property int tabCount
 
-            readonly property int configRev: RavelConfig.automationRevision
-            readonly property string currentTrust: {
-                var _r = configRev
-                return RavelConfig.spaceAutomationTrust(workspaceId)
-            }
-            readonly property bool currentAllowAuth: {
-                var _r = configRev
-                return RavelConfig.spaceAutomationAllowAuth(workspaceId)
-            }
-            readonly property var currentDomains: {
-                var _r = configRev
-                return RavelConfig.spaceAutomationAllowedDomains(workspaceId)
-            }
+            property string currentTrust: "off"
+            property bool currentAllowAuth: false
+            property var currentDomains: []
             readonly property bool spaceInteractive: automationRoot.controlsEnabled && RavelConfig.automationEnabled
             readonly property bool spaceAccessActive: currentTrust !== "off"
+
+            function refreshPolicy() {
+                currentTrust = RavelConfig.spaceAutomationTrust(workspaceId)
+                currentAllowAuth = RavelConfig.spaceAutomationAllowAuth(workspaceId)
+                currentDomains = RavelConfig.spaceAutomationAllowedDomains(workspaceId)
+            }
+
+            Component.onCompleted: refreshPolicy()
+            onWorkspaceIdChanged: refreshPolicy()
+
+            Connections {
+                target: RavelConfig
+                function onConfigChanged() {
+                    spaceCard.refreshPolicy()
+                }
+            }
 
             groupTitle: name
 

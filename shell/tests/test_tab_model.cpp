@@ -3670,6 +3670,77 @@ void test_rav33_internal_settings_tab_plumbing()
     archTm.runAutoArchivePass(nowMs);
     check(archTm.tabById(idleSettings) == nullptr && archTm.archivedCount() == archivedCountBefore,
         "RAV-33: auto-archive closes idle Settings tab without adding to Archive");
+
+    // 8. RAV-37 regressions:
+    //    - ravel://settings#automation round-trips cleanly across internalSectionForUrl, normalizeInternalUrl,
+    //      openSettings, and setInternalPageSection (appearance -> automation -> tabs never snaps back!).
+    //    - ensureAutomationSpace sets empty icon ("") and configures RavelConfig defaults BEFORE workspacesChanged().
+    //    - restoreSessionFromJson auto-heals legacy automation workspace icon "sparkle" back to "".
+    check(TabManager::internalSectionForUrl(QStringLiteral("ravel://settings#automation")) == QStringLiteral("automation")
+            && TabManager::normalizeInternalUrl(QStringLiteral("ravel://settings#automation")) == QStringLiteral("ravel://settings#automation"),
+        "RAV-37: ravel://settings#automation round-trips cleanly");
+
+    RavelConfig autoCfg(false);
+    TabManager autoTm;
+    autoTm.setConfigForTesting(&autoCfg);
+    int const autoSettingsId = autoTm.openSettings(QStringLiteral("appearance"));
+    check(autoTm.activeUrl() == QStringLiteral("ravel://settings#appearance"),
+        "RAV-37: openSettings('appearance') starts at #appearance");
+    autoTm.setInternalPageSection(autoSettingsId, QStringLiteral("automation"));
+    check(autoTm.activeUrl() == QStringLiteral("ravel://settings#automation"),
+        "RAV-37: setInternalPageSection('automation') keeps #automation fragment");
+    autoTm.setInternalPageSection(autoSettingsId, QStringLiteral("tabs"));
+    check(autoTm.activeUrl() == QStringLiteral("ravel://settings#tabs"),
+        "RAV-37: navigating appearance -> automation -> tabs stays on #tabs without snapping back");
+    int const openAutoReused = autoTm.openSettings(QStringLiteral("automation"));
+    check(openAutoReused == autoSettingsId && autoTm.activeUrl() == QStringLiteral("ravel://settings#automation"),
+        "RAV-37: openSettings('automation') navigates to #automation cleanly");
+
+    bool defaultsReadyOnSignal = false;
+    QObject::connect(&autoTm, &TabManager::workspacesChanged, [&]() {
+        if (autoTm.hasAutomationSpace()) {
+            defaultsReadyOnSignal = (autoCfg.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only")
+                && autoCfg.spaceAutomationAllowAuth(QStringLiteral("automation")));
+        }
+    });
+    QString const autoWsId = autoTm.ensureAutomationSpace();
+    QString autoWsIcon = QStringLiteral("unset");
+    for (auto const& ws : autoTm.workspaces()) {
+        if (ws.id == autoWsId)
+            autoWsIcon = ws.icon;
+    }
+    check(autoWsId == QStringLiteral("automation")
+            && autoWsIcon.isEmpty()
+            && defaultsReadyOnSignal,
+        "RAV-37: ensureAutomationSpace uses empty icon and configures defaults before workspacesChanged()");
+
+    // Legacy session with automation icon == "sparkle" auto-heals to "" on restore; custom icons stay intact.
+    QString const customWsId = autoTm.createWorkspace(QStringLiteral("Dev"), QStringLiteral("D"));
+    QJsonObject legacySession = autoTm.serializeSessionToJson();
+    QJsonArray wsArr = legacySession.value(QStringLiteral("workspaces")).toArray();
+    for (int i = 0; i < wsArr.size(); ++i) {
+        QJsonObject obj = wsArr.at(i).toObject();
+        if (obj.value(QStringLiteral("id")).toString() == QStringLiteral("automation")) {
+            obj.insert(QStringLiteral("icon"), QStringLiteral("sparkle"));
+            wsArr[i] = obj;
+        }
+    }
+    legacySession.insert(QStringLiteral("workspaces"), wsArr);
+
+    TabManager healedTm;
+    healedTm.setConfigForTesting(&autoCfg);
+    check(healedTm.restoreSessionFromJson(legacySession, /*deferAllTabs=*/true),
+        "RAV-37: restoreSessionFromJson succeeds for legacy sparkle automation session");
+    QString healedAutoIcon = QStringLiteral("unset");
+    QString preservedCustomIcon;
+    for (auto const& ws : healedTm.workspaces()) {
+        if (ws.id == QStringLiteral("automation"))
+            healedAutoIcon = ws.icon;
+        else if (ws.id == customWsId)
+            preservedCustomIcon = ws.icon;
+    }
+    check(healedAutoIcon.isEmpty() && preservedCustomIcon == QStringLiteral("D"),
+        "RAV-37: session restore auto-heals automation icon 'sparkle' to '' without touching other workspaces");
 }
 
 }
