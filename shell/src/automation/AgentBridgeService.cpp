@@ -798,8 +798,11 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
             cancelOpsForTab(tabId, QStringLiteral("tab_not_loaded"), QStringLiteral("Tab was unloaded."), false);
         });
         connect(m_tabManager, &TabManager::tabAgentPausedChanged, this, [this](int tabId, bool paused) {
-            if (!paused)
+            if (!paused) {
+                if (m_tabManager && m_tabManager->isTabAgentActive(tabId))
+                    markTabAgentDriven(tabId);
                 return;
+            }
             removeTabFromLiveOrder(tabId);
             // S3: Immediately cancel all in-flight/queued ops & JS evals on this tab when user clicks Pause!
             cancelOpsForTab(
@@ -840,6 +843,10 @@ void AgentBridgeService::setLifecycleManager(TabLifecycleManager* lifecycleManag
 void AgentBridgeService::setAgentIdleTimeoutMsForTesting(int timeoutMs)
 {
     m_agentIdleTimeoutMs = timeoutMs > 0 ? timeoutMs : kDefaultAgentIdleMs;
+    for (QTimer* timer : std::as_const(m_agentIdleTimers)) {
+        if (timer && timer->isActive())
+            timer->start(m_agentIdleTimeoutMs);
+    }
 }
 
 bool AgentBridgeService::isSupportedCommand(QString const& cmdType)

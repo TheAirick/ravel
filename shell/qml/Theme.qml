@@ -77,6 +77,12 @@ QtObject {
     readonly property color focusRing: withA(workspaceAccent, 0.65)
     readonly property color resizeGrip: inkA(0.25)
 
+    // ---- RAV-42 background assistant activity tokens ----
+    readonly property color agentAttention: dark ? "#F5B342" : "#C98A12"
+    function agentTint(accentColor) {
+        return withA(Qt.tint(accentColor, "#3838BDF8"), 0.90)
+    }
+
     // ---- native Settings page tokens (RAV-33 §2.4) ----
     readonly property color settingsPageBg: canvasBackdrop
     readonly property color settingsCardFill: dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(0, 0, 0, 0.025)

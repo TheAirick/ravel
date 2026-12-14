@@ -20,6 +20,8 @@ struct WorkspaceRow {
     bool isActive { false };
     int tabCount { 0 };
     QString profileKey;
+    bool agentBusy { false };
+    bool needsAttention { false };
 
     bool operator==(WorkspaceRow const& other) const = default;
 };
@@ -41,6 +43,8 @@ public:
         IsActiveRole,
         TabCountRole,
         ProfileKeyRole,
+        AgentBusyRole,
+        AttentionRole,
     };
     Q_ENUM(Roles)
 
@@ -62,10 +66,15 @@ signals:
 
 private:
     void rebuildRows();
+    void updateAgentStatusForWorkspace(QString const& workspaceId);
+    void updateAllAgentStatuses();
 
     QPointer<TabManager> m_tabManager;
     QMetaObject::Connection m_workspacesConn;
     QMetaObject::Connection m_activeConn;
+    QMetaObject::Connection m_agentActiveConn;
+    QMetaObject::Connection m_agentPausedConn;
+    QMetaObject::Connection m_attentionConn;
     QMetaObject::Connection m_configConn;
     QVector<WorkspaceRow> m_rows;
 };

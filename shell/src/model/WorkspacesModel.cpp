@@ -42,6 +42,10 @@ QVariant WorkspacesModel::data(QModelIndex const& index, int role) const
         return row.tabCount;
     case ProfileKeyRole:
         return row.profileKey;
+    case AgentBusyRole:
+        return row.agentBusy;
+    case AttentionRole:
+        return row.needsAttention;
     default:
         return {};
     }
@@ -57,6 +61,8 @@ QHash<int, QByteArray> WorkspacesModel::roleNames() const
         { IsActiveRole, QByteArrayLiteral("isActive") },
         { TabCountRole, QByteArrayLiteral("tabCount") },
         { ProfileKeyRole, QByteArrayLiteral("profileKey") },
+        { AgentBusyRole, QByteArrayLiteral("agentBusy") },
+        { AttentionRole, QByteArrayLiteral("needsAttention") },
     };
 }
 
@@ -73,6 +79,18 @@ void WorkspacesModel::setTabManager(TabManager* manager)
         QObject::disconnect(m_activeConn);
         m_activeConn = {};
     }
+    if (m_agentActiveConn) {
+        QObject::disconnect(m_agentActiveConn);
+        m_agentActiveConn = {};
+    }
+    if (m_agentPausedConn) {
+        QObject::disconnect(m_agentPausedConn);
+        m_agentPausedConn = {};
+    }
+    if (m_attentionConn) {
+        QObject::disconnect(m_attentionConn);
+        m_attentionConn = {};
+    }
 
     m_tabManager = manager;
     if (m_tabManager) {
@@ -86,6 +104,35 @@ void WorkspacesModel::setTabManager(TabManager* manager)
             &TabManager::activeWorkspaceChanged,
             this,
             &WorkspacesModel::rebuildRows);
+        m_agentActiveConn = QObject::connect(
+            m_tabManager,
+            &TabManager::tabAgentActiveChanged,
+            this,
+            [this](int tabId, bool) {
+                if (!m_tabManager)
+                    return;
+                if (auto const* tab = m_tabManager->tabById(tabId))
+                    updateAgentStatusForWorkspace(tab->workspaceId);
+                else
+                    updateAllAgentStatuses();
+            });
+        m_agentPausedConn = QObject::connect(
+            m_tabManager,
+            &TabManager::tabAgentPausedChanged,
+            this,
+            [this](int tabId, bool) {
+                if (!m_tabManager)
+                    return;
+                if (auto const* tab = m_tabManager->tabById(tabId))
+                    updateAgentStatusForWorkspace(tab->workspaceId);
+                else
+                    updateAllAgentStatuses();
+            });
+        m_attentionConn = QObject::connect(
+            m_tabManager,
+            &TabManager::spaceAttentionChanged,
+            this,
+            &WorkspacesModel::updateAgentStatusForWorkspace);
     }
 
     emit tabManagerChanged();
@@ -105,6 +152,7 @@ void WorkspacesModel::rebuildRows()
     if (m_tabManager) {
         QString const activeId = m_tabManager->activeWorkspaceId();
         auto* cfg = m_tabManager->effectiveConfig();
+        bool const automationOn = cfg && cfg->automationEnabled();
         QColor const defaultAccent = cfg ? cfg->accent() : QColor(QStringLiteral("#7AA2F7"));
         for (auto const& ws : m_tabManager->workspaces()) {
             WorkspaceRow row;
@@ -115,6 +163,15 @@ void WorkspacesModel::rebuildRows()
             row.isActive = (ws.id == activeId);
             row.tabCount = m_tabManager->workspaceTabCount(ws.id);
             row.profileKey = ws.profileKey;
+            if (automationOn) {
+                for (TabEntry const& t : m_tabManager->tabs()) {
+                    if (t.workspaceId == ws.id && t.agentActive && !t.agentPaused) {
+                        row.agentBusy = true;
+                        break;
+                    }
+                }
+                row.needsAttention = m_tabManager->spaceNeedsAttention(ws.id);
+            }
             next.append(row);
         }
     }
@@ -147,6 +204,44 @@ void WorkspacesModel::rebuildRows()
     endResetModel();
     if (oldCount != newCount)
         emit countChanged();
+}
+
+void WorkspacesModel::updateAgentStatusForWorkspace(QString const& workspaceId)
+{
+    if (!m_tabManager || workspaceId.isEmpty())
+        return;
+    auto* cfg = m_tabManager->effectiveConfig();
+    bool const automationOn = cfg && cfg->automationEnabled();
+    bool busy = false;
+    bool attention = false;
+    if (automationOn) {
+        for (TabEntry const& t : m_tabManager->tabs()) {
+            if (t.workspaceId == workspaceId && t.agentActive && !t.agentPaused) {
+                busy = true;
+                break;
+            }
+        }
+        attention = m_tabManager->spaceNeedsAttention(workspaceId);
+    }
+    for (int i = 0; i < m_rows.size(); ++i) {
+        if (m_rows.at(i).workspaceId != workspaceId)
+            continue;
+        if (m_rows.at(i).agentBusy == busy && m_rows.at(i).needsAttention == attention)
+            return;
+        m_rows[i].agentBusy = busy;
+        m_rows[i].needsAttention = attention;
+        QModelIndex const idx = index(i, 0);
+        emit dataChanged(idx, idx, { AgentBusyRole, AttentionRole });
+        return;
+    }
+}
+
+void WorkspacesModel::updateAllAgentStatuses()
+{
+    if (!m_tabManager)
+        return;
+    for (int i = 0; i < m_rows.size(); ++i)
+        updateAgentStatusForWorkspace(m_rows.at(i).workspaceId);
 }
 
 }

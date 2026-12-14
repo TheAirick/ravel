@@ -12,10 +12,29 @@ Column {
     property Item clampContainer: null
     property var tabManager: null
     property bool confirmReset: false
+    property bool confirmClearSandbox: false
+    property bool hasSandboxedSpace: false
+
+    function refreshSandboxFooter() {
+        hasSandboxedSpace = tabManager ? Boolean(tabManager.hasAnySandboxedSpace()) : false
+        if (!hasSandboxedSpace)
+            confirmClearSandbox = false
+    }
+
+    Component.onCompleted: refreshSandboxFooter()
+    onTabManagerChanged: refreshSandboxFooter()
+
+    Connections {
+        target: RavelConfig
+        function onConfigChanged() {
+            automationRoot.refreshSandboxFooter()
+        }
+    }
 
     WorkspacesModel {
         id: spacesModel
         tabManager: automationRoot.tabManager
+        onCountChanged: automationRoot.refreshSandboxFooter()
     }
 
     readonly property bool hasAutomationSpace: automationRoot.tabManager
@@ -27,6 +46,13 @@ Column {
         interval: 3000
         repeat: false
         onTriggered: automationRoot.confirmReset = false
+    }
+
+    Timer {
+        id: clearSandboxConfirmTimer
+        interval: 3000
+        repeat: false
+        onTriggered: automationRoot.confirmClearSandbox = false
     }
 
     width: parent ? parent.width : 0
@@ -154,6 +180,8 @@ Column {
 
             property string currentTrust: "off"
             property bool currentAllowAuth: false
+            property string currentLogins: "shared"
+            property string pendingLogins: ""
             property var currentDomains: []
             readonly property bool spaceInteractive: automationRoot.controlsEnabled && RavelConfig.automationEnabled
             readonly property bool spaceAccessActive: currentTrust !== "off"
@@ -161,7 +189,23 @@ Column {
             function refreshPolicy() {
                 currentTrust = RavelConfig.spaceAutomationTrust(workspaceId)
                 currentAllowAuth = RavelConfig.spaceAutomationAllowAuth(workspaceId)
+                currentLogins = RavelConfig.spaceLoginsMode(workspaceId)
                 currentDomains = RavelConfig.spaceAutomationAllowedDomains(workspaceId)
+                if (pendingLogins === currentLogins)
+                    pendingLogins = ""
+            }
+
+            function requestLoginsChange(nextMode) {
+                if (nextMode === currentLogins) {
+                    pendingLogins = ""
+                    return
+                }
+                if (tabCount > 0) {
+                    pendingLogins = nextMode
+                } else {
+                    pendingLogins = ""
+                    RavelConfig.setSpaceLoginsMode(workspaceId, nextMode)
+                }
             }
 
             Component.onCompleted: refreshPolicy()
@@ -204,7 +248,64 @@ Column {
             }
 
             SettingsRow {
+                objectName: "settingsRow_space_logins_" + spaceCard.workspaceId
+                title: qsTr("Logins")
+                subtitle: spaceCard.currentLogins === "sandboxed"
+                    ? qsTr("Starts signed out. Nothing here touches your saved logins. Sandboxed Spaces share one temporary sign-in jar that clears when their last tab closes or Ravel quits.")
+                    : qsTr("Uses your saved logins, but only on the websites you allow below.")
+                stacked: automationRoot.stacked || automationRoot.width < 460
+                rowEnabled: automationRoot.controlsEnabled
+
+                SettingsSegmented {
+                    objectName: "settingsControl_space_logins_" + spaceCard.workspaceId
+                    clampContainer: automationRoot.clampContainer
+                    currentValue: spaceCard.currentLogins
+                    model: [
+                        { value: "sandboxed", label: qsTr("Sandboxed (no saved logins)") },
+                        { value: "shared", label: qsTr("Share saved logins (allowed websites only)") }
+                    ]
+                    onActivated: function(v) {
+                        spaceCard.requestLoginsChange(String(v))
+                    }
+                }
+            }
+
+            Item {
+                visible: spaceCard.pendingLogins.length > 0
+                width: parent ? parent.width : 0
+                implicitHeight: visible ? loginsReloadBanner.implicitHeight + 12 : 0
+                height: implicitHeight
+
+                SettingsBanner {
+                    id: loginsReloadBanner
+                    objectName: "settingsBanner_space_logins_reload_" + spaceCard.workspaceId
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.leftMargin: Theme.settingsRowPadX
+                    anchors.rightMargin: Theme.settingsRowPadX
+                    anchors.verticalCenter: parent.verticalCenter
+                    variant: "warning"
+                    text: qsTr("This reloads %1 %2 in %3.")
+                        .arg(spaceCard.tabCount)
+                        .arg(spaceCard.tabCount === 1 ? qsTr("tab") : qsTr("tabs"))
+                        .arg(spaceCard.name)
+                    actionLabel: qsTr("Reload & switch")
+                    secondaryActionLabel: qsTr("Cancel")
+                    onActionClicked: {
+                        var targetMode = spaceCard.pendingLogins
+                        spaceCard.pendingLogins = ""
+                        if (targetMode.length > 0)
+                            RavelConfig.setSpaceLoginsMode(spaceCard.workspaceId, targetMode)
+                    }
+                    onSecondaryActionClicked: {
+                        spaceCard.pendingLogins = ""
+                    }
+                }
+            }
+
+            SettingsRow {
                 objectName: "settingsRow_space_allow_auth_" + spaceCard.workspaceId
+                visible: spaceCard.currentLogins !== "sandboxed"
                 title: qsTr("Use signed-in Ravel sessions")
                 subtitle: qsTr("Lets background reads reuse your signed-in Ravel sessions, strictly limited to the websites you allow below.")
                 stacked: automationRoot.stacked
@@ -246,12 +347,54 @@ Column {
         }
     }
 
-    // Two-click footer reset button
+    // Two-click footer buttons: Clear sandbox (when any Space is sandboxed) + Reset Automation
     Item {
         width: parent.width
         height: 28
 
         Text {
+            id: clearSandboxBtn
+            objectName: "settingsButton_clear_sandbox"
+            visible: automationRoot.hasSandboxedSpace && automationRoot.tabManager !== null
+            anchors.left: parent.left
+            anchors.right: resetAutoLabel.left
+            anchors.rightMargin: 12
+            anchors.verticalCenter: parent.verticalCenter
+            elide: Text.ElideRight
+            text: automationRoot.confirmClearSandbox
+                ? qsTr("Click again — signs out of Sandboxed Spaces & reloads tabs")
+                : qsTr("Clear sandbox")
+            color: automationRoot.confirmClearSandbox
+                ? Theme.danger
+                : (clearSandboxMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary)
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall + 1
+            font.weight: Theme.fontWeightMedium
+            font.hintingPreference: Font.PreferNoHinting
+            opacity: automationRoot.controlsEnabled ? 1.0 : 0.45
+
+            MouseArea {
+                id: clearSandboxMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                enabled: automationRoot.controlsEnabled && clearSandboxBtn.visible
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                    if (automationRoot.confirmClearSandbox) {
+                        clearSandboxConfirmTimer.stop()
+                        automationRoot.confirmClearSandbox = false
+                        if (automationRoot.tabManager)
+                            automationRoot.tabManager.clearSandbox()
+                    } else {
+                        automationRoot.confirmClearSandbox = true
+                        clearSandboxConfirmTimer.restart()
+                    }
+                }
+            }
+        }
+
+        Text {
+            id: resetAutoLabel
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             text: automationRoot.confirmReset ? qsTr("Click again to reset") : qsTr("Reset Automation")
