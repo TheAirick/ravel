@@ -2835,6 +2835,223 @@ void test_media_controller_mpris_and_pip_geometry()
         media.setProbeTransportForTesting({});
     }
 
+    // 2c. RAV-30: Auto-PiP & Mini Media Player ad/muted/tiny/short-loop/disablePiP exclusions + positive cases
+    {
+        Ravel::RavelConfig cfg(false);
+        cfg.setMediaAutoPip(true);
+        cfg.setMediaMiniPlayer(true);
+        Ravel::TabManager tabMgr;
+        tabMgr.setConfigForTesting(&cfg);
+
+        int const tabDiscord = tabMgr.createTab(QStringLiteral("https://discord.com/channels/@me"), true);
+        int const tabVideo = tabMgr.createTab(QStringLiteral("https://video.example.com/watch"), false);
+        int const tabOther = tabMgr.createTab(QStringLiteral("https://docs.example.com/notes"), false);
+
+        Ravel::MediaController media;
+        media.setConfigForTesting(&cfg);
+        media.setTabManager(&tabMgr);
+
+        // Negative 1: playing muted video must NOT trigger Auto-PiP
+        tabMgr.activateTab(tabDiscord);
+        media.setMediaStateForTesting(tabDiscord, {
+            { QStringLiteral("title"), QStringLiteral("Discord Nitro Ad") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isMuted"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("videoWidth"), 640 },
+            { QStringLiteral("videoHeight"), 360 },
+            { QStringLiteral("durationSec"), 45.0 },
+        });
+        tabMgr.activateTab(tabOther);
+        check(!media.pipActive(),
+            "RAV-30: playing muted video must not trigger Auto-PiP on tab switch");
+
+        // Negative 2: zero-volume video must NOT trigger Auto-PiP
+        media.clearMediaStateForTesting();
+        tabMgr.activateTab(tabDiscord);
+        media.setMediaStateForTesting(tabDiscord, {
+            { QStringLiteral("title"), QStringLiteral("Silent Promo") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isMuted"), false },
+            { QStringLiteral("volume"), 0.0 },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("videoWidth"), 640 },
+            { QStringLiteral("videoHeight"), 360 },
+            { QStringLiteral("durationSec"), 45.0 },
+        });
+        tabMgr.activateTab(tabOther);
+        check(!media.pipActive(),
+            "RAV-30: zero-volume video must not trigger Auto-PiP on tab switch");
+
+        // Negative 3: small 200x120 unmuted ad video must NOT trigger Auto-PiP
+        media.clearMediaStateForTesting();
+        tabMgr.activateTab(tabDiscord);
+        media.setMediaStateForTesting(tabDiscord, {
+            { QStringLiteral("title"), QStringLiteral("Tiny Banner Ad") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isMuted"), false },
+            { QStringLiteral("volume"), 1.0 },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("videoWidth"), 200 },
+            { QStringLiteral("videoHeight"), 120 },
+            { QStringLiteral("durationSec"), 45.0 },
+        });
+        tabMgr.activateTab(tabOther);
+        check(!media.pipActive(),
+            "RAV-30: small 200x120 unmuted ad video must not trigger Auto-PiP on tab switch");
+
+        // Negative 4: short looping 8-second video must NOT trigger Auto-PiP
+        media.clearMediaStateForTesting();
+        tabMgr.activateTab(tabDiscord);
+        media.setMediaStateForTesting(tabDiscord, {
+            { QStringLiteral("title"), QStringLiteral("Looping Sticker Ad") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("videoWidth"), 640 },
+            { QStringLiteral("videoHeight"), 360 },
+            { QStringLiteral("durationSec"), 8.0 },
+            { QStringLiteral("loop"), true },
+        });
+        tabMgr.activateTab(tabOther);
+        check(!media.pipActive(),
+            "RAV-30: short 8s looping video must not trigger Auto-PiP on tab switch");
+
+        // Negative 5: disablePictureInPicture video must NOT trigger Auto-PiP
+        media.clearMediaStateForTesting();
+        tabMgr.activateTab(tabDiscord);
+        media.setMediaStateForTesting(tabDiscord, {
+            { QStringLiteral("title"), QStringLiteral("Opt-out Video") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("videoWidth"), 640 },
+            { QStringLiteral("videoHeight"), 360 },
+            { QStringLiteral("durationSec"), 120.0 },
+            { QStringLiteral("disablePictureInPicture"), true },
+        });
+        tabMgr.activateTab(tabOther);
+        check(!media.pipActive(),
+            "RAV-30: disablePictureInPicture video must not trigger Auto-PiP on tab switch");
+
+        // Negative 6: tab muted by user must NOT trigger Auto-PiP
+        media.clearMediaStateForTesting();
+        tabMgr.activateTab(tabVideo);
+        media.setMediaStateForTesting(tabVideo, {
+            { QStringLiteral("title"), QStringLiteral("User-Muted Video") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("videoWidth"), 640 },
+            { QStringLiteral("videoHeight"), 360 },
+            { QStringLiteral("durationSec"), 180.0 },
+        });
+        tabMgr.setTabMuted(tabVideo, true);
+        tabMgr.activateTab(tabOther);
+        check(!media.pipActive(),
+            "RAV-30: user-muted tab must not trigger Auto-PiP on tab switch");
+        tabMgr.setTabMuted(tabVideo, false);
+
+        // Negative 7: probe returning rejectedVideoOnly suppresses both Auto-PiP and Mini Media Player
+        {
+            media.clearMediaStateForTesting();
+            struct ProbeReq {
+                int tabId { -1 };
+                quint64 seq { 0 };
+                std::function<void(QString const&)> cb;
+            };
+            QVector<ProbeReq> reqs;
+            media.setProbeTransportForTesting([&reqs](int tabId, quint64 seq, std::function<void(QString const&)> cb) {
+                reqs.append(ProbeReq { tabId, seq, std::move(cb) });
+            });
+
+            tabMgr.activateTab(tabDiscord);
+            media.simulateAudioPlayStateForTesting(tabDiscord, true);
+            while (!reqs.isEmpty()) {
+                auto p = reqs.takeFirst();
+                QJsonObject obj;
+                obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(p.seq));
+                obj.insert(QStringLiteral("found"), false);
+                obj.insert(QStringLiteral("rejectedVideoOnly"), true);
+                p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            }
+            bool const adSuppressedFromMiniPlayer = !media.hasMedia() && !media.visibleInTray();
+            tabMgr.activateTab(tabOther);
+            while (!reqs.isEmpty()) {
+                auto p = reqs.takeFirst();
+                QJsonObject obj;
+                obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(p.seq));
+                obj.insert(QStringLiteral("found"), false);
+                obj.insert(QStringLiteral("rejectedVideoOnly"), true);
+                p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            }
+            check(adSuppressedFromMiniPlayer && !media.pipActive() && !media.hasMedia(),
+                "RAV-30: rejected ad/tiny/muted video probe suppresses both Mini Media Player and Auto-PiP");
+
+            // Negative 8: probe returning autoPipEligible=false (e.g. disablePictureInPicture) keeps
+            // Mini Media Player active while refusing Auto-PiP on deferred tab switch
+            media.clearMediaStateForTesting();
+            reqs.clear();
+            tabMgr.activateTab(tabDiscord);
+            media.simulateAudioPlayStateForTesting(tabDiscord, true);
+            tabMgr.activateTab(tabOther);
+            while (!reqs.isEmpty()) {
+                auto p = reqs.takeFirst();
+                QJsonObject obj;
+                obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(p.seq));
+                obj.insert(QStringLiteral("found"), true);
+                obj.insert(QStringLiteral("isPlaying"), true);
+                obj.insert(QStringLiteral("isMuted"), false);
+                obj.insert(QStringLiteral("volume"), 1.0);
+                obj.insert(QStringLiteral("durationSec"), 120.0);
+                obj.insert(QStringLiteral("isLiveStream"), false);
+                obj.insert(QStringLiteral("hasVideo"), true);
+                obj.insert(QStringLiteral("autoPipEligible"), false);
+                obj.insert(QStringLiteral("videoWidth"), 640);
+                obj.insert(QStringLiteral("videoHeight"), 360);
+                obj.insert(QStringLiteral("title"), QStringLiteral("No-PiP Stream"));
+                p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            }
+            check(!media.pipActive() && media.hasMedia() && media.visibleInTray(),
+                "RAV-30: probe with autoPipEligible=false blocks deferred Auto-PiP while keeping Mini Media Player active");
+            media.setProbeTransportForTesting({});
+        }
+
+        // Positive 1: real audible 640x360 finite-duration (>=15s) video triggers Auto-PiP cleanly
+        media.clearMediaStateForTesting();
+        tabMgr.activateTab(tabVideo);
+        media.setMediaStateForTesting(tabVideo, {
+            { QStringLiteral("title"), QStringLiteral("Real Finite Video") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isMuted"), false },
+            { QStringLiteral("volume"), 1.0 },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("videoWidth"), 640 },
+            { QStringLiteral("videoHeight"), 360 },
+            { QStringLiteral("durationSec"), 180.0 },
+        });
+        tabMgr.activateTab(tabOther);
+        check(media.pipActive() && media.pipTabId() == tabVideo,
+            "RAV-30: real audible 640x360 finite video (>=15s) triggers Auto-PiP cleanly");
+
+        // Positive 2: live stream (isLiveStream=true, duration=0/Infinity) triggers Auto-PiP cleanly
+        media.exitPip(false);
+        media.clearMediaStateForTesting();
+        tabMgr.activateTab(tabVideo);
+        media.setMediaStateForTesting(tabVideo, {
+            { QStringLiteral("title"), QStringLiteral("Live Broadcast") },
+            { QStringLiteral("isPlaying"), true },
+            { QStringLiteral("isMuted"), false },
+            { QStringLiteral("volume"), 1.0 },
+            { QStringLiteral("hasVideo"), true },
+            { QStringLiteral("isLiveStream"), true },
+            { QStringLiteral("videoWidth"), 640 },
+            { QStringLiteral("videoHeight"), 360 },
+            { QStringLiteral("durationSec"), 0.0 },
+        });
+        tabMgr.activateTab(tabOther);
+        check(media.pipActive() && media.pipTabId() == tabVideo && media.pipIsLiveStream(),
+            "RAV-30: real audible 640x360 live stream triggers Auto-PiP cleanly");
+        media.exitPip(false);
+    }
+
     // 3. MprisService: metadata/status contract, two-way commands, kill switches, and live session D-Bus probe
     {
         Ravel::RavelConfig cfg(false);

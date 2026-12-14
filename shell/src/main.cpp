@@ -2387,8 +2387,239 @@ int main(int argc, char* argv[])
                         return;
                     }
 
-                    // 2. Drive real JS media probe on live Ladybird page + inject playing video state for MPRIS & Auto-PiP verification
-                    mediaCtrl->probeTabNow(videoTabId);
+                    // 2. Real Ladybird DOM + JS media probe Auto-PiP ad-filter regression suite (RAV-30):
+                    //    Proves muted, small (200x120), short looping (8s), and disablePictureInPicture
+                    //    videos NEVER trigger Auto-PiP (and ad videos never hijack Mini Media Player),
+                    //    while real audible 640x360 finite (>=15s) and live-stream (Infinity) videos
+                    //    DO trigger Auto-PiP cleanly even when an ad <video> is on the same page.
+                    int const secondTabId = tabMgr->createTab(QStringLiteral("about:blank"), false, -1, true);
+                    QCoreApplication::processEvents();
+
+                    auto failMediaVerify = [&](QString const& reason) {
+                        completed = true;
+                        renderTimeout.stop();
+                        std::cerr << "ravel-shell: verify-media-mpris FAILED (" << reason.toStdString() << ")\n";
+                        QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                    };
+
+                    auto runDomJsSync = [&](QString const& js) -> bool {
+                        bool done = false;
+                        QString result;
+                        webView->evaluateJavaScript(
+                            QStringLiteral("(() => { try { %1; return 'OK'; } catch (e) { return 'ERR:' + String(e); } })()").arg(js),
+                            [&](QString const& res) {
+                                result = res;
+                                done = true;
+                            });
+                        QElapsedTimer t;
+                        t.start();
+                        while (!done && t.elapsed() < 2000) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        }
+                        return done && result == QStringLiteral("OK");
+                    };
+
+                    auto waitForProbesToSettle = [&]() -> bool {
+                        QElapsedTimer t;
+                        t.start();
+                        while ((mediaCtrl->isProbeInFlightForTesting(videoTabId) || mediaCtrl->hasPendingAutoPipForTesting())
+                            && t.elapsed() < 2500) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        }
+                        return !mediaCtrl->isProbeInFlightForTesting(videoTabId)
+                            && !mediaCtrl->hasPendingAutoPipForTesting();
+                    };
+
+                    auto waitForPipClose = [&]() -> bool {
+                        QElapsedTimer t;
+                        t.start();
+                        while ((mediaCtrl->pipActive() || pipWin->isVisible() || webView->pipHosted()) && t.elapsed() < 800) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        }
+                        return !mediaCtrl->pipActive() && !pipWin->isVisible() && !webView->pipHosted();
+                    };
+
+                    QString const mockHelperJs = QStringLiteral(
+                        "window.__ravMockVideo = (id, opts) => {"
+                        "  const v = document.createElement('video');"
+                        "  v.id = id;"
+                        "  v.style.position = 'fixed';"
+                        "  v.style.left = '0px';"
+                        "  v.style.top = '0px';"
+                        "  v.style.width = opts.w + 'px';"
+                        "  v.style.height = opts.h + 'px';"
+                        "  v.style.display = 'block';"
+                        "  if (opts.disablePipAttr) v.setAttribute('disablepictureinpicture', '');"
+                        "  const def = (k, val) => Object.defineProperty(v, k, { get: () => val, configurable: true });"
+                        "  def('paused', Boolean(opts.paused));"
+                        "  def('ended', Boolean(opts.ended));"
+                        "  def('readyState', opts.readyState ?? 4);"
+                        "  def('muted', Boolean(opts.muted));"
+                        "  def('volume', opts.volume ?? 1.0);"
+                        "  def('loop', Boolean(opts.loop));"
+                        "  def('duration', opts.duration);"
+                        "  def('currentTime', opts.currentTime ?? 12);"
+                        "  def('videoWidth', opts.vw ?? opts.w);"
+                        "  def('videoHeight', opts.vh ?? opts.h);"
+                        "  def('disablePictureInPicture', Boolean(opts.disablePip));"
+                        "  return v;"
+                        "};"
+                        "window.__ravMountTestSlot = (videos) => {"
+                        "  const mp = document.getElementById('movie_player');"
+                        "  if (mp) mp.style.display = 'none';"
+                        "  let slot = document.getElementById('__rav_ad_test_slot');"
+                        "  if (slot) slot.remove();"
+                        "  slot = document.createElement('div');"
+                        "  slot.id = '__rav_ad_test_slot';"
+                        "  for (const v of videos) slot.appendChild(v);"
+                        "  document.body.appendChild(slot);"
+                        "};");
+                    if (!runDomJsSync(mockHelperJs)) {
+                        failMediaVerify(QStringLiteral("failed to install live DOM video mock helper"));
+                        return;
+                    }
+
+                    struct NegativeCase {
+                        char const* name;
+                        QString jsSetup;
+                        bool expectNoMiniPlayer;
+                    };
+                    QVector<NegativeCase> const negativeCases = {
+                        {
+                            "muted-video",
+                            QStringLiteral("window.__ravMountTestSlot([window.__ravMockVideo('ad_muted', {w:640,h:360,muted:true,volume:1.0,duration:45})]);"),
+                            true,
+                        },
+                        {
+                            "small-200x120-unmuted-ad",
+                            QStringLiteral("window.__ravMountTestSlot([window.__ravMockVideo('ad_small', {w:200,h:120,muted:false,volume:1.0,duration:45})]);"),
+                            true,
+                        },
+                        {
+                            "short-loop-8s-ad",
+                            QStringLiteral("window.__ravMountTestSlot([window.__ravMockVideo('ad_loop', {w:640,h:360,muted:false,volume:1.0,loop:true,duration:8})]);"),
+                            true,
+                        },
+                        {
+                            "disable-pip-video",
+                            QStringLiteral("window.__ravMountTestSlot([window.__ravMockVideo('vid_nopip', {w:640,h:360,muted:false,volume:1.0,duration:120,disablePip:true,disablePipAttr:true})]);"),
+                            false,
+                        },
+                    };
+
+                    for (auto const& tc : negativeCases) {
+                        tabMgr->activateTab(videoTabId);
+                        mediaCtrl->clearMediaStateForTesting();
+                        if (!runDomJsSync(tc.jsSetup)) {
+                            failMediaVerify(QStringLiteral("negative case DOM setup failed: %1").arg(QLatin1String(tc.name)));
+                            return;
+                        }
+                        mediaCtrl->simulateAudioPlayStateForTesting(videoTabId, true);
+                        if (!waitForProbesToSettle()) {
+                            failMediaVerify(QStringLiteral("negative case probe timed out: %1").arg(QLatin1String(tc.name)));
+                            return;
+                        }
+                        if (mediaCtrl->autoPipEligibleForTesting(videoTabId)) {
+                            failMediaVerify(QStringLiteral("negative case unexpectedly marked autoPipEligible: %1").arg(QLatin1String(tc.name)));
+                            return;
+                        }
+                        if (tc.expectNoMiniPlayer && mediaCtrl->hasMedia()) {
+                            failMediaVerify(QStringLiteral("negative case unexpectedly hijacked Mini Media Player: %1").arg(QLatin1String(tc.name)));
+                            return;
+                        }
+                        tabMgr->activateTab(secondTabId);
+                        QCoreApplication::processEvents();
+                        if (!waitForProbesToSettle()) {
+                            failMediaVerify(QStringLiteral("negative case deferred probe timed out: %1").arg(QLatin1String(tc.name)));
+                            return;
+                        }
+                        if (mediaCtrl->pipActive() || pipWin->isVisible() || webView->pipHosted()) {
+                            failMediaVerify(QStringLiteral("negative case triggered Auto-PiP on tab switch: %1").arg(QLatin1String(tc.name)));
+                            return;
+                        }
+                    }
+
+                    // Positive Case A: live-stream (duration=Infinity) 640x360 audible playing video alongside
+                    // a small muted Discord ad video MUST trigger Auto-PiP cleanly on tab switch!
+                    {
+                        tabMgr->activateTab(videoTabId);
+                        mediaCtrl->clearMediaStateForTesting();
+                        QString const liveSetup = QStringLiteral(
+                            "window.__ravMountTestSlot(["
+                            "  window.__ravMockVideo('ad_discord', {w:200,h:120,muted:true,loop:true,duration:8}),"
+                            "  window.__ravMockVideo('live_main', {w:640,h:360,muted:false,volume:1.0,duration:Infinity,vw:1280,vh:720})"
+                            "]);");
+                        if (!runDomJsSync(liveSetup)) {
+                            failMediaVerify(QStringLiteral("live-stream positive case DOM setup failed"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle()) {
+                            failMediaVerify(QStringLiteral("live-stream positive case probe timed out"));
+                            return;
+                        }
+                        if (!mediaCtrl->hasMedia() || !mediaCtrl->hasVideo() || !mediaCtrl->isLiveStream()
+                            || !mediaCtrl->autoPipEligibleForTesting(videoTabId)) {
+                            failMediaVerify(QStringLiteral("live-stream positive case was not detected as Auto-PiP-eligible live video"));
+                            return;
+                        }
+                        tabMgr->activateTab(secondTabId);
+                        QCoreApplication::processEvents();
+                        if (!mediaCtrl->pipActive() || mediaCtrl->pipTabId() != videoTabId || !pipWin->isVisible() || !webView->pipHosted()) {
+                            failMediaVerify(QStringLiteral("live-stream positive case did not trigger Auto-PiP on tab switch"));
+                            return;
+                        }
+                        tabMgr->activateTab(videoTabId);
+                        if (!waitForPipClose()) {
+                            failMediaVerify(QStringLiteral("live-stream positive case did not exit PiP on return"));
+                            return;
+                        }
+                    }
+
+                    // Positive Case B: real finite-duration (180s) 640x360 audible playing <video id="v">
+                    // inside ultrawide theater #movie_player alongside a muted small Discord ad video MUST
+                    // be picked by the real JS probe and trigger Auto-PiP cleanly!
+                    {
+                        tabMgr->activateTab(videoTabId);
+                        mediaCtrl->clearMediaStateForTesting();
+                        QString const finiteSetup = QStringLiteral(
+                            "const slot = document.getElementById('__rav_ad_test_slot');"
+                            "if (slot) slot.remove();"
+                            "const mp = document.getElementById('movie_player');"
+                            "if (mp) mp.style.display = 'block';"
+                            "const ad = window.__ravMockVideo('ad_discord_side', {w:200,h:120,muted:true,loop:true,duration:8});"
+                            "document.body.appendChild(ad);"
+                            "const v = document.getElementById('v');"
+                            "const def = (k, val) => Object.defineProperty(v, k, { get: () => val, configurable: true });"
+                            "def('paused', false); def('ended', false); def('readyState', 4);"
+                            "def('muted', false); def('volume', 1.0); def('loop', false);"
+                            "def('duration', 180); def('currentTime', 24);"
+                            "def('videoWidth', 640); def('videoHeight', 360);"
+                            "def('disablePictureInPicture', false);");
+                        if (!runDomJsSync(finiteSetup)) {
+                            failMediaVerify(QStringLiteral("finite positive case DOM setup failed"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle()) {
+                            failMediaVerify(QStringLiteral("finite positive case probe timed out"));
+                            return;
+                        }
+                        if (!mediaCtrl->hasMedia() || !mediaCtrl->hasVideo() || !mediaCtrl->isPlaying()
+                            || mediaCtrl->isLiveStream()
+                            || !mediaCtrl->autoPipEligibleForTesting(videoTabId)
+                            || std::abs(mediaCtrl->durationSec() - 180.0) > 0.5
+                            || std::abs(mediaCtrl->positionSec() - 24.0) > 0.5) {
+                            failMediaVerify(QStringLiteral("finite positive case was not detected as Auto-PiP-eligible video by real JS probe"));
+                            return;
+                        }
+                    }
+
+                    // Inject deterministic test state for MPRIS two-way D-Bus PlayPause/Seek assertions
+                    // (so the 500ms poll timer does not overwrite the mocked currentTime during Seek verification).
                     mediaCtrl->setMediaStateForTesting(videoTabId, {
                         { QStringLiteral("title"), QStringLiteral("Ravel Live Video") },
                         { QStringLiteral("artist"), QStringLiteral("Ravel Media Probe") },
@@ -2442,8 +2673,8 @@ int main(int argc, char* argv[])
                     }
 #endif
 
-                    // 4. Trigger real Auto-PiP by opening & activating a second tab, verify passive hover controls + size restore, let PipWindow render live RavelWebViewItem, then switch back!
-                    int const secondTabId = tabMgr->createTab(QStringLiteral("about:blank"), true, -1, true);
+                    // 4. Trigger real Auto-PiP by activating the second tab, verify passive hover controls + size restore, let PipWindow render live RavelWebViewItem, then switch back!
+                    tabMgr->activateTab(secondTabId);
                     QCoreApplication::processEvents();
                     if (!mediaCtrl->pipActive() || mediaCtrl->pipTabId() != videoTabId || !pipWin->isVisible() || !webView->pipHosted()) {
                         completed = true;
@@ -2720,12 +2951,16 @@ int main(int argc, char* argv[])
                                 QStringLiteral(
                                     "(() => {"
                                     "const v = document.getElementById('v');"
+                                    "const ad = document.getElementById('ad_discord_side');"
                                     "const b = document.getElementById('prime-banner');"
                                     "const r = v ? v.getBoundingClientRect() : {top:-1,left:-1,width:0,height:0};"
                                     "return JSON.stringify({"
                                     "top: r.top, left: r.left, width: r.width, height: r.height,"
                                     "innerW: window.innerWidth, innerH: window.innerHeight,"
                                     "bannerVis: b ? getComputedStyle(b).visibility : 'missing',"
+                                    "adVis: ad ? getComputedStyle(ad).visibility : 'missing',"
+                                    "vPicked: v ? v.getAttribute('data-ravel-pip-video') === '1' : false,"
+                                    "adPicked: ad ? ad.getAttribute('data-ravel-pip-video') === '1' : false,"
                                     "pipActive: document.documentElement.classList.contains('__ravel_pip_active')"
                                     "});"
                                     "})()"),
@@ -2747,12 +2982,17 @@ int main(int argc, char* argv[])
                             double const inW = probeObj.value(QStringLiteral("innerW")).toDouble(0.0);
                             double const inH = probeObj.value(QStringLiteral("innerH")).toDouble(0.0);
                             QString const bannerVis = probeObj.value(QStringLiteral("bannerVis")).toString();
+                            QString const adVis = probeObj.value(QStringLiteral("adVis")).toString();
+                            bool const vPicked = probeObj.value(QStringLiteral("vPicked")).toBool(false);
+                            bool const adPicked = probeObj.value(QStringLiteral("adPicked")).toBool(false);
                             bool const pipCssHeld = pipStyleProbeDone
                                 && probeObj.value(QStringLiteral("pipActive")).toBool(false)
+                                && vPicked && !adPicked
                                 && inW > 100.0 && inH > 60.0
                                 && std::abs(vTop) <= 1.5 && std::abs(vLeft) <= 1.5
                                 && std::abs(vW - inW) <= 1.5 && std::abs(vH - inH) <= 1.5
-                                && bannerVis == QStringLiteral("hidden");
+                                && bannerVis == QStringLiteral("hidden")
+                                && adVis == QStringLiteral("hidden");
                             if (!pipCssHeld) {
                                 completed = true;
                                 renderTimeout.stop();

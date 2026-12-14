@@ -17,54 +17,172 @@ namespace Ravel {
 
 namespace {
 
-QString build_media_probe_script(quint64 seq)
+QString build_media_filter_helpers_js()
+{
+    return QStringLiteral(R"RAVEL_JS(
+const __ravelCollectMedia = (selector, maxCount) => {
+    const elems = [];
+    const collect = (root, depth) => {
+        if (!root || depth > 2 || elems.length >= maxCount) return;
+        try {
+            const list = root.querySelectorAll(selector);
+            for (let i = 0; i < list.length && elems.length < maxCount; ++i) elems.push(list[i]);
+        } catch (_) {}
+        try {
+            const all = root.querySelectorAll('*');
+            for (let i = 0; i < all.length && elems.length < maxCount; ++i) {
+                if (all[i].shadowRoot) collect(all[i].shadowRoot, depth + 1);
+            }
+        } catch (_) {}
+    };
+    collect(document, 0);
+    return elems;
+};
+
+const __ravelVisibleRect = (el) => {
+    const r = el && el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
+    const w = Number(r.width || 0);
+    const h = Number(r.height || 0);
+    if (!(w > 0 && h > 0)) return { ok: false, width: 0, height: 0, area: 0 };
+    const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+    if (st) {
+        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse')
+            return { ok: false, width: 0, height: 0, area: 0 };
+        const op = parseFloat(st.opacity);
+        if (Number.isFinite(op) && op <= 0.05)
+            return { ok: false, width: 0, height: 0, area: 0 };
+    }
+    return { ok: true, width: w, height: h, area: w * h };
+};
+
+const __ravelIsShortOrLooping = (el) => {
+    const dur = Number(el.duration);
+    if (!Number.isFinite(dur)) return false; // Live streams (Infinity / NaN) allowed
+    if (Boolean(el.loop) && dur < 60) return true;
+    if (dur > 0 && dur < 15) return true;
+    return false;
+};
+
+const __ravelIsDisablePip = (v) => {
+    return Boolean(v.disablePictureInPicture)
+        || (typeof v.hasAttribute === 'function' && v.hasAttribute('disablepictureinpicture'));
+};
+
+const __ravelNaturalVideoSizeOk = (v) => {
+    const vw = Number(v.videoWidth || 0);
+    const vh = Number(v.videoHeight || 0);
+    if (vw > 0 || vh > 0)
+        return vw >= 240 && vh >= 140;
+    return true;
+};
+
+const __ravelIsElementAudible = (el) => {
+    const vol = Number.isFinite(el.volume) ? Number(el.volume) : 1;
+    return !Boolean(el.muted) && vol > 0.01;
+};
+
+const __ravelIsAutoPipEligibleVideo = (v) => {
+    if (!v || v.tagName !== 'VIDEO') return false;
+    const playing = !v.paused && !v.ended;
+    const ready = Number(v.readyState || 0);
+    if (!playing || ready < 2) return false;
+    if (!__ravelIsElementAudible(v)) return false;
+    if (__ravelIsDisablePip(v)) return false;
+    if (__ravelIsShortOrLooping(v)) return false;
+    const vis = __ravelVisibleRect(v);
+    if (!vis.ok || !(vis.width >= 320 && vis.height >= 180)) return false;
+    if (!__ravelNaturalVideoSizeOk(v)) return false;
+    return true;
+};
+)RAVEL_JS");
+}
+
+QString build_media_probe_script(quint64 seq, bool allowMutedVideo, bool allowMutedAudio, bool manualPipProbe)
 {
     return QStringLiteral(R"RAVEL_JS(
 (() => {
     try {
-        const elems = [];
-        const collect = (root, depth) => {
-            if (!root || depth > 2) return;
-            try {
-                const list = root.querySelectorAll('video, audio');
-                for (let i = 0; i < list.length; ++i) elems.push(list[i]);
-            } catch (_) {}
-            try {
-                const all = root.querySelectorAll('*');
-                for (let i = 0; i < all.length && elems.length < 32; ++i) {
-                    if (all[i].shadowRoot) collect(all[i].shadowRoot, depth + 1);
-                }
-            } catch (_) {}
-        };
-        collect(document, 0);
+        %2
+        const allowMutedVideo = %3;
+        const allowMutedAudio = %4;
+        const manualPipProbe = %5;
 
-        let best = null;
-        let bestScore = -1;
+        const elems = __ravelCollectMedia('video, audio', 64);
+
+        // Phase A: Select the largest visible Auto-PiP-eligible <video> (strictly excludes
+        // muted, zero-volume, tiny banner/ad, hidden, short/looping, and disablePictureInPicture videos).
+        let bestAutoPipVideo = null;
+        let bestAutoPipArea = -1;
         for (const el of elems) {
-            const playing = !el.paused && !el.ended;
-            const ready = Number(el.readyState || 0);
-            const isVideo = el.tagName === 'VIDEO';
-            let area = 0;
-            if (isVideo) {
-                const vw = Number(el.videoWidth || 0);
-                const vh = Number(el.videoHeight || 0);
-                if (vw > 0 && vh > 0) {
-                    area = vw * vh;
-                } else {
-                    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : { width: 0, height: 0 };
-                    area = Math.max(0, r.width * r.height);
-                }
+            if (el.tagName !== 'VIDEO') continue;
+            if (!__ravelIsAutoPipEligibleVideo(el)) continue;
+            const vis = __ravelVisibleRect(el);
+            if (vis.area > bestAutoPipArea) {
+                bestAutoPipArea = vis.area;
+                bestAutoPipVideo = el;
             }
-            const hasSrc = Boolean(el.currentSrc || el.src || el.querySelector('source'));
-            if (!playing && !hasSrc && ready === 0) continue;
-            let score = 0;
-            if (playing) score += 1000000;
-            if (isVideo && area > 256) score += 10000 + Math.min(50000, area / 100);
-            score += ready * 100;
-            if (Number.isFinite(el.duration) && el.duration > 0) score += 50;
-            if (score > bestScore) {
-                bestScore = score;
-                best = el;
+        }
+
+        // Phase B: If no Auto-PiP-eligible video is playing, pick primary substantive media for
+        // the Mini Media Player / MPRIS (or manual PiP when explicitly requested).
+        let best = bestAutoPipVideo;
+        let sawRejectedPlayingVideo = false;
+        if (!best) {
+            let bestScore = -1;
+            for (const el of elems) {
+                const playing = !el.paused && !el.ended;
+                const ready = Number(el.readyState || 0);
+                const isVideo = el.tagName === 'VIDEO';
+                const hasSrc = Boolean(el.currentSrc || el.src || el.querySelector('source'));
+                if (!playing && !hasSrc && ready === 0) continue;
+
+                const audible = __ravelIsElementAudible(el);
+                if (isVideo) {
+                    const vis = __ravelVisibleRect(el);
+                    const shortOrLoop = __ravelIsShortOrLooping(el);
+                    const natOk = __ravelNaturalVideoSizeOk(el);
+                    if (manualPipProbe) {
+                        if (!vis.ok || !(vis.width >= 160 && vis.height >= 90)) {
+                            if (playing) sawRejectedPlayingVideo = true;
+                            continue;
+                        }
+                        let score = (playing ? 1000000 : 0)
+                            + (audible ? 200000 : 0)
+                            + (!shortOrLoop ? 100000 : 0)
+                            + (!__ravelIsDisablePip(el) ? 50000 : 0)
+                            + Math.min(40000, vis.area / 100)
+                            + ready * 100;
+                        if (score > bestScore) {
+                            bestScore = score;
+                            best = el;
+                        }
+                    } else {
+                        const meaningfulSize = vis.ok && vis.width >= 320 && vis.height >= 180 && natOk;
+                        if (!meaningfulSize || shortOrLoop || (!audible && !allowMutedVideo)) {
+                            if (playing) sawRejectedPlayingVideo = true;
+                            continue;
+                        }
+                        let score = (playing ? 1000000 : 0)
+                            + (audible ? 200000 : 0)
+                            + 10000 + Math.min(50000, vis.area / 100)
+                            + ready * 100;
+                        if (Number.isFinite(el.duration) && el.duration > 0) score += 50;
+                        if (score > bestScore) {
+                            bestScore = score;
+                            best = el;
+                        }
+                    }
+                } else {
+                    if (!audible && !allowMutedAudio) continue;
+                    let score = (playing ? 1000000 : 0)
+                        + (audible ? 200000 : 0)
+                        + ready * 100;
+                    if (Number.isFinite(el.duration) && el.duration > 0) score += 50;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        best = el;
+                    }
+                }
             }
         }
 
@@ -131,20 +249,24 @@ QString build_media_probe_script(quint64 seq)
         if (!best) {
             return JSON.stringify({
                 __ravelMediaProbe: %1,
-                found: false
+                found: false,
+                rejectedVideoOnly: Boolean(sawRejectedPlayingVideo)
             });
         }
 
         const isVideo = best.tagName === 'VIDEO';
-        const r = isVideo && best.getBoundingClientRect ? best.getBoundingClientRect() : { width: 0, height: 0 };
-        const vw = isVideo ? Math.round(Number(best.videoWidth || r.width || 0)) : 0;
-        const vh = isVideo ? Math.round(Number(best.videoHeight || r.height || 0)) : 0;
+        const vis = isVideo ? __ravelVisibleRect(best) : { ok: false, width: 0, height: 0, area: 0 };
+        const vw = isVideo ? Math.round(Number(best.videoWidth || vis.width || 0)) : 0;
+        const vh = isVideo ? Math.round(Number(best.videoHeight || vis.height || 0)) : 0;
         const rawDur = Number(best.duration);
         const isLive = rawDur === Infinity || (!Number.isFinite(rawDur) && best.seekable && best.seekable.length > 0);
         const durationSec = (Number.isFinite(rawDur) && rawDur > 0) ? rawDur : 0;
         const pos = (Number.isFinite(best.currentTime) && best.currentTime > 0) ? Number(best.currentTime) : 0;
         const vol = Number.isFinite(best.volume) ? Math.max(0, Math.min(1, Number(best.volume))) : 1;
         const canSeek = !isLive && durationSec > 0 && (!best.seekable || best.seekable.length > 0);
+        const hasVideo = Boolean(isVideo && vis.ok
+            && (manualPipProbe ? (vis.width >= 160 && vis.height >= 90) : (vis.width >= 320 && vis.height >= 180 && __ravelNaturalVideoSizeOk(best))));
+        const autoPipEligible = Boolean(bestAutoPipVideo && best === bestAutoPipVideo);
 
         return JSON.stringify({
             __ravelMediaProbe: %1,
@@ -155,7 +277,8 @@ QString build_media_probe_script(quint64 seq)
             positionSec: pos,
             durationSec: durationSec,
             isLiveStream: Boolean(isLive),
-            hasVideo: Boolean(isVideo && (vw > 16 && vh > 16)),
+            hasVideo: hasVideo,
+            autoPipEligible: autoPipEligible,
             canSeek: Boolean(canSeek),
             videoWidth: vw,
             videoHeight: vh,
@@ -170,14 +293,32 @@ QString build_media_probe_script(quint64 seq)
     }
 })()
 )RAVEL_JS")
-        .arg(seq);
+        .arg(seq)
+        .arg(build_media_filter_helpers_js())
+        .arg(allowMutedVideo ? QStringLiteral("true") : QStringLiteral("false"))
+        .arg(allowMutedAudio ? QStringLiteral("true") : QStringLiteral("false"))
+        .arg(manualPipProbe ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
 QString build_media_select_helper_js()
 {
     return QStringLiteral(R"RAVEL_JS(
+%1
 const __ravelPickMedia = () => {
-    const elems = Array.from(document.querySelectorAll('video, audio'));
+    const elems = __ravelCollectMedia('video, audio', 64);
+    for (const el of elems) {
+        if (el.tagName === 'VIDEO' && el.getAttribute && el.getAttribute('data-ravel-pip-video') === '1')
+            return el;
+    }
+    let bestAuto = null;
+    let bestAutoArea = -1;
+    for (const el of elems) {
+        if (el.tagName !== 'VIDEO' || !__ravelIsAutoPipEligibleVideo(el)) continue;
+        const vis = __ravelVisibleRect(el);
+        if (vis.area > bestAutoArea) { bestAutoArea = vis.area; bestAuto = el; }
+    }
+    if (bestAuto) return bestAuto;
+
     let best = null;
     let bestScore = -1;
     for (const el of elems) {
@@ -186,12 +327,24 @@ const __ravelPickMedia = () => {
         const isVideo = el.tagName === 'VIDEO';
         const hasSrc = Boolean(el.currentSrc || el.src || el.querySelector('source'));
         if (!playing && !hasSrc && ready === 0) continue;
-        let score = (playing ? 1000000 : 0) + (isVideo ? 10000 : 0) + ready * 100;
+        const audible = __ravelIsElementAudible(el);
+        let score = (playing ? 1000000 : 0) + (audible ? 200000 : 0) + ready * 100;
+        if (isVideo) {
+            const vis = __ravelVisibleRect(el);
+            const substantive = vis.ok && vis.width >= 320 && vis.height >= 180
+                && __ravelNaturalVideoSizeOk(el) && !__ravelIsShortOrLooping(el);
+            if (!substantive) {
+                score -= 1500000;
+            } else {
+                score += 10000 + Math.min(50000, vis.area / 100);
+            }
+        }
         if (score > bestScore) { bestScore = score; best = el; }
     }
     return best;
 };
-)RAVEL_JS");
+)RAVEL_JS")
+        .arg(build_media_filter_helpers_js());
 }
 
 QString build_pip_css_script(bool enable)
@@ -221,15 +374,46 @@ QString build_pip_css_script(bool enable)
             try { window.__ravelPipCleanup(); } catch (_) {}
             window.__ravelPipCleanup = null;
         }
-        const videos = Array.from(document.querySelectorAll('video'));
+        %1
+        const videos = __ravelCollectMedia('video', 64);
+
+        // Tier 1: Strictly prefer the largest visible Auto-PiP-eligible video so a small
+        // muted/looping ad never hijacks PiP when a real player is present on the same page.
         let best = null;
-        let bestScore = -1;
+        let bestArea = -1;
         for (const v of videos) {
-            const playing = !v.paused && !v.ended;
-            const r = v.getBoundingClientRect ? v.getBoundingClientRect() : { width: 0, height: 0 };
-            const area = ((v.videoWidth || 0) * (v.videoHeight || 0)) || Math.max(0, r.width * r.height);
-            const score = (playing ? 1000000 : 0) + area + Number(v.readyState || 0) * 100;
-            if (score > bestScore) { bestScore = score; best = v; }
+            if (!__ravelIsAutoPipEligibleVideo(v)) continue;
+            const vis = __ravelVisibleRect(v);
+            if (vis.area > bestArea) {
+                bestArea = vis.area;
+                best = v;
+            }
+        }
+
+        // Tier 2: Manual PiP fallback for a paused/user-muted substantive video.
+        if (!best) {
+            let bestScore = -1;
+            for (const v of videos) {
+                const vis = __ravelVisibleRect(v);
+                if (!vis.ok || !(vis.width >= 320 && vis.height >= 180)) continue;
+                if (!__ravelNaturalVideoSizeOk(v) || __ravelIsShortOrLooping(v) || __ravelIsDisablePip(v)) continue;
+                const playing = !v.paused && !v.ended;
+                const audible = __ravelIsElementAudible(v);
+                const score = (playing ? 1000000 : 0) + (audible ? 200000 : 0) + vis.area + Number(v.readyState || 0) * 100;
+                if (score > bestScore) { bestScore = score; best = v; }
+            }
+        }
+
+        // Tier 3: Last-resort manual PiP fallback for any visible video.
+        if (!best) {
+            let bestScore = -1;
+            for (const v of videos) {
+                const vis = __ravelVisibleRect(v);
+                const playing = !v.paused && !v.ended;
+                const area = vis.ok ? vis.area : ((v.videoWidth || 0) * (v.videoHeight || 0));
+                const score = (vis.ok ? 2000000 : 0) + (playing ? 1000000 : 0) + area + Number(v.readyState || 0) * 100;
+                if (score > bestScore) { bestScore = score; best = v; }
+            }
         }
         if (!best) return;
 
@@ -425,7 +609,8 @@ QString build_pip_css_script(bool enable)
         };
     } catch (_) {}
 })();
-)RAVEL_JS");
+)RAVEL_JS")
+        .arg(build_media_filter_helpers_js());
 }
 
 }
@@ -574,7 +759,12 @@ void MediaController::attachToWebView(int tabId, RavelWebViewItem* view)
     conns.append(connect(view, &RavelWebViewItem::isMutedChanged, this, [this, tabId, safeView]() {
         if (!safeView || !m_tabStates.contains(tabId))
             return;
-        m_tabStates[tabId].isMuted = safeView->isMuted();
+        auto& st = m_tabStates[tabId];
+        st.isMuted = safeView->isMuted();
+        if (st.isMuted) {
+            st.autoPipEligible = false;
+            cancelPendingAutoPip(tabId);
+        }
         recomputePrimaryMedia();
         if (m_pipActive && m_pipTabId == tabId)
             emit pipStateChanged();
@@ -668,11 +858,19 @@ void MediaController::handleTabDataChanged(QModelIndex const& topLeft, QModelInd
                 }
             }
             st.isMuted = tab->isMuted;
+            if (st.isMuted) {
+                st.autoPipEligible = false;
+                cancelPendingAutoPip(tab->id);
+            }
             changed = true;
         } else if (m_tabStates.contains(tab->id)) {
             auto& st = m_tabStates[tab->id];
             st.isAudible = false;
             st.isMuted = tab->isMuted;
+            if (st.isMuted) {
+                st.autoPipEligible = false;
+                cancelPendingAutoPip(tab->id);
+            }
             changed = true;
         }
     }
@@ -738,17 +936,25 @@ void MediaController::handleActiveTabChanged()
         return;
     }
 
-    // Auto-PiP: if enabled and the tab we just left has an actively playing video (and isn't
-    // still visible beside the newly active tab in Split View), automatically open PiP!
+    // Auto-PiP: if enabled and the tab we just left has an actively playing, audible,
+    // Auto-PiP-eligible video (and isn't muted or still visible beside the newly active tab
+    // in Split View), automatically open PiP!
     if (autoPipEnabled()
         && oldId >= 0
         && oldId != m_autoPipSuppressedTabId
         && !tabsShareSplitGroup(oldId, newId)) {
         auto const* oldTab = m_tabManager->tabById(oldId);
+        bool const tabMuted = oldTab
+            && (oldTab->isMuted || (oldTab->webView && oldTab->webView->isMuted()));
         // RAV-42 §1.4 G6: Never trigger Auto-PiP for agent-opened or agent-active tabs.
-        if (oldTab && oldTab->isLoaded && !oldTab->agentOpened && !oldTab->agentActive) {
+        if (oldTab && oldTab->isLoaded && !oldTab->agentOpened && !oldTab->agentActive && !tabMuted) {
             auto it = m_tabStates.constFind(oldId);
-            if (it != m_tabStates.constEnd() && it->hasVideo && it->isPlaying) {
+            if (it != m_tabStates.constEnd()
+                && it->autoPipEligible
+                && it->hasVideo
+                && it->isPlaying
+                && !it->isMuted
+                && it->volume > 0.01) {
                 enterPip(oldId);
                 return;
             }
@@ -756,15 +962,18 @@ void MediaController::handleActiveTabChanged()
             // Deferred-confirm one-shot probe (RAV-30):
             // If the tab we just left (Essential, Pinned, or Today) is playing audio or has an
             // in-flight/unprobed media state (or is a YouTube video page whose PlayingAudio
-            // indicator hasn't arrived yet) and hasVideo isn't confirmed yet, run/attach an
-            // immediate one-shot probe and open Auto-PiP as soon as it confirms hasVideo && isPlaying.
-            bool const audioPlaying = oldTab->isAudible
-                || (oldTab->webView && oldTab->webView->isAudible())
+            // indicator hasn't arrived yet) and autoPipEligible isn't confirmed yet, run/attach an
+            // immediate one-shot probe and open Auto-PiP as soon as it confirms eligibility.
+            bool const tabAudibleNow = oldTab->isAudible
+                || (oldTab->webView && oldTab->webView->isAudible());
+            bool const audioPlaying = tabAudibleNow
                 || (it != m_tabStates.constEnd() && (it->isAudible || it->isPlaying || it->probeInFlight));
             bool const youtubeVideoCandidate = !youtubeVideoIdForUrl(oldTab->url).isEmpty();
-            bool const alreadyInjectedAudioOnly = (it != m_tabStates.constEnd()
-                && it->injectedForTesting && !it->hasVideo);
-            if ((audioPlaying || youtubeVideoCandidate) && !alreadyInjectedAudioOnly) {
+            bool const alreadyInjectedIneligible = (it != m_tabStates.constEnd()
+                && it->injectedForTesting && !it->autoPipEligible);
+            bool const alreadyMutedState = !tabAudibleNow
+                && (it != m_tabStates.constEnd() && it->hasMediaElement && (it->isMuted || it->volume <= 0.01));
+            if ((audioPlaying || youtubeVideoCandidate) && !alreadyInjectedIneligible && !alreadyMutedState) {
                 requestDeferredAutoPipProbe(oldId);
             }
         }
@@ -897,7 +1106,11 @@ void MediaController::probeTab(int tabId, bool openPipIfVideoFound, bool urgent)
         return;
     }
 
-    tab->webView->evaluateJavaScript(build_media_probe_script(seq), std::move(onResult));
+    bool const allowMutedVideo = (m_pipActive && m_pipTabId == tabId) || st.hadAudibleVideo;
+    bool const allowMutedAudio = st.hadAudibleAudio || (tab->isMuted && st.hasMediaElement);
+    tab->webView->evaluateJavaScript(
+        build_media_probe_script(seq, allowMutedVideo, allowMutedAudio, /*manualPipProbe=*/openPipIfVideoFound),
+        std::move(onResult));
 }
 
 void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint64 probeSeq, bool openPipIfVideoFound)
@@ -949,12 +1162,17 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
             return;
         }
         cancelPendingAutoPip(tabId);
+        bool const rejectedVideoOnly = obj.value(QStringLiteral("rejectedVideoOnly")).toBool(false);
+        it->hasVideo = false;
+        it->autoPipEligible = false;
         if (!it->isAudible) {
             if (m_pipActive && m_pipTabId == tabId)
                 exitPip(false);
             m_tabStates.erase(it);
         } else {
             it->hasMediaElement = false;
+            if (rejectedVideoOnly)
+                it->suppressedAdOnly = true;
         }
         recomputePrimaryMedia();
         updatePollTimer();
@@ -963,10 +1181,12 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
 
     bool const wasPlaying = it->isPlaying;
     it->hasMediaElement = true;
+    it->suppressedAdOnly = false;
     it->isPlaying = obj.value(QStringLiteral("isPlaying")).toBool(false);
     bool const jsMuted = obj.value(QStringLiteral("isMuted")).toBool(false);
     auto const* tab = m_tabManager ? m_tabManager->tabById(tabId) : nullptr;
-    it->isMuted = jsMuted || (tab && tab->isMuted);
+    bool const tabMuted = tab && (tab->isMuted || (tab->webView && tab->webView->isMuted()));
+    it->isMuted = jsMuted || tabMuted;
     it->volume = std::clamp(obj.value(QStringLiteral("volume")).toDouble(1.0), 0.0, 1.0);
     it->positionSec = std::max(0.0, obj.value(QStringLiteral("positionSec")).toDouble(0.0));
     it->durationSec = std::max(0.0, obj.value(QStringLiteral("durationSec")).toDouble(0.0));
@@ -983,6 +1203,29 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         obj.value(QStringLiteral("artworkUrl")).toString(),
         tab ? tab->url : QString());
 
+    bool const elementAudible = !jsMuted && it->volume > 0.01;
+    if (elementAudible) {
+        if (it->hasVideo)
+            it->hadAudibleVideo = true;
+        else
+            it->hadAudibleAudio = true;
+    }
+
+    bool const hasExplicitAutoPipFlag = obj.contains(QStringLiteral("autoPipEligible"));
+    bool const inferredAutoPipEligible = it->hasVideo
+        && it->isPlaying
+        && (it->isLiveStream || it->durationSec <= 0.0 || it->durationSec >= 15.0)
+        && ((it->videoWidth == 0 && it->videoHeight == 0) || (it->videoWidth >= 240 && it->videoHeight >= 140));
+    bool const jsAutoPipEligible = hasExplicitAutoPipFlag
+        ? obj.value(QStringLiteral("autoPipEligible")).toBool(false)
+        : inferredAutoPipEligible;
+    it->autoPipEligible = jsAutoPipEligible
+        && it->hasVideo
+        && it->isPlaying
+        && !it->isMuted
+        && !tabMuted
+        && it->volume > 0.01;
+
     if (it->isPlaying && !wasPlaying) {
         it->lastActiveStamp = ++m_monotonicStamp;
         m_dismissed = false;
@@ -992,6 +1235,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
 
     bool const confirmedHasVideo = it->hasVideo;
     bool const confirmedPlaying = it->isPlaying;
+    bool const confirmedAutoPipEligible = it->autoPipEligible;
 
     recomputePrimaryMedia();
     updatePollTimer();
@@ -999,7 +1243,7 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         emit pipStateChanged();
 
     // Deferred Auto-PiP confirm on first switch away (RAV-30):
-    // Verify tab is STILL away, loaded, not suppressed, not split-visible, and Auto-PiP is enabled.
+    // Verify tab is STILL away, loaded, not muted, not suppressed, not split-visible, and Auto-PiP is enabled.
     if (m_pendingAutoPipTabId == tabId) {
         int const curActiveId = m_tabManager ? m_tabManager->activeTabId() : -1;
         bool const stillEligible = autoPipEnabled()
@@ -1011,9 +1255,10 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
             && tab != nullptr
             && tab->isLoaded
             && !tab->agentOpened
-            && !tab->agentActive;
+            && !tab->agentActive
+            && !tabMuted;
 
-        if (stillEligible && confirmedHasVideo && confirmedPlaying) {
+        if (stillEligible && confirmedAutoPipEligible && confirmedHasVideo && confirmedPlaying) {
             m_pendingAutoPipTabId = -1;
             enterPip(tabId);
             return;
@@ -1185,6 +1430,8 @@ void MediaController::recomputePrimaryMedia()
         if (m_tabManager && (!tab || !tab->isLoaded || tab->agentOpened || tab->agentActive))
             continue;
         if (!st.hasMediaElement && !st.isAudible && !st.injectedForTesting)
+            continue;
+        if (st.suppressedAdOnly && !st.hasMediaElement && !st.injectedForTesting)
             continue;
 
         bool const playing = st.isPlaying || st.isAudible;
@@ -1428,12 +1675,22 @@ void MediaController::setMutedOnTab(int tabId, bool muted)
         return;
     auto& st = m_tabStates[tabId];
     st.isMuted = muted;
+    if (muted) {
+        st.autoPipEligible = false;
+        cancelPendingAutoPip(tabId);
+    } else if (st.injectedForTesting) {
+        st.autoPipEligible = st.hasVideo && st.isPlaying && st.volume > 0.01
+            && (st.isLiveStream || st.durationSec <= 0.0 || st.durationSec >= 15.0)
+            && ((st.videoWidth == 0 && st.videoHeight == 0) || (st.videoWidth >= 240 && st.videoHeight >= 140));
+    }
     if (m_tabManager)
         m_tabManager->setTabMuted(tabId, muted);
     executeMediaCommandOnTab(
         tabId,
         QStringLiteral("const el = __ravelPickMedia(); if (el) { el.muted = %1; }")
             .arg(muted ? QStringLiteral("true") : QStringLiteral("false")));
+    if (!muted && !st.injectedForTesting)
+        probeTab(tabId, /*openPipIfVideoFound=*/false, /*urgent=*/true);
     recomputePrimaryMedia();
     if (m_pipActive && m_pipTabId == tabId)
         emit pipStateChanged();
@@ -1505,6 +1762,14 @@ void MediaController::setVolume(double vol)
         st.isMuted = false;
         if (m_tabManager)
             m_tabManager->setTabMuted(m_mediaTabId, false);
+    }
+    if (clamped <= 0.01) {
+        st.autoPipEligible = false;
+        cancelPendingAutoPip(m_mediaTabId);
+    } else if (st.injectedForTesting && !st.isMuted) {
+        st.autoPipEligible = st.hasVideo && st.isPlaying
+            && (st.isLiveStream || st.durationSec <= 0.0 || st.durationSec >= 15.0)
+            && ((st.videoWidth == 0 && st.videoHeight == 0) || (st.videoWidth >= 240 && st.videoHeight >= 140));
     }
     executeMediaCommandOnTab(
         m_mediaTabId,
@@ -1842,6 +2107,26 @@ void MediaController::setMediaStateForTesting(int tabId, QVariantMap const& stat
     st.canSeek = state.value(QStringLiteral("canSeek"), !st.isLiveStream && st.durationSec > 0.0).toBool();
     st.videoWidth = state.value(QStringLiteral("videoWidth"), st.hasVideo ? 1920 : 0).toInt();
     st.videoHeight = state.value(QStringLiteral("videoHeight"), st.hasVideo ? 1080 : 0).toInt();
+    bool const loopClip = state.value(QStringLiteral("loop"), false).toBool();
+    bool const disablePip = state.value(QStringLiteral("disablePictureInPicture"), false).toBool();
+    bool const shortOrLoop = !st.isLiveStream
+        && ((loopClip && st.durationSec > 0.0 && st.durationSec < 60.0)
+            || (st.durationSec > 0.0 && st.durationSec < 15.0));
+    bool const sizeOk = (st.videoWidth == 0 && st.videoHeight == 0)
+        || (st.videoWidth >= 240 && st.videoHeight >= 140);
+    bool const inferredAutoPip = st.hasVideo
+        && st.isPlaying
+        && !st.isMuted
+        && st.volume > 0.01
+        && !disablePip
+        && !shortOrLoop
+        && sizeOk;
+    st.autoPipEligible = state.contains(QStringLiteral("autoPipEligible"))
+        ? (state.value(QStringLiteral("autoPipEligible")).toBool() && !st.isMuted && st.volume > 0.01)
+        : inferredAutoPip;
+    st.hadAudibleVideo = st.hasVideo && !st.isMuted && st.volume > 0.01;
+    st.hadAudibleAudio = !st.hasVideo && !st.isMuted && st.volume > 0.01;
+    st.suppressedAdOnly = false;
     st.canGoNext = state.value(QStringLiteral("canGoNext"), false).toBool();
     st.canGoPrevious = state.value(QStringLiteral("canGoPrevious"), false).toBool();
     st.mediaTitle = state.value(QStringLiteral("title")).toString();

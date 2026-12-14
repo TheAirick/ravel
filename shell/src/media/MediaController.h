@@ -145,6 +145,16 @@ public:
     void setProbeTransportForTesting(ProbeTransportForTesting transport);
     bool hasPendingAutoPipForTesting() const { return m_pendingAutoPipTabId >= 0; }
     int pendingAutoPipTabIdForTesting() const { return m_pendingAutoPipTabId; }
+    bool isProbeInFlightForTesting(int tabId) const
+    {
+        auto it = m_tabStates.constFind(tabId);
+        return it != m_tabStates.constEnd() && it->probeInFlight;
+    }
+    bool autoPipEligibleForTesting(int tabId) const
+    {
+        auto it = m_tabStates.constFind(tabId);
+        return it != m_tabStates.constEnd() && it->autoPipEligible;
+    }
     Q_INVOKABLE void simulateAudioPlayStateForTesting(int tabId, bool audible);
     Q_INVOKABLE void probeTabNow(int tabId);
     Q_INVOKABLE void setMediaStateForTesting(int tabId, QVariantMap const& state);
@@ -182,6 +192,10 @@ private:
         double durationSec { 0.0 };
         bool isLiveStream { false };
         bool hasVideo { false };
+        bool autoPipEligible { false };
+        bool hadAudibleVideo { false };
+        bool hadAudibleAudio { false };
+        bool suppressedAdOnly { false };
         bool canSeek { false };
         int videoWidth { 0 };
         int videoHeight { 0 };
