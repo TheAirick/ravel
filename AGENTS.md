@@ -52,6 +52,7 @@ nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-ricing-onboarding
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-popouts
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-tile-folders
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-import
 
 # 4. Opt-in local daemon + starter CLI (automation.enabled = false by default)
 nix develop --command cargo run -p raveld -- --enable-automation
@@ -68,5 +69,10 @@ env -i HOME=/tmp/ravel-pkg-sandbox XDG_CONFIG_HOME=/tmp/ravel-pkg-sandbox/config
   XDG_RUNTIME_DIR=/tmp/ravel-pkg-sandbox/run PATH=/run/wrappers/bin:/run/current-system/sw/bin \
   QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
   /tmp/ravel-pkg-verify/bin/ravel-shell --smoke-test
+env -i HOME=/tmp/ravel-pkg-sandbox XDG_CONFIG_HOME=/tmp/ravel-pkg-sandbox/config \
+  XDG_DATA_HOME=/tmp/ravel-pkg-sandbox/data XDG_STATE_HOME=/tmp/ravel-pkg-sandbox/state \
+  XDG_RUNTIME_DIR=/tmp/ravel-pkg-sandbox/run PATH=/run/wrappers/bin:/run/current-system/sw/bin \
+  QT_QPA_PLATFORM=offscreen RAVEL_NO_SESSION=1 \
+  /tmp/ravel-pkg-verify/bin/ravel-shell --verify-import
 rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
 ```

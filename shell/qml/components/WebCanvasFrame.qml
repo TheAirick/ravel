@@ -519,69 +519,60 @@ Item {
         anchors.fill: parent
         clip: true
 
-        Repeater {
-            id: tabRepeater
-            model: canvasFrame.tabManager
+        // Hoisted ONCE at viewStack level so never-loaded/imported tabs allocate ZERO QQmlComponent,
+        // ZERO Rectangle, ZERO Behavior, ZERO WonderIcon, and ZERO RavelWebViewItem objects (RAV-44 §2.5).
+        Component {
+            id: paneContentComponent
 
-            delegate: Item {
-                id: tabSlot
-                objectName: "webCanvasPane_" + tabSlot.tabId
-
-                required property int tabId
-                required property string title
-                required property string url
-                required property string initialUrl
-                required property string internalPage
-                required property bool skipStartPage
-                required property bool isActive
-                required property bool isLoaded
-                required property bool agentActive
-                required property bool agentPaused
-                required property bool agentOpened
-                required property bool agentLive
-                required property bool workspaceSandboxed
-                required property string workspaceProfileKey
-                required property int paneIndex
-
-                readonly property bool paneVisible: paneIndex >= 0
-                readonly property bool showAgentChrome: RavelConfig.automationEnabled
-                    && tabSlot.paneVisible
-                    && tabSlot.agentActive
-                    && tabSlot.internalPage === ""
-                readonly property bool isInPip: (canvasFrame.mediaController !== null
-                        && canvasFrame.mediaController.pipActive
-                        && canvasFrame.mediaController.pipTabId === tabSlot.tabId)
-                    || (canvasFrame.pipTransitionExiting && canvasFrame.pipTransitionTabId === tabSlot.tabId)
-                readonly property var paneGeom: paneVisible
-                    ? canvasFrame.paneLayoutForIndex(paneIndex, viewStack.width)
-                    : ({ x: 0, width: Math.max(2, viewStack.width) })
+            Item {
+                id: paneBody
+                readonly property var tabSlot: parent ? parent.slotItem : null
                 readonly property Item webViewItem: webViewLoader.item
                 readonly property Item internalPageItem: internalPageLoader.item
-
                 property bool internalEverShown: false
-                property bool everLoaded: tabSlot.isLoaded
+                property bool pipPlaceholderEverShown: false
+                property bool agentChromeEverShown: false
                 property bool reparentingPip: false
 
-                onIsLoadedChanged: {
-                    if (isLoaded)
-                        everLoaded = true
+                anchors.fill: parent
+
+                readonly property bool showAgentChrome: Boolean(tabSlot
+                    && RavelConfig.automationEnabled
+                    && tabSlot.paneVisible
+                    && tabSlot.agentActive
+                    && tabSlot.internalPage === "")
+
+                readonly property bool isInPip: Boolean(tabSlot && (
+                    (canvasFrame.mediaController !== null
+                        && canvasFrame.mediaController.pipActive
+                        && canvasFrame.mediaController.pipTabId === tabSlot.tabId)
+                    || (canvasFrame.pipTransitionExiting && canvasFrame.pipTransitionTabId === tabSlot.tabId)))
+
+                onShowAgentChromeChanged: {
+                    if (showAgentChrome)
+                        agentChromeEverShown = true
+                }
+                onIsInPipChanged: {
+                    if (isInPip)
+                        pipPlaceholderEverShown = true
+                    syncPipHosting()
                 }
 
-                onPaneVisibleChanged: {
-                    if (paneVisible && internalPage.length > 0)
-                        internalEverShown = true
-                }
                 Component.onCompleted: {
-                    if (paneVisible && internalPage.length > 0)
+                    if (tabSlot && tabSlot.paneVisible && tabSlot.internalPage.length > 0)
                         internalEverShown = true
+                    if (showAgentChrome)
+                        agentChromeEverShown = true
+                    if (isInPip)
+                        pipPlaceholderEverShown = true
                 }
 
                 function syncPipHosting() {
-                    var view = tabSlot.webViewItem
+                    var view = paneBody.webViewItem
                     if (!view)
                         return
                     reparentingPip = true
-                    if (tabSlot.isInPip && canvasFrame.pipVideoHost !== null) {
+                    if (paneBody.isInPip && canvasFrame.pipVideoHost !== null) {
                         if (view.parent !== canvasFrame.pipVideoHost)
                             view.parent = canvasFrame.pipVideoHost
                     } else {
@@ -591,41 +582,25 @@ Item {
                     reparentingPip = false
                 }
 
-                onIsInPipChanged: syncPipHosting()
                 Component.onDestruction: {
-                    var view = tabSlot.webViewItem
+                    var view = paneBody.webViewItem
                     if (view && view.parent !== webViewLoader)
                         view.parent = webViewLoader
                 }
 
                 Connections {
+                    target: paneBody.tabSlot
+                    ignoreUnknownSignals: true
+                    function onPaneVisibleChanged() {
+                        if (paneBody.tabSlot && paneBody.tabSlot.paneVisible && paneBody.tabSlot.internalPage.length > 0)
+                            paneBody.internalEverShown = true
+                    }
+                }
+
+                Connections {
                     target: canvasFrame
                     function onPipVideoHostChanged() {
-                        tabSlot.syncPipHosting()
-                    }
-                }
-
-                x: paneGeom.x
-                y: 0
-                width: paneGeom.width
-                height: viewStack.height
-                visible: paneVisible
-
-                Behavior on x {
-                    enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
-                    NumberAnimation {
-                        duration: Motion.fullscreenMs
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
-                    }
-                }
-
-                Behavior on width {
-                    enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
-                    NumberAnimation {
-                        duration: Motion.fullscreenMs
-                        easing.type: Easing.BezierSpline
-                        easing.bezierCurve: Motion.emilEaseOut
+                        paneBody.syncPipHosting()
                     }
                 }
 
@@ -640,33 +615,34 @@ Item {
                 Loader {
                     id: webViewLoader
                     anchors.fill: parent
-                    active: tabSlot.internalPage === "" && (tabSlot.isLoaded || tabSlot.everLoaded)
-                    onLoaded: tabSlot.syncPipHosting()
+                    active: Boolean(paneBody.tabSlot && paneBody.tabSlot.internalPage === "" && (paneBody.tabSlot.isLoaded || paneBody.tabSlot.everLoaded))
+                    onLoaded: paneBody.syncPipHosting()
                     sourceComponent: Component {
                         RavelWebViewItem {
                             id: tabWebView
-                            objectName: tabSlot.isActive ? "webView" : ("webView_" + tabSlot.tabId)
+                            objectName: (paneBody.tabSlot && paneBody.tabSlot.isActive) ? "webView" : ("webView_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1))
                             x: 0
                             y: 0
                             width: parent ? parent.width : 0
                             height: parent ? parent.height : 0
-                            tabId: tabSlot.tabId
-                            workspaceProfileKey: tabSlot.workspaceProfileKey
-                            privateSession: tabSlot.workspaceSandboxed
-                            agentLive: RavelConfig.automationEnabled
-                                && tabSlot.agentActive
-                                && tabSlot.agentLive
-                                && !tabSlot.agentPaused
-                                && !tabSlot.paneVisible
-                            initialUrl: tabSlot.initialUrl
-                            skipInitialStartPage: tabSlot.skipStartPage
-                            deferredLoad: !tabSlot.isLoaded
-                            pipHosted: tabSlot.isInPip
-                            visible: tabSlot.paneVisible || tabSlot.isInPip
-                            viewportLocked: tabSlot.reparentingPip || (canvasFrame.viewportLocked && !tabSlot.isInPip)
-                            resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !tabSlot.isInPip
+                            tabId: paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
+                            workspaceProfileKey: paneBody.tabSlot ? paneBody.tabSlot.workspaceProfileKey : ""
+                            privateSession: paneBody.tabSlot ? paneBody.tabSlot.workspaceSandboxed : false
+                            agentLive: Boolean(paneBody.tabSlot
+                                && RavelConfig.automationEnabled
+                                && paneBody.tabSlot.agentActive
+                                && paneBody.tabSlot.agentLive
+                                && !paneBody.tabSlot.agentPaused
+                                && !paneBody.tabSlot.paneVisible)
+                            initialUrl: paneBody.tabSlot ? paneBody.tabSlot.initialUrl : ""
+                            skipInitialStartPage: paneBody.tabSlot ? paneBody.tabSlot.skipStartPage : false
+                            deferredLoad: paneBody.tabSlot ? !paneBody.tabSlot.isLoaded : true
+                            pipHosted: paneBody.isInPip
+                            visible: Boolean(paneBody.tabSlot && (paneBody.tabSlot.paneVisible || paneBody.isInPip))
+                            viewportLocked: paneBody.reparentingPip || (canvasFrame.viewportLocked && !paneBody.isInPip)
+                            resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !paneBody.isInPip
                             edgeFillColor: Theme.canvasBackdrop
-                            cornerRadius: tabSlot.isInPip ? 12 : canvasFrame.cornerRadius
+                            cornerRadius: paneBody.isInPip ? 12 : canvasFrame.cornerRadius
                             vimInputBlocked: canvasFrame.sidebarPeeking
                                 || canvasFrame.sidebarHasOpenOverlay
                                 || canvasFrame.externalOverlayOpen
@@ -674,7 +650,7 @@ Item {
                                 || canvasFrame.autofillPopupOpen
                                 || canvasFrame.findBarOpen
                                 || canvasFrame.pasteConfirmBarVisible
-                            overlayCovered: (tabSlot.isInPip
+                            overlayCovered: (paneBody.isInPip
                                     ? canvasFrame.pipControlsVisible
                                     : (canvasFrame.sidebarPeeking
                                         || canvasFrame.sidebarHasOpenOverlay
@@ -685,7 +661,7 @@ Item {
                                         || canvasFrame.pasteConfirmBarVisible
                                         || VimHintController.active
                                         || canvasFrame.isSplitView
-                                        || tabSlot.showAgentChrome))
+                                        || paneBody.showAgentChrome))
                                 && tabWebView.usesWaylandSubsurface
 
                             onContextMenuRequested: function(ctx) {
@@ -716,13 +692,13 @@ Item {
                             }
 
                             Component.onCompleted: {
-                                if (canvasFrame.tabManager)
-                                    canvasFrame.tabManager.attachWebView(tabSlot.tabId, tabWebView)
+                                if (canvasFrame.tabManager && paneBody.tabSlot)
+                                    canvasFrame.tabManager.attachWebView(paneBody.tabSlot.tabId, tabWebView)
                             }
 
                             Component.onDestruction: {
-                                if (canvasFrame.tabManager)
-                                    canvasFrame.tabManager.detachWebView(tabSlot.tabId, tabWebView)
+                                if (canvasFrame.tabManager && paneBody.tabSlot)
+                                    canvasFrame.tabManager.detachWebView(paneBody.tabSlot.tabId, tabWebView)
                             }
                         }
                     }
@@ -733,17 +709,17 @@ Item {
                     id: internalPageLoader
                     anchors.fill: parent
                     z: 3
-                    active: tabSlot.internalPage === "settings" && (tabSlot.paneVisible || tabSlot.internalEverShown)
+                    active: Boolean(paneBody.tabSlot && paneBody.tabSlot.internalPage === "settings" && (paneBody.tabSlot.paneVisible || paneBody.internalEverShown))
                     sourceComponent: Component {
                         SettingsPage {
-                            objectName: "settingsPage_" + tabSlot.tabId
+                            objectName: "settingsPage_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
                             tabManager: canvasFrame.tabManager
-                            tabId: tabSlot.tabId
-                            section: canvasFrame.tabManager
-                                ? canvasFrame.tabManager.internalSectionForUrl(tabSlot.url)
+                            tabId: paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
+                            section: (canvasFrame.tabManager && paneBody.tabSlot)
+                                ? canvasFrame.tabManager.internalSectionForUrl(paneBody.tabSlot.url)
                                 : "appearance"
                             hostMode: "tab"
-                            paneActive: tabSlot.isActive
+                            paneActive: paneBody.tabSlot ? paneBody.tabSlot.isActive : false
                             cornerRadius: canvasFrame.cornerRadius
                             onMoveToPeekRequested: function(tid) {
                                 canvasFrame.moveSettingsToPeekRequested(tid)
@@ -753,153 +729,170 @@ Item {
                 }
 
                 // Clean lightweight sleeping-tab placeholder when the active sole tab or a split pane is unloaded (RAV-32)
-                Rectangle {
-                    id: sleepingPlaceholder
-                    objectName: "sleepingTabPlaceholder_" + tabSlot.tabId
+                Loader {
+                    id: sleepingPlaceholderLoader
                     anchors.fill: parent
                     z: 4
-                    visible: tabSlot.paneVisible && !tabSlot.isLoaded && tabSlot.internalPage === ""
-                    radius: canvasFrame.cornerRadius
-                    color: Theme.canvasBackdrop
+                    active: Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible && !paneBody.tabSlot.isLoaded && paneBody.tabSlot.internalPage === "")
+                    sourceComponent: Component {
+                        Rectangle {
+                            id: sleepingPlaceholder
+                            objectName: "sleepingTabPlaceholder_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                            anchors.fill: parent
+                            visible: Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible && !paneBody.tabSlot.isLoaded && paneBody.tabSlot.internalPage === "")
+                            radius: canvasFrame.cornerRadius
+                            color: Theme.canvasBackdrop
 
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 8
-                        width: Math.min(340, Math.max(120, parent.width - 32))
+                            Column {
+                                anchors.centerIn: parent
+                                spacing: 8
+                                width: Math.min(340, Math.max(120, parent.width - 32))
 
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: tabSlot.title.length > 0 ? tabSlot.title : qsTr("Unloaded Tab")
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody + 2
-                            font.weight: Theme.fontWeightSemiBold
-                            font.hintingPreference: Font.PreferNoHinting
-                            elide: Text.ElideRight
-                        }
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: (paneBody.tabSlot && paneBody.tabSlot.title.length > 0) ? paneBody.tabSlot.title : qsTr("Unloaded Tab")
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontBody + 2
+                                    font.weight: Theme.fontWeightSemiBold
+                                    font.hintingPreference: Font.PreferNoHinting
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                }
 
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: qsTr("Unloaded to save memory \u00B7 Click anywhere to reload")
-                            color: Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall + 1
-                            font.hintingPreference: Font.PreferNoHinting
-                            elide: Text.ElideRight
-                        }
-                    }
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: qsTr("Unloaded to save memory \u00B7 Click anywhere to reload")
+                                    color: Theme.textSecondary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSmall + 1
+                                    font.hintingPreference: Font.PreferNoHinting
+                                    elide: Text.ElideRight
+                                }
+                            }
 
-                    MouseArea {
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: {
-                            if (canvasFrame.tabManager)
-                                canvasFrame.tabManager.activateTab(tabSlot.tabId)
+                            MouseArea {
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (canvasFrame.tabManager && paneBody.tabSlot)
+                                        canvasFrame.tabManager.activateTab(paneBody.tabSlot.tabId)
+                                }
+                            }
                         }
                     }
                 }
 
                 // Sleek glass placeholder when this tab's live video is currently playing in floating PiP (RAV-30)
-                Rectangle {
-                    id: pipSourcePlaceholder
-                    objectName: "pipSourcePlaceholder_" + tabSlot.tabId
+                Loader {
+                    id: pipSourcePlaceholderLoader
                     anchors.fill: parent
                     z: 4
-                    visible: tabSlot.paneVisible && tabSlot.isLoaded && tabSlot.isInPip && tabSlot.internalPage === ""
-                    radius: canvasFrame.cornerRadius
-                    color: Theme.canvasBackdrop
-
-                    Column {
-                        anchors.centerIn: parent
-                        spacing: 12
-                        width: Math.min(340, Math.max(160, parent.width - 32))
-
-                        Item {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: 44
-                            height: 34
-
-                            Rectangle {
-                                anchors.fill: parent
-                                radius: 6
-                                color: Theme.withA(Theme.workspaceAccent, 0.14)
-                                border.width: 1.5
-                                border.color: Theme.withA(Theme.workspaceAccent, 0.55)
-                            }
-                            Rectangle {
-                                width: 18
-                                height: 12
-                                radius: 3
-                                anchors.right: parent.right
-                                anchors.bottom: parent.bottom
-                                anchors.rightMargin: 5
-                                anchors.bottomMargin: 5
-                                color: Theme.workspaceAccent
-                            }
-                        }
-
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: qsTr("Playing in Picture-in-Picture")
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontBody + 2
-                            font.weight: Theme.fontWeightSemiBold
-                            font.hintingPreference: Font.PreferNoHinting
-                            elide: Text.ElideRight
-                        }
-
-                        Text {
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            visible: tabSlot.title.length > 0
-                            text: tabSlot.title
-                            color: Theme.textSecondary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall + 1
-                            font.hintingPreference: Font.PreferNoHinting
-                            elide: Text.ElideRight
-                        }
-
+                    active: paneBody.pipPlaceholderEverShown
+                        || Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible && paneBody.tabSlot.isLoaded && paneBody.isInPip && paneBody.tabSlot.internalPage === "")
+                    sourceComponent: Component {
                         Rectangle {
-                            id: returnFromPipBtn
-                            objectName: "pipReturnToTabButton_" + tabSlot.tabId
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            width: returnFromPipLabel.implicitWidth + 24
-                            height: 30
-                            radius: Theme.radiusButton
-                            color: returnFromPipMouse.containsMouse
-                                ? Theme.withA(Theme.workspaceAccent, 0.26)
-                                : Theme.withA(Theme.workspaceAccent, 0.16)
-                            border.width: 1
-                            border.color: Theme.withA(Theme.workspaceAccent, 0.50)
+                            id: pipSourcePlaceholder
+                            objectName: "pipSourcePlaceholder_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                            anchors.fill: parent
+                            visible: Boolean(paneBody.tabSlot && paneBody.tabSlot.paneVisible && paneBody.tabSlot.isLoaded && paneBody.isInPip && paneBody.tabSlot.internalPage === "")
+                            radius: canvasFrame.cornerRadius
+                            color: Theme.canvasBackdrop
 
-                            Text {
-                                id: returnFromPipLabel
+                            Column {
                                 anchors.centerIn: parent
-                                text: qsTr("Return to tab")
-                                color: Theme.workspaceAccent
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSmall + 1
-                                font.weight: Theme.fontWeightSemiBold
-                                font.hintingPreference: Font.PreferNoHinting
-                            }
+                                spacing: 12
+                                width: Math.min(340, Math.max(160, parent.width - 32))
 
-                            MouseArea {
-                                id: returnFromPipMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (canvasFrame.mediaController)
-                                        canvasFrame.mediaController.returnToPipTab()
+                                Item {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    width: 44
+                                    height: 34
+
+                                    Rectangle {
+                                        anchors.fill: parent
+                                        radius: 6
+                                        color: Theme.withA(Theme.workspaceAccent, 0.14)
+                                        border.width: 1.5
+                                        border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+                                    }
+                                    Rectangle {
+                                        width: 18
+                                        height: 12
+                                        radius: 3
+                                        anchors.right: parent.right
+                                        anchors.bottom: parent.bottom
+                                        anchors.rightMargin: 5
+                                        anchors.bottomMargin: 5
+                                        color: Theme.workspaceAccent
+                                    }
+                                }
+
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: qsTr("Playing in Picture-in-Picture")
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontBody + 2
+                                    font.weight: Theme.fontWeightSemiBold
+                                    font.hintingPreference: Font.PreferNoHinting
+                                    elide: Text.ElideRight
+                                }
+
+                                Text {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    width: parent.width
+                                    horizontalAlignment: Text.AlignHCenter
+                                    visible: Boolean(paneBody.tabSlot && paneBody.tabSlot.title.length > 0)
+                                    text: paneBody.tabSlot ? paneBody.tabSlot.title : ""
+                                    color: Theme.textSecondary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSmall + 1
+                                    font.hintingPreference: Font.PreferNoHinting
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                }
+
+                                Rectangle {
+                                    id: returnFromPipBtn
+                                    objectName: "pipReturnToTabButton_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    width: returnFromPipLabel.implicitWidth + 24
+                                    height: 30
+                                    radius: Theme.radiusButton
+                                    color: returnFromPipMouse.containsMouse
+                                        ? Theme.withA(Theme.workspaceAccent, 0.26)
+                                        : Theme.withA(Theme.workspaceAccent, 0.16)
+                                    border.width: 1
+                                    border.color: Theme.withA(Theme.workspaceAccent, 0.50)
+
+                                    Text {
+                                        id: returnFromPipLabel
+                                        anchors.centerIn: parent
+                                        text: qsTr("Return to tab")
+                                        color: Theme.workspaceAccent
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSmall + 1
+                                        font.weight: Theme.fontWeightSemiBold
+                                        font.hintingPreference: Font.PreferNoHinting
+                                    }
+
+                                    MouseArea {
+                                        id: returnFromPipMouse
+                                        anchors.fill: parent
+                                        hoverEnabled: true
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: {
+                                            if (canvasFrame.mediaController)
+                                                canvasFrame.mediaController.returnToPipTab()
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -908,186 +901,256 @@ Item {
 
                 // Per-pane framing rim drawn above the web canvas; enabled: false so it never eats input (§1.1, RAV-29, RAV-32).
                 Rectangle {
-                    objectName: "paneRim_" + tabSlot.tabId
+                    objectName: "paneRim_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
                     anchors.fill: parent
                     z: 5
                     opacity: canvasFrame.rimOpacity
-                    visible: opacity > 0.001 && !tabSlot.showAgentChrome
+                    visible: opacity > 0.001 && !paneBody.showAgentChrome
                     color: "transparent"
                     radius: canvasFrame.cornerRadius
-                    border.width: (canvasFrame.isSplitView && tabSlot.isActive) ? 1.5 : Theme.borderWidth
-                    border.color: (canvasFrame.isSplitView && tabSlot.isActive)
+                    border.width: (canvasFrame.isSplitView && paneBody.tabSlot && paneBody.tabSlot.isActive) ? 1.5 : Theme.borderWidth
+                    border.color: (canvasFrame.isSplitView && paneBody.tabSlot && paneBody.tabSlot.isActive)
                         ? Theme.withA(Theme.workspaceAccent, 0.55)
                         : Theme.canvasRim
                     enabled: false
                 }
 
-                // Visible colored agent rim glow ONLY when automation is enabled AND an assistant is actively driving this tab (RAV-11b).
-                Rectangle {
-                    id: agentRim
-                    objectName: "agentRim_" + tabSlot.tabId
+                // Visible colored agent rim glow + control pill ONLY instantiated when an assistant drives this tab (RAV-11b).
+                Loader {
+                    id: agentChromeLoader
                     anchors.fill: parent
                     z: 6
-                    visible: tabSlot.showAgentChrome
-                    color: "transparent"
-                    radius: canvasFrame.cornerRadius
-                    border.width: 2
-                    border.color: tabSlot.agentPaused
-                        ? Theme.withA(Theme.workspaceAccent, 0.48)
-                        : Theme.withA(Qt.tint(Theme.workspaceAccent, "#3838BDF8"), 0.90)
-                    enabled: false
+                    active: paneBody.agentChromeEverShown || paneBody.showAgentChrome
+                    sourceComponent: Component {
+                        Item {
+                            anchors.fill: parent
 
-                    Rectangle {
-                        anchors.fill: parent
-                        anchors.margins: 2
-                        radius: Math.max(0, canvasFrame.cornerRadius - 2)
-                        color: "transparent"
-                        border.width: 1
-                        border.color: tabSlot.agentPaused
-                            ? Theme.withA(Theme.workspaceAccent, 0.16)
-                            : Theme.withA(Qt.tint(Theme.workspaceAccent, "#3838BDF8"), 0.28)
-                        enabled: false
+                            Rectangle {
+                                id: agentRim
+                                objectName: "agentRim_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                                anchors.fill: parent
+                                visible: paneBody.showAgentChrome
+                                color: "transparent"
+                                radius: canvasFrame.cornerRadius
+                                border.width: 2
+                                border.color: (paneBody.tabSlot && paneBody.tabSlot.agentPaused)
+                                    ? Theme.withA(Theme.workspaceAccent, 0.48)
+                                    : Theme.withA(Qt.tint(Theme.workspaceAccent, "#3838BDF8"), 0.90)
+                                enabled: false
+
+                                Rectangle {
+                                    anchors.fill: parent
+                                    anchors.margins: 2
+                                    radius: Math.max(0, canvasFrame.cornerRadius - 2)
+                                    color: "transparent"
+                                    border.width: 1
+                                    border.color: (paneBody.tabSlot && paneBody.tabSlot.agentPaused)
+                                        ? Theme.withA(Theme.workspaceAccent, 0.16)
+                                        : Theme.withA(Qt.tint(Theme.workspaceAccent, "#3838BDF8"), 0.28)
+                                    enabled: false
+                                }
+                            }
+
+                            Rectangle {
+                                id: agentControlPill
+                                objectName: "agentControlPill_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                                visible: paneBody.showAgentChrome
+                                z: 18
+                                anchors.top: parent.top
+                                anchors.topMargin: 10
+                                anchors.horizontalCenter: parent.horizontalCenter
+                                height: 32
+                                width: Math.min(Math.max(120, parent.width - 24), agentControlRow.implicitWidth + 18)
+                                radius: height / 2
+                                color: Theme.popover
+                                border.width: 1
+                                border.color: (paneBody.tabSlot && paneBody.tabSlot.agentPaused)
+                                    ? Theme.withA(Theme.workspaceAccent, 0.42)
+                                    : Theme.withA(Qt.tint(Theme.workspaceAccent, "#3838BDF8"), 0.72)
+
+                                Row {
+                                    id: agentControlRow
+                                    anchors.centerIn: parent
+                                    spacing: 8
+
+                                    Rectangle {
+                                        width: 7
+                                        height: 7
+                                        radius: 3.5
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        color: (paneBody.tabSlot && paneBody.tabSlot.agentPaused)
+                                            ? Theme.withA(Theme.workspaceAccent, 0.55)
+                                            : Qt.tint(Theme.workspaceAccent, "#3838BDF8")
+                                    }
+
+                                    WonderIcon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "sparkle"
+                                        opticalSize: 16
+                                        color: (paneBody.tabSlot && paneBody.tabSlot.agentPaused) ? Theme.textSecondary : Theme.workspaceAccent
+                                    }
+
+                                    Text {
+                                        objectName: "agentStatusLabel_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: (paneBody.tabSlot && paneBody.tabSlot.agentPaused) ? qsTr("Assistant paused") : qsTr("Assistant active")
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSmall + 1
+                                        font.weight: Theme.fontWeightMedium
+                                        font.hintingPreference: Font.PreferNoHinting
+                                    }
+
+                                    Rectangle {
+                                        id: agentPauseBtn
+                                        objectName: "agentPauseButton_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        height: 22
+                                        width: agentPauseRow.implicitWidth + 14
+                                        radius: height / 2
+                                        color: agentPauseMouse.containsMouse ? Theme.fillHover : Theme.fillMuted
+                                        border.width: Theme.borderWidth
+                                        border.color: Theme.stroke
+
+                                        Row {
+                                            id: agentPauseRow
+                                            anchors.centerIn: parent
+                                            spacing: 4
+
+                                            WonderIcon {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                name: (paneBody.tabSlot && paneBody.tabSlot.agentPaused) ? "play" : "pause"
+                                                opticalSize: 16
+                                                color: Theme.textPrimary
+                                            }
+
+                                            Text {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: (paneBody.tabSlot && paneBody.tabSlot.agentPaused) ? qsTr("Resume") : qsTr("Pause")
+                                                color: Theme.textPrimary
+                                                font.family: Theme.fontFamily
+                                                font.pixelSize: Theme.fontSmall
+                                                font.weight: Theme.fontWeightMedium
+                                                font.hintingPreference: Font.PreferNoHinting
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: agentPauseMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (!canvasFrame.tabManager || !paneBody.tabSlot)
+                                                    return
+                                                if (paneBody.tabSlot.agentPaused)
+                                                    canvasFrame.tabManager.resumeAgentOnTab(paneBody.tabSlot.tabId)
+                                                else
+                                                    canvasFrame.tabManager.pauseAgentOnTab(paneBody.tabSlot.tabId)
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        id: agentTakeOverBtn
+                                        objectName: "agentTakeOverButton_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        height: 22
+                                        width: agentTakeOverLabel.implicitWidth + 14
+                                        radius: height / 2
+                                        color: agentTakeOverMouse.containsMouse
+                                            ? Theme.withA(Theme.workspaceAccent, 0.28)
+                                            : Theme.withA(Theme.workspaceAccent, 0.18)
+                                        border.width: Theme.borderWidth
+                                        border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+
+                                        Text {
+                                            id: agentTakeOverLabel
+                                            anchors.centerIn: parent
+                                            text: qsTr("Take Over")
+                                            color: Theme.textPrimary
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: Theme.fontSmall
+                                            font.weight: Theme.fontWeightSemiBold
+                                            font.hintingPreference: Font.PreferNoHinting
+                                        }
+
+                                        MouseArea {
+                                            id: agentTakeOverMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (canvasFrame.tabManager && paneBody.tabSlot)
+                                                    canvasFrame.tabManager.takeOverAgentTab(paneBody.tabSlot.tabId)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
+            }
+        }
 
-                // Compact frosted floating Assistant control pill with 1-click Pause / Resume & Take Over (RAV-11b).
-                // Strictly hidden when idle or automation.enabled == false.
-                Rectangle {
-                    id: agentControlPill
-                    objectName: "agentControlPill_" + tabSlot.tabId
-                    visible: tabSlot.showAgentChrome
-                    z: 24
-                    anchors.top: parent.top
-                    anchors.topMargin: 10
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    height: 32
-                    width: Math.min(Math.max(120, parent.width - 24), agentControlRow.implicitWidth + 18)
-                    radius: height / 2
-                    color: Theme.popover
-                    border.width: 1
-                    border.color: tabSlot.agentPaused
-                        ? Theme.withA(Theme.workspaceAccent, 0.42)
-                        : Theme.withA(Qt.tint(Theme.workspaceAccent, "#3838BDF8"), 0.72)
+        Repeater {
+            id: tabRepeater
+            model: canvasFrame.tabManager
 
-                    Row {
-                        id: agentControlRow
-                        anchors.centerIn: parent
-                        spacing: 8
+            delegate: Item {
+                id: tabSlot
+                objectName: "webCanvasPane_" + tabSlot.tabId
 
-                        Rectangle {
-                            width: 7
-                            height: 7
-                            radius: 3.5
-                            anchors.verticalCenter: parent.verticalCenter
-                            color: tabSlot.agentPaused
-                                ? Theme.withA(Theme.workspaceAccent, 0.55)
-                                : Qt.tint(Theme.workspaceAccent, "#3838BDF8")
-                        }
+                required property int tabId
+                required property string title
+                required property string url
+                required property string initialUrl
+                required property string internalPage
+                required property bool skipStartPage
+                required property bool isActive
+                required property bool isLoaded
+                required property bool agentActive
+                required property bool agentPaused
+                required property bool agentOpened
+                required property bool agentLive
+                required property bool workspaceSandboxed
+                required property string workspaceProfileKey
+                required property int paneIndex
 
-                        WonderIcon {
-                            anchors.verticalCenter: parent.verticalCenter
-                            name: "sparkle"
-                            opticalSize: 16
-                            color: tabSlot.agentPaused ? Theme.textSecondary : Theme.workspaceAccent
-                        }
+                readonly property bool paneVisible: paneIndex >= 0
+                property bool everLoaded: tabSlot.isLoaded
+                property bool slotMaterialized: tabSlot.isLoaded || tabSlot.paneVisible
 
-                        Text {
-                            objectName: "agentStatusLabel_" + tabSlot.tabId
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: tabSlot.agentPaused ? qsTr("Assistant paused") : qsTr("Assistant active")
-                            color: Theme.textPrimary
-                            font.family: Theme.fontFamily
-                            font.pixelSize: Theme.fontSmall + 1
-                            font.weight: Theme.fontWeightMedium
-                            font.hintingPreference: Font.PreferNoHinting
-                        }
-
-                        Rectangle {
-                            id: agentPauseBtn
-                            objectName: "agentPauseButton_" + tabSlot.tabId
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: 22
-                            width: agentPauseRow.implicitWidth + 14
-                            radius: height / 2
-                            color: agentPauseMouse.containsMouse ? Theme.fillHover : Theme.fillMuted
-                            border.width: Theme.borderWidth
-                            border.color: Theme.stroke
-
-                            Row {
-                                id: agentPauseRow
-                                anchors.centerIn: parent
-                                spacing: 4
-
-                                WonderIcon {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    name: tabSlot.agentPaused ? "play" : "pause"
-                                    opticalSize: 16
-                                    color: Theme.textPrimary
-                                }
-
-                                Text {
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: tabSlot.agentPaused ? qsTr("Resume") : qsTr("Pause")
-                                    color: Theme.textPrimary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.fontSmall
-                                    font.weight: Theme.fontWeightMedium
-                                    font.hintingPreference: Font.PreferNoHinting
-                                }
-                            }
-
-                            MouseArea {
-                                id: agentPauseMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (!canvasFrame.tabManager)
-                                        return
-                                    if (tabSlot.agentPaused)
-                                        canvasFrame.tabManager.resumeAgentOnTab(tabSlot.tabId)
-                                    else
-                                        canvasFrame.tabManager.pauseAgentOnTab(tabSlot.tabId)
-                                }
-                            }
-                        }
-
-                        Rectangle {
-                            id: agentTakeOverBtn
-                            objectName: "agentTakeOverButton_" + tabSlot.tabId
-                            anchors.verticalCenter: parent.verticalCenter
-                            height: 22
-                            width: agentTakeOverLabel.implicitWidth + 14
-                            radius: height / 2
-                            color: agentTakeOverMouse.containsMouse
-                                ? Theme.withA(Theme.workspaceAccent, 0.28)
-                                : Theme.withA(Theme.workspaceAccent, 0.18)
-                            border.width: Theme.borderWidth
-                            border.color: Theme.withA(Theme.workspaceAccent, 0.55)
-
-                            Text {
-                                id: agentTakeOverLabel
-                                anchors.centerIn: parent
-                                text: qsTr("Take Over")
-                                color: Theme.textPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSmall
-                                font.weight: Theme.fontWeightSemiBold
-                                font.hintingPreference: Font.PreferNoHinting
-                            }
-
-                            MouseArea {
-                                id: agentTakeOverMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (canvasFrame.tabManager)
-                                        canvasFrame.tabManager.takeOverAgentTab(tabSlot.tabId)
-                                }
-                            }
-                        }
+                onIsLoadedChanged: {
+                    if (isLoaded) {
+                        everLoaded = true
+                        slotMaterialized = true
                     }
+                }
+                onPaneVisibleChanged: {
+                    if (paneVisible)
+                        slotMaterialized = true
+                }
+
+                readonly property var paneGeom: paneVisible
+                    ? canvasFrame.paneLayoutForIndex(paneIndex, viewStack.width)
+                    : ({ x: 0, width: Math.max(2, viewStack.width) })
+                readonly property Item webViewItem: paneContentLoader.item ? paneContentLoader.item.webViewItem : null
+                readonly property Item internalPageItem: paneContentLoader.item ? paneContentLoader.item.internalPageItem : null
+
+                x: paneGeom.x
+                y: 0
+                width: paneGeom.width
+                height: viewStack.height
+                visible: paneVisible
+
+                Loader {
+                    id: paneContentLoader
+                    readonly property Item slotItem: tabSlot
+                    anchors.fill: parent
+                    active: tabSlot.slotMaterialized
+                    sourceComponent: paneContentComponent
                 }
             }
         }
