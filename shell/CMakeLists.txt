@@ -759,6 +759,12 @@ set_target_properties(ravel-presentation-tests PROPERTIES
     AUTOMOC ON
 )
 
+qt_add_resources(ravel-presentation-tests "ravel_presentation_icons"
+    PREFIX "/qt/qml/Ravel/Shell"
+    FILES
+        qml/icons/settings-tab.svg
+)
+
 target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"

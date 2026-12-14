@@ -114,6 +114,15 @@ Window {
 
     function toggleSettings(section) {
         var sec = section ? String(section).trim() : ""
+        VimHintController.dismiss()
+        if (commandPalette.isOpen)
+            commandPalette.closePalette()
+        if (historyPopover.isOpen)
+            historyPopover.closeHistory()
+        if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup)
+            webCanvas.webContextMenuPopup.closeInternally()
+        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
+            webCanvas.autofillPopupItem.closeInternally()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)
@@ -134,6 +143,15 @@ Window {
 
     function openSettings(section) {
         var sec = section ? String(section).trim() : ""
+        VimHintController.dismiss()
+        if (commandPalette.isOpen)
+            commandPalette.closePalette()
+        if (historyPopover.isOpen)
+            historyPopover.closeHistory()
+        if (webCanvas.webContextMenuOpen && webCanvas.webContextMenuPopup)
+            webCanvas.webContextMenuPopup.closeInternally()
+        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
+            webCanvas.autofillPopupItem.closeInternally()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)

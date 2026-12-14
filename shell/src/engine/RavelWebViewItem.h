@@ -323,6 +323,7 @@ protected:
     void mouseReleaseEvent(QMouseEvent* event) override;
     void mouseDoubleClickEvent(QMouseEvent* event) override;
     void mouseMoveEvent(QMouseEvent* event) override;
+    void mouseUngrabEvent() override;
     void hoverEnterEvent(QHoverEvent* event) override;
     void hoverMoveEvent(QHoverEvent* event) override;
     void hoverLeaveEvent(QHoverEvent* event) override;
@@ -516,6 +517,8 @@ private:
 
     quint64 m_lastClickTimestamp { 0 };
     QPointF m_lastClickPosition;
+    Qt::MouseButton m_lastClickButton { Qt::NoButton };
+    Qt::MouseButtons m_mouseButtonsPressed { Qt::NoButton };
     int m_clickCount { 0 };
     bool m_pointerHovered { false };
     bool m_hasLastHoverPosition { false };
@@ -532,7 +535,9 @@ private:
     QMetaObject::Connection m_renderFrameSwappedConnection;
     QMetaObject::Connection m_frameSwappedConnection;
     QMetaObject::Connection m_darkModeConnection;
+    QMetaObject::Connection m_configAccentConnection;
     bool m_lastAppliedDarkMode { true };
+    QColor m_lastAppliedAccent;
     bool m_hasAppliedColorScheme { false };
     QPointer<QQuickWindow> m_lastWindow;
     double m_zoomLevel { kDefaultZoomLevel };

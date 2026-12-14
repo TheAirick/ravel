@@ -7793,6 +7793,73 @@ void test_hover_overlay_and_qml_policy()
                         tabMgr->clearClosedTabsForTesting();
                         QCoreApplication::processEvents();
                     }
+
+                    // 5) RAV-33 (#bug-01a26f1b-7f44): Real Ctrl+, QKeyEvent opens ravel://settings immediately while
+                    //    RavelWebViewItem has active focus, toggles back from SettingsPage, and works from UrlPill.
+                    {
+                        int const webAnchorTab = tabMgr->createTab(QStringLiteral("https://example.org/settings-shortcut"), true);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        auto* wv = tabMgr->activeWebView();
+                        bool wvIgnoredDirect = false;
+                        bool wvOpenedSettings = false;
+                        if (wv) {
+                            wv->forceActiveFocus();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            QKeyEvent directPress(QEvent::KeyPress, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                            QCoreApplication::sendEvent(wv, &directPress);
+                            wvIgnoredDirect = !directPress.isAccepted();
+                            bool const hadFocus = wv->hasActiveFocus();
+                            QKeyEvent winPress(QEvent::KeyPress, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                            QKeyEvent winRelease(QEvent::KeyRelease, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                            QCoreApplication::sendEvent(rootWin, &winPress);
+                            QCoreApplication::sendEvent(rootWin, &winRelease);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                            wvOpenedSettings = hadFocus
+                                && tabMgr->activeInternalPage() == QStringLiteral("settings")
+                                && tabMgr->activeUrl().startsWith(QStringLiteral("ravel://settings"));
+                        }
+
+                        // Pressing Ctrl+, while SettingsPage has focus toggles back to previous web tab
+                        int const settingsTabId = tabMgr->activeTabId();
+                        QKeyEvent closePress(QEvent::KeyPress, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                        QKeyEvent closeRelease(QEvent::KeyRelease, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                        QCoreApplication::sendEvent(rootWin, &closePress);
+                        QCoreApplication::sendEvent(rootWin, &closeRelease);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        bool const toggledBackToWeb = tabMgr->activeInternalPage().isEmpty()
+                            && tabMgr->activeTabId() == webAnchorTab;
+
+                        // Pressing Ctrl+, while UrlPill input has focus opens Settings
+                        urlInput->forceActiveFocus();
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        QKeyEvent urlPress(QEvent::KeyPress, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                        QKeyEvent urlRelease(QEvent::KeyRelease, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                        QCoreApplication::sendEvent(rootWin, &urlPress);
+                        QCoreApplication::sendEvent(rootWin, &urlRelease);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        bool const urlOpenedSettings = tabMgr->activeInternalPage() == QStringLiteral("settings");
+
+                        check(wvIgnoredDirect && wvOpenedSettings && toggledBackToWeb && urlOpenedSettings,
+                            "RAV-33 (#bug-01a26f1b-7f44): Ctrl+, opens ravel://settings from focused RavelWebViewItem and UrlPill, and toggles back cleanly");
+
+                        tabMgr->closeTab(settingsTabId);
+                        tabMgr->closeTab(webAnchorTab);
+                        tabMgr->clearClosedTabsForTesting();
+                        QCoreApplication::processEvents();
+                    }
+
+                    // 6) RAV-39 (#bug-01a2728e-4243): Selection highlight accent resolution rejects invisible dark/gray colors
+                    {
+                        QColor const vivid = Ravel::RavelWebApplication::resolve_selection_accent(QColor(QStringLiteral("#7AA2F7")));
+                        QColor const fromNearBlack = Ravel::RavelWebApplication::resolve_selection_accent(QColor(QStringLiteral("#14141a")));
+                        QColor const fromGray = Ravel::RavelWebApplication::resolve_selection_accent(QColor(QStringLiteral("#555555")));
+                        QColor const fromInvalid = Ravel::RavelWebApplication::resolve_selection_accent(QColor());
+                        check(vivid == QColor(QStringLiteral("#7AA2F7"))
+                                && fromNearBlack.isValid() && fromNearBlack.lightnessF() >= 0.22f && fromNearBlack.saturationF() >= 0.12f
+                                && fromGray.isValid() && fromGray.saturationF() >= 0.12f
+                                && fromInvalid.isValid() && fromInvalid.lightnessF() >= 0.22f,
+                            "RAV-39 (#bug-01a2728e-4243): resolve_selection_accent preserves vivid accents and replaces dark/gray/invalid colors with visible highlight");
+                    }
                 }
 
                 check(warnings.size() == warningsBeforeQaFocus,

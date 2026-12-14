@@ -346,6 +346,41 @@ private:
                     + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
                     + QByteArrayLiteral("\r\n\r\n")
                     + bodyBytes;
+            } else if (req.contains("/selection-test")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html style=\"color-scheme:dark\"><head><meta charset=\"utf-8\">"
+                    "<meta name=\"color-scheme\" content=\"dark\"><title>Selection Probe</title>"
+                    "<style>"
+                    ":root{color-scheme:dark;}"
+                    "body{margin:0;padding:16px;font-family:sans-serif;font-size:20px;line-height:32px;background:#0e1113;color:#eef1f3;}"
+                    ".box{padding:8px 12px;margin:8px 0;}"
+                    ".light{color-scheme:light;background:#ffffff;color:#111111;}"
+                    ".dark{color-scheme:dark;background:#0e1113;color:#eef1f3;}"
+                    "</style></head><body>"
+                    "<div class=\"box light\"><p id=\"plain-p\">Alpha Beta Gamma Delta Plain</p></div>"
+                    "<div class=\"box dark\"><p id=\"dark-p\">Reddit Dark Comment Selection Text</p></div>"
+                    "<shreddit-comment id=\"sc-host\" class=\"box dark\">"
+                    "  <div slot=\"comment\"><p id=\"slot-p\">Slotted Reddit Comment Body Text</p></div>"
+                    "</shreddit-comment>"
+                    "<div id=\"click-wrap\" class=\"box dark\" onclick=\"window.__clicks=(window.__clicks||0)+1\">"
+                    "  <p id=\"click-p\">Clickable Wrapper Comment Text</p>"
+                    "</div>"
+                    "<script>"
+                    "class ShredditComment extends HTMLElement {"
+                    "  constructor() {"
+                    "    super();"
+                    "    const sr = this.attachShadow({ mode: 'open' });"
+                    "    sr.innerHTML = '<style>.inner{color-scheme:dark;background:#0e1113;color:#eef1f3;padding:8px 12px;}</style>"
+                    "      <div class=\"inner\"><p id=\"shadow-p\">Direct Shadow Root Comment</p><slot name=\"comment\"></slot></div>';"
+                    "  }"
+                    "}"
+                    "customElements.define('shreddit-comment', ShredditComment);"
+                    "</script>"
+                    "</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
             } else if (req.startsWith("GET /ricing-boost")) {
                 QByteArray const bodyBytes = QByteArrayLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Boost Probe</title>"
@@ -4176,11 +4211,91 @@ int main(int argc, char* argv[])
                             .arg(userConfigUntouched ? "true" : "false"));
                 }
 
+                // ---- Step 15: Real Ctrl+, shortcut across WebView, SettingsPage, UrlPill, and Sidebar (RAV-33) ----
+                {
+                    config->setChromeMode(QStringLiteral("sidebar"));
+                    config->flushPendingWrites();
+                    rootWindow->requestActivate();
+                    pumpMs(60);
+
+                    auto sendCtrlComma = [&]() {
+                        QKeyEvent kp(QEvent::KeyPress, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                        QKeyEvent kr(QEvent::KeyRelease, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                        QCoreApplication::sendEvent(rootWindow, &kp);
+                        QCoreApplication::sendEvent(rootWindow, &kr);
+                        pumpMs(80);
+                    };
+
+                    // Start from a non-Settings web tab with RavelWebViewItem actively focused
+                    if (tabMgr->activeInternalPage() == QStringLiteral("settings")) {
+                        tabMgr->toggleSettings(QString());
+                        pumpMs(60);
+                    }
+                    auto* webView = tabMgr->activeWebView();
+                    bool webViewIgnoredDirect = false;
+                    bool webViewFocusOpened = false;
+                    if (webView) {
+                        webView->forceActiveFocus();
+                        pumpMs(40);
+                        QKeyEvent directKp(QEvent::KeyPress, Qt::Key_Comma, Qt::ControlModifier, QStringLiteral(","));
+                        QCoreApplication::sendEvent(webView, &directKp);
+                        webViewIgnoredDirect = !directKp.isAccepted();
+                        bool const hadWebFocus = webView->hasActiveFocus();
+                        sendCtrlComma();
+                        webViewFocusOpened = hadWebFocus
+                            && tabMgr->activeInternalPage() == QStringLiteral("settings")
+                            && tabMgr->activeUrl().startsWith(QStringLiteral("ravel://settings"));
+                    }
+
+                    // Pressing Ctrl+, while SettingsPage has focus toggles back to previous web tab
+                    bool settingsFocusClosed = false;
+                    if (auto* sp = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(tabMgr->activeTabId()))) {
+                        sp->forceActiveFocus();
+                        pumpMs(40);
+                        sendCtrlComma();
+                        settingsFocusClosed = tabMgr->activeInternalPage().isEmpty();
+                    }
+
+                    // Pressing Ctrl+, while UrlPill input has focus opens Settings
+                    bool urlBarFocusOpened = false;
+                    if (auto* urlInput = findQuickItem(rootWindow->contentItem(), QStringLiteral("urlInput"))) {
+                        urlInput->forceActiveFocus();
+                        pumpMs(40);
+                        sendCtrlComma();
+                        urlBarFocusOpened = tabMgr->activeInternalPage() == QStringLiteral("settings");
+                    }
+
+                    // Toggle back to web tab, focus Sidebar, press Ctrl+, -> opens Settings
+                    bool sidebarFocusOpened = false;
+                    if (tabMgr->activeInternalPage() == QStringLiteral("settings")) {
+                        tabMgr->toggleSettings(QString());
+                        pumpMs(60);
+                    }
+                    if (auto* sidebarItem = findQuickItem(rootWindow->contentItem(), QStringLiteral("sidebarList"))) {
+                        sidebarItem->forceActiveFocus();
+                        pumpMs(40);
+                        sendCtrlComma();
+                        sidebarFocusOpened = tabMgr->activeInternalPage() == QStringLiteral("settings");
+                    }
+
+                    bool const step15Ok = webViewIgnoredDirect && webViewFocusOpened
+                        && settingsFocusClosed && urlBarFocusOpened && sidebarFocusOpened && qmlWarnings.isEmpty();
+                    reportStep(
+                        QStringLiteral("15.ctrl-comma-shortcut"),
+                        step15Ok,
+                        QStringLiteral("wvIgnored=%1 wvOpen=%2 settingsClose=%3 urlOpen=%4 sidebarOpen=%5")
+                            .arg(webViewIgnoredDirect ? "true" : "false")
+                            .arg(webViewFocusOpened ? "true" : "false")
+                            .arg(settingsFocusClosed ? "true" : "false")
+                            .arg(urlBarFocusOpened ? "true" : "false")
+                            .arg(sidebarFocusOpened ? "true" : "false"));
+                }
+
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (14/14 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (15/15 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });
@@ -8139,13 +8254,178 @@ Window {
                 }
                 reportStep(QStringLiteral("5.editable-context-menu"), step5Ok, step5Detail);
 
+                // Step 6: Mouse-drag & double-click text selection with visible dark/light highlight + Ctrl+C (RAV-39)
+                bool step6Ok = false;
+                QString step6Detail;
+                {
+                    QString const selUrl = baseUrl + QStringLiteral("/selection-test");
+                    tabMgr->createTab(selUrl, true);
+                    Ravel::RavelWebViewItem* selView = nullptr;
+                    bool const selReady = waitUntil([&]() {
+                        selView = tabMgr->activeWebView();
+                        return selView != nullptr && selView->hasLivePageView()
+                            && selView->url() == selUrl && !selView->isLoading()
+                            && selView->title() == QStringLiteral("Selection Probe")
+                            && selView->hasFrame();
+                    }, 12000);
+                    auto* qWin = qobject_cast<QQuickWindow*>(rootWindow);
+                    struct SelectionCaseResult {
+                        QString label;
+                        bool ok { false };
+                        QString sel;
+                        QString clip;
+                        int diffPx { 0 };
+                        int maxDiff { 0 };
+                    };
+                    auto runSelectionCase = [&](QString const& label, QString const& rectJs, QString const& expectedSubstr, bool dblClick) -> SelectionCaseResult {
+                        SelectionCaseResult out;
+                        out.label = label;
+                        if (!selReady || !selView || !qWin)
+                            return out;
+                        evalJs(selView, QStringLiteral("(function(){ window.getSelection().removeAllRanges(); return 'ok'; })()"));
+                        waitUntil([&]() { return false; }, 120);
+                        QString const rectJson = evalJs(selView, rectJs);
+                        QJsonObject const r = QJsonDocument::fromJson(rectJson.toUtf8()).object();
+                        double const rx = r.value(QStringLiteral("x")).toDouble();
+                        double const ry = r.value(QStringLiteral("y")).toDouble();
+                        double const rw = r.value(QStringLiteral("w")).toDouble();
+                        double const rh = r.value(QStringLiteral("h")).toDouble();
+                        if (rw <= 10.0 || rh <= 5.0)
+                            return out;
+
+                        QImage const beforeImg = selView->captureDisplayedFrameImage();
+                        double const dpr = qWin->effectiveDevicePixelRatio();
+                        QPointF const localStart(rx + 8.0, ry + rh * 0.5);
+                        QPointF const localEnd(rx + std::min(rw - 8.0, 220.0), ry + rh * 0.5);
+                        QPointF const sceneStart = selView->mapToScene(localStart);
+                        QPointF const sceneEnd = selView->mapToScene(localEnd);
+                        QPointF const globStart = qWin->mapToGlobal(sceneStart);
+                        QPointF const globEnd = qWin->mapToGlobal(sceneEnd);
+
+                        if (dblClick) {
+                            QPointF const midLocal(rx + 36.0, ry + rh * 0.5);
+                            QPointF const midScene = selView->mapToScene(midLocal);
+                            QPointF const midGlob = qWin->mapToGlobal(midScene);
+                            QMouseEvent p1(QEvent::MouseButtonPress, midScene, midGlob, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            p1.setTimestamp(1000);
+                            QMouseEvent r1(QEvent::MouseButtonRelease, midScene, midGlob, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            r1.setTimestamp(1020);
+                            QMouseEvent p2(QEvent::MouseButtonPress, midScene, midGlob, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            p2.setTimestamp(1080);
+                            QMouseEvent d2(QEvent::MouseButtonDblClick, midScene, midGlob, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            d2.setTimestamp(1080);
+                            QMouseEvent r2(QEvent::MouseButtonRelease, midScene, midGlob, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            r2.setTimestamp(1100);
+                            QCoreApplication::sendEvent(qWin, &p1);
+                            QCoreApplication::sendEvent(qWin, &r1);
+                            QCoreApplication::sendEvent(qWin, &p2);
+                            QCoreApplication::sendEvent(qWin, &d2);
+                            QCoreApplication::sendEvent(qWin, &r2);
+                        } else {
+                            QMouseEvent press(QEvent::MouseButtonPress, sceneStart, globStart, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            press.setTimestamp(2000);
+                            QCoreApplication::sendEvent(qWin, &press);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            for (int i = 1; i <= 6; ++i) {
+                                double const t = static_cast<double>(i) / 6.0;
+                                QPointF const sPt = sceneStart + (sceneEnd - sceneStart) * t;
+                                QPointF const gPt = globStart + (globEnd - globStart) * t;
+                                QMouseEvent mv(QEvent::MouseMove, sPt, gPt, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+                                mv.setTimestamp(2000 + static_cast<quint64>(i * 15));
+                                QCoreApplication::sendEvent(qWin, &mv);
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                            }
+                            QMouseEvent rel(QEvent::MouseButtonRelease, sceneEnd, globEnd, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            rel.setTimestamp(2120);
+                            QCoreApplication::sendEvent(qWin, &rel);
+                        }
+
+                        waitUntil([&]() {
+                            out.sel = evalJs(selView, QStringLiteral("(window.getSelection() ? window.getSelection().toString() : '')"));
+                            return out.sel.contains(expectedSubstr);
+                        }, 1500);
+                        // Allow the final MouseMove/MouseUp selection update & repaint to settle before capturing.
+                        waitUntil([&]() { return false; }, 160);
+                        out.sel = evalJs(selView, QStringLiteral("(window.getSelection() ? window.getSelection().toString() : '')"));
+
+                        QImage const afterImg = selView->captureDisplayedFrameImage();
+                        if (!beforeImg.isNull() && !afterImg.isNull() && beforeImg.size() == afterImg.size()) {
+                            int const x0 = std::clamp(static_cast<int>(rx * dpr), 0, afterImg.width() - 1);
+                            int const y0 = std::clamp(static_cast<int>(ry * dpr), 0, afterImg.height() - 1);
+                            int const x1 = std::clamp(static_cast<int>((rx + rw) * dpr), x0 + 1, afterImg.width());
+                            int const y1 = std::clamp(static_cast<int>((ry + rh) * dpr), y0 + 1, afterImg.height());
+                            for (int y = y0; y < y1; ++y) {
+                                for (int x = x0; x < x1; ++x) {
+                                    QRgb const a = beforeImg.pixel(x, y);
+                                    QRgb const b = afterImg.pixel(x, y);
+                                    int const d = std::max({ std::abs(qRed(a) - qRed(b)),
+                                        std::abs(qGreen(a) - qGreen(b)),
+                                        std::abs(qBlue(a) - qBlue(b)) });
+                                    if (d > out.maxDiff)
+                                        out.maxDiff = d;
+                                    if (d >= 12)
+                                        ++out.diffPx;
+                                }
+                            }
+                        }
+
+                        clipboard->setText(QStringLiteral("STALE-SEL"), QClipboard::Clipboard);
+                        sendShortcut(selView, Qt::Key_C, Qt::ControlModifier, QStringLiteral("\x03"));
+                        waitUntil([&]() {
+                            return clipboard->text(QClipboard::Clipboard) == out.sel && !out.sel.isEmpty();
+                        }, 2000);
+                        out.clip = clipboard->text(QClipboard::Clipboard);
+                        out.ok = !out.sel.isEmpty()
+                            && out.sel.contains(expectedSubstr)
+                            && out.clip == out.sel
+                            && out.diffPx >= 200
+                            && out.maxDiff >= 25;
+                        return out;
+                    };
+
+                    auto const rLight = runSelectionCase(
+                        QStringLiteral("light-drag"),
+                        QStringLiteral("JSON.stringify((()=>{const r=document.getElementById('plain-p').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})())"),
+                        QStringLiteral("Beta"),
+                        false);
+                    auto const rDark = runSelectionCase(
+                        QStringLiteral("dark-drag"),
+                        QStringLiteral("JSON.stringify((()=>{const r=document.getElementById('dark-p').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})())"),
+                        QStringLiteral("Dark"),
+                        false);
+                    auto const rSlot = runSelectionCase(
+                        QStringLiteral("slot-drag"),
+                        QStringLiteral("JSON.stringify((()=>{const r=document.getElementById('slot-p').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})())"),
+                        QStringLiteral("Reddit"),
+                        false);
+                    auto const rShadow = runSelectionCase(
+                        QStringLiteral("shadow-drag"),
+                        QStringLiteral("JSON.stringify((()=>{const r=document.getElementById('sc-host').shadowRoot.getElementById('shadow-p').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})())"),
+                        QStringLiteral("Shadow"),
+                        false);
+                    auto const rDbl = runSelectionCase(
+                        QStringLiteral("dark-dblclick"),
+                        QStringLiteral("JSON.stringify((()=>{const r=document.getElementById('dark-p').getBoundingClientRect();return {x:r.x,y:r.y,w:r.width,h:r.height};})())"),
+                        QStringLiteral("Reddit"),
+                        true);
+
+                    step6Ok = selReady && rLight.ok && rDark.ok && rSlot.ok && rShadow.ok && rDbl.ok;
+                    step6Detail = QStringLiteral("light=(%1,px=%2,max=%3) dark=(%4,px=%5,max=%6) slot=(%7,px=%8,max=%9) shadow=(%10,px=%11,max=%12) dbl=(%13,px=%14,max=%15)")
+                        .arg(rLight.ok ? "ok" : "FAIL").arg(rLight.diffPx).arg(rLight.maxDiff)
+                        .arg(rDark.ok ? "ok" : "FAIL").arg(rDark.diffPx).arg(rDark.maxDiff)
+                        .arg(rSlot.ok ? "ok" : "FAIL").arg(rSlot.diffPx).arg(rSlot.maxDiff)
+                        .arg(rShadow.ok ? "ok" : "FAIL").arg(rShadow.diffPx).arg(rShadow.maxDiff)
+                        .arg(rDbl.ok ? "ok" : "FAIL").arg(rDbl.diffPx).arg(rDbl.maxDiff);
+                }
+                reportStep(QStringLiteral("6.mouse-drag-and-dblclick-selection"), step6Ok, step6Detail);
+
                 (void)gmailTabId;
                 (void)netflixTabId;
                 if (clipFailures > 0) {
                     std::cerr << "ravel-shell: verify-clipboard FAILED (" << clipFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-clipboard OK (5/5 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-clipboard OK (6/6 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

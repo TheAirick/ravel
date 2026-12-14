@@ -1128,6 +1128,16 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
         [this]() {
             applyColorScheme(RavelConfig::instance()->darkMode());
         });
+    m_configAccentConnection = QObject::connect(
+        RavelConfig::instance(),
+        &RavelConfig::configChanged,
+        this,
+        [this]() {
+            if (auto* cfg = RavelConfig::instance()) {
+                if (cfg->accent() != m_lastAppliedAccent || cfg->darkMode() != m_lastAppliedDarkMode)
+                    applyColorScheme(cfg->darkMode());
+            }
+        });
 }
 
 RavelWebViewItem::~RavelWebViewItem()
@@ -1180,6 +1190,10 @@ void RavelWebViewItem::shutdown()
     if (m_darkModeConnection) {
         QObject::disconnect(m_darkModeConnection);
         m_darkModeConnection = {};
+    }
+    if (m_configAccentConnection) {
+        QObject::disconnect(m_configAccentConnection);
+        m_configAccentConnection = {};
     }
     m_overlayUrl.clear();
     m_pendingQtDmaBufFrame = {};
@@ -1701,12 +1715,13 @@ void RavelWebViewItem::ensurePageView()
         return;
 
     bool const darkMode = RavelConfig::instance()->darkMode();
+    QColor const accentColor = RavelConfig::instance()->accent();
     auto const scheme = darkMode
         ? Web::CSS::PreferredColorScheme::Dark
         : Web::CSS::PreferredColorScheme::Light;
     RavelWebApplication::the().set_preferred_color_scheme(scheme);
 
-    auto theme_or_error = RavelWebApplication::load_system_theme(darkMode);
+    auto theme_or_error = RavelWebApplication::load_system_theme(darkMode, accentColor);
     if (theme_or_error.is_error()) {
         std::cerr << "ravel-shell: failed to load default Ladybird system theme: "
                   << theme_or_error.error().string_literal().characters_without_null_termination() << '\n';
@@ -1747,6 +1762,7 @@ void RavelWebViewItem::ensurePageView()
     m_pageView->set_preferred_color_scheme(scheme);
     m_pageView->update_interface_color_scheme();
     m_lastAppliedDarkMode = darkMode;
+    m_lastAppliedAccent = accentColor;
     m_hasAppliedColorScheme = true;
     m_resizeCoalescer.setInitialViewport({ init_w, init_h }, dpr);
     m_resizeCoalescer.setLocked(m_viewportLocked);
@@ -3352,19 +3368,21 @@ void RavelWebViewItem::applyColorScheme(bool dark)
     auto const scheme = dark
         ? Web::CSS::PreferredColorScheme::Dark
         : Web::CSS::PreferredColorScheme::Light;
+    QColor const accentColor = RavelConfig::instance() ? RavelConfig::instance()->accent() : QColor();
 
     if (WebView::Application::is_initialized())
         RavelWebApplication::the().set_preferred_color_scheme(scheme);
 
-    if (m_hasAppliedColorScheme && m_lastAppliedDarkMode == dark)
+    if (m_hasAppliedColorScheme && m_lastAppliedDarkMode == dark && m_lastAppliedAccent == accentColor)
         return;
     m_lastAppliedDarkMode = dark;
+    m_lastAppliedAccent = accentColor;
     m_hasAppliedColorScheme = true;
 
     if (!m_pageView)
         return;
 
-    if (auto theme_or_error = RavelWebApplication::load_system_theme(dark); !theme_or_error.is_error())
+    if (auto theme_or_error = RavelWebApplication::load_system_theme(dark, accentColor); !theme_or_error.is_error())
         m_pageView->set_system_theme(theme_or_error.release_value());
     m_pageView->set_preferred_color_scheme(scheme);
     m_pageView->update_interface_color_scheme();
@@ -4463,6 +4481,7 @@ void RavelWebViewItem::itemChange(ItemChange change, ItemChangeData const& value
         if (!m_frameImage.isNull())
             m_frameDirty = true;
         syncWindowConnections(value.window);
+        syncSystemFocus();
         update();
     } else if (change == ItemDevicePixelRatioHasChanged) {
         syncViewportGeometry();
@@ -4495,14 +4514,22 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
     auto const dbl_ms = hints ? static_cast<quint64>(hints->mouseDoubleClickInterval()) : 400ull;
     auto const drag_dist = hints ? hints->startDragDistance() : 10;
 
-    auto const elapsed = event->timestamp() - m_lastClickTimestamp;
+    bool const sameButton = (event->button() == m_lastClickButton);
+    bool const monotonic = (event->timestamp() >= m_lastClickTimestamp);
+    auto const elapsed = monotonic ? (event->timestamp() - m_lastClickTimestamp) : dbl_ms;
     auto const distance = (event->position() - m_lastClickPosition).manhattanLength();
-    if (elapsed < dbl_ms && distance < drag_dist)
+    if (m_clickCount > 0 && sameButton && elapsed < dbl_ms && distance < drag_dist) {
         ++m_clickCount;
-    else
+        if (m_clickCount < 1)
+            m_clickCount = 1;
+    } else {
         m_clickCount = 1;
+    }
     m_lastClickTimestamp = event->timestamp();
     m_lastClickPosition = event->position();
+    m_lastClickButton = event->button();
+    m_mouseButtonsPressed = event->buttons() | event->button();
+    setKeepMouseGrab(true);
 
     double const dpr = m_pageView->device_pixel_ratio();
     Web::DevicePixelPoint const pos {
@@ -4535,6 +4562,9 @@ void RavelWebViewItem::mousePressEvent(QMouseEvent* event)
 
 void RavelWebViewItem::mouseReleaseEvent(QMouseEvent* event)
 {
+    m_mouseButtonsPressed = event->buttons();
+    if (m_mouseButtonsPressed == Qt::NoButton)
+        setKeepMouseGrab(false);
     if (!m_pageView) {
         event->ignore();
         return;
@@ -4586,6 +4616,9 @@ void RavelWebViewItem::mouseDoubleClickEvent(QMouseEvent* event)
 
 void RavelWebViewItem::mouseMoveEvent(QMouseEvent* event)
 {
+    m_mouseButtonsPressed = event->buttons();
+    if (m_mouseButtonsPressed == Qt::NoButton && keepMouseGrab())
+        setKeepMouseGrab(false);
     if (!m_pageView) {
         event->ignore();
         return;
@@ -4614,10 +4647,36 @@ void RavelWebViewItem::mouseMoveEvent(QMouseEvent* event)
         0,
         Web::WheelDeltaPrecision::Discrete,
         Web::ScrollGesturePhase::None,
-        0,
+        event->buttons() != Qt::NoButton ? m_clickCount : 0,
         nullptr,
     });
     event->accept();
+}
+
+void RavelWebViewItem::mouseUngrabEvent()
+{
+    bool const hadButtons = (m_mouseButtonsPressed != Qt::NoButton);
+    m_mouseButtonsPressed = Qt::NoButton;
+    setKeepMouseGrab(false);
+    if (hadButtons && m_pageView) {
+        m_pageView->enqueue_input_event(Web::MouseEvent {
+            Web::MouseEvent::Type::MouseCancel,
+            { 0, 0 },
+            { 0, 0 },
+            Web::UIEvents::MouseButton::None,
+            Web::UIEvents::MouseButton::None,
+            Web::UIEvents::KeyModifier::Mod_None,
+            0,
+            0,
+            0,
+            0,
+            Web::WheelDeltaPrecision::Discrete,
+            Web::ScrollGesturePhase::None,
+            0,
+            nullptr,
+        });
+    }
+    QQuickItem::mouseUngrabEvent();
 }
 
 void RavelWebViewItem::hoverEnterEvent(QHoverEvent* event)
@@ -4629,7 +4688,7 @@ void RavelWebViewItem::hoverEnterEvent(QHoverEvent* event)
     m_lastHoverMoveTimer.restart();
     resetHiddenCursor();
 
-    if (!m_pageView) {
+    if (!m_pageView || m_mouseButtonsPressed != Qt::NoButton) {
         event->accept();
         return;
     }
@@ -4649,7 +4708,7 @@ void RavelWebViewItem::hoverEnterEvent(QHoverEvent* event)
         pos,
         screen_pos,
         Web::UIEvents::MouseButton::None,
-        Web::UIEvents::MouseButton::None,
+        to_web_mouse_buttons(QGuiApplication::mouseButtons()),
         to_web_modifiers(event->modifiers()),
         0,
         0,
@@ -4676,7 +4735,7 @@ void RavelWebViewItem::hoverMoveEvent(QHoverEvent* event)
         resetHiddenCursor();
     }
 
-    if (!m_pageView) {
+    if (!m_pageView || m_mouseButtonsPressed != Qt::NoButton) {
         event->accept();
         return;
     }
@@ -4696,7 +4755,7 @@ void RavelWebViewItem::hoverMoveEvent(QHoverEvent* event)
         pos,
         screen_pos,
         Web::UIEvents::MouseButton::None,
-        Web::UIEvents::MouseButton::None,
+        to_web_mouse_buttons(QGuiApplication::mouseButtons()),
         to_web_modifiers(event->modifiers()),
         0,
         0,
@@ -4906,6 +4965,13 @@ void RavelWebViewItem::cancelPendingVimProbe(bool replayKeys)
 
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
+    // Never swallow Ravel's browser Settings shortcut (Ctrl+,) into WebContent (RAV-33).
+    auto const cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
+    if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
+        event->ignore();
+        return;
+    }
+
     if (!m_pageView) {
         event->ignore();
         return;
@@ -5013,6 +5079,12 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 
 void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
 {
+    auto const cleanMods = event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier | Qt::AltModifier | Qt::MetaModifier);
+    if (event->key() == Qt::Key_Comma && cleanMods == Qt::ControlModifier) {
+        event->ignore();
+        return;
+    }
+
     if (event->key() == Qt::Key_Escape && m_swallowNextEscapeKeyUp) {
         m_swallowNextEscapeKeyUp = false;
         event->accept();

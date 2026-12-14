@@ -327,6 +327,8 @@ Window {
         if (wasStandalone && !peekWin.mainWindowClosing && peekWin.mainWindow && !peekWin.mainWindow.visible) {
             peekWin.mainWindow.close()
             Qt.quit()
+        } else if (!wasStandalone && !peekWin.mainWindowClosing && peekWin.mainWindow && peekWin.mainWindow.visible) {
+            peekWin.mainWindow.requestActivate()
         }
     }
 

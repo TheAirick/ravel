@@ -113,6 +113,8 @@ Item {
     // Native Settings page toggle (RAV-33)
     Shortcut {
         sequence: "Ctrl+,"
+        context: Qt.WindowShortcut
+        enabled: !shortcutsRoot.targetRoot.mainWindowClosing
         onActivated: shortcutsRoot.targetRoot.toggleSettings("")
     }
 

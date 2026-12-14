@@ -9,6 +9,8 @@
 #include <LibWebCommon/CSS/PreferredColorScheme.h>
 #include <LibWebView/Application.h>
 
+#include <QColor>
+
 namespace Ravel {
 
 class RavelWebApplication final : public WebView::Application {
@@ -26,8 +28,9 @@ public:
     };
 
     static ErrorOr<ByteString> resolve_ladybird_libexec_dir();
+    static QColor resolve_selection_accent(QColor const& preferredAccent);
     static ErrorOr<Core::AnonymousBuffer> load_default_system_theme();
-    static ErrorOr<Core::AnonymousBuffer> load_system_theme(bool dark);
+    static ErrorOr<Core::AnonymousBuffer> load_system_theme(bool dark, QColor const& accentColor = QColor());
     static Web::Clipboard::SystemClipboardItem read_qt_clipboard_item();
     static void write_qt_clipboard_item(Web::Clipboard::SystemClipboardItem const& item);
 

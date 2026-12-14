@@ -9,7 +9,9 @@
 #include <LibCore/Environment.h>
 #include <LibCore/System.h>
 #include <LibFileSystem/FileSystem.h>
+#include <LibGfx/Palette.h>
 #include <LibGfx/SystemTheme.h>
+#include <LibWebCommon/CSS/SystemColor.h>
 #include <LibWebCommon/WebView/Utilities.h>
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/ViewImplementation.h>
@@ -19,6 +21,7 @@
 #include <QGuiApplication>
 #include <QImage>
 #include <QMimeData>
+#include <QPalette>
 #include <QSet>
 
 #include <unistd.h>
@@ -90,22 +93,93 @@ ErrorOr<ByteString> RavelWebApplication::resolve_ladybird_libexec_dir()
         "Set LADYBIRD_LIBEXEC_DIR or run inside 'nix develop'.");
 }
 
+QColor RavelWebApplication::resolve_selection_accent(QColor const& preferredAccent)
+{
+    auto isUsableHighlight = [](QColor const& c) -> bool {
+        if (!c.isValid() || c.alpha() == 0)
+            return false;
+        // Reject near-black, near-white, or washed-out gray accents that disappear on dark/light pages.
+        float const l = c.lightnessF();
+        float const s = c.saturationF();
+        return l >= 0.22f && l <= 0.90f && s >= 0.12f;
+    };
+
+    if (isUsableHighlight(preferredAccent)) {
+        QColor opaque = preferredAccent;
+        opaque.setAlpha(255);
+        return opaque;
+    }
+
+    if (QGuiApplication::instance()) {
+        QColor const qtHighlight = QGuiApplication::palette().color(QPalette::Active, QPalette::Highlight);
+        if (isUsableHighlight(qtHighlight)) {
+            QColor opaque = qtHighlight;
+            opaque.setAlpha(255);
+            return opaque;
+        }
+    }
+
+    // Crisp fallback blue matching Ladybird Qt / KDE highlight when accent is unset or low-contrast.
+    return QColor(0x3d, 0xae, 0xe9);
+}
+
 ErrorOr<Core::AnonymousBuffer> RavelWebApplication::load_default_system_theme()
 {
     auto const theme_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Default.ini"sv);
     return Gfx::load_system_theme(theme_path.string());
 }
 
-ErrorOr<Core::AnonymousBuffer> RavelWebApplication::load_system_theme(bool dark)
+ErrorOr<Core::AnonymousBuffer> RavelWebApplication::load_system_theme(bool dark, QColor const& accentColor)
 {
+    Core::AnonymousBuffer theme;
+    bool loadedDark = false;
     if (dark) {
         auto const dark_path = LexicalPath::join(WebView::s_ladybird_resource_root, "themes"sv, "Dark.ini"sv);
         if (FileSystem::exists(dark_path.string())) {
-            if (auto loaded = Gfx::load_system_theme(dark_path.string()); !loaded.is_error())
-                return loaded;
+            if (auto loaded = Gfx::load_system_theme(dark_path.string()); !loaded.is_error()) {
+                theme = loaded.release_value();
+                loadedDark = true;
+            }
         }
     }
-    return load_default_system_theme();
+    if (!loadedDark)
+        theme = TRY(load_default_system_theme());
+
+    // Mirror upstream Ladybird UI/Qt/WebContentView.cpp::make_system_theme_from_qt_palette:
+    // Raw Dark.ini ships DarkSelection=#14141a (invisible on dark sites like Reddit #0e1113)
+    // and Default.ini ships opaque brown LightSelection=#84351a. Populate high-contrast
+    // Selection / LightSelection / DarkSelection / InactiveSelection from the active accent.
+    auto palette_impl = Gfx::PaletteImpl::create_with_anonymous_buffer(theme);
+    Gfx::Palette palette(move(palette_impl));
+
+    auto selection_color = [](QColor const& highlight, Web::CSS::PreferredColorScheme color_scheme) -> Gfx::Color {
+        auto color = Gfx::Color::from_bgra(highlight.rgba());
+        if (color.alpha() < 255)
+            return color;
+        if (color_scheme == Web::CSS::PreferredColorScheme::Dark) {
+            auto canvas = Web::CSS::SystemColor::canvas(color_scheme);
+            auto selection = canvas.blend(Web::CSS::SystemColor::transform_selection_background_color(color, color_scheme));
+            if (Web::CSS::SystemColor::canvas_text(color_scheme).contrast_ratio(selection) >= 4.5)
+                return color;
+            return color.with_alpha(115); // 45%
+        }
+        if (highlight.lightnessF() < 0.75f)
+            return color.with_alpha(77); // 30%
+        return color;
+    };
+
+    QColor const activeHighlight = resolve_selection_accent(accentColor);
+    auto const scheme = dark ? Web::CSS::PreferredColorScheme::Dark : Web::CSS::PreferredColorScheme::Light;
+    palette.set_color(Gfx::ColorRole::Accent, Gfx::Color::from_bgra(activeHighlight.rgba()));
+    palette.set_color(Gfx::ColorRole::Selection, selection_color(activeHighlight, scheme));
+    palette.set_color(Gfx::ColorRole::LightSelection, selection_color(activeHighlight, Web::CSS::PreferredColorScheme::Light));
+    palette.set_color(Gfx::ColorRole::DarkSelection, selection_color(activeHighlight, Web::CSS::PreferredColorScheme::Dark));
+    palette.set_color(
+        Gfx::ColorRole::InactiveSelection,
+        dark ? Gfx::Color(0x60, 0x60, 0x60) : Gfx::Color(0xd4, 0xd4, 0xd4));
+    palette.set_flag(Gfx::FlagRole::IsDark, dark);
+
+    return theme;
 }
 
 RavelWebApplication::RavelWebApplication(
