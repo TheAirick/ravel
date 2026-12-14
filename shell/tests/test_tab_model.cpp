@@ -2949,7 +2949,7 @@ void test_media_controller_mpris_and_pip_geometry()
             "RAV-30: user-muted tab must not trigger Auto-PiP on tab switch");
         tabMgr.setTabMuted(tabVideo, false);
 
-        // Negative 7: probe returning rejectedVideoOnly suppresses both Auto-PiP and Mini Media Player
+        // Negative 7a: non-audible tab with rejected ad/muted video stays suppressed from Mini Media Player, MPRIS, and Auto-PiP
         {
             media.clearMediaStateForTesting();
             struct ProbeReq {
@@ -2962,6 +2962,32 @@ void test_media_controller_mpris_and_pip_geometry()
                 reqs.append(ProbeReq { tabId, seq, std::move(cb) });
             });
 
+            Ravel::MprisService mpris;
+            cfg.setMediaMpris(false);
+            mpris.setConfigForTesting(&cfg);
+            mpris.setMediaController(&media);
+
+            tabMgr.activateTab(tabDiscord);
+            media.probeTabNow(tabDiscord);
+            while (!reqs.isEmpty()) {
+                auto p = reqs.takeFirst();
+                QJsonObject obj;
+                obj.insert(QStringLiteral("__ravelMediaProbe"), static_cast<double>(p.seq));
+                obj.insert(QStringLiteral("found"), false);
+                obj.insert(QStringLiteral("rejectedVideoOnly"), true);
+                p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
+            }
+            bool const silentAdSuppressed = !media.hasMedia()
+                && !media.visibleInTray()
+                && mpris.playbackStatus() == QStringLiteral("Stopped");
+            tabMgr.activateTab(tabOther);
+            check(silentAdSuppressed && !media.pipActive() && !media.hasMedia(),
+                "RAV-30: silent/muted rejected video probe stays suppressed from Mini Media Player, MPRIS, and Auto-PiP");
+
+            // Negative 7b (Regression 2): engine-audible tab whose only playing element is a hidden/tiny/short
+            // <video> STILL shows in Mini Media Player & MPRIS while refusing Auto-PiP on tab switch!
+            media.clearMediaStateForTesting();
+            reqs.clear();
             tabMgr.activateTab(tabDiscord);
             media.simulateAudioPlayStateForTesting(tabDiscord, true);
             while (!reqs.isEmpty()) {
@@ -2972,7 +2998,10 @@ void test_media_controller_mpris_and_pip_geometry()
                 obj.insert(QStringLiteral("rejectedVideoOnly"), true);
                 p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
             }
-            bool const adSuppressedFromMiniPlayer = !media.hasMedia() && !media.visibleInTray();
+            bool const audibleKeptInMiniAndMpris = media.hasMedia()
+                && media.visibleInTray()
+                && !media.hasVideo()
+                && mpris.playbackStatus() == QStringLiteral("Playing");
             tabMgr.activateTab(tabOther);
             while (!reqs.isEmpty()) {
                 auto p = reqs.takeFirst();
@@ -2982,8 +3011,12 @@ void test_media_controller_mpris_and_pip_geometry()
                 obj.insert(QStringLiteral("rejectedVideoOnly"), true);
                 p.cb(QString::fromUtf8(QJsonDocument(obj).toJson(QJsonDocument::Compact)));
             }
-            check(adSuppressedFromMiniPlayer && !media.pipActive() && !media.hasMedia(),
-                "RAV-30: rejected ad/tiny/muted video probe suppresses both Mini Media Player and Auto-PiP");
+            check(audibleKeptInMiniAndMpris
+                    && media.hasMedia()
+                    && media.visibleInTray()
+                    && !media.pipActive()
+                    && !media.hasPendingAutoPipForTesting(),
+                "RAV-30: engine-audible tab with hidden/tiny/short <video> stays in Mini Media Player & MPRIS while refusing Auto-PiP");
 
             // Negative 8: probe returning autoPipEligible=false (e.g. disablePictureInPicture) keeps
             // Mini Media Player active while refusing Auto-PiP on deferred tab switch

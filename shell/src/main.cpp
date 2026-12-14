@@ -2451,7 +2451,7 @@ int main(int argc, char* argv[])
                         "  v.style.top = '0px';"
                         "  v.style.width = opts.w + 'px';"
                         "  v.style.height = opts.h + 'px';"
-                        "  v.style.display = 'block';"
+                        "  v.style.display = opts.hidden ? 'none' : 'block';"
                         "  if (opts.disablePipAttr) v.setAttribute('disablepictureinpicture', '');"
                         "  const def = (k, val) => Object.defineProperty(v, k, { get: () => val, configurable: true });"
                         "  def('paused', Boolean(opts.paused));"
@@ -2485,28 +2485,39 @@ int main(int argc, char* argv[])
                     struct NegativeCase {
                         char const* name;
                         QString jsSetup;
-                        bool expectNoMiniPlayer;
+                        bool engineAudible;
+                        bool expectMiniPlayer;
                     };
                     QVector<NegativeCase> const negativeCases = {
                         {
                             "muted-video",
                             QStringLiteral("window.__ravMountTestSlot([window.__ravMockVideo('ad_muted', {w:640,h:360,muted:true,volume:1.0,duration:45})]);"),
+                            false,
+                            false,
+                        },
+                        {
+                            "hidden-0x0-audible-video",
+                            QStringLiteral("window.__ravMountTestSlot([window.__ravMockVideo('podcast_hidden_vid', {w:0,h:0,vw:0,vh:0,hidden:true,muted:false,volume:1.0,duration:180})]);"),
+                            true,
                             true,
                         },
                         {
                             "small-200x120-unmuted-ad",
                             QStringLiteral("window.__ravMountTestSlot([window.__ravMockVideo('ad_small', {w:200,h:120,muted:false,volume:1.0,duration:45})]);"),
                             true,
+                            true,
                         },
                         {
                             "short-loop-8s-ad",
                             QStringLiteral("window.__ravMountTestSlot([window.__ravMockVideo('ad_loop', {w:640,h:360,muted:false,volume:1.0,loop:true,duration:8})]);"),
                             true,
+                            true,
                         },
                         {
                             "disable-pip-video",
                             QStringLiteral("window.__ravMountTestSlot([window.__ravMockVideo('vid_nopip', {w:640,h:360,muted:false,volume:1.0,duration:120,disablePip:true,disablePipAttr:true})]);"),
-                            false,
+                            true,
+                            true,
                         },
                     };
 
@@ -2517,7 +2528,10 @@ int main(int argc, char* argv[])
                             failMediaVerify(QStringLiteral("negative case DOM setup failed: %1").arg(QLatin1String(tc.name)));
                             return;
                         }
-                        mediaCtrl->simulateAudioPlayStateForTesting(videoTabId, true);
+                        if (tc.engineAudible)
+                            mediaCtrl->simulateAudioPlayStateForTesting(videoTabId, true);
+                        else
+                            mediaCtrl->probeTabNow(videoTabId);
                         if (!waitForProbesToSettle()) {
                             failMediaVerify(QStringLiteral("negative case probe timed out: %1").arg(QLatin1String(tc.name)));
                             return;
@@ -2526,8 +2540,14 @@ int main(int argc, char* argv[])
                             failMediaVerify(QStringLiteral("negative case unexpectedly marked autoPipEligible: %1").arg(QLatin1String(tc.name)));
                             return;
                         }
-                        if (tc.expectNoMiniPlayer && mediaCtrl->hasMedia()) {
+                        if (!tc.expectMiniPlayer && mediaCtrl->hasMedia()) {
                             failMediaVerify(QStringLiteral("negative case unexpectedly hijacked Mini Media Player: %1").arg(QLatin1String(tc.name)));
+                            return;
+                        }
+                        if (tc.expectMiniPlayer
+                            && (!mediaCtrl->hasMedia() || !mediaCtrl->visibleInTray()
+                                || mprisSvc->playbackStatus() != QStringLiteral("Playing"))) {
+                            failMediaVerify(QStringLiteral("engine-audible negative case disappeared from Mini Media Player / MPRIS: %1").arg(QLatin1String(tc.name)));
                             return;
                         }
                         tabMgr->activateTab(secondTabId);
@@ -2538,6 +2558,112 @@ int main(int argc, char* argv[])
                         }
                         if (mediaCtrl->pipActive() || pipWin->isVisible() || webView->pipHosted()) {
                             failMediaVerify(QStringLiteral("negative case triggered Auto-PiP on tab switch: %1").arg(QLatin1String(tc.name)));
+                            return;
+                        }
+                    }
+
+                    // Regression 1 (RAV-30): Manual PiP on a 12s audible 640x360 clip — AND when resized
+                    // down to PipWindow's 280x158 minimum — MUST stay open across multiple real 500ms poll cycles!
+                    {
+                        tabMgr->activateTab(videoTabId);
+                        mediaCtrl->clearMediaStateForTesting();
+                        QString const shortClipSetup = QStringLiteral(
+                            "window.__ravMountTestSlot([window.__ravMockVideo('short_12s', {w:640,h:360,muted:false,volume:1.0,duration:12,currentTime:3})]);");
+                        if (!runDomJsSync(shortClipSetup)) {
+                            failMediaVerify(QStringLiteral("manual PiP 12s clip DOM setup failed"));
+                            return;
+                        }
+                        // Confirm Auto-PiP rejects 12s clip, then user explicitly invokes manual togglePip()
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle() || mediaCtrl->autoPipEligibleForTesting(videoTabId)) {
+                            failMediaVerify(QStringLiteral("12s clip unexpectedly marked autoPipEligible"));
+                            return;
+                        }
+                        mediaCtrl->togglePip();
+                        QElapsedTimer openWait;
+                        openWait.start();
+                        while ((!mediaCtrl->pipActive() || !pipWin->isVisible() || !webView->pipHosted()) && openWait.elapsed() < 2000) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
+                        if (!mediaCtrl->pipActive() || mediaCtrl->pipTabId() != videoTabId || !pipWin->isVisible() || !webView->pipHosted()) {
+                            failMediaVerify(QStringLiteral("manual togglePip() did not open PiP for 12s clip"));
+                            return;
+                        }
+                        // Let >=2 real 500ms poll timer cycles run + explicit probes (with isAudible=false worst case)
+                        QElapsedTimer pollHold;
+                        pollHold.start();
+                        while (pollHold.elapsed() < 1150) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle()
+                            || !mediaCtrl->pipActive() || mediaCtrl->pipTabId() != videoTabId
+                            || !pipWin->isVisible() || !webView->pipHosted() || !mediaCtrl->hasVideo()) {
+                            failMediaVerify(QStringLiteral("manual PiP on 12s clip closed or lost video state during 500ms polls"));
+                            return;
+                        }
+                        // Resize PipWindow to its 280x158 minimum (<320x180 Auto-PiP threshold) and verify polls keep PiP open!
+                        pipWin->setWidth(280);
+                        pipWin->setHeight(158);
+                        QCoreApplication::processEvents();
+                        pollHold.restart();
+                        while (pollHold.elapsed() < 650) {
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle()
+                            || !mediaCtrl->pipActive() || mediaCtrl->pipTabId() != videoTabId
+                            || !pipWin->isVisible() || !webView->pipHosted() || !mediaCtrl->hasVideo()) {
+                            failMediaVerify(QStringLiteral("resized 280x158 PipWindow closed or lost video state during 500ms polls"));
+                            return;
+                        }
+                        mediaCtrl->exitPip(false);
+                        QMetaObject::invokeMethod(pipWin, "finishExitTransitionImmediately");
+                        if (!waitForPipClose()) {
+                            failMediaVerify(QStringLiteral("manual PiP 12s clip did not close cleanly"));
+                            return;
+                        }
+                        if (auto* pipGeomReset = rootObj->findChild<Ravel::PipGeometryStore*>(QStringLiteral("pipGeometryStore")))
+                            pipGeomReset->resetToDefaults();
+                    }
+
+                    // Nit 3 (RAV-30): hadAudibleVideo resets when playback stops so a later muted 640x360 ad
+                    // video cannot inherit stale hadAudibleVideo and sneak into Mini Media Player.
+                    {
+                        tabMgr->activateTab(videoTabId);
+                        mediaCtrl->clearMediaStateForTesting();
+                        if (!runDomJsSync(QStringLiteral(
+                                "window.__ravMountTestSlot([window.__ravMockVideo('real_then_stop', {w:640,h:360,muted:false,volume:1.0,duration:120})]);"))) {
+                            failMediaVerify(QStringLiteral("hadAudibleVideo reset test setup failed"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle() || !mediaCtrl->hasMedia() || !mediaCtrl->hasVideo()) {
+                            failMediaVerify(QStringLiteral("hadAudibleVideo reset test failed to detect initial audible video"));
+                            return;
+                        }
+                        if (!runDomJsSync(QStringLiteral(
+                                "window.__ravMountTestSlot([window.__ravMockVideo('real_then_stop', {w:640,h:360,paused:true,ended:true,muted:false,volume:1.0,duration:120})]);"))) {
+                            failMediaVerify(QStringLiteral("hadAudibleVideo reset test stop setup failed"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle()) {
+                            failMediaVerify(QStringLiteral("hadAudibleVideo reset test stop probe timed out"));
+                            return;
+                        }
+                        if (!runDomJsSync(QStringLiteral(
+                                "window.__ravMountTestSlot([window.__ravMockVideo('later_muted_ad', {w:640,h:360,muted:true,volume:1.0,duration:45})]);"))) {
+                            failMediaVerify(QStringLiteral("hadAudibleVideo reset test muted ad setup failed"));
+                            return;
+                        }
+                        mediaCtrl->probeTabNow(videoTabId);
+                        if (!waitForProbesToSettle() || mediaCtrl->hasMedia() || mediaCtrl->hasVideo()
+                            || mediaCtrl->autoPipEligibleForTesting(videoTabId)) {
+                            failMediaVerify(QStringLiteral("stale hadAudibleVideo allowed later muted 640x360 ad into Mini Media Player"));
                             return;
                         }
                     }

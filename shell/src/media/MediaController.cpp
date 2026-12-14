@@ -97,7 +97,12 @@ const __ravelIsAutoPipEligibleVideo = (v) => {
 )RAVEL_JS");
 }
 
-QString build_media_probe_script(quint64 seq, bool allowMutedVideo, bool allowMutedAudio, bool manualPipProbe)
+QString build_media_probe_script(
+    quint64 seq,
+    bool allowMutedVideo,
+    bool allowMutedAudio,
+    bool manualPipProbe,
+    bool activePipTab)
 {
     return QStringLiteral(R"RAVEL_JS(
 (() => {
@@ -106,6 +111,7 @@ QString build_media_probe_script(quint64 seq, bool allowMutedVideo, bool allowMu
         const allowMutedVideo = %3;
         const allowMutedAudio = %4;
         const manualPipProbe = %5;
+        const activePipTab = %6;
 
         const elems = __ravelCollectMedia('video, audio', 64);
 
@@ -123,9 +129,22 @@ QString build_media_probe_script(quint64 seq, bool allowMutedVideo, bool allowMu
             }
         }
 
-        // Phase B: If no Auto-PiP-eligible video is playing, pick primary substantive media for
-        // the Mini Media Player / MPRIS (or manual PiP when explicitly requested).
-        let best = bestAutoPipVideo;
+        // Active PiP preservation (RAV-30): When this tab is actively hosted in PiP, preserve
+        // the PiP-tagged <video> element across 500ms polls even if it is a manually-PiP'd
+        // short/looping clip, muted, paused, or resized down to PipWindow's 280x158 minimum.
+        let activePipEl = null;
+        if (activePipTab) {
+            for (const el of elems) {
+                if (el.tagName === 'VIDEO' && el.getAttribute && el.getAttribute('data-ravel-pip-video') === '1') {
+                    activePipEl = el;
+                    break;
+                }
+            }
+        }
+
+        // Phase B: If no active-PiP or Auto-PiP-eligible video is selected, pick primary
+        // substantive media for the Mini Media Player / MPRIS (or manual PiP when requested).
+        let best = activePipEl || bestAutoPipVideo;
         let sawRejectedPlayingVideo = false;
         if (!best) {
             let bestScore = -1;
@@ -141,7 +160,7 @@ QString build_media_probe_script(quint64 seq, bool allowMutedVideo, bool allowMu
                     const vis = __ravelVisibleRect(el);
                     const shortOrLoop = __ravelIsShortOrLooping(el);
                     const natOk = __ravelNaturalVideoSizeOk(el);
-                    if (manualPipProbe) {
+                    if (manualPipProbe || activePipTab) {
                         if (!vis.ok || !(vis.width >= 160 && vis.height >= 90)) {
                             if (playing) sawRejectedPlayingVideo = true;
                             continue;
@@ -264,8 +283,11 @@ QString build_media_probe_script(quint64 seq, bool allowMutedVideo, bool allowMu
         const pos = (Number.isFinite(best.currentTime) && best.currentTime > 0) ? Number(best.currentTime) : 0;
         const vol = Number.isFinite(best.volume) ? Math.max(0, Math.min(1, Number(best.volume))) : 1;
         const canSeek = !isLive && durationSec > 0 && (!best.seekable || best.seekable.length > 0);
-        const hasVideo = Boolean(isVideo && vis.ok
-            && (manualPipProbe ? (vis.width >= 160 && vis.height >= 90) : (vis.width >= 320 && vis.height >= 180 && __ravelNaturalVideoSizeOk(best))));
+        const hasVideo = Boolean(isVideo && (
+            (activePipTab && (best === activePipEl || (vis.ok && vis.width >= 160 && vis.height >= 90)))
+            || (manualPipProbe && vis.ok && vis.width >= 160 && vis.height >= 90)
+            || (vis.ok && vis.width >= 320 && vis.height >= 180 && __ravelNaturalVideoSizeOk(best))
+        ));
         const autoPipEligible = Boolean(bestAutoPipVideo && best === bestAutoPipVideo);
 
         return JSON.stringify({
@@ -297,7 +319,8 @@ QString build_media_probe_script(quint64 seq, bool allowMutedVideo, bool allowMu
         .arg(build_media_filter_helpers_js())
         .arg(allowMutedVideo ? QStringLiteral("true") : QStringLiteral("false"))
         .arg(allowMutedAudio ? QStringLiteral("true") : QStringLiteral("false"))
-        .arg(manualPipProbe ? QStringLiteral("true") : QStringLiteral("false"));
+        .arg(manualPipProbe ? QStringLiteral("true") : QStringLiteral("false"))
+        .arg(activePipTab ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
 QString build_media_select_helper_js()
@@ -1106,10 +1129,16 @@ void MediaController::probeTab(int tabId, bool openPipIfVideoFound, bool urgent)
         return;
     }
 
-    bool const allowMutedVideo = (m_pipActive && m_pipTabId == tabId) || st.hadAudibleVideo;
+    bool const activePipTab = (m_pipActive && m_pipTabId == tabId);
+    bool const allowMutedVideo = activePipTab || st.hadAudibleVideo;
     bool const allowMutedAudio = st.hadAudibleAudio || (tab->isMuted && st.hasMediaElement);
     tab->webView->evaluateJavaScript(
-        build_media_probe_script(seq, allowMutedVideo, allowMutedAudio, /*manualPipProbe=*/openPipIfVideoFound),
+        build_media_probe_script(
+            seq,
+            allowMutedVideo,
+            allowMutedAudio,
+            /*manualPipProbe=*/openPipIfVideoFound,
+            activePipTab),
         std::move(onResult));
 }
 
@@ -1165,14 +1194,19 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         bool const rejectedVideoOnly = obj.value(QStringLiteral("rejectedVideoOnly")).toBool(false);
         it->hasVideo = false;
         it->autoPipEligible = false;
+        it->hadAudibleVideo = false;
         if (!it->isAudible) {
             if (m_pipActive && m_pipTabId == tabId)
                 exitPip(false);
-            m_tabStates.erase(it);
-        } else {
-            it->hasMediaElement = false;
             if (rejectedVideoOnly)
                 it->suppressedAdOnly = true;
+            m_tabStates.erase(it);
+        } else {
+            // Engine-audible tabs (including web audio/podcast players backed by hidden/0x0,
+            // tiny, or short <video> elements) stay visible in Mini Media Player & MPRIS while
+            // still refusing Auto-PiP (hasVideo=false, autoPipEligible=false).
+            it->hasMediaElement = false;
+            it->suppressedAdOnly = false;
         }
         recomputePrimaryMedia();
         updatePollTimer();
@@ -1204,11 +1238,17 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
         tab ? tab->url : QString());
 
     bool const elementAudible = !jsMuted && it->volume > 0.01;
-    if (elementAudible) {
-        if (it->hasVideo)
+    if (it->hasVideo) {
+        if (elementAudible && it->isPlaying)
             it->hadAudibleVideo = true;
-        else
+        else if (!it->isPlaying && !tabMuted)
+            it->hadAudibleVideo = false;
+    } else {
+        it->hadAudibleVideo = false;
+        if (elementAudible && it->isPlaying)
             it->hadAudibleAudio = true;
+        else if (!it->isPlaying && !tabMuted)
+            it->hadAudibleAudio = false;
     }
 
     bool const hasExplicitAutoPipFlag = obj.contains(QStringLiteral("autoPipEligible"));
@@ -1431,7 +1471,7 @@ void MediaController::recomputePrimaryMedia()
             continue;
         if (!st.hasMediaElement && !st.isAudible && !st.injectedForTesting)
             continue;
-        if (st.suppressedAdOnly && !st.hasMediaElement && !st.injectedForTesting)
+        if (st.suppressedAdOnly && !st.isAudible && !st.hasMediaElement && !st.injectedForTesting)
             continue;
 
         bool const playing = st.isPlaying || st.isAudible;
@@ -1586,6 +1626,7 @@ void MediaController::togglePlayPauseOnTab(int tabId)
     st.isPlaying = nextPlaying;
     if (!nextPlaying) {
         st.isAudible = false;
+        st.hadAudibleVideo = false;
     } else {
         st.lastActiveStamp = ++m_monotonicStamp;
         m_dismissed = false;
@@ -1623,6 +1664,7 @@ void MediaController::pauseOnTab(int tabId)
     auto& st = m_tabStates[tabId];
     st.isPlaying = false;
     st.isAudible = false;
+    st.hadAudibleVideo = false;
     executeMediaCommandOnTab(
         tabId,
         QStringLiteral("const el = __ravelPickMedia(); if (el) el.pause();"));
@@ -1719,6 +1761,7 @@ void MediaController::stop()
     auto& st = m_tabStates[tid];
     st.isPlaying = false;
     st.isAudible = false;
+    st.hadAudibleVideo = false;
     st.positionSec = 0.0;
     executeMediaCommandOnTab(
         tid,
