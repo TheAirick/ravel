@@ -46,6 +46,7 @@ FocusScope {
     readonly property real contentY: articleList.contentY
     readonly property Item listViewItem: articleList
     readonly property color surfaceBgColor: bgRect.color
+    readonly property bool settledOpaque: !overlay._exiting && overlay.opacity >= 0.999
 
     property string hoveredLinkUrl: ""
     property bool _toolbarVisible: true
