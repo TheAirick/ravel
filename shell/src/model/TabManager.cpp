@@ -1564,7 +1564,22 @@ int TabManager::reopenLastClosedTab()
     if (m_closedTabs.isEmpty())
         return -1;
 
-    ClosedTabRecord const rec = m_closedTabs.takeLast();
+    // Scope Ctrl+Shift+T strictly to the active Space (plus global Essentials and tabs
+    // orphaned by a deleted Space) so reopening in Space A never yanks the user into Space B (RAV-35).
+    int matchIdx = -1;
+    for (int i = static_cast<int>(m_closedTabs.size()) - 1; i >= 0; --i) {
+        ClosedTabRecord const& candidate = m_closedTabs.at(i);
+        if (candidate.isEssential
+            || candidate.workspaceId == m_currentWorkspaceId
+            || workspaceById(candidate.workspaceId) == nullptr) {
+            matchIdx = i;
+            break;
+        }
+    }
+    if (matchIdx < 0)
+        return -1;
+
+    ClosedTabRecord const rec = m_closedTabs.takeAt(matchIdx);
     emit closedTabsChanged();
 
     QString targetWorkspace = workspaceById(rec.workspaceId) ? rec.workspaceId : m_currentWorkspaceId;
@@ -1576,9 +1591,6 @@ int TabManager::reopenLastClosedTab()
         if (auto const* grp = groupById(rec.groupId); grp && grp->workspaceId == targetWorkspace)
             targetGroup = rec.groupId;
     }
-
-    if (!rec.isEssential && targetWorkspace != m_currentWorkspaceId)
-        switchWorkspace(targetWorkspace);
 
     CreateTabOptions opts;
     opts.url = rec.url;
@@ -5260,8 +5272,10 @@ void TabManager::focusActiveWebView()
         emit internalPageFocusRequested(m_activeTabId);
         return;
     }
-    if (auto* view = activeWebView())
-        view->forceActiveFocus();
+    if (auto* view = activeWebView()) {
+        view->forceActiveFocus(Qt::OtherFocusReason);
+        view->syncSystemFocus();
+    }
 }
 
 CredentialManager::FillOutcome TabManager::fillAutofillCredential(

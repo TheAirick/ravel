@@ -233,6 +233,7 @@ public:
     Q_INVOKABLE void runJavaScript(QString const& script);
     void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
     void applyColorScheme(bool dark);
+    void syncSystemFocus();
 
     void shutdown();
 

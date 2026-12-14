@@ -649,6 +649,7 @@ Item {
             id: urlPill
             objectName: "urlPill"
             Layout.fillWidth: true
+            activeTabId: sidebar.tabManager ? sidebar.tabManager.activeTabId : -1
             url: sidebar.tabManager ? sidebar.tabManager.activeUrl : ""
             isLoading: sidebar.tabManager ? sidebar.tabManager.activeIsLoading : false
             loadProgress: sidebar.tabManager ? sidebar.tabManager.activeLoadProgress : 0.0

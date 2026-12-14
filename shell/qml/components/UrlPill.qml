@@ -6,6 +6,7 @@ Rectangle {
     id: pill
 
     property string url: ""
+    property int activeTabId: -1
     property bool isLoading: false
     property real loadProgress: 0.0
     property bool isSecure: !url.toLowerCase().startsWith("http://")
@@ -67,7 +68,7 @@ Rectangle {
 
     function focusAndSelect() {
         urlInput.text = pill.editableUrl
-        urlInput.forceActiveFocus()
+        urlInput.forceActiveFocus(Qt.ShortcutFocusReason)
         urlInput.selectAll()
     }
 
@@ -268,11 +269,32 @@ Rectangle {
             var target = text.trim()
             if (target.length > 0)
                 pill.navigate(target)
+            urlInput.focus = false
             pill.cancelEdit()
+            Qt.callLater(function() {
+                if (!pill || !urlInput)
+                    return
+                if (!urlInput.activeFocus) {
+                    var win = pill.Window ? pill.Window.window : null
+                    var focused = win ? win.activeFocusItem : null
+                    if (!focused || !focused.visible || !focused.enabled)
+                        pill.cancelEdit()
+                }
+            })
         }
 
         Keys.onEscapePressed: {
             text = pill.editableUrl
+            urlInput.focus = false
+            pill.cancelEdit()
+        }
+    }
+
+    onActiveTabIdChanged: {
+        var wasEditing = urlInput.activeFocus
+        urlInput.text = pill.editableUrl
+        if (wasEditing) {
+            urlInput.focus = false
             pill.cancelEdit()
         }
     }

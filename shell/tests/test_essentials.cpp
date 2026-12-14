@@ -508,8 +508,17 @@ void test_reopen_closed_tab()
             && tm.closedTabCount() == 1,
         "TabManager: reopenLastClosedTab restores most recently closed tab and activates it");
 
-    // Switch back to default workspace and reopen t1 -> restores into Work Space + Docs pinned folder!
+    // Switch back to default workspace -> reopenLastClosedTab MUST NOT cross Spaces into Work Space!
+    // Work Space's closed tab stays preserved until the user switches back to Work Space (RAV-35 #bug-01a272dc-784b).
     tm.switchWorkspace(QStringLiteral("default"));
+    int const crossSpaceAttempt = tm.reopenLastClosedTab();
+    check(crossSpaceAttempt < 0
+            && tm.activeWorkspaceId() == QStringLiteral("default")
+            && tm.closedTabCount() == 1,
+        "TabManager: reopenLastClosedTab stays strictly scoped to active Space and never yanks into another Space");
+
+    // Switching back to Work Space reopens t1 with its pinned state and folder intact!
+    tm.switchWorkspace(wsWork);
     int const reopened1 = tm.reopenLastClosedTab();
     auto const* restoredTab1 = tm.tabById(reopened1);
     check(restoredTab1 != nullptr
@@ -518,7 +527,7 @@ void test_reopen_closed_tab()
             && restoredTab1->groupId == folderId
             && restoredTab1->isPinned
             && tm.activeWorkspaceId() == wsWork,
-        "TabManager: reopenLastClosedTab restores Space, pinned state, and folder cleanly");
+        "TabManager: reopenLastClosedTab restores pinned state and folder cleanly inside its own Space");
 
     // Deleted Space fallback: close a tab in a temporary Space, delete that Space, reopen -> lands in active Space!
     QString const wsTemp = tm.createWorkspace(QStringLiteral("Temp"), QStringLiteral("T"));

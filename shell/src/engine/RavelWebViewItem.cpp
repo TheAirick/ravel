@@ -1054,9 +1054,8 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
         dispatchNextJsEvaluation();
     });
 
-    QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool focused) {
-        if (m_pageView)
-            m_pageView->set_has_system_focus(focused);
+    QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool) {
+        syncSystemFocus();
     });
 
     QObject::connect(this, &QQuickItem::visibleChanged, this, [this]() {
@@ -1083,8 +1082,10 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             if (WebView::Application::is_initialized())
                 RavelWebApplication::the().set_active_view(m_pageView.ptr());
             m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+            syncSystemFocus();
             syncViewportGeometry();
             presentCurrentFrame(false);
+            update();
         }
     });
 
@@ -1718,6 +1719,7 @@ void RavelWebViewItem::ensurePageView()
     m_resizeCoalescer.setLocked(m_viewportLocked);
     if (isVisible())
         RavelWebApplication::the().set_active_view(m_pageView.ptr());
+    syncSystemFocus();
 
     m_pageView->on_ready_to_paint = [this]() {
         handleFrameReady();
@@ -1790,6 +1792,23 @@ void RavelWebViewItem::ensurePageView()
         updateWebContentPid();
         setLoadProgress(1.0);
         resetHiddenCursor();
+        if (isVisible() || m_pipHosted) {
+            if (m_pageView) {
+                if (WebView::Application::is_initialized())
+                    RavelWebApplication::the().set_active_view(m_pageView.ptr());
+                if (!m_hasFrame) {
+                    m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Visible);
+                    presentCurrentFrame(false);
+                    update();
+                }
+            }
+            if (auto* win = window(); win && win->isActive()) {
+                auto* focused = win->activeFocusItem();
+                if (!focused || !focused->isVisible() || !focused->isEnabled())
+                    forceActiveFocus(Qt::OtherFocusReason);
+            }
+            syncSystemFocus();
+        }
         emit loadFinished(serialized);
     };
 
@@ -1881,6 +1900,19 @@ void RavelWebViewItem::ensurePageView()
         if (!safeThis)
             return;
         safeThis->updateWebContentPid();
+        if (safeThis->m_pageView) {
+            bool const visibleNow = safeThis->isVisible() || safeThis->m_pipHosted;
+            safeThis->m_pageView->set_system_visibility_state(
+                visibleNow ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
+            if (visibleNow && WebView::Application::is_initialized())
+                RavelWebApplication::the().set_active_view(safeThis->m_pageView.ptr());
+            safeThis->syncSystemFocus();
+            if (visibleNow) {
+                safeThis->syncViewportGeometry();
+                safeThis->presentCurrentFrame(false);
+                safeThis->update();
+            }
+        }
     };
 
     m_pageView->on_web_content_crashed = [safeThis](WebView::ViewImplementation::WebContentCrashReason) {
@@ -2062,6 +2094,11 @@ void RavelWebViewItem::loadUrl(QString const& url)
     if (!m_pageView) {
         m_pendingUrl = trimmed;
         m_pendingHtml.clear();
+        m_showingStartPage = false;
+        if (m_url != trimmed) {
+            m_url = trimmed;
+            emit urlChanged();
+        }
         return;
     }
 
@@ -3159,6 +3196,14 @@ void RavelWebViewItem::extractReadabilityPayload(
     });
 }
 
+void RavelWebViewItem::syncSystemFocus()
+{
+    if (!m_pageView)
+        return;
+    bool const winActive = !window() || window()->isActive();
+    m_pageView->set_has_system_focus(hasActiveFocus() && winActive);
+}
+
 void RavelWebViewItem::applyColorScheme(bool dark)
 {
     auto const scheme = dark
@@ -3558,6 +3603,7 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
                 m_hasLastHoverPosition = false;
                 resetHiddenCursor();
             }
+            syncSystemFocus();
         });
         // Check ancestor scene-origin moves (e.g. animated sidebars or split panes) during
         // scene-graph sync even when RavelWebViewItem itself is not dirtied, keeping both

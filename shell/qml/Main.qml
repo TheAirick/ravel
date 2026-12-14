@@ -604,6 +604,30 @@ Window {
         onInternalPageErrorToast: function(message) {
             chromeToast.showMessage(message)
         }
+        onActiveTabChanged: {
+            Qt.callLater(function() {
+                if (!root || !tabManager || root.mainWindowClosing || !root.visible || !root.active)
+                    return
+                var focused = root.activeFocusItem
+                if (!focused || !focused.visible || !focused.enabled)
+                    tabManager.focusActiveWebView()
+            })
+        }
+    }
+
+    // Ensure keyboard focus never stays stranded after navigation/load finishes (RAV-39).
+    Connections {
+        target: tabManager.activeWebView
+        ignoreUnknownSignals: true
+        function onLoadFinished() {
+            Qt.callLater(function() {
+                if (!root || !tabManager || root.mainWindowClosing || !root.visible || !root.active)
+                    return
+                var focused = root.activeFocusItem
+                if (!focused || !focused.visible || !focused.enabled)
+                    tabManager.focusActiveWebView()
+            })
+        }
     }
 
     MediaController {

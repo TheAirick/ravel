@@ -7618,6 +7618,107 @@ void test_hover_overlay_and_qml_policy()
                 check(warnings.size() == warningsBeforeRav35,
                     "RAV-35: FindBar, HistoryPopover, BottomStrip Downloads, and Copy URL toast emit 0 QML warnings");
             }
+
+            // RAV-39 (#bug-01a272dc-780f) & RAV-35 (#bug-01a272dc-784b):
+            // 1) URL-bar Kagi search submit hands focus cleanly to active RavelWebViewItem so Ctrl+L & typing never strand.
+            // 2) Closing split panes (Ctrl+Alt+S -> Ctrl+W) immediately syncs UrlPill back to active tab's host (never stuck on empty placeholder).
+            // 3) Cross-Space Ctrl+Shift+T stays strictly scoped to active Space without yanking Spaces or desyncing UrlPill.
+            if (!engine.rootObjects().isEmpty()) {
+                qsizetype const warningsBeforeQaFocus = warnings.size();
+                auto* rootObj = engine.rootObjects().first();
+                auto* rootWin = qobject_cast<QQuickWindow*>(rootObj);
+                auto* tabMgr = rootObj->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* urlPill = rootObj->findChild<QQuickItem*>(QStringLiteral("urlPill"));
+                auto* urlInput = urlPill ? urlPill->findChild<QQuickItem*>(QStringLiteral("urlInput")) : nullptr;
+                auto* urlIdleText = urlPill ? urlPill->findChild<QQuickItem*>(QStringLiteral("urlPillIdleText")) : nullptr;
+
+                if (rootWin && tabMgr && urlPill && urlInput && urlIdleText) {
+                    auto* cfg = Ravel::RavelConfig::instance();
+                    QString const prevSearch = cfg->searchEngine();
+                    cfg->setSearchEngine(QStringLiteral("kagi"));
+                    rootWin->requestActivate();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    // 1) Ctrl+T -> type "ladybird browser" -> Return -> focus lands on active RavelWebViewItem and Ctrl+L re-focuses URL bar!
+                    QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    int const searchTabId = tabMgr->activeTabId();
+                    bool const urlFocusedOnNewTab = urlPill->property("editing").toBool() && urlInput->hasActiveFocus();
+                    urlInput->setProperty("text", QStringLiteral("ladybird browser"));
+                    QKeyEvent retPress(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+                    QKeyEvent retRelease(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+                    QCoreApplication::sendEvent(rootWin, &retPress);
+                    QCoreApplication::sendEvent(rootWin, &retRelease);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                    auto* activeView = tabMgr->activeWebView();
+                    bool const navigatedKagi = tabMgr->activeUrl().startsWith(QStringLiteral("https://kagi.com/search?q="));
+                    bool const focusLandedOnWebView = activeView != nullptr
+                        && !urlPill->property("editing").toBool()
+                        && rootWin->activeFocusItem() == activeView
+                        && urlIdleText->property("text").toString() == QStringLiteral("kagi.com");
+
+                    // Simulate post-load focus check & Ctrl+L re-focus
+                    QMetaObject::invokeMethod(rootObj, "focusUrlBarAndReveal");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    bool const ctrlLRefocused = urlPill->property("editing").toBool() && urlInput->hasActiveFocus();
+
+                    check(urlFocusedOnNewTab && navigatedKagi && focusLandedOnWebView && ctrlLRefocused,
+                        "RAV-39 (#bug-01a272dc-780f): Ctrl+T -> Kagi search -> Return hands focus cleanly to active RavelWebViewItem and Ctrl+L stays responsive");
+
+                    // 2) Split View close URL bar sync: Wikipedia tab -> Ctrl+Alt+S (focuses empty URL bar) -> Ctrl+W -> UrlPill immediately shows en.wikipedia.org!
+                    int const wikiTab = tabMgr->createTab(QStringLiteral("https://en.wikipedia.org/wiki/Ladybird_(web_browser)"), true);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    int const splitNewPane = tabMgr->createSplitWithNewTab(wikiTab);
+                    QMetaObject::invokeMethod(rootObj, "focusUrlBarAndReveal");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    bool const splitPaneUrlEmptyFocused = urlPill->property("editing").toBool()
+                        && urlInput->property("text").toString().isEmpty();
+                    tabMgr->closeTab(splitNewPane);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    bool const wikiUrlRestoredSync = tabMgr->activeTabId() == wikiTab
+                        && !urlPill->property("editing").toBool()
+                        && urlIdleText->property("text").toString() == QStringLiteral("en.wikipedia.org");
+                    check(splitPaneUrlEmptyFocused && wikiUrlRestoredSync,
+                        "RAV-35 (#bug-01a272dc-784b): closing Split View pane exits stale URL edit and synchronously restores en.wikipedia.org in UrlPill");
+
+                    // 3) Cross-Space Ctrl+Shift+T isolation & URL bar sync
+                    QString const origWs = tabMgr->activeWorkspaceId();
+                    QString const spaceTest = tabMgr->createWorkspace(QStringLiteral("Test"), QString());
+                    QString const spaceAuto = tabMgr->createWorkspace(QStringLiteral("QaAuto"), QString());
+                    tabMgr->switchWorkspace(spaceTest);
+                    int const testWebTab = tabMgr->createTabInWorkspace(spaceTest, QStringLiteral("https://example.org/test"), true);
+                    tabMgr->closeTab(testWebTab);
+                    tabMgr->switchWorkspace(spaceAuto);
+                    int const autoAnchor = tabMgr->createTabInWorkspace(spaceAuto, QStringLiteral("https://news.ycombinator.com/"), true);
+                    QMetaObject::invokeMethod(rootObj, "openNewTabAndFocusUrl");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    int const autoBlank = tabMgr->activeTabId();
+                    tabMgr->closeTab(autoBlank);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    int const crossReopen = tabMgr->reopenLastClosedTab();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    check(crossReopen < 0
+                            && tabMgr->activeWorkspaceId() == spaceAuto
+                            && tabMgr->activeTabId() == autoAnchor
+                            && !urlPill->property("editing").toBool()
+                            && urlIdleText->property("text").toString() == QStringLiteral("news.ycombinator.com"),
+                        "RAV-35 (#bug-01a272dc-784b): Ctrl+Shift+T never switches Spaces across live Spaces and UrlPill stays synced to active host");
+
+                    tabMgr->switchWorkspace(origWs);
+                    tabMgr->deleteWorkspace(spaceAuto);
+                    tabMgr->deleteWorkspace(spaceTest);
+                    tabMgr->closeTab(wikiTab);
+                    tabMgr->closeTab(searchTabId);
+                    tabMgr->clearClosedTabsForTesting();
+                    cfg->setSearchEngine(prevSearch);
+                    QCoreApplication::processEvents();
+                }
+
+                check(warnings.size() == warningsBeforeQaFocus,
+                    "RAV-39 & RAV-35 focus/URL-sync QA regression tests emit 0 QML warnings");
+            }
         }
     }
 
