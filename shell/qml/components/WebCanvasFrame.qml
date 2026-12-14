@@ -29,6 +29,9 @@ Item {
     readonly property var autofillPopupItem: autofillPopup
     readonly property bool findBarOpen: findBar.open
     readonly property Item findBarItem: findBar
+    readonly property bool pasteConfirmBarVisible: Boolean(canvasFrame.tabManager
+        && canvasFrame.tabManager.activeWebView
+        && canvasFrame.tabManager.activeWebView.pasteConfirmationPending)
     property var _activeContextMenuData: null
     property Item _activeContextMenuView: null
     property var _activeAutofillContext: null
@@ -71,6 +74,7 @@ Item {
         var mediaUrl = String(ctx.mediaUrl || "").trim()
         var pageUrl = String(ctx.pageUrl || "").trim()
         var hasSelection = Boolean(ctx.hasSelection)
+        var isEditable = Boolean(ctx.isEditable)
         var imageCanBeCopied = Boolean(ctx.imageCanBeCopied)
         var isVideo = Boolean(ctx.isVideo)
         var mediaPlaying = Boolean(ctx.mediaPlaying)
@@ -103,8 +107,15 @@ Item {
             items.push({ separator: true })
         }
 
-        if (hasSelection) {
-            items.push({ id: "web:copy-selection", label: qsTr("Copy") })
+        if (isEditable) {
+            items.push({ id: "web:cut-selection", label: qsTr("Cut"), shortcut: "Ctrl+X", enabled: hasSelection })
+            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C", enabled: hasSelection })
+            items.push({ id: "web:paste", label: qsTr("Paste"), shortcut: "Ctrl+V" })
+            items.push({ id: "web:paste-plain-text", label: qsTr("Paste as Plain Text"), shortcut: "Ctrl+Shift+V" })
+            items.push({ id: "web:select-all", label: qsTr("Select All"), shortcut: "Ctrl+A" })
+            items.push({ separator: true })
+        } else if (hasSelection) {
+            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C" })
             items.push({ separator: true })
         }
 
@@ -250,12 +261,32 @@ Item {
                 view.toggleContextMediaMute()
             return
         }
+        if (actionId === "web:cut-selection") {
+            if (view && view.cutSelection)
+                view.cutSelection()
+            return
+        }
         if (actionId === "web:copy-selection") {
             if (view && view.copySelection)
                 view.copySelection()
             else if (canvasFrame.tabManager && selectedText.length > 0)
                 canvasFrame.tabManager.copyTextToClipboard(selectedText)
             canvasFrame.webContextToastRequested(qsTr("Copied selection"), true)
+            return
+        }
+        if (actionId === "web:paste") {
+            if (view && view.pasteFromClipboard)
+                view.pasteFromClipboard(false)
+            return
+        }
+        if (actionId === "web:paste-plain-text") {
+            if (view && view.pasteFromClipboard)
+                view.pasteFromClipboard(true)
+            return
+        }
+        if (actionId === "web:select-all") {
+            if (view && view.selectAll)
+                view.selectAll()
             return
         }
         if (actionId === "web:back") {
@@ -562,6 +593,7 @@ Item {
                                         || canvasFrame.webContextMenuOpen
                                         || canvasFrame.autofillPopupOpen
                                         || canvasFrame.findBarOpen
+                                        || canvasFrame.pasteConfirmBarVisible
                                         || canvasFrame.isSplitView))
                                 && tabWebView.usesWaylandSubsurface
 
@@ -910,6 +942,116 @@ Item {
                         canvasFrame.splitResizing = false
                         if (canvasFrame.tabManager && canvasFrame.tabManager.activeSplitGroupId.length > 0)
                             canvasFrame.tabManager.resetSplitPaneRatios(canvasFrame.tabManager.activeSplitGroupId)
+                    }
+                }
+            }
+        }
+
+        // Inline clipboard read confirmation bar (only shown for scripted navigator.clipboard.read*())
+        Rectangle {
+            id: pasteConfirmBar
+            objectName: "pasteConfirmBar"
+            visible: canvasFrame.pasteConfirmBarVisible
+            z: 25
+            anchors.top: parent.top
+            anchors.topMargin: Theme.spaceSm
+            anchors.horizontalCenter: parent.horizontalCenter
+            height: 38
+            width: Math.min(parent.width - 24, pasteConfirmRow.implicitWidth + 24)
+            radius: Theme.radiusControl
+            color: Theme.popover
+            border.width: Theme.borderWidth
+            border.color: Theme.popoverStroke
+
+            Row {
+                id: pasteConfirmRow
+                anchors.centerIn: parent
+                spacing: 10
+
+                WonderIcon {
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: "copy"
+                    opticalSize: 16
+                    color: Theme.iconSecondary
+                }
+
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: qsTr("Allow this page to read your clipboard?")
+                    color: Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall + 1
+                    font.weight: Theme.fontWeightMedium
+                    font.hintingPreference: Font.PreferNoHinting
+                }
+
+                Rectangle {
+                    id: pasteAllowBtn
+                    objectName: "pasteConfirmAllowButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 26
+                    width: pasteAllowLabel.implicitWidth + 18
+                    radius: Theme.radiusButton
+                    color: pasteAllowMouse.containsMouse
+                        ? Theme.withA(Theme.workspaceAccent, 0.28)
+                        : Theme.withA(Theme.workspaceAccent, 0.18)
+                    border.width: Theme.borderWidth
+                    border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+
+                    Text {
+                        id: pasteAllowLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Allow Paste")
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightSemiBold
+                        font.hintingPreference: Font.PreferNoHinting
+                    }
+
+                    MouseArea {
+                        id: pasteAllowMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                                canvasFrame.tabManager.activeWebView.answerPasteConfirmation(true)
+                        }
+                    }
+                }
+
+                Rectangle {
+                    id: pasteDenyBtn
+                    objectName: "pasteConfirmDenyButton"
+                    anchors.verticalCenter: parent.verticalCenter
+                    height: 26
+                    width: pasteDenyLabel.implicitWidth + 16
+                    radius: Theme.radiusButton
+                    color: pasteDenyMouse.containsMouse ? Theme.fillHover : Theme.fillMuted
+                    border.width: Theme.borderWidth
+                    border.color: Theme.stroke
+
+                    Text {
+                        id: pasteDenyLabel
+                        anchors.centerIn: parent
+                        text: qsTr("Deny")
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
+                    }
+
+                    MouseArea {
+                        id: pasteDenyMouse
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            if (canvasFrame.tabManager && canvasFrame.tabManager.activeWebView)
+                                canvasFrame.tabManager.activeWebView.answerPasteConfirmation(false)
+                        }
                     }
                 }
             }

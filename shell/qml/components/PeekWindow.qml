@@ -1009,6 +1009,111 @@ Window {
                 sourceComponent: peekWebViewComponent
             }
 
+            Rectangle {
+                id: peekPasteConfirmBar
+                objectName: "peekPasteConfirmBar"
+                visible: Boolean(peekWin.activeWebView && peekWin.activeWebView.pasteConfirmationPending)
+                z: 25
+                anchors.top: parent.top
+                anchors.topMargin: Theme.spaceSm
+                anchors.horizontalCenter: parent.horizontalCenter
+                height: 36
+                width: Math.min(parent.width - 20, peekPasteRow.implicitWidth + 20)
+                radius: Theme.radiusControl
+                color: Theme.popover
+                border.width: Theme.borderWidth
+                border.color: Theme.popoverStroke
+
+                Row {
+                    id: peekPasteRow
+                    anchors.centerIn: parent
+                    spacing: 8
+
+                    WonderIcon {
+                        anchors.verticalCenter: parent.verticalCenter
+                        name: "copy"
+                        opticalSize: 16
+                        color: Theme.iconSecondary
+                    }
+
+                    Text {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: qsTr("Allow this page to read your clipboard?")
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall + 1
+                        font.weight: Theme.fontWeightMedium
+                        font.hintingPreference: Font.PreferNoHinting
+                    }
+
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 24
+                        width: peekPasteAllowLabel.implicitWidth + 16
+                        radius: Theme.radiusButton
+                        color: peekPasteAllowMouse.containsMouse
+                            ? Theme.withA(Theme.workspaceAccent, 0.28)
+                            : Theme.withA(Theme.workspaceAccent, 0.18)
+                        border.width: Theme.borderWidth
+                        border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+
+                        Text {
+                            id: peekPasteAllowLabel
+                            anchors.centerIn: parent
+                            text: qsTr("Allow Paste")
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightSemiBold
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+
+                        MouseArea {
+                            id: peekPasteAllowMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (peekWin.activeWebView)
+                                    peekWin.activeWebView.answerPasteConfirmation(true)
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: 24
+                        width: peekPasteDenyLabel.implicitWidth + 14
+                        radius: Theme.radiusButton
+                        color: peekPasteDenyMouse.containsMouse ? Theme.fillHover : Theme.fillMuted
+                        border.width: Theme.borderWidth
+                        border.color: Theme.stroke
+
+                        Text {
+                            id: peekPasteDenyLabel
+                            anchors.centerIn: parent
+                            text: qsTr("Deny")
+                            color: Theme.textSecondary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+
+                        MouseArea {
+                            id: peekPasteDenyMouse
+                            anchors.fill: parent
+                            hoverEnabled: true
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: {
+                                if (peekWin.activeWebView)
+                                    peekWin.activeWebView.answerPasteConfirmation(false)
+                            }
+                        }
+                    }
+                }
+            }
+
             Loader {
                 id: settingsLoader
                 objectName: "peekSettingsLoader"
@@ -1326,8 +1431,15 @@ Window {
             items.push({ id: "web:media-toggle-mute", label: Boolean(ctx.mediaMuted) ? qsTr("Unmute") : qsTr("Mute") })
             items.push({ separator: true })
         }
-        if (Boolean(ctx.hasSelection)) {
-            items.push({ id: "web:copy-selection", label: qsTr("Copy") })
+        if (Boolean(ctx.isEditable)) {
+            items.push({ id: "web:cut-selection", label: qsTr("Cut"), shortcut: "Ctrl+X", enabled: Boolean(ctx.hasSelection) })
+            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C", enabled: Boolean(ctx.hasSelection) })
+            items.push({ id: "web:paste", label: qsTr("Paste"), shortcut: "Ctrl+V" })
+            items.push({ id: "web:paste-plain-text", label: qsTr("Paste as Plain Text"), shortcut: "Ctrl+Shift+V" })
+            items.push({ id: "web:select-all", label: qsTr("Select All"), shortcut: "Ctrl+A" })
+            items.push({ separator: true })
+        } else if (Boolean(ctx.hasSelection)) {
+            items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C" })
             items.push({ separator: true })
         }
         items.push({ id: "web:back", label: qsTr("Back"), enabled: Boolean(ctx.canGoBack) })
@@ -1384,8 +1496,16 @@ Window {
             view.toggleContextMediaPlay()
         } else if (actionId === "web:media-toggle-mute" && view && view.toggleContextMediaMute) {
             view.toggleContextMediaMute()
+        } else if (actionId === "web:cut-selection" && view && view.cutSelection) {
+            view.cutSelection()
         } else if (actionId === "web:copy-selection" && view && view.copySelection) {
             view.copySelection()
+        } else if (actionId === "web:paste" && view && view.pasteFromClipboard) {
+            view.pasteFromClipboard(false)
+        } else if (actionId === "web:paste-plain-text" && view && view.pasteFromClipboard) {
+            view.pasteFromClipboard(true)
+        } else if (actionId === "web:select-all" && view && view.selectAll) {
+            view.selectAll()
         } else if (actionId === "web:back" && view && view.goBack) {
             view.goBack()
         } else if (actionId === "web:forward" && view && view.goForward) {

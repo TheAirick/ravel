@@ -86,6 +86,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(int findMatchIndex READ findMatchIndex NOTIFY findInPageChanged)
     Q_PROPERTY(int findMatchCount READ findMatchCount NOTIFY findInPageChanged)
     Q_PROPERTY(QString findQuery READ findQuery NOTIFY findInPageChanged)
+    Q_PROPERTY(bool pasteConfirmationPending READ pasteConfirmationPending NOTIFY pasteConfirmationChanged)
 
 public:
     explicit RavelWebViewItem(QQuickItem* parent = nullptr);
@@ -195,6 +196,11 @@ public:
     Q_INVOKABLE double setZoomLevel(double zoom);
     void applySavedZoomLevel(double zoom);
     Q_INVOKABLE void copySelection();
+    Q_INVOKABLE void cutSelection();
+    Q_INVOKABLE void pasteFromClipboard(bool plainTextOnly = false);
+    Q_INVOKABLE void selectAll();
+    bool pasteConfirmationPending() const { return m_pasteConfirmationPending; }
+    Q_INVOKABLE void answerPasteConfirmation(bool allow);
     Q_INVOKABLE void copyContextMenuImage();
     Q_INVOKABLE bool downloadContextUrl(QString const& rawUrl);
     Q_INVOKABLE void toggleContextMediaPlay();
@@ -291,6 +297,7 @@ signals:
     void framePainted(int width, int height);
     void contextMenuRequested(QVariantMap context);
     void autofillFieldDetected(QVariantMap context);
+    void pasteConfirmationChanged();
 
 protected:
     void componentComplete() override;
@@ -353,6 +360,7 @@ private:
     void updateWebContentPid();
     void resetFindState();
     void setZoomLevelInternal(double zoom, bool notifyUser);
+    void cancelPendingPasteConfirmation(bool answerDeny = false);
 
     struct PendingJsEvaluation {
         quint64 generation { 0 };
@@ -497,6 +505,8 @@ private:
     QString m_findQuery;
     QPointer<QFileDialog> m_activeFileDialog;
     std::optional<QStringList> m_filePickerOverrideForTesting;
+    Function<void(bool)> m_pendingPasteConfirmationCallback;
+    bool m_pasteConfirmationPending { false };
 };
 
 }

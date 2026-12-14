@@ -630,32 +630,21 @@ private:
         m_owner.handleContextMenuRequest(request);
     }
 
+    Web::Clipboard::SystemClipboardItem clipboard_item() const override
+    {
+        return RavelWebApplication::read_qt_clipboard_item();
+    }
+
+    void read_clipboard_item(Function<void(Web::Clipboard::SystemClipboardItem)> callback) const override
+    {
+        if (!callback)
+            return;
+        callback(clipboard_item());
+    }
+
     void insert_clipboard_item(Web::Clipboard::SystemClipboardItem item) override
     {
-        auto* clipboard = QGuiApplication::clipboard();
-        if (!clipboard)
-            return;
-
-        auto* mime = new QMimeData();
-        bool addedAny = false;
-        for (auto const& rep : item.system_clipboard_representations) {
-            if (!rep.data.has<ByteString>())
-                continue;
-            auto const& bytes = rep.data.get<ByteString>();
-            QString const mimeType = qstring_from_ak_string(rep.name);
-            if (mimeType.isEmpty())
-                continue;
-            QByteArray raw(bytes.characters(), static_cast<qsizetype>(bytes.length()));
-            if (mimeType == QStringLiteral("text/plain"))
-                mime->setText(QString::fromUtf8(raw));
-            else
-                mime->setData(mimeType, raw);
-            addedAny = true;
-        }
-        if (addedAny)
-            clipboard->setMimeData(mime);
-        else
-            delete mime;
+        RavelWebApplication::write_qt_clipboard_item(item);
     }
 
     Core::AnonymousBuffer system_theme() override
@@ -888,6 +877,9 @@ void RavelWebViewItem::unloadPageView()
         m_pageView->on_exit_fullscreen_window = nullptr;
         m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
         m_pageView->on_web_content_crashed = nullptr;
+        m_pageView->on_request_paste_confirmation = nullptr;
+        m_pageView->on_cancel_paste_confirmation = nullptr;
+        cancelPendingPasteConfirmation(false);
         if (m_htmlFullscreen) {
             m_htmlFullscreen = false;
             if (m_pageView->has_traversable()) {
@@ -1180,6 +1172,9 @@ void RavelWebViewItem::shutdown()
         m_pageView->on_exit_fullscreen_window = nullptr;
         m_pageView->on_web_content_process_change_for_cross_site_navigation = nullptr;
         m_pageView->on_web_content_crashed = nullptr;
+        m_pageView->on_request_paste_confirmation = nullptr;
+        m_pageView->on_cancel_paste_confirmation = nullptr;
+        cancelPendingPasteConfirmation(false);
         if (m_htmlFullscreen) {
             m_htmlFullscreen = false;
             if (m_pageView->has_traversable()) {
@@ -1906,6 +1901,26 @@ void RavelWebViewItem::ensurePageView()
             safeThis->m_findMatchIndex = nextIndex;
             emit safeThis->findInPageChanged();
         }
+    };
+
+    m_pageView->on_request_paste_confirmation = [safeThis](Function<void(bool)> on_answer) {
+        if (!safeThis || !safeThis->m_pageView) {
+            if (on_answer)
+                on_answer(false);
+            return;
+        }
+        safeThis->cancelPendingPasteConfirmation(true);
+        safeThis->m_pendingPasteConfirmationCallback = move(on_answer);
+        if (!safeThis->m_pasteConfirmationPending) {
+            safeThis->m_pasteConfirmationPending = true;
+            emit safeThis->pasteConfirmationChanged();
+        }
+    };
+
+    m_pageView->on_cancel_paste_confirmation = [safeThis]() {
+        if (!safeThis)
+            return;
+        safeThis->cancelPendingPasteConfirmation(false);
     };
 
     m_pageView->on_request_file_picker = [safeThis](Web::HTML::FileFilter const& accepted_file_types, Web::HTML::AllowMultipleFiles allow_multiple) {
@@ -2756,6 +2771,60 @@ void RavelWebViewItem::copySelection()
         if (auto* clipboard = QGuiApplication::clipboard())
             clipboard->setText(QString::fromUtf8(text.characters(), static_cast<qsizetype>(text.length())), QClipboard::Clipboard);
     });
+}
+
+void RavelWebViewItem::cutSelection()
+{
+    if (!m_pageView)
+        return;
+    auto promise = m_pageView->cut_selected_text();
+    promise->when_resolved([](ByteString const& text) {
+        if (text.is_empty())
+            return;
+        if (auto* clipboard = QGuiApplication::clipboard())
+            clipboard->setText(QString::fromUtf8(text.characters(), static_cast<qsizetype>(text.length())), QClipboard::Clipboard);
+    });
+}
+
+void RavelWebViewItem::pasteFromClipboard(bool plainTextOnly)
+{
+    if (!m_pageView)
+        return;
+    m_pageView->paste_from_clipboard(
+        plainTextOnly
+            ? Web::Clipboard::PasteMode::PlainTextOnly
+            : Web::Clipboard::PasteMode::AllMimeTypes);
+}
+
+void RavelWebViewItem::selectAll()
+{
+    if (!m_pageView)
+        return;
+    m_pageView->select_all();
+}
+
+void RavelWebViewItem::answerPasteConfirmation(bool allow)
+{
+    auto callback = move(m_pendingPasteConfirmationCallback);
+    m_pendingPasteConfirmationCallback = nullptr;
+    if (m_pasteConfirmationPending) {
+        m_pasteConfirmationPending = false;
+        emit pasteConfirmationChanged();
+    }
+    if (callback)
+        callback(allow);
+}
+
+void RavelWebViewItem::cancelPendingPasteConfirmation(bool answerDeny)
+{
+    auto callback = move(m_pendingPasteConfirmationCallback);
+    m_pendingPasteConfirmationCallback = nullptr;
+    if (m_pasteConfirmationPending) {
+        m_pasteConfirmationPending = false;
+        emit pasteConfirmationChanged();
+    }
+    if (answerDeny && callback)
+        callback(false);
 }
 
 void RavelWebViewItem::copyContextMenuImage()
@@ -4432,6 +4501,81 @@ void RavelWebViewItem::wheelEvent(QWheelEvent* event)
     event->accept();
 }
 
+namespace {
+
+Web::KeyEvent build_web_key_event(QKeyEvent const& event, Web::KeyEvent::Type type)
+{
+    bool const isKeyDown = (type == Web::KeyEvent::Type::KeyDown);
+    auto const modifiers = to_web_modifiers(event.modifiers());
+
+    if (event.key() == Qt::Key_Backtab) {
+        Web::KeyEvent keyEvent {};
+        keyEvent.type = type;
+        keyEvent.key = Web::UIEvents::KeyCode::Key_Tab;
+        keyEvent.modifiers = modifiers | Web::UIEvents::Mod_Shift;
+        keyEvent.code_point = '\t';
+        keyEvent.repeat = event.isAutoRepeat();
+        keyEvent.should_insert_text = false;
+        keyEvent.physical_key = Web::UIEvents::KeyCode::Key_Tab;
+        return keyEvent;
+    }
+
+    if (event.key() == Qt::Key_Return || event.key() == Qt::Key_Enter) {
+        bool const hasShortcutMod = (modifiers & (Web::UIEvents::Mod_Ctrl | Web::UIEvents::Mod_Alt | Web::UIEvents::Mod_Super)) != 0;
+        Web::KeyEvent keyEvent {};
+        keyEvent.type = type;
+        keyEvent.key = Web::UIEvents::KeyCode::Key_Return;
+        keyEvent.modifiers = modifiers;
+        keyEvent.code_point = '\n';
+        keyEvent.repeat = event.isAutoRepeat();
+        keyEvent.should_insert_text = isKeyDown && !hasShortcutMod;
+        keyEvent.physical_key = Web::UIEvents::KeyCode::Key_Return;
+        return keyEvent;
+    }
+
+    auto const keycode = to_web_keycode(event);
+    auto const ucs4 = event.text().toUcs4();
+    u32 code_point = ucs4.isEmpty() ? 0u : static_cast<u32>(ucs4.at(0));
+
+    bool const isControlChar = (code_point < 0x20u || code_point == 0x7Fu);
+    bool const hasCtrl = (modifiers & Web::UIEvents::Mod_Ctrl) != 0;
+    bool const hasAlt = (modifiers & Web::UIEvents::Mod_Alt) != 0;
+    bool const hasSuper = (modifiers & Web::UIEvents::Mod_Super) != 0;
+    bool const hasShift = (modifiers & Web::UIEvents::Mod_Shift) != 0;
+    // Allow AltGr (Ctrl+Alt producing a printable non-control character) while blocking Ctrl/Alt/Super shortcuts
+    // and ASCII control characters (e.g. Qt's "\x03" for Ctrl+C, "\x16" for Ctrl+V) from inserting text.
+    bool const hasShortcutMod = (hasCtrl != hasAlt) || hasSuper;
+    bool const should_insert_text = isKeyDown && !isControlChar && !hasShortcutMod && code_point != 0u;
+
+    if (isControlChar) {
+        if (event.key() >= Qt::Key_A && event.key() <= Qt::Key_Z) {
+            code_point = static_cast<u32>((hasShift ? 'A' : 'a') + (event.key() - Qt::Key_A));
+        } else if (event.key() >= Qt::Key_0 && event.key() <= Qt::Key_9) {
+            code_point = static_cast<u32>('0' + (event.key() - Qt::Key_0));
+        } else if (event.key() == Qt::Key_Backspace) {
+            code_point = '\b';
+        } else if (event.key() == Qt::Key_Tab) {
+            code_point = '\t';
+        } else if (event.key() == Qt::Key_Escape) {
+            code_point = 0x1Bu;
+        } else {
+            code_point = 0u;
+        }
+    }
+
+    Web::KeyEvent keyEvent {};
+    keyEvent.type = type;
+    keyEvent.key = keycode;
+    keyEvent.modifiers = modifiers;
+    keyEvent.code_point = code_point;
+    keyEvent.repeat = event.isAutoRepeat();
+    keyEvent.should_insert_text = should_insert_text;
+    keyEvent.physical_key = keycode;
+    return keyEvent;
+}
+
+}
+
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
     if (!m_pageView) {
@@ -4453,43 +4597,7 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
         }
     }
 
-    auto const keycode = to_web_keycode(*event);
-    auto const modifiers = to_web_modifiers(event->modifiers());
-    auto const text = event->text();
-    u32 const code_point = text.isEmpty() ? 0u : static_cast<u32>(text.at(0).unicode());
-    bool const should_insert_text = !text.isEmpty();
-
-    if (event->key() == Qt::Key_Backtab) {
-        m_pageView->enqueue_input_event(Web::KeyEvent {
-            Web::KeyEvent::Type::KeyDown,
-            Web::UIEvents::KeyCode::Key_Tab,
-            Web::UIEvents::Mod_Shift,
-            '\t',
-            event->isAutoRepeat(),
-            false,
-            nullptr,
-        });
-    } else if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-        m_pageView->enqueue_input_event(Web::KeyEvent {
-            Web::KeyEvent::Type::KeyDown,
-            Web::UIEvents::KeyCode::Key_Return,
-            modifiers,
-            '\n',
-            event->isAutoRepeat(),
-            should_insert_text,
-            nullptr,
-        });
-    } else {
-        m_pageView->enqueue_input_event(Web::KeyEvent {
-            Web::KeyEvent::Type::KeyDown,
-            keycode,
-            modifiers,
-            code_point,
-            event->isAutoRepeat(),
-            should_insert_text,
-            nullptr,
-        });
-    }
+    m_pageView->enqueue_input_event(build_web_key_event(*event, Web::KeyEvent::Type::KeyDown));
 
     if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab)
         scheduleAutofillFocusProbe();
@@ -4510,20 +4618,7 @@ void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
         return;
     }
 
-    auto const keycode = to_web_keycode(*event);
-    auto const modifiers = to_web_modifiers(event->modifiers());
-    auto const text = event->text();
-    u32 const code_point = text.isEmpty() ? 0u : static_cast<u32>(text.at(0).unicode());
-
-    m_pageView->enqueue_input_event(Web::KeyEvent {
-        Web::KeyEvent::Type::KeyUp,
-        event->key() == Qt::Key_Backtab ? Web::UIEvents::KeyCode::Key_Tab : keycode,
-        event->key() == Qt::Key_Backtab ? Web::UIEvents::Mod_Shift : modifiers,
-        code_point,
-        event->isAutoRepeat(),
-        false,
-        nullptr,
-    });
+    m_pageView->enqueue_input_event(build_web_key_event(*event, Web::KeyEvent::Type::KeyUp));
 
     event->accept();
 }

@@ -28,6 +28,8 @@ public:
     static ErrorOr<ByteString> resolve_ladybird_libexec_dir();
     static ErrorOr<Core::AnonymousBuffer> load_default_system_theme();
     static ErrorOr<Core::AnonymousBuffer> load_system_theme(bool dark);
+    static Web::Clipboard::SystemClipboardItem read_qt_clipboard_item();
+    static void write_qt_clipboard_item(Web::Clipboard::SystemClipboardItem const& item);
 
     ~RavelWebApplication() override;
 
@@ -78,6 +80,10 @@ private:
     bool supports_clipboard_type(ClipboardType) const override;
     Utf16String clipboard_text(ClipboardType = ClipboardType::Text) const override;
     void set_clipboard_text(String, ClipboardType = ClipboardType::Text) override;
+    Web::Clipboard::SystemClipboardItem clipboard_item() const override;
+    void read_clipboard_text(ClipboardType, Function<void(Utf16String)>) const override;
+    void read_clipboard_item(Function<void(Web::Clipboard::SystemClipboardItem)>) const override;
+    void insert_clipboard_item(Web::Clipboard::SystemClipboardItem) override;
 
     ErrorOr<LexicalPath> default_path_for_downloaded_file(ByteString const& file) const override;
     NonnullRefPtr<Core::Promise<ByteString>> ask_user_for_download_path(ByteString const& file) const override;

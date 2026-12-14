@@ -14,8 +14,12 @@
 #include <LibWebView/UpdateCheck.h>
 #include <LibWebView/ViewImplementation.h>
 
+#include <QBuffer>
 #include <QClipboard>
 #include <QGuiApplication>
+#include <QImage>
+#include <QMimeData>
+#include <QSet>
 
 #include <unistd.h>
 
@@ -208,6 +212,118 @@ void RavelWebApplication::open_navigation_in_new_window(
     open_url_in_new_window(navigation.url, is_private);
 }
 
+Web::Clipboard::SystemClipboardItem RavelWebApplication::read_qt_clipboard_item()
+{
+    Web::Clipboard::SystemClipboardItem item;
+    if (!QGuiApplication::instance())
+        return item;
+    auto const* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return item;
+    QMimeData const* mimeData = clipboard->mimeData(QClipboard::Clipboard);
+    if (!mimeData)
+        return item;
+
+    QSet<QString> addedTypes;
+    auto appendRepresentation = [&](QString const& mimeType, QByteArray const& bytes) {
+        if (mimeType.isEmpty() || addedTypes.contains(mimeType))
+            return;
+        addedTypes.insert(mimeType);
+        item.system_clipboard_representations.append(Web::Clipboard::SystemClipboardRepresentation {
+            .name = ak_string_from_qstring(mimeType),
+            .data = ByteString(bytes.constData(), static_cast<size_t>(bytes.size())),
+        });
+    };
+
+    if (mimeData->hasText()) {
+        appendRepresentation(QStringLiteral("text/plain"), mimeData->text().toUtf8());
+    } else if (mimeData->hasFormat(QStringLiteral("text/plain"))) {
+        appendRepresentation(QStringLiteral("text/plain"), mimeData->data(QStringLiteral("text/plain")));
+    } else if (mimeData->hasFormat(QStringLiteral("text/plain;charset=utf-8"))) {
+        appendRepresentation(QStringLiteral("text/plain"), mimeData->data(QStringLiteral("text/plain;charset=utf-8")));
+    }
+
+    if (mimeData->hasHtml()) {
+        appendRepresentation(QStringLiteral("text/html"), mimeData->html().toUtf8());
+    } else if (mimeData->hasFormat(QStringLiteral("text/html"))) {
+        appendRepresentation(QStringLiteral("text/html"), mimeData->data(QStringLiteral("text/html")));
+    }
+
+    if (mimeData->hasFormat(QStringLiteral("image/png"))) {
+        QByteArray const png = mimeData->data(QStringLiteral("image/png"));
+        if (!png.isEmpty())
+            appendRepresentation(QStringLiteral("image/png"), png);
+    } else if (mimeData->hasImage()) {
+        QImage const img = qvariant_cast<QImage>(mimeData->imageData());
+        if (!img.isNull()) {
+            QByteArray pngBytes;
+            QBuffer buffer(&pngBytes);
+            if (buffer.open(QIODevice::WriteOnly) && img.save(&buffer, "PNG") && !pngBytes.isEmpty())
+                appendRepresentation(QStringLiteral("image/png"), pngBytes);
+        }
+    }
+
+    for (QString const& fmt : mimeData->formats()) {
+        if (addedTypes.contains(fmt))
+            continue;
+        if (fmt == QStringLiteral("application/x-qt-image")
+            || fmt.startsWith(QStringLiteral("text/plain;"), Qt::CaseInsensitive)
+            || fmt.startsWith(QStringLiteral("text/html;"), Qt::CaseInsensitive)) {
+            continue;
+        }
+        // Preserve standard MIME types and web custom formats (`web ...`) while skipping X11 atoms.
+        if (!fmt.contains(QLatin1Char('/')))
+            continue;
+        QByteArray const raw = mimeData->data(fmt);
+        if (!raw.isEmpty())
+            appendRepresentation(fmt, raw);
+    }
+
+    return item;
+}
+
+void RavelWebApplication::write_qt_clipboard_item(Web::Clipboard::SystemClipboardItem const& item)
+{
+    if (!QGuiApplication::instance())
+        return;
+    auto* clipboard = QGuiApplication::clipboard();
+    if (!clipboard)
+        return;
+
+    auto* mime = new QMimeData();
+    bool addedAny = false;
+    for (auto const& rep : item.system_clipboard_representations) {
+        if (!rep.data.has<ByteString>())
+            continue;
+        auto const& bytes = rep.data.get<ByteString>();
+        QString const mimeType = qstring_from_ak_string(rep.name);
+        if (mimeType.isEmpty())
+            continue;
+        QByteArray const raw(bytes.characters(), static_cast<qsizetype>(bytes.length()));
+        if (mimeType == QStringLiteral("text/plain")) {
+            mime->setText(QString::fromUtf8(raw));
+            addedAny = true;
+        } else if (mimeType == QStringLiteral("text/html")) {
+            mime->setHtml(QString::fromUtf8(raw));
+            addedAny = true;
+        } else if (mimeType == QStringLiteral("image/png")) {
+            QImage img;
+            if (img.loadFromData(raw, "PNG"))
+                mime->setImageData(img);
+            mime->setData(mimeType, raw);
+            addedAny = true;
+        } else {
+            mime->setData(mimeType, raw);
+            addedAny = true;
+        }
+    }
+
+    if (addedAny)
+        clipboard->setMimeData(mime, QClipboard::Clipboard);
+    else
+        delete mime;
+}
+
 bool RavelWebApplication::supports_clipboard_type(ClipboardType type) const
 {
     if (!QGuiApplication::instance())
@@ -242,6 +358,34 @@ void RavelWebApplication::set_clipboard_text(String text, ClipboardType type)
         ? QClipboard::Selection
         : QClipboard::Clipboard;
     clipboard->setText(qstring_from_ak_string(text), mode);
+}
+
+Web::Clipboard::SystemClipboardItem RavelWebApplication::clipboard_item() const
+{
+    if (QGuiApplication::instance() && QGuiApplication::clipboard())
+        return read_qt_clipboard_item();
+    return WebView::Application::clipboard_item();
+}
+
+void RavelWebApplication::read_clipboard_text(ClipboardType type, Function<void(Utf16String)> callback) const
+{
+    if (!callback)
+        return;
+    callback(clipboard_text(type));
+}
+
+void RavelWebApplication::read_clipboard_item(Function<void(Web::Clipboard::SystemClipboardItem)> callback) const
+{
+    if (!callback)
+        return;
+    callback(clipboard_item());
+}
+
+void RavelWebApplication::insert_clipboard_item(Web::Clipboard::SystemClipboardItem item)
+{
+    if (QGuiApplication::instance() && QGuiApplication::clipboard())
+        write_qt_clipboard_item(item);
+    WebView::Application::insert_clipboard_item(move(item));
 }
 
 ErrorOr<LexicalPath> RavelWebApplication::default_path_for_downloaded_file(ByteString const& file) const
