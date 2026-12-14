@@ -310,7 +310,7 @@ bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab, bool forFreeze) 
         return true;
     if (!tab.internalPage.isEmpty())
         return true;
-    if (tab.agentActive)
+    if (tab.agentActive || tab.agentBusy)
         return true;
 
     auto* cfg = effectiveConfig();

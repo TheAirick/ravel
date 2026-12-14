@@ -291,6 +291,10 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.agentActive;
     case AgentPausedRole:
         return tab.agentPaused;
+    case AgentOpenedRole:
+        return tab.agentOpened;
+    case AgentLiveRole:
+        return tab.agentLive;
     case WorkspaceSandboxedRole:
         return !tab.isEssential && isWorkspaceSandboxed(tab.workspaceId);
     default:
@@ -330,6 +334,8 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { LifecycleStateRole, QByteArrayLiteral("lifecycleState") },
         { AgentActiveRole, QByteArrayLiteral("agentActive") },
         { AgentPausedRole, QByteArrayLiteral("agentPaused") },
+        { AgentOpenedRole, QByteArrayLiteral("agentOpened") },
+        { AgentLiveRole, QByteArrayLiteral("agentLive") },
         { WorkspaceSandboxedRole, QByteArrayLiteral("workspaceSandboxed") },
     };
 }
@@ -779,6 +785,42 @@ QString TabManager::profileKeyForWorkspace(QString const& workspaceId) const
     return QStringLiteral("space-default");
 }
 
+bool TabManager::spaceNeedsAttention(QString const& workspaceId) const
+{
+    return !m_spaceAttention.value(workspaceId).isEmpty();
+}
+
+QString TabManager::spaceAttentionReason(QString const& workspaceId) const
+{
+    return m_spaceAttention.value(workspaceId);
+}
+
+void TabManager::setSpaceAttention(QString const& workspaceId, QString const& reason)
+{
+    if (workspaceId.isEmpty() || findWorkspaceIndexById(workspaceId) < 0)
+        return;
+    QString const cleanReason = reason.trimmed().isEmpty() ? QStringLiteral("attention") : reason.trimmed();
+    if (m_spaceAttention.value(workspaceId) == cleanReason)
+        return;
+    m_spaceAttention.insert(workspaceId, cleanReason);
+    emit spaceAttentionChanged(workspaceId);
+}
+
+void TabManager::clearSpaceAttention(QString const& workspaceId)
+{
+    if (m_spaceAttention.remove(workspaceId) > 0)
+        emit spaceAttentionChanged(workspaceId);
+}
+
+void TabManager::setWorkspaceLastActiveTab(QString const& workspaceId, int tabId)
+{
+    auto* ws = mutableWorkspaceById(workspaceId);
+    auto const* tab = tabById(tabId);
+    if (!ws || !tab || tab->isEssential || tab->workspaceId != workspaceId)
+        return;
+    ws->lastActiveTabId = tabId;
+}
+
 bool TabManager::isWorkspaceSandboxed(QString const& workspaceId) const
 {
     auto* cfg = effectiveConfig();
@@ -980,6 +1022,29 @@ int TabManager::createTabInWorkspace(QString const& workspaceId, QString const& 
     return createdTabId;
 }
 
+int TabManager::createAgentTab(QString const& workspaceId, QString const& url)
+{
+    QString const targetWorkspaceId = workspaceId.trimmed();
+    if (targetWorkspaceId.isEmpty() || findWorkspaceIndexById(targetWorkspaceId) < 0)
+        return -1;
+    if (isInternalUrl(url))
+        return -1;
+
+    CreateTabOptions opts;
+    opts.url = url;
+    opts.activate = false;
+    opts.skipStartPage = true;
+    opts.recentlySpawned = false;
+    opts.workspaceId = targetWorkspaceId;
+    int const tabId = createTabInternal(opts);
+    if (tabId < 0)
+        return -1;
+    setTabAgentOpened(tabId, true);
+    // RAV-42 §1.2: Agent-opened tabs start muted so background tasks never produce surprise audio.
+    setTabMuted(tabId, true);
+    return tabId;
+}
+
 bool TabManager::copyTextToClipboard(QString const& text) const
 {
     auto* clipboard = QGuiApplication::clipboard();
@@ -1108,7 +1173,22 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
 {
     if (isInternalUrl(url))
         return -1;
-    if (!url.trimmed().isEmpty()
+
+    // RAV-42 §1.4 G4: Popups / target=_blank links spawned from a background Space or an
+    // agent-driven/agent-opened tab must NEVER activate, steal focus, switch Space, or
+    // launch an external fallback browser.
+    bool backgroundAgentSpawn = false;
+    if (sourceTabId > 0) {
+        if (auto const* src = tabById(sourceTabId)) {
+            backgroundAgentSpawn = (!src->isEssential && src->workspaceId != m_currentWorkspaceId)
+                || src->agentOpened
+                || src->agentActive;
+        }
+    }
+
+    if (backgroundAgentSpawn) {
+        activate = false;
+    } else if (!url.trimmed().isEmpty()
         && FallbackLauncher::instance()->tryAutoRedirect(url, /*fromNewTab=*/true, sourceTabId, activate)) {
         return -1;
     }
@@ -1132,8 +1212,13 @@ int TabManager::openUrlFromSource(QString const& url, bool activate, int sourceT
     opts.groupId = groupId;
     opts.workspaceId = workspaceId;
     opts.spawnedFromTabId = spawnedFrom;
-    opts.recentlySpawned = !activate;
-    return createTabInternal(opts);
+    opts.recentlySpawned = !activate && !backgroundAgentSpawn;
+    int const newTabId = createTabInternal(opts);
+    if (newTabId >= 0 && backgroundAgentSpawn) {
+        setTabAgentOpened(newTabId, true);
+        setTabMuted(newTabId, true);
+    }
+    return newTabId;
 }
 
 int TabManager::createTabInGroup(QString const& groupId, QString const& url, bool activate)
@@ -1517,7 +1602,9 @@ bool TabManager::closeTab(int tabId)
     {
         TabEntry const& closing = m_tabs.at(row);
         QString const trimmedUrl = closing.url.trimmed();
-        if (closing.internalPage.isEmpty()
+        // RAV-42 §1.2: Agent-opened tabs skip m_closedTabs so Ctrl+Shift+T never resurrects them.
+        if (!closing.agentOpened
+            && closing.internalPage.isEmpty()
             && !trimmedUrl.isEmpty()
             && !isInternalUrl(trimmedUrl)
             && trimmedUrl != QStringLiteral("about:blank")
@@ -2219,6 +2306,53 @@ bool TabManager::isTabAgentTakenOver(int tabId) const
     return tab ? tab->agentTakenOver : false;
 }
 
+void TabManager::setTabAgentOpened(int tabId, bool opened)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs[row].agentOpened == opened)
+        return;
+    m_tabs[row].agentOpened = opened;
+    emitRowDataChanged(row, { AgentOpenedRole });
+    emit structureChanged();
+}
+
+bool TabManager::isTabAgentOpened(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? tab->agentOpened : false;
+}
+
+void TabManager::setTabAgentLive(int tabId, bool live)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs[row].agentLive == live)
+        return;
+    m_tabs[row].agentLive = live;
+    emitRowDataChanged(row, { AgentLiveRole });
+}
+
+bool TabManager::isTabAgentLive(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? tab->agentLive : false;
+}
+
+void TabManager::setTabAgentBusy(int tabId, bool busy)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs[row].agentBusy == busy)
+        return;
+    if (busy)
+        notifyBeforeTabWake(tabId);
+    m_tabs[row].agentBusy = busy;
+}
+
+bool TabManager::isTabAgentBusy(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? tab->agentBusy : false;
+}
+
 void TabManager::pauseAgentOnTab(int tabId)
 {
     int const row = findIndexById(tabId);
@@ -2252,16 +2386,27 @@ void TabManager::takeOverAgentTab(int tabId)
         return;
     bool const wasActive = m_tabs[row].agentActive;
     bool const wasPaused = m_tabs[row].agentPaused;
+    bool const wasOpened = m_tabs[row].agentOpened;
+    bool const wasLive = m_tabs[row].agentLive;
     m_tabs[row].agentActive = false;
     m_tabs[row].agentPaused = false;
     m_tabs[row].agentTakenOver = true;
+    m_tabs[row].agentOpened = false;
+    m_tabs[row].agentLive = false;
+    m_tabs[row].agentBusy = false;
     QList<int> changedRoles;
     if (wasActive)
         changedRoles.append(AgentActiveRole);
     if (wasPaused)
         changedRoles.append(AgentPausedRole);
+    if (wasOpened)
+        changedRoles.append(AgentOpenedRole);
+    if (wasLive)
+        changedRoles.append(AgentLiveRole);
     if (!changedRoles.isEmpty())
         emitRowDataChanged(row, changedRoles);
+    if (wasOpened)
+        setTabMuted(tabId, false);
     if (wasActive)
         emit tabAgentActiveChanged(tabId, false);
     if (wasPaused)
@@ -2287,23 +2432,47 @@ void TabManager::clearAllAgentStates()
     for (int i = 0; i < m_tabs.size(); ++i) {
         bool const wasActive = m_tabs[i].agentActive;
         bool const wasPaused = m_tabs[i].agentPaused;
-        if (!wasActive && !wasPaused && !m_tabs[i].agentTakenOver)
+        bool const wasOpened = m_tabs[i].agentOpened;
+        bool const wasLive = m_tabs[i].agentLive;
+        bool const wasBusy = m_tabs[i].agentBusy;
+        if (!wasActive && !wasPaused && !m_tabs[i].agentTakenOver && !wasOpened && !wasLive && !wasBusy)
             continue;
         int const tid = m_tabs[i].id;
         m_tabs[i].agentActive = false;
         m_tabs[i].agentPaused = false;
         m_tabs[i].agentTakenOver = false;
+        m_tabs[i].agentOpened = false;
+        m_tabs[i].agentLive = false;
+        m_tabs[i].agentBusy = false;
         QList<int> roles;
         if (wasActive)
             roles.append(AgentActiveRole);
         if (wasPaused)
             roles.append(AgentPausedRole);
+        if (wasOpened) {
+            roles.append(AgentOpenedRole);
+            if (m_tabs[i].isMuted) {
+                m_tabs[i].isMuted = false;
+                if (m_tabs[i].webView)
+                    m_tabs[i].webView->setMuted(false);
+                roles.append(IsMutedRole);
+            }
+        }
+        if (wasLive)
+            roles.append(AgentLiveRole);
         if (!roles.isEmpty())
             emitRowDataChanged(i, roles);
         if (wasActive)
             emit tabAgentActiveChanged(tid, false);
         if (wasPaused)
             emit tabAgentPausedChanged(tid, false);
+        anyChanged = true;
+    }
+    if (!m_spaceAttention.isEmpty()) {
+        QStringList const attentionSpaces = m_spaceAttention.keys();
+        m_spaceAttention.clear();
+        for (QString const& wsId : attentionSpaces)
+            emit spaceAttentionChanged(wsId);
         anyChanged = true;
     }
     if (anyChanged) {
@@ -3329,7 +3498,7 @@ bool TabManager::reorderTabRelative(int draggedTabId, int targetTabId, bool inse
 // Multi-Pane Split View (RAV-29)
 // ============================================================================
 
-QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefore)
+QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefore, bool activate)
 {
     if (targetTabId == draggedTabId)
         return {};
@@ -3433,16 +3602,18 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
         }
     }
 
-    // Activate newly joined pane and wake all panes in the split group immediately.
-    activateTab(draggedTabId);
+    // Activate newly joined pane only when requested (RAV-42 G1: background agent splits never steal focus).
+    if (activate)
+        activateTab(draggedTabId);
     wakeSplitGroupPanes(resultSplitId);
-    emit activeTabStateChanged();
+    if (activate)
+        emit activeTabStateChanged();
     emit workspacesChanged();
     emit structureChanged();
     return resultSplitId;
 }
 
-int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url)
+int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url, bool activate)
 {
     int const sourceRow = findIndexById(sourceTabId);
     if (sourceRow < 0)
@@ -3471,7 +3642,7 @@ int TabManager::createSplitWithNewTab(int sourceTabId, QString const& url)
     if (newTabId < 0)
         return -1;
 
-    QString const sgId = splitTabs(sourceTabId, newTabId, /*insertBefore=*/false);
+    QString const sgId = splitTabs(sourceTabId, newTabId, /*insertBefore=*/false, activate);
     if (sgId.isEmpty()) {
         closeTab(newTabId);
         return -1;
@@ -4078,6 +4249,7 @@ bool TabManager::switchWorkspace(QString const& id)
     }
 
     m_currentWorkspaceId = id;
+    clearSpaceAttention(id);
     emit activeWorkspaceChanged();
     emit workspacesChanged();
 
@@ -5405,6 +5577,16 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
     });
 
     connectProp(&RavelWebViewItem::activateRequested, [this, tabId]() {
+        // RAV-42 §1.4 G5: A page's window.focus() must NEVER pull the user across Spaces
+        // or steal focus from an agent-driven / agent-opened tab.
+        auto const* tab = tabById(tabId);
+        if (!tab)
+            return;
+        if ((!tab->isEssential && tab->workspaceId != m_currentWorkspaceId)
+            || tab->agentOpened
+            || tab->agentActive) {
+            return;
+        }
         activateTab(tabId);
     });
 
@@ -5900,7 +6082,10 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(
             QStringLiteral("accent"),
             (ws.accent.isValid() && ws.accent.alpha() > 0) ? ws.accent.name(QColor::HexRgb) : QString());
-        obj.insert(QStringLiteral("lastActiveTabId"), ws.lastActiveTabId);
+        int savedLastActive = ws.lastActiveTabId;
+        if (auto const* lastTab = tabById(savedLastActive); lastTab && lastTab->agentOpened)
+            savedLastActive = -1;
+        obj.insert(QStringLiteral("lastActiveTabId"), savedLastActive);
         obj.insert(QStringLiteral("profileKey"), ws.profileKey);
         workspacesArr.append(obj);
     }
@@ -5941,17 +6126,20 @@ QJsonObject TabManager::serializeSessionToJson() const
 
     QJsonArray splitGroupsArr;
     for (auto const& sg : m_splitGroups) {
-        if (sg.paneTabIds.size() < 2)
+        QJsonArray paneIds;
+        QJsonArray ratios;
+        for (int i = 0; i < sg.paneTabIds.size(); ++i) {
+            int const paneId = sg.paneTabIds.at(i);
+            if (auto const* pt = tabById(paneId); pt && pt->agentOpened)
+                continue;
+            paneIds.append(paneId);
+            ratios.append(i < sg.paneRatios.size() ? sg.paneRatios.at(i) : 0.0);
+        }
+        if (paneIds.size() < 2)
             continue;
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), sg.id);
-        QJsonArray paneIds;
-        for (int paneId : sg.paneTabIds)
-            paneIds.append(paneId);
         obj.insert(QStringLiteral("paneTabIds"), paneIds);
-        QJsonArray ratios;
-        for (qreal r : sg.paneRatios)
-            ratios.append(r);
         obj.insert(QStringLiteral("paneRatios"), ratios);
         obj.insert(QStringLiteral("workspaceId"), sg.workspaceId);
         obj.insert(QStringLiteral("isPinned"), sg.isPinned);
@@ -5967,6 +6155,9 @@ QJsonObject TabManager::serializeSessionToJson() const
 
     QJsonArray tabsArr;
     for (auto const& tab : m_tabs) {
+        // RAV-42 §1.2: Agent-opened tabs are ephemeral and excluded from session.json.
+        if (tab.agentOpened)
+            continue;
         QJsonObject obj;
         obj.insert(QStringLiteral("id"), tab.id);
         obj.insert(QStringLiteral("title"), tab.title);
@@ -5985,7 +6176,10 @@ QJsonObject TabManager::serializeSessionToJson() const
         tabsArr.append(obj);
     }
     root.insert(QStringLiteral("tabs"), tabsArr);
-    root.insert(QStringLiteral("activeTabId"), m_activeTabId);
+    int savedActiveTabId = m_activeTabId;
+    if (auto const* active = tabById(savedActiveTabId); active && active->agentOpened)
+        savedActiveTabId = -1;
+    root.insert(QStringLiteral("activeTabId"), savedActiveTabId);
 
     QJsonArray archivedArr;
     for (auto const& arch : m_archivedTabs) {

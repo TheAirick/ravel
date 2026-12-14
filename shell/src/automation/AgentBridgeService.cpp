@@ -721,6 +721,7 @@ struct AgentBridgeService::PendingOp {
     bool finished { false };
     QElapsedTimer elapsed;
     QTimer* timer { nullptr };
+    QVector<QMetaObject::Connection> conns;
     CompletionCallback callback;
 };
 
@@ -765,6 +766,7 @@ void AgentBridgeService::setTabManager(TabManager* tabManager)
         connect(m_tabManager, &TabManager::tabAgentPausedChanged, this, [this](int tabId, bool paused) {
             if (!paused)
                 return;
+            removeTabFromLiveOrder(tabId);
             // S3: Immediately cancel all in-flight/queued ops & JS evals on this tab when user clicks Pause!
             cancelOpsForTab(
                 tabId,
@@ -921,6 +923,24 @@ void AgentBridgeService::markTabAgentDriven(int tabId)
     if (!m_tabManager || tabId < 0)
         return;
     m_tabManager->setTabAgentActive(tabId, true);
+
+    // RAV-42 §1.2: Update background Space's lastActiveTabId so clicking the Space dot
+    // lands directly on the tab the agent is driving (zero-reload Live Peek).
+    if (auto const* tab = m_tabManager->tabById(tabId);
+        tab && !tab->isEssential && tab->workspaceId != m_tabManager->activeWorkspaceId()) {
+        m_tabManager->setWorkspaceLastActiveTab(tab->workspaceId, tabId);
+    }
+
+    // RAV-42 §1.5: Keep at most kMaxAgentLiveViews (4) hidden views forced Visible (MRU order).
+    m_agentLiveOrder.removeAll(tabId);
+    m_agentLiveOrder.prepend(tabId);
+    m_tabManager->setTabAgentLive(tabId, true);
+    while (m_agentLiveOrder.size() > kMaxAgentLiveViews) {
+        int const evictedId = m_agentLiveOrder.takeLast();
+        if (evictedId != tabId)
+            m_tabManager->setTabAgentLive(evictedId, false);
+    }
+
     QTimer* timer = m_agentIdleTimers.value(tabId, nullptr);
     if (!timer) {
         timer = new QTimer(this);
@@ -935,12 +955,20 @@ void AgentBridgeService::markTabAgentDriven(int tabId)
     timer->start(m_agentIdleTimeoutMs);
 }
 
+void AgentBridgeService::removeTabFromLiveOrder(int tabId)
+{
+    m_agentLiveOrder.removeAll(tabId);
+    if (m_tabManager)
+        m_tabManager->setTabAgentLive(tabId, false);
+}
+
 void AgentBridgeService::clearTabAgentTimer(int tabId)
 {
     if (auto* timer = m_agentIdleTimers.take(tabId)) {
         timer->stop();
         timer->deleteLater();
     }
+    removeTabFromLiveOrder(tabId);
 }
 
 void AgentBridgeService::clearAllAgentTimers()
@@ -948,6 +976,42 @@ void AgentBridgeService::clearAllAgentTimers()
     auto const keys = m_agentIdleTimers.keys();
     for (int tid : keys)
         clearTabAgentTimer(tid);
+    auto const liveIds = m_agentLiveOrder;
+    m_agentLiveOrder.clear();
+    if (m_tabManager) {
+        for (int tid : liveIds)
+            m_tabManager->setTabAgentLive(tid, false);
+    }
+}
+
+void AgentBridgeService::registerPendingOp(std::unique_ptr<PendingOp> op)
+{
+    if (!op)
+        return;
+    int const tabId = op->tabId;
+    m_pendingOps.push_back(std::move(op));
+    if (tabId >= 0)
+        syncTabBusyState(tabId);
+}
+
+void AgentBridgeService::syncTabBusyState(int tabId)
+{
+    if (tabId < 0)
+        return;
+    bool hasPending = false;
+    for (auto const& op : m_pendingOps) {
+        if (op && !op->finished && op->tabId == tabId) {
+            hasPending = true;
+            break;
+        }
+    }
+    if (hasPending) {
+        m_busyTabs.insert(tabId);
+    } else {
+        m_busyTabs.remove(tabId);
+    }
+    if (m_tabManager)
+        m_tabManager->setTabAgentBusy(tabId, hasPending);
 }
 
 AgentBridgeService::PendingOp* AgentBridgeService::findOpById(quint64 opId) const
@@ -971,11 +1035,16 @@ void AgentBridgeService::finishOpById(quint64 opId, QJsonObject const& result)
     if (!owned || owned->finished)
         return;
     owned->finished = true;
+    for (auto const& conn : owned->conns)
+        QObject::disconnect(conn);
+    owned->conns.clear();
     if (owned->timer) {
         owned->timer->stop();
         owned->timer->deleteLater();
         owned->timer = nullptr;
     }
+    int const tabId = owned->tabId;
+    syncTabBusyState(tabId);
     CompletionCallback cb = std::move(owned->callback);
     if (cb)
         cb(result);
@@ -1073,17 +1142,54 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         }
     } else {
         if (resolvedSpaceId.isEmpty()) {
-            resolvedSpaceId = m_tabManager->activeWorkspaceId();
-            resolvedSpaceName = m_tabManager->activeWorkspaceName();
+            if (requireFullControl) {
+                // RAV-42 §1.4 G7: Mutating commands with no tab_id and no space resolve within
+                // the Automation Space — NEVER fall back to the user's active Space implicitly.
+                if (!resolveSpace(QStringLiteral("automation"), resolvedSpaceId, resolvedSpaceName)) {
+                    out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"),
+                        QStringLiteral("space_not_found"),
+                        QStringLiteral("Create the Automation Space in Settings -> Automation."),
+                        QStringLiteral("Automation"));
+                    return out;
+                }
+            } else {
+                resolvedSpaceId = m_tabManager->activeWorkspaceId();
+                resolvedSpaceName = m_tabManager->activeWorkspaceName();
+            }
         }
-        if (auto const* active = m_tabManager->tabById(m_tabManager->activeTabId());
-            active && active->workspaceId == resolvedSpaceId) {
-            tab = active;
-        } else if (auto const* ws = m_tabManager->workspaceById(resolvedSpaceId)) {
-            if (ws->lastActiveTabId >= 0) {
+        if (requireFullControl) {
+            // Prefer the most recently added agent-opened tab in resolvedSpaceId, then lastActiveTabId.
+            auto const& allTabs = m_tabManager->tabs();
+            for (int i = static_cast<int>(allTabs.size()) - 1; i >= 0; --i) {
+                TabEntry const& candidate = allTabs.at(i);
+                if (!candidate.isEssential
+                    && candidate.workspaceId == resolvedSpaceId
+                    && candidate.agentOpened
+                    && candidate.internalPage.isEmpty()) {
+                    tab = &candidate;
+                    break;
+                }
+            }
+        }
+        if (!tab && !requireFullControl) {
+            if (auto const* active = m_tabManager->tabById(m_tabManager->activeTabId());
+                active && active->workspaceId == resolvedSpaceId) {
+                tab = active;
+            }
+        }
+        if (!tab) {
+            if (auto const* ws = m_tabManager->workspaceById(resolvedSpaceId);
+                ws && ws->lastActiveTabId >= 0) {
                 auto const* last = m_tabManager->tabById(ws->lastActiveTabId);
                 if (last && last->workspaceId == resolvedSpaceId)
                     tab = last;
+            }
+        }
+        if (!tab && requireFullControl) {
+            if (auto const* active = m_tabManager->tabById(m_tabManager->activeTabId());
+                active && active->workspaceId == resolvedSpaceId) {
+                tab = active;
             }
         }
         if (!tab) {
@@ -1143,7 +1249,157 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
     out.spaceName = resolvedSpaceName;
     out.tabUrl = dec.normalizedUrl.isEmpty() ? sanitizePublicTabUrl(currentUrl) : dec.normalizedUrl;
     out.expectedHost = dec.host;
+    out.userVisibleTab = hasTabId
+        && tab->id == m_tabManager->activeTabId()
+        && tab->workspaceId == m_tabManager->activeWorkspaceId();
     return out;
+}
+
+void AgentBridgeService::ensureTabReadyForOp(
+    ResolvedTarget const& target,
+    CompletionCallback callback,
+    std::function<void(RavelWebViewItem* view, CompletionCallback wrappedCallback)> onReady)
+{
+    if (!m_tabManager || !onReady) {
+        if (callback) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("shell_not_running"),
+                QStringLiteral("TabManager is unavailable."),
+                target.spaceName));
+        }
+        return;
+    }
+
+    auto makeWrappedCallback = [cb = std::move(callback), userVisible = target.userVisibleTab](bool woke) -> CompletionCallback {
+        return [cb = std::move(cb), userVisible, woke](QJsonObject res) {
+            if (res.value(QStringLiteral("ok")).toBool(false)) {
+                if (userVisible && !res.contains(QStringLiteral("user_visible_tab")))
+                    res.insert(QStringLiteral("user_visible_tab"), true);
+                if (woke && !res.contains(QStringLiteral("woke")))
+                    res.insert(QStringLiteral("woke"), true);
+            }
+            if (cb)
+                cb(res);
+        };
+    };
+
+    if (m_lifecycleManager)
+        m_lifecycleManager->thawTabNow(target.tabId);
+
+    auto const* tab = m_tabManager->tabById(target.tabId);
+    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
+    if (tab && view && tab->isLoaded && view->hasLivePageView()) {
+        onReady(view, makeWrappedCallback(false));
+        return;
+    }
+
+    // RAV-42 §1.5: Discarded agent-opened tabs auto-wake in the background without activation.
+    if (tab && !tab->isLoaded && tab->agentOpened) {
+        m_tabManager->setTabLoaded(target.tabId, true);
+        view = m_tabManager->webViewForTab(target.tabId);
+        if (!view || !view->hasLivePageView()) {
+            makeWrappedCallback(false)(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("tab_not_loaded"),
+                QStringLiteral("Failed to wake discarded agent tab."),
+                target.spaceName));
+            return;
+        }
+        auto op = std::make_unique<PendingOp>();
+        quint64 const opId = m_nextOpId++;
+        op->opId = opId;
+        op->tabId = target.tabId;
+        op->spaceId = target.spaceId;
+        op->spaceName = target.spaceName;
+        op->expectedHost = target.expectedHost;
+        auto wrappedForWake = makeWrappedCallback(true);
+        op->callback = wrappedForWake;
+
+        QTimer* timer = new QTimer(this);
+        timer->setSingleShot(true);
+        op->timer = timer;
+
+        QPointer<AgentBridgeService> safeThis(this);
+        QPointer<RavelWebViewItem> safeView(view);
+        auto onReadyShared = std::make_shared<std::function<void(RavelWebViewItem*, CompletionCallback)>>(std::move(onReady));
+        auto wrappedShared = std::make_shared<CompletionCallback>(std::move(wrappedForWake));
+
+        QMetaObject::Connection loadConn = connect(
+            view,
+            &RavelWebViewItem::loadFinished,
+            this,
+            [safeThis, safeView, opId, target, onReadyShared, wrappedShared](QString const&) {
+                if (!safeThis)
+                    return;
+                auto it = std::find_if(safeThis->m_pendingOps.begin(), safeThis->m_pendingOps.end(), [opId](auto const& ptr) {
+                    return ptr && ptr->opId == opId;
+                });
+                if (it == safeThis->m_pendingOps.end())
+                    return;
+                std::unique_ptr<PendingOp> owned = std::move(*it);
+                safeThis->m_pendingOps.erase(it);
+                if (!owned || owned->finished)
+                    return;
+                owned->finished = true;
+                for (auto const& c : owned->conns)
+                    QObject::disconnect(c);
+                owned->conns.clear();
+                if (owned->timer) {
+                    owned->timer->stop();
+                    owned->timer->deleteLater();
+                    owned->timer = nullptr;
+                }
+                safeThis->syncTabBusyState(owned->tabId);
+
+                if (!safeView || !safeView->hasLivePageView()) {
+                    if (*wrappedShared)
+                        (*wrappedShared)(AuthReadPolicy::buildDeniedOrErrorJson(
+                            QStringLiteral("error"),
+                            QStringLiteral("tab_not_loaded"),
+                            QStringLiteral("Tab unloaded while waking."),
+                            target.spaceName));
+                    return;
+                }
+                // Re-verify allowlist on woke URL before handing off.
+                PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
+                    safeThis->effectiveConfig(),
+                    true,
+                    target.spaceId,
+                    target.spaceName,
+                    safeView->url(),
+                    /*requireFullControl=*/false);
+                if (!recheck.allowed) {
+                    if (*wrappedShared)
+                        (*wrappedShared)(AuthReadPolicy::buildDeniedOrErrorJson(
+                            recheck.status, recheck.reason, recheck.message, target.spaceName));
+                    return;
+                }
+                if (*onReadyShared)
+                    (*onReadyShared)(safeView.data(), std::move(*wrappedShared));
+            });
+        op->conns.append(loadConn);
+
+        connect(timer, &QTimer::timeout, this, [safeThis, opId, target]() {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("wake_timeout"),
+                QStringLiteral("Timed out waking discarded agent tab."),
+                target.spaceName));
+        });
+
+        registerPendingOp(std::move(op));
+        timer->start(kAutoWakeTimeoutMs);
+        return;
+    }
+
+    makeWrappedCallback(false)(AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("error"),
+        QStringLiteral("tab_not_loaded"),
+        QStringLiteral("Target tab does not have a live web view."),
+        target.spaceName));
 }
 
 void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback)
@@ -1162,6 +1418,7 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
         return;
     }
 
+    QString const wsBefore = m_tabManager ? m_tabManager->activeWorkspaceId() : QString();
     QString const lower = cmdType.trimmed().toLower();
     if (lower == QStringLiteral("tabs")) {
         handleTabs(cmdObj, std::move(callback));
@@ -1193,16 +1450,26 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
             QStringLiteral("unsupported_action"),
             QStringLiteral("Unsupported automation command '%1'.").arg(cmdType)));
     }
+    Q_ASSERT(!m_tabManager || m_tabManager->activeWorkspaceId() == wsBefore);
 }
 
 void AgentBridgeService::cancelAll()
 {
     auto ops = std::move(m_pendingOps);
     m_pendingOps.clear();
+    QSet<int> const previouslyBusy = m_busyTabs;
+    m_busyTabs.clear();
+    if (m_tabManager) {
+        for (int tid : previouslyBusy)
+            m_tabManager->setTabAgentBusy(tid, false);
+    }
     for (auto& op : ops) {
         if (!op || op->finished)
             continue;
         op->finished = true;
+        for (auto const& c : op->conns)
+            QObject::disconnect(c);
+        op->conns.clear();
         if (op->timer) {
             op->timer->stop();
             op->timer->deleteLater();
@@ -1279,9 +1546,14 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         item.insert(QStringLiteral("title"), AuthReadPolicy::stripControlChars(tab.title, false));
         item.insert(QStringLiteral("url"), sanitizePublicTabUrl(normUrl));
         item.insert(QStringLiteral("is_active"), tab.isActive);
+        bool const isVisibleToUser = (tab.workspaceId == m_tabManager->activeWorkspaceId())
+            && (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id));
+        item.insert(QStringLiteral("is_visible"), isVisibleToUser);
+        item.insert(QStringLiteral("is_agent_opened"), tab.agentOpened);
         item.insert(QStringLiteral("is_agent_controlled"), tab.agentActive);
         item.insert(QStringLiteral("agent_paused"), tab.agentPaused || tab.agentTakenOver);
         item.insert(QStringLiteral("lifecycle_state"), lifecycleStateToString(tab.lifecycleState));
+        item.insert(QStringLiteral("logins"), cfg->spaceLoginsMode(tab.workspaceId, wsName));
         tabsArr.append(item);
     }
 
@@ -1302,101 +1574,93 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
         return;
     }
 
-    if (m_lifecycleManager)
-        m_lifecycleManager->thawTabNow(target.tabId);
-
-    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (!view || !view->hasLivePageView()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("tab_not_loaded"),
-            QStringLiteral("Target tab does not have a live web view."),
-            target.spaceName));
-        return;
-    }
-
     int const rawMax = cmdObj.value(QStringLiteral("max_elements")).toInt(kDefaultSnapshotElements);
     int const maxElements = std::clamp(rawMax > 0 ? rawMax : kDefaultSnapshotElements, 1, kMaxSnapshotElements);
     bool const interactiveOnly = cmdObj.value(QStringLiteral("interactive_only")).toBool(false);
-    quint64 const navGenBefore = view->navigationGeneration();
-
-    auto op = std::make_unique<PendingOp>();
-    quint64 const opId = m_nextOpId++;
-    op->opId = opId;
-    op->tabId = target.tabId;
-    op->spaceId = target.spaceId;
-    op->spaceName = target.spaceName;
-    op->expectedHost = target.expectedHost;
-    op->navGenBefore = navGenBefore;
-    op->callback = std::move(callback);
-    m_pendingOps.push_back(std::move(op));
 
     QPointer<AgentBridgeService> safeThis(this);
-    QString const script = buildSnapshotScript(maxElements, interactiveOnly, target.expectedHost);
-    view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
-        if (!safeThis || !safeThis->findOpById(opId))
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, maxElements, interactiveOnly](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
             return;
-        auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
-        if (!curView || curView->navigationGeneration() != navGenBefore) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("domain_not_allowed"),
-                QStringLiteral("Tab navigated before snapshot completed."),
-                target.spaceName));
-            return;
-        }
-        if (rawJson.isEmpty()) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                QStringLiteral("snapshot_failed"),
-                QStringLiteral("Failed to capture DOM snapshot from tab."),
-                target.spaceName));
-            return;
-        }
-        QJsonParseError pe {};
-        QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-        if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                QStringLiteral("snapshot_failed"),
-                QStringLiteral("Malformed snapshot payload from tab."),
-                target.spaceName));
-            return;
-        }
-        QJsonObject const obj = doc.object();
-        if (obj.value(QStringLiteral("blocked")).toString() == QStringLiteral("domain_mismatch")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("domain_not_allowed"),
-                QStringLiteral("Tab navigated outside this Space's allowed websites."),
-                target.spaceName));
-            return;
-        }
-        QString const liveHref = obj.value(QStringLiteral("href")).toString();
-        RavelConfig* cfg = safeThis->effectiveConfig();
-        PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
-            cfg, true, target.spaceId, target.spaceName, liveHref, /*requireFullControl=*/false);
-        if (!recheck.allowed) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                recheck.status, recheck.reason, recheck.message, target.spaceName));
-            return;
-        }
-        if (obj.value(QStringLiteral("blocked")).toString() == QStringLiteral("captcha")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                QStringLiteral("captcha"), target.spaceName, target.tabUrl, recheck.normalizedUrl, false));
-            return;
-        }
+        quint64 const navGenBefore = view->navigationGeneration();
 
-        QJsonObject res;
-        res.insert(QStringLiteral("ok"), true);
-        res.insert(QStringLiteral("status"), QStringLiteral("ok"));
-        res.insert(QStringLiteral("tab_id"), target.tabId);
-        res.insert(QStringLiteral("space"), target.spaceName);
-        res.insert(QStringLiteral("url"), recheck.normalizedUrl);
-        res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
-        res.insert(QStringLiteral("elements"), obj.value(QStringLiteral("elements")).toArray());
-        res.insert(QStringLiteral("truncated"), obj.value(QStringLiteral("truncated")).toBool(false));
-        safeThis->finishOpById(opId, res);
+        auto op = std::make_unique<PendingOp>();
+        quint64 const opId = safeThis->m_nextOpId++;
+        op->opId = opId;
+        op->tabId = target.tabId;
+        op->spaceId = target.spaceId;
+        op->spaceName = target.spaceName;
+        op->expectedHost = target.expectedHost;
+        op->navGenBefore = navGenBefore;
+        op->callback = std::move(wrappedCb);
+        safeThis->registerPendingOp(std::move(op));
+
+        QString const script = buildSnapshotScript(maxElements, interactiveOnly, target.expectedHost);
+        view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+            if (!curView || curView->navigationGeneration() != navGenBefore) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("domain_not_allowed"),
+                    QStringLiteral("Tab navigated before snapshot completed."),
+                    target.spaceName));
+                return;
+            }
+            if (rawJson.isEmpty()) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("snapshot_failed"),
+                    QStringLiteral("Failed to capture DOM snapshot from tab."),
+                    target.spaceName));
+                return;
+            }
+            QJsonParseError pe {};
+            QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
+            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("snapshot_failed"),
+                    QStringLiteral("Malformed snapshot payload from tab."),
+                    target.spaceName));
+                return;
+            }
+            QJsonObject const obj = doc.object();
+            if (obj.value(QStringLiteral("blocked")).toString() == QStringLiteral("domain_mismatch")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("domain_not_allowed"),
+                    QStringLiteral("Tab navigated outside this Space's allowed websites."),
+                    target.spaceName));
+                return;
+            }
+            QString const liveHref = obj.value(QStringLiteral("href")).toString();
+            RavelConfig* cfg = safeThis->effectiveConfig();
+            PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
+                cfg, true, target.spaceId, target.spaceName, liveHref, /*requireFullControl=*/false);
+            if (!recheck.allowed) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    recheck.status, recheck.reason, recheck.message, target.spaceName));
+                return;
+            }
+            if (obj.value(QStringLiteral("blocked")).toString() == QStringLiteral("captcha")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
+                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, recheck.normalizedUrl, false));
+                return;
+            }
+
+            QJsonObject res;
+            res.insert(QStringLiteral("ok"), true);
+            res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+            res.insert(QStringLiteral("tab_id"), target.tabId);
+            res.insert(QStringLiteral("space"), target.spaceName);
+            res.insert(QStringLiteral("url"), recheck.normalizedUrl);
+            res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+            res.insert(QStringLiteral("elements"), obj.value(QStringLiteral("elements")).toArray());
+            res.insert(QStringLiteral("truncated"), obj.value(QStringLiteral("truncated")).toBool(false));
+            safeThis->finishOpById(opId, res);
+        });
     });
 }
 
@@ -1408,98 +1672,177 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         return;
     }
 
-    if (m_lifecycleManager)
-        m_lifecycleManager->thawTabNow(target.tabId);
-
-    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (!view || !view->hasLivePageView()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("tab_not_loaded"),
-            QStringLiteral("Target tab does not have a live web view."),
-            target.spaceName));
-        return;
-    }
-
-    // S2: Verify live view URL matches allowlist before capturing pixels.
-    RavelConfig* cfg = effectiveConfig();
-    PolicyDecision const viewCheck = AuthReadPolicy::evaluateLiveTabPolicy(
-        cfg, true, target.spaceId, target.spaceName, view->url(), /*requireFullControl=*/false);
-    if (!viewCheck.allowed) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            viewCheck.status, viewCheck.reason, viewCheck.message, target.spaceName));
-        return;
-    }
-
-    QImage img = view->captureDisplayedFrameImage();
-    if (img.isNull() && view->window() && view->isVisible() && view->width() >= 2.0 && view->height() >= 2.0) {
-        QImage const winImg = view->window()->grabWindow();
-        if (!winImg.isNull()) {
-            qreal const dpr = winImg.devicePixelRatio() > 0.0 ? winImg.devicePixelRatio() : 1.0;
-            QRectF const sceneRect = view->mapRectToScene(QRectF(0.0, 0.0, view->width(), view->height()));
-            QRect const pixelRect(
-                static_cast<int>(std::floor(sceneRect.x() * dpr)),
-                static_cast<int>(std::floor(sceneRect.y() * dpr)),
-                static_cast<int>(std::ceil(sceneRect.width() * dpr)),
-                static_cast<int>(std::ceil(sceneRect.height() * dpr)));
-            QRect const bounded = pixelRect.intersected(winImg.rect());
-            if (!bounded.isEmpty())
-                img = winImg.copy(bounded);
-        }
-    }
-
-    if (img.isNull()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("screenshot_unavailable"),
-            QStringLiteral("No rendered frame is available for this tab yet."),
-            target.spaceName));
-        return;
-    }
-
-    QByteArray pngBytes;
-    QImage working = img;
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        pngBytes.clear();
-        QBuffer buf(&pngBytes);
-        buf.open(QIODevice::WriteOnly);
-        if (!working.save(&buf, "PNG")) {
-            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+    auto encodeScreenshotJson = [](QImage const& img, ResolvedTarget const& tgt, QString const& normUrl) -> QJsonObject {
+        if (img.isNull()) {
+            return AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"),
-                QStringLiteral("screenshot_failed"),
-                QStringLiteral("Failed to encode screenshot PNG."),
-                target.spaceName));
+                QStringLiteral("screenshot_unavailable"),
+                QStringLiteral("No rendered frame is available for this tab yet."),
+                tgt.spaceName);
+        }
+        QByteArray pngBytes;
+        QImage working = img;
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            pngBytes.clear();
+            QBuffer buf(&pngBytes);
+            buf.open(QIODevice::WriteOnly);
+            if (!working.save(&buf, "PNG")) {
+                return AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("screenshot_failed"),
+                    QStringLiteral("Failed to encode screenshot PNG."),
+                    tgt.spaceName);
+            }
+            if (pngBytes.size() <= kMaxScreenshotPngBytes)
+                break;
+            working = working.scaled(
+                std::max(1, working.width() / 2),
+                std::max(1, working.height() / 2),
+                Qt::KeepAspectRatio,
+                Qt::SmoothTransformation);
+        }
+        if (pngBytes.size() > kMaxScreenshotPngBytes) {
+            return AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("screenshot_too_large"),
+                QStringLiteral("Encoded screenshot exceeded size cap."),
+                tgt.spaceName);
+        }
+        QJsonObject res;
+        res.insert(QStringLiteral("ok"), true);
+        res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+        res.insert(QStringLiteral("tab_id"), tgt.tabId);
+        res.insert(QStringLiteral("space"), tgt.spaceName);
+        res.insert(QStringLiteral("url"), normUrl);
+        res.insert(QStringLiteral("width"), working.width());
+        res.insert(QStringLiteral("height"), working.height());
+        res.insert(QStringLiteral("mime"), QStringLiteral("image/png"));
+        res.insert(QStringLiteral("png_base64"), QString::fromLatin1(pngBytes.toBase64()));
+        return res;
+    };
+
+    QPointer<AgentBridgeService> safeThis(this);
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, encodeScreenshotJson](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
+            return;
+
+        // S2: Verify live view URL matches allowlist before capturing pixels.
+        RavelConfig* cfg = safeThis->effectiveConfig();
+        PolicyDecision const viewCheck = AuthReadPolicy::evaluateLiveTabPolicy(
+            cfg, true, target.spaceId, target.spaceName, view->url(), /*requireFullControl=*/false);
+        if (!viewCheck.allowed) {
+            wrappedCb(AuthReadPolicy::buildDeniedOrErrorJson(
+                viewCheck.status, viewCheck.reason, viewCheck.message, target.spaceName));
             return;
         }
-        if (pngBytes.size() <= kMaxScreenshotPngBytes)
-            break;
-        working = working.scaled(
-            std::max(1, working.width() / 2),
-            std::max(1, working.height() / 2),
-            Qt::KeepAspectRatio,
-            Qt::SmoothTransformation);
-    }
 
-    if (pngBytes.size() > kMaxScreenshotPngBytes) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("screenshot_too_large"),
-            QStringLiteral("Encoded screenshot exceeded size cap."),
-            target.spaceName));
-        return;
-    }
+        QImage img = view->captureDisplayedFrameImage();
+        // NEVER grab the host window for a hidden tab (would capture Erik's visible Personal tab!).
+        if (img.isNull() && view->window() && view->isVisible() && view->width() >= 2.0 && view->height() >= 2.0) {
+            QImage const winImg = view->window()->grabWindow();
+            if (!winImg.isNull()) {
+                qreal const dpr = winImg.devicePixelRatio() > 0.0 ? winImg.devicePixelRatio() : 1.0;
+                QRectF const sceneRect = view->mapRectToScene(QRectF(0.0, 0.0, view->width(), view->height()));
+                QRect const pixelRect(
+                    static_cast<int>(std::floor(sceneRect.x() * dpr)),
+                    static_cast<int>(std::floor(sceneRect.y() * dpr)),
+                    static_cast<int>(std::ceil(sceneRect.width() * dpr)),
+                    static_cast<int>(std::ceil(sceneRect.height() * dpr)));
+                QRect const bounded = pixelRect.intersected(winImg.rect());
+                if (!bounded.isEmpty())
+                    img = winImg.copy(bounded);
+            }
+        }
 
-    QJsonObject res;
-    res.insert(QStringLiteral("ok"), true);
-    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
-    res.insert(QStringLiteral("tab_id"), target.tabId);
-    res.insert(QStringLiteral("space"), target.spaceName);
-    res.insert(QStringLiteral("url"), viewCheck.normalizedUrl);
-    res.insert(QStringLiteral("width"), working.width());
-    res.insert(QStringLiteral("height"), working.height());
-    res.insert(QStringLiteral("mime"), QStringLiteral("image/png"));
-    res.insert(QStringLiteral("png_base64"), QString::fromLatin1(pngBytes.toBase64()));
-    callback(res);
+        if (!img.isNull()) {
+            wrappedCb(encodeScreenshotJson(img, target, viewCheck.normalizedUrl));
+            return;
+        }
+
+        if (view->isVisible()) {
+            wrappedCb(encodeScreenshotJson({}, target, viewCheck.normalizedUrl));
+            return;
+        }
+
+        // RAV-42 §1.3.5–1.3.6: Hidden background tab with no displayed frame yet.
+        // Force Visible visibility state (never active_view/focus), wait <= 1500 ms for a
+        // rendered backing store, and fall back to Ladybird's take_screenshot(Visible).
+        if (safeThis->m_tabManager)
+            safeThis->m_tabManager->setTabAgentLive(target.tabId, true);
+        view->setAgentLive(true);
+
+        auto op = std::make_unique<PendingOp>();
+        quint64 const opId = safeThis->m_nextOpId++;
+        op->opId = opId;
+        op->tabId = target.tabId;
+        op->spaceId = target.spaceId;
+        op->spaceName = target.spaceName;
+        op->expectedHost = target.expectedHost;
+        op->callback = std::move(wrappedCb);
+        QTimer* timer = new QTimer(safeThis);
+        timer->setSingleShot(true);
+        op->timer = timer;
+
+        QPointer<RavelWebViewItem> safeView(view);
+        auto fallbackStarted = std::make_shared<bool>(false);
+
+        auto finishWithImage = [safeThis, safeView, opId, target, encodeScreenshotJson](QImage const& captured) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            if (!safeView || !safeView->hasLivePageView()) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab unloaded during screenshot."), target.spaceName));
+                return;
+            }
+            PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
+                safeThis->effectiveConfig(), true, target.spaceId, target.spaceName, safeView->url(), /*requireFullControl=*/false);
+            if (!recheck.allowed) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    recheck.status, recheck.reason, recheck.message, target.spaceName));
+                return;
+            }
+            safeThis->finishOpById(opId, encodeScreenshotJson(captured, target, recheck.normalizedUrl));
+        };
+
+        auto tryCaptureOrFallback = [safeThis, safeView, opId, fallbackStarted, finishWithImage](bool allowAsyncFallback) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            if (!safeView || !safeView->hasLivePageView()) {
+                finishWithImage({});
+                return;
+            }
+            QImage fresh = safeView->captureDisplayedFrameImage();
+            if (!fresh.isNull()) {
+                finishWithImage(fresh);
+                return;
+            }
+            if (allowAsyncFallback && !*fallbackStarted) {
+                *fallbackStarted = true;
+                if (PendingOp* curOp = safeThis->findOpById(opId); curOp && curOp->timer)
+                    curOp->timer->start(kHiddenScreenshotWaitMs);
+                safeView->captureScreenshotAsync([finishWithImage](QImage asyncImg) {
+                    finishWithImage(asyncImg);
+                });
+            }
+        };
+
+        op->conns.append(connect(view, &RavelWebViewItem::agentFrameReady, safeThis, [tryCaptureOrFallback]() {
+            tryCaptureOrFallback(false);
+        }));
+        op->conns.append(connect(view, &RavelWebViewItem::framePainted, safeThis, [tryCaptureOrFallback](int, int) {
+            tryCaptureOrFallback(false);
+        }));
+
+        connect(timer, &QTimer::timeout, safeThis, [tryCaptureOrFallback, fallbackStarted, finishWithImage]() {
+            if (!*fallbackStarted)
+                tryCaptureOrFallback(true);
+            else
+                finishWithImage({});
+        });
+
+        safeThis->registerPendingOp(std::move(op));
+        timer->start(kHiddenScreenshotWaitMs);
+    });
 }
 
 void AgentBridgeService::handleConsole(QJsonObject const& cmdObj, CompletionCallback callback)
@@ -1510,25 +1853,20 @@ void AgentBridgeService::handleConsole(QJsonObject const& cmdObj, CompletionCall
         return;
     }
 
-    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (!view || !view->hasLivePageView()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("tab_not_loaded"),
-            QStringLiteral("Target tab does not have a live web view."),
-            target.spaceName));
-        return;
-    }
-
-    syncConsoleCaptureForTab(target.tabId);
-    QJsonObject res;
-    res.insert(QStringLiteral("ok"), true);
-    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
-    res.insert(QStringLiteral("tab_id"), target.tabId);
-    res.insert(QStringLiteral("space"), target.spaceName);
-    res.insert(QStringLiteral("url"), target.tabUrl);
-    res.insert(QStringLiteral("entries"), view->consoleMessages());
-    callback(res);
+    QPointer<AgentBridgeService> safeThis(this);
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
+            return;
+        safeThis->syncConsoleCaptureForTab(target.tabId);
+        QJsonObject res;
+        res.insert(QStringLiteral("ok"), true);
+        res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+        res.insert(QStringLiteral("tab_id"), target.tabId);
+        res.insert(QStringLiteral("space"), target.spaceName);
+        res.insert(QStringLiteral("url"), target.tabUrl);
+        res.insert(QStringLiteral("entries"), view->consoleMessages());
+        wrappedCb(res);
+    });
 }
 
 void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallback callback)
@@ -1556,107 +1894,98 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
         return;
     }
 
-    if (m_lifecycleManager)
-        m_lifecycleManager->thawTabNow(target.tabId);
-
-    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (!view || !view->hasLivePageView()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("tab_not_loaded"),
-            QStringLiteral("Target tab does not have a live web view."),
-            target.spaceName));
-        return;
-    }
-
-    quint64 const navGenBefore = view->navigationGeneration();
-    markTabAgentDriven(target.tabId);
-
-    auto op = std::make_unique<PendingOp>();
-    quint64 const opId = m_nextOpId++;
-    op->opId = opId;
-    op->tabId = target.tabId;
-    op->spaceId = target.spaceId;
-    op->spaceName = target.spaceName;
-    op->expectedHost = target.expectedHost;
-    op->navGenBefore = navGenBefore;
-    op->callback = std::move(callback);
-    m_pendingOps.push_back(std::move(op));
-
     QPointer<AgentBridgeService> safeThis(this);
-    QString const script = buildClickScript(refId, selector, target.expectedHost);
-    view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
-        if (!safeThis || !safeThis->findOpById(opId))
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, refId, selector](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
             return;
-        auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
-        if (!curView) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab web view unloaded."), target.spaceName));
-            return;
-        }
-        // S2: Re-verify current URL allowlist if navigationGeneration changed during click.
-        if (curView->navigationGeneration() != navGenBefore) {
-            RavelConfig* cfg = safeThis->effectiveConfig();
-            PolicyDecision const postCheck = AuthReadPolicy::evaluateLiveTabPolicy(
-                cfg, true, target.spaceId, target.spaceName, curView->url(), /*requireFullControl=*/true);
-            if (!postCheck.allowed) {
+        quint64 const navGenBefore = view->navigationGeneration();
+        safeThis->markTabAgentDriven(target.tabId);
+
+        auto op = std::make_unique<PendingOp>();
+        quint64 const opId = safeThis->m_nextOpId++;
+        op->opId = opId;
+        op->tabId = target.tabId;
+        op->spaceId = target.spaceId;
+        op->spaceName = target.spaceName;
+        op->expectedHost = target.expectedHost;
+        op->navGenBefore = navGenBefore;
+        op->callback = std::move(wrappedCb);
+        safeThis->registerPendingOp(std::move(op));
+
+        QString const script = buildClickScript(refId, selector, target.expectedHost);
+        view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+            if (!curView) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
+                    QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab web view unloaded."), target.spaceName));
                 return;
             }
-        }
-        QJsonParseError pe {};
-        QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-        if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                QStringLiteral("click_failed"),
-                QStringLiteral("Failed to execute click on tab."),
-                target.spaceName));
-            return;
-        }
-        QJsonObject const obj = doc.object();
-        QString const blocked = obj.value(QStringLiteral("blocked")).toString();
-        if (blocked == QStringLiteral("captcha")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
-            return;
-        }
-        if (blocked == QStringLiteral("domain_mismatch")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("domain_not_allowed"),
-                QStringLiteral("Tab navigated outside this Space's allowed websites before click."),
-                target.spaceName));
-            return;
-        }
-        if (blocked == QStringLiteral("cross_origin_iframe")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("cross_origin_iframe"),
-                obj.value(QStringLiteral("message")).toString(),
-                target.spaceName));
-            return;
-        }
-        if (!obj.value(QStringLiteral("ok")).toBool(false)) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                obj.value(QStringLiteral("error")).toString(QStringLiteral("click_failed")),
-                obj.value(QStringLiteral("message")).toString(),
-                target.spaceName));
-            return;
-        }
+            // S2: Re-verify current URL allowlist if navigationGeneration changed during click.
+            if (curView->navigationGeneration() != navGenBefore) {
+                RavelConfig* cfg = safeThis->effectiveConfig();
+                PolicyDecision const postCheck = AuthReadPolicy::evaluateLiveTabPolicy(
+                    cfg, true, target.spaceId, target.spaceName, curView->url(), /*requireFullControl=*/true);
+                if (!postCheck.allowed) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
+                    return;
+                }
+            }
+            QJsonParseError pe {};
+            QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
+            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("click_failed"),
+                    QStringLiteral("Failed to execute click on tab."),
+                    target.spaceName));
+                return;
+            }
+            QJsonObject const obj = doc.object();
+            QString const blocked = obj.value(QStringLiteral("blocked")).toString();
+            if (blocked == QStringLiteral("captcha")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
+                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                return;
+            }
+            if (blocked == QStringLiteral("domain_mismatch")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("domain_not_allowed"),
+                    QStringLiteral("Tab navigated outside this Space's allowed websites before click."),
+                    target.spaceName));
+                return;
+            }
+            if (blocked == QStringLiteral("cross_origin_iframe")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("cross_origin_iframe"),
+                    obj.value(QStringLiteral("message")).toString(),
+                    target.spaceName));
+                return;
+            }
+            if (!obj.value(QStringLiteral("ok")).toBool(false)) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    obj.value(QStringLiteral("error")).toString(QStringLiteral("click_failed")),
+                    obj.value(QStringLiteral("message")).toString(),
+                    target.spaceName));
+                return;
+            }
 
-        QJsonObject res;
-        res.insert(QStringLiteral("ok"), true);
-        res.insert(QStringLiteral("status"), QStringLiteral("ok"));
-        res.insert(QStringLiteral("tab_id"), target.tabId);
-        res.insert(QStringLiteral("space"), target.spaceName);
-        res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
-        res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
-        res.insert(QStringLiteral("tag"), obj.value(QStringLiteral("tag")).toString());
-        res.insert(QStringLiteral("name"), obj.value(QStringLiteral("name")).toString());
-        safeThis->finishOpById(opId, res);
+            QJsonObject res;
+            res.insert(QStringLiteral("ok"), true);
+            res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+            res.insert(QStringLiteral("tab_id"), target.tabId);
+            res.insert(QStringLiteral("space"), target.spaceName);
+            res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
+            res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+            res.insert(QStringLiteral("tag"), obj.value(QStringLiteral("tag")).toString());
+            res.insert(QStringLiteral("name"), obj.value(QStringLiteral("name")).toString());
+            safeThis->finishOpById(opId, res);
+        });
     });
 }
 
@@ -1692,100 +2021,91 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
         return;
     }
 
-    if (m_lifecycleManager)
-        m_lifecycleManager->thawTabNow(target.tabId);
-
-    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (!view || !view->hasLivePageView()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("tab_not_loaded"),
-            QStringLiteral("Target tab does not have a live web view."),
-            target.spaceName));
-        return;
-    }
-
-    quint64 const navGenBefore = view->navigationGeneration();
-    markTabAgentDriven(target.tabId);
-
-    auto op = std::make_unique<PendingOp>();
-    quint64 const opId = m_nextOpId++;
-    op->opId = opId;
-    op->tabId = target.tabId;
-    op->spaceId = target.spaceId;
-    op->spaceName = target.spaceName;
-    op->expectedHost = target.expectedHost;
-    op->navGenBefore = navGenBefore;
-    op->callback = std::move(callback);
-    m_pendingOps.push_back(std::move(op));
-
     // Never log fill value!
     QString const value = cmdObj.value(QStringLiteral("value")).toString();
     QPointer<AgentBridgeService> safeThis(this);
-    QString const script = buildFillScript(refId, selector, value, target.expectedHost);
-    view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
-        if (!safeThis || !safeThis->findOpById(opId))
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, refId, selector, value](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
             return;
-        auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
-        if (!curView || curView->navigationGeneration() != navGenBefore) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("domain_not_allowed"),
-                QStringLiteral("Tab navigated before fill completed."),
-                target.spaceName));
-            return;
-        }
-        QJsonParseError pe {};
-        QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-        if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                QStringLiteral("fill_failed"),
-                QStringLiteral("Failed to fill field on tab."),
-                target.spaceName));
-            return;
-        }
-        QJsonObject const obj = doc.object();
-        QString const blocked = obj.value(QStringLiteral("blocked")).toString();
-        if (blocked == QStringLiteral("captcha")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
-            return;
-        }
-        if (blocked == QStringLiteral("domain_mismatch")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("domain_not_allowed"),
-                QStringLiteral("Tab navigated outside this Space's allowed websites before fill."),
-                target.spaceName));
-            return;
-        }
-        if (blocked == QStringLiteral("cross_origin_iframe") || blocked == QStringLiteral("sensitive_field_blocked")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                blocked,
-                obj.value(QStringLiteral("message")).toString(),
-                target.spaceName));
-            return;
-        }
-        if (!obj.value(QStringLiteral("ok")).toBool(false)) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                obj.value(QStringLiteral("error")).toString(QStringLiteral("fill_failed")),
-                obj.value(QStringLiteral("message")).toString(),
-                target.spaceName));
-            return;
-        }
+        quint64 const navGenBefore = view->navigationGeneration();
+        safeThis->markTabAgentDriven(target.tabId);
 
-        QJsonObject res;
-        res.insert(QStringLiteral("ok"), true);
-        res.insert(QStringLiteral("status"), QStringLiteral("ok"));
-        res.insert(QStringLiteral("tab_id"), target.tabId);
-        res.insert(QStringLiteral("space"), target.spaceName);
-        res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
-        res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
-        res.insert(QStringLiteral("filled"), true);
-        safeThis->finishOpById(opId, res);
+        auto op = std::make_unique<PendingOp>();
+        quint64 const opId = safeThis->m_nextOpId++;
+        op->opId = opId;
+        op->tabId = target.tabId;
+        op->spaceId = target.spaceId;
+        op->spaceName = target.spaceName;
+        op->expectedHost = target.expectedHost;
+        op->navGenBefore = navGenBefore;
+        op->callback = std::move(wrappedCb);
+        safeThis->registerPendingOp(std::move(op));
+
+        QString const script = buildFillScript(refId, selector, value, target.expectedHost);
+        view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+            if (!curView || curView->navigationGeneration() != navGenBefore) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("domain_not_allowed"),
+                    QStringLiteral("Tab navigated before fill completed."),
+                    target.spaceName));
+                return;
+            }
+            QJsonParseError pe {};
+            QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
+            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("fill_failed"),
+                    QStringLiteral("Failed to fill field on tab."),
+                    target.spaceName));
+                return;
+            }
+            QJsonObject const obj = doc.object();
+            QString const blocked = obj.value(QStringLiteral("blocked")).toString();
+            if (blocked == QStringLiteral("captcha")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
+                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                return;
+            }
+            if (blocked == QStringLiteral("domain_mismatch")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("domain_not_allowed"),
+                    QStringLiteral("Tab navigated outside this Space's allowed websites before fill."),
+                    target.spaceName));
+                return;
+            }
+            if (blocked == QStringLiteral("cross_origin_iframe") || blocked == QStringLiteral("sensitive_field_blocked")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    blocked,
+                    obj.value(QStringLiteral("message")).toString(),
+                    target.spaceName));
+                return;
+            }
+            if (!obj.value(QStringLiteral("ok")).toBool(false)) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    obj.value(QStringLiteral("error")).toString(QStringLiteral("fill_failed")),
+                    obj.value(QStringLiteral("message")).toString(),
+                    target.spaceName));
+                return;
+            }
+
+            QJsonObject res;
+            res.insert(QStringLiteral("ok"), true);
+            res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+            res.insert(QStringLiteral("tab_id"), target.tabId);
+            res.insert(QStringLiteral("space"), target.spaceName);
+            res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
+            res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+            res.insert(QStringLiteral("filled"), true);
+            safeThis->finishOpById(opId, res);
+        });
     });
 }
 
@@ -1811,99 +2131,90 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
         return;
     }
 
-    if (m_lifecycleManager)
-        m_lifecycleManager->thawTabNow(target.tabId);
-
-    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (!view || !view->hasLivePageView()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("tab_not_loaded"),
-            QStringLiteral("Target tab does not have a live web view."),
-            target.spaceName));
-        return;
-    }
-
-    quint64 const navGenBefore = view->navigationGeneration();
-    markTabAgentDriven(target.tabId);
-
-    auto op = std::make_unique<PendingOp>();
-    quint64 const opId = m_nextOpId++;
-    op->opId = opId;
-    op->tabId = target.tabId;
-    op->spaceId = target.spaceId;
-    op->spaceName = target.spaceName;
-    op->expectedHost = target.expectedHost;
-    op->navGenBefore = navGenBefore;
-    op->callback = std::move(callback);
-    m_pendingOps.push_back(std::move(op));
-
     QString const text = cmdObj.value(QStringLiteral("text")).toString();
     QPointer<AgentBridgeService> safeThis(this);
-    QString const script = buildTypeScript(text, target.expectedHost);
-    view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
-        if (!safeThis || !safeThis->findOpById(opId))
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, text](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
             return;
-        auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
-        if (!curView || curView->navigationGeneration() != navGenBefore) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("domain_not_allowed"),
-                QStringLiteral("Tab navigated before type completed."),
-                target.spaceName));
-            return;
-        }
-        QJsonParseError pe {};
-        QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
-        if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                QStringLiteral("type_failed"),
-                QStringLiteral("Failed to type text into tab."),
-                target.spaceName));
-            return;
-        }
-        QJsonObject const obj = doc.object();
-        QString const blocked = obj.value(QStringLiteral("blocked")).toString();
-        if (blocked == QStringLiteral("captcha")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
-            return;
-        }
-        if (blocked == QStringLiteral("domain_mismatch")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                QStringLiteral("domain_not_allowed"),
-                QStringLiteral("Tab navigated outside this Space's allowed websites before type."),
-                target.spaceName));
-            return;
-        }
-        if (blocked == QStringLiteral("sensitive_field_blocked")) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"),
-                blocked,
-                obj.value(QStringLiteral("message")).toString(),
-                target.spaceName));
-            return;
-        }
-        if (!obj.value(QStringLiteral("ok")).toBool(false)) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"),
-                obj.value(QStringLiteral("error")).toString(QStringLiteral("type_failed")),
-                obj.value(QStringLiteral("message")).toString(),
-                target.spaceName));
-            return;
-        }
+        quint64 const navGenBefore = view->navigationGeneration();
+        safeThis->markTabAgentDriven(target.tabId);
 
-        QJsonObject res;
-        res.insert(QStringLiteral("ok"), true);
-        res.insert(QStringLiteral("status"), QStringLiteral("ok"));
-        res.insert(QStringLiteral("tab_id"), target.tabId);
-        res.insert(QStringLiteral("space"), target.spaceName);
-        res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
-        res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
-        res.insert(QStringLiteral("typed_length"), obj.value(QStringLiteral("typed_length")).toInt(0));
-        safeThis->finishOpById(opId, res);
+        auto op = std::make_unique<PendingOp>();
+        quint64 const opId = safeThis->m_nextOpId++;
+        op->opId = opId;
+        op->tabId = target.tabId;
+        op->spaceId = target.spaceId;
+        op->spaceName = target.spaceName;
+        op->expectedHost = target.expectedHost;
+        op->navGenBefore = navGenBefore;
+        op->callback = std::move(wrappedCb);
+        safeThis->registerPendingOp(std::move(op));
+
+        QString const script = buildTypeScript(text, target.expectedHost);
+        view->evaluateJavaScript(script, [safeThis, opId, target, navGenBefore](QString const& rawJson) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            auto* curView = safeThis->m_tabManager ? safeThis->m_tabManager->webViewForTab(target.tabId) : nullptr;
+            if (!curView || curView->navigationGeneration() != navGenBefore) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("domain_not_allowed"),
+                    QStringLiteral("Tab navigated before type completed."),
+                    target.spaceName));
+                return;
+            }
+            QJsonParseError pe {};
+            QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
+            if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("type_failed"),
+                    QStringLiteral("Failed to type text into tab."),
+                    target.spaceName));
+                return;
+            }
+            QJsonObject const obj = doc.object();
+            QString const blocked = obj.value(QStringLiteral("blocked")).toString();
+            if (blocked == QStringLiteral("captcha")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
+                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                return;
+            }
+            if (blocked == QStringLiteral("domain_mismatch")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("domain_not_allowed"),
+                    QStringLiteral("Tab navigated outside this Space's allowed websites before type."),
+                    target.spaceName));
+                return;
+            }
+            if (blocked == QStringLiteral("sensitive_field_blocked")) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    blocked,
+                    obj.value(QStringLiteral("message")).toString(),
+                    target.spaceName));
+                return;
+            }
+            if (!obj.value(QStringLiteral("ok")).toBool(false)) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    obj.value(QStringLiteral("error")).toString(QStringLiteral("type_failed")),
+                    obj.value(QStringLiteral("message")).toString(),
+                    target.spaceName));
+                return;
+            }
+
+            QJsonObject res;
+            res.insert(QStringLiteral("ok"), true);
+            res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+            res.insert(QStringLiteral("tab_id"), target.tabId);
+            res.insert(QStringLiteral("space"), target.spaceName);
+            res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
+            res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+            res.insert(QStringLiteral("typed_length"), obj.value(QStringLiteral("typed_length")).toInt(0));
+            safeThis->finishOpById(opId, res);
+        });
     });
 }
 
@@ -1925,82 +2236,73 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
         return;
     }
 
-    if (m_lifecycleManager)
-        m_lifecycleManager->thawTabNow(target.tabId);
-
-    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (!view || !view->hasLivePageView()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("tab_not_loaded"),
-            QStringLiteral("Target tab does not have a live web view."),
-            target.spaceName));
-        return;
-    }
-
-    quint64 const navGenBefore = view->navigationGeneration();
-    markTabAgentDriven(target.tabId);
-
-    auto op = std::make_unique<PendingOp>();
-    quint64 const opId = m_nextOpId++;
-    op->opId = opId;
-    op->tabId = target.tabId;
-    op->spaceId = target.spaceId;
-    op->spaceName = target.spaceName;
-    op->expectedHost = target.expectedHost;
-    op->navGenBefore = navGenBefore;
-    op->callback = std::move(callback);
-    m_pendingOps.push_back(std::move(op));
-
     QPointer<AgentBridgeService> safeThis(this);
-    QPointer<RavelWebViewItem> safeView(view);
-    view->evaluateJavaScript(
-        buildGuardProbeScript(target.expectedHost, QString(), QString()),
-        [safeThis, safeView, opId, target, keyName, navGenBefore](QString const& rawJson) {
-            if (!safeThis || !safeThis->findOpById(opId))
-                return;
-            if (!safeView || safeView->navigationGeneration() != navGenBefore) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("denied"),
-                    QStringLiteral("domain_not_allowed"),
-                    QStringLiteral("Tab navigated before key press."),
-                    target.spaceName));
-                return;
-            }
-            QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
-            QString const blocked = obj.value(QStringLiteral("blocked")).toString();
-            if (blocked == QStringLiteral("captcha")) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
-                return;
-            }
-            if (blocked == QStringLiteral("domain_mismatch")) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("denied"),
-                    QStringLiteral("domain_not_allowed"),
-                    QStringLiteral("Tab navigated outside this Space's allowed websites before key press."),
-                    target.spaceName));
-                return;
-            }
-            if (!safeView->dispatchAutomationKey(keyName)) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"),
-                    QStringLiteral("key_failed"),
-                    QStringLiteral("Failed to dispatch key event to tab."),
-                    target.spaceName));
-                return;
-            }
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, keyName](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
+            return;
+        quint64 const navGenBefore = view->navigationGeneration();
+        safeThis->markTabAgentDriven(target.tabId);
 
-            QJsonObject res;
-            res.insert(QStringLiteral("ok"), true);
-            res.insert(QStringLiteral("status"), QStringLiteral("ok"));
-            res.insert(QStringLiteral("tab_id"), target.tabId);
-            res.insert(QStringLiteral("space"), target.spaceName);
-            res.insert(QStringLiteral("url"), sanitizePublicTabUrl(safeView->url()));
-            res.insert(QStringLiteral("title"), safeView->title());
-            res.insert(QStringLiteral("key"), keyName);
-            safeThis->finishOpById(opId, res);
-        });
+        auto op = std::make_unique<PendingOp>();
+        quint64 const opId = safeThis->m_nextOpId++;
+        op->opId = opId;
+        op->tabId = target.tabId;
+        op->spaceId = target.spaceId;
+        op->spaceName = target.spaceName;
+        op->expectedHost = target.expectedHost;
+        op->navGenBefore = navGenBefore;
+        op->callback = std::move(wrappedCb);
+        safeThis->registerPendingOp(std::move(op));
+
+        QPointer<RavelWebViewItem> safeView(view);
+        view->evaluateJavaScript(
+            buildGuardProbeScript(target.expectedHost, QString(), QString()),
+            [safeThis, safeView, opId, target, keyName, navGenBefore](QString const& rawJson) {
+                if (!safeThis || !safeThis->findOpById(opId))
+                    return;
+                if (!safeView || safeView->navigationGeneration() != navGenBefore) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("denied"),
+                        QStringLiteral("domain_not_allowed"),
+                        QStringLiteral("Tab navigated before key press."),
+                        target.spaceName));
+                    return;
+                }
+                QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
+                QString const blocked = obj.value(QStringLiteral("blocked")).toString();
+                if (blocked == QStringLiteral("captcha")) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
+                        QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                    return;
+                }
+                if (blocked == QStringLiteral("domain_mismatch")) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("denied"),
+                        QStringLiteral("domain_not_allowed"),
+                        QStringLiteral("Tab navigated outside this Space's allowed websites before key press."),
+                        target.spaceName));
+                    return;
+                }
+                if (!safeView->dispatchAutomationKey(keyName)) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"),
+                        QStringLiteral("key_failed"),
+                        QStringLiteral("Failed to dispatch key event to tab."),
+                        target.spaceName));
+                    return;
+                }
+
+                QJsonObject res;
+                res.insert(QStringLiteral("ok"), true);
+                res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+                res.insert(QStringLiteral("tab_id"), target.tabId);
+                res.insert(QStringLiteral("space"), target.spaceName);
+                res.insert(QStringLiteral("url"), sanitizePublicTabUrl(safeView->url()));
+                res.insert(QStringLiteral("title"), safeView->title());
+                res.insert(QStringLiteral("key"), keyName);
+                safeThis->finishOpById(opId, res);
+            });
+    });
 }
 
 void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallback callback)
@@ -2029,49 +2331,87 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
         return;
     }
 
-    if (m_lifecycleManager)
-        m_lifecycleManager->thawTabNow(target.tabId);
-
-    RavelWebViewItem* view = m_tabManager->webViewForTab(target.tabId);
-    if (!view || !view->hasLivePageView()) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"),
-            QStringLiteral("tab_not_loaded"),
-            QStringLiteral("Target tab does not have a live web view."),
-            target.spaceName));
-        return;
-    }
-
-    quint64 const navGenBefore = view->navigationGeneration();
-    markTabAgentDriven(target.tabId);
-
-    auto op = std::make_unique<PendingOp>();
-    quint64 const opId = m_nextOpId++;
-    op->opId = opId;
-    op->tabId = target.tabId;
-    op->spaceId = target.spaceId;
-    op->spaceName = target.spaceName;
-    op->expectedHost = target.expectedHost;
-    op->navGenBefore = navGenBefore;
-    op->selector = selector;
-    op->text = text;
-    op->maxWaitMs = (selector.isEmpty() && text.isEmpty()) ? ms : timeoutMs;
-    op->elapsed.start();
-    op->callback = std::move(callback);
-    QTimer* timer = new QTimer(this);
-    op->timer = timer;
-    m_pendingOps.push_back(std::move(op));
-
     QPointer<AgentBridgeService> safeThis(this);
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, selector, text, ms, timeoutMs](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
+            return;
+        quint64 const navGenBefore = view->navigationGeneration();
+        safeThis->markTabAgentDriven(target.tabId);
 
-    // Simple bounded delay wait (--ms only)
-    if (selector.isEmpty() && text.isEmpty()) {
-        timer->setSingleShot(true);
-        connect(timer, &QTimer::timeout, this, [safeThis, opId, target]() {
+        auto op = std::make_unique<PendingOp>();
+        quint64 const opId = safeThis->m_nextOpId++;
+        op->opId = opId;
+        op->tabId = target.tabId;
+        op->spaceId = target.spaceId;
+        op->spaceName = target.spaceName;
+        op->expectedHost = target.expectedHost;
+        op->navGenBefore = navGenBefore;
+        op->selector = selector;
+        op->text = text;
+        op->maxWaitMs = (selector.isEmpty() && text.isEmpty()) ? ms : timeoutMs;
+        op->elapsed.start();
+        op->callback = std::move(wrappedCb);
+        QTimer* timer = new QTimer(safeThis);
+        op->timer = timer;
+        safeThis->registerPendingOp(std::move(op));
+
+        // Simple bounded delay wait (--ms only)
+        if (selector.isEmpty() && text.isEmpty()) {
+            timer->setSingleShot(true);
+            connect(timer, &QTimer::timeout, safeThis, [safeThis, opId, target]() {
+                if (!safeThis)
+                    return;
+                PendingOp* curOp = safeThis->findOpById(opId);
+                if (!curOp)
+                    return;
+                if (!safeThis->m_tabManager) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"), QStringLiteral("shell_not_running"), QStringLiteral("TabManager unavailable.")));
+                    return;
+                }
+                auto const* tab = safeThis->m_tabManager->tabById(target.tabId);
+                if (!tab) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("Tab was closed during wait.")));
+                    return;
+                }
+                if (tab->agentPaused || tab->agentTakenOver) {
+                    QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("denied"), QStringLiteral("paused_by_user"), QStringLiteral("Assistant control was paused by the user."), target.spaceName);
+                    if (tab->agentTakenOver)
+                        err.insert(QStringLiteral("taken_over"), true);
+                    safeThis->finishOpById(opId, err);
+                    return;
+                }
+                RavelConfig* cfg = safeThis->effectiveConfig();
+                PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
+                    cfg, true, target.spaceId, target.spaceName, tab->url, /*requireFullControl=*/true);
+                if (!recheck.allowed) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        recheck.status, recheck.reason, recheck.message, target.spaceName));
+                    return;
+                }
+                QJsonObject res;
+                res.insert(QStringLiteral("ok"), true);
+                res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+                res.insert(QStringLiteral("tab_id"), target.tabId);
+                res.insert(QStringLiteral("space"), target.spaceName);
+                res.insert(QStringLiteral("url"), recheck.normalizedUrl);
+                res.insert(QStringLiteral("title"), tab->title);
+                res.insert(QStringLiteral("waited_ms"), static_cast<qint64>(curOp->elapsed.elapsed()));
+                safeThis->finishOpById(opId, res);
+            });
+            timer->start(ms);
+            return;
+        }
+
+        // Condition polling (--selector / --text) with M1 single-poll-in-flight guard and ID lookup (zero raw PendingOp*).
+        timer->setInterval(120);
+        auto pollOnce = [safeThis, opId, target]() {
             if (!safeThis)
                 return;
             PendingOp* curOp = safeThis->findOpById(opId);
-            if (!curOp)
+            if (!curOp || curOp->pollInFlight)
                 return;
             if (!safeThis->m_tabManager) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
@@ -2100,115 +2440,67 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     recheck.status, recheck.reason, recheck.message, target.spaceName));
                 return;
             }
-            QJsonObject res;
-            res.insert(QStringLiteral("ok"), true);
-            res.insert(QStringLiteral("status"), QStringLiteral("ok"));
-            res.insert(QStringLiteral("tab_id"), target.tabId);
-            res.insert(QStringLiteral("space"), target.spaceName);
-            res.insert(QStringLiteral("url"), recheck.normalizedUrl);
-            res.insert(QStringLiteral("title"), tab->title);
-            res.insert(QStringLiteral("waited_ms"), static_cast<qint64>(curOp->elapsed.elapsed()));
-            safeThis->finishOpById(opId, res);
-        });
-        timer->start(ms);
-        return;
-    }
-
-    // Condition polling (--selector / --text) with M1 single-poll-in-flight guard and ID lookup (zero raw PendingOp*).
-    timer->setInterval(120);
-    auto pollOnce = [safeThis, opId, target]() {
-        if (!safeThis)
-            return;
-        PendingOp* curOp = safeThis->findOpById(opId);
-        if (!curOp || curOp->pollInFlight)
-            return;
-        if (!safeThis->m_tabManager) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"), QStringLiteral("shell_not_running"), QStringLiteral("TabManager unavailable.")));
-            return;
-        }
-        auto const* tab = safeThis->m_tabManager->tabById(target.tabId);
-        if (!tab) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("Tab was closed during wait.")));
-            return;
-        }
-        if (tab->agentPaused || tab->agentTakenOver) {
-            QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("denied"), QStringLiteral("paused_by_user"), QStringLiteral("Assistant control was paused by the user."), target.spaceName);
-            if (tab->agentTakenOver)
-                err.insert(QStringLiteral("taken_over"), true);
-            safeThis->finishOpById(opId, err);
-            return;
-        }
-        RavelConfig* cfg = safeThis->effectiveConfig();
-        PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
-            cfg, true, target.spaceId, target.spaceName, tab->url, /*requireFullControl=*/true);
-        if (!recheck.allowed) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                recheck.status, recheck.reason, recheck.message, target.spaceName));
-            return;
-        }
-        RavelWebViewItem* curView = safeThis->m_tabManager->webViewForTab(target.tabId);
-        if (!curView || !curView->hasLivePageView()) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab web view unloaded during wait.")));
-            return;
-        }
-        if (curOp->elapsed.elapsed() >= curOp->maxWaitMs) {
-            safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                QStringLiteral("error"), QStringLiteral("timeout"), QStringLiteral("Timed out waiting for condition."), target.spaceName));
-            return;
-        }
-
-        curOp->pollInFlight = true;
-        QString const probeScript = buildGuardProbeScript(recheck.host, curOp->selector, curOp->text);
-        curView->evaluateJavaScript(probeScript, [safeThis, opId, target](QString const& rawJson) {
-            if (!safeThis)
-                return;
-            PendingOp* opNow = safeThis->findOpById(opId);
-            if (!opNow)
-                return;
-            opNow->pollInFlight = false;
-
-            QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
-            QString const blocked = obj.value(QStringLiteral("blocked")).toString();
-            if (blocked == QStringLiteral("captcha")) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
-                    QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
-                return;
-            }
-            if (blocked == QStringLiteral("domain_mismatch")) {
+            RavelWebViewItem* curView = safeThis->m_tabManager->webViewForTab(target.tabId);
+            if (!curView || !curView->hasLivePageView()) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("denied"), QStringLiteral("domain_not_allowed"), QStringLiteral("Tab navigated outside this Space's allowed websites during wait."), target.spaceName));
+                    QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab web view unloaded during wait.")));
                 return;
             }
-            if (obj.value(QStringLiteral("error")).toString() == QStringLiteral("invalid_selector")) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    QStringLiteral("error"), QStringLiteral("invalid_selector"), QStringLiteral("Invalid CSS selector."), target.spaceName));
-                return;
-            }
-            if (obj.value(QStringLiteral("ok")).toBool(false) && obj.value(QStringLiteral("matched")).toBool(false)) {
-                QJsonObject res;
-                res.insert(QStringLiteral("ok"), true);
-                res.insert(QStringLiteral("status"), QStringLiteral("ok"));
-                res.insert(QStringLiteral("tab_id"), target.tabId);
-                res.insert(QStringLiteral("space"), target.spaceName);
-                res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
-                res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
-                res.insert(QStringLiteral("waited_ms"), static_cast<qint64>(opNow->elapsed.elapsed()));
-                safeThis->finishOpById(opId, res);
-                return;
-            }
-            if (opNow->elapsed.elapsed() >= opNow->maxWaitMs) {
+            if (curOp->elapsed.elapsed() >= curOp->maxWaitMs) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                     QStringLiteral("error"), QStringLiteral("timeout"), QStringLiteral("Timed out waiting for condition."), target.spaceName));
+                return;
             }
-        });
-    };
-    connect(timer, &QTimer::timeout, this, pollOnce);
-    timer->start();
-    pollOnce();
+
+            curOp->pollInFlight = true;
+            QString const probeScript = buildGuardProbeScript(recheck.host, curOp->selector, curOp->text);
+            curView->evaluateJavaScript(probeScript, [safeThis, opId, target](QString const& rawJson) {
+                if (!safeThis)
+                    return;
+                PendingOp* opNow = safeThis->findOpById(opId);
+                if (!opNow)
+                    return;
+                opNow->pollInFlight = false;
+
+                QJsonObject const obj = QJsonDocument::fromJson(rawJson.toUtf8()).object();
+                QString const blocked = obj.value(QStringLiteral("blocked")).toString();
+                if (blocked == QStringLiteral("captcha")) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildNeedsAttentionJson(
+                        QStringLiteral("captcha"), target.spaceName, target.tabUrl, target.tabUrl, false));
+                    return;
+                }
+                if (blocked == QStringLiteral("domain_mismatch")) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("denied"), QStringLiteral("domain_not_allowed"), QStringLiteral("Tab navigated outside this Space's allowed websites during wait."), target.spaceName));
+                    return;
+                }
+                if (obj.value(QStringLiteral("error")).toString() == QStringLiteral("invalid_selector")) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"), QStringLiteral("invalid_selector"), QStringLiteral("Invalid CSS selector."), target.spaceName));
+                    return;
+                }
+                if (obj.value(QStringLiteral("ok")).toBool(false) && obj.value(QStringLiteral("matched")).toBool(false)) {
+                    QJsonObject res;
+                    res.insert(QStringLiteral("ok"), true);
+                    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+                    res.insert(QStringLiteral("tab_id"), target.tabId);
+                    res.insert(QStringLiteral("space"), target.spaceName);
+                    res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
+                    res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+                    res.insert(QStringLiteral("waited_ms"), static_cast<qint64>(opNow->elapsed.elapsed()));
+                    safeThis->finishOpById(opId, res);
+                    return;
+                }
+                if (opNow->elapsed.elapsed() >= opNow->maxWaitMs) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"), QStringLiteral("timeout"), QStringLiteral("Timed out waiting for condition."), target.spaceName));
+                }
+            });
+        };
+        connect(timer, &QTimer::timeout, safeThis, pollOnce);
+        timer->start();
+        pollOnce();
+    });
 }
 
 void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallback callback)
@@ -2295,12 +2587,17 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         return;
     }
 
-    m_tabManager->switchWorkspace(spaceId);
-    int const newTabId = m_tabManager->createSplitWithNewTab(sourceTabId, dec.normalizedUrl);
+    // RAV-42 §1.4 G1: Never switch the user's active Space when splitting in a background Space.
+    bool const isCurrentSpace = (spaceId == m_tabManager->activeWorkspaceId());
+    int const newTabId = m_tabManager->createSplitWithNewTab(sourceTabId, dec.normalizedUrl, /*activate=*/isCurrentSpace);
     if (newTabId < 0) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"), QStringLiteral("split_failed"), QStringLiteral("Could not open Split View pane (pane limit may be reached)."), spaceName));
         return;
+    }
+    if (!isCurrentSpace) {
+        m_tabManager->setTabAgentOpened(newTabId, true);
+        m_tabManager->setTabMuted(newTabId, true);
     }
 
     markTabAgentDriven(newTabId);
@@ -2336,17 +2633,17 @@ void AgentBridgeService::handleSwitchSpace(QJsonObject const& cmdObj, Completion
         return;
     }
 
-    if (!m_tabManager->switchWorkspace(spaceId)) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"), QStringLiteral("switch_failed"), QStringLiteral("Failed to switch to Space."), spaceName));
-        return;
-    }
-
+    // RAV-42 §1.4 G2: Never switch the user's active Space programmatically.
+    // Request attention on the target Space (amber dot) and ask the user to switch.
+    m_tabManager->setSpaceAttention(spaceId, QStringLiteral("switch"));
     QJsonObject res;
-    res.insert(QStringLiteral("ok"), true);
-    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    res.insert(QStringLiteral("ok"), false);
+    res.insert(QStringLiteral("status"), QStringLiteral("needs_attention"));
+    res.insert(QStringLiteral("reason"), QStringLiteral("user_switch_required"));
+    res.insert(QStringLiteral("message"), QStringLiteral("Ask the user to look at the Space."));
     res.insert(QStringLiteral("space_id"), spaceId);
     res.insert(QStringLiteral("space"), spaceName);
+    res.insert(QStringLiteral("attention_requested"), true);
     callback(res);
 }
 
@@ -2375,8 +2672,11 @@ void AgentBridgeService::handleSleepTab(QJsonObject const& cmdObj, CompletionCal
     m_tabManager->setTabAgentActive(target.tabId, false);
 
     bool slept = !tabBefore->isLoaded || tabBefore->lifecycleState == LifecycleState::Frozen;
-    if (!slept && m_lifecycleManager && m_lifecycleManager->canFreezeTab(target.tabId))
-        slept = m_lifecycleManager->freezeTabNow(target.tabId);
+    if (!slept && m_lifecycleManager && m_lifecycleManager->canFreezeTab(target.tabId)) {
+        m_lifecycleManager->freezeTabNow(target.tabId);
+        auto const* afterFreeze = m_tabManager->tabById(target.tabId);
+        slept = afterFreeze && afterFreeze->lifecycleState == LifecycleState::Frozen;
+    }
     if (!slept)
         slept = m_tabManager->unloadTab(target.tabId);
 

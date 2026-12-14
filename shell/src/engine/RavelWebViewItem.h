@@ -82,6 +82,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool skipInitialStartPage READ skipInitialStartPage WRITE setSkipInitialStartPage NOTIFY skipInitialStartPageChanged)
     Q_PROPERTY(bool deferredLoad READ deferredLoad WRITE setDeferredLoad NOTIFY deferredLoadChanged)
     Q_PROPERTY(bool pipHosted READ pipHosted WRITE setPipHosted NOTIFY pipHostedChanged)
+    Q_PROPERTY(bool agentLive READ agentLive WRITE setAgentLive NOTIFY agentLiveChanged)
     Q_PROPERTY(bool privateSession READ privateSession WRITE setPrivateSession NOTIFY privateSessionChanged)
     Q_PROPERTY(qint64 webContentPid READ webContentPid NOTIFY webContentPidChanged)
     Q_PROPERTY(double zoomLevel READ zoomLevel WRITE setZoomLevel NOTIFY zoomLevelChanged)
@@ -157,6 +158,9 @@ public:
     void setDeferredLoad(bool deferred);
     bool pipHosted() const { return m_pipHosted; }
     void setPipHosted(bool hosted);
+    bool agentLive() const { return m_agentLive; }
+    void setAgentLive(bool live);
+    bool agentFrameDirty() const { return m_agentFrameDirty; }
     bool privateSession() const { return m_privateSession; }
     void setPrivateSession(bool isPrivate);
     bool isPageViewPrivate() const;
@@ -176,6 +180,9 @@ public:
     // Diagnostic-only frame capture (zero-copy presentation never copies frames during normal painting;
     // --render-check calls this once at the end to verify pixel variance on wayland-dmabuf frames).
     QImage captureDisplayedFrameImage() const;
+    // Async fallback screenshot via Ladybird's take_screenshot(Visible) -> did_receive_screenshot
+    // for offscreen/background agent tabs when no CPU backing store is cached.
+    void captureScreenshotAsync(std::function<void(QImage)> callback);
 
     QString initialUrl() const { return m_initialUrl; }
     void setInitialUrl(QString const& url);
@@ -309,6 +316,8 @@ signals:
     void skipInitialStartPageChanged();
     void deferredLoadChanged();
     void pipHostedChanged();
+    void agentLiveChanged();
+    void agentFrameReady();
     void privateSessionChanged();
     void webContentPidChanged();
     void zoomLevelChanged();
@@ -367,6 +376,8 @@ private:
     QColor effectiveBackgroundColor() const;
     void syncWindowConnections(QQuickWindow* window);
     void handleFrameReady();
+    void handleScreenshotBitmap(QImage const& image);
+    void cancelPendingScreenshots();
     void handleParentWindowCommitted();
     bool deferBackingStoreReleaseIfHeld(u64 pageId, u64 compositorContextId, i32 bitmapId);
     void setCanGoBack(bool value);
@@ -504,7 +515,10 @@ private:
     bool m_skipInitialStartPage { false };
     bool m_deferredLoad { false };
     bool m_pipHosted { false };
+    bool m_agentLive { false };
+    bool m_agentFrameDirty { false };
     bool m_privateSession { false };
+    std::deque<std::function<void(QImage)>> m_pendingScreenshots;
     qint64 m_webContentPid { 0 };
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };

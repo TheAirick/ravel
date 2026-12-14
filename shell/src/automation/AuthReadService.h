@@ -52,7 +52,11 @@ private:
     struct ActiveJob;
 
     bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName, QString& outProfileKey) const;
-    bool surfaceUrlInSpace(QString const& spaceId, QString const& url, int* outTabId = nullptr);
+    bool surfaceUrlInSpace(
+        QString const& spaceId,
+        QString const& url,
+        int* outTabId = nullptr,
+        bool* outAttentionRequested = nullptr);
     bool evaluateNavigationTarget(ActiveJob* job, QString const& targetUrl);
     void ensureDownloadGuardInstalled();
     void handleBlockedDownloadAttempt();

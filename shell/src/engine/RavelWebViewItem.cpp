@@ -20,6 +20,7 @@
 #include <AK/kmalloc.h>
 #include <LibGfx/Bitmap.h>
 #include <LibGfx/Cursor.h>
+#include <LibGfx/ShareableBitmap.h>
 #include <LibGfx/SharedImageBuffer.h>
 #include <LibGfx/VulkanContext.h>
 #include <LibGfx/VulkanImage.h>
@@ -641,6 +642,19 @@ private:
         m_owner.handleContextMenuRequest(request);
     }
 
+    void did_receive_screenshot(Badge<WebView::ViewImplementation>, Gfx::ShareableBitmap const& screenshot) override
+    {
+        if (m_owner.m_pendingScreenshots.empty()) {
+            WebView::ViewImplementation::did_receive_screenshot(Badge<RavelPageView> {}, screenshot);
+            return;
+        }
+        QImage img;
+        if (auto const* bmp = screenshot.bitmap(); bmp && bmp->width() > 0 && bmp->height() > 0) {
+            img = snapshot_from_bitmap(*bmp, bmp->size(), m_device_pixel_ratio).image;
+        }
+        m_owner.handleScreenshotBitmap(img);
+    }
+
     Web::Clipboard::SystemClipboardItem clipboard_item() const override
     {
         return RavelWebApplication::read_qt_clipboard_item();
@@ -832,10 +846,25 @@ void RavelWebViewItem::setPipHosted(bool hosted)
             syncViewportGeometry();
             presentCurrentFrame(false);
         } else {
-            m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+            m_pageView->set_system_visibility_state(
+                m_agentLive ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
         }
     }
     update();
+}
+
+void RavelWebViewItem::setAgentLive(bool live)
+{
+    if (m_agentLive == live)
+        return;
+    m_agentLive = live;
+    emit agentLiveChanged();
+    if (m_pageView && !isVisible() && !m_pipHosted) {
+        // RAV-42 §1.3: Keep hidden agent views in Visible visibility state so layout/rendering
+        // proceeds offscreen. NEVER call set_active_view or forceActiveFocus here!
+        m_pageView->set_system_visibility_state(
+            m_agentLive ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
+    }
 }
 
 void RavelWebViewItem::setPrivateSession(bool isPrivate)
@@ -867,6 +896,8 @@ void RavelWebViewItem::recreatePageView()
 void RavelWebViewItem::unloadPageView()
 {
     cancelPendingJsEvaluations();
+    cancelPendingScreenshots();
+    m_agentFrameDirty = false;
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
@@ -1132,7 +1163,10 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             // background tabs never paint over the active tab.
             hideWaylandPageSurface();
             if (m_pageView) {
-                m_pageView->set_system_visibility_state(Web::HTML::VisibilityState::Hidden);
+                m_pageView->set_system_visibility_state(
+                    (m_pipHosted || m_agentLive)
+                        ? Web::HTML::VisibilityState::Visible
+                        : Web::HTML::VisibilityState::Hidden);
                 if (WebView::Application::is_initialized())
                     RavelWebApplication::the().clear_active_view(m_pageView.ptr());
             }
@@ -1189,6 +1223,8 @@ void RavelWebViewItem::shutdown()
     if (VimHintController::instance()->isActiveForView(this))
         VimHintController::instance()->dismiss();
     cancelPendingJsEvaluations();
+    cancelPendingScreenshots();
+    m_agentFrameDirty = false;
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
     m_autofillFocusProbeTimer.stop();
@@ -1325,11 +1361,45 @@ void RavelWebViewItem::setOverlayCovered(bool covered)
 
 QImage RavelWebViewItem::captureDisplayedFrameImage() const
 {
-    if (!m_frameImage.isNull())
+    if (isVisible() && !m_frameImage.isNull())
         return m_frameImage;
     if (m_pageView)
         return m_pageView->capture_frame_for_diagnostics();
     return {};
+}
+
+void RavelWebViewItem::captureScreenshotAsync(std::function<void(QImage)> callback)
+{
+    if (!callback)
+        return;
+    if (!m_pageView || !m_pageView->has_traversable()) {
+        callback({});
+        return;
+    }
+    bool const shouldTrigger = m_pendingScreenshots.empty();
+    m_pendingScreenshots.push_back(std::move(callback));
+    if (shouldTrigger)
+        (void)m_pageView->take_screenshot(WebView::ViewImplementation::ScreenshotType::Visible);
+}
+
+void RavelWebViewItem::handleScreenshotBitmap(QImage const& image)
+{
+    auto pending = std::move(m_pendingScreenshots);
+    m_pendingScreenshots.clear();
+    for (auto& cb : pending) {
+        if (cb)
+            cb(image);
+    }
+}
+
+void RavelWebViewItem::cancelPendingScreenshots()
+{
+    auto pending = std::move(m_pendingScreenshots);
+    m_pendingScreenshots.clear();
+    for (auto& cb : pending) {
+        if (cb)
+            cb({});
+    }
 }
 
 void RavelWebViewItem::initWaylandPageSurface()
@@ -1801,7 +1871,9 @@ void RavelWebViewItem::ensurePageView()
         dpr,
         m_privateSession ? WebView::IsPrivate::Yes : WebView::IsPrivate::No,
         preferCpuMemory,
-        isVisible() ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden,
+        (isVisible() || m_pipHosted || m_agentLive)
+            ? Web::HTML::VisibilityState::Visible
+            : Web::HTML::VisibilityState::Hidden,
         parentTraversable);
     if (page_view_or_error.is_error()) {
         std::cerr << "ravel-shell: failed to initialize Ladybird page view: "
@@ -2109,8 +2181,9 @@ void RavelWebViewItem::ensurePageView()
         safeThis->updateWebContentPid();
         if (safeThis->m_pageView) {
             bool const visibleNow = safeThis->isVisible() || safeThis->m_pipHosted;
+            bool const engineVisible = visibleNow || safeThis->m_agentLive;
             safeThis->m_pageView->set_system_visibility_state(
-                visibleNow ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
+                engineVisible ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden);
             if (visibleNow && WebView::Application::is_initialized())
                 RavelWebApplication::the().set_active_view(safeThis->m_pageView.ptr());
             safeThis->syncSystemFocus();
@@ -4208,6 +4281,11 @@ QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
     // frames over the active tab.
     if (!isVisible()) {
         hideWaylandPageSurface();
+        if (m_agentLive) {
+            m_agentFrameDirty = true;
+            releaseRetiredBackingStoresNoLongerPainted();
+            emit agentFrameReady();
+        }
         return {};
     }
 

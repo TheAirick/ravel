@@ -88,6 +88,7 @@ struct AuthReadService::ActiveJob {
     bool startedHttps { false };
     bool includeEmbedded { false };
     bool surfaceOnAuth { false };
+    bool attentionRequested { false };
     int maxChars { 0 };
     int httpStatusCode { 0 };
     bool hasTopLevelRequestId { false };
@@ -228,7 +229,7 @@ bool AuthReadService::evaluateNavigationTarget(ActiveJob* job, QString const& ta
             bool surfaced = false;
             // NEVER surface an unallowlisted final_url; only ever surface the original allowlisted requestedUrl.
             if (job->surfaceOnAuth)
-                surfaced = surfaceUrlInSpace(job->spaceId, job->requestedUrl);
+                surfaced = surfaceUrlInSpace(job->spaceId, job->requestedUrl, nullptr, &job->attentionRequested);
             finishJob(
                 job,
                 AuthReadPolicy::buildNeedsAttentionJson(
@@ -255,7 +256,7 @@ bool AuthReadService::evaluateNavigationTarget(ActiveJob* job, QString const& ta
     if (AuthReadPolicy::isLoginOrSsoUrl(normNext)) {
         bool surfaced = false;
         if (job->surfaceOnAuth)
-            surfaced = surfaceUrlInSpace(job->spaceId, normNext);
+            surfaced = surfaceUrlInSpace(job->spaceId, normNext, nullptr, &job->attentionRequested);
         finishJob(
             job,
             AuthReadPolicy::buildNeedsAttentionJson(
@@ -330,16 +331,30 @@ bool AuthReadService::resolveSpace(
     return false;
 }
 
-bool AuthReadService::surfaceUrlInSpace(QString const& spaceId, QString const& url, int* outTabId)
+bool AuthReadService::surfaceUrlInSpace(
+    QString const& spaceId,
+    QString const& url,
+    int* outTabId,
+    bool* outAttentionRequested)
 {
     if (outTabId)
         *outTabId = -1;
+    if (outAttentionRequested)
+        *outAttentionRequested = false;
     if (!m_tabManager || spaceId.isEmpty() || url.isEmpty())
         return false;
-    m_tabManager->switchWorkspace(spaceId);
-    int const tabId = m_tabManager->createTabInWorkspace(spaceId, url, /*activate=*/true);
+    // RAV-42 §1.4 G3: Never switch the user's active Space. Only activate the tab if
+    // the target Space is already active; otherwise open in background and request attention.
+    bool const isCurrentSpace = (m_tabManager->activeWorkspaceId() == spaceId);
+    int const tabId = m_tabManager->createTabInWorkspace(spaceId, url, /*activate=*/isCurrentSpace);
     if (outTabId)
         *outTabId = tabId;
+    if (tabId >= 0 && !isCurrentSpace) {
+        m_tabManager->setWorkspaceLastActiveTab(spaceId, tabId);
+        m_tabManager->setSpaceAttention(spaceId, QStringLiteral("login"));
+        if (outAttentionRequested)
+            *outAttentionRequested = true;
+    }
     return tabId >= 0;
 }
 
@@ -716,7 +731,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         if (jobPtr->httpStatusCode == 401 || jobPtr->httpStatusCode == 403) {
             bool surfaced = false;
             if (jobPtr->surfaceOnAuth)
-                surfaced = surfaceUrlInSpace(jobPtr->spaceId, jobPtr->finalUrl);
+                surfaced = surfaceUrlInSpace(jobPtr->spaceId, jobPtr->finalUrl, nullptr, &jobPtr->attentionRequested);
             finishJob(
                 jobPtr,
                 AuthReadPolicy::buildNeedsAttentionJson(
@@ -946,7 +961,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
         if (jobPtr->httpStatusCode == 401 || jobPtr->httpStatusCode == 403) {
             bool surfaced = false;
             if (jobPtr->surfaceOnAuth)
-                surfaced = surfaceUrlInSpace(jobPtr->spaceId, jobPtr->finalUrl);
+                surfaced = surfaceUrlInSpace(jobPtr->spaceId, jobPtr->finalUrl, nullptr, &jobPtr->attentionRequested);
             finishJob(
                 jobPtr,
                 AuthReadPolicy::buildNeedsAttentionJson(
@@ -1050,7 +1065,7 @@ void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject con
     if (job->httpStatusCode == 401 || job->httpStatusCode == 403) {
         bool surfaced = false;
         if (job->surfaceOnAuth)
-            surfaced = surfaceUrlInSpace(job->spaceId, job->finalUrl);
+            surfaced = surfaceUrlInSpace(job->spaceId, job->finalUrl, nullptr, &job->attentionRequested);
         finishJob(
             job,
             AuthReadPolicy::buildNeedsAttentionJson(
@@ -1086,7 +1101,7 @@ void AuthReadService::handleReadinessProbeResult(ActiveJob* job, QJsonObject con
                                                && AuthReadPolicy::hostMatchesAllowlist(finHost, job->allowedDomains))
                 ? normFin
                 : job->requestedUrl;
-            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl);
+            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl, nullptr, &job->attentionRequested);
         }
         finishJob(
             job,
@@ -1239,7 +1254,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
                                                && AuthReadPolicy::hostMatchesAllowlist(finHost, job->allowedDomains))
                 ? normFin
                 : job->requestedUrl;
-            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl);
+            surfaced = surfaceUrlInSpace(job->spaceId, safeSurfaceUrl, nullptr, &job->attentionRequested);
         }
         finishJob(
             job,
@@ -1557,6 +1572,7 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
     }
 
     QString const loginsMode = job->loginsMode;
+    bool const attentionRequested = job->attentionRequested;
     CompletionCallback cb = std::move(job->callback);
 
     auto it = std::find_if(m_jobs.begin(), m_jobs.end(), [job](std::unique_ptr<ActiveJob> const& ptr) {
@@ -1585,6 +1601,8 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
         QJsonObject finalResult = result;
         if (!loginsMode.isEmpty() && !finalResult.contains(QStringLiteral("logins")))
             finalResult.insert(QStringLiteral("logins"), loginsMode);
+        if (attentionRequested && !finalResult.contains(QStringLiteral("attention_requested")))
+            finalResult.insert(QStringLiteral("attention_requested"), true);
         cb(finalResult);
     }
 }
@@ -1621,7 +1639,8 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
     }
 
     int tabId = -1;
-    if (!surfaceUrlInSpace(spaceId, decision.normalizedUrl, &tabId)) {
+    bool attentionRequested = false;
+    if (!surfaceUrlInSpace(spaceId, decision.normalizedUrl, &tabId, &attentionRequested)) {
         return AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
             QStringLiteral("load_failed"),
@@ -1637,6 +1656,8 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
     obj.insert(QStringLiteral("space_id"), spaceId);
     obj.insert(QStringLiteral("tab_id"), tabId);
     obj.insert(QStringLiteral("url"), decision.normalizedUrl);
+    if (attentionRequested)
+        obj.insert(QStringLiteral("attention_requested"), true);
     return obj;
 }
 

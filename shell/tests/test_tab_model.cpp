@@ -3743,6 +3743,99 @@ void test_rav33_internal_settings_tab_plumbing()
         "RAV-37: session restore auto-heals automation icon 'sparkle' to '' without touching other workspaces");
 }
 
+void test_rav42_background_agent_tabs_and_guards()
+{
+    using Ravel::RavelConfig;
+    using Ravel::RavelWebViewItem;
+    using Ravel::TabManager;
+
+    RavelConfig cfg(false);
+    cfg.setAutomationEnabled(true);
+    TabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    QString const personalId = tm.activeWorkspaceId();
+    int const personalTab = tm.createTab(QStringLiteral("https://personal.example.com"), true);
+    QString const autoId = tm.ensureAutomationSpace();
+    check(tm.activeWorkspaceId() == personalId && tm.activeTabId() == personalTab,
+        "RAV-42: ensureAutomationSpace never switches away from Personal");
+
+    // 1. createAgentTab never changes activeWorkspaceId or activeTabId, starts agentOpened & muted.
+    int const agentTab = tm.createAgentTab(autoId, QStringLiteral("https://agent.example.com"));
+    check(agentTab > 0, "RAV-42: createAgentTab succeeds");
+    check(tm.activeWorkspaceId() == personalId && tm.activeTabId() == personalTab,
+        "RAV-42: createAgentTab never changes active Space or active tab");
+    auto const* agentEntry = tm.tabById(agentTab);
+    check(agentEntry && agentEntry->agentOpened && agentEntry->isMuted && agentEntry->workspaceId == autoId,
+        "RAV-42: createAgentTab marks tab agentOpened, muted, and in target Space");
+
+    // 2. G4: popup / target=_blank from background agent tab is forced activate=false and agentOpened.
+    int const popupTab = tm.openUrlFromSource(
+        QStringLiteral("https://popup.example.com"), /*activate=*/true, agentTab, /*skipStartPage=*/true);
+    check(popupTab > 0, "RAV-42 G4: popup tab created");
+    check(tm.activeWorkspaceId() == personalId && tm.activeTabId() == personalTab,
+        "RAV-42 G4: popup from background agent tab never steals active tab or Space");
+    auto const* popupEntry = tm.tabById(popupTab);
+    check(popupEntry && popupEntry->workspaceId == autoId && popupEntry->agentOpened && popupEntry->isMuted,
+        "RAV-42 G4: popup inherits background Space, agentOpened, and muted");
+
+    // 3. G5: activateRequested from a background or agent tab is ignored cross-Space.
+    RavelWebViewItem fakeBgView;
+    fakeBgView.setDeferredLoad(true);
+    fakeBgView.setTabId(agentTab);
+    tm.attachWebView(agentTab, &fakeBgView);
+    emit fakeBgView.activateRequested();
+    check(tm.activeWorkspaceId() == personalId && tm.activeTabId() == personalTab,
+        "RAV-42 G5: activateRequested (window.focus) from background agent tab never steals focus or Space");
+    tm.detachWebView(agentTab, &fakeBgView);
+
+    // 4. agentOpened tabs are excluded from serializeSessionToJson() and closed-tab list.
+    QJsonObject const saved = tm.serializeSessionToJson();
+    QJsonArray const savedTabs = saved.value(QStringLiteral("tabs")).toArray();
+    bool foundAgentInSession = false;
+    for (auto const& v : savedTabs) {
+        int const tid = v.toObject().value(QStringLiteral("id")).toInt(-1);
+        if (tid == agentTab || tid == popupTab)
+            foundAgentInSession = true;
+    }
+    check(!foundAgentInSession, "RAV-42: agentOpened tabs are excluded from session save");
+
+    int const closedBefore = tm.closedTabCount();
+    check(tm.closeTab(popupTab), "RAV-42: closeTab closes background agent popup");
+    check(tm.closedTabCount() == closedBefore, "RAV-42: closing agentOpened tab skips m_closedTabs");
+    check(tm.activeWorkspaceId() == personalId && tm.activeTabId() == personalTab,
+        "RAV-42: closing background agent tab leaves active Space and tab untouched");
+
+    // 5. WorkspaceSandboxedRole tracks RavelConfig::setSpaceLoginsMode.
+    int const agentRow = tm.indexOfTab(agentTab);
+    check(agentRow >= 0 && !tm.data(tm.index(agentRow, 0), TabManager::WorkspaceSandboxedRole).toBool(),
+        "RAV-42: WorkspaceSandboxedRole defaults false for shared Space");
+    int roleChangedCount = 0;
+    QObject::connect(&tm, &QAbstractItemModel::dataChanged, &tm, [&](QModelIndex const& tl, QModelIndex const& br, QList<int> const& roles) {
+        if (roles.contains(TabManager::WorkspaceSandboxedRole) && agentRow >= tl.row() && agentRow <= br.row())
+            ++roleChangedCount;
+    });
+    cfg.setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+    check(tm.data(tm.index(agentRow, 0), TabManager::WorkspaceSandboxedRole).toBool() && roleChangedCount >= 1,
+        "RAV-42: WorkspaceSandboxedRole updates and emits dataChanged on logins mode switch");
+
+    // 6. Take Over clears agentOpened and unmutes the tab so it becomes a normal user tab.
+    tm.setTabAgentActive(agentTab, true);
+    tm.takeOverAgentTab(agentTab);
+    auto const* takenEntry = tm.tabById(agentTab);
+    check(takenEntry && !takenEntry->agentOpened && !takenEntry->isMuted && takenEntry->agentTakenOver,
+        "RAV-42: takeOverAgentTab clears agentOpened and unmutes tab");
+
+    // Now the taken-over tab IS persisted in session.json!
+    QJsonObject const savedAfterTakeOver = tm.serializeSessionToJson();
+    bool foundTakenOver = false;
+    for (auto const& v : savedAfterTakeOver.value(QStringLiteral("tabs")).toArray()) {
+        if (v.toObject().value(QStringLiteral("id")).toInt(-1) == agentTab)
+            foundTakenOver = true;
+    }
+    check(foundTakenOver, "RAV-42: taken-over tab persists in session.json");
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -3773,6 +3866,7 @@ int main(int argc, char* argv[])
     test_peek_promote_to_workspace_and_signal();
     test_rav6_config_hot_reload_theme_bridge_and_fallback();
     test_rav33_internal_settings_tab_plumbing();
+    test_rav42_background_agent_tabs_and_guards();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

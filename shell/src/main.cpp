@@ -8543,16 +8543,20 @@ Window {
                         .arg(rimClearedAfterTakeOver ? "true" : "false")
                         .arg(takenOverClick.value(QStringLiteral("reason")).toString()));
 
-                // Check 5: split, switch_space, and sleep_tab
+                // Check 5: split, switch_space, and sleep_tab (RAV-42 G1/G2: never switch user's active Space)
                 tabMgr->switchWorkspace(roSpaceId);
                 QJsonObject const swRes = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("switch_space") },
                     { QStringLiteral("space"), QStringLiteral("FullControlSpace") },
                 });
-                bool const switchedOk = swRes.value(QStringLiteral("ok")).toBool(false)
-                    && tabMgr->activeWorkspaceId() == fullSpaceId;
+                bool const switchedOk = !swRes.value(QStringLiteral("ok")).toBool(true)
+                    && swRes.value(QStringLiteral("status")).toString() == QStringLiteral("needs_attention")
+                    && swRes.value(QStringLiteral("reason")).toString() == QStringLiteral("user_switch_required")
+                    && swRes.value(QStringLiteral("attention_requested")).toBool(false)
+                    && tabMgr->spaceNeedsAttention(fullSpaceId)
+                    && tabMgr->activeWorkspaceId() == roSpaceId;
 
-                int const baseSplitTab = tabMgr->createTabInWorkspace(fullSpaceId, agentAppUrl, true);
+                int const baseSplitTab = tabMgr->createTabInWorkspace(fullSpaceId, agentAppUrl, false);
                 waitTabReady(baseSplitTab, QStringLiteral("/agent-app"));
                 QJsonObject const splitRes = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("split") },
@@ -8561,10 +8565,12 @@ Window {
                     { QStringLiteral("url"), splitUrl },
                 });
                 int const splitNewTabId = splitRes.value(QStringLiteral("tab_id")).toInt(-1);
+                auto const* splitNewTab = tabMgr->tabById(splitNewTabId);
                 bool const splitOk = splitRes.value(QStringLiteral("ok")).toBool(false)
                     && splitNewTabId >= 0
                     && !splitRes.value(QStringLiteral("split_group_id")).toString().isEmpty()
-                    && tabMgr->activeTabIsSplit();
+                    && splitNewTab && splitNewTab->splitGroupId == splitRes.value(QStringLiteral("split_group_id")).toString()
+                    && tabMgr->activeWorkspaceId() == roSpaceId;
 
                 QJsonObject const sleepRes = sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("sleep_tab") },
@@ -8580,10 +8586,10 @@ Window {
                 reportStep(
                     QStringLiteral("5.split-switch-space-and-sleep-tab"),
                     check5Ok,
-                    QStringLiteral("switched=%1 splitTab=%2 splitActive=%3 sleepState=%4")
+                    QStringLiteral("attentionNotSwitched=%1 splitTab=%2 stayedInSpace=%3 sleepState=%4")
                         .arg(switchedOk ? "true" : "false")
                         .arg(splitNewTabId)
-                        .arg(tabMgr->activeTabIsSplit() ? "true" : "false")
+                        .arg(tabMgr->activeWorkspaceId() == roSpaceId ? "true" : "false")
                         .arg(sleptState));
 
                 // Check 6 (Opus 5.5 security hardening regressions: M1-M4, S1-S3, Quick Nits)

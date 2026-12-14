@@ -745,7 +745,8 @@ void MediaController::handleActiveTabChanged()
         && oldId != m_autoPipSuppressedTabId
         && !tabsShareSplitGroup(oldId, newId)) {
         auto const* oldTab = m_tabManager->tabById(oldId);
-        if (oldTab && oldTab->isLoaded) {
+        // RAV-42 §1.4 G6: Never trigger Auto-PiP for agent-opened or agent-active tabs.
+        if (oldTab && oldTab->isLoaded && !oldTab->agentOpened && !oldTab->agentActive) {
             auto it = m_tabStates.constFind(oldId);
             if (it != m_tabStates.constEnd() && it->hasVideo && it->isPlaying) {
                 enterPip(oldId);
@@ -1008,7 +1009,9 @@ void MediaController::applyProbeResult(int tabId, QString const& jsonStr, quint6
             && tabId != m_autoPipSuppressedTabId
             && !tabsShareSplitGroup(tabId, curActiveId)
             && tab != nullptr
-            && tab->isLoaded;
+            && tab->isLoaded
+            && !tab->agentOpened
+            && !tab->agentActive;
 
         if (stillEligible && confirmedHasVideo && confirmedPlaying) {
             m_pendingAutoPipTabId = -1;
@@ -1179,7 +1182,7 @@ void MediaController::recomputePrimaryMedia()
     for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
         TabMediaState const& st = it.value();
         auto const* tab = m_tabManager ? m_tabManager->tabById(st.tabId) : nullptr;
-        if (m_tabManager && (!tab || !tab->isLoaded))
+        if (m_tabManager && (!tab || !tab->isLoaded || tab->agentOpened || tab->agentActive))
             continue;
         if (!st.hasMediaElement && !st.isAudible && !st.injectedForTesting)
             continue;
@@ -1545,6 +1548,10 @@ void MediaController::focusMediaTab()
 {
     if (!m_tabManager || m_mediaTabId < 0)
         return;
+    if (auto const* tab = m_tabManager->tabById(m_mediaTabId);
+        tab && (tab->agentOpened || tab->agentActive)) {
+        return;
+    }
     m_tabManager->activateTab(m_mediaTabId);
     emit raiseWindowRequested();
 }
@@ -1581,9 +1588,10 @@ bool MediaController::enterPip(int tabId)
         if (m_hasMedia && m_hasVideo && m_mediaTabId >= 0) {
             targetTabId = m_mediaTabId;
         } else {
-            // Find any tracked video tab
+            // Find any tracked video tab (excluding agent-opened/agent-active tabs, RAV-42 G6)
             for (auto it = m_tabStates.constBegin(); it != m_tabStates.constEnd(); ++it) {
-                if (it.value().hasVideo) {
+                auto const* candidate = m_tabManager->tabById(it.key());
+                if (it.value().hasVideo && (!candidate || (!candidate->agentOpened && !candidate->agentActive))) {
                     targetTabId = it.key();
                     break;
                 }

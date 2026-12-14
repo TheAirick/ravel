@@ -121,6 +121,9 @@ struct TabEntry {
     bool agentActive { false };
     bool agentPaused { false };
     bool agentTakenOver { false };
+    bool agentOpened { false };
+    bool agentLive { false };
+    bool agentBusy { false };
     // Strictly in-memory Stage-2 discard snapshot (NEVER written to session.json or disk).
     std::optional<DiscardSnapshot> discardSnapshot;
     bool isAudible { false };
@@ -233,6 +236,8 @@ public:
         LifecycleStateRole,
         AgentActiveRole,
         AgentPausedRole,
+        AgentOpenedRole,
+        AgentLiveRole,
         WorkspaceSandboxedRole,
     };
     Q_ENUM(Roles)
@@ -300,6 +305,9 @@ public:
         QString const& workspaceId,
         QString const& url = QString(),
         bool activate = true);
+    Q_INVOKABLE int createAgentTab(
+        QString const& workspaceId,
+        QString const& url = QString());
     Q_INVOKABLE bool copyTextToClipboard(QString const& text) const;
     Q_INVOKABLE void requestOpenInPeek(QString const& url = QString(), bool focusUrl = false);
     Q_INVOKABLE int openUrlFromSource(
@@ -347,6 +355,12 @@ public:
     Q_INVOKABLE bool isTabAgentActive(int tabId) const;
     Q_INVOKABLE bool isTabAgentPaused(int tabId) const;
     Q_INVOKABLE bool isTabAgentTakenOver(int tabId) const;
+    Q_INVOKABLE void setTabAgentOpened(int tabId, bool opened);
+    Q_INVOKABLE bool isTabAgentOpened(int tabId) const;
+    Q_INVOKABLE void setTabAgentLive(int tabId, bool live);
+    Q_INVOKABLE bool isTabAgentLive(int tabId) const;
+    Q_INVOKABLE void setTabAgentBusy(int tabId, bool busy);
+    Q_INVOKABLE bool isTabAgentBusy(int tabId) const;
     Q_INVOKABLE void pauseAgentOnTab(int tabId);
     Q_INVOKABLE void resumeAgentOnTab(int tabId);
     Q_INVOKABLE void takeOverAgentTab(int tabId);
@@ -391,8 +405,8 @@ public:
     Q_INVOKABLE bool reorderStackRelative(QString const& draggedStackId, int targetTabId, bool insertAfter);
 
     // Multi-Pane Split View (RAV-29)
-    Q_INVOKABLE QString splitTabs(int targetTabId, int draggedTabId, bool insertBefore = false);
-    Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString());
+    Q_INVOKABLE QString splitTabs(int targetTabId, int draggedTabId, bool insertBefore = false, bool activate = true);
+    Q_INVOKABLE int createSplitWithNewTab(int sourceTabId, QString const& url = QString(), bool activate = true);
     Q_INVOKABLE bool setSplitPaneRatios(QString const& splitGroupId, QVariantList const& ratios, bool commitSession = true);
     Q_INVOKABLE bool setVisibleSplitPaneRatios(
         QString const& splitGroupId,
@@ -426,6 +440,11 @@ public:
     Q_INVOKABLE void nextWorkspace();
     Q_INVOKABLE void previousWorkspace();
     Q_INVOKABLE QString profileKeyForWorkspace(QString const& workspaceId) const;
+    Q_INVOKABLE bool spaceNeedsAttention(QString const& workspaceId) const;
+    Q_INVOKABLE QString spaceAttentionReason(QString const& workspaceId) const;
+    void setSpaceAttention(QString const& workspaceId, QString const& reason);
+    void clearSpaceAttention(QString const& workspaceId);
+    void setWorkspaceLastActiveTab(QString const& workspaceId, int tabId);
     bool hasAutomationSpace() const;
     Q_INVOKABLE QString ensureAutomationSpace();
     Q_INVOKABLE void migrateLegacySpaceAutomationKeys();
@@ -538,6 +557,7 @@ signals:
     void tabAgentActiveChanged(int tabId, bool active);
     void tabAgentPausedChanged(int tabId, bool paused);
     void tabAgentTakenOver(int tabId);
+    void spaceAttentionChanged(QString const& workspaceId);
     void tabSpawnedInBackground(int tabId);
     void openInPeekRequested(QString const& url, bool focusUrl);
     void internalPageFocusRequested(int tabId);
@@ -660,6 +680,7 @@ private:
     bool m_autoSaveEnabled { false };
     bool m_restoringSession { false };
     QHash<QString, bool> m_lastWorkspaceSandboxed;
+    QHash<QString, QString> m_spaceAttention;
     std::function<void(int tabId)> m_beforeTabWakeCallback;
 };
 

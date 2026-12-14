@@ -6,7 +6,9 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
+#include <QSet>
 #include <QString>
+#include <QVector>
 
 #include <memory>
 #include <vector>
@@ -16,6 +18,7 @@ class QTimer;
 namespace Ravel {
 
 class RavelConfig;
+class RavelWebViewItem;
 class TabLifecycleManager;
 class TabManager;
 struct TabEntry;
@@ -35,6 +38,11 @@ public:
     static constexpr int kMaxSnapshotElements = 500;
     static constexpr int kDefaultSnapshotElements = 200;
     static constexpr int kMaxScreenshotPngBytes = 2 * 1024 * 1024;
+    static constexpr int kMaxAgentTabsPerSpace = 8;
+    static constexpr int kMaxAgentTabsTotal = 12;
+    static constexpr int kMaxAgentLiveViews = 4;
+    static constexpr int kAutoWakeTimeoutMs = 10000;
+    static constexpr int kHiddenScreenshotWaitMs = 1500;
 
     explicit AgentBridgeService(QObject* parent = nullptr);
     ~AgentBridgeService() override;
@@ -47,6 +55,7 @@ public:
     void handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback) override;
     void cancelAll() override;
     int pendingOpCount() const { return static_cast<int>(m_pendingOps.size()); }
+    int busyTabCount() const { return static_cast<int>(m_busyTabs.size()); }
 
     static bool isSupportedCommand(QString const& cmdType);
 
@@ -60,18 +69,26 @@ private:
         QString spaceName;
         QString tabUrl;
         QString expectedHost;
+        bool userVisibleTab { false };
         QJsonObject errorJson;
     };
 
     RavelConfig* effectiveConfig() const;
     bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName) const;
     ResolvedTarget resolveTargetTab(QJsonObject const& cmdObj, bool requireFullControl, bool requireWebUrl) const;
+    void ensureTabReadyForOp(
+        ResolvedTarget const& target,
+        CompletionCallback callback,
+        std::function<void(RavelWebViewItem* view, CompletionCallback wrappedCallback)> onReady);
     void markTabAgentDriven(int tabId);
+    void removeTabFromLiveOrder(int tabId);
     void clearTabAgentTimer(int tabId);
     void clearAllAgentTimers();
     void syncConsoleCaptureForTab(int tabId);
     void syncConsoleCaptureAllTabs();
 
+    void registerPendingOp(std::unique_ptr<PendingOp> op);
+    void syncTabBusyState(int tabId);
     PendingOp* findOpById(quint64 opId) const;
     void finishOpById(quint64 opId, QJsonObject const& result);
     void cancelOpsForTab(int tabId, QString const& reason, QString const& message, bool takenOver);
@@ -93,6 +110,8 @@ private:
     QPointer<TabManager> m_tabManager;
     QPointer<TabLifecycleManager> m_lifecycleManager;
     QHash<int, QTimer*> m_agentIdleTimers;
+    QVector<int> m_agentLiveOrder;
+    QSet<int> m_busyTabs;
     int m_agentIdleTimeoutMs { kDefaultAgentIdleMs };
     quint64 m_nextOpId { 1 };
     std::vector<std::unique_ptr<PendingOp>> m_pendingOps;

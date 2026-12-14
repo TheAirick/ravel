@@ -536,6 +536,8 @@ Item {
                 required property bool isLoaded
                 required property bool agentActive
                 required property bool agentPaused
+                required property bool agentOpened
+                required property bool agentLive
                 required property bool workspaceSandboxed
                 required property string workspaceProfileKey
 
@@ -644,6 +646,11 @@ Item {
                             tabId: tabSlot.tabId
                             workspaceProfileKey: tabSlot.workspaceProfileKey
                             privateSession: tabSlot.workspaceSandboxed
+                            agentLive: RavelConfig.automationEnabled
+                                && tabSlot.agentActive
+                                && tabSlot.agentLive
+                                && !tabSlot.agentPaused
+                                && !tabSlot.paneVisible
                             initialUrl: tabSlot.initialUrl
                             skipInitialStartPage: tabSlot.skipStartPage
                             deferredLoad: !tabSlot.isLoaded

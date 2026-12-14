@@ -597,6 +597,53 @@ void testAsyncCgroupEventsLagAndNestedThaw()
         QStringLiteral("nested thaw clears isPidFreezeRequested and leaves neither sibling Frozen"));
 }
 
+void testRav42AgentBusyExemptionAndBackgroundWake()
+{
+    RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"30s\"\n"
+        "discard_after = \"5m\"\n"));
+
+    TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    MediaController media;
+    media.setConfigForTesting(&cfg);
+    media.setTabManager(&tabs);
+
+    TabLifecycleManager mgr(true);
+    mgr.bind(&tabs, &media, &cfg);
+
+    QString const personalId = tabs.activeWorkspaceId();
+    int const userTab = tabs.createTab(QStringLiteral("https://user.example"), true);
+    QString const autoId = tabs.ensureAutomationSpace();
+    int const agentTab = tabs.createAgentTab(autoId, QStringLiteral("https://agent.example"));
+
+    expect(!mgr.isTabExempt(agentTab, true),
+        QStringLiteral("idle non-active agent tab is not exempt"));
+
+    // Busy tab (e.g. mid snapshot/screenshot/wait) must be exempt from freeze and discard.
+    tabs.setTabAgentBusy(agentTab, true);
+    expect(mgr.isTabExempt(agentTab, true) && mgr.isTabExempt(agentTab, false),
+        QStringLiteral("agentBusy tab is exempt from both freeze and discard"));
+    tabs.setTabAgentBusy(agentTab, false);
+    expect(!mgr.isTabExempt(agentTab, true),
+        QStringLiteral("clearing agentBusy restores normal lifecycle eligibility"));
+
+    // Discarded agentOpened tab wakes via setTabLoaded(true) WITHOUT switching Space or activating.
+    tabs.setTabLoaded(agentTab, false);
+    expect(!tabs.tabById(agentTab)->isLoaded
+            && tabs.tabLifecycleState(agentTab) == QStringLiteral("discarded"),
+        QStringLiteral("agentTab transitions to discarded"));
+    tabs.setTabLoaded(agentTab, true);
+    expect(tabs.tabById(agentTab)->isLoaded
+            && tabs.tabLifecycleState(agentTab) == QStringLiteral("awake")
+            && tabs.activeWorkspaceId() == personalId
+            && tabs.activeTabId() == userTab,
+        QStringLiteral("waking discarded agentOpened tab never activates it or switches Space"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -611,6 +658,7 @@ int main(int argc, char** argv)
     testDiscardSnapshotFilteringAndSizeCap();
     testLifecycleManagerExemptionsSweepAndPsiSelection();
     testAsyncCgroupEventsLagAndNestedThaw();
+    testRav42AgentBusyExemptionAndBackgroundWake();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";
