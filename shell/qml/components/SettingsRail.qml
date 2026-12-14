@@ -6,7 +6,7 @@ import Ravel.Shell
 // Responsive category navigation (§2.2 & §2.3):
 // - "wide"   (>= 820): 208 px labelled rail + 1 px right divider
 // - "medium" (600-819): 56 px icon rail with hover tooltips + 1 px right divider
-// - "narrow" (< 600): wrapping horizontal pill bar (all 7 sections visible & clickable)
+// - "narrow" (< 600): wrapping horizontal pill bar (all 8 sections visible & clickable)
 Item {
     id: railRoot
 
@@ -15,6 +15,7 @@ Item {
     property var categories: [
         { id: "appearance", label: qsTr("Appearance & Glass"), shortLabel: qsTr("Appearance") },
         { id: "tabs",       label: qsTr("Tabs & Folders"),     shortLabel: qsTr("Tabs") },
+        { id: "import",     label: qsTr("Import from Browser"), shortLabel: qsTr("Import") },
         { id: "media",      label: qsTr("Media & Mini Ravel"), shortLabel: qsTr("Media") },
         { id: "passwords",  label: qsTr("Passwords & Autofill"), shortLabel: qsTr("Passwords") },
         { id: "fallback",   label: qsTr("Fallback Browser"),   shortLabel: qsTr("Fallback") },
@@ -36,10 +37,11 @@ Item {
         opticalSize: railRoot.isHorizontal ? 16 : 18
         name: kind === "appearance" ? "theme-system"
             : (kind === "tabs" ? "collapsed-tabs"
+            : (kind === "import" ? "download"
             : (kind === "media" ? "app-window-play"
             : (kind === "passwords" ? "lightning-bolt"
             : (kind === "fallback" ? "external-link"
-            : (kind === "automation" ? "sparkle" : "keyboard-shortcuts")))))
+            : (kind === "automation" ? "sparkle" : "keyboard-shortcuts"))))))
         color: Theme.iconSecondary
     }
 
@@ -132,7 +134,7 @@ Item {
         }
     }
 
-    // Narrow (< 600 px) wrapping category pill bar so all 7 sections stay visible & clickable
+    // Narrow (< 600 px) wrapping category pill bar so all 8 sections stay visible & clickable
     Flow {
         id: pillFlow
         objectName: "settingsNarrowPillBar"

@@ -22,7 +22,7 @@ Rectangle {
         var s = (section || "").trim().toLowerCase()
         if (s === "search")
             return "tabs"
-        if (s === "appearance" || s === "tabs" || s === "media" || s === "passwords" || s === "fallback" || s === "automation" || s === "shortcuts")
+        if (s === "appearance" || s === "tabs" || s === "import" || s === "media" || s === "passwords" || s === "fallback" || s === "automation" || s === "shortcuts")
             return s
         return "appearance"
     }
@@ -44,6 +44,10 @@ Rectangle {
         "tabs": {
             title: qsTr("Tabs & Folders"),
             subtitle: qsTr("How tabs open, close, and tidy up.")
+        },
+        "import": {
+            title: qsTr("Import from Browser"),
+            subtitle: qsTr("Bring your bookmarks and folders over from another browser. Passwords, cookies and history stay where they are.")
         },
         "media": {
             title: qsTr("Media & Mini Ravel"),
@@ -71,7 +75,7 @@ Rectangle {
 
     function selectCategory(nextId) {
         var clean = String(nextId || "").trim().toLowerCase()
-        if (clean !== "appearance" && clean !== "tabs" && clean !== "media"
+        if (clean !== "appearance" && clean !== "tabs" && clean !== "import" && clean !== "media"
             && clean !== "passwords" && clean !== "fallback" && clean !== "automation" && clean !== "shortcuts") {
             return
         }
@@ -363,6 +367,8 @@ Rectangle {
                                     return appearanceLoader.item.implicitHeight
                                 if (settingsPage.activeCategory === "tabs" && tabsLoader.item)
                                     return tabsLoader.item.implicitHeight
+                                if (settingsPage.activeCategory === "import" && importLoader.item)
+                                    return importLoader.item.implicitHeight
                                 if (settingsPage.activeCategory === "media" && mediaLoader.item)
                                     return mediaLoader.item.implicitHeight
                                 if (settingsPage.activeCategory === "passwords" && passwordsLoader.item)
@@ -381,6 +387,7 @@ Rectangle {
 
                             property bool appearanceVisited: false
                             property bool tabsVisited: false
+                            property bool importVisited: false
                             property bool mediaVisited: false
                             property bool passwordsVisited: false
                             property bool fallbackVisited: false
@@ -390,6 +397,7 @@ Rectangle {
                             function markVisited(cat) {
                                 if (cat === "appearance") appearanceVisited = true
                                 else if (cat === "tabs") tabsVisited = true
+                                else if (cat === "import") importVisited = true
                                 else if (cat === "media") mediaVisited = true
                                 else if (cat === "passwords") passwordsVisited = true
                                 else if (cat === "fallback") fallbackVisited = true
@@ -431,6 +439,22 @@ Rectangle {
                                         stacked: settingsPage.isNarrow
                                         controlsEnabled: settingsPage.controlsEditable
                                         clampContainer: settingsPage
+                                    }
+                                }
+                            }
+
+                            Loader {
+                                id: importLoader
+                                width: parent.width
+                                active: categoryHost.importVisited || settingsPage.activeCategory === "import"
+                                visible: settingsPage.activeCategory === "import"
+                                sourceComponent: Component {
+                                    SettingsImport {
+                                        objectName: "settingsCategory_import"
+                                        stacked: settingsPage.isNarrow
+                                        controlsEnabled: true
+                                        clampContainer: settingsPage
+                                        tabManager: settingsPage.tabManager
                                     }
                                 }
                             }

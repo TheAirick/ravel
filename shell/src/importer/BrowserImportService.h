@@ -60,6 +60,7 @@ public:
     Q_INVOKABLE void cancel();
     Q_INVOKABLE bool undoLastImport();
     Q_INVOKABLE void bindTabManager(Ravel::TabManager* manager);
+    Q_INVOKABLE QVariantList eligibleTargetSpaces() const;
 
     // Testing hooks (sandbox-first; never exposed to automation socket)
     void setImportEnvForTesting(ImportEnv const& env);

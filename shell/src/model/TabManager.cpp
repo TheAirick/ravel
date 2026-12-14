@@ -5965,6 +5965,7 @@ bool is_valid_settings_section(QString const& section)
 {
     return section == QStringLiteral("appearance")
         || section == QStringLiteral("tabs")
+        || section == QStringLiteral("import")
         || section == QStringLiteral("media")
         || section == QStringLiteral("passwords")
         || section == QStringLiteral("fallback")

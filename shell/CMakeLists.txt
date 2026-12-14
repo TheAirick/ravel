@@ -283,6 +283,7 @@ foreach(_comp
     SettingsDomainChips.qml
     SettingsDropdown.qml
     SettingsFallback.qml
+    SettingsImport.qml
     SettingsKeyCaps.qml
     SettingsMedia.qml
     SettingsPage.qml
@@ -544,6 +545,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsDomainChips.qml
         qml/components/SettingsDropdown.qml
         qml/components/SettingsFallback.qml
+        qml/components/SettingsImport.qml
         qml/components/SettingsKeyCaps.qml
         qml/components/SettingsMedia.qml
         qml/components/SettingsPage.qml

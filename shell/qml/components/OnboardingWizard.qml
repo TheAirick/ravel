@@ -13,6 +13,8 @@ Popup {
     property int currentStep: 0
     property string selectedDmenuSnippet: ""
 
+    signal openSettingsRequested(string section)
+
     readonly property int stepCount: 5
     readonly property bool isOpen: OnboardingManager.open
     readonly property string chromeStyleChoice: RavelConfig.chromeMode === "none"
@@ -21,6 +23,25 @@ Popup {
     readonly property var detectedLaunchers: OnboardingManager.detectedLaunchers || []
     readonly property var detectedCredentialProviders: CredentialManager.availableProviders || []
     readonly property var detectedFallbackBrowsers: FallbackLauncher.availableBrowsers || []
+    readonly property var detectedImportSources: BrowserImportService.sources || []
+    readonly property var detectedImportBrowserNames: {
+        var list = detectedImportSources || []
+        var names = []
+        var seen = ({})
+        for (var i = 0; i < list.length; ++i) {
+            var nm = String(list[i].browserName || "")
+            if (nm.length > 0 && !seen[nm]) {
+                seen[nm] = true
+                names.push(nm)
+            }
+        }
+        return names
+    }
+
+    onCurrentStepChanged: {
+        if (currentStep === 4 && detectedImportSources.length === 0 && !BrowserImportService.scanning)
+            BrowserImportService.refreshSources()
+    }
 
     readonly property var stepMeta: [
         {
@@ -1082,6 +1103,60 @@ Popup {
                                         cursorShape: Qt.PointingHandCursor
                                         onClicked: RavelConfig.setFallbackBrowser(fbCard.cfgVal)
                                     }
+                                }
+                            }
+
+                            // Subtle link to Settings -> Import from Browser (RAV-44 §4.5)
+                            Rectangle {
+                                id: importLinkRow
+                                objectName: "onboardingImportLink"
+                                visible: wizardPopup.detectedImportBrowserNames.length > 0
+                                width: parent.width
+                                height: importLinkText.implicitHeight + 14
+                                radius: 7
+                                color: importLinkMouse.containsMouse ? Theme.withA(Theme.workspaceAccent, 0.12) : "transparent"
+                                border.width: importLinkRow.activeFocus ? 2 : 0
+                                border.color: Theme.focusRing
+                                activeFocusOnTab: visible
+
+                                function triggerImportLink() {
+                                    OnboardingManager.completeWizard()
+                                    wizardPopup.openSettingsRequested("import")
+                                }
+
+                                Keys.onReturnPressed: triggerImportLink()
+                                Keys.onSpacePressed: triggerImportLink()
+
+                                Text {
+                                    id: importLinkText
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.leftMargin: 6
+                                    anchors.rightMargin: 6
+                                    text: {
+                                        var names = wizardPopup.detectedImportBrowserNames
+                                        if (names.length === 0)
+                                            return ""
+                                        if (names.length === 1)
+                                            return qsTr("Bring your bookmarks from %1 \u2192").arg(names[0])
+                                        return qsTr("Bring your bookmarks from %1 and %2 more \u2192").arg(names[0]).arg(names.length - 1)
+                                    }
+                                    color: Theme.workspaceAccent
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSmall + 1
+                                    font.weight: Theme.fontWeightMedium
+                                    font.hintingPreference: Font.PreferNoHinting
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                }
+
+                                MouseArea {
+                                    id: importLinkMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: importLinkRow.triggerImportLink()
                                 }
                             }
                         }

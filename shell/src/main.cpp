@@ -11,6 +11,7 @@
 #include "config/RavelConfig.h"
 #include "config/SystemThemeBridge.h"
 #include "config/UpdateWatcher.h"
+#include "importer/BrowserImportService.h"
 #include "vim/VimHintController.h"
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialMatcher.h"
@@ -1324,6 +1325,16 @@ int main(int argc, char* argv[])
         verifySandboxConfigPath = QDir(cfgHome).filePath(QStringLiteral("ravel/config.toml"));
         verifySandboxThemePath = QDir(cfgHome).filePath(QStringLiteral("ravel/theme.toml"));
         verifySandboxSessionPath = QDir(stateHome).filePath(QStringLiteral("ravel/session.json"));
+
+        // Keep BrowserImportService strictly sandboxed during every --verify-* run.
+        Ravel::ImportEnv verifyImportEnv;
+        verifyImportEnv.home = verifyConfigSandboxDir->filePath(QStringLiteral("home"));
+        verifyImportEnv.configHome = cfgHome;
+        verifyImportEnv.cacheHome = verifyConfigSandboxDir->filePath(QStringLiteral("cache"));
+        verifyImportEnv.root = verifyConfigSandboxDir->path();
+        QDir().mkpath(verifyImportEnv.home);
+        QDir().mkpath(verifyImportEnv.cacheHome);
+        Ravel::BrowserImportService::instance()->setImportEnvForTesting(verifyImportEnv);
     }
 
     auto* config = Ravel::RavelConfig::instance();
@@ -4834,11 +4845,41 @@ int main(int argc, char* argv[])
                             .arg(sidebarFocusOpened ? "true" : "false"));
                 }
 
+                // ---- Step 16: RAV-44 Import from Browser rail item & category loader ----
+                if (settingsPage && tabMgr) {
+                    if (tabMgr->activeInternalPage() != QStringLiteral("settings")) {
+                        tabMgr->openSettings(QStringLiteral("import"));
+                        pumpMs(100);
+                        settingsPage = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(tabMgr->activeTabId()));
+                    } else {
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("import")));
+                        pumpMs(100);
+                    }
+                    auto* importRailItem = settingsPage
+                        ? findQuickItem(settingsPage, QStringLiteral("settingsRailItem_import"))
+                        : nullptr;
+                    auto* importCategory = settingsPage
+                        ? findQuickItem(settingsPage, QStringLiteral("settingsCategory_import"))
+                        : nullptr;
+                    Ravel::BrowserImportService::instance()->waitForIdleForTesting(3000);
+                    bool const step16Ok = (importRailItem != nullptr)
+                        && (importCategory != nullptr)
+                        && importCategory->isVisible()
+                        && qmlWarnings.isEmpty();
+                    reportStep(
+                        QStringLiteral("16.import-category"),
+                        step16Ok,
+                        QStringLiteral("railItem=%1 categoryLoaded=%2 warnings=%3")
+                            .arg(importRailItem != nullptr ? "true" : "false")
+                            .arg(importCategory != nullptr && importCategory->isVisible() ? "true" : "false")
+                            .arg(qmlWarnings.size()));
+                }
+
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (15/15 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (16/16 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

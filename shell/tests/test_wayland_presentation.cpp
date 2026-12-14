@@ -919,6 +919,7 @@ void test_hover_overlay_and_qml_policy()
                  "SettingsDomainChips",
                  "SettingsDropdown",
                  "SettingsFallback",
+                 "SettingsImport",
                  "SettingsKeyCaps",
                  "SettingsMedia",
                  "SettingsPage",

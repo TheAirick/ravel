@@ -111,6 +111,24 @@ void BrowserImportService::bindTabManager(TabManager* manager)
     recomputePreviewForTarget();
 }
 
+QVariantList BrowserImportService::eligibleTargetSpaces() const
+{
+    QVariantList out;
+    if (!m_tabManager)
+        return out;
+    QString const activeId = m_tabManager->activeWorkspaceId();
+    for (WorkspaceEntry const& ws : m_tabManager->workspaces()) {
+        if (m_tabManager->isWorkspaceSandboxed(ws.id) || m_tabManager->isAutomationWorkspace(ws.id))
+            continue;
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), ws.id);
+        row.insert(QStringLiteral("name"), ws.name);
+        row.insert(QStringLiteral("isActive"), ws.id == activeId);
+        out.append(row);
+    }
+    return out;
+}
+
 void BrowserImportService::setImportEnvForTesting(ImportEnv const& env)
 {
     m_envOverride = env;

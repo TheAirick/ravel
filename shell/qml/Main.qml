@@ -1255,6 +1255,7 @@ Window {
         parent: root.contentItem
         tabManager: tabManager
         backdropSourceItem: windowContentLayer
+        onOpenSettingsRequested: function(sec) { root.openSettings(sec) }
         onClosed: tabManager.focusActiveWebView()
     }
 
