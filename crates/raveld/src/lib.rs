@@ -461,6 +461,7 @@ mod tests {
                 4,
                 Command::Snapshot(SnapshotRequest {
                     tab_id: Some(tab_id.clone()),
+                    space: None,
                     url: None,
                     max_elements: None,
                     interactive_only: true,
@@ -1346,5 +1347,178 @@ mod tests {
 
         sd_on.trigger();
         h_on.join().expect("join on server");
+    }
+
+    #[test]
+    fn rav11b_agent_bridge_policy_gates_are_enforced_in_raveld() {
+        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
+        use ravel_ipc::{ClickRequest, KeyRequest, SplitRequest, SwitchSpaceRequest};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(
+            &cfg_path,
+            "[automation]\nenabled = true\n\
+             [automation.spaces.readonly_space]\ntrust = \"read-only\"\nallowed_domains = [\"example.com\"]\n\
+             [automation.spaces.full_space]\ntrust = \"full-control\"\nallowed_domains = [\"example.com\"]\n\
+             [automation.spaces.off_space]\ntrust = \"off\"\nallowed_domains = [\"example.com\"]\n",
+        )
+        .expect("write cfg");
+        let cfg = RavelConfig::load_from_path(&cfg_path)
+            .expect("load cfg")
+            .config;
+
+        let daemon_sock = dir.path().join("ravel").join("socket");
+        let server = DaemonServer::bind_with_socket_targets(
+            daemon_sock.clone(),
+            cfg,
+            Some(cfg_path),
+            false,
+            PaletteSocketTarget::Disabled,
+            AutomationSocketTarget::Disabled,
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind daemon");
+        let sd = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("run daemon"));
+
+        // 1. off_space rejects click with space_trust_off
+        let off_resp = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                1,
+                Command::Click(ClickRequest {
+                    tab_id: Some("1".to_owned()),
+                    space: Some("off_space".to_owned()),
+                    ref_id: Some("@e1".to_owned()),
+                    selector: None,
+                }),
+            ),
+        );
+        match off_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("space_trust_off"));
+            }
+            other => panic!("expected space_trust_off, got {other:?}"),
+        }
+
+        // 2. readonly_space rejects click with read_only_violation
+        let ro_resp = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                2,
+                Command::Click(ClickRequest {
+                    tab_id: Some("1".to_owned()),
+                    space: Some("readonly_space".to_owned()),
+                    ref_id: Some("@e1".to_owned()),
+                    selector: None,
+                }),
+            ),
+        );
+        match ro_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("read_only_violation"));
+            }
+            other => panic!("expected read_only_violation, got {other:?}"),
+        }
+
+        // 3. Disallowed key rejected with invalid_key
+        let bad_key = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                3,
+                Command::Key(KeyRequest {
+                    tab_id: Some("1".to_owned()),
+                    space: Some("full_space".to_owned()),
+                    key: "Ctrl+W".to_owned(),
+                }),
+            ),
+        );
+        match bad_key.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("invalid_key"));
+            }
+            other => panic!("expected invalid_key, got {other:?}"),
+        }
+
+        // 4. Split on non-allowlisted domain rejected with domain_not_allowed
+        let bad_split = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                4,
+                Command::Split(SplitRequest {
+                    tab_id: None,
+                    url: Some("https://evil.test/steal".to_owned()),
+                    space: Some("full_space".to_owned()),
+                }),
+            ),
+        );
+        match bad_split.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("domain_not_allowed"));
+            }
+            other => panic!("expected domain_not_allowed, got {other:?}"),
+        }
+
+        // 5. SwitchSpace on read-only space rejected with read_only_violation
+        let bad_switch = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                5,
+                Command::SwitchSpace(SwitchSpaceRequest {
+                    space: "readonly_space".to_owned(),
+                }),
+            ),
+        );
+        match bad_switch.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("read_only_violation"));
+            }
+            other => panic!("expected read_only_violation, got {other:?}"),
+        }
+
+        // 6. Allowed full_space reaches shell_not_running cleanly (never touches live socket)
+        let ok_full = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                6,
+                Command::SwitchSpace(SwitchSpaceRequest {
+                    space: "full_space".to_owned(),
+                }),
+            ),
+        );
+        match ok_full.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.status, "error");
+                assert_eq!(ar.reason.as_deref(), Some("shell_not_running"));
+            }
+            other => panic!("expected shell_not_running, got {other:?}"),
+        }
+
+        sd.trigger();
+        handle.join().expect("join daemon");
     }
 }

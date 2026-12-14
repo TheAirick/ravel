@@ -1,0 +1,764 @@
+use crate::{send_request_raw, unwrap_response, CliError};
+use ravel_ipc::{
+    read_bounded_line, resolve_automation_socket_path, resolve_socket_path, validate_auth_http_url,
+    validate_url, AgentResponse, AuthReadResponse, ClickRequest, Command, FillRequest, KeyRequest,
+    LiveTabsRequest, OpenVisibleRequest, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
+    ResponsePayload, ScreenshotRequest, SleepTabRequest, SnapshotRequest, TypeRequest, WaitRequest,
+    MAX_FRAME_BYTES,
+};
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+
+const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+
+/// Runs the opt-in stdio JSON-RPC 2.0 MCP server on stdin/stdout.
+pub fn run_mcp_stdio(config_path: &Path, socket_override: Option<&Path>) -> Result<(), CliError> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    serve_mcp(&mut reader, &mut writer, config_path, socket_override)
+}
+
+/// Serves MCP JSON-RPC 2.0 requests over arbitrary `BufRead` / `Write` streams (used by CLI and unit tests).
+pub fn serve_mcp<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    config_path: &Path,
+    socket_override: Option<&Path>,
+) -> Result<(), CliError> {
+    let mut next_ipc_id: u64 = 1;
+    while let Some(line) = read_bounded_line(reader, MAX_FRAME_BYTES)? {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let parsed: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(err) => {
+                write_jsonrpc_error(writer, Value::Null, -32700, &format!("parse error: {err}"))?;
+                continue;
+            }
+        };
+
+        let id = parsed.get("id").cloned();
+        let Some(method) = parsed.get("method").and_then(Value::as_str) else {
+            if let Some(req_id) = id {
+                write_jsonrpc_error(writer, req_id, -32600, "missing JSON-RPC method")?;
+            }
+            continue;
+        };
+
+        // JSON-RPC notifications (no `id`) must not produce a response frame.
+        let Some(req_id) = id else {
+            continue;
+        };
+
+        let params = parsed.get("params").cloned().unwrap_or_else(|| json!({}));
+        match method {
+            "initialize" => {
+                write_jsonrpc_result(
+                    writer,
+                    req_id,
+                    json!({
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "capabilities": {
+                            "tools": {}
+                        },
+                        "serverInfo": {
+                            "name": "ravel",
+                            "version": env!("CARGO_PKG_VERSION")
+                        }
+                    }),
+                )?;
+            }
+            "ping" => {
+                write_jsonrpc_result(writer, req_id, json!({}))?;
+            }
+            "tools/list" => {
+                write_jsonrpc_result(writer, req_id, json!({ "tools": mcp_tool_definitions() }))?;
+            }
+            "tools/call" => {
+                let tool_name = params
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let arguments = params
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let call_result = execute_mcp_tool(
+                    next_ipc_id,
+                    tool_name,
+                    &arguments,
+                    config_path,
+                    socket_override,
+                );
+                next_ipc_id = next_ipc_id.saturating_add(1);
+                write_jsonrpc_result(writer, req_id, call_result)?;
+            }
+            other => {
+                write_jsonrpc_error(
+                    writer,
+                    req_id,
+                    -32601,
+                    &format!("method not found: {other}"),
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_jsonrpc_result<W: Write>(
+    writer: &mut W,
+    id: Value,
+    result: Value,
+) -> Result<(), CliError> {
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": result,
+    });
+    let bytes = serde_json::to_vec(&frame)?;
+    writer
+        .write_all(&bytes)
+        .map_err(ravel_ipc::FrameError::Io)?;
+    writer.write_all(b"\n").map_err(ravel_ipc::FrameError::Io)?;
+    writer.flush().map_err(ravel_ipc::FrameError::Io)?;
+    Ok(())
+}
+
+fn write_jsonrpc_error<W: Write>(
+    writer: &mut W,
+    id: Value,
+    code: i64,
+    message: &str,
+) -> Result<(), CliError> {
+    let frame = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": code,
+            "message": message,
+        }
+    });
+    let bytes = serde_json::to_vec(&frame)?;
+    writer
+        .write_all(&bytes)
+        .map_err(ravel_ipc::FrameError::Io)?;
+    writer.write_all(b"\n").map_err(ravel_ipc::FrameError::Io)?;
+    writer.flush().map_err(ravel_ipc::FrameError::Io)?;
+    Ok(())
+}
+
+fn tool_text_result(payload: &Value, is_error: bool) -> Value {
+    let text = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_owned());
+    json!({
+        "content": [
+            {
+                "type": "text",
+                "text": text
+            }
+        ],
+        "isError": is_error
+    })
+}
+
+fn opt_str(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(|v| match v {
+        Value::String(s) => {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_owned())
+            }
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    })
+}
+
+fn opt_raw_string(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn execute_mcp_tool(
+    ipc_id: u64,
+    tool_name: &str,
+    args: &Value,
+    config_path: &Path,
+    socket_override: Option<&Path>,
+) -> Value {
+    // Hard kill-switch gate on EVERY tool call — zero socket touched when automation.enabled == false.
+    let loaded = match RavelConfig::load_from_path(config_path) {
+        Ok(l) => l,
+        Err(err) => {
+            let resp = AgentResponse::error("config_error", err.to_string(), None, None);
+            return tool_text_result(&json!(resp), true);
+        }
+    };
+    if !loaded.config.automation.enabled {
+        let denied = AgentResponse::denied(
+            "automation_disabled",
+            format!(
+                "local automation is disabled (automation.enabled = false in {})",
+                loaded.path.display()
+            ),
+            opt_str(args, "space"),
+            opt_str(args, "url"),
+        );
+        return tool_text_result(&json!(denied), true);
+    }
+
+    let command = match build_mcp_command(tool_name, args) {
+        Ok(cmd) => cmd,
+        Err(resp) => return tool_text_result(&json!(resp), true),
+    };
+
+    let envelope = RequestEnvelope::new(ipc_id, command);
+    let response = dispatch_mcp_envelope(&envelope, socket_override);
+    match response {
+        Ok(resp_env) => match unwrap_response(resp_env) {
+            Ok(payload) => {
+                let (val, ok) = match payload {
+                    ResponsePayload::Agent(ar) => {
+                        let ok = ar.ok;
+                        (json!(ar), ok)
+                    }
+                    ResponsePayload::AuthRead(ar) => {
+                        let ok = ar.ok;
+                        (json!(ar), ok)
+                    }
+                    ResponsePayload::OpenedVisible(ov) => {
+                        let ok = ov.ok;
+                        (json!(ov), ok)
+                    }
+                    other => (json!(other), true),
+                };
+                tool_text_result(&val, !ok)
+            }
+            Err(CliError::DaemonError { code, message }) => {
+                let err_val = json!({
+                    "ok": false,
+                    "status": "error",
+                    "reason": format!("{code:?}").to_ascii_lowercase(),
+                    "message": message,
+                });
+                tool_text_result(&err_val, true)
+            }
+            Err(err) => {
+                let resp = AgentResponse::error("internal", err.to_string(), None, None);
+                tool_text_result(&json!(resp), true)
+            }
+        },
+        Err(err) => {
+            let reason = match err {
+                CliError::DaemonNotRunning { .. } | CliError::SocketConnect { .. } => {
+                    "shell_not_running"
+                }
+                _ => "transport_error",
+            };
+            let resp = AgentResponse::error(reason, err.to_string(), None, None);
+            tool_text_result(&json!(resp), true)
+        }
+    }
+}
+
+fn dispatch_mcp_envelope(
+    envelope: &RequestEnvelope,
+    socket_override: Option<&Path>,
+) -> Result<ravel_ipc::ResponseEnvelope, CliError> {
+    if let Some(custom) = socket_override {
+        return send_request_raw(custom, envelope);
+    }
+    if let Ok(daemon_sock) = resolve_socket_path() {
+        if let Ok(resp) = send_request_raw(&daemon_sock, envelope) {
+            return Ok(resp);
+        }
+    }
+    let auto_sock = resolve_automation_socket_path()?;
+    send_request_raw(&auto_sock, envelope)
+}
+
+fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<AgentResponse>> {
+    match tool_name {
+        "ravel_read" => {
+            let auth = args.get("auth").and_then(Value::as_bool).unwrap_or(true);
+            let space = opt_str(args, "space");
+            let raw_url = opt_str(args, "url");
+            let url = if let Some(u) = raw_url {
+                if auth {
+                    let (norm, _) = validate_auth_http_url(&u).map_err(|msg| {
+                        Box::new(AgentResponse::denied(
+                            "domain_not_allowed",
+                            msg,
+                            space.clone(),
+                            Some(u),
+                        ))
+                    })?;
+                    Some(norm)
+                } else {
+                    let norm = validate_url(&u).map_err(|e| {
+                        Box::new(AgentResponse::denied(
+                            "invalid_url",
+                            e.to_string(),
+                            space.clone(),
+                            Some(u),
+                        ))
+                    })?;
+                    Some(norm)
+                }
+            } else {
+                None
+            };
+            Ok(Command::Read(ReadRequest {
+                tab_id: opt_str(args, "tab_id"),
+                url,
+                max_chars: args
+                    .get("max_chars")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize),
+                format: ReadFormat::Markdown,
+                space,
+                auth,
+                include_embedded: args
+                    .get("include_embedded")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                surface_on_auth: args
+                    .get("surface_on_auth")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                timeout_ms: args.get("timeout_ms").and_then(Value::as_u64),
+            }))
+        }
+        "ravel_tabs" => Ok(Command::Tabs(LiveTabsRequest {
+            space: opt_str(args, "space"),
+        })),
+        "ravel_snapshot" => Ok(Command::Snapshot(SnapshotRequest {
+            tab_id: opt_str(args, "tab_id"),
+            space: opt_str(args, "space"),
+            url: None,
+            max_elements: args
+                .get("max_elements")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize),
+            interactive_only: args
+                .get("interactive_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        })),
+        "ravel_click" => Ok(Command::Click(ClickRequest {
+            tab_id: opt_str(args, "tab_id"),
+            space: opt_str(args, "space"),
+            ref_id: opt_str(args, "ref"),
+            selector: opt_str(args, "selector"),
+        })),
+        "ravel_fill" => {
+            let value = opt_raw_string(args, "value").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_fill requires a string 'value'",
+                    opt_str(args, "space"),
+                    None,
+                ))
+            })?;
+            Ok(Command::Fill(FillRequest {
+                tab_id: opt_str(args, "tab_id"),
+                space: opt_str(args, "space"),
+                ref_id: opt_str(args, "ref"),
+                selector: opt_str(args, "selector"),
+                value,
+            }))
+        }
+        "ravel_type" => {
+            let text = opt_raw_string(args, "text").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_type requires a string 'text'",
+                    opt_str(args, "space"),
+                    None,
+                ))
+            })?;
+            Ok(Command::Type(TypeRequest {
+                tab_id: opt_str(args, "tab_id"),
+                space: opt_str(args, "space"),
+                text,
+            }))
+        }
+        "ravel_key" => {
+            let key = opt_str(args, "key").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_key requires a 'key' name",
+                    opt_str(args, "space"),
+                    None,
+                ))
+            })?;
+            Ok(Command::Key(KeyRequest {
+                tab_id: opt_str(args, "tab_id"),
+                space: opt_str(args, "space"),
+                key,
+            }))
+        }
+        "ravel_screenshot" => Ok(Command::Screenshot(ScreenshotRequest {
+            tab_id: opt_str(args, "tab_id"),
+            space: opt_str(args, "space"),
+        })),
+        "ravel_wait" => Ok(Command::Wait(WaitRequest {
+            tab_id: opt_str(args, "tab_id"),
+            space: opt_str(args, "space"),
+            selector: opt_str(args, "selector"),
+            text: opt_raw_string(args, "text"),
+            ms: args.get("ms").and_then(Value::as_u64),
+            timeout_ms: args.get("timeout_ms").and_then(Value::as_u64),
+        })),
+        "ravel_open_visible" => {
+            let space = opt_str(args, "space");
+            let raw_url = opt_str(args, "url").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_open_visible requires a 'url'",
+                    space.clone(),
+                    None,
+                ))
+            })?;
+            let (norm, _) = validate_auth_http_url(&raw_url).map_err(|msg| {
+                Box::new(AgentResponse::denied(
+                    "domain_not_allowed",
+                    msg,
+                    space.clone(),
+                    Some(raw_url),
+                ))
+            })?;
+            Ok(Command::OpenVisible(OpenVisibleRequest {
+                url: norm,
+                space,
+            }))
+        }
+        "ravel_sleep_tab" => {
+            let tab_id = opt_str(args, "tab_id").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_sleep_tab requires a 'tab_id'",
+                    opt_str(args, "space"),
+                    None,
+                ))
+            })?;
+            Ok(Command::SleepTab(SleepTabRequest {
+                tab_id,
+                space: opt_str(args, "space"),
+            }))
+        }
+        other => {
+            let _unused: Option<AuthReadResponse> = None;
+            Err(Box::new(AgentResponse::error(
+                "unknown_tool",
+                format!("unknown MCP tool '{other}'"),
+                None,
+                None,
+            )))
+        }
+    }
+}
+
+/// Returns the JSON-Schema tool catalog exposed by `ravel mcp`.
+#[must_use]
+pub fn mcp_tool_definitions() -> Vec<Value> {
+    vec![
+        json!({
+            "name": "ravel_read",
+            "description": "Read clean structured Markdown from a signed-in Space URL (strictly gated by Space trust and allowed_domains).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string" },
+                    "space": { "type": "string" },
+                    "auth": { "type": "boolean" },
+                    "include_embedded": { "type": "boolean" },
+                    "surface_on_auth": { "type": "boolean" },
+                    "max_chars": { "type": "integer" }
+                },
+                "required": ["url", "space"]
+            }
+        }),
+        json!({
+            "name": "ravel_tabs",
+            "description": "List open tabs in automation-enabled Spaces (never exposes internal ravel:// settings or passwords).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "space": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "ravel_snapshot",
+            "description": "Capture a structured interactive DOM snapshot with deterministic @eN refs (password values are always redacted).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" },
+                    "max_elements": { "type": "integer" },
+                    "interactive_only": { "type": "boolean" }
+                }
+            }
+        }),
+        json!({
+            "name": "ravel_click",
+            "description": "Click an element by @eN ref or CSS selector in a full-control Space tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" },
+                    "ref": { "type": "string" },
+                    "selector": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "ravel_fill",
+            "description": "Fill an input field by @eN ref or CSS selector using React/SPA-safe native setters in a full-control Space tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" },
+                    "ref": { "type": "string" },
+                    "selector": { "type": "string" },
+                    "value": { "type": "string" }
+                },
+                "required": ["value"]
+            }
+        }),
+        json!({
+            "name": "ravel_type",
+            "description": "Type text into the currently focused editable element in a full-control Space tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" },
+                    "text": { "type": "string" }
+                },
+                "required": ["text"]
+            }
+        }),
+        json!({
+            "name": "ravel_key",
+            "description": "Send an allow-listed key press (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space) in a full-control Space tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" },
+                    "key": { "type": "string" }
+                },
+                "required": ["key"]
+            }
+        }),
+        json!({
+            "name": "ravel_screenshot",
+            "description": "Capture a base64 PNG screenshot of an allowlisted tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" }
+                }
+            }
+        }),
+        json!({
+            "name": "ravel_wait",
+            "description": "Wait (bounded <= 15000ms) for a CSS selector, text, or delay in a full-control Space tab.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" },
+                    "selector": { "type": "string" },
+                    "text": { "type": "string" },
+                    "ms": { "type": "integer" },
+                    "timeout_ms": { "type": "integer" }
+                }
+            }
+        }),
+        json!({
+            "name": "ravel_open_visible",
+            "description": "Open a visible tab in an allowlisted Space so the user can interact or sign in.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string" },
+                    "space": { "type": "string" }
+                },
+                "required": ["url", "space"]
+            }
+        }),
+        json!({
+            "name": "ravel_sleep_tab",
+            "description": "Freeze or unload a full-control Space tab back to 0% CPU / ~0 MB RAM after automation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" }
+                },
+                "required": ["tab_id"]
+            }
+        }),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ravel_ipc::{write_ndjson_frame, ResponseEnvelope};
+    use std::fs;
+    use std::io::{BufReader, BufWriter, Cursor};
+    use std::os::unix::net::UnixListener;
+    use std::thread;
+
+    #[test]
+    fn mcp_initialize_ping_and_tools_list_exposes_all_safe_tools() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+            "\n",
+        );
+        let mut reader = Cursor::new(input.as_bytes());
+        let mut output = Vec::new();
+        serve_mcp(&mut reader, &mut output, &cfg_path, None).expect("serve_mcp");
+
+        let lines: Vec<Value> = String::from_utf8(output)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 3, "notification must produce zero response");
+        assert_eq!(lines[0]["id"], 1);
+        assert_eq!(lines[0]["result"]["serverInfo"]["name"], "ravel");
+        assert_eq!(lines[1]["id"], 2);
+        assert_eq!(lines[2]["id"], 3);
+
+        let tools = lines[2]["result"]["tools"].as_array().expect("tools array");
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+        for expected in [
+            "ravel_read",
+            "ravel_tabs",
+            "ravel_snapshot",
+            "ravel_click",
+            "ravel_fill",
+            "ravel_type",
+            "ravel_key",
+            "ravel_screenshot",
+            "ravel_wait",
+            "ravel_open_visible",
+            "ravel_sleep_tab",
+        ] {
+            assert!(names.contains(&expected), "missing MCP tool {expected}");
+        }
+        assert!(
+            !names.iter().any(|n| n.contains("eval")),
+            "MCP must never expose arbitrary eval"
+        );
+    }
+
+    #[test]
+    fn mcp_tools_call_blocks_all_tools_when_automation_disabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "[automation]\nenabled = false\n").expect("write cfg");
+
+        // Point socket_override to a non-existent path inside tempdir — must NEVER even attempt connect.
+        let fake_sock = dir.path().join("never_touched.sock");
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"ravel_tabs","arguments":{}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"ravel_click","arguments":{"tab_id":"1","ref":"@e1"}}}"#,
+            "\n",
+        );
+        let mut reader = Cursor::new(input.as_bytes());
+        let mut output = Vec::new();
+        serve_mcp(&mut reader, &mut output, &cfg_path, Some(&fake_sock)).expect("serve_mcp");
+
+        let lines: Vec<Value> = String::from_utf8(output)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        for line in lines {
+            assert_eq!(line["result"]["isError"], true);
+            let txt = line["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content");
+            let inner: Value = serde_json::from_str(txt).expect("inner json");
+            assert_eq!(inner["status"], "denied");
+            assert_eq!(inner["reason"], "automation_disabled");
+        }
+    }
+
+    #[test]
+    fn mcp_tools_call_forwards_to_isolated_mock_socket_when_enabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "[automation]\nenabled = true\n").expect("write cfg");
+
+        let sock_path = dir.path().join("mock_auto.sock");
+        let listener = UnixListener::bind(&sock_path).expect("bind mock sock");
+        let server_thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let write_stream = stream.try_clone().expect("clone");
+            let mut r = BufReader::new(stream);
+            let mut w = BufWriter::new(write_stream);
+            let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+                .expect("read")
+                .expect("line");
+            let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+            assert!(matches!(req.command, Command::Tabs(_)));
+            let payload = ResponsePayload::Agent(Box::new(AgentResponse {
+                ok: true,
+                status: "ok".to_owned(),
+                tabs: Some(vec![json!({
+                    "tab_id": 7,
+                    "space_name": "Automation",
+                    "title": "Test Page",
+                    "url": "https://example.com/"
+                })]),
+                ..AgentResponse::default()
+            }));
+            let resp = ResponseEnvelope::ok(req.id, payload);
+            write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+        });
+
+        let input = r#"{"jsonrpc":"2.0","id":99,"method":"tools/call","params":{"name":"ravel_tabs","arguments":{"space":"Automation"}}}"#;
+        let mut reader = Cursor::new(format!("{input}\n").into_bytes());
+        let mut output = Vec::new();
+        serve_mcp(&mut reader, &mut output, &cfg_path, Some(&sock_path)).expect("serve_mcp");
+        server_thread.join().expect("join");
+
+        let line: Value =
+            serde_json::from_str(String::from_utf8(output).expect("utf8").trim()).expect("json");
+        assert_eq!(line["id"], 99);
+        assert_eq!(line["result"]["isError"], false);
+        let txt = line["result"]["content"][0]["text"].as_str().expect("text");
+        let inner: Value = serde_json::from_str(txt).expect("inner");
+        assert_eq!(inner["ok"], true);
+        assert_eq!(inner["tabs"][0]["tab_id"], 7);
+    }
+}

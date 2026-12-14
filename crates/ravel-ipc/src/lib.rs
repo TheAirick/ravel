@@ -29,11 +29,13 @@ pub use paths::{
     SOCKET_DIR_MODE, SOCKET_FILE_MODE, SOCKET_FILE_NAME,
 };
 pub use protocol::{
-    is_mutating_automation_action, read_bounded_line, utc_now_iso8601, validate_url,
-    write_ndjson_frame, AuthReadResponse, CloseTabRequest, Command, DetectedLauncher, ErrorCode,
-    FrameError, OpenRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
-    PaletteItem, PaletteItemKind, PaletteListRequest, ProtocolVersionError, ReadFormat,
-    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
-    SnapshotElement, SnapshotNode, SnapshotRequest, SpaceActionRequest, TabInfo, TabMode,
-    UrlValidationError, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    is_allowed_automation_key, is_mutating_automation_action, read_bounded_line, utc_now_iso8601,
+    validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse, ClickRequest,
+    CloseTabRequest, Command, ConsoleRequest, DetectedLauncher, ErrorCode, FillRequest, FrameError,
+    KeyRequest, LiveTabsRequest, OpenRequest, OpenVisibleRequest, OpenVisibleResponse,
+    PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest, ProtocolVersionError,
+    ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+    ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotNode, SnapshotRequest,
+    SpaceActionRequest, SplitRequest, SwitchSpaceRequest, TabInfo, TabMode, TypeRequest,
+    UrlValidationError, WaitRequest, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };

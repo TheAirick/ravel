@@ -1,12 +1,13 @@
 use crate::engine::{EngineBridge, EngineError, VisibleProcess};
 use ravel_ipc::{
     discover_launchers, ensure_socket_dir, host_matches_automation_allowlist,
-    is_mutating_automation_action, read_bounded_line, resolve_automation_socket_path,
-    resolve_effective_palette_provider, resolve_palette_socket_path, validate_auth_http_url,
-    validate_url, verify_socket_file, write_ndjson_frame, AuthReadResponse, AutomationTrust,
-    Command, ErrorCode, FrameError, OpenRequest, OpenVisibleRequest, OpenVisibleResponse,
-    PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest, PathError, RavelConfig,
-    ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+    is_allowed_automation_key, is_mutating_automation_action, read_bounded_line,
+    resolve_automation_socket_path, resolve_effective_palette_provider,
+    resolve_palette_socket_path, validate_auth_http_url, validate_url, verify_socket_file,
+    write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationTrust, Command, ErrorCode,
+    FrameError, OpenRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
+    PaletteItem, PaletteItemKind, PaletteListRequest, PathError, RavelConfig, ReadFormat,
+    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
     SnapshotRequest, SpaceActionRequest, TabInfo, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION,
     SOCKET_FILE_MODE,
 };
@@ -379,13 +380,330 @@ impl DaemonState {
             }
             Command::Snapshot(snap) => {
                 if !automation_enabled {
+                    if snap.space.is_some() {
+                        return ResponseEnvelope::ok(
+                            req.id,
+                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                                "automation_disabled",
+                                "local automation is disabled in config.toml",
+                                snap.space,
+                                snap.url,
+                            ))),
+                        );
+                    }
                     return ResponseEnvelope::error(
                         req.id,
                         ErrorCode::AutomationDisabled,
                         "local automation was disabled in config.toml".to_owned(),
                     );
                 }
+                let live_target = snap.space.is_some()
+                    || (snap.url.is_none()
+                        && snap.tab_id.as_deref().is_some_and(|t| {
+                            !t.is_empty() && t.chars().all(|c| c.is_ascii_digit())
+                        }));
+                if live_target {
+                    let space = snap.space.clone();
+                    return self.handle_live_agent_command(
+                        req.id,
+                        Command::Snapshot(snap),
+                        space.as_deref(),
+                        None,
+                        false,
+                        &cfg,
+                    );
+                }
                 self.handle_snapshot(req.id, snap)
+            }
+            Command::Tabs(tabs_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            tabs_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = tabs_req.space.clone();
+                if space.is_none()
+                    && self.automation_socket_target == AutomationSocketTarget::Disabled
+                {
+                    return self.handle_list_tabs(req.id);
+                }
+                let resp = self.handle_live_agent_command(
+                    req.id,
+                    Command::Tabs(tabs_req),
+                    space.as_deref(),
+                    None,
+                    false,
+                    &cfg,
+                );
+                if space.is_none() {
+                    if let ResponseResult::Ok {
+                        payload: ResponsePayload::Agent(ref ar),
+                    } = resp.result
+                    {
+                        if ar.reason.as_deref() == Some("shell_not_running") {
+                            return self.handle_list_tabs(req.id);
+                        }
+                    }
+                }
+                resp
+            }
+            Command::Click(click_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            click_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = click_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Click(click_req),
+                    space.as_deref(),
+                    None,
+                    true,
+                    &cfg,
+                )
+            }
+            Command::Fill(fill_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            fill_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = fill_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Fill(fill_req),
+                    space.as_deref(),
+                    None,
+                    true,
+                    &cfg,
+                )
+            }
+            Command::Type(type_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            type_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = type_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Type(type_req),
+                    space.as_deref(),
+                    None,
+                    true,
+                    &cfg,
+                )
+            }
+            Command::Key(key_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            key_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                if !is_allowed_automation_key(key_req.key.trim()) {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "invalid_key",
+                            format!("key '{}' is not in the safe allow-list", key_req.key),
+                            key_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = key_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Key(key_req),
+                    space.as_deref(),
+                    None,
+                    true,
+                    &cfg,
+                )
+            }
+            Command::Screenshot(ss_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            ss_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = ss_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Screenshot(ss_req),
+                    space.as_deref(),
+                    None,
+                    false,
+                    &cfg,
+                )
+            }
+            Command::Wait(wait_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            wait_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = wait_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Wait(wait_req),
+                    space.as_deref(),
+                    None,
+                    true,
+                    &cfg,
+                )
+            }
+            Command::Console(console_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            console_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = console_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Console(console_req),
+                    space.as_deref(),
+                    None,
+                    false,
+                    &cfg,
+                )
+            }
+            Command::Split(mut split_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            split_req.space,
+                            split_req.url,
+                        ))),
+                    );
+                }
+                let url_host = if let Some(ref raw_url) = split_req.url {
+                    match validate_auth_http_url(raw_url) {
+                        Ok((norm, host)) => {
+                            split_req.url = Some(norm);
+                            Some(host)
+                        }
+                        Err(msg) => {
+                            return ResponseEnvelope::ok(
+                                req.id,
+                                ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                                    "domain_not_allowed",
+                                    msg,
+                                    split_req.space,
+                                    split_req.url,
+                                ))),
+                            );
+                        }
+                    }
+                } else {
+                    None
+                };
+                let space = split_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Split(split_req),
+                    space.as_deref(),
+                    url_host.as_deref(),
+                    true,
+                    &cfg,
+                )
+            }
+            Command::SwitchSpace(sw_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            Some(sw_req.space),
+                            None,
+                        ))),
+                    );
+                }
+                let space = sw_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::SwitchSpace(sw_req),
+                    Some(&space),
+                    None,
+                    true,
+                    &cfg,
+                )
+            }
+            Command::SleepTab(sleep_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            sleep_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let space = sleep_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::SleepTab(sleep_req),
+                    space.as_deref(),
+                    None,
+                    true,
+                    &cfg,
+                )
             }
             Command::ListTabs => {
                 if !automation_enabled {
@@ -928,6 +1246,80 @@ impl DaemonState {
                     "shell_not_running",
                     "live Ravel browser window is not running (automation socket unavailable)",
                     Some(req.space),
+                    None,
+                ))),
+            ),
+        }
+    }
+
+    fn handle_live_agent_command(
+        &self,
+        id: u64,
+        command: Command,
+        space: Option<&str>,
+        url_host: Option<&str>,
+        require_full_control: bool,
+        cfg: &RavelConfig,
+    ) -> ResponseEnvelope {
+        if let Some(space_name) = space.map(str::trim).filter(|s| !s.is_empty()) {
+            let eff = cfg.effective_space_automation(space_name);
+            let must_enforce_locally = eff.has_explicit_policy
+                || cfg.automation.spaces.is_empty()
+                || space_name.eq_ignore_ascii_case("default");
+            if must_enforce_locally {
+                if eff.trust == AutomationTrust::Off {
+                    return ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "space_trust_off",
+                            format!("automation is turned off for Space '{space_name}'"),
+                            Some(space_name.to_owned()),
+                            None,
+                        ))),
+                    );
+                }
+                if require_full_control && eff.trust != AutomationTrust::FullControl {
+                    return ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "read_only_violation",
+                            format!(
+                                "interactive automation is blocked because Space '{space_name}' is read-only"
+                            ),
+                            Some(space_name.to_owned()),
+                            None,
+                        ))),
+                    );
+                }
+                if let Some(host) = url_host {
+                    if eff.allowed_domains.is_empty()
+                        || !host_matches_automation_allowlist(host, &eff.allowed_domains)
+                    {
+                        return ResponseEnvelope::ok(
+                            id,
+                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                                "domain_not_allowed",
+                                format!(
+                                    "host '{host}' is not in Space '{space_name}' allowed_domains"
+                                ),
+                                Some(space_name.to_owned()),
+                                None,
+                            ))),
+                        );
+                    }
+                }
+            }
+        }
+
+        let forward_req = RequestEnvelope::new(id, command);
+        match self.forward_to_live_automation_socket(&forward_req) {
+            Some(resp) => resp,
+            None => ResponseEnvelope::ok(
+                id,
+                ResponsePayload::Agent(Box::new(AgentResponse::error(
+                    "shell_not_running",
+                    "live Ravel browser window is not running (automation socket unavailable)",
+                    space.map(str::to_owned),
                     None,
                 ))),
             ),

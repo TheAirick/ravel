@@ -116,6 +116,17 @@ pub enum Command {
     Read(ReadRequest),
     SpaceAction(SpaceActionRequest),
     Snapshot(SnapshotRequest),
+    Tabs(LiveTabsRequest),
+    Click(ClickRequest),
+    Fill(FillRequest),
+    Type(TypeRequest),
+    Key(KeyRequest),
+    Screenshot(ScreenshotRequest),
+    Wait(WaitRequest),
+    Console(ConsoleRequest),
+    Split(SplitRequest),
+    SwitchSpace(SwitchSpaceRequest),
+    SleepTab(SleepTabRequest),
     ListTabs,
     CloseTab(CloseTabRequest),
     PaletteList(PaletteListRequest),
@@ -186,11 +197,127 @@ pub struct SnapshotRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tab_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_elements: Option<usize>,
     #[serde(default)]
     pub interactive_only: bool,
+}
+
+/// Parameters for listing live shell tabs (`ravel tabs [--space <name>]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveTabsRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// Parameters for clicking an element by snapshot ref (`@eN`) or CSS selector.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClickRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+}
+
+/// Parameters for filling an input element safely (React/SPA native setter).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FillRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub ref_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    pub value: String,
+}
+
+/// Parameters for typing text into the currently focused element.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypeRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    pub text: String,
+}
+
+/// Parameters for dispatching a safe allow-listed key press.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    pub key: String,
+}
+
+/// Parameters for capturing a PNG screenshot of a live tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScreenshotRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// Parameters for waiting on a selector, text, or bounded millisecond delay.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+/// Parameters for reading the bounded console ring buffer of a live tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConsoleRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// Parameters for opening a Split View pane inside a `full-control` Space.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SplitRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// Parameters for switching the active Space (requires `full-control` on target Space).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SwitchSpaceRequest {
+    pub space: String,
+}
+
+/// Parameters for sleeping (freezing or unloading) a tab back to 0% CPU / ~0 MB RAM.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SleepTabRequest {
+    pub tab_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
 }
 
 /// Parameters for closing a tracked tab.
@@ -439,6 +566,124 @@ impl OpenVisibleResponse {
     }
 }
 
+/// Structured response for live-shell RAV-11b interactive & inspection commands.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AgentResponse {
+    pub ok: bool,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub final_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_length: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waited_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split_group_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle_state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_loaded: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken_over: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elements: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub png_base64: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<String>,
+}
+
+impl AgentResponse {
+    #[must_use]
+    pub fn denied(
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        space: Option<String>,
+        url: Option<String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            status: "denied".to_owned(),
+            reason: Some(reason.into()),
+            message: Some(message.into()),
+            space,
+            url,
+            fetched_at: Some(utc_now_iso8601()),
+            ..Self::default()
+        }
+    }
+
+    #[must_use]
+    pub fn error(
+        reason: impl Into<String>,
+        message: impl Into<String>,
+        space: Option<String>,
+        url: Option<String>,
+    ) -> Self {
+        Self {
+            ok: false,
+            status: "error".to_owned(),
+            reason: Some(reason.into()),
+            message: Some(message.into()),
+            space,
+            url,
+            fetched_at: Some(utc_now_iso8601()),
+            ..Self::default()
+        }
+    }
+}
+
+/// Returns `true` if `key` is in the safe allow-list for `ravel key`.
+#[must_use]
+pub fn is_allowed_automation_key(key: &str) -> bool {
+    matches!(
+        key,
+        "Enter"
+            | "Tab"
+            | "Escape"
+            | "Backspace"
+            | "ArrowUp"
+            | "ArrowDown"
+            | "ArrowLeft"
+            | "ArrowRight"
+            | "Space"
+    )
+}
+
 /// Returns `true` if `action` is a mutating browser command that must be blocked in `read-only` Spaces.
 #[must_use]
 pub fn is_mutating_automation_action(action: &str) -> bool {
@@ -447,6 +692,11 @@ pub fn is_mutating_automation_action(action: &str) -> bool {
         "click"
             | "fill"
             | "type"
+            | "key"
+            | "wait"
+            | "split"
+            | "switch_space"
+            | "sleep_tab"
             | "eval"
             | "submit"
             | "press"
@@ -550,6 +800,7 @@ pub enum ResponsePayload {
         truncated: bool,
     },
     AuthRead(Box<AuthReadResponse>),
+    Agent(Box<AgentResponse>),
     Snapshot {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tab_id: Option<String>,
@@ -869,9 +1120,97 @@ mod tests {
                 5,
                 Command::Snapshot(SnapshotRequest {
                     tab_id: None,
+                    space: Some("Automation".to_owned()),
                     url: Some("https://example.com".to_owned()),
                     max_elements: Some(50),
                     interactive_only: true,
+                }),
+            ),
+            RequestEnvelope::new(
+                14,
+                Command::Tabs(LiveTabsRequest {
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+            RequestEnvelope::new(
+                15,
+                Command::Click(ClickRequest {
+                    tab_id: Some("2".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    ref_id: Some("@e1".to_owned()),
+                    selector: None,
+                }),
+            ),
+            RequestEnvelope::new(
+                16,
+                Command::Fill(FillRequest {
+                    tab_id: Some("2".to_owned()),
+                    space: None,
+                    ref_id: Some("@e2".to_owned()),
+                    selector: None,
+                    value: "hello".to_owned(),
+                }),
+            ),
+            RequestEnvelope::new(
+                17,
+                Command::Type(TypeRequest {
+                    tab_id: Some("2".to_owned()),
+                    space: None,
+                    text: "world".to_owned(),
+                }),
+            ),
+            RequestEnvelope::new(
+                18,
+                Command::Key(KeyRequest {
+                    tab_id: Some("2".to_owned()),
+                    space: None,
+                    key: "Enter".to_owned(),
+                }),
+            ),
+            RequestEnvelope::new(
+                19,
+                Command::Screenshot(ScreenshotRequest {
+                    tab_id: Some("2".to_owned()),
+                    space: None,
+                }),
+            ),
+            RequestEnvelope::new(
+                20,
+                Command::Wait(WaitRequest {
+                    tab_id: Some("2".to_owned()),
+                    space: None,
+                    selector: Some("#done".to_owned()),
+                    text: None,
+                    ms: None,
+                    timeout_ms: Some(5000),
+                }),
+            ),
+            RequestEnvelope::new(
+                21,
+                Command::Console(ConsoleRequest {
+                    tab_id: Some("2".to_owned()),
+                    space: None,
+                }),
+            ),
+            RequestEnvelope::new(
+                22,
+                Command::Split(SplitRequest {
+                    tab_id: None,
+                    url: Some("https://example.com/docs".to_owned()),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+            RequestEnvelope::new(
+                23,
+                Command::SwitchSpace(SwitchSpaceRequest {
+                    space: "Automation".to_owned(),
+                }),
+            ),
+            RequestEnvelope::new(
+                24,
+                Command::SleepTab(SleepTabRequest {
+                    tab_id: "2".to_owned(),
+                    space: Some("Automation".to_owned()),
                 }),
             ),
             RequestEnvelope::new(6, Command::ListTabs),

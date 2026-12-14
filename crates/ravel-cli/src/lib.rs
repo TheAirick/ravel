@@ -1,16 +1,22 @@
+pub mod mcp;
+
 use clap::{Parser, Subcommand, ValueEnum};
 use ravel_ipc::{
-    discover_launchers, launcher_adapter_snippet, launcher_command_snippet, launcher_display_name,
-    read_bounded_line, resolve_automation_socket_path, resolve_config_path,
-    resolve_effective_palette_provider, resolve_palette_socket_path, resolve_socket_path,
-    supported_launcher_ids, validate_auth_http_url, validate_url, write_ndjson_frame,
-    AuthReadResponse, CloseTabRequest, Command, ConfigError, ErrorCode, FrameError, OpenRequest,
-    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteListRequest,
-    PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
-    ResponseEnvelope, ResponsePayload, ResponseResult, SnapshotElement, SnapshotRequest, TabMode,
-    UrlValidationError, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    discover_launchers, is_allowed_automation_key, launcher_adapter_snippet,
+    launcher_command_snippet, launcher_display_name, read_bounded_line,
+    resolve_automation_socket_path, resolve_config_path, resolve_effective_palette_provider,
+    resolve_palette_socket_path, resolve_socket_path, supported_launcher_ids,
+    validate_auth_http_url, validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse,
+    ClickRequest, CloseTabRequest, Command, ConfigError, ConsoleRequest, ErrorCode, FillRequest,
+    FrameError, KeyRequest, LiveTabsRequest, OpenRequest, OpenVisibleRequest, OpenVisibleResponse,
+    PaletteExecRequest, PaletteItem, PaletteListRequest, PathError, ProtocolVersionError,
+    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload,
+    ResponseResult, ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest,
+    SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest, UrlValidationError, WaitRequest,
+    MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde::Serialize;
+use std::fs;
 use std::io::{self, BufReader, BufWriter, ErrorKind};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -112,7 +118,11 @@ pub enum CliCommand {
         #[arg(conflicts_with = "tab")]
         url: Option<String>,
 
-        /// Open tab ID to snapshot (defaults to most recently opened tab when URL is omitted).
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Open tab ID to snapshot (defaults to active tab when URL is omitted).
         #[arg(long, value_name = "TAB_ID")]
         tab: Option<String>,
 
@@ -125,8 +135,172 @@ pub enum CliCommand {
         interactive_only: bool,
     },
 
-    /// List currently tracked tabs in `raveld`.
-    Tabs,
+    /// List open tabs in `raveld` or live Spaces (`--space <name>`).
+    Tabs {
+        /// Optional Space name or ID filter.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+    },
+
+    /// Click an interactive element by `@eN` ref or CSS selector in a full-control Space tab.
+    Click {
+        /// Snapshot ref returned by `ravel snapshot` (e.g. `@e1`).
+        #[arg(long = "ref", value_name = "REF", conflicts_with = "selector")]
+        ref_id: Option<String>,
+
+        /// CSS selector to click.
+        #[arg(long, value_name = "CSS", conflicts_with = "ref_id")]
+        selector: Option<String>,
+
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+    },
+
+    /// Fill an input field using React/SPA-safe native setters in a full-control Space tab.
+    Fill {
+        /// Snapshot ref returned by `ravel snapshot` (e.g. `@e1`).
+        #[arg(long = "ref", value_name = "REF", conflicts_with = "selector")]
+        ref_id: Option<String>,
+
+        /// CSS selector of the input field.
+        #[arg(long, value_name = "CSS", conflicts_with = "ref_id")]
+        selector: Option<String>,
+
+        /// Value to fill into the field (never logged).
+        #[arg(long, value_name = "VALUE")]
+        value: String,
+
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+    },
+
+    /// Type text into the currently focused editable element in a full-control Space tab.
+    Type {
+        /// Text to type (never logged).
+        #[arg(long, value_name = "TEXT")]
+        text: String,
+
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+    },
+
+    /// Send an allow-listed key press (`Enter`, `Tab`, `Escape`, `Backspace`, `Arrow*`, `Space`).
+    Key {
+        /// Safe allow-listed key name.
+        key: String,
+
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+    },
+
+    /// Capture a clean PNG screenshot of an allowlisted tab.
+    Screenshot {
+        /// Optional output PNG file path written in the caller's process.
+        #[arg(long, value_name = "FILE")]
+        out: Option<PathBuf>,
+
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+    },
+
+    /// Wait (bounded <= 15000ms) for a CSS selector, text substring, or delay in a full-control tab.
+    Wait {
+        /// CSS selector to wait for.
+        #[arg(long, value_name = "CSS")]
+        selector: Option<String>,
+
+        /// Visible page text substring to wait for.
+        #[arg(long, value_name = "TEXT")]
+        text: Option<String>,
+
+        /// Bounded wait duration in milliseconds (<= 15000).
+        #[arg(long, value_name = "MS")]
+        ms: Option<u64>,
+
+        /// Maximum wait timeout in milliseconds (<= 15000).
+        #[arg(long, value_name = "MS")]
+        timeout_ms: Option<u64>,
+
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+    },
+
+    /// Read the bounded console ring buffer (<= 100 entries) from an allowlisted tab.
+    Console {
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+    },
+
+    /// Open a Split View pane cleanly inside a full-control Space.
+    Split {
+        /// Allowlisted HTTPS (or loopback) URL to open in the split pane.
+        url: Option<String>,
+
+        /// Target Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+
+        /// Optional source tab ID to split.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: Option<String>,
+    },
+
+    /// Switch the active Space (strictly requires Full Control on target Space).
+    #[command(name = "switch-space")]
+    SwitchSpace {
+        /// Target Space name or ID.
+        space: String,
+    },
+
+    /// Put a full-control tab to sleep (freeze or unload back to 0% CPU / ~0 MB RAM).
+    #[command(name = "sleep-tab")]
+    SleepTab {
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: String,
+
+        /// Optional Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+    },
+
+    /// Run an opt-in stdio JSON-RPC 2.0 MCP server backed by Ravel's local automation policy gates.
+    Mcp,
 
     /// Close a tracked tab by ID.
     Close {
@@ -265,6 +439,16 @@ pub enum CliError {
     EmptyResponse,
     #[error("unexpected response payload from raveld")]
     UnexpectedPayload,
+    #[error("failed to write screenshot to '{path}': {source}")]
+    ScreenshotWrite {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("invalid screenshot PNG data: {0}")]
+    InvalidScreenshot(String),
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
     #[error("failed to serialize JSON output: {0}")]
     Json(#[from] serde_json::Error),
 }
@@ -346,6 +530,7 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
         }
         CliCommand::Snapshot {
             url,
+            space,
             tab,
             max_elements,
             interactive_only,
@@ -356,12 +541,126 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
             };
             Command::Snapshot(SnapshotRequest {
                 tab_id: tab.clone(),
+                space: space.clone(),
                 url: normalized,
                 max_elements: *max_elements,
                 interactive_only: *interactive_only,
             })
         }
-        CliCommand::Tabs => Command::ListTabs,
+        CliCommand::Tabs { space } => Command::Tabs(LiveTabsRequest {
+            space: space.clone(),
+        }),
+        CliCommand::Click {
+            ref_id,
+            selector,
+            space,
+            tab,
+        } => {
+            if ref_id.is_none() && selector.is_none() {
+                return Err(CliError::InvalidArgument(
+                    "click requires either --ref <@eN> or --selector <css>".to_owned(),
+                ));
+            }
+            Command::Click(ClickRequest {
+                tab_id: tab.clone(),
+                space: space.clone(),
+                ref_id: ref_id.clone(),
+                selector: selector.clone(),
+            })
+        }
+        CliCommand::Fill {
+            ref_id,
+            selector,
+            value,
+            space,
+            tab,
+        } => {
+            if ref_id.is_none() && selector.is_none() {
+                return Err(CliError::InvalidArgument(
+                    "fill requires either --ref <@eN> or --selector <css>".to_owned(),
+                ));
+            }
+            Command::Fill(FillRequest {
+                tab_id: tab.clone(),
+                space: space.clone(),
+                ref_id: ref_id.clone(),
+                selector: selector.clone(),
+                value: value.clone(),
+            })
+        }
+        CliCommand::Type { text, space, tab } => Command::Type(TypeRequest {
+            tab_id: tab.clone(),
+            space: space.clone(),
+            text: text.clone(),
+        }),
+        CliCommand::Key { key, space, tab } => {
+            if !is_allowed_automation_key(key.trim()) {
+                return Err(CliError::InvalidArgument(format!(
+                    "key '{key}' is not in the safe allow-list (Enter, Tab, Escape, Backspace, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space)"
+                )));
+            }
+            Command::Key(KeyRequest {
+                tab_id: tab.clone(),
+                space: space.clone(),
+                key: key.trim().to_owned(),
+            })
+        }
+        CliCommand::Screenshot { space, tab, .. } => Command::Screenshot(ScreenshotRequest {
+            tab_id: tab.clone(),
+            space: space.clone(),
+        }),
+        CliCommand::Wait {
+            selector,
+            text,
+            ms,
+            timeout_ms,
+            space,
+            tab,
+        } => {
+            if selector.is_none() && text.is_none() && ms.is_none() {
+                return Err(CliError::InvalidArgument(
+                    "wait requires --selector, --text, or --ms".to_owned(),
+                ));
+            }
+            Command::Wait(WaitRequest {
+                tab_id: tab.clone(),
+                space: space.clone(),
+                selector: selector.clone(),
+                text: text.clone(),
+                ms: ms.map(|v| v.min(15_000)),
+                timeout_ms: timeout_ms.map(|v| v.min(15_000)),
+            })
+        }
+        CliCommand::Console { space, tab } => Command::Console(ConsoleRequest {
+            tab_id: tab.clone(),
+            space: space.clone(),
+        }),
+        CliCommand::Split { url, space, tab } => {
+            let normalized = match url {
+                Some(raw) => {
+                    let (norm, _) =
+                        validate_auth_http_url(raw).map_err(|reason| UrlValidationError {
+                            url: raw.clone(),
+                            reason,
+                        })?;
+                    Some(norm)
+                }
+                None => None,
+            };
+            Command::Split(SplitRequest {
+                tab_id: tab.clone(),
+                url: normalized,
+                space: space.clone(),
+            })
+        }
+        CliCommand::SwitchSpace { space } => Command::SwitchSpace(SwitchSpaceRequest {
+            space: space.clone(),
+        }),
+        CliCommand::SleepTab { tab, space } => Command::SleepTab(SleepTabRequest {
+            tab_id: tab.clone(),
+            space: space.clone(),
+        }),
+        CliCommand::Mcp => Command::Status,
         CliCommand::Close { tab_id } => Command::CloseTab(CloseTabRequest {
             tab_id: tab_id.clone(),
         }),
@@ -415,6 +714,20 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
         );
     }
 
+    if matches!(args.command, CliCommand::Mcp) {
+        let custom_sock = if explicit_socket {
+            socket_path_result.ok()
+        } else {
+            None
+        };
+        mcp::run_mcp_stdio(&loaded.path, custom_sock.as_deref())?;
+        return Ok(String::new());
+    }
+
+    let screenshot_out_path = match args.command {
+        CliCommand::Screenshot { ref out, .. } => out.clone(),
+        _ => None,
+    };
     let is_auth_read = matches!(args.command, CliCommand::Read { auth: true, .. });
     let is_open_visible_space = matches!(
         args.command,
@@ -423,6 +736,21 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
             space: Some(_),
             ..
         }
+    );
+    let is_live_agent_cmd = matches!(
+        args.command,
+        CliCommand::Tabs { .. }
+            | CliCommand::Click { .. }
+            | CliCommand::Fill { .. }
+            | CliCommand::Type { .. }
+            | CliCommand::Key { .. }
+            | CliCommand::Screenshot { .. }
+            | CliCommand::Wait { .. }
+            | CliCommand::Console { .. }
+            | CliCommand::Split { .. }
+            | CliCommand::SwitchSpace { .. }
+            | CliCommand::SleepTab { .. }
+            | CliCommand::Snapshot { space: Some(_), .. }
     );
 
     let envelope = build_request_envelope(&args.command)?;
@@ -451,6 +779,15 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
                         );
                         return Ok(serde_json::to_string_pretty(&denied)?);
                     }
+                }
+                if args.json && is_live_agent_cmd {
+                    let denied = AgentResponse::denied(
+                        "automation_disabled",
+                        "local automation is disabled (automation.enabled = false)",
+                        None,
+                        None,
+                    );
+                    return Ok(serde_json::to_string_pretty(&denied)?);
                 }
                 return Err(CliError::AutomationDisabled {
                     config_path: loaded.path,
@@ -497,10 +834,22 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
             }
             return Err(CliError::AutomationDisabled { config_path });
         }
+        Err(CliError::AutomationDisabled { config_path }) if args.json && is_live_agent_cmd => {
+            let denied = AgentResponse::denied(
+                "automation_disabled",
+                format!(
+                    "local automation is disabled (automation.enabled = false in {})",
+                    config_path.display()
+                ),
+                None,
+                None,
+            );
+            return Ok(serde_json::to_string_pretty(&denied)?);
+        }
         Err(CliError::DaemonNotRunning { socket_path })
             if !explicit_socket
                 && loaded.config.automation.enabled
-                && (is_auth_read || is_open_visible_space) =>
+                && (is_auth_read || is_open_visible_space || is_live_agent_cmd) =>
         {
             if let Ok(auto_sock) = resolve_automation_socket_path() {
                 if let Ok(resp) = send_request_raw(&auto_sock, &envelope) {
@@ -516,6 +865,14 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
                         return Ok(serde_json::to_string_pretty(&err_resp)?);
                     }
                     return Err(CliError::DaemonNotRunning { socket_path });
+                } else if args.json && is_live_agent_cmd {
+                    let err_resp = AgentResponse::error(
+                        "shell_not_running",
+                        "live Ravel browser window is not running (automation socket unavailable)",
+                        None,
+                        None,
+                    );
+                    return Ok(serde_json::to_string_pretty(&err_resp)?);
                 } else {
                     return Err(CliError::DaemonNotRunning { socket_path });
                 }
@@ -526,13 +883,43 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
         Err(other) => return Err(other),
     };
 
-    let payload = unwrap_response(response)?;
+    let mut payload = unwrap_response(response)?;
+    if let Some(ref out_path) = screenshot_out_path {
+        if let ResponsePayload::Agent(ref mut agent_resp) = payload {
+            if agent_resp.ok {
+                if let Some(ref b64) = agent_resp.png_base64 {
+                    let bytes = decode_base64(b64)
+                        .map_err(|msg| CliError::InvalidScreenshot(msg.to_owned()))?;
+                    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                        return Err(CliError::InvalidScreenshot(
+                            "decoded bytes do not start with PNG signature".to_owned(),
+                        ));
+                    }
+                    fs::write(out_path, &bytes).map_err(|source| CliError::ScreenshotWrite {
+                        path: out_path.clone(),
+                        source,
+                    })?;
+                    if !args.json {
+                        return Ok(format!(
+                            "saved screenshot ({} bytes, {}x{}) to {}",
+                            bytes.len(),
+                            agent_resp.width.unwrap_or(0),
+                            agent_resp.height.unwrap_or(0),
+                            out_path.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
     if args.json {
         return match payload {
             ResponsePayload::AuthRead(auth_resp) => Ok(serde_json::to_string_pretty(&auth_resp)?),
             ResponsePayload::OpenedVisible(open_vis) => {
                 Ok(serde_json::to_string_pretty(&open_vis)?)
             }
+            ResponsePayload::Agent(agent_resp) => Ok(serde_json::to_string_pretty(&agent_resp)?),
             other => Ok(serde_json::to_string_pretty(&other)?),
         };
     }
@@ -661,7 +1048,7 @@ fn send_request(
     }
 }
 
-fn send_request_raw(
+pub(crate) fn send_request_raw(
     socket_path: &Path,
     envelope: &RequestEnvelope,
 ) -> Result<ResponseEnvelope, CliError> {
@@ -689,7 +1076,7 @@ fn send_request_raw(
     Ok(response)
 }
 
-fn unwrap_response(response: ResponseEnvelope) -> Result<ResponsePayload, CliError> {
+pub(crate) fn unwrap_response(response: ResponseEnvelope) -> Result<ResponsePayload, CliError> {
     match response.result {
         ResponseResult::Ok { payload } => Ok(payload),
         ResponseResult::Error { code, message } => Err(CliError::DaemonError { code, message }),
@@ -755,6 +1142,7 @@ fn format_payload(payload: &ResponsePayload) -> Result<String, CliError> {
                 Ok(format!("{} ({reason}): {safe_url}", resp.status))
             }
         }
+        ResponsePayload::Agent(resp) => format_agent_response(resp),
         ResponsePayload::Snapshot { elements, .. } => Ok(format_snapshot_elements(elements)),
         ResponsePayload::Tabs { tabs } => {
             if tabs.is_empty() {
@@ -1152,6 +1540,150 @@ pub fn format_snapshot_elements(elements: &[SnapshotElement]) -> String {
         .join("\n")
 }
 
+fn format_agent_response(resp: &AgentResponse) -> Result<String, CliError> {
+    if !resp.ok {
+        let reason = sanitize_terminal_single_line(resp.reason.as_deref().unwrap_or("error"));
+        let msg = sanitize_terminal_single_line(resp.message.as_deref().unwrap_or(""));
+        if msg.is_empty() {
+            return Ok(format!("{}: {reason}", resp.status));
+        }
+        return Ok(format!("{}: {reason} ({msg})", resp.status));
+    }
+
+    if let Some(ref tabs) = resp.tabs {
+        if tabs.is_empty() {
+            return Ok("(no open tabs)".to_owned());
+        }
+        let lines: Vec<String> = tabs
+            .iter()
+            .map(|t| {
+                let tid = t["tab_id"].as_i64().unwrap_or(-1);
+                let space = sanitize_terminal_single_line(t["space_name"].as_str().unwrap_or(""));
+                let title = sanitize_terminal_single_line(t["title"].as_str().unwrap_or(""));
+                let url = sanitize_terminal_single_line(t["url"].as_str().unwrap_or(""));
+                let active = if t["is_active"].as_bool().unwrap_or(false) {
+                    "*"
+                } else {
+                    " "
+                };
+                format!("{active} {tid}  ({space})  {title} — {url}")
+            })
+            .collect();
+        return Ok(lines.join("\n"));
+    }
+
+    if let Some(ref elements) = resp.elements {
+        if elements.is_empty() {
+            return Ok("(no snapshot elements)".to_owned());
+        }
+        let lines: Vec<String> = elements
+            .iter()
+            .map(|el| {
+                let r = sanitize_terminal_single_line(el["ref"].as_str().unwrap_or(""));
+                let role = sanitize_terminal_single_line(el["role"].as_str().unwrap_or(""));
+                let name = sanitize_terminal_single_line(el["name"].as_str().unwrap_or(""));
+                let mut line = format!("{r} [{role}] \"{name}\"");
+                if let Some(href) = el["href"].as_str() {
+                    line.push_str(&format!(" ({})", sanitize_terminal_single_line(href)));
+                }
+                if el["redacted"].as_bool().unwrap_or(false) {
+                    line.push_str(" [redacted]");
+                } else if let Some(val) = el["value"].as_str() {
+                    line.push_str(&format!(
+                        " value=\"{}\"",
+                        sanitize_terminal_single_line(val)
+                    ));
+                }
+                line
+            })
+            .collect();
+        return Ok(lines.join("\n"));
+    }
+
+    if let Some(ref entries) = resp.entries {
+        if entries.is_empty() {
+            return Ok("(no console messages)".to_owned());
+        }
+        let lines: Vec<String> = entries
+            .iter()
+            .map(|e| {
+                let lvl = sanitize_terminal_single_line(e["level"].as_str().unwrap_or("log"));
+                let txt = sanitize_terminal_single_line(e["text"].as_str().unwrap_or(""));
+                format!("[{lvl}] {txt}")
+            })
+            .collect();
+        return Ok(lines.join("\n"));
+    }
+
+    if let Some(ref b64) = resp.png_base64 {
+        return Ok(format!(
+            "screenshot captured ({}x{}, {} base64 chars; pass --out <file.png> to save)",
+            resp.width.unwrap_or(0),
+            resp.height.unwrap_or(0),
+            b64.len()
+        ));
+    }
+
+    if let Some(ref state) = resp.lifecycle_state {
+        return Ok(format!("tab {} -> {state}", resp.tab_id.unwrap_or(-1)));
+    }
+
+    if let Some(ref space) = resp.space {
+        let safe_space = sanitize_terminal_single_line(space);
+        if let Some(ref url) = resp.url {
+            return Ok(format!(
+                "ok ({safe_space}) {}",
+                sanitize_terminal_single_line(url)
+            ));
+        }
+        return Ok(format!("ok ({safe_space})"));
+    }
+
+    Ok("ok".to_owned())
+}
+
+/// Decodes standard RFC 4648 base64 (ignoring ASCII whitespace) without extra crate dependencies.
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, &'static str> {
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !clean.len().is_multiple_of(4) {
+        return Err("invalid base64 length");
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.as_chunks::<4>().0 {
+        let mut vals = [0u8; 4];
+        let mut pad = 0usize;
+        for (i, &b) in chunk.iter().enumerate() {
+            if b == b'=' {
+                if i < 2 {
+                    return Err("unexpected base64 padding");
+                }
+                pad += 1;
+                vals[i] = 0;
+            } else {
+                if pad > 0 {
+                    return Err("non-trailing base64 padding");
+                }
+                vals[i] = match b {
+                    b'A'..=b'Z' => b - b'A',
+                    b'a'..=b'z' => b - b'a' + 26,
+                    b'0'..=b'9' => b - b'0' + 52,
+                    b'+' => 62,
+                    b'/' => 63,
+                    _ => return Err("invalid base64 character"),
+                };
+            }
+        }
+        out.push((vals[0] << 2) | (vals[1] >> 4));
+        if pad < 2 {
+            out.push((vals[1] << 4) | (vals[2] >> 2));
+        }
+        if pad == 0 {
+            out.push((vals[2] << 6) | vals[3]);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1267,6 +1799,7 @@ mod tests {
             snap_env.command,
             Command::Snapshot(SnapshotRequest {
                 tab_id: None,
+                space: None,
                 url: Some("https://example.com".to_owned()),
                 max_elements: Some(20),
                 interactive_only: true,
@@ -1610,5 +2143,127 @@ mod tests {
         assert_eq!(exec_out, "Switched to tab:3");
 
         server_thread.join().expect("join mock palette server");
+    }
+
+    #[test]
+    fn rav11b_agent_cli_parsing_and_base64_screenshot_out() {
+        let click_args = CliArgs::try_parse_from([
+            "ravel",
+            "click",
+            "--ref",
+            "@e3",
+            "--space",
+            "Automation",
+            "--tab",
+            "4",
+        ])
+        .expect("parse click");
+        let click_env = build_request_envelope(&click_args.command).expect("build click");
+        assert_eq!(
+            click_env.command,
+            Command::Click(ClickRequest {
+                tab_id: Some("4".to_owned()),
+                space: Some("Automation".to_owned()),
+                ref_id: Some("@e3".to_owned()),
+                selector: None,
+            })
+        );
+
+        let fill_args = CliArgs::try_parse_from([
+            "ravel",
+            "fill",
+            "--selector",
+            "#username",
+            "--value",
+            "ada",
+            "--space",
+            "Automation",
+        ])
+        .expect("parse fill");
+        let fill_env = build_request_envelope(&fill_args.command).expect("build fill");
+        assert_eq!(
+            fill_env.command,
+            Command::Fill(FillRequest {
+                tab_id: None,
+                space: Some("Automation".to_owned()),
+                ref_id: None,
+                selector: Some("#username".to_owned()),
+                value: "ada".to_owned(),
+            })
+        );
+
+        let bad_key = CliArgs::try_parse_from(["ravel", "key", "Alt+F4"]).expect("parse key");
+        assert!(build_request_envelope(&bad_key.command).is_err());
+
+        let ok_key = CliArgs::try_parse_from(["ravel", "key", "Enter"]).expect("parse Enter");
+        assert!(matches!(
+            build_request_envelope(&ok_key.command).expect("build key").command,
+            Command::Key(KeyRequest { ref key, .. }) if key == "Enter"
+        ));
+
+        let wait_args =
+            CliArgs::try_parse_from(["ravel", "wait", "--ms", "99999"]).expect("parse wait");
+        let wait_env = build_request_envelope(&wait_args.command).expect("build wait");
+        assert!(matches!(
+            wait_env.command,
+            Command::Wait(WaitRequest {
+                ms: Some(15_000),
+                ..
+            })
+        ));
+
+        // Base64 PNG decoding & caller-side --out writing against an isolated mock socket.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "[automation]\nenabled = true\n").expect("write cfg");
+        let sock_path = dir.path().join("mock_agent.sock");
+        let out_png = dir.path().join("shot.png");
+
+        // Minimal PNG signature + 8 dummy bytes encoded in base64.
+        let fake_png_b64 = "iVBORw0KGgoAAAANSUhEUg==";
+        let decoded = decode_base64(fake_png_b64).expect("decode_base64");
+        assert!(decoded.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let listener = std::os::unix::net::UnixListener::bind(&sock_path).expect("bind mock");
+        let server_thread = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let write_stream = stream.try_clone().expect("clone");
+            let mut r = BufReader::new(stream);
+            let mut w = BufWriter::new(write_stream);
+            let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+                .expect("read")
+                .expect("line");
+            let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+            assert!(matches!(req.command, Command::Screenshot(_)));
+            let resp = ResponseEnvelope::ok(
+                req.id,
+                ResponsePayload::Agent(Box::new(AgentResponse {
+                    ok: true,
+                    status: "ok".to_owned(),
+                    width: Some(1280),
+                    height: Some(720),
+                    mime: Some("image/png".to_owned()),
+                    png_base64: Some(fake_png_b64.to_owned()),
+                    ..AgentResponse::default()
+                })),
+            );
+            write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+        });
+
+        let ss_out = run(CliArgs {
+            config: Some(cfg_path),
+            socket: Some(sock_path),
+            json: false,
+            command: CliCommand::Screenshot {
+                out: Some(out_png.clone()),
+                space: Some("Automation".to_owned()),
+                tab: Some("1".to_owned()),
+            },
+        })
+        .expect("screenshot --out");
+        server_thread.join().expect("join");
+        assert!(ss_out.contains("saved screenshot"));
+        let written = fs::read(&out_png).expect("read written png");
+        assert!(written.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 }
