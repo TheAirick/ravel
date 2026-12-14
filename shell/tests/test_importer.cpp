@@ -736,6 +736,25 @@ void testNetscapeHtmlParser()
     }
     expect(tree.other.children.size() == 2,
         QStringLiteral("other has loose link + unclosed folder (got %1)").arg(tree.other.children.size()));
+
+    // Unclosed <A> must stop at the next <DT>, <A>, or <DL> so subsequent bookmarks are never swallowed
+    QString const unclosedAPath = tmp.filePath(QStringLiteral("unclosed-a.html"));
+    writeFile(unclosedAPath,
+        "<!DOCTYPE NETSCAPE-Bookmark-file-1><DL><p>"
+        "<DT><A HREF=\"https://first-unclosed.test/\">unclosed "
+        "<DT><A HREF=\"https://after.test/\">after</DL>");
+    ImportTree const unclosedTree = parseNetscapeHtml(unclosedAPath);
+    expect(unclosedTree.error.isEmpty(), QStringLiteral("unclosed <A> HTML parsed without error"));
+    expect(unclosedTree.other.children.size() == 2,
+        QStringLiteral("unclosed <A> does not swallow subsequent bookmark (got %1)").arg(unclosedTree.other.children.size()));
+    if (unclosedTree.other.children.size() == 2) {
+        expect(unclosedTree.other.children[0].url == QStringLiteral("https://first-unclosed.test/")
+                && unclosedTree.other.children[0].title == QStringLiteral("unclosed"),
+            QStringLiteral("first unclosed <A> bookmark preserved (title='%1')").arg(unclosedTree.other.children[0].title));
+        expect(unclosedTree.other.children[1].url == QStringLiteral("https://after.test/")
+                && unclosedTree.other.children[1].title == QStringLiteral("after"),
+            QStringLiteral("bookmark after unclosed <A> preserved (title='%1')").arg(unclosedTree.other.children[1].title));
+    }
 }
 
 void testPlannerFlatteningCapsAndPruning()

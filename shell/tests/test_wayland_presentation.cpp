@@ -8255,6 +8255,103 @@ void test_hover_overlay_and_qml_policy()
                                 && fromInvalid.isValid() && fromInvalid.lightnessF() >= 0.22f,
                             "RAV-39 (#bug-01a2728e-4243): resolve_selection_accent preserves vivid accents and replaces dark/gray/invalid colors with visible highlight");
                     }
+
+                    // 7) RAV-44 regression: WebCanvasFrame true one-way load-latch keeps RavelWebViewItem alive when an already-loaded tab is discarded
+                    {
+                        int const latchAnchor = tabMgr->createTab(QStringLiteral("https://latch-anchor.example.test/"), true);
+                        int const latchTab = tabMgr->createTab(QStringLiteral("https://latch-target.example.test/"), true);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        auto* webCanvas = rootObj->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                        std::function<QQuickItem*(QQuickItem*, QString const&)> findByName = [&](QQuickItem* node, QString const& name) -> QQuickItem* {
+                            if (!node)
+                                return nullptr;
+                            if (node->objectName() == name)
+                                return node;
+                            for (QQuickItem* ch : node->childItems()) {
+                                if (auto* hit = findByName(ch, name))
+                                    return hit;
+                            }
+                            return nullptr;
+                        };
+                        QQuickItem* pane = findByName(webCanvas, QStringLiteral("webCanvasPane_%1").arg(latchTab));
+                        Ravel::RavelWebViewItem* viewBeforeDiscard = tabMgr->webViewForTab(latchTab);
+                        bool const initiallyLatched = pane != nullptr
+                            && viewBeforeDiscard != nullptr
+                            && pane->property("everLoaded").toBool()
+                            && pane->property("slotMaterialized").toBool();
+
+                        tabMgr->activateTab(latchAnchor);
+                        tabMgr->setTabLoaded(latchTab, false);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                        Ravel::RavelWebViewItem* viewAfterDiscard = tabMgr->webViewForTab(latchTab);
+                        bool const stayedLatchedAfterDiscard = pane != nullptr
+                            && viewAfterDiscard == viewBeforeDiscard
+                            && pane->property("everLoaded").toBool()
+                            && pane->property("slotMaterialized").toBool()
+                            && viewAfterDiscard->deferredLoad();
+                        check(initiallyLatched && stayedLatchedAfterDiscard,
+                            "RAV-44: tab created loaded keeps everLoaded/slotMaterialized latched and RavelWebViewItem intact when discarded");
+
+                        tabMgr->closeTab(latchTab);
+                        tabMgr->closeTab(latchAnchor);
+                        tabMgr->clearClosedTabsForTesting();
+                        QCoreApplication::processEvents();
+                    }
+
+                    // 8) RAV-44 regression: SettingsDropdown enforces Text.PlainText on trigger label and popup option rows (blocks RichText/<img> SSRF)
+                    {
+                        QQmlComponent ddComp(&engine, QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/SettingsDropdown.qml")));
+                        std::unique_ptr<QObject> ddObj(ddComp.create());
+                        auto* ddItem = qobject_cast<QQuickItem*>(ddObj.get());
+                        bool ddOk = false;
+                        if (ddItem) {
+                            ddItem->setParentItem(rootWin->contentItem());
+                            ddItem->setProperty("clampContainer", QVariant::fromValue<QQuickItem*>(rootWin->contentItem()));
+                            QVariantList hostileModel;
+                            hostileModel.append(QVariantMap {
+                                { QStringLiteral("value"), QStringLiteral("p1") },
+                                { QStringLiteral("label"), QStringLiteral("<b>Work</b><img src=\"http://127.0.0.1:1/tracker.png\">") },
+                                { QStringLiteral("detail"), QStringLiteral("<i>Default</i><img src=\"http://127.0.0.1:1/detail.png\">") },
+                            });
+                            ddItem->setProperty("model", hostileModel);
+                            ddItem->setProperty("currentValue", QStringLiteral("p1"));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                            QMetaObject::invokeMethod(ddItem, "openMenu");
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                            int matchedHostileTexts = 0;
+                            int allPlainText = 0;
+                            std::function<void(QObject*)> inspectTexts = [&](QObject* obj) {
+                                if (!obj)
+                                    return;
+                                if (obj->property("textFormat").isValid() && obj->property("text").isValid()) {
+                                    QString const txt = obj->property("text").toString();
+                                    if (txt.contains(QStringLiteral("tracker.png")) || txt.contains(QStringLiteral("detail.png"))) {
+                                        ++matchedHostileTexts;
+                                        if (obj->property("textFormat").toInt() == 0 /* Text.PlainText */)
+                                            ++allPlainText;
+                                    }
+                                }
+                                if (auto* qi = qobject_cast<QQuickItem*>(obj)) {
+                                    for (QQuickItem* ch : qi->childItems())
+                                        inspectTexts(ch);
+                                }
+                                for (QObject* ch : obj->children())
+                                    inspectTexts(ch);
+                            };
+                            inspectTexts(ddItem);
+                            if (auto* popupObj = rootWin->contentItem()->findChild<QObject*>(QStringLiteral("settingsDropdownPopup"))) {
+                                inspectTexts(popupObj);
+                                QMetaObject::invokeMethod(popupObj, "close");
+                            }
+                            ddOk = (matchedHostileTexts >= 3) && (matchedHostileTexts == allPlainText);
+                        }
+                        check(ddOk,
+                            "RAV-44: SettingsDropdown renders untrusted label/detail with Text.PlainText (zero RichText/<img> SSRF)");
+                        ddObj.reset();
+                        QCoreApplication::processEvents();
+                    }
                 }
 
                 check(warnings.size() == warningsBeforeQaFocus,

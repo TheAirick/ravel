@@ -14,6 +14,7 @@ Column {
     property var tabManager: null
 
     property string selectedSourceId: ""
+    property string lastSeenHtmlSourceId: ""
     property var selectedProfileByBrowser: ({})
     property string targetSpaceChoice: "current"
     property string importMode: "pinned"
@@ -269,16 +270,21 @@ Column {
     }
 
     onRawSourcesChanged: {
-        // If an HTML file was just picked, auto-select it
+        // Auto-select a newly picked HTML file once; never snap back on later rescans.
+        var htmlSid = ""
         for (var i = 0; i < rawSources.length; ++i) {
             if (String(rawSources[i].kind || "") === "html") {
-                var htmlSid = String(rawSources[i].sourceId || "")
-                if (htmlSid !== selectedSourceId) {
-                    selectedSourceId = htmlSid
-                    return
-                }
+                htmlSid = String(rawSources[i].sourceId || "")
+                break
             }
         }
+        if (htmlSid.length > 0 && htmlSid !== lastSeenHtmlSourceId) {
+            lastSeenHtmlSourceId = htmlSid
+            selectedSourceId = htmlSid
+            return
+        }
+        if (htmlSid.length === 0)
+            lastSeenHtmlSourceId = ""
         ensureInitialSelection()
     }
 

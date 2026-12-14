@@ -160,6 +160,7 @@ Item {
                 id: buttonLabel
                 Layout.fillWidth: true
                 text: dropdown.displayLabel
+                textFormat: Text.PlainText
                 color: (selectedEntry && selectedEntry.stale)
                     ? Theme.danger
                     : (dropdown.loadingText.length > 0 ? Theme.textTertiary : Theme.textPrimary)
@@ -281,6 +282,7 @@ Item {
                                 Text {
                                     width: parent.width
                                     text: String(optRow.modelData.label || "")
+                                    textFormat: Text.PlainText
                                     color: optRow.isStale
                                         ? Theme.danger
                                         : (optRow.isDisabled ? Theme.textDisabled : (optRow.isSelected ? Theme.textActive : Theme.textPrimary))
@@ -295,6 +297,7 @@ Item {
                                     visible: optRow.detailText.length > 0
                                     width: parent.width
                                     text: optRow.detailText
+                                    textFormat: Text.PlainText
                                     color: Theme.textTertiary
                                     font.family: Theme.fontFamily
                                     font.pixelSize: Theme.fontSmall
@@ -340,6 +343,7 @@ Item {
                         anchors.right: parent.right
                         anchors.rightMargin: 8
                         text: dropdown.footerActionLabel
+                        textFormat: Text.PlainText
                         color: Theme.workspaceAccent
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall + 1

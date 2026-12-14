@@ -4612,6 +4612,72 @@ void test_rav44_deferred_batch_import()
     check(mgr.groupById(newsGroupId) == nullptr, "RAV-44: undo removes now-empty created group");
     check(mgr.groupById(existingGroupId) != nullptr, "RAV-44: undo preserves pre-existing merged group");
     check(mgr.closedTabCount() == closedBeforeUndo, "RAV-44: undo does not push onto closed-tabs stack");
+
+    // 7. Undo regression: sleeping imported tabs promoted to Essential, stacked, or split survive
+    //    undoImportBatch with ZERO dangling stack members, split members, or Essential slots.
+    {
+        QVector<Ravel::ImportPlanItem> const guardItems = {
+            { QStringLiteral("https://stack-a.example.com/"), QStringLiteral("Stack A"), {}, false },
+            { QStringLiteral("https://stack-b.example.com/"), QStringLiteral("Stack B"), {}, false },
+            { QStringLiteral("https://ess-promoted.example.com/"), QStringLiteral("Ess Promoted"), {}, false },
+            { QStringLiteral("https://split-a.example.com/"), QStringLiteral("Split A"), {}, false },
+            { QStringLiteral("https://split-b.example.com/"), QStringLiteral("Split B"), {}, false },
+            { QStringLiteral("https://plain-undo.example.com/"), QStringLiteral("Plain Undo"), {}, false },
+        };
+        auto const gRes = mgr.applyImportPlan(targetWs, /*pinned=*/true, {}, guardItems);
+        check(gRes.addedTabs == 6 && gRes.createdTabIds.size() == 6,
+            "RAV-44 undo-guard: imported 6 sleeping tabs for stack/Essential/split undo test");
+
+        int const sA = gRes.createdTabIds[0];
+        int const sB = gRes.createdTabIds[1];
+        int const essId = gRes.createdTabIds[2];
+        int const spA = gRes.createdTabIds[3];
+        int const spB = gRes.createdTabIds[4];
+        int const plainId = gRes.createdTabIds[5];
+
+        QString const stackId = mgr.stackTabs(sA, sB);
+        mgr.setTabEssential(essId, true);
+        QString const splitId = mgr.splitTabs(spA, spB, /*insertBefore=*/false, /*activate=*/false);
+        check(!stackId.isEmpty() && mgr.isTabEssential(essId) && !splitId.isEmpty(),
+            "RAV-44 undo-guard: stacked, Essential-promoted, and split sleeping tabs prepared");
+
+        check(mgr.undoImportBatch(gRes.batchId), "RAV-44 undo-guard: undoImportBatch succeeds");
+        check(mgr.tabById(plainId) == nullptr, "RAV-44 undo-guard: untouched sleeping tab removed");
+        check(mgr.tabById(sA) != nullptr && mgr.tabById(sB) != nullptr,
+            "RAV-44 undo-guard: stacked sleeping imported tabs survive undo");
+        check(mgr.tabById(essId) != nullptr && mgr.isTabEssential(essId),
+            "RAV-44 undo-guard: Essential-promoted sleeping imported tab survives undo");
+        check(mgr.tabById(spA) != nullptr && mgr.tabById(spB) != nullptr,
+            "RAV-44 undo-guard: split sleeping imported tabs survive undo");
+
+        int danglingStackMembers = 0;
+        for (auto const& st : mgr.stacks()) {
+            for (int mid : st.memberTabIds) {
+                if (mgr.tabById(mid) == nullptr)
+                    ++danglingStackMembers;
+            }
+        }
+        int danglingEssentialSlots = 0;
+        for (QString const& slot : mgr.essentialSlots()) {
+            if (slot.startsWith(QStringLiteral("tab:"))) {
+                int const tid = slot.mid(4).toInt();
+                if (mgr.tabById(tid) == nullptr)
+                    ++danglingEssentialSlots;
+            } else if (slot.startsWith(QStringLiteral("stack:"))) {
+                if (mgr.stackById(slot.mid(6)) == nullptr)
+                    ++danglingEssentialSlots;
+            }
+        }
+        int danglingSplitMembers = 0;
+        for (auto const& sg : mgr.splitGroups()) {
+            for (int pid : sg.paneTabIds) {
+                if (mgr.tabById(pid) == nullptr)
+                    ++danglingSplitMembers;
+            }
+        }
+        check(danglingStackMembers == 0 && danglingEssentialSlots == 0 && danglingSplitMembers == 0,
+            "RAV-44 undo-guard: zero dangling stack members, Essential slots, or split panes after undoImportBatch");
+    }
     Q_UNUSED(existingTargetTab);
 }
 

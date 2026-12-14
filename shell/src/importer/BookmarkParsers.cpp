@@ -1011,11 +1011,30 @@ ImportTree parseNetscapeHtml(
                     break;
                 }
                 QStringView const innerTag = text.mid(nextLt + 1, nextGt - nextLt - 1).trimmed();
-                if (innerTag.startsWith(QLatin1Char('/'))
-                    && innerTag.mid(1).trimmed().compare(QStringLiteral("a"), Qt::CaseInsensitive) == 0) {
-                    textEnd = nextLt;
-                    closePos = nextGt + 1;
-                    break;
+                if (innerTag.startsWith(QLatin1Char('/'))) {
+                    QStringView const closeName = innerTag.mid(1).trimmed();
+                    if (closeName.compare(QStringLiteral("a"), Qt::CaseInsensitive) == 0) {
+                        textEnd = nextLt;
+                        closePos = nextGt + 1;
+                        break;
+                    }
+                    if (closeName.compare(QStringLiteral("dl"), Qt::CaseInsensitive) == 0) {
+                        textEnd = nextLt;
+                        closePos = nextLt;
+                        break;
+                    }
+                } else {
+                    qsizetype innerNameEnd = 0;
+                    while (innerNameEnd < innerTag.size() && !innerTag.at(innerNameEnd).isSpace() && innerTag.at(innerNameEnd) != QLatin1Char('/'))
+                        ++innerNameEnd;
+                    QStringView const innerName = innerTag.left(innerNameEnd);
+                    if (innerName.compare(QStringLiteral("dt"), Qt::CaseInsensitive) == 0
+                        || innerName.compare(QStringLiteral("a"), Qt::CaseInsensitive) == 0
+                        || innerName.compare(QStringLiteral("dl"), Qt::CaseInsensitive) == 0) {
+                        textEnd = nextLt;
+                        closePos = nextLt;
+                        break;
+                    }
                 }
                 closePos = nextGt + 1;
             }

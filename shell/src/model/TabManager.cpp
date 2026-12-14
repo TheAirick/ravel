@@ -7034,15 +7034,19 @@ bool TabManager::undoImportBatch(QString const& batchId)
     ImportBatchRecord const rec = m_importBatches.takeAt(batchIdx);
     QSet<int> const batchTabIds(rec.createdTabIds.cbegin(), rec.createdTabIds.cend());
 
-    // Only remove tabs from this batch that still exist AND are still unloaded/never woken.
+    // Only remove tabs from this batch that still exist, remain unloaded/never woken,
+    // and have not been promoted to Essential, stacked, split, or moved to another Space.
     QVector<int> rowsToRemove;
     rowsToRemove.reserve(rec.createdTabIds.size());
     for (int row = 0; row < m_tabs.size(); ++row) {
         TabEntry const& tab = m_tabs.at(row);
         if (!batchTabIds.contains(tab.id))
             continue;
-        if (tab.isLoaded || !tab.explicitlyUnloaded || tab.isActive || tab.webView)
+        if (tab.isLoaded || !tab.explicitlyUnloaded || tab.isActive || tab.webView
+            || tab.isEssential || !tab.stackId.isEmpty() || !tab.splitGroupId.isEmpty()
+            || tab.workspaceId != rec.workspaceId) {
             continue;
+        }
         rowsToRemove.append(row);
     }
 
@@ -7057,8 +7061,16 @@ bool TabManager::undoImportBatch(QString const& batchId)
                 rangeStart = rowsToRemove.at(i);
             }
             beginRemoveRows(QModelIndex(), rangeStart, rangeEnd);
-            for (int r = rangeStart; r <= rangeEnd; ++r)
+            for (int r = rangeStart; r <= rangeEnd; ++r) {
+                int const removedId = m_tabs[r].id;
+                if (m_hoveredPaneTabId == removedId)
+                    m_hoveredPaneTabId = -1;
+                for (WorkspaceEntry& ws : m_workspaces) {
+                    if (ws.lastActiveTabId == removedId)
+                        ws.lastActiveTabId = -1;
+                }
                 disconnectTabConnections(m_tabs[r]);
+            }
             m_tabs.erase(m_tabs.begin() + rangeStart, m_tabs.begin() + rangeEnd + 1);
             endRemoveRows();
             --i;

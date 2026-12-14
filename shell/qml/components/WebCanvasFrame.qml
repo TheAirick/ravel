@@ -1119,9 +1119,17 @@ Item {
                 required property int paneIndex
 
                 readonly property bool paneVisible: paneIndex >= 0
-                property bool everLoaded: tabSlot.isLoaded
-                property bool slotMaterialized: tabSlot.isLoaded || tabSlot.paneVisible
+                // True one-way latches (initialized to false, latched imperatively so discarding
+                // an already-loaded tab never destroys its RavelWebViewItem / paneBody).
+                property bool everLoaded: false
+                property bool slotMaterialized: false
 
+                Component.onCompleted: {
+                    if (tabSlot.isLoaded)
+                        everLoaded = true
+                    if (tabSlot.isLoaded || tabSlot.paneVisible)
+                        slotMaterialized = true
+                }
                 onIsLoadedChanged: {
                     if (isLoaded) {
                         everLoaded = true
@@ -1144,6 +1152,24 @@ Item {
                 width: paneGeom.width
                 height: viewStack.height
                 visible: paneVisible
+
+                Behavior on x {
+                    enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
+                    NumberAnimation {
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
+
+                Behavior on width {
+                    enabled: canvasFrame.fullscreenAnimating && Motion.scale > 0
+                    NumberAnimation {
+                        duration: Motion.fullscreenMs
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
 
                 Loader {
                     id: paneContentLoader
