@@ -4917,15 +4917,52 @@ void test_hover_overlay_and_qml_policy()
                                                 auto* peekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
                                                 auto* peekTopBar = peekWin->findChild<QQuickItem*>(QStringLiteral("peekTopBar"));
                                                 auto* peekFrameItem = peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame"));
+                                                auto* peekTintItem = peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowTint"));
+                                                auto* peekOuterRim = peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowOuterRim"));
                                                 auto* peekCanvas = peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer"));
+                                                auto* peekCanvasBg = peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasBackdrop"));
+                                                auto* peekCanvasRim = peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasRim"));
+                                                qreal const expectedOuterRadius = Ravel::RavelConfig::instance()->isTilingDesktop() ? 0.0 : 14.0;
                                                 check(peekWin->isVisible()
                                                         && peekWin->property("peekActive").toBool()
                                                         && peekView != nullptr
                                                         && peekWin->property("hostLabel").toString() == QStringLiteral("example.com")
                                                         && peekTopBar != nullptr && std::abs(peekTopBar->height() - 40.0) < 0.5
-                                                        && peekFrameItem != nullptr && std::abs(peekFrameItem->property("radius").toReal() - 14.0) < 0.5
+                                                        && peekFrameItem != nullptr && std::abs(peekFrameItem->property("radius").toReal() - expectedOuterRadius) < 0.5
                                                         && peekCanvas != nullptr,
-                                                    "RAV-31: openPeekWindow shows 40px frosted top bar, radius 14 frame, live peekWebView, and hostLabel");
+                                                    "RAV-31: openPeekWindow shows 40px frosted top bar, desktop-aware outer frame, live peekWebView, and hostLabel");
+
+                                                // RAV-31 (#bug-01a272be): On tiling compositors (Hyprland/Sway/Niri/i3), outer frame & tint
+                                                // must fill edge-to-edge (radius 0, no duplicate outer border); on floating desktops, keep radius 14
+                                                // + subtle outer rim; inner web canvas stays crisply inset and rounded in BOTH modes.
+                                                {
+                                                    auto* cfg = Ravel::RavelConfig::instance();
+                                                    qreal const expectedCanvasRadius = static_cast<qreal>(cfg->windowRadius());
+                                                    cfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/true);
+                                                    QCoreApplication::processEvents();
+                                                    bool const tilingOk = cfg->isTilingDesktop()
+                                                        && peekFrameItem != nullptr && std::abs(peekFrameItem->property("radius").toReal() - 0.0) < 0.5
+                                                        && peekTintItem != nullptr && std::abs(peekTintItem->property("radius").toReal() - 0.0) < 0.5
+                                                        && peekOuterRim != nullptr && !peekOuterRim->isVisible()
+                                                        && peekCanvasBg != nullptr && std::abs(peekCanvasBg->property("radius").toReal() - expectedCanvasRadius) < 0.5
+                                                        && peekCanvasRim != nullptr && std::abs(peekCanvasRim->property("radius").toReal() - expectedCanvasRadius) < 0.5
+                                                        && peekView != nullptr && std::abs(peekView->property("cornerRadius").toReal() - expectedCanvasRadius) < 0.5;
+
+                                                    cfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
+                                                    QCoreApplication::processEvents();
+                                                    bool const floatingOk = !cfg->isTilingDesktop()
+                                                        && peekFrameItem != nullptr && std::abs(peekFrameItem->property("radius").toReal() - 14.0) < 0.5
+                                                        && peekTintItem != nullptr && std::abs(peekTintItem->property("radius").toReal() - 14.0) < 0.5
+                                                        && peekOuterRim != nullptr && peekOuterRim->isVisible() && std::abs(peekOuterRim->property("radius").toReal() - 14.0) < 0.5
+                                                        && peekCanvasBg != nullptr && std::abs(peekCanvasBg->property("radius").toReal() - expectedCanvasRadius) < 0.5
+                                                        && peekCanvasRim != nullptr && std::abs(peekCanvasRim->property("radius").toReal() - expectedCanvasRadius) < 0.5
+                                                        && peekView != nullptr && std::abs(peekView->property("cornerRadius").toReal() - expectedCanvasRadius) < 0.5;
+
+                                                    cfg->refreshPlatformCapabilities();
+                                                    QCoreApplication::processEvents();
+                                                    check(tilingOk && floatingOk,
+                                                        "RAV-31 (#bug-01a272be): peekWindowFrame.radius is 0 (no outer rim) on tilingDesktop and 14 (with outer rim) on floating desktop while inner canvasRadius stays rounded");
+                                                }
 
                                                 // Navigate inside PeekWindow
                                                 QMetaObject::invokeMethod(
@@ -6811,6 +6848,141 @@ void test_hover_overlay_and_qml_policy()
                                 QMetaObject::invokeMethod(peekMenu, "closeInternally");
                                 QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                             }
+                        }
+
+                        // RAV-10 (#bug-01a272c1): PopoverCard must compute deterministic height on openAt()
+                        // and reactively resize/re-clamp without stale tall height or stale scroll offset
+                        // when transitioning tall -> short or short -> tall.
+                        {
+                            QVariantList tallItems;
+                            tallItems.append(QVariantMap { { QStringLiteral("header"), QStringLiteral("Primary Actions") } });
+                            for (int i = 0; i < 7; ++i) {
+                                tallItems.append(QVariantMap {
+                                    { QStringLiteral("id"), QStringLiteral("tall:a%1").arg(i) },
+                                    { QStringLiteral("label"), QStringLiteral("Action A%1").arg(i) },
+                                });
+                            }
+                            tallItems.append(QVariantMap { { QStringLiteral("separator"), true } });
+                            tallItems.append(QVariantMap { { QStringLiteral("header"), QStringLiteral("Secondary Actions") } });
+                            for (int i = 0; i < 5; ++i) {
+                                tallItems.append(QVariantMap {
+                                    { QStringLiteral("id"), QStringLiteral("tall:b%1").arg(i) },
+                                    { QStringLiteral("label"), QStringLiteral("Action B%1").arg(i) },
+                                });
+                            }
+                            tallItems.append(QVariantMap { { QStringLiteral("separator"), true } });
+                            tallItems.append(QVariantMap {
+                                { QStringLiteral("id"), QStringLiteral("tall:c0") },
+                                { QStringLiteral("label"), QStringLiteral("Action C0") },
+                            });
+                            tallItems.append(QVariantMap {
+                                { QStringLiteral("id"), QStringLiteral("tall:c1") },
+                                { QStringLiteral("label"), QStringLiteral("Close tab") },
+                                { QStringLiteral("destructive"), true },
+                            });
+
+                            QVariantList shortItems;
+                            for (int i = 0; i < 4; ++i) {
+                                shortItems.append(QVariantMap {
+                                    { QStringLiteral("id"), QStringLiteral("short:%1").arg(i) },
+                                    { QStringLiteral("label"), QStringLiteral("Short Action %1").arg(i) },
+                                });
+                            }
+
+                            // 14 rows * 28 + 2 headers * 22 + 2 separators * 9 + 17 gaps * 2 + 8 vertical padding = 496
+                            qreal const expectedTallHeight = 14 * 28 + 2 * 22 + 2 * 9 + 17 * 2 + 8;
+                            // 4 rows * 28 + 3 gaps * 2 + 8 vertical padding = 126
+                            qreal const expectedShortHeight = 4 * 28 + 3 * 2 + 8;
+
+                            auto* menuScroll = webContextMenu->findChild<QObject*>(QStringLiteral("popoverMenuScroll"));
+
+                            // 1) Open tall menu (14 items + 2 headers + 2 separators)
+                            webContextMenu->setProperty("menuItems", tallItems);
+                            QMetaObject::invokeMethod(
+                                webContextMenu,
+                                "openAt",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(webCanvas))),
+                                Q_ARG(QVariant, 40.0),
+                                Q_ARG(QVariant, 40.0));
+                            qreal const tallHeightImmediate = webContextMenu->property("height").toReal();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            qreal const tallHeight = webContextMenu->property("height").toReal();
+                            if (menuScroll)
+                                menuScroll->setProperty("contentY", 36.0);
+
+                            // 2) Close and immediately reopen with short 4-item menu -> ZERO stale tall height or scroll offset
+                            QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                            webContextMenu->setProperty("menuItems", shortItems);
+                            QMetaObject::invokeMethod(
+                                webContextMenu,
+                                "openAt",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(webCanvas))),
+                                Q_ARG(QVariant, 40.0),
+                                Q_ARG(QVariant, 40.0));
+                            qreal const shortHeightImmediate = webContextMenu->property("height").toReal();
+                            qreal const scrollAfterReopenImmediate = menuScroll ? menuScroll->property("contentY").toReal() : 0.0;
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            qreal const shortHeightSettled = webContextMenu->property("height").toReal();
+                            qreal const scrollAfterReopenSettled = menuScroll ? menuScroll->property("contentY").toReal() : 0.0;
+
+                            check(std::abs(tallHeightImmediate - expectedTallHeight) <= 2.0
+                                    && std::abs(tallHeight - expectedTallHeight) <= 2.0
+                                    && shortHeightImmediate < tallHeight
+                                    && std::abs(shortHeightImmediate - expectedShortHeight) <= 2.0
+                                    && std::abs(shortHeightSettled - expectedShortHeight) <= 2.0
+                                    && std::abs(scrollAfterReopenImmediate) < 0.5
+                                    && std::abs(scrollAfterReopenSettled) < 0.5,
+                                "RAV-10 (#bug-01a272c1): PopoverCard shrinks immediately from 14+2+2 tall menu to 4-item short menu on first open with zero dead bottom space and reset contentY");
+
+                            // 3) Direct reopen short -> tall (without closing first) -> expands immediately
+                            webContextMenu->setProperty("menuItems", tallItems);
+                            QMetaObject::invokeMethod(
+                                webContextMenu,
+                                "openAt",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(webCanvas))),
+                                Q_ARG(QVariant, 40.0),
+                                Q_ARG(QVariant, 40.0));
+                            qreal const reopenedTallImmediate = webContextMenu->property("height").toReal();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            qreal const reopenedTallSettled = webContextMenu->property("height").toReal();
+
+                            // 4) Direct reopen tall -> short near bottom edge -> shrinks and clamps Y cleanly for short height
+                            qreal const nearBottomY = std::max(40.0, rootWindow->height() - 160.0);
+                            webContextMenu->setProperty("menuItems", shortItems);
+                            QMetaObject::invokeMethod(
+                                webContextMenu,
+                                "openAt",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(webCanvas))),
+                                Q_ARG(QVariant, 40.0),
+                                Q_ARG(QVariant, nearBottomY));
+                            qreal const directShortImmediate = webContextMenu->property("height").toReal();
+                            qreal const directShortY = webContextMenu->property("y").toReal();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            qreal const directShortSettled = webContextMenu->property("height").toReal();
+
+                            // 5) Reactive resize while open when menuItems mutates dynamically
+                            webContextMenu->setProperty("menuItems", tallItems);
+                            qreal const liveGrowHeight = webContextMenu->property("height").toReal();
+                            qreal const liveGrowY = webContextMenu->property("y").toReal();
+                            bool const liveGrowClamped = liveGrowY >= 6.0 && (liveGrowY + liveGrowHeight) <= (rootWindow->height() - 6.0);
+                            webContextMenu->setProperty("menuItems", shortItems);
+                            qreal const liveShrinkHeight = webContextMenu->property("height").toReal();
+
+                            check(reopenedTallImmediate > shortHeightSettled
+                                    && std::abs(reopenedTallImmediate - expectedTallHeight) <= 2.0
+                                    && std::abs(reopenedTallSettled - expectedTallHeight) <= 2.0
+                                    && directShortImmediate < reopenedTallSettled
+                                    && std::abs(directShortImmediate - expectedShortHeight) <= 2.0
+                                    && std::abs(directShortSettled - expectedShortHeight) <= 2.0
+                                    && directShortY > (rootWindow->height() - expectedTallHeight)
+                                    && (directShortY + directShortImmediate) <= (rootWindow->height() - 6.0)
+                                    && std::abs(liveGrowHeight - expectedTallHeight) <= 2.0
+                                    && liveGrowClamped
+                                    && std::abs(liveShrinkHeight - expectedShortHeight) <= 2.0,
+                                "RAV-10 (#bug-01a272c1): PopoverCard handles short->tall, direct tall->short near bottom edge, and live menuItems resize/re-clamping cleanly");
+
+                            QMetaObject::invokeMethod(webContextMenu, "closeInternally");
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         }
 
                         // RAV-9: Frosted inline AutofillPopup (overlayCovered, keyboard navigation, TOTP action, Escape dismiss, CSS->logical zoom math)

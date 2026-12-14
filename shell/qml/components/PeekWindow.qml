@@ -522,15 +522,17 @@ Window {
         id: peekFrame
         objectName: "peekWindowFrame"
         anchors.fill: parent
-        radius: 14
+        radius: RavelConfig.tilingDesktop ? 0 : 14
         color: Theme.glass
         clip: true
         focus: true
 
         // Active Space subtle glass tint matching Main.qml
         Rectangle {
+            id: peekWindowTint
+            objectName: "peekWindowTint"
             anchors.fill: parent
-            radius: 14
+            radius: peekFrame.radius
             color: Theme.workspaceTint
             enabled: false
         }
@@ -1022,8 +1024,10 @@ Window {
             z: 10
 
             Rectangle {
+                id: peekCanvasBackdrop
+                objectName: "peekCanvasBackdrop"
                 anchors.fill: parent
-                radius: 10
+                radius: Theme.canvasRadius
                 color: Theme.canvasBackdrop
             }
 
@@ -1154,7 +1158,7 @@ Window {
                         section: peekWin.internalSection.length > 0 ? peekWin.internalSection : "appearance"
                         hostMode: "peek"
                         paneActive: true
-                        cornerRadius: 10
+                        cornerRadius: Theme.canvasRadius
                         onSectionChangedByUser: function(nextSec) {
                             peekWin.internalSection = nextSec
                         }
@@ -1171,7 +1175,7 @@ Window {
                     initialUrl: peekWin._launchInitialUrl
                     skipInitialStartPage: peekWin._launchInitialUrl.length > 0
                     edgeFillColor: Theme.canvasBackdrop
-                    cornerRadius: 10
+                    cornerRadius: Theme.canvasRadius
                     workspaceProfileKey: peekWin.tabManager
                         ? peekWin.tabManager.profileKeyForWorkspace(peekWin.tabManager.activeWorkspaceId)
                         : "space-default"
@@ -1231,9 +1235,11 @@ Window {
 
             // Crisp non-interactive canvas framing rim
             Rectangle {
+                id: peekCanvasRim
+                objectName: "peekCanvasRim"
                 anchors.fill: parent
                 z: 20
-                radius: 10
+                radius: Theme.canvasRadius
                 color: "transparent"
                 border.width: Theme.borderWidth
                 border.color: Theme.canvasRim
@@ -1359,11 +1365,14 @@ Window {
             }
         }
 
-        // Subtle outer glass rim (non-interactive)
+        // Subtle outer glass rim (non-interactive; omitted on tiling WMs where the compositor owns outer rounding & border)
         Rectangle {
+            id: peekWindowOuterRim
+            objectName: "peekWindowOuterRim"
             anchors.fill: parent
             z: 120
-            radius: 14
+            visible: !RavelConfig.tilingDesktop
+            radius: peekFrame.radius
             color: "transparent"
             border.width: 1
             border.color: Theme.dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.14)
