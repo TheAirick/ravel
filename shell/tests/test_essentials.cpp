@@ -561,6 +561,60 @@ void test_reopen_closed_tab()
             && !tm.activeUrl().contains(QStringLiteral("pass123"))
             && !tm.activeUrl().contains(QStringLiteral("access_token")),
         "TabManager: closed-tab snapshot strips URL credentials and fragments");
+
+    // RAV-35 (#bug-01a272dc-ba6e): Essential Stack close + Ctrl+Shift+T restores tab back into its original stack
+    // (both 3->2->3 surviving stack AND 2->1->2 dissolved stack!) without creating a standalone Essential tile!
+    {
+        Ravel::TabManager essTm;
+        int const e1 = essTm.createTab(QStringLiteral("https://www.amazon.com/"), true);
+        int const e2 = essTm.createTab(QStringLiteral("https://mail.google.com/"), false);
+        int const e3 = essTm.createTab(QStringLiteral("https://calendar.google.com/"), false);
+        essTm.setTabEssential(e1, true);
+        essTm.setTabEssential(e2, true);
+        essTm.setTabEssential(e3, true);
+        QString const stackId = essTm.stackTabs(e1, e2);
+        essTm.stackTabs(e1, e3);
+        essTm.renameStack(stackId, QStringLiteral("Shopping & Mail"));
+        check(essTm.essentialSlots().size() == 1
+                && essTm.stackById(stackId) != nullptr
+                && essTm.stackById(stackId)->memberTabIds.size() == 3,
+            "RAV-35 Essential Stack: 3-member Essential Stack occupies 1 slot");
+
+        // Close middle tab (3 -> 2), then reopen -> restores back into stackId (2 -> 3), STILL 1 slot!
+        essTm.closeTab(e2);
+        check(essTm.stackById(stackId) != nullptr
+                && essTm.stackById(stackId)->memberTabIds.size() == 2
+                && essTm.essentialSlots().size() == 1,
+            "RAV-35 Essential Stack: closing 1 of 3 members drops stack count to 2");
+        int const reopenedE2 = essTm.reopenLastClosedTab();
+        auto const* reopenedTab = essTm.tabById(reopenedE2);
+        auto const* stackAfter = essTm.stackById(stackId);
+        check(reopenedTab != nullptr
+                && reopenedTab->isEssential
+                && reopenedTab->stackId == stackId
+                && stackAfter != nullptr
+                && stackAfter->memberTabIds.size() == 3
+                && stackAfter->memberTabIds.at(1) == reopenedE2
+                && essTm.essentialSlots().size() == 1,
+            "RAV-35 (#bug-01a272dc-ba6e): Ctrl+Shift+T restores closed Essential Stack member right back into its 3-member stack (not standalone tile)");
+
+        // 2-member stack dissolved on close -> Ctrl+Shift+T re-stacks with surviving sibling & preserves stack name!
+        essTm.closeTab(e3);
+        essTm.clearClosedTabsForTesting();
+        essTm.closeTab(reopenedE2);
+        check(essTm.stacks().isEmpty() && essTm.essentialSlots().size() == 1,
+            "RAV-35 Essential Stack: closing 2nd of 2 dissolves stack leaving 1 surviving Essential tile");
+        int const recreatedMember = essTm.reopenLastClosedTab();
+        auto const* recTab = essTm.tabById(recreatedMember);
+        auto const* recStack = recTab ? essTm.stackById(recTab->stackId) : nullptr;
+        check(recTab != nullptr
+                && recTab->isEssential
+                && recStack != nullptr
+                && recStack->memberTabIds.size() == 2
+                && recStack->name == QStringLiteral("Shopping & Mail")
+                && essTm.essentialSlots().size() == 1,
+            "RAV-35 (#bug-01a272dc-ba6e): Ctrl+Shift+T re-forms dissolved 2-member Essential Stack with its surviving sibling and original name");
+    }
 }
 
 void test_site_prefs_zoom()

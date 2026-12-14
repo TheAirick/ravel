@@ -1120,6 +1120,10 @@ bool TabManager::activateTab(int tabId)
     if (m_activeTabId == tabId) {
         bool const wasDeferred = !m_tabs[targetRow].isLoaded;
         bool const stateChanged = (m_tabs[targetRow].lifecycleState != LifecycleState::Active);
+        if (wasDeferred && m_tabs[targetRow].initialUrl.isEmpty() && !m_tabs[targetRow].url.isEmpty()) {
+            m_tabs[targetRow].initialUrl = m_tabs[targetRow].url;
+            emitRowDataChanged(targetRow, { InitialUrlRole });
+        }
         m_tabs[targetRow].isLoaded = true;
         m_tabs[targetRow].explicitlyUnloaded = false;
         m_tabs[targetRow].lifecycleState = LifecycleState::Active;
@@ -1166,14 +1170,14 @@ bool TabManager::activateTab(int tabId)
             emit tabLifecycleStateChanged(m_tabs[prevRow].id, lifecycleStateToString(prevNextState));
     }
 
+    bool const wasDeferred = !m_tabs[resolvedTargetRow].isLoaded;
     bool const targetStateChanged = (m_tabs[resolvedTargetRow].lifecycleState != LifecycleState::Active);
     m_tabs[resolvedTargetRow].isActive = true;
-    m_tabs[resolvedTargetRow].isLoaded = true;
-    m_tabs[resolvedTargetRow].explicitlyUnloaded = false;
-    m_tabs[resolvedTargetRow].lifecycleState = LifecycleState::Active;
     m_tabs[resolvedTargetRow].lastActivatedMs = nextActivationTimestamp();
     m_tabs[resolvedTargetRow].lastActiveMs = QDateTime::currentMSecsSinceEpoch();
     m_tabs[resolvedTargetRow].lastIdleSinceMs = m_tabs[resolvedTargetRow].lastActiveMs;
+    if (wasDeferred && m_tabs[resolvedTargetRow].initialUrl.isEmpty() && !m_tabs[resolvedTargetRow].url.isEmpty())
+        m_tabs[resolvedTargetRow].initialUrl = m_tabs[resolvedTargetRow].url;
     m_activeTabId = tabId;
 
     if (!m_tabs[resolvedTargetRow].stackId.isEmpty()) {
@@ -1186,17 +1190,28 @@ bool TabManager::activateTab(int tabId)
             ws->lastActiveTabId = tabId;
     }
 
-    emitRowDataChanged(resolvedTargetRow, { IsActiveRole, IsLoadedRole, LifecycleStateRole });
-    if (targetStateChanged)
-        emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Active));
-
-    if (m_tabs[resolvedTargetRow].webView && m_tabs[resolvedTargetRow].webView->deferredLoad())
-        m_tabs[resolvedTargetRow].webView->setDeferredLoad(false);
-
-    if (!m_tabs[resolvedTargetRow].splitGroupId.isEmpty())
-        wakeSplitGroupPanes(m_tabs[resolvedTargetRow].splitGroupId);
-
+    // Emit activeTabChanged BEFORE waking a deferred tab so WebCanvasFrame flips
+    // tabSlot.paneVisible & tabWebView.visible to true BEFORE ensurePageView() creates
+    // RavelPageView — preventing VisibilityState::Hidden blank viewports on stacked Essentials (RAV-35).
+    emitRowDataChanged(resolvedTargetRow, { IsActiveRole, InitialUrlRole });
     emit activeTabChanged();
+
+    int const wakeRow = findIndexById(tabId);
+    if (wakeRow >= 0) {
+        m_tabs[wakeRow].isLoaded = true;
+        m_tabs[wakeRow].explicitlyUnloaded = false;
+        m_tabs[wakeRow].lifecycleState = LifecycleState::Active;
+        emitRowDataChanged(wakeRow, { IsLoadedRole, LifecycleStateRole });
+        if (targetStateChanged)
+            emit tabLifecycleStateChanged(tabId, lifecycleStateToString(LifecycleState::Active));
+
+        if (m_tabs[wakeRow].webView && m_tabs[wakeRow].webView->deferredLoad())
+            m_tabs[wakeRow].webView->setDeferredLoad(false);
+
+        if (!m_tabs[wakeRow].splitGroupId.isEmpty())
+            wakeSplitGroupPanes(m_tabs[wakeRow].splitGroupId);
+    }
+
     emit activeTabStateChanged();
     emit structureChanged();
     return true;
@@ -1445,6 +1460,19 @@ bool TabManager::closeTab(int tabId)
                 rec.faviconSource = closing.faviconSource;
                 rec.workspaceId = closing.workspaceId;
                 rec.groupId = closing.groupId;
+                if (!closing.stackId.isEmpty()) {
+                    rec.stackId = closing.stackId;
+                    if (auto const* st = stackById(closing.stackId)) {
+                        rec.stackName = st->name;
+                        rec.stackMemberIndex = static_cast<int>(st->memberTabIds.indexOf(tabId));
+                        for (int memberId : st->memberTabIds) {
+                            if (memberId != tabId) {
+                                rec.stackSiblingTabId = memberId;
+                                break;
+                            }
+                        }
+                    }
+                }
                 rec.isPinned = closing.isPinned;
                 rec.isEssential = closing.isEssential;
                 rec.index = row;
@@ -1603,7 +1631,65 @@ int TabManager::reopenLastClosedTab()
     opts.workspaceId = targetWorkspace;
     opts.titleOverride = rec.title;
     opts.faviconOverride = rec.faviconSource;
-    return createTabInternal(opts);
+    int const reopenedId = createTabInternal(opts);
+    if (reopenedId < 0 || rec.stackId.isEmpty())
+        return reopenedId;
+
+    // Re-attach back into its original Essential or Pinned Stack when still alive
+    // (or recreate the 2-tab stack with its surviving sibling if closing dissolved it, RAV-35).
+    if (auto* existingStack = mutableStackById(rec.stackId)) {
+        bool const compatible = (existingStack->isEssential == rec.isEssential)
+            && (existingStack->isEssential || existingStack->workspaceId == targetWorkspace)
+            && existingStack->memberTabIds.size() < kMaxStackMembers;
+        if (compatible) {
+            if (rec.isEssential)
+                removeEssentialSlotKey(essential_tab_slot_key(reopenedId));
+            int const insertPos = (rec.stackMemberIndex >= 0 && rec.stackMemberIndex <= existingStack->memberTabIds.size())
+                ? rec.stackMemberIndex
+                : static_cast<int>(existingStack->memberTabIds.size());
+            if (!existingStack->memberTabIds.contains(reopenedId))
+                existingStack->memberTabIds.insert(insertPos, reopenedId);
+            existingStack->mruTabId = reopenedId;
+            if (int const newRow = findIndexById(reopenedId); newRow >= 0) {
+                m_tabs[newRow].stackId = existingStack->id;
+                if (!rec.isEssential) {
+                    for (int siblingId : existingStack->memberTabIds) {
+                        if (siblingId == reopenedId)
+                            continue;
+                        if (auto const* sib = tabById(siblingId)) {
+                            m_tabs[newRow].groupId = sib->groupId;
+                            break;
+                        }
+                    }
+                }
+                emitRowDataChanged(newRow, { StackIdRole, GroupIdRole });
+            }
+            emit structureChanged();
+            scheduleSessionSave();
+        }
+    } else if (rec.stackSiblingTabId >= 0) {
+        if (auto const* sib = tabById(rec.stackSiblingTabId);
+            sib != nullptr
+            && sib->isEssential == rec.isEssential
+            && sib->isPinned == opts.isPinned
+            && (rec.isEssential || sib->workspaceId == targetWorkspace)) {
+            QString const recreatedId = stackTabs(rec.stackSiblingTabId, reopenedId);
+            if (!recreatedId.isEmpty()) {
+                if (auto* st = mutableStackById(recreatedId)) {
+                    if (!rec.stackName.isEmpty())
+                        st->name = rec.stackName;
+                    if (rec.stackMemberIndex == 0 && st->memberTabIds.size() >= 2 && st->memberTabIds.last() == reopenedId) {
+                        st->memberTabIds.removeAll(reopenedId);
+                        st->memberTabIds.prepend(reopenedId);
+                    }
+                    st->mruTabId = reopenedId;
+                }
+                emit structureChanged();
+                scheduleSessionSave();
+            }
+        }
+    }
+    return reopenedId;
 }
 
 void TabManager::clearClosedTabsForTesting()

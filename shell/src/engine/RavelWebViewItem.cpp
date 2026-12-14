@@ -2070,6 +2070,8 @@ void RavelWebViewItem::ensurePageView()
         loadUrl(url);
     } else if (!m_initialUrl.isEmpty()) {
         loadUrl(m_initialUrl);
+    } else if (!m_url.isEmpty()) {
+        loadUrl(m_url);
     } else if (!m_skipInitialStartPage) {
         loadStartPage();
     }

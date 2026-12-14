@@ -7714,6 +7714,75 @@ void test_hover_overlay_and_qml_policy()
                     tabMgr->clearClosedTabsForTesting();
                     cfg->setSearchEngine(prevSearch);
                     QCoreApplication::processEvents();
+
+                    // 4) RAV-35 (#bug-01a272dc-ba6e): Stacked Essential wake becomes visible BEFORE deferredLoad clears
+                    //    (so RavelPageView starts Visible, never blank Hidden!) AND Ctrl+Shift+T restores back into stack!
+                    {
+                        auto* essGrid = rootObj->findChild<QQuickItem*>(QStringLiteral("essentialsGrid"));
+                        int const anchorTab = tabMgr->createTab(QStringLiteral("https://example.org/anchor"), true);
+                        int const amzTab = tabMgr->createTab(QStringLiteral("https://www.amazon.com/"), false);
+                        int const mailTab = tabMgr->createTab(QStringLiteral("https://mail.example.com/"), false);
+                        int const calTab = tabMgr->createTab(QStringLiteral("https://cal.example.com/"), false);
+                        tabMgr->setTabEssential(amzTab, true);
+                        tabMgr->setTabEssential(mailTab, true);
+                        tabMgr->setTabEssential(calTab, true);
+                        QString const essStackId = tabMgr->stackTabs(amzTab, mailTab);
+                        tabMgr->stackTabs(amzTab, calTab);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                        // Simulate background-discarded Amazon Essential inside the stack
+                        tabMgr->unloadTab(amzTab);
+                        tabMgr->unloadTab(mailTab);
+                        tabMgr->unloadTab(calTab);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                        auto* amzView = tabMgr->webViewForTab(amzTab);
+                        bool visibleAtWakeMoment = false;
+                        bool sawDeferredClear = false;
+                        QMetaObject::Connection wakeConn;
+                        if (amzView) {
+                            wakeConn = QObject::connect(amzView, &Ravel::RavelWebViewItem::deferredLoadChanged, [&, amzView]() {
+                                if (!amzView->deferredLoad()) {
+                                    sawDeferredClear = true;
+                                    visibleAtWakeMoment = amzView->isVisible() && amzView->width() > 2.0 && amzView->height() > 2.0;
+                                }
+                            });
+                        }
+
+                        tabMgr->activateStack(essStackId);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        if (wakeConn)
+                            QObject::disconnect(wakeConn);
+
+                        check(tabMgr->activeTabId() == amzTab
+                                && sawDeferredClear
+                                && visibleAtWakeMoment
+                                && amzView != nullptr
+                                && amzView->isVisible()
+                                && !amzView->deferredLoad()
+                                && tabMgr->activeUrl() == QStringLiteral("https://www.amazon.com/")
+                                && amzView->initialUrl() == QStringLiteral("https://www.amazon.com/"),
+                            "RAV-35 (#bug-01a272dc-ba6e): activating unloaded stacked Essential makes RavelWebViewItem visible with real geometry BEFORE clearing deferredLoad");
+
+                        int const slotsBeforeClose = essGrid ? essGrid->property("count").toInt() : -1;
+                        tabMgr->closeTab(calTab);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        int const reopenedCal = tabMgr->reopenLastClosedTab();
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        int const slotsAfterReopen = essGrid ? essGrid->property("count").toInt() : -1;
+                        auto const* stackNow = tabMgr->stackById(essStackId);
+                        check(reopenedCal >= 0
+                                && stackNow != nullptr
+                                && stackNow->memberTabIds.size() == 3
+                                && slotsBeforeClose > 0
+                                && slotsAfterReopen == slotsBeforeClose,
+                            "RAV-35 (#bug-01a272dc-ba6e): Essential Stack Ctrl+Shift+T restores member inside stack with zero extra row-2 tile");
+
+                        tabMgr->closeStack(essStackId);
+                        tabMgr->closeTab(anchorTab);
+                        tabMgr->clearClosedTabsForTesting();
+                        QCoreApplication::processEvents();
+                    }
                 }
 
                 check(warnings.size() == warningsBeforeQaFocus,

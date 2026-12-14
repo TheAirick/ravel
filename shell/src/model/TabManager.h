@@ -593,6 +593,10 @@ private:
         QString faviconSource;
         QString workspaceId;
         QString groupId;
+        QString stackId;
+        QString stackName;
+        int stackSiblingTabId { -1 };
+        int stackMemberIndex { -1 };
         bool isPinned { false };
         bool isEssential { false };
         int index { -1 };
