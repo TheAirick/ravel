@@ -37,6 +37,7 @@ Rectangle {
     readonly property bool hasOpenMenu: urlContextMenu.visible
     readonly property string urlKind: String(pill.parts.kind || "blank")
     readonly property bool isSettingsUrl: pill.urlKind === "internal" && pill.hostLabel === "Settings"
+    readonly property bool isUnknownSchemeUrl: pill.urlKind === "unknown"
     readonly property bool isSecure: Boolean(pill.parts.secure !== undefined ? pill.parts.secure : true)
     readonly property string hostLabel: String(pill.parts.host || "")
     readonly property string pathLabel: String(pill.parts.path || "")
@@ -75,21 +76,26 @@ Rectangle {
         && pill.showMore
         && (pillHover.hovered || pill.siteControlsOpen || pill.copyFeedbackActive || pill.forceRevealForTesting)
 
+    readonly property real restRightInset: (!pill.quickActionsEnabled || !pill.showMore)
+        ? Theme.urlPadX
+        : (24 + 5 + 4)
     readonly property real textRightInset: {
         if (!pill.quickActionsEnabled || !pill.showMore)
             return Theme.urlPadX
         if (pill.revealed)
             return pill.actionClusterWidth + 5 + 4
-        return 24 + 5 + 4
+        return pill.restRightInset
     }
 
     readonly property real leadingIconReserve: (pill.isSettingsUrl || (!pill.isSecure && pill.url.length > 0))
         ? (16 + Theme.iconTextGap)
         : 0
-    readonly property real textAvailableWidth: Math.max(0, idleFade.width - pill.textRightInset)
+    // Account for the 24px right-edge fade zone and keep the overflow decision bound to restRightInset
+    // (never revealed textRightInset) so hovering never flips elide mode or shifts text horizontally.
+    readonly property real hostSafeWidth: Math.max(0, idleFade.width - pill.restRightInset - Theme.fadeW)
     readonly property bool hostOverflows: pill.hostLabel.length > 0
-        && pill.textAvailableWidth > 1
-        && hostMetrics.advanceWidth > pill.textAvailableWidth
+        && pill.hostSafeWidth > 1
+        && hostMetrics.advanceWidth > pill.hostSafeWidth
 
     function refreshParts(): void {
         pill.parts = RavelConfig.urlDisplayParts(pill.url)
@@ -262,10 +268,10 @@ Rectangle {
             primaryObjectName: "urlPillIdleText"
             secondaryObjectName: "urlPillPathText"
             text: pill.hostLabel.length > 0 ? pill.hostLabel : pill.searchPlaceholder
-            color: pill.hostLabel.length > 0 ? Theme.textPrimary : Theme.textTertiary
+            color: (pill.hostLabel.length > 0 && !pill.isUnknownSchemeUrl) ? Theme.textPrimary : Theme.textTertiary
             fontPixelSize: Theme.fontBody
-            fontWeight: pill.hostLabel.length > 0 ? Theme.fontWeightSemiBold : Theme.fontWeightRegular
-            secondaryText: pill.hostLabel.length > 0 ? pill.pathLabel : ""
+            fontWeight: (pill.hostLabel.length > 0 && !pill.isUnknownSchemeUrl) ? Theme.fontWeightSemiBold : Theme.fontWeightRegular
+            secondaryText: (pill.hostLabel.length > 0 && !pill.isUnknownSchemeUrl) ? pill.pathLabel : ""
             secondaryColor: Theme.textTertiary
             secondaryWeight: Theme.fontWeightRegular
             elideLeftPrimary: pill.hostOverflows

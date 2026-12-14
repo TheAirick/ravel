@@ -173,8 +173,9 @@ QtObject {
     // radius r, offset by gap g on both axes, are separated along the 45-degree diagonal by:
     //   d = sqrt(2) * (g + (r - R) * (1 - 1 / sqrt(2)))
     // When r = R - g, d = g (true concentric); r > R - g is slightly roomier; r < R - g pinches.
-    // Clamping r = min(popoutRadiusMax, max(radiusControl, R - g)) guarantees d >= g without
-    // turning very round windows into pill cards.
+    // Clamping r = min(popoutRadiusMax, max(radiusControl, R - g)) keeps r within [8, 18] so very
+    // round windows don't turn into pill cards (note: when R - g > 18, the upper clamp caps r at
+    // 18 and does not guarantee d >= g).
     readonly property int popoutGap: sidebarPadX                    // 6 / 8 / 10: same rhythm as sidebar padding
     readonly property int popoutPad: pick(8, 10, 12)                // Site Controls inner padding
     readonly property int hoverCardPad: pick(6, 8, 10)              // Tab hover card inner padding

@@ -254,7 +254,7 @@ Popup {
         const url = String(siteControls.tabManager.activeUrl || "")
         const parts = RavelConfig.urlDisplayParts(url)
         const kind = String(parts.kind || "blank")
-        if (!parts.showMore || kind === "blank" || kind === "data")
+        if (!parts.showMore || kind === "blank" || kind === "data" || kind === "unknown")
             return
 
         siteControls.closeSubmenusInternally()
@@ -934,7 +934,9 @@ Popup {
                                 const b = siteControls.site.boost
                                 if (!b)
                                     return
-                                BoostsManager.createStarterBoost(String(b.host || ""))
+                                const res = BoostsManager.createStarterBoost(String(b.host || ""))
+                                if (res && res.ok)
+                                    siteControls.boostCreatedToastRequested(String(res.domain || b.host || ""))
                                 siteControls.refresh()
                             }
 

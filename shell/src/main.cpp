@@ -10447,19 +10447,46 @@ Window {
                         .arg(pillActions ? pillActions->opacity() : -1.0)
                         .arg(siteControls->property("opacity").toDouble()));
 
-                // Step 21: Hygiene (0 QML warnings + sandboxed config only)
+                // Step 21: Security regressions (IDN homograph renders pure ASCII punycode, backslash authority, ravel:// spoof)
+                urlPill->setProperty("url", QStringLiteral("https://xn--80ak6aa92e.com/"));
+                QCoreApplication::processEvents();
+                QString const idnPillText = idleText ? idleText->property("text").toString() : QString();
+                bool idnIsAscii = !idnPillText.isEmpty();
+                for (QChar ch : idnPillText) {
+                    if (ch.unicode() >= 0x80)
+                        idnIsAscii = false;
+                }
+                QVariantMap const bsParts = Ravel::RavelConfig::urlDisplayParts(QStringLiteral("https://evil.com\\@bank.com/"));
+                QVariantMap const spoofParts = Ravel::RavelConfig::urlDisplayParts(QStringLiteral("ravel://bank.com"));
+                QVariantMap const spoofUserinfoParts = Ravel::RavelConfig::urlDisplayParts(QStringLiteral("ravel://settings@evil.com"));
+                bool const step21SecOk = idnPillText == QStringLiteral("xn--80ak6aa92e.com")
+                    && idnIsAscii
+                    && bsParts.value(QStringLiteral("host")).toString() == QStringLiteral("evil.com")
+                    && spoofParts.value(QStringLiteral("host")).toString() == QStringLiteral("ravel://")
+                    && spoofParts.value(QStringLiteral("kind")).toString() == QStringLiteral("unknown")
+                    && !spoofParts.value(QStringLiteral("showMore")).toBool()
+                    && spoofUserinfoParts.value(QStringLiteral("host")).toString() == QStringLiteral("ravel://")
+                    && spoofUserinfoParts.value(QStringLiteral("kind")).toString() == QStringLiteral("unknown");
+                reportStep(QStringLiteral("21.url-security-guards"), step21SecOk,
+                    QStringLiteral("idn='%1' ascii=%2 bs='%3' spoof='%4'(%5)")
+                        .arg(idnPillText).arg(idnIsAscii)
+                        .arg(bsParts.value(QStringLiteral("host")).toString())
+                        .arg(spoofParts.value(QStringLiteral("host")).toString())
+                        .arg(spoofParts.value(QStringLiteral("kind")).toString()));
+
+                // Step 22: Hygiene (0 QML warnings + sandboxed config only)
                 boostsMgr->clearTestingOverrides();
                 actionsMgr->clearTestingOverrides();
-                bool const step21Ok = qmlWarnings.isEmpty()
+                bool const step22Ok = qmlWarnings.isEmpty()
                     && config->configFilePath().startsWith(sandboxRoot);
-                reportStep(QStringLiteral("21.hygiene-warnings-sandbox"), step21Ok,
+                reportStep(QStringLiteral("22.hygiene-warnings-sandbox"), step22Ok,
                     QStringLiteral("warnings=%1 cfg='%2'").arg(qmlWarnings.size()).arg(config->configFilePath()));
 
                 if (popFailures > 0) {
                     std::cerr << "ravel-shell: verify-popouts FAILED (" << popFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-popouts OK (21/21 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-popouts OK (22/22 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

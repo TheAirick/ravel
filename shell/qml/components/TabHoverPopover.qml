@@ -53,6 +53,7 @@ Popup {
     property bool tabIsMuted: false
     property int tabArchiveMinutesRemaining: -1
     property bool canSplitTab: true
+    property string splitDisabledReason: ""
 
     signal focusUrlBarRequested()
 
@@ -134,6 +135,7 @@ Popup {
     function refreshSplitEligibility(): void {
         if (!hoverCard.tabManager || hoverCard.tabId < 0) {
             hoverCard.canSplitTab = false
+            hoverCard.splitDisabledReason = qsTr("Split View unavailable")
             return
         }
         const panes = hoverCard.tabManager.activeSplitPanes !== undefined ? hoverCard.tabManager.activeSplitPanes : []
@@ -147,7 +149,22 @@ Popup {
         const inActiveSplit = (typeof hoverCard.tabManager.isTabInActiveSplit === "function")
             ? Boolean(hoverCard.tabManager.isTabInActiveSplit(hoverCard.tabId))
             : false
-        hoverCard.canSplitTab = (panes.length < 3) && !activeIsEss && !activeIsStack && !inActiveSplit
+        if (inActiveSplit) {
+            hoverCard.canSplitTab = false
+            hoverCard.splitDisabledReason = qsTr("Already in Split View")
+        } else if (panes.length >= 3) {
+            hoverCard.canSplitTab = false
+            hoverCard.splitDisabledReason = qsTr("Split View holds up to 3 tabs")
+        } else if (activeIsEss) {
+            hoverCard.canSplitTab = false
+            hoverCard.splitDisabledReason = qsTr("Can't split with an Essential tab")
+        } else if (activeIsStack) {
+            hoverCard.canSplitTab = false
+            hoverCard.splitDisabledReason = qsTr("Can't split with a tab stack")
+        } else {
+            hoverCard.canSplitTab = true
+            hoverCard.splitDisabledReason = ""
+        }
     }
 
     function resolveOverlayParent(anchor: Item): Item {
@@ -785,7 +802,7 @@ Popup {
                 keyboardFocusable: false
                 tooltipText: hoverCard.canSplitTab
                     ? (hoverCard.tabIsActive ? qsTr("Split with new tab") : qsTr("Split with current tab"))
-                    : qsTr("Split View holds up to 3 tabs")
+                    : hoverCard.splitDisabledReason
                 onClicked: {
                     if (!hoverCard.tabManager || hoverCard.tabId < 0 || !hoverCard.canSplitTab)
                         return

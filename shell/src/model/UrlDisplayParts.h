@@ -17,6 +17,11 @@ inline QString internal_page_for_url(QString const& url)
     while (base.endsWith(QLatin1Char('/')))
         base.chop(1);
 
+    // Reject any userinfo ('@') in internal URLs as defense-in-depth against spoofing.
+    if (base.contains(QLatin1Char('@')))
+        return {};
+
+    // Explicit allow-list of built-in internal Ravel pages.
     if (base == QStringLiteral("ravel://settings")
         || base == QStringLiteral("about:settings")
         || base == QStringLiteral("about:preferences")
@@ -26,6 +31,53 @@ inline QString internal_page_for_url(QString const& url)
     return {};
 }
 
+// WHATWG special-scheme backslash normalization: for http/https/ws/wss/ftp URLs,
+// backslashes in the authority/path portion (before '?' or '#') act as '/' separators.
+// Normalizing them before QUrl parsing prevents authority confusion like
+// `https://evil.com\@bank.com/` from displaying `bank.com` while Ladybird loads `evil.com`.
+inline QString normalize_special_scheme_url(QString const& trimmed)
+{
+    qsizetype const colonIdx = trimmed.indexOf(QLatin1Char(':'));
+    if (colonIdx <= 0)
+        return trimmed;
+
+    QString const scheme = trimmed.left(colonIdx).toLower();
+    bool const isSpecial = (scheme == QStringLiteral("http")
+        || scheme == QStringLiteral("https")
+        || scheme == QStringLiteral("ws")
+        || scheme == QStringLiteral("wss")
+        || scheme == QStringLiteral("ftp"));
+    if (!isSpecial)
+        return trimmed;
+
+    qsizetype const afterColon = colonIdx + 1;
+    if (afterColon >= trimmed.size())
+        return trimmed;
+    QChar const firstAfter = trimmed.at(afterColon);
+    if (firstAfter != QLatin1Char('/') && firstAfter != QLatin1Char('\\'))
+        return trimmed;
+
+    qsizetype endIdx = trimmed.size();
+    qsizetype const qIdx = trimmed.indexOf(QLatin1Char('?'), afterColon);
+    if (qIdx >= 0 && qIdx < endIdx)
+        endIdx = qIdx;
+    qsizetype const hIdx = trimmed.indexOf(QLatin1Char('#'), afterColon);
+    if (hIdx >= 0 && hIdx < endIdx)
+        endIdx = hIdx;
+
+    if (trimmed.indexOf(QLatin1Char('\\'), afterColon) < 0
+        || trimmed.indexOf(QLatin1Char('\\'), afterColon) >= endIdx) {
+        return trimmed;
+    }
+
+    QString normalized = trimmed;
+    for (qsizetype i = afterColon; i < endIdx; ++i) {
+        if (normalized.at(i) == QLatin1Char('\\'))
+            normalized[i] = QLatin1Char('/');
+    }
+    return normalized;
+}
+
 inline QString display_host_for_url(QString const& rawUrl)
 {
     QString const trimmed = rawUrl.trimmed();
@@ -33,11 +85,20 @@ inline QString display_host_for_url(QString const& rawUrl)
         return {};
     if (internal_page_for_url(trimmed) == QStringLiteral("settings"))
         return QStringLiteral("Settings");
+    // Unknown ravel:// or about: URLs (or ones containing userinfo) must NEVER expose
+    // an attacker-controlled authority as a trusted bold hostname.
+    if (trimmed.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive))
+        return QStringLiteral("ravel://");
+    if (trimmed.startsWith(QStringLiteral("about:"), Qt::CaseInsensitive))
+        return QStringLiteral("about:");
     if (trimmed.startsWith(QStringLiteral("data:"), Qt::CaseInsensitive))
         return QStringLiteral("data");
 
-    QUrl const parsed = QUrl::fromUserInput(trimmed);
-    QString host = parsed.host();
+    QString const normalized = normalize_special_scheme_url(trimmed);
+    QUrl const parsed = QUrl::fromUserInput(normalized);
+    // Use QUrl::EncodeUnicode (ASCII ACE / punycode) so IDN homographs like xn--80ak6aa92e.com
+    // can never masquerade as ASCII brand domains in the URL pill.
+    QString host = parsed.host(QUrl::EncodeUnicode);
     if (!host.isEmpty()) {
         if (host.startsWith(QStringLiteral("www."), Qt::CaseInsensitive) && host.size() > 4)
             host = host.mid(4);
@@ -52,7 +113,7 @@ inline QString display_host_for_url(QString const& rawUrl)
 
 // RAV-40 §2.2: Two-tone URL pill display parts.
 // Returns { host, path, kind, secure, showMore }
-// kind: "web" | "insecure" | "file" | "internal" | "data" | "blank"
+// kind: "web" | "insecure" | "file" | "internal" | "data" | "unknown" | "blank"
 inline QVariantMap url_display_parts(QString const& rawUrl)
 {
     QVariantMap out;
@@ -67,15 +128,28 @@ inline QVariantMap url_display_parts(QString const& rawUrl)
         return out;
     }
 
-    if (!internal_page_for_url(trimmed).isEmpty()
-        || trimmed.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive)
-        || trimmed.startsWith(QStringLiteral("about:"), Qt::CaseInsensitive)) {
+    if (!internal_page_for_url(trimmed).isEmpty()) {
         QString const host = display_host_for_url(trimmed);
         out.insert(QStringLiteral("host"), host);
         out.insert(QStringLiteral("path"), QString());
         out.insert(QStringLiteral("kind"), QStringLiteral("internal"));
         out.insert(QStringLiteral("secure"), true);
         out.insert(QStringLiteral("showMore"), !host.isEmpty());
+        return out;
+    }
+
+    // Unknown ravel:// or about: URLs (including spoof attempts like ravel://bank.com or
+    // ravel://settings@evil.com) are never granted the internal "Ravel Page" badge or bold host.
+    if (trimmed.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive)
+        || trimmed.startsWith(QStringLiteral("about:"), Qt::CaseInsensitive)) {
+        out.insert(QStringLiteral("host"),
+            trimmed.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive)
+                ? QStringLiteral("ravel://")
+                : QStringLiteral("about:"));
+        out.insert(QStringLiteral("path"), QString());
+        out.insert(QStringLiteral("kind"), QStringLiteral("unknown"));
+        out.insert(QStringLiteral("secure"), false);
+        out.insert(QStringLiteral("showMore"), false);
         return out;
     }
 
@@ -88,7 +162,8 @@ inline QVariantMap url_display_parts(QString const& rawUrl)
         return out;
     }
 
-    QUrl const parsed = QUrl::fromUserInput(trimmed);
+    QString const normalized = normalize_special_scheme_url(trimmed);
+    QUrl const parsed = QUrl::fromUserInput(normalized);
     if (parsed.isLocalFile() || trimmed.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
         QString const host = display_host_for_url(trimmed);
         out.insert(QStringLiteral("host"), host);

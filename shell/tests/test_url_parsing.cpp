@@ -101,6 +101,40 @@ int main()
     expect_parts(QStringLiteral("https://example.com/caf%C3%A9"),
         QStringLiteral("example.com"), QStringLiteral("/caf\u00E9"), QStringLiteral("web"), true, true);
 
+    // Security Must-Fix: IDN homographs must render as ASCII punycode (never decoded Cyrillic/Unicode)
+    expect_parts(QStringLiteral("https://xn--80ak6aa92e.com/"),
+        QStringLiteral("xn--80ak6aa92e.com"), QString(), QStringLiteral("web"), true, true);
+    expect_parts(QStringLiteral("https://www.xn--80ak6aa92e.com/login"),
+        QStringLiteral("xn--80ak6aa92e.com"), QStringLiteral("/login"), QStringLiteral("web"), true, true);
+    expect_parts(QStringLiteral("https://\u0430pple.com/"),
+        QStringLiteral("xn--pple-43d.com"), QString(), QStringLiteral("web"), true, true);
+
+    // Security Should-Fix (a): special-scheme backslash authority confusion (WHATWG parity)
+    expect_parts(QStringLiteral("https://evil.com\\@bank.com/"),
+        QStringLiteral("evil.com"), QStringLiteral("/@bank.com"), QStringLiteral("web"), true, true);
+    expect_parts(QStringLiteral("HTTP://evil.com\\@bank.com/login?q=a\\b"),
+        QStringLiteral("evil.com"), QStringLiteral("/@bank.com/login"), QStringLiteral("insecure"), false, true);
+
+    // Security Should-Fix (b): ravel:// allow-list & userinfo spoofing rejection
+    expect_parts(QStringLiteral("ravel://settings"),
+        QStringLiteral("Settings"), QString(), QStringLiteral("internal"), true, true);
+    expect_parts(QStringLiteral("ravel://bank.com"),
+        QStringLiteral("ravel://"), QString(), QStringLiteral("unknown"), false, false);
+    expect_parts(QStringLiteral("ravel://settings@evil.com"),
+        QStringLiteral("ravel://"), QString(), QStringLiteral("unknown"), false, false);
+    expect_parts(QStringLiteral("ravel://settings@evil.com#tabs"),
+        QStringLiteral("ravel://"), QString(), QStringLiteral("unknown"), false, false);
+
+    if (Ravel::display_host_for_url(QStringLiteral("https://xn--80ak6aa92e.com/")) != QStringLiteral("xn--80ak6aa92e.com")
+        || Ravel::display_host_for_url(QStringLiteral("https://evil.com\\@bank.com/")) != QStringLiteral("evil.com")
+        || Ravel::display_host_for_url(QStringLiteral("ravel://bank.com")) != QStringLiteral("ravel://")
+        || Ravel::display_host_for_url(QStringLiteral("ravel://settings@evil.com")) != QStringLiteral("ravel://")) {
+        std::cerr << "FAIL: display_host_for_url security checks failed\n";
+        ++failures;
+    } else {
+        std::cout << "PASS: display_host_for_url IDN/backslash/ravel-spoof guards\n";
+    }
+
     if (failures > 0) {
         std::cerr << failures << " URL parsing test(s) failed\n";
         return 1;

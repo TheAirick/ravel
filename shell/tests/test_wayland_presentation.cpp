@@ -7638,7 +7638,28 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                         check(hostTxt && hostTxt->property("elide").toInt() == static_cast<int>(Qt::ElideLeft)
                                 && pathTxt && !pathTxt->isVisible(),
-                            "RAV-40: anti-spoof 90-char host switches to ElideLeft and hides path");
+                            "RAV-40: anti-spoof 85-char host switches to ElideLeft and hides path");
+
+                        // IDN homograph, backslash authority, and ravel:// spoofing guards in rendered UrlPill
+                        p1->setProperty("url", QStringLiteral("https://xn--80ak6aa92e.com/"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        QString const idnRendered = hostTxt ? hostTxt->property("text").toString() : QString();
+                        bool idnPureAscii = !idnRendered.isEmpty();
+                        for (QChar ch : idnRendered) {
+                            if (ch.unicode() >= 0x80)
+                                idnPureAscii = false;
+                        }
+                        p1->setProperty("url", QStringLiteral("https://evil.com\\@bank.com/"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        QString const bsRendered = hostTxt ? hostTxt->property("text").toString() : QString();
+                        p1->setProperty("url", QStringLiteral("ravel://bank.com"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        QString const spoofRendered = hostTxt ? hostTxt->property("text").toString() : QString();
+                        check(idnRendered == QStringLiteral("xn--80ak6aa92e.com") && idnPureAscii
+                                && bsRendered == QStringLiteral("evil.com")
+                                && spoofRendered == QStringLiteral("ravel://")
+                                && !p1->property("showMore").toBool(),
+                            "RAV-40 security: UrlPill renders IDN punycode, normalizes backslash authority, and rejects spoofed ravel:// hosts");
 
                         // Restore normal URL, test reveal + 120ms collapse delay
                         p1->setProperty("url", QStringLiteral("https://www.nullbee.com/p/ravel"));
