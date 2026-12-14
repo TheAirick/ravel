@@ -1,6 +1,7 @@
 #include "config/AppIconOverride.h"
 
 #include <QBuffer>
+#include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -80,12 +81,54 @@ QString homeDirectoryFromEnv()
     return QDir::cleanPath(QDir::homePath());
 }
 
+QString formatIconsDisplayPath(QString const& dataHome)
+{
+    QString const iconsDir = QDir(dataHome).filePath(QStringLiteral("icons"));
+    QString const home = homeDirectoryFromEnv();
+    if (!home.isEmpty() && iconsDir.startsWith(home + QLatin1Char('/')))
+        return QStringLiteral("~") + iconsDir.mid(home.size());
+    return iconsDir;
+}
+
+bool isAllowedManifestFileKey(QString const& key)
+{
+    static QSet<QString> const kAllowedFiles = {
+        QStringLiteral("64x64/apps/ravel.png"),
+        QStringLiteral("128x128/apps/ravel.png"),
+        QStringLiteral("256x256/apps/ravel.png"),
+        QStringLiteral("512x512/apps/ravel.png"),
+        QStringLiteral("scalable/apps/ravel.svg"),
+    };
+    return kAllowedFiles.contains(key);
+}
+
+bool isAllowedManifestDirKey(QString const& dir)
+{
+    static QSet<QString> const kAllowedDirs = {
+        QStringLiteral("icons"),
+        QStringLiteral("icons/hicolor"),
+        QStringLiteral("icons/hicolor/64x64"),
+        QStringLiteral("icons/hicolor/64x64/apps"),
+        QStringLiteral("icons/hicolor/128x128"),
+        QStringLiteral("icons/hicolor/128x128/apps"),
+        QStringLiteral("icons/hicolor/256x256"),
+        QStringLiteral("icons/hicolor/256x256/apps"),
+        QStringLiteral("icons/hicolor/512x512"),
+        QStringLiteral("icons/hicolor/512x512/apps"),
+        QStringLiteral("icons/hicolor/scalable"),
+        QStringLiteral("icons/hicolor/scalable/apps"),
+    };
+    return kAllowedDirs.contains(dir);
+}
+
 struct OverrideManifest {
     int version { 1 };
     QString variant;
     QString dataHome;
     QMap<QString, QString> files; // rel under hicolor -> sha256 hex
     QStringList createdDirs;      // rel under dataHome
+
+    bool operator==(OverrideManifest const& other) const = default;
 };
 
 QString manifestFilePath(QString const& stateHome)
@@ -119,14 +162,14 @@ OverrideManifest loadManifest(QString const& stateHome, QString const& expectedD
 
     QJsonObject const filesObj = obj.value(QStringLiteral("files")).toObject();
     for (auto it = filesObj.constBegin(); it != filesObj.constEnd(); ++it) {
-        if (it.value().isString())
+        if (it.value().isString() && isAllowedManifestFileKey(it.key()))
             out.files.insert(it.key(), it.value().toString());
     }
     QJsonArray const dirsArr = obj.value(QStringLiteral("createdDirs")).toArray();
     for (QJsonValue const& v : dirsArr) {
         if (v.isString()) {
             QString const d = v.toString();
-            if (!d.isEmpty() && !out.createdDirs.contains(d))
+            if (isAllowedManifestDirKey(d) && !out.createdDirs.contains(d))
                 out.createdDirs.append(d);
         }
     }
@@ -136,7 +179,7 @@ OverrideManifest loadManifest(QString const& stateHome, QString const& expectedD
 bool saveManifest(QString const& stateHome, OverrideManifest const& manifest, QString& errOut)
 {
     QString const path = manifestFilePath(stateHome);
-    if (manifest.files.isEmpty()) {
+    if (manifest.files.isEmpty() && manifest.createdDirs.isEmpty()) {
         if (QFile::exists(path))
             QFile::remove(path);
         return true;
@@ -218,7 +261,15 @@ bool openTopIconDir(
         }
     }
 
-    if (errno == ELOOP) {
+    int const openErr = errno;
+    bool isSymlink = (openErr == ELOOP);
+    if (!isSymlink && openErr == ENOTDIR) {
+        struct stat lst {};
+        if (::fstatat(parentFd, name, &lst, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(lst.st_mode))
+            isSymlink = true;
+    }
+
+    if (isSymlink) {
         QByteArray const candidatePath = QFile::encodeName(parentPath + QLatin1Char('/') + QString::fromLatin1(name));
         char resolvedBuf[PATH_MAX];
         char const* resolved = ::realpath(candidatePath.constData(), resolvedBuf);
@@ -248,7 +299,7 @@ bool openTopIconDir(
         return true;
     }
 
-    errOut = errnoString(errno);
+    errOut = errnoString(openErr);
     return false;
 }
 
@@ -398,6 +449,8 @@ bool writeFileAtomicInDir(int dirFd, char const* finalName, QByteArray const& by
 
 bool splitRelTarget(QString const& rel, QString& sizeDir, QString& fileName)
 {
+    if (!isAllowedManifestFileKey(rel))
+        return false;
     QStringList const parts = rel.split(QLatin1Char('/'));
     if (parts.size() != 3 || parts[1] != QStringLiteral("apps"))
         return false;
@@ -408,13 +461,20 @@ bool splitRelTarget(QString const& rel, QString& sizeDir, QString& fileName)
 
 QByteArray loadInstalled512Bytes(QString const& variant, QString const& installedIconsDir)
 {
+    QString const fileName = QStringLiteral("ravel-%1.png").arg(variant);
     QString path;
     if (!installedIconsDir.isEmpty()) {
-        path = QDir(installedIconsDir).filePath(QStringLiteral("ravel-%1.png").arg(variant));
+        path = QDir(installedIconsDir).filePath(fileName);
     } else {
         path = QStandardPaths::locate(
             QStandardPaths::GenericDataLocation,
-            QStringLiteral("ravel/icons/ravel-%1.png").arg(variant));
+            QStringLiteral("ravel/icons/") + fileName);
+        if (path.isEmpty() && QCoreApplication::instance()) {
+            QString const sibling = QDir::cleanPath(
+                QCoreApplication::applicationDirPath() + QStringLiteral("/../share/ravel/icons/") + fileName);
+            if (QFileInfo::exists(sibling))
+                path = sibling;
+        }
     }
     if (path.isEmpty())
         return {};
@@ -427,6 +487,8 @@ QByteArray loadInstalled512Bytes(QString const& variant, QString const& installe
 bool tryRemoveEmptyCreatedDir(int dataHomeFd, QString const& dataHomePath, QString const& relDir, bool& didRemove)
 {
     didRemove = false;
+    if (!isAllowedManifestDirKey(relDir))
+        return false;
     QStringList const parts = relDir.split(QLatin1Char('/'), Qt::SkipEmptyParts);
     if (parts.isEmpty())
         return true;
@@ -475,8 +537,12 @@ QString AppIconOverrideResult::statusText() const
 {
     if (status == QStringLiteral("applied"))
         return QStringLiteral("Your dock and app launcher will use this icon. Some docks update after a restart.");
-    if (status == QStringLiteral("partial-custom"))
-        return QStringLiteral("Another ravel icon is installed in ~/.local/share/icons; Ravel left it alone");
+    if (status == QStringLiteral("partial-custom")) {
+        QString const dirLabel = iconsDisplayDir.isEmpty()
+            ? QStringLiteral("~/.local/share/icons")
+            : iconsDisplayDir;
+        return QStringLiteral("Another ravel icon is installed in %1; Ravel left it alone").arg(dirLabel);
+    }
     if (status == QStringLiteral("unavailable-flatpak"))
         return QStringLiteral("In the Flatpak version, the dock always shows the default icon.");
     if (status == QStringLiteral("error"))
@@ -565,6 +631,7 @@ AppIconOverrideResult AppIconOverride::reconcile(AppIconOverrideRequest const& r
 
     QString const dataHome = QDir::cleanPath(request.dataHome.isEmpty() ? resolveXdgDataHome() : request.dataHome);
     QString const stateHome = QDir::cleanPath(request.stateHome.isEmpty() ? resolveXdgStateHome() : request.stateHome);
+    result.iconsDisplayDir = formatIconsDisplayPath(dataHome);
 
     if (qEnvironmentVariable("RAVEL_TEST_SANDBOX") == QStringLiteral("1")) {
         if (!isPathUnderTempSandbox(dataHome) || !isPathUnderTempSandbox(stateHome)) {
@@ -727,6 +794,24 @@ AppIconOverrideResult AppIconOverride::reconcile(AppIconOverrideRequest const& r
     bool hadCustomCollision = false;
     QMap<QString, QString> newOwnedFiles;
 
+    auto persistPartialOnError = [&]() {
+        if (didMutate && hicolorFd.valid())
+            ::futimens(hicolorFd.fd, nullptr);
+        QMap<QString, QString> mergedFiles = manifest.files;
+        for (auto it = newOwnedFiles.constBegin(); it != newOwnedFiles.constEnd(); ++it)
+            mergedFiles.insert(it.key(), it.value());
+        if (mergedFiles.isEmpty() && createdDirs.isEmpty())
+            return;
+        OverrideManifest partial;
+        partial.version = 1;
+        partial.variant = desiredVariant;
+        partial.dataHome = dataHome;
+        partial.files = mergedFiles;
+        partial.createdDirs = createdDirs;
+        QString ignoredErr;
+        saveManifest(stateHome, partial, ignoredErr);
+    };
+
     // 4 & 5. Pre-validate & open target subdirs, then write/replace each target file
     if (wantOverride) {
         struct OpenedTarget {
@@ -749,6 +834,7 @@ AppIconOverrideResult AppIconOverride::reconcile(AppIconOverrideRequest const& r
             QString const relApps = relSize + QStringLiteral("/apps");
             if (!openSubdirNoFollow(hicolorFd.fd, sizeDir, relSize, true, createdDirs, sizeFd, dirErr)
                 || !openSubdirNoFollow(sizeFd.fd, QStringLiteral("apps"), relApps, true, createdDirs, appsFd, dirErr)) {
+                persistPartialOnError();
                 result.status = QStringLiteral("error");
                 result.errorReason = dirErr;
                 return result;
@@ -768,6 +854,7 @@ AppIconOverrideResult AppIconOverride::reconcile(AppIconOverrideRequest const& r
             int const statRc = ::fstatat(target.appsFd.fd, fnUtf8.constData(), &st, AT_SYMLINK_NOFOLLOW);
 
             if (statRc != 0 && errno != ENOENT) {
+                persistPartialOnError();
                 result.status = QStringLiteral("error");
                 result.errorReason = errnoString(errno);
                 return result;
@@ -799,6 +886,7 @@ AppIconOverrideResult AppIconOverride::reconcile(AppIconOverrideRequest const& r
 
             QString writeErr;
             if (!writeFileAtomicInDir(target.appsFd.fd, fnUtf8.constData(), target.payload, writeErr)) {
+                persistPartialOnError();
                 result.status = QStringLiteral("error");
                 result.errorReason = writeErr;
                 return result;
@@ -867,19 +955,27 @@ AppIconOverrideResult AppIconOverride::reconcile(AppIconOverrideRequest const& r
         createdDirs = remainingDirs;
     }
 
-    // 8. Persist or delete manifest
+    // 8. Persist or delete manifest (skip write on steady-state partial-custom startup when unchanged)
     OverrideManifest nextManifest;
     nextManifest.version = 1;
     nextManifest.variant = desiredVariant;
     nextManifest.dataHome = dataHome;
     nextManifest.files = newOwnedFiles;
-    nextManifest.createdDirs = createdDirs;
+    nextManifest.createdDirs = newOwnedFiles.isEmpty() ? QStringList {} : createdDirs;
 
-    QString manifestErr;
-    if (!saveManifest(stateHome, nextManifest, manifestErr)) {
-        result.status = QStringLiteral("error");
-        result.errorReason = manifestErr;
-        return result;
+    bool const manifestExistsOnDisk = QFileInfo::exists(manifestFilePath(stateHome));
+    bool const shouldExistOnDisk = !nextManifest.files.isEmpty() || !nextManifest.createdDirs.isEmpty();
+    bool const manifestUnchanged = !didMutate
+        && (manifestExistsOnDisk == shouldExistOnDisk)
+        && (nextManifest == manifest);
+
+    if (!manifestUnchanged) {
+        QString manifestErr;
+        if (!saveManifest(stateHome, nextManifest, manifestErr)) {
+            result.status = QStringLiteral("error");
+            result.errorReason = manifestErr;
+            return result;
+        }
     }
 
     result.didMutate = didMutate;

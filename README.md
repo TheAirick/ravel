@@ -14,7 +14,7 @@ See [docs/VISION.md](docs/VISION.md) for the full architecture and roadmap, and 
 ## Features
 
 - **Sidebar that stays organized** — Spaces, Essentials, Pinned Tabs, Stacked Tabs, folders that
-  open as tile grids, Split View, and Zero-Chrome when you just want the page.
+  open as tile grids, Split View, Reader Mode, and Zero-Chrome when you just want the page.
 - **Site Controls and tab hover pop-outs** — permissions, Boosts and media at a glance.
 - **Import from Browser in one click** — bookmarks, pinned tabs and folders from Firefox, Chrome,
   Chromium, Brave, Vivaldi, Helium and Ardia (read-only; you can undo the import).
@@ -34,14 +34,14 @@ See [docs/VISION.md](docs/VISION.md) for the full architecture and roadmap, and 
 Run directly without installing:
 
 ```sh
-nix run github:TheAirick/ravel
+nix run github:<owner>/ravel
 ```
 
 Or add the flake input and install the package:
 
 ```nix
 # flake.nix
-inputs.ravel.url = "github:TheAirick/ravel";
+inputs.ravel.url = "github:<owner>/ravel";
 
 # configuration.nix
 environment.systemPackages = [ inputs.ravel.packages.${pkgs.system}.ravel ];

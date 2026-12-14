@@ -196,6 +196,8 @@ void testForeignFileSymlinkTargetAndRevert()
 
     auto res = Ravel::AppIconOverride::reconcile(req);
     expect(res.status == QStringLiteral("partial-custom"), QStringLiteral("foreign file + target symlink yields partial-custom"));
+    expect(res.statusText().contains(QDir(dataHome).filePath(QStringLiteral("icons"))),
+        QStringLiteral("S6: partial-custom statusText uses resolved XDG_DATA_HOME path (got '%1')").arg(res.statusText()));
     expect(readAllBytes(foreignPath) == foreignBytes, QStringLiteral("foreign regular file untouched"));
     struct stat symSt {};
     expect(::lstat(QFile::encodeName(symlinkPath).constData(), &symSt) == 0 && S_ISLNK(symSt.st_mode),
@@ -203,6 +205,20 @@ void testForeignFileSymlinkTargetAndRevert()
     expect(readAllBytes(outsidePath) == outsideBytes, QStringLiteral("symlink target file untouched"));
     expect(QFileInfo::exists(QDir(hicolor).filePath(QStringLiteral("64x64/apps/ravel.png"))),
         QStringLiteral("non-conflicting 64x64 written"));
+
+    // S3: steady-state partial-custom second reconcile performs 0 writes (manifest inode & mtime unchanged)
+    QString const manifestPath = QDir(stateHome).filePath(QStringLiteral("ravel/app-icon.json"));
+    struct stat mBefore {};
+    expect(::lstat(QFile::encodeName(manifestPath).constData(), &mBefore) == 0, QStringLiteral("S3: lstat manifest before steady partial-custom"));
+    auto resSteady = Ravel::AppIconOverride::reconcile(req);
+    struct stat mAfter {};
+    expect(::lstat(QFile::encodeName(manifestPath).constData(), &mAfter) == 0, QStringLiteral("S3: lstat manifest after steady partial-custom"));
+    expect(resSteady.status == QStringLiteral("partial-custom")
+            && !resSteady.didMutate
+            && mBefore.st_ino == mAfter.st_ino
+            && mBefore.st_mtim.tv_sec == mAfter.st_mtim.tv_sec
+            && mBefore.st_mtim.tv_nsec == mAfter.st_mtim.tv_nsec,
+        QStringLiteral("S3: steady partial-custom startup performs 0 writes (manifest inode & mtime unchanged)"));
 
     // 9. Revert to carbon -> owned files removed, non-empty dirs kept, manifest gone
     req.variant = QStringLiteral("carbon");
@@ -371,6 +387,143 @@ void testManifestDataHomeMismatchAndEnvGates()
     }
 }
 
+void testHardeningProbesB1S1S2()
+{
+    // Probe P6 (B1): partial write failure (scalable/apps chmod 0555) still tracks written files
+    // in manifest so reverting to Carbon after restoring perms cleans up EVERY written file.
+    {
+        QTemporaryDir tmp;
+        expect(tmp.isValid(), QStringLiteral("P6: temp dir valid"));
+        QString const dataHome = tmp.filePath(QStringLiteral("data"));
+        QString const stateHome = tmp.filePath(QStringLiteral("state"));
+        QString const hicolor = QDir(dataHome).filePath(QStringLiteral("icons/hicolor"));
+        QString const scalableApps = QDir(hicolor).filePath(QStringLiteral("scalable/apps"));
+        QDir().mkpath(scalableApps);
+        ::chmod(QFile::encodeName(scalableApps).constData(), 0555);
+
+        Ravel::AppIconOverrideRequest req;
+        req.variant = QStringLiteral("vapor");
+        req.desktopEnabled = true;
+        req.writesAllowed = true;
+        req.dataHome = dataHome;
+        req.stateHome = stateHome;
+        req.payloads = makePayloads(QColor(QStringLiteral("#3B82F6")));
+
+        auto partialErr = Ravel::AppIconOverride::reconcile(req);
+        ::chmod(QFile::encodeName(scalableApps).constData(), 0755);
+        expect(partialErr.status == QStringLiteral("error"),
+            QStringLiteral("P6: chmod 0555 scalable/apps causes partial write error"));
+        expect(QFileInfo::exists(QDir(hicolor).filePath(QStringLiteral("64x64/apps/ravel.png"))),
+            QStringLiteral("P6: earlier 64x64 icon was written before failure"));
+        expect(QFileInfo::exists(QDir(stateHome).filePath(QStringLiteral("ravel/app-icon.json"))),
+            QStringLiteral("P6: manifest persisted on partial write failure"));
+
+        req.variant = QStringLiteral("carbon");
+        auto rev = Ravel::AppIconOverride::reconcile(req);
+        expect(rev.status == QStringLiteral("default"), QStringLiteral("P6: carbon revert succeeds after restoring perms"));
+        expect(!QFileInfo::exists(QDir(hicolor).filePath(QStringLiteral("64x64/apps/ravel.png")))
+                && !QFileInfo::exists(QDir(hicolor).filePath(QStringLiteral("128x128/apps/ravel.png")))
+                && !QFileInfo::exists(QDir(hicolor).filePath(QStringLiteral("256x256/apps/ravel.png")))
+                && !QFileInfo::exists(QDir(hicolor).filePath(QStringLiteral("scalable/apps/ravel.svg")))
+                && !QFileInfo::exists(QDir(stateHome).filePath(QStringLiteral("ravel/app-icon.json"))),
+            QStringLiteral("P6: carbon revert removed every partially written icon and deleted manifest"));
+    }
+
+    // Probe P7 (S2): forged manifest with path traversal entries cannot delete outside files/dirs.
+    {
+        QTemporaryDir tmp;
+        expect(tmp.isValid(), QStringLiteral("P7: temp dir valid"));
+        QString const dataHome = tmp.filePath(QStringLiteral("data"));
+        QString const stateHome = tmp.filePath(QStringLiteral("state"));
+        QDir().mkpath(QDir(dataHome).filePath(QStringLiteral("icons/hicolor")));
+
+        QByteArray const victimBytes("precious-user-file-outside-hicolor");
+        QString const victimFile = tmp.filePath(QStringLiteral("victim.txt"));
+        writeFileBytes(victimFile, victimBytes);
+        QString const victimDir = tmp.filePath(QStringLiteral("victim-dir"));
+        QDir().mkpath(victimDir);
+
+        QJsonObject filesObj;
+        filesObj.insert(QStringLiteral("../../../victim.txt"), Ravel::AppIconOverride::sha256Hex(victimBytes));
+        filesObj.insert(QStringLiteral("../escape/apps/ravel.png"), Ravel::AppIconOverride::sha256Hex(victimBytes));
+        QJsonArray dirsArr;
+        dirsArr.append(QStringLiteral("../victim-dir"));
+        dirsArr.append(QStringLiteral("icons/hicolor/../../victim-dir"));
+        QJsonObject forged;
+        forged.insert(QStringLiteral("version"), 1);
+        forged.insert(QStringLiteral("variant"), QStringLiteral("vapor"));
+        forged.insert(QStringLiteral("dataHome"), QDir::cleanPath(dataHome));
+        forged.insert(QStringLiteral("files"), filesObj);
+        forged.insert(QStringLiteral("createdDirs"), dirsArr);
+        writeFileBytes(QDir(stateHome).filePath(QStringLiteral("ravel/app-icon.json")),
+            QJsonDocument(forged).toJson(QJsonDocument::Indented));
+
+        Ravel::AppIconOverrideRequest req;
+        req.variant = QStringLiteral("carbon");
+        req.desktopEnabled = true;
+        req.writesAllowed = true;
+        req.dataHome = dataHome;
+        req.stateHome = stateHome;
+        auto res = Ravel::AppIconOverride::reconcile(req);
+        expect(res.status == QStringLiteral("default"), QStringLiteral("P7: forged manifest revert returns default"));
+        expect(readAllBytes(victimFile) == victimBytes, QStringLiteral("P7: traversal file entry rejected and victim untouched"));
+        expect(QFileInfo::exists(victimDir) && QFileInfo(victimDir).isDir(),
+            QStringLiteral("P7: traversal createdDirs entry rejected and victim-dir untouched"));
+    }
+
+    // S1: Linux ENOTDIR/ELOOP on user-owned stow symlinks for icons & hicolor succeeds cleanly;
+    // /nix/store symlink is refused with "Your icon folder is managed elsewhere".
+    {
+        QTemporaryDir tmp;
+        expect(tmp.isValid(), QStringLiteral("S1: temp dir valid"));
+        QString const dataHome = tmp.filePath(QStringLiteral("data"));
+        QString const stateHome = tmp.filePath(QStringLiteral("state"));
+        QString const stowIcons = tmp.filePath(QStringLiteral("stow/icons"));
+        QString const stowHicolor = tmp.filePath(QStringLiteral("stow/hicolor-real"));
+        QDir().mkpath(dataHome);
+        QDir().mkpath(stowIcons);
+        QDir().mkpath(stowHicolor);
+        expect(::symlink(QFile::encodeName(stowIcons).constData(), QFile::encodeName(QDir(dataHome).filePath(QStringLiteral("icons"))).constData()) == 0,
+            QStringLiteral("S1: created user-owned icons symlink"));
+        expect(::symlink(QFile::encodeName(stowHicolor).constData(), QFile::encodeName(QDir(stowIcons).filePath(QStringLiteral("hicolor"))).constData()) == 0,
+            QStringLiteral("S1: created user-owned hicolor symlink"));
+
+        Ravel::AppIconOverrideRequest req;
+        req.variant = QStringLiteral("indigo");
+        req.desktopEnabled = true;
+        req.writesAllowed = true;
+        req.dataHome = dataHome;
+        req.stateHome = stateHome;
+        req.payloads = makePayloads(QColor(QStringLiteral("#6366F1")));
+
+        auto applied = Ravel::AppIconOverride::reconcile(req);
+        expect(applied.status == QStringLiteral("applied"),
+            QStringLiteral("S1: user-owned stow symlinks for icons/hicolor succeed (got '%1': '%2')").arg(applied.status, applied.errorReason));
+        expect(QFileInfo::exists(QDir(stowHicolor).filePath(QStringLiteral("64x64/apps/ravel.png"))),
+            QStringLiteral("S1: icon written inside user-owned symlinked hicolor"));
+
+        req.variant = QStringLiteral("carbon");
+        auto reverted = Ravel::AppIconOverride::reconcile(req);
+        expect(reverted.status == QStringLiteral("default")
+                && !QFileInfo::exists(QDir(stowHicolor).filePath(QStringLiteral("64x64/apps/ravel.png"))),
+            QStringLiteral("S1: carbon revert cleans up through user-owned stow symlinks"));
+
+        // Verify /nix/store symlink refusal if /nix/store exists on this machine
+        if (QFileInfo::exists(QStringLiteral("/nix/store"))) {
+            QString const dataHomeNix = tmp.filePath(QStringLiteral("data-nix"));
+            QDir().mkpath(dataHomeNix);
+            expect(::symlink("/nix/store", QFile::encodeName(QDir(dataHomeNix).filePath(QStringLiteral("icons"))).constData()) == 0,
+                QStringLiteral("S1: created /nix/store symlink"));
+            req.variant = QStringLiteral("vapor");
+            req.dataHome = dataHomeNix;
+            auto blocked = Ravel::AppIconOverride::reconcile(req);
+            expect(blocked.status == QStringLiteral("error")
+                    && blocked.errorReason == QStringLiteral("Your icon folder is managed elsewhere"),
+                QStringLiteral("S1: /nix/store icons symlink refused cleanly"));
+        }
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -382,6 +535,7 @@ int main(int argc, char** argv)
     testForeignFileSymlinkTargetAndRevert();
     testSymlinkAppsDirAndReadOnlyHicolor();
     testManifestDataHomeMismatchAndEnvGates();
+    testHardeningProbesB1S1S2();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " app icon test(s) failed\n";

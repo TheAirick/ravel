@@ -1378,22 +1378,24 @@ int main(int argc, char* argv[])
         ? realUserRavelStateBefore.lastModified().toMSecsSinceEpoch()
         : -1;
 
-    // Snapshot real user icon & manifest paths before any sandbox override (RAV-13 §3.1).
-    QString const realUserHicolorDir = QDir::homePath() + QStringLiteral("/.local/share/icons/hicolor");
+    // Snapshot real user icon & manifest paths before any sandbox override (RAV-13 §3.1, S6).
+    QString const realUserDataHome = Ravel::AppIconOverride::resolveXdgDataHome();
+    QString const realUserStateHome = Ravel::AppIconOverride::resolveXdgStateHome();
+    QString const realUserHicolorDir = QDir(realUserDataHome).filePath(QStringLiteral("icons/hicolor"));
     QFileInfo const realUserHicolorBefore(realUserHicolorDir);
     bool const realUserHicolorExistedBefore = realUserHicolorBefore.exists();
     qint64 const realUserHicolorMtimeBefore = realUserHicolorExistedBefore
         ? realUserHicolorBefore.lastModified().toMSecsSinceEpoch()
         : -1;
 
-    QString const realUserScalableIcon = QDir::homePath() + QStringLiteral("/.local/share/icons/hicolor/scalable/apps/ravel.svg");
+    QString const realUserScalableIcon = QDir(realUserDataHome).filePath(QStringLiteral("icons/hicolor/scalable/apps/ravel.svg"));
     QFileInfo const realUserScalableBefore(realUserScalableIcon);
     bool const realUserScalableExistedBefore = realUserScalableBefore.exists();
     qint64 const realUserScalableMtimeBefore = realUserScalableExistedBefore
         ? realUserScalableBefore.lastModified().toMSecsSinceEpoch()
         : -1;
 
-    QString const realUserAppIconManifest = QDir::homePath() + QStringLiteral("/.local/state/ravel/app-icon.json");
+    QString const realUserAppIconManifest = QDir(realUserStateHome).filePath(QStringLiteral("ravel/app-icon.json"));
     QFileInfo const realUserAppIconManifestBefore(realUserAppIconManifest);
     bool const realUserAppIconManifestExistedBefore = realUserAppIconManifestBefore.exists();
     qint64 const realUserAppIconManifestMtimeBefore = realUserAppIconManifestExistedBefore

@@ -25,6 +25,7 @@ struct AppIconOverrideRequest {
 struct AppIconOverrideResult {
     QString status { QStringLiteral("default") };
     QString errorReason;
+    QString iconsDisplayDir;
     bool didMutate { false };
 
     QString statusText() const;

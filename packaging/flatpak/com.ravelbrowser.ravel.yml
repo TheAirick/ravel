@@ -40,6 +40,8 @@ finish-args:
   - --filesystem=xdg-config/BraveSoftware:ro
   - --filesystem=xdg-config/vivaldi:ro
   - --filesystem=xdg-config/net.imput.helium:ro
+  - --filesystem=xdg-config/ardia:ro
+  - --filesystem=xdg-data/ardia-gpui:ro
 cleanup:
   - /include
   - /lib/cmake

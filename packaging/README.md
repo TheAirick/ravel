@@ -8,7 +8,7 @@ manifest, and AppStream metadata.
 
 | Method | Command | Builds Ladybird? | Status |
 |---|---|---|---|
-| NixOS flake | `nix run github:TheAirick/ravel` / `environment.systemPackages = [ ravel.packages.${system}.ravel ];` | yes, or from a binary cache | supported |
+| NixOS flake | `nix run github:<owner>/ravel` / `environment.systemPackages = [ ravel.packages.${system}.ravel ];` | yes, or from a binary cache | supported |
 | Home-Manager | `imports = [ ravel.homeModules.default ]; programs.ravel.enable = true;` | same | supported |
 | Arch / Omarchy | `packaging/omarchy/install.sh` or `cd packaging/aur && makepkg -si` | yes (needs network for upstream vcpkg) | preview |
 | Flatpak | `flatpak-builder --user --install --force-clean build-flatpak packaging/flatpak/com.ravelbrowser.ravel.yml` | yes (offline, pinned) | preview, not on Flathub |
@@ -25,7 +25,7 @@ Ravel exports its Home-Manager module under both `homeModules.{default,ravel}` (
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
     home-manager.url = "github:nix-community/home-manager";
-    ravel.url = "github:TheAirick/ravel";
+    ravel.url = "github:<owner>/ravel";
   };
 
   outputs = { nixpkgs, home-manager, ravel, ... }: {
@@ -84,7 +84,7 @@ Ravel exports its Home-Manager module under both `homeModules.{default,ravel}` (
 
 - `packaging/aur/PKGBUILD` builds Ravel alongside its pinned upstream Ladybird engine (installed privately under `/usr/lib/ravel/ladybird` so it does not conflict with a system `ladybird` package).
 - **Network access during `build()`:** Upstream Ladybird's Linux build flow (`Meta/ladybird.py` + `vcpkg`) downloads pinned third-party sources during `build()`. This is expected for AUR builds and not intended for Arch official repositories.
-- **Source pinning:** `sha256sums=('SKIP' 'SKIP')` is used because both sources are pinned via Git tag (`v${pkgver}`) and commit (`_ladybird_rev`), and `prepare()` fails if `_ladybird_rev` differs from `pins/ladybird.json`.
+- **Source pinning:** `sha256sums=('SKIP' 'SKIP')` is used because both sources are pinned via Git ref (in-tree builds default to `#branch=main`; remote release builds with `RAVEL_GIT_URL` default to `#tag=v${pkgver}`) and commit (`_ladybird_rev`), and `prepare()` fails if `_ladybird_rev` differs from `pins/ladybird.json`.
 - **Before publishing to AUR:** Set `_ravel_git`'s default to the public repository URL, validate on an Arch system with `namcap PKGBUILD`, and generate `.SRCINFO` via `makepkg --printsrcinfo > .SRCINFO`.
 - **Omarchy helper:** `packaging/omarchy/install.sh` is an optional convenience wrapper around `makepkg --syncdeps --install --needed` (and `xdg-settings` when `--default-browser` is passed). Ravel itself never depends on Omarchy and the script never edits Hyprland or Omarchy config files.
 

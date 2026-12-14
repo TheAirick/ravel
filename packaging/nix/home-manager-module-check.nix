@@ -8,8 +8,8 @@ let
       assertions = lib.mkOption { type = lib.types.listOf lib.types.unspecified; default = [ ]; };
       home.packages = lib.mkOption { type = lib.types.listOf lib.types.package; default = [ ]; };
       xdg.configFile = lib.mkOption { type = lib.types.attrsOf lib.types.attrs; default = { }; };
-      xdg.mimeApps = lib.mkOption { type = lib.types.attrs; default = [ ]; };
-      systemd.user.services = lib.mkOption { type = lib.types.attrsOf lib.types.attrs; default = [ ]; };
+      xdg.mimeApps = lib.mkOption { type = lib.types.attrs; default = { }; };
+      systemd.user.services = lib.mkOption { type = lib.types.attrsOf lib.types.attrs; default = { }; };
     };
   };
   eval =

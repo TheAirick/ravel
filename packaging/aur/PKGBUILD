@@ -6,14 +6,20 @@
 # under /usr/lib/ravel/ladybird and does not conflict with an Arch `ladybird` package.
 #
 # In-tree test build:  cd packaging/aur && makepkg -si
-# Published AUR build: set _ravel_git's default to the public repository URL (one line).
+# Published AUR build: set _ravel_git to the public repository URL and default _ravel_git_ref to tag=v${pkgver}.
 
 pkgname=ravel
 pkgver=0.1.0
 pkgrel=1
 # Must equal "rev" in pins/ladybird.json for this Ravel release.
 _ladybird_rev=518646bc0c1478e015cda0a8218e570f20b9a789
-_ravel_git="${RAVEL_GIT_URL:-file://$(realpath ../..)}"
+if [ -n "${RAVEL_GIT_URL:-}" ]; then
+  _ravel_git="$RAVEL_GIT_URL"
+  _ravel_git_ref="${RAVEL_GIT_REF:-tag=v${pkgver}}"
+else
+  _ravel_git="file://$(realpath ../..)"
+  _ravel_git_ref="${RAVEL_GIT_REF:-branch=main}"
+fi
 _engine_prefix=/usr/lib/ravel/ladybird
 pkgdesc="Standalone Linux web browser on the upstream Ladybird engine (Composed for Linux)"
 arch=('x86_64' 'aarch64')
@@ -65,7 +71,7 @@ optdepends=(
 )
 options=('!lto' '!debug')
 source=(
-  "ravel::git+${_ravel_git}#tag=v${pkgver}"
+  "ravel::git+${_ravel_git}#${_ravel_git_ref}"
   "ladybird::git+https://github.com/LadybirdBrowser/ladybird.git#commit=${_ladybird_rev}"
 )
 sha256sums=('SKIP' 'SKIP')
