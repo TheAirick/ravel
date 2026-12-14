@@ -432,7 +432,7 @@ QString RavelConfig::normalizeFallbackDomainPattern(QString const& raw, bool* ok
 QString RavelConfig::normalizeFallbackDomain(QString const& raw) const
 {
     bool ok = false;
-    QString const normalized = normalizeFallbackDomainPattern(raw, &ok);
+    QString const normalized = extractFallbackDomainFromUserInput(raw, &ok);
     return ok ? normalized : QString();
 }
 
@@ -603,6 +603,134 @@ bool is_bare_common_public_suffix(QString const& host)
         URL::PublicSuffixData::IncludeStarRule::Yes);
 }
 
+bool extract_host_from_user_url_input(QString const& raw, QString& outHost)
+{
+    outHost.clear();
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty() || trimmed.size() > 2048)
+        return false;
+
+    for (QChar const ch : trimmed) {
+        ushort const u = ch.unicode();
+        if (u <= 0x20 || u == 0x7f || ch.isSpace())
+            return false;
+    }
+
+    if (trimmed.startsWith(QLatin1Char('/')))
+        return false;
+
+    QString candidateUrl;
+    qsizetype const schemeSep = trimmed.indexOf(QStringLiteral("://"));
+    if (schemeSep >= 0) {
+        QString const scheme = trimmed.left(schemeSep).toLower();
+        if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+            return false;
+        if (schemeSep + 3 >= trimmed.size() || trimmed.at(schemeSep + 3) == QLatin1Char('/'))
+            return false;
+        candidateUrl = trimmed;
+    } else {
+        qsizetype authEnd = trimmed.size();
+        for (qsizetype i = 0; i < trimmed.size(); ++i) {
+            QChar const c = trimmed.at(i);
+            if (c == QLatin1Char('/') || c == QLatin1Char('?') || c == QLatin1Char('#')) {
+                authEnd = i;
+                break;
+            }
+        }
+        QString const authority = trimmed.left(authEnd);
+        if (authority.isEmpty())
+            return false;
+
+        qsizetype const colonIdx = authority.indexOf(QLatin1Char(':'));
+        if (colonIdx >= 0) {
+            QString const hostPart = authority.left(colonIdx).toLower();
+            QString const portPart = authority.mid(colonIdx + 1);
+            if (hostPart.isEmpty() || portPart.isEmpty())
+                return false;
+            if (hostPart != QStringLiteral("localhost") && !hostPart.contains(QLatin1Char('.')))
+                return false;
+            for (QChar const ch : portPart) {
+                if (ch.unicode() < '0' || ch.unicode() > '9')
+                    return false;
+            }
+            bool portOk = false;
+            int const port = portPart.toInt(&portOk);
+            if (!portOk || port <= 0 || port > 65535)
+                return false;
+        }
+        candidateUrl = QStringLiteral("https://") + trimmed;
+    }
+
+    qsizetype const afterScheme = candidateUrl.indexOf(QStringLiteral("://")) + 3;
+    qsizetype rawAuthEnd = candidateUrl.size();
+    for (qsizetype i = afterScheme; i < candidateUrl.size(); ++i) {
+        QChar const c = candidateUrl.at(i);
+        if (c == QLatin1Char('/') || c == QLatin1Char('?') || c == QLatin1Char('#')) {
+            rawAuthEnd = i;
+            break;
+        }
+    }
+    QString const rawAuthority = candidateUrl.mid(afterScheme, rawAuthEnd - afterScheme);
+    if (rawAuthority.isEmpty()
+        || rawAuthority.contains(QLatin1Char('@'))
+        || rawAuthority.contains(QLatin1Char('\\'))) {
+        return false;
+    }
+
+    QUrl const url(candidateUrl, QUrl::StrictMode);
+    if (!url.isValid() || url.isRelative())
+        return false;
+    if (!url.userInfo().isEmpty() || !url.userName().isEmpty() || !url.password().isEmpty())
+        return false;
+
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return false;
+
+    QString host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    if (host.isEmpty() || host.endsWith(QStringLiteral("..")))
+        return false;
+    if (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+    if (host.isEmpty())
+        return false;
+
+    outHost = host;
+    return true;
+}
+
+}
+
+QString RavelConfig::extractFallbackDomainFromUserInput(QString const& raw, bool* ok)
+{
+    auto fail = [&]() -> QString {
+        if (ok)
+            *ok = false;
+        return {};
+    };
+    QString const trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return fail();
+
+    if (trimmed.startsWith(QStringLiteral("*.")))
+        return normalizeFallbackDomainPattern(trimmed, ok);
+
+    QString host;
+    if (!extract_host_from_user_url_input(trimmed, host))
+        return fail();
+
+    if (host.startsWith(QStringLiteral("www."))) {
+        QString const stripped = host.mid(4);
+        if (!stripped.contains(QLatin1Char('.')) || is_bare_common_public_suffix(stripped))
+            return fail();
+        host = stripped;
+    } else if (host != QStringLiteral("localhost")
+        && host != QStringLiteral("127.0.0.1")
+        && is_bare_common_public_suffix(host)) {
+        return fail();
+    }
+
+    return normalizeFallbackDomainPattern(host, ok);
 }
 
 QString RavelConfig::normalizeAutomationDomainPattern(QString const& raw, bool* ok)
@@ -669,10 +797,32 @@ QString RavelConfig::normalizeAutomationDomainPattern(QString const& raw, bool* 
     return lowered;
 }
 
+QString RavelConfig::extractAutomationDomainFromUserInput(QString const& raw, bool* ok)
+{
+    auto fail = [&]() -> QString {
+        if (ok)
+            *ok = false;
+        return {};
+    };
+
+    QString host;
+    if (!extract_host_from_user_url_input(raw, host))
+        return fail();
+
+    if (host.startsWith(QStringLiteral("www."))) {
+        QString const stripped = host.mid(4);
+        if (!stripped.contains(QLatin1Char('.')))
+            return fail();
+        host = stripped;
+    }
+
+    return normalizeAutomationDomainPattern(host, ok);
+}
+
 QString RavelConfig::normalizeAutomationDomain(QString const& raw) const
 {
     bool ok = false;
-    QString const normalized = normalizeAutomationDomainPattern(raw, &ok);
+    QString const normalized = extractAutomationDomainFromUserInput(raw, &ok);
     return ok ? normalized : QString();
 }
 
@@ -2571,7 +2721,9 @@ void RavelConfig::setFallbackAutoRedirect(bool enabled)
 bool RavelConfig::setFallbackDomainEnabled(QString const& domain, bool enabled)
 {
     bool ok = false;
-    QString const normalized = normalizeFallbackDomainPattern(domain, &ok);
+    QString const normalized = enabled
+        ? extractFallbackDomainFromUserInput(domain, &ok)
+        : normalizeFallbackDomainPattern(domain, &ok);
     if (!ok)
         return false;
 
@@ -2754,7 +2906,7 @@ bool RavelConfig::addSpaceAutomationDomain(QString const& spaceKey, QString cons
         return false;
 
     bool domOk = false;
-    QString const cleanDom = normalizeAutomationDomainPattern(domain, &domOk);
+    QString const cleanDom = extractAutomationDomainFromUserInput(domain, &domOk);
     if (!domOk)
         return false;
 

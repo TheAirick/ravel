@@ -89,12 +89,24 @@ void testConfigParsingSavingAndParity()
         QStringLiteral("reject bare TLD"));
     expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("co.uk")),
         QStringLiteral("reject bare public suffix"));
-    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("https://netflix.com")),
-        QStringLiteral("reject scheme in domain"));
-    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("netflix.com:443")),
-        QStringLiteral("reject port in domain"));
+    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("https://www.netflix.com/settings/viewed")),
+        QStringLiteral("duplicate domain after URL auto-trim ignored"));
+    expect(cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("https://music.youtube.com/watch?v=abc")),
+        QStringLiteral("addSpaceAutomationDomain extracts subdomain from full URL"));
+    expect(cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("www.amazon.com/gp/css/order-history")),
+        QStringLiteral("addSpaceAutomationDomain extracts domain from host+path and strips www."));
+    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("https://user:pass@netflix.com/foo")),
+        QStringLiteral("reject userinfo in URL"));
     expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("user@netflix.com")),
         QStringLiteral("reject userinfo in domain"));
+    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("javascript:alert(1)")),
+        QStringLiteral("reject javascript: scheme"));
+    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("file:///etc/passwd")),
+        QStringLiteral("reject file:// scheme"));
+    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("https://github.io/user/repo")),
+        QStringLiteral("reject bare hosting suffix URL"));
+    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("https://www.co.uk/page")),
+        QStringLiteral("reject www.<public-suffix> URL"));
     expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("")),
         QStringLiteral("reject empty domain"));
 
@@ -110,8 +122,8 @@ void testConfigParsingSavingAndParity()
     expect(reloaded.spaceAutomationEffectiveAuthAllowed(QStringLiteral("automation")),
         QStringLiteral("effective auth allowed when global+space enabled"));
     expect(reloaded.spaceAutomationAllowedDomains(QStringLiteral("automation"))
-            == QStringList { QStringLiteral("netflix.com"), QStringLiteral("youtube.com"), QStringLiteral("localhost"), QStringLiteral("127.0.0.1") },
-        QStringLiteral("reloaded allowed_domains exact"));
+            == QStringList { QStringLiteral("netflix.com"), QStringLiteral("youtube.com"), QStringLiteral("localhost"), QStringLiteral("127.0.0.1"), QStringLiteral("music.youtube.com"), QStringLiteral("amazon.com") },
+        QStringLiteral("reloaded allowed_domains exact (clean hosts persisted, never raw URLs)"));
 
     // Strict ID lookup (S6): renaming another Space ("space-99") to "Automation" must NOT inherit "automation" policy!
     expect(reloaded.spaceAutomationTrust(QStringLiteral("space-99"), QStringLiteral("Automation")) == QStringLiteral("off"),
@@ -135,6 +147,97 @@ void testConfigParsingSavingAndParity()
         QStringLiteral("reject wildcard domain in TOML"));
     expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nallowed_domains = [\"com\"]\n")),
         QStringLiteral("reject bare TLD in TOML"));
+    expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nallowed_domains = [\"https://netflix.com\"]\n")),
+        QStringLiteral("reject raw URL scheme in TOML config on disk"));
+    expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nallowed_domains = [\"netflix.com:443\"]\n")),
+        QStringLiteral("reject port in TOML config on disk"));
+
+    // Strict pattern helper still rejects schemes/ports directly (used for TOML & policy).
+    {
+        bool ok = true;
+        (void)RavelConfig::normalizeAutomationDomainPattern(QStringLiteral("https://netflix.com"), &ok);
+        expect(!ok, QStringLiteral("normalizeAutomationDomainPattern rejects scheme"));
+        ok = true;
+        (void)RavelConfig::normalizeAutomationDomainPattern(QStringLiteral("netflix.com:443"), &ok);
+        expect(!ok, QStringLiteral("normalizeAutomationDomainPattern rejects port"));
+    }
+
+    // RAV-37 user input URL auto-trim helper (automation & fallback modes).
+    {
+        struct Case {
+            QString input;
+            QString expected;
+        };
+        for (Case const& c : std::vector<Case> {
+                 { QStringLiteral("https://www.netflix.com/settings/viewed"), QStringLiteral("netflix.com") },
+                 { QStringLiteral("https://www.youtube.com/feed/history?foo=bar#baz"), QStringLiteral("youtube.com") },
+                 { QStringLiteral("https://www.youtube.com/@mkbhd/videos"), QStringLiteral("youtube.com") },
+                 { QStringLiteral("https://music.youtube.com/watch?v=abc"), QStringLiteral("music.youtube.com") },
+                 { QStringLiteral("www.amazon.com/gp/css/order-history"), QStringLiteral("amazon.com") },
+                 { QStringLiteral("http://localhost:3000/test"), QStringLiteral("localhost") },
+                 { QStringLiteral("http://127.0.0.1:8080/status"), QStringLiteral("127.0.0.1") },
+                 { QStringLiteral("https://www.example.co.uk/page"), QStringLiteral("example.co.uk") },
+                 { QStringLiteral("  HTTPS://WWW.Netflix.COM/browse  "), QStringLiteral("netflix.com") },
+             }) {
+            bool ok = false;
+            QString const got = RavelConfig::extractAutomationDomainFromUserInput(c.input, &ok);
+            expect(ok && got == c.expected,
+                QStringLiteral("extractAutomationDomainFromUserInput('%1') == '%2' (got '%3', ok=%4)")
+                    .arg(c.input, c.expected, got)
+                    .arg(ok ? "true" : "false"));
+        }
+
+        for (QString const& bad : QStringList {
+                 QStringLiteral("https://user:pass@netflix.com/foo"),
+                 QStringLiteral("https://@netflix.com/foo"),
+                 QStringLiteral("user@netflix.com"),
+                 QStringLiteral("javascript:alert(1)"),
+                 QStringLiteral("file:///etc/passwd"),
+                 QStringLiteral("data:text/html,<h1>hi</h1>"),
+                 QStringLiteral("ravel://settings"),
+                 QStringLiteral("ftp://netflix.com/file"),
+                 QStringLiteral("https://github.io/user/repo"),
+                 QStringLiteral("https://www.github.io/user/repo"),
+                 QStringLiteral("https://herokuapp.com/app"),
+                 QStringLiteral("https://blogspot.com/post"),
+                 QStringLiteral("https://www.co.uk/page"),
+                 QStringLiteral("www.co.uk"),
+                 QStringLiteral("www.com"),
+                 QStringLiteral("www.localhost"),
+                 QStringLiteral("https://netflix.com/has space"),
+                 QStringLiteral("https://netflix.com/\ninjected"),
+                 QStringLiteral("https://192.168.1.1/admin"),
+                 QStringLiteral("https://netflix.com:99999/foo"),
+                 QStringLiteral("*.netflix.com"),
+                 QStringLiteral("//netflix.com/path"),
+             }) {
+            bool ok = true;
+            QString const got = RavelConfig::extractAutomationDomainFromUserInput(bad, &ok);
+            expect(!ok && got.isEmpty(),
+                QStringLiteral("extractAutomationDomainFromUserInput rejects '%1' (got '%2')")
+                    .arg(bad, got));
+        }
+
+        // Fallback domain extraction also auto-trims URLs while preserving wildcards.
+        bool fbOk = false;
+        expect(RavelConfig::extractFallbackDomainFromUserInput(QStringLiteral("https://www.netflix.com/settings/viewed"), &fbOk)
+                    == QStringLiteral("netflix.com")
+                && fbOk,
+            QStringLiteral("extractFallbackDomainFromUserInput trims full URL to netflix.com"));
+        expect(RavelConfig::extractFallbackDomainFromUserInput(QStringLiteral("*.spotify.com"), &fbOk)
+                    == QStringLiteral("*.spotify.com")
+                && fbOk,
+            QStringLiteral("extractFallbackDomainFromUserInput preserves *.spotify.com wildcard"));
+        expect(RavelConfig::extractFallbackDomainFromUserInput(QStringLiteral("https://user:pass@netflix.com/foo"), &fbOk).isEmpty()
+                && !fbOk,
+            QStringLiteral("extractFallbackDomainFromUserInput rejects userinfo URL"));
+        expect(RavelConfig::extractFallbackDomainFromUserInput(QStringLiteral("javascript:alert(1)"), &fbOk).isEmpty()
+                && !fbOk,
+            QStringLiteral("extractFallbackDomainFromUserInput rejects javascript: URL"));
+        expect(RavelConfig::extractFallbackDomainFromUserInput(QStringLiteral("https://www.co.uk/page"), &fbOk).isEmpty()
+                && !fbOk,
+            QStringLiteral("extractFallbackDomainFromUserInput rejects www.co.uk URL"));
+    }
 
     // Reset automation category clears global & per-Space settings.
     cfg.resetCategory(QStringLiteral("automation"));

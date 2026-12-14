@@ -6349,6 +6349,83 @@ void test_hover_overlay_and_qml_policy()
                                 && domChips->isEnabled(),
                             "RAV-37 AOT: clicking 'Read-only' immediately updates spaceCard.currentTrust and enables SettingsToggle & SettingsDomainChips without recreating page");
 
+                        // RAV-37 URL auto-trim: paste full URL into live SettingsDomainChips and press Enter -> emits domainAdded("netflix.com") with zero error!
+                        {
+                            auto* domInput = findVisual(domChips, QStringLiteral("fallbackDomainInput"));
+                            QQmlComponent spyComp(&engine);
+                            spyComp.setData(QByteArrayLiteral(
+                                "import QtQuick\n"
+                                "QtObject {\n"
+                                "  property var targetObj: null\n"
+                                "  property var captured: []\n"
+                                "  property Connections conn: Connections {\n"
+                                "    target: targetObj\n"
+                                "    function onDomainAdded(dom) { captured = captured.concat([dom]) }\n"
+                                "  }\n"
+                                "}\n"),
+                                QUrl(QStringLiteral("qrc:/qt/qml/Ravel/Shell/TestDomainSpy.qml")));
+                            std::unique_ptr<QObject> domSpy(spyComp.create());
+                            if (domSpy)
+                                domSpy->setProperty("targetObj", QVariant::fromValue(static_cast<QObject*>(domChips)));
+
+                            check(domInput != nullptr && domSpy != nullptr,
+                                "RAV-37 URL trim: SettingsDomainChips exposes fallbackDomainInput and domainAdded signal");
+                            if (domInput && domSpy) {
+                                domInput->forceActiveFocus();
+                                domInput->setProperty("text", QStringLiteral("https://www.netflix.com/settings/viewed"));
+                                QCoreApplication::processEvents();
+                                QKeyEvent enterPress(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+                                QKeyEvent enterRelease(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+                                QCoreApplication::sendEvent(autoWin, &enterPress);
+                                QCoreApplication::sendEvent(autoWin, &enterRelease);
+                                QCoreApplication::processEvents();
+
+                                QVariantList const captured1 = domSpy->property("captured").toList();
+                                bool const emittedNetflix = captured1.size() == 1
+                                    && captured1.first().toString() == QStringLiteral("netflix.com");
+                                check(emittedNetflix
+                                        && domChips->property("errorMessage").toString().isEmpty()
+                                        && domInput->property("text").toString().isEmpty()
+                                        && cfg->spaceAutomationAllowedDomains(QStringLiteral("default")).contains(QStringLiteral("netflix.com")),
+                                    "RAV-37 URL trim: pasting https://www.netflix.com/settings/viewed + Enter emits domainAdded('netflix.com') with zero error");
+
+                                // Invalid userinfo URL must still show error and NOT emit domainAdded
+                                domInput->forceActiveFocus();
+                                domInput->setProperty("text", QStringLiteral("https://user:pass@netflix.com/foo"));
+                                QCoreApplication::processEvents();
+                                QCoreApplication::sendEvent(autoWin, &enterPress);
+                                QCoreApplication::sendEvent(autoWin, &enterRelease);
+                                QCoreApplication::processEvents();
+                                check(domSpy->property("captured").toList().size() == 1
+                                        && !domChips->property("errorMessage").toString().isEmpty(),
+                                    "RAV-37 URL trim: pasting https://user:pass@netflix.com/foo shows inline error and does not add domain");
+
+                                // Non-strict Fallback mode also trims full URLs cleanly
+                                QQmlComponent fbChipsComp(&engine, QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/components/SettingsDomainChips.qml")));
+                                std::unique_ptr<QObject> fbChipsObj(fbChipsComp.create());
+                                auto* fbChips = qobject_cast<QQuickItem*>(fbChipsObj.get());
+                                check(fbChips != nullptr, "RAV-37 URL trim: standalone SettingsDomainChips creates cleanly");
+                                if (fbChips) {
+                                    fbChips->setParentItem(autoRoot);
+                                    fbChips->setWidth(320);
+                                    std::unique_ptr<QObject> fbSpy(spyComp.create());
+                                    if (fbSpy)
+                                        fbSpy->setProperty("targetObj", QVariant::fromValue(static_cast<QObject*>(fbChips)));
+                                    auto* fbInput = findVisual(fbChips, QStringLiteral("fallbackDomainInput"));
+                                    if (fbInput) {
+                                        fbInput->setProperty("text", QStringLiteral("https://www.amazon.com/gp/css/order-history"));
+                                        QMetaObject::invokeMethod(fbChips, "tryAddDomain");
+                                        QCoreApplication::processEvents();
+                                    }
+                                    QVariantList const fbCaptured = fbSpy ? fbSpy->property("captured").toList() : QVariantList {};
+                                    check(fbCaptured.size() == 1
+                                            && fbCaptured.first().toString() == QStringLiteral("amazon.com")
+                                            && fbChips->property("errorMessage").toString().isEmpty(),
+                                        "RAV-37 URL trim: Fallback SettingsDomainChips trims full URL to 'amazon.com' with zero error");
+                                }
+                            }
+                        }
+
                         // Click "Create Automation Space" -> new Automation Space card immediately renders Read-only + allow_auth=true + empty icon!
                         QPointF const createPt = createBtn->mapToScene(QPointF(createBtn->width() * 0.5, createBtn->height() * 0.5));
                         QMouseEvent cPress(QEvent::MouseButtonPress, createPt, createPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);

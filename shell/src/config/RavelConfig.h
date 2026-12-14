@@ -147,9 +147,11 @@ public:
     static QString defaultConfigPath();
     static QString defaultThemePath();
     static QString normalizeFallbackDomainPattern(QString const& raw, bool* ok = nullptr);
+    static QString extractFallbackDomainFromUserInput(QString const& raw, bool* ok = nullptr);
     static QString normalizeSpaceAutomationKey(QString const& raw, bool* ok = nullptr);
     static QString slugifySpaceName(QString const& raw);
     static QString normalizeAutomationDomainPattern(QString const& raw, bool* ok = nullptr);
+    static QString extractAutomationDomainFromUserInput(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
     static bool isValidSearchEngine(QString const& engine);
     static bool isValidSearchCustomUrl(QString const& url, QString* outError = nullptr);
