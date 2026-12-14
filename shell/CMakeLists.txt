@@ -2155,4 +2155,61 @@ target_link_libraries(ravel-app-icon-tests PRIVATE
 )
 
 add_test(NAME ravel-app-icon-tests COMMAND ravel-app-icon-tests)
+
+add_executable(ravel-update-watcher-tests
+    tests/test_update_watcher.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/config/UpdateWatcher.h
+    src/config/UpdateWatcher.cpp
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+)
+
+set_target_properties(ravel-update-watcher-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-update-watcher-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+)
+
+target_compile_options(ravel-update-watcher-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-update-watcher-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+    Qt6::Quick
+    Ravel::Ladybird
+    ${RAVEL_WAYLAND_LINK_LIBS}
+)
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-update-watcher-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-update-watcher-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-update-watcher-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-update-watcher-tests COMMAND ravel-update-watcher-tests)
 endif()

@@ -1063,6 +1063,10 @@ int main(int argc, char* argv[])
     }
 
     QApplication app(argc, argv);
+    QString const rawLaunchArg0 = (argc > 0 && argv[0]) ? QFile::decodeName(argv[0]) : QString();
+    QString const initialLaunchArg0 = (!rawLaunchArg0.isEmpty() && rawLaunchArg0.contains(QLatin1Char('/')))
+        ? QDir::cleanPath(QFileInfo(rawLaunchArg0).absoluteFilePath())
+        : rawLaunchArg0;
     QGuiApplication::setApplicationName(QStringLiteral("Ravel"));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("Ravel"));
     QGuiApplication::setOrganizationName(QStringLiteral("Ravel"));
@@ -1975,7 +1979,7 @@ int main(int argc, char* argv[])
                 if (safeAutomationServer)
                     safeAutomationServer->stop();
             });
-            updateWatcher->startWatching();
+            updateWatcher->startWatching(QString(), 600, initialLaunchArg0);
         }
 
         Ravel::GlassBridge glassBridge;

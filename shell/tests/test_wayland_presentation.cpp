@@ -5980,11 +5980,60 @@ void test_hover_overlay_and_qml_policy()
                         check(!uw->isWatching() && !uw->updateAvailable() && updateCard && !updateCard->isVisible(),
                             "RAV-36 UpdateWatcher: resetForTesting restores clean disabled state");
 
-                        // RAV-13a: Immutable /nix/store paths must be ignored cleanly without watching or false prompts.
+                        // RAV-13a: Immutable /nix/store paths with no matching profile symlink stay safely idle without false prompts.
                         uw->startWatching(QStringLiteral("/nix/store/00000000000000000000000000000000-ravel-shell-0.1.0/bin/.ravel-shell-wrapped"), /*debounceMs=*/30);
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         check(!uw->isWatching() && !uw->updateAvailable() && uw->watchedPath().isEmpty(),
-                            "RAV-13a UpdateWatcher: skips immutable /nix/store binary cleanly without false update prompts");
+                            "RAV-13a UpdateWatcher: skips unmatched immutable /nix/store binary cleanly without false update prompts");
+
+                        // RAV-36: Nix-style atomic parent-dir symlink flip reveals SidebarTray updateReadyCard and restarts via launch symlink
+                        {
+                            QTemporaryDir nixRoot;
+                            QString const hashAWrapper = nixRoot.filePath(QStringLiteral("store/hash-a/bin/ravel-shell"));
+                            QString const hashAWrapped = nixRoot.filePath(QStringLiteral("store/hash-a/bin/.ravel-shell-wrapped"));
+                            QString const hashBWrapper = nixRoot.filePath(QStringLiteral("store/hash-b/bin/ravel-shell"));
+                            QString const hashBWrapped = nixRoot.filePath(QStringLiteral("store/hash-b/bin/.ravel-shell-wrapped"));
+                            QDir().mkpath(QFileInfo(hashAWrapper).absolutePath());
+                            QDir().mkpath(QFileInfo(hashBWrapper).absolutePath());
+                            writeFakeBinary(hashAWrapper, elfV1, true);
+                            writeFakeBinary(hashAWrapped, elfV1, true);
+                            writeFakeBinary(hashBWrapper, elfV2, true);
+                            writeFakeBinary(hashBWrapped, elfV2, true);
+
+                            QString const gen1 = nixRoot.filePath(QStringLiteral("profiles/gen-1"));
+                            QString const gen2 = nixRoot.filePath(QStringLiteral("profiles/gen-2"));
+                            QDir().mkpath(gen1 + QStringLiteral("/sw/bin"));
+                            QDir().mkpath(gen2 + QStringLiteral("/sw/bin"));
+                            bool const symlinksOk = ::symlink(QFile::encodeName(hashAWrapper).constData(),
+                                                        QFile::encodeName(gen1 + QStringLiteral("/sw/bin/ravel-shell")).constData()) == 0
+                                && ::symlink(QFile::encodeName(hashBWrapper).constData(),
+                                       QFile::encodeName(gen2 + QStringLiteral("/sw/bin/ravel-shell")).constData()) == 0;
+
+                            QString const currentSym = nixRoot.filePath(QStringLiteral("current"));
+                            QString const currentNext = nixRoot.filePath(QStringLiteral("current.next"));
+                            QString const nixLaunchPath = currentSym + QStringLiteral("/sw/bin/ravel-shell");
+                            bool const initialSymOk = ::symlink(QFile::encodeName(gen1).constData(), QFile::encodeName(currentSym).constData()) == 0;
+
+                            uw->setSymlinkWatchForTesting(hashAWrapped, nixLaunchPath, /*pollIntervalMs=*/35, /*debounceMs=*/20);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            check(symlinksOk && initialSymOk
+                                    && uw->isWatching() && uw->isSymlinkMode() && !uw->updateAvailable()
+                                    && updateCard && !updateCard->isVisible(),
+                                "RAV-36 UpdateWatcher (Nix symlink): matching generation keeps updateReadyCard hidden");
+
+                            bool const swapOk = ::symlink(QFile::encodeName(gen2).constData(), QFile::encodeName(currentNext).constData()) == 0
+                                && ::rename(QFile::encodeName(currentNext).constData(), QFile::encodeName(currentSym).constData()) == 0;
+                            bool const detectedNixSwap = swapOk && waitUntilRav34([&]() { return uw->updateAvailable(); }, 800);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                            check(detectedNixSwap
+                                    && updateCard && updateCard->isVisible()
+                                    && uw->restartExecutablePath() == nixLaunchPath
+                                    && QFileInfo(uw->restartExecutablePath()).canonicalFilePath() == QFileInfo(hashBWrapper).canonicalFilePath(),
+                                "RAV-36 UpdateWatcher (Nix symlink): atomic parent-dir swap reveals updateReadyCard and targets launch symlink");
+
+                            uw->resetForTesting();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        }
                     }
 
                     // RAV-24: Tiling desktop HTML5 & browser fullscreen exit must NEVER restore Window.Maximized
