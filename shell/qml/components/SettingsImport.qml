@@ -16,7 +16,7 @@ Column {
     property string selectedSourceId: ""
     property string lastSeenHtmlSourceId: ""
     property var selectedProfileByBrowser: ({})
-    property string targetSpaceChoice: "current"
+    property string targetSpaceChoice: "new"
     property string importMode: "pinned"
     property int spaceRefreshNonce: 0
 
@@ -113,6 +113,18 @@ Column {
         return null
     }
 
+    readonly property var selectedProfile: {
+        var list = rawSources || []
+        for (var i = 0; i < list.length; ++i) {
+            if (String(list[i].sourceId || "") === selectedSourceId)
+                return list[i]
+        }
+        return null
+    }
+
+    readonly property bool isArdiaSessionSelected: selectedProfile !== null
+        && String(selectedProfile.kind || "") === "ardia-session"
+
     readonly property string newSpaceBrowserLabel: {
         if (!selectedGroup)
             return qsTr("Browser")
@@ -129,6 +141,12 @@ Column {
         var _cfg = RavelConfig.darkMode // touch reactive config
 
         var list = []
+        list.push({
+            value: "new",
+            label: qsTr("New Space (%1)").arg(newSpaceBrowserLabel),
+            detail: ""
+        })
+
         var currentEligible = tabManager
             && !tabManager.isWorkspaceSandboxed(_actId)
             && !tabManager.isAutomationWorkspace(_actId)
@@ -154,11 +172,6 @@ Column {
             })
         }
 
-        list.push({
-            value: "new",
-            label: qsTr("+ New Space \u201C%1 Import\u201D").arg(newSpaceBrowserLabel),
-            detail: ""
-        })
         return list
     }
 
@@ -169,8 +182,13 @@ Column {
     readonly property int previewFolders: previewMatchesSelection ? Number(currentPreview.folders || 0) : 0
     readonly property int previewBookmarks: previewMatchesSelection ? Number(currentPreview.bookmarks || 0) : 0
     readonly property int previewPinned: previewMatchesSelection ? Number(currentPreview.pinned || 0) : 0
+    readonly property int previewEssentials: previewMatchesSelection ? Number(currentPreview.essentials || 0) : 0
+    readonly property int previewOpenTabs: previewMatchesSelection ? Number(currentPreview.openTabs || 0) : 0
+    readonly property int previewAvailableEssentials: previewMatchesSelection ? Number(currentPreview.availableEssentials || 0) : 0
+    readonly property int previewAvailableOpenTabs: previewMatchesSelection ? Number(currentPreview.availableOpenTabs || 0) : 0
     readonly property int previewDuplicates: previewMatchesSelection ? Number(currentPreview.duplicatesInTarget || 0) : 0
-    readonly property int previewImportableCount: Math.min(2000, Math.max(0, (previewBookmarks + previewPinned) - previewDuplicates))
+    readonly property int previewTotalSourceItems: previewBookmarks + previewPinned + previewEssentials + previewOpenTabs
+    readonly property int previewImportableCount: Math.min(2000, Math.max(0, previewTotalSourceItems - previewDuplicates))
 
     readonly property bool canImport: controlsEnabled
         && selectedSourceId.length > 0
@@ -222,6 +240,27 @@ Column {
             return qsTr("Reading\u2026")
         if (previewError.length > 0)
             return previewError
+
+        if (Boolean(currentPreview.isArdiaSession)) {
+            var ardiaTotal = previewEssentials + previewPinned + previewOpenTabs
+            if (ardiaTotal === 0) {
+                if (previewAvailableEssentials > 0 || previewAvailableOpenTabs > 0)
+                    return qsTr("Nothing selected")
+                return qsTr("No tabs or pins yet")
+            }
+            var ardiaParts = []
+            if (previewEssentials > 0)
+                ardiaParts.push(previewEssentials === 1 ? qsTr("1 essential") : qsTr("%1 essentials").arg(previewEssentials))
+            if (previewPinned > 0)
+                ardiaParts.push(qsTr("%1 pinned").arg(previewPinned))
+            if (previewFolders > 0)
+                ardiaParts.push(previewFolders === 1 ? qsTr("1 folder") : qsTr("%1 folders").arg(previewFolders))
+            if (previewOpenTabs > 0)
+                ardiaParts.push(previewOpenTabs === 1 ? qsTr("1 open tab") : qsTr("%1 open tabs").arg(previewOpenTabs))
+            if (previewDuplicates > 0)
+                ardiaParts.push(qsTr("%1 already here").arg(previewDuplicates))
+            return ardiaParts.join(" \u00B7 ")
+        }
 
         var total = previewBookmarks + previewPinned
         if (total === 0)
@@ -324,6 +363,7 @@ Column {
                 font.letterSpacing: 0.3
                 font.hintingPreference: Font.PreferNoHinting
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
             }
 
             Rectangle {
@@ -362,6 +402,7 @@ Column {
                         font.pixelSize: Theme.fontSmall
                         font.weight: Theme.fontWeightMedium
                         font.hintingPreference: Font.PreferNoHinting
+                        textFormat: Text.PlainText
                     }
                 }
 
@@ -595,7 +636,7 @@ Column {
                                 Text {
                                     visible: browserRowItem.previewLine.length > 0
                                     Layout.fillWidth: importRoot.stacked
-                                    Layout.maximumWidth: importRoot.stacked ? 9999 : 260
+                                    Layout.maximumWidth: importRoot.stacked ? 9999 : 360
                                     Layout.alignment: Qt.AlignVCenter
                                     horizontalAlignment: importRoot.stacked ? Text.AlignLeft : Text.AlignRight
                                     text: browserRowItem.previewLine
@@ -647,6 +688,7 @@ Column {
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall + 1
                 font.hintingPreference: Font.PreferNoHinting
+                textFormat: Text.PlainText
             }
 
             Rectangle {
@@ -676,6 +718,7 @@ Column {
                     font.pixelSize: Theme.fontSmall + 1
                     font.weight: Theme.fontWeightMedium
                     font.hintingPreference: Font.PreferNoHinting
+                    textFormat: Text.PlainText
                 }
 
                 MouseArea {
@@ -715,6 +758,7 @@ Column {
         }
 
         SettingsRow {
+            visible: !importRoot.isArdiaSessionSelected
             title: qsTr("Keep them as")
             caption: qsTr("Pinned stays put. Today tidies away with auto-archive.")
             stacked: importRoot.stacked
@@ -732,6 +776,46 @@ Column {
                 onActivated: function(v) {
                     importRoot.importMode = String(v)
                     BrowserImportService.setTarget(importRoot.targetSpaceChoice, importRoot.importMode)
+                }
+            }
+        }
+
+        SettingsRow {
+            objectName: "importRow_ardiaEssentials"
+            visible: importRoot.isArdiaSessionSelected
+            title: qsTr("Import Essentials")
+            caption: qsTr("Add Ardia's top Essential tiles to Ravel's Essentials grid.")
+            stacked: importRoot.stacked
+            clickableRow: true
+            rowEnabled: importRoot.controlsEnabled
+            onRowClicked: BrowserImportService.includeEssentials = !BrowserImportService.includeEssentials
+
+            SettingsToggle {
+                id: ardiaEssentialsToggle
+                objectName: "importControl_ardiaEssentials"
+                currentValue: BrowserImportService.includeEssentials
+                onActivated: function(v) {
+                    BrowserImportService.includeEssentials = Boolean(v)
+                }
+            }
+        }
+
+        SettingsRow {
+            objectName: "importRow_ardiaOpenTabs"
+            visible: importRoot.isArdiaSessionSelected
+            title: qsTr("Include open tabs")
+            caption: qsTr("Bring Ardia's open or last-window tabs into Today.")
+            stacked: importRoot.stacked
+            clickableRow: true
+            rowEnabled: importRoot.controlsEnabled
+            onRowClicked: BrowserImportService.includeOpenTabs = !BrowserImportService.includeOpenTabs
+
+            SettingsToggle {
+                id: ardiaOpenTabsToggle
+                objectName: "importControl_ardiaOpenTabs"
+                currentValue: BrowserImportService.includeOpenTabs
+                onActivated: function(v) {
+                    BrowserImportService.includeOpenTabs = Boolean(v)
                 }
             }
         }
@@ -754,7 +838,9 @@ Column {
 
         Text {
             Layout.fillWidth: true
-            text: qsTr("Bookmarks and folders only. Ravel never reads your passwords, cookies or history. Imported tabs stay asleep until you open them.")
+            text: importRoot.isArdiaSessionSelected
+                ? qsTr("Essentials, pinned folders, and open tabs only. Ravel never reads your passwords, cookies or history. Imported tabs stay asleep until you open them.")
+                : qsTr("Bookmarks and folders only. Ravel never reads your passwords, cookies or history. Imported tabs stay asleep until you open them.")
             color: Theme.textSecondary
             font.family: Theme.fontFamily
             font.pixelSize: Theme.fontSmall + 1
@@ -798,6 +884,7 @@ Column {
                 font.pixelSize: Theme.fontBody - 1
                 font.weight: Theme.fontWeightMedium
                 font.hintingPreference: Font.PreferNoHinting
+                textFormat: Text.PlainText
             }
 
             MouseArea {
@@ -834,6 +921,13 @@ Column {
                 id: importBtnText
                 anchors.centerIn: parent
                 text: {
+                    if (importRoot.isArdiaSessionSelected) {
+                        if (importRoot.previewImportableCount === 1)
+                            return qsTr("Import 1 item")
+                        if (importRoot.previewImportableCount > 1)
+                            return qsTr("Import %1 items").arg(importRoot.previewImportableCount)
+                        return qsTr("Import items")
+                    }
                     if (importRoot.previewImportableCount === 1)
                         return qsTr("Import 1 bookmark")
                     if (importRoot.previewImportableCount > 1)
@@ -845,6 +939,7 @@ Column {
                 font.pixelSize: Theme.fontBody - 1
                 font.weight: Theme.fontWeightSemiBold
                 font.hintingPreference: Font.PreferNoHinting
+                textFormat: Text.PlainText
             }
 
             MouseArea {
