@@ -703,8 +703,11 @@ void BrowserImportService::importSelected()
         m_cachedFullPlan->items);
 
     // If a new Space was created but no workspace-scoped tabs ended up inside it, delete the empty Space cleanly.
+    // TabManager::deleteWorkspace reassigns any surviving global Essentials to a live Space first.
     if (!createdSpaceId.isEmpty() && (applied.addedTabs == 0 || m_tabManager->workspaceTabCount(createdSpaceId) == 0)) {
         m_tabManager->deleteWorkspace(createdSpaceId);
+        if (m_tabManager->isAutoSaveEnabled())
+            m_tabManager->saveSessionNow();
         createdSpaceId.clear();
         createdSpaceName.clear();
     }
@@ -787,8 +790,11 @@ bool BrowserImportService::undoLastImport()
     m_lastBatchId.clear();
 
     if (ok && !m_lastCreatedSpaceId.isEmpty()) {
-        if (m_tabManager->workspaceTabCount(m_lastCreatedSpaceId) == 0)
+        if (m_tabManager->workspaceTabCount(m_lastCreatedSpaceId) == 0) {
             m_tabManager->deleteWorkspace(m_lastCreatedSpaceId);
+            if (m_tabManager->isAutoSaveEnabled())
+                m_tabManager->saveSessionNow();
+        }
     }
     m_lastCreatedSpaceId.clear();
 

@@ -4294,6 +4294,30 @@ bool TabManager::deleteWorkspace(QString const& id)
         switchWorkspace(m_workspaces.at(nextIdx).id);
     }
 
+    // Reassign any surviving global Essential tabs/stacks that carried this workspaceId
+    // to a live Space so they never hold a deleted workspaceId.
+    QString liveFallbackWsId = m_currentWorkspaceId;
+    if (liveFallbackWsId.isEmpty() || liveFallbackWsId == id) {
+        for (WorkspaceEntry const& ws : m_workspaces) {
+            if (ws.id != id) {
+                liveFallbackWsId = ws.id;
+                break;
+            }
+        }
+    }
+    if (!liveFallbackWsId.isEmpty()) {
+        for (TabStackEntry& st : m_stacks) {
+            if (st.isEssential && st.workspaceId == id)
+                st.workspaceId = liveFallbackWsId;
+        }
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            if (m_tabs.at(i).isEssential && m_tabs.at(i).workspaceId == id) {
+                m_tabs[i].workspaceId = liveFallbackWsId;
+                emitRowDataChanged(i, { WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
+            }
+        }
+    }
+
     // Remove Pinned stacks, split groups, and groups scoped to the deleted workspace.
     m_stacks.erase(
         std::remove_if(m_stacks.begin(), m_stacks.end(), [&](TabStackEntry const& st) {
@@ -7446,23 +7470,27 @@ TabManager::ImportApplyResult TabManager::applyImportPlan(
             entry.isEssential = true;
             entry.isPinned = false;
             entry.groupId = QString();
+            entry.workspaceId = (!m_currentWorkspaceId.isEmpty() && workspaceById(m_currentWorkspaceId))
+                ? m_currentWorkspaceId
+                : workspaceId;
             res.createdEssentialTabIds.append(entry.id);
             ++res.addedEssentials;
         } else if (it.forceToday) {
             entry.isEssential = false;
             entry.isPinned = false;
             entry.groupId = QString();
+            entry.workspaceId = workspaceId;
             ++res.addedOpenTabs;
         } else {
             entry.isEssential = false;
             entry.isPinned = pinned || it.forcePinned;
             entry.groupId = resolvedGroupIds.value(it.folderKey);
+            entry.workspaceId = workspaceId;
             if (entry.isPinned)
                 ++res.addedPinnedTabs;
             else
                 ++res.addedOpenTabs;
         }
-        entry.workspaceId = workspaceId;
         entry.lastActiveMs = nowMs;
         entry.lastActivatedMs = nowMs;
         entry.lastIdleSinceMs = nowMs;

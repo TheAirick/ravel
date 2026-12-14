@@ -4976,6 +4976,15 @@ static void test_rav46_ardia_native_import_and_undo()
     }
     check(zeroDanglingEssentialSlots,
         "RAV-46: zero dangling essentialSlots or stack members after undoImportBatch");
+
+    // 4. Deleting an empty newly created Space while surviving Essentials exist must never leave
+    //    any Essential holding a deleted workspaceId.
+    check(mgr.deleteWorkspace(targetWs), "RAV-46: deleteWorkspace removes empty target Space");
+    auto const* survivingEss = mgr.tabById(ess2Id);
+    check(survivingEss != nullptr && survivingEss->isEssential
+            && survivingEss->workspaceId != targetWs
+            && mgr.workspaceById(survivingEss->workspaceId) != nullptr,
+        "RAV-46: surviving Essential holds a live Space workspaceId after target Space deletion");
 }
 
 int main(int argc, char* argv[])
