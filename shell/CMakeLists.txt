@@ -436,6 +436,8 @@ qt_add_qml_module(ravel-shell
         src/engine/WindowPointerTracker.cpp
         src/importer/BookmarkParsers.h
         src/importer/BookmarkParsers.cpp
+        src/importer/BrowserImportService.h
+        src/importer/BrowserImportService.cpp
         src/importer/BrowserProfileDiscovery.h
         src/importer/BrowserProfileDiscovery.cpp
         src/importer/ImportPlanner.h
@@ -780,6 +782,19 @@ add_executable(ravel-presentation-tests
     src/engine/WaylandPageSurface.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
+    src/importer/BookmarkParsers.h
+    src/importer/BookmarkParsers.cpp
+    src/importer/BrowserImportService.h
+    src/importer/BrowserImportService.cpp
+    src/importer/BrowserProfileDiscovery.h
+    src/importer/BrowserProfileDiscovery.cpp
+    src/importer/ImportPlanner.h
+    src/importer/ImportPlanner.cpp
+    src/importer/ImportSafety.h
+    src/importer/ImportSafety.cpp
+    src/importer/ImportTypes.h
+    src/importer/ProfileSnapshot.h
+    src/importer/ProfileSnapshot.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
     src/lifecycle/CgroupFreezer.h
@@ -971,6 +986,19 @@ add_executable(ravel-tabmodel-tests
     src/engine/WaylandPageSurface.cpp
     src/engine/WindowPointerTracker.h
     src/engine/WindowPointerTracker.cpp
+    src/importer/BookmarkParsers.h
+    src/importer/BookmarkParsers.cpp
+    src/importer/BrowserImportService.h
+    src/importer/BrowserImportService.cpp
+    src/importer/BrowserProfileDiscovery.h
+    src/importer/BrowserProfileDiscovery.cpp
+    src/importer/ImportPlanner.h
+    src/importer/ImportPlanner.cpp
+    src/importer/ImportSafety.h
+    src/importer/ImportSafety.cpp
+    src/importer/ImportTypes.h
+    src/importer/ProfileSnapshot.h
+    src/importer/ProfileSnapshot.cpp
     src/ipc/ShellHandoff.h
     src/ipc/ShellHandoff.cpp
     src/lifecycle/CgroupFreezer.h
@@ -1261,6 +1289,9 @@ add_executable(ravel-lifecycle-tests
     src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/importer/ImportSafety.h
+    src/importer/ImportSafety.cpp
+    src/importer/ImportTypes.h
     src/model/TabManager.h
     src/model/TabManager.cpp
 )
@@ -1387,6 +1418,9 @@ add_executable(ravel-palette-tests
     src/model/HistoryStore.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/importer/ImportSafety.h
+    src/importer/ImportSafety.cpp
+    src/importer/ImportTypes.h
     src/model/TabManager.h
     src/model/TabManager.cpp
     src/model/WorkspacesModel.h
@@ -1656,6 +1690,9 @@ add_executable(ravel-essentials-tests
     src/model/SessionStore.cpp
     src/model/SitePrefsStore.h
     src/model/SitePrefsStore.cpp
+    src/importer/ImportSafety.h
+    src/importer/ImportSafety.cpp
+    src/importer/ImportTypes.h
     src/model/TabManager.h
     src/model/TabManager.cpp
     src/palette/LauncherDiscovery.h
@@ -1835,6 +1872,9 @@ add_executable(ravel-boosts-vim-tests
     src/lifecycle/DiscardSnapshot.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
+    src/importer/ImportSafety.h
+    src/importer/ImportSafety.cpp
+    src/importer/ImportTypes.h
     src/model/TabManager.h
     src/model/TabManager.cpp
     src/palette/LauncherDiscovery.h

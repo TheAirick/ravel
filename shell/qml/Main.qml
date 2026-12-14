@@ -800,6 +800,7 @@ Window {
         HistoryStore.bindTabManager(tabManager)
         BoostsManager.bindTabManager(tabManager)
         VimHintController.bindTabManager(tabManager)
+        BrowserImportService.bindTabManager(tabManager)
         TabLifecycleManager.bind(tabManager, mediaController)
         PaletteProvider.bind(tabManager, RavelConfig, TabLifecycleManager, FallbackLauncher, null, HistoryStore)
         var restored = false

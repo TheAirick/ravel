@@ -559,7 +559,13 @@ Item {
                 readonly property Item internalPageItem: internalPageLoader.item
 
                 property bool internalEverShown: false
+                property bool everLoaded: tabSlot.isLoaded
                 property bool reparentingPip: false
+
+                onIsLoadedChanged: {
+                    if (isLoaded)
+                        everLoaded = true
+                }
 
                 onPaneVisibleChanged: {
                     if (paneVisible && internalPage.length > 0)
@@ -630,11 +636,11 @@ Item {
                     color: Theme.canvasBackdrop
                 }
 
-                // Web content Loader: inactive for internal pages so zero WebContent processes spawn (§3.2)
+                // Web content Loader: inactive for internal pages and never-loaded tabs so zero WebContent processes spawn (§3.2, RAV-44 §2.5)
                 Loader {
                     id: webViewLoader
                     anchors.fill: parent
-                    active: tabSlot.internalPage === ""
+                    active: tabSlot.internalPage === "" && (tabSlot.isLoaded || tabSlot.everLoaded)
                     onLoaded: tabSlot.syncPipHosting()
                     sourceComponent: Component {
                         RavelWebViewItem {

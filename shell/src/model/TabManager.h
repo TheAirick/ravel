@@ -4,6 +4,7 @@
 
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialTypes.h"
+#include "importer/ImportTypes.h"
 
 #include <QAbstractListModel>
 #include <QColor>
@@ -12,6 +13,7 @@
 #include <QMetaObject>
 #include <QPointer>
 #include <QQmlEngine>
+#include <QSet>
 #include <QString>
 #include <QTimer>
 #include <QVariantList>
@@ -299,6 +301,7 @@ public:
     QString activeWorkspaceName() const;
     QColor activeWorkspaceAccent() const;
     Q_INVOKABLE bool isWorkspaceSandboxed(QString const& workspaceId) const;
+    Q_INVOKABLE bool isAutomationWorkspace(QString const& workspaceId) const;
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
     Q_INVOKABLE void clearSandbox();
@@ -512,6 +515,30 @@ public:
         QString const& fieldKind,
         QString& detailOut);
 
+    // RAV-44: Single-transaction deferred batch import (0 WebContent spawns)
+    struct ImportApplyResult {
+        QString batchId;
+        int addedTabs { 0 };
+        int addedFolders { 0 };
+        int mergedFolders { 0 };
+        int skippedDuplicates { 0 };
+        int skippedOverLimit { 0 };
+        QVector<int> createdTabIds;
+        QStringList createdGroupIds;
+    };
+    ImportApplyResult applyImportPlan(
+        QString const& workspaceId,
+        bool pinned,
+        QVector<ImportPlanFolder> const& folders,
+        QVector<ImportPlanItem> const& items);
+    bool undoImportBatch(QString const& batchId);
+    QString findImportTargetGroup(
+        QString const& workspaceId,
+        QString const& parentGroupId,
+        QString const& name,
+        bool pinned) const;
+    QSet<QString> importDedupKeysForWorkspace(QString const& workspaceId) const;
+
     // Automatic XDG session persistence with lazy background restore (§RAV-4)
     QJsonObject serializeSessionToJson() const;
     bool restoreSessionFromJson(QJsonObject const& root, bool deferAllTabs = false);
@@ -579,6 +606,7 @@ signals:
     void tabAgentTakenOver(int tabId);
     void spaceAttentionChanged(QString const& workspaceId);
     void tabSpawnedInBackground(int tabId);
+    void tabsImported(QString batchId, int count);
     void openInPeekRequested(QString const& url, bool focusUrl);
     void internalPageFocusRequested(int tabId);
     void internalPageErrorToast(QString const& message);
@@ -664,6 +692,13 @@ private:
         int index { -1 };
     };
 
+    struct ImportBatchRecord {
+        QString batchId;
+        QString workspaceId;
+        QVector<int> createdTabIds;
+        QStringList createdGroupIds;
+    };
+
     void refreshActiveLayoutSignals();
     QVariantList m_cachedActiveSplitPaneIds;
     bool m_cachedActiveHtmlFullscreen { false };
@@ -681,6 +716,8 @@ private:
     QStringList m_lastArchivedIds;
     QString m_lastArchiveReason { QStringLiteral("archived") };
     TidyUndoState m_tidyUndoState;
+    QVector<ImportBatchRecord> m_importBatches;
+    int m_nextImportBatchId { 1 };
     int m_nextTabId { 1 };
     int m_nextGroupId { 1 };
     int m_nextStackId { 1 };

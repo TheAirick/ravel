@@ -4468,6 +4468,153 @@ collapsed_group_shows = "active"
 
 }
 
+void test_rav44_deferred_batch_import()
+{
+    Ravel::RavelConfig cfg(false);
+    Ravel::TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    int const initialTab = mgr.createTab(QStringLiteral("https://existing.example.com/"), true);
+    int const essentialTab = mgr.createTab(QStringLiteral("https://essential.example.com/"), false);
+    mgr.setTabEssential(essentialTab, true);
+
+    QString const origWs = mgr.activeWorkspaceId();
+    QString const targetWs = mgr.createWorkspace(QStringLiteral("Work"));
+    // Create an existing pinned folder in targetWs to test case-insensitive merge
+    mgr.switchWorkspace(targetWs);
+    QString const existingGroupId = mgr.createGroup(QStringLiteral("Reading"), /*isPinned=*/true);
+    int const existingTargetTab = mgr.createTab(QStringLiteral("https://already-in-work.example.com/"), false);
+    mgr.switchWorkspace(origWs);
+    mgr.activateTab(initialTab);
+
+    QString const sandboxWs = mgr.createWorkspace(QStringLiteral("Private"));
+    cfg.setSpaceLoginsMode(sandboxWs, QStringLiteral("sandboxed"));
+    QString const autoWs = mgr.ensureAutomationSpace();
+
+    // Signal spies via QObject::connect
+    int rowsInsertedSignals = 0;
+    int lastInsertedCount = 0;
+    int tabCreatedSignals = 0;
+    int tabsImportedSignals = 0;
+    QString importedBatchFromSig;
+    int importedCountFromSig = 0;
+    QObject::connect(&mgr, &QAbstractItemModel::rowsInserted, &mgr, [&](QModelIndex const&, int first, int last) {
+        ++rowsInsertedSignals;
+        lastInsertedCount = last - first + 1;
+    });
+    QObject::connect(&mgr, &Ravel::TabManager::tabCreated, &mgr, [&](int, bool) { ++tabCreatedSignals; });
+    QObject::connect(&mgr, &Ravel::TabManager::tabsImported, &mgr, [&](QString const& bid, int cnt) {
+        ++tabsImportedSignals;
+        importedBatchFromSig = bid;
+        importedCountFromSig = cnt;
+    });
+
+    // Build plan with:
+    // - top folder "reading" (lowercase -> must merge into existingGroupId!)
+    // - subfolder "Docs" under "reading"
+    // - brand-new folder "News"
+    // - duplicate of global Essential URL, duplicate of existingTargetTab URL, intra-batch duplicate
+    // - 5 unique items + 1 forcePinned item
+    QVector<Ravel::ImportPlanFolder> const folders = {
+        { QStringLiteral("f1"), QStringLiteral("reading"), {} },
+        { QStringLiteral("f2"), QStringLiteral("Docs"), QStringLiteral("f1") },
+        { QStringLiteral("f3"), QStringLiteral("News"), {} },
+    };
+    QVector<Ravel::ImportPlanItem> const items = {
+        { QStringLiteral("https://essential.example.com/"), QStringLiteral("Dup Essential"), QStringLiteral("f1"), false },
+        { QStringLiteral("https://already-in-work.example.com/"), QStringLiteral("Dup In Work"), QStringLiteral("f1"), false },
+        { QStringLiteral("https://a.example.com/"), QStringLiteral("Alpha"), QStringLiteral("f1"), false },
+        { QStringLiteral("https://a.example.com:443"), QStringLiteral("Alpha Dup"), QStringLiteral("f1"), false },
+        { QStringLiteral("https://b.example.com/guide"), QStringLiteral("Beta Docs"), QStringLiteral("f2"), false },
+        { QStringLiteral("https://c.example.com/news"), QStringLiteral("Gamma News"), QStringLiteral("f3"), false },
+        { QStringLiteral("https://d.example.com/loose"), QStringLiteral("Delta Loose"), {}, false },
+        { QStringLiteral("https://pin.example.com/"), QStringLiteral("Pinned Tab"), {}, true },
+    };
+
+    // 1. Reject sandboxed & Automation targets
+    auto const sandboxRes = mgr.applyImportPlan(sandboxWs, true, folders, items);
+    auto const autoRes = mgr.applyImportPlan(autoWs, true, folders, items);
+    check(sandboxRes.addedTabs == 0 && autoRes.addedTabs == 0 && rowsInsertedSignals == 0,
+        "RAV-44: sandboxed and Automation Spaces are rejected by applyImportPlan");
+
+    // 2. Apply into targetWs while current workspace stays origWs
+    auto const res = mgr.applyImportPlan(targetWs, /*pinned=*/true, folders, items);
+    check(res.addedTabs == 5
+            && res.skippedDuplicates == 3
+            && res.mergedFolders == 1
+            && res.addedFolders == 2
+            && !res.batchId.isEmpty(),
+        "RAV-44: applyImportPlan deduplicates against target+Essentials, merges same-name folder, and creates new folders");
+    check(rowsInsertedSignals == 1 && lastInsertedCount == 5 && tabCreatedSignals == 0
+            && tabsImportedSignals == 1 && importedBatchFromSig == res.batchId && importedCountFromSig == 5,
+        "RAV-44: single rowsInserted signal for all 5 tabs, 0 tabCreated, 1 tabsImported");
+    check(mgr.activeTabId() == initialTab && mgr.activeWorkspaceId() == origWs,
+        "RAV-44: activeTabId and activeWorkspaceId unchanged after batch import");
+
+    // 3. Every imported row is unloaded, explicitlyUnloaded, discarded, in targetWs, with no webView
+    bool allDeferred = true;
+    int mergedFolderTabId = -1;
+    int newsFolderTabId = -1;
+    for (int tid : res.createdTabIds) {
+        auto const* tab = mgr.tabById(tid);
+        if (!tab || tab->isLoaded || !tab->explicitlyUnloaded
+            || mgr.tabLifecycleState(tid) != QStringLiteral("discarded")
+            || tab->workspaceId != targetWs || tab->isActive || !tab->isPinned || tab->webView) {
+            allDeferred = false;
+        }
+        if (tab && tab->url == QStringLiteral("https://a.example.com/"))
+            mergedFolderTabId = tid;
+        if (tab && tab->url == QStringLiteral("https://c.example.com/news"))
+            newsFolderTabId = tid;
+    }
+    check(allDeferred, "RAV-44: every imported tab starts unloaded, discarded, explicitlyUnloaded, pinned, in targetWs");
+    check(mergedFolderTabId > 0 && mgr.tabById(mergedFolderTabId)->groupId == existingGroupId,
+        "RAV-44: case-insensitive existing folder merged without duplication");
+
+    // 4. Created groups live in targetWs (not current origWs) and start collapsed
+    bool allGroupsInTargetCollapsed = !res.createdGroupIds.isEmpty();
+    for (QString const& gid : res.createdGroupIds) {
+        auto const* grp = mgr.groupById(gid);
+        if (!grp || grp->workspaceId != targetWs || grp->isExpanded || !grp->isPinned)
+            allGroupsInTargetCollapsed = false;
+    }
+    check(allGroupsInTargetCollapsed, "RAV-44: imported folders belong to target Space and start collapsed");
+
+    // 5. Session JSON round-trip keeps "unloaded": true on all imported tabs
+    QJsonObject const saved = mgr.serializeSessionToJson();
+    int serializedUnloadedImported = 0;
+    for (auto const& v : saved.value(QStringLiteral("tabs")).toArray()) {
+        QJsonObject const o = v.toObject();
+        if (res.createdTabIds.contains(o.value(QStringLiteral("id")).toInt())) {
+            if (o.value(QStringLiteral("unloaded")).toBool(false))
+                ++serializedUnloadedImported;
+        }
+    }
+    check(serializedUnloadedImported == 5,
+        "RAV-44: session JSON serialization keeps unloaded=true for all imported tabs");
+    Ravel::TabManager restored;
+    check(restored.restoreSessionFromJson(saved, false), "RAV-44: imported session restores cleanly");
+    bool restoredAllUnloaded = true;
+    for (int tid : res.createdTabIds) {
+        if (!restored.isTabUnloaded(tid))
+            restoredAllUnloaded = false;
+    }
+    check(restoredAllUnloaded, "RAV-44: session JSON round-trip keeps imported tabs unloaded");
+
+    // 6. Undo keeps a tab woken by the user, removes the remaining unloaded tabs & now-empty new groups,
+    //    and never pushes undone tabs onto the closed-tabs stack
+    int const closedBeforeUndo = mgr.closedTabCount();
+    QString const newsGroupId = mgr.tabById(newsFolderTabId)->groupId;
+    mgr.activateTab(mergedFolderTabId); // wake 1 imported tab before undo
+    check(mgr.undoImportBatch(res.batchId), "RAV-44: undoImportBatch succeeds");
+    check(mgr.tabById(mergedFolderTabId) != nullptr, "RAV-44: undo keeps woken/opened imported tab");
+    check(mgr.tabById(newsFolderTabId) == nullptr, "RAV-44: undo removes still-unloaded imported tabs");
+    check(mgr.groupById(newsGroupId) == nullptr, "RAV-44: undo removes now-empty created group");
+    check(mgr.groupById(existingGroupId) != nullptr, "RAV-44: undo preserves pre-existing merged group");
+    check(mgr.closedTabCount() == closedBeforeUndo, "RAV-44: undo does not push onto closed-tabs stack");
+    Q_UNUSED(existingTargetTab);
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -4499,6 +4646,7 @@ int main(int argc, char* argv[])
     test_rav42_background_agent_tabs_and_guards();
     test_rav43_folder_view_mode();
     test_rav43_sidebar_tile_rows();
+    test_rav44_deferred_batch_import();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

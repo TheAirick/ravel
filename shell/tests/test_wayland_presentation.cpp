@@ -4,6 +4,7 @@
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
 #include "config/OnboardingManager.h"
+#include "importer/BrowserImportService.h"
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
 #include "vim/VimHintController.h"
@@ -831,6 +832,14 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BoostsManager", Ravel::BoostsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "OnboardingManager", Ravel::OnboardingManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "VimHintController", Ravel::VimHintController::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BrowserImportService", Ravel::BrowserImportService::instance());
+        QTemporaryDir cleanImportSandbox;
+        Ravel::ImportEnv cleanImportEnv;
+        cleanImportEnv.home = cleanImportSandbox.filePath(QStringLiteral("home"));
+        cleanImportEnv.configHome = cleanImportSandbox.filePath(QStringLiteral("config"));
+        cleanImportEnv.cacheHome = cleanImportSandbox.filePath(QStringLiteral("cache"));
+        cleanImportEnv.root = cleanImportSandbox.path();
+        Ravel::BrowserImportService::instance()->setImportEnvForTesting(cleanImportEnv);
         QTemporaryDir cleanActionsDir;
         QTemporaryDir cleanBoostsDir;
         Ravel::BoostsManager::instance()->setBoostsDirForTesting(cleanBoostsDir.path(), false);
