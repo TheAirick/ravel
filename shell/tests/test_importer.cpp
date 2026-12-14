@@ -812,6 +812,326 @@ void testPlannerFlatteningCapsAndPruning()
         QStringLiteral("skippedOverLimit == 500 (got %1)").arg(cappedItemPlan.counts.skippedOverLimit));
 }
 
+void testArdiaNativeSessionDiscoveryAndParser()
+{
+    QTemporaryDir sandbox;
+    expect(sandbox.isValid(), QStringLiteral("Ardia sandbox valid"));
+
+    QString const home = sandbox.filePath(QStringLiteral("home"));
+    QString const cfg = sandbox.filePath(QStringLiteral("config"));
+    QString const data = sandbox.filePath(QStringLiteral("data"));
+    QString const cache = sandbox.filePath(QStringLiteral("cache"));
+    QDir().mkpath(home);
+    QDir().mkpath(cfg);
+    QDir().mkpath(data);
+    QDir().mkpath(cache);
+
+    ImportEnv env;
+    env.home = home;
+    env.configHome = cfg;
+    env.dataHome = data;
+    env.cacheHome = cache;
+    env.root = sandbox.path();
+
+    // 1. Closed-window Ardia session (tabs: {}, parkedPins + closedWindows) + profileOrder + hostile titles/URLs
+    QString const sessionPath = data + QStringLiteral("/ardia-gpui/session.json");
+    QString hostileProfileName = QStringLiteral("Per");
+    hostileProfileName.append(QChar(0x202E));
+    hostileProfileName.append(QChar(0x200B));
+    hostileProfileName.append(QStringLiteral("sonal"));
+    QString hostileFolderName = QStringLiteral("Dev");
+    hostileFolderName.append(QChar(0x2066));
+    hostileFolderName.append(QChar(0x0007));
+    hostileFolderName.append(QStringLiteral(" Docs"));
+
+    QJsonObject const closedSession {
+        { QStringLiteral("profileOrder"), QJsonArray { QStringLiteral("p-work"), QStringLiteral("p-personal") } },
+        { QStringLiteral("profiles"), QJsonObject {
+              { QStringLiteral("p-personal"), QJsonObject { { QStringLiteral("id"), QStringLiteral("p-personal") }, { QStringLiteral("name"), hostileProfileName }, { QStringLiteral("color"), QStringLiteral("#4f46e5") } } },
+              { QStringLiteral("p-work"), QJsonObject { { QStringLiteral("id"), QStringLiteral("p-work") }, { QStringLiteral("name"), QStringLiteral("Work") } } },
+          } },
+        { QStringLiteral("tabs"), QJsonObject {} },
+        { QStringLiteral("groups"), QJsonObject {} },
+        { QStringLiteral("parkedPins"), QJsonObject {
+              { QStringLiteral("p-personal"), QJsonObject {
+                    { QStringLiteral("groups"), QJsonArray {
+                          QJsonObject { { QStringLiteral("id"), QStringLiteral("g-dev") }, { QStringLiteral("name"), hostileFolderName }, { QStringLiteral("collapsed"), false } },
+                          QJsonObject { { QStringLiteral("id"), QStringLiteral("g-empty") }, { QStringLiteral("name"), QStringLiteral("EmptyFolder") }, { QStringLiteral("collapsed"), true } },
+                      } },
+                    { QStringLiteral("tabs"), QJsonArray {
+                          // Essential tile: prefers pinnedUrl over url & customTitle over title
+                          QJsonObject {
+                              { QStringLiteral("id"), QStringLiteral("t-ess1") },
+                              { QStringLiteral("url"), QStringLiteral("https://mail.example.test/inbox/42") },
+                              { QStringLiteral("pinnedUrl"), QStringLiteral("https://mail.example.test/") },
+                              { QStringLiteral("title"), QStringLiteral("Inbox (3)") },
+                              { QStringLiteral("customTitle"), QStringLiteral("Mail") },
+                              { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("tile") } } },
+                              { QStringLiteral("groupId"), QJsonValue::Null },
+                              { QStringLiteral("profileId"), QStringLiteral("p-personal") },
+                          },
+                          // Hostile Essential URLs rejected cleanly
+                          QJsonObject {
+                              { QStringLiteral("id"), QStringLiteral("t-bad-js") },
+                              { QStringLiteral("url"), QStringLiteral("javascript:alert(1)") },
+                              { QStringLiteral("title"), QStringLiteral("Bad JS") },
+                              { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("tile") } } },
+                              { QStringLiteral("profileId"), QStringLiteral("p-personal") },
+                          },
+                          QJsonObject {
+                              { QStringLiteral("id"), QStringLiteral("t-bad-cred") },
+                              { QStringLiteral("url"), QStringLiteral("https://user:pass@secret.example.test/") },
+                              { QStringLiteral("title"), QStringLiteral("Cred") },
+                              { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("tile") } } },
+                              { QStringLiteral("profileId"), QStringLiteral("p-personal") },
+                          },
+                          // Pinned tab in folder g-dev
+                          QJsonObject {
+                              { QStringLiteral("id"), QStringLiteral("t-pin-folder") },
+                              { QStringLiteral("url"), QStringLiteral("https://docs.example.test/guide") },
+                              { QStringLiteral("title"), QStringLiteral("Docs Guide") },
+                              { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("pinned") } } },
+                              { QStringLiteral("groupId"), QStringLiteral("g-dev") },
+                              { QStringLiteral("profileId"), QStringLiteral("p-personal") },
+                          },
+                          // Duplicate of Essential URL in pinned -> must dedup (Essentials > Pinned)
+                          QJsonObject {
+                              { QStringLiteral("id"), QStringLiteral("t-pin-dup-ess") },
+                              { QStringLiteral("url"), QStringLiteral("https://MAIL.EXAMPLE.TEST") },
+                              { QStringLiteral("title"), QStringLiteral("Mail Dup") },
+                              { QStringLiteral("pin"), QJsonValue::Null },
+                              { QStringLiteral("groupId"), QJsonValue::Null },
+                              { QStringLiteral("profileId"), QStringLiteral("p-personal") },
+                          },
+                          // Loose pinned tab
+                          QJsonObject {
+                              { QStringLiteral("id"), QStringLiteral("t-pin-loose") },
+                              { QStringLiteral("url"), QStringLiteral("https://notes.example.test/") },
+                              { QStringLiteral("title"), QStringLiteral("Notes") },
+                              { QStringLiteral("pin"), QJsonValue::Null },
+                              { QStringLiteral("groupId"), QJsonValue::Null },
+                              { QStringLiteral("profileId"), QStringLiteral("p-personal") },
+                          },
+                      } },
+                } },
+              { QStringLiteral("p-work"), QJsonObject {
+                    { QStringLiteral("groups"), QJsonArray {} },
+                    { QStringLiteral("tabs"), QJsonArray {
+                          QJsonObject {
+                              { QStringLiteral("id"), QStringLiteral("t-work-ess") },
+                              { QStringLiteral("url"), QStringLiteral("https://jira.example.test/") },
+                              { QStringLiteral("title"), QStringLiteral("Jira") },
+                              { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("tile") } } },
+                              { QStringLiteral("profileId"), QStringLiteral("p-work") },
+                          },
+                      } },
+                } },
+          } },
+        { QStringLiteral("closedWindows"), QJsonArray {
+              // Older closed window (not lastWindow) -> must NOT be chosen for p-personal
+              QJsonObject {
+                  { QStringLiteral("lastWindow"), false },
+                  { QStringLiteral("closedAt"), 1700000001000LL },
+                  { QStringLiteral("window"), QJsonObject { { QStringLiteral("profileId"), QStringLiteral("p-personal") } } },
+                  { QStringLiteral("tabs"), QJsonArray {
+                        QJsonObject { { QStringLiteral("tabId"), QStringLiteral("t-old") }, { QStringLiteral("url"), QStringLiteral("https://stale.example.test/") }, { QStringLiteral("title"), QStringLiteral("Stale") } },
+                    } },
+                  { QStringLiteral("groups"), QJsonArray {} },
+              },
+              // Most recent closed window (lastWindow: true)
+              QJsonObject {
+                  { QStringLiteral("lastWindow"), true },
+                  { QStringLiteral("closedAt"), 1700000009000LL },
+                  { QStringLiteral("window"), QJsonObject { { QStringLiteral("profileId"), QStringLiteral("p-personal") } } },
+                  { QStringLiteral("tabs"), QJsonArray {
+                        // Extra Essential from closed window
+                        QJsonObject {
+                            { QStringLiteral("tabId"), QStringLiteral("t-ess2") },
+                            { QStringLiteral("url"), QStringLiteral("https://calendar.example.test/") },
+                            { QStringLiteral("title"), QStringLiteral("Calendar") },
+                            { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("tile") } } },
+                        },
+                        // Duplicate of pinned URL -> must dedup (Pinned > Open Tabs)
+                        QJsonObject {
+                            { QStringLiteral("tabId"), QStringLiteral("t-open-dup") },
+                            { QStringLiteral("url"), QStringLiteral("https://docs.example.test/guide") },
+                            { QStringLiteral("title"), QStringLiteral("Docs Open Dup") },
+                            { QStringLiteral("pin"), QJsonValue::Null },
+                        },
+                        // Genuine open tabs
+                        QJsonObject {
+                            { QStringLiteral("tabId"), QStringLiteral("t-open1") },
+                            { QStringLiteral("url"), QStringLiteral("https://news.example.test/") },
+                            { QStringLiteral("title"), QStringLiteral("News") },
+                            { QStringLiteral("pin"), QJsonValue::Null },
+                        },
+                        QJsonObject {
+                            { QStringLiteral("tabId"), QStringLiteral("t-open2") },
+                            { QStringLiteral("url"), QStringLiteral("https://weather.example.test/") },
+                            { QStringLiteral("title"), QStringLiteral("Weather") },
+                            { QStringLiteral("pin"), QJsonValue::Null },
+                        },
+                    } },
+                  { QStringLiteral("groups"), QJsonArray {} },
+              },
+          } },
+    };
+    writeFile(sessionPath, QJsonDocument(closedSession).toJson(QJsonDocument::Compact));
+    FileFingerprint const sessionFpBefore = fingerprintFile(sessionPath);
+
+    // Also plant an empty classic Chromium Ardia stub -> must NOT emit a bogus entry when native Ardia exists!
+    writeFile(cfg + QStringLiteral("/ardia/Default/Bookmarks"),
+        R"JSON({"version":1,"roots":{"bookmark_bar":{"type":"folder","children":[]},"other":{"type":"folder","children":[]}}})JSON");
+
+    QVector<ImportProfile> const discovered = BrowserProfileDiscovery::discoverProfiles(env);
+    expect(discovered.size() == 2,
+        QStringLiteral("Ardia native discovery emits 2 profiles and suppresses empty Chromium stub (got %1)").arg(discovered.size()));
+    if (discovered.size() == 2) {
+        expect(discovered[0].browserId == QStringLiteral("ardia")
+                && discovered[0].browserName == QStringLiteral("Ardia")
+                && discovered[0].kind == ImportProfileKind::ArdiaSession
+                && discovered[0].profileDirName == QStringLiteral("p-work")
+                && discovered[0].profileName == QStringLiteral("Work")
+                && discovered[0].isDefault,
+            QStringLiteral("first Ardia profile follows profileOrder ('Work', default=true)"));
+        expect(discovered[1].profileDirName == QStringLiteral("p-personal")
+                && discovered[1].profileName == QStringLiteral("Personal")
+                && !discovered[1].isDefault,
+            QStringLiteral("second Ardia profile sanitized ('Personal', got '%1')").arg(discovered[1].profileName));
+
+        ImportTree const personalTree = parseArdiaSession(discovered[1]);
+        expect(personalTree.error.isEmpty() && personalTree.kind == ImportProfileKind::ArdiaSession,
+            QStringLiteral("Ardia closed-window session parsed cleanly"));
+        expect(personalTree.essentials.size() == 2,
+            QStringLiteral("Ardia personal has 2 Essentials (got %1)").arg(personalTree.essentials.size()));
+        if (personalTree.essentials.size() == 2) {
+            expect(personalTree.essentials[0].url == QStringLiteral("https://mail.example.test/")
+                    && personalTree.essentials[0].title == QStringLiteral("Mail"),
+                QStringLiteral("Ardia Essential prefers pinnedUrl & customTitle"));
+            expect(personalTree.essentials[1].url == QStringLiteral("https://calendar.example.test/"),
+                QStringLiteral("Ardia Essential from closedWindow included"));
+        }
+        expect(personalTree.openTabs.size() == 2,
+            QStringLiteral("Ardia personal has 2 open tabs from lastWindow (got %1)").arg(personalTree.openTabs.size()));
+        expect(personalTree.counts.skippedUnsafe == 1 && personalTree.counts.skippedCredentialed == 1,
+            QStringLiteral("Ardia hostile URLs counted (unsafe=%1 cred=%2)")
+                .arg(personalTree.counts.skippedUnsafe).arg(personalTree.counts.skippedCredentialed));
+
+        // Verify planner with all toggles combinations
+        ImportPlan const fullPlan = buildImportPlan(personalTree, nullptr, true, ImportPlanOptions { true, true });
+        expect(fullPlan.counts.essentials == 2 && fullPlan.counts.pinned == 2
+                && fullPlan.counts.folders == 1 && fullPlan.counts.openTabs == 2
+                && fullPlan.items.size() == 6,
+            QStringLiteral("Ardia full plan: 2 essentials, 2 pinned, 1 folder, 2 open tabs (got e=%1 p=%2 f=%3 o=%4)")
+                .arg(fullPlan.counts.essentials).arg(fullPlan.counts.pinned)
+                .arg(fullPlan.counts.folders).arg(fullPlan.counts.openTabs));
+        if (fullPlan.folders.size() == 1) {
+            expect(fullPlan.folders[0].name == QStringLiteral("Dev Docs") && fullPlan.folders[0].forcePinned,
+                QStringLiteral("Ardia folder name sanitized & forcePinned (got '%1')").arg(fullPlan.folders[0].name));
+        }
+
+        ImportPlan const noEssPlan = buildImportPlan(personalTree, nullptr, true, ImportPlanOptions { false, true });
+        expect(noEssPlan.counts.essentials == 0 && noEssPlan.counts.pinned == 2 && noEssPlan.counts.openTabs == 2,
+            QStringLiteral("includeEssentials=false excludes Essentials cleanly"));
+
+        ImportPlan const noOpenPlan = buildImportPlan(personalTree, nullptr, true, ImportPlanOptions { true, false });
+        expect(noOpenPlan.counts.essentials == 2 && noOpenPlan.counts.pinned == 2 && noOpenPlan.counts.openTabs == 0,
+            QStringLiteral("includeOpenTabs=false excludes open tabs cleanly"));
+
+        ImportTree const workTree = parseArdiaSession(discovered[0]);
+        expect(workTree.essentials.size() == 1 && workTree.openTabs.isEmpty() && workTree.toolbar.children.isEmpty(),
+            QStringLiteral("Ardia Work profile isolated from Personal profile"));
+    }
+
+    FileFingerprint const sessionFpAfter = fingerprintFile(sessionPath);
+    expect(fingerprintEqual(sessionFpBefore, sessionFpAfter),
+        QStringLiteral("Ardia session.json completely untouched after discovery & parse"));
+
+    // 2. Live-window Ardia session (live tabs + live pinned group; ignores stale closedWindows)
+    QString const liveSessionPath = sandbox.filePath(QStringLiteral("live-session.json"));
+    QJsonObject const liveSession {
+        { QStringLiteral("profiles"), QJsonObject {
+              { QStringLiteral("p1"), QJsonObject { { QStringLiteral("id"), QStringLiteral("p1") }, { QStringLiteral("name"), QStringLiteral("Default") } } },
+          } },
+        { QStringLiteral("groups"), QJsonObject {
+              { QStringLiteral("g-live-pin"), QJsonObject { { QStringLiteral("id"), QStringLiteral("g-live-pin") }, { QStringLiteral("name"), QStringLiteral("Research") }, { QStringLiteral("pinned"), true }, { QStringLiteral("profileId"), QStringLiteral("p1") } } },
+              { QStringLiteral("g-live-open"), QJsonObject { { QStringLiteral("id"), QStringLiteral("g-live-open") }, { QStringLiteral("name"), QStringLiteral("TempGroup") }, { QStringLiteral("pinned"), false }, { QStringLiteral("profileId"), QStringLiteral("p1") } } },
+          } },
+        { QStringLiteral("tabs"), QJsonObject {
+              { QStringLiteral("t1"), QJsonObject { { QStringLiteral("id"), QStringLiteral("t1") }, { QStringLiteral("url"), QStringLiteral("https://live-ess.example.test/") }, { QStringLiteral("title"), QStringLiteral("Live Ess") }, { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("tile") } } }, { QStringLiteral("profileId"), QStringLiteral("p1") } } },
+              { QStringLiteral("t2"), QJsonObject { { QStringLiteral("id"), QStringLiteral("t2") }, { QStringLiteral("url"), QStringLiteral("https://live-pin.example.test/") }, { QStringLiteral("title"), QStringLiteral("Live Pin") }, { QStringLiteral("groupId"), QStringLiteral("g-live-pin") }, { QStringLiteral("profileId"), QStringLiteral("p1") } } },
+              { QStringLiteral("t3"), QJsonObject { { QStringLiteral("id"), QStringLiteral("t3") }, { QStringLiteral("url"), QStringLiteral("https://live-open.example.test/") }, { QStringLiteral("title"), QStringLiteral("Live Open") }, { QStringLiteral("groupId"), QStringLiteral("g-live-open") }, { QStringLiteral("profileId"), QStringLiteral("p1") } } },
+          } },
+        { QStringLiteral("closedWindows"), QJsonArray {
+              QJsonObject {
+                  { QStringLiteral("lastWindow"), true },
+                  { QStringLiteral("window"), QJsonObject { { QStringLiteral("profileId"), QStringLiteral("p1") } } },
+                  { QStringLiteral("tabs"), QJsonArray {
+                        QJsonObject { { QStringLiteral("tabId"), QStringLiteral("t-stale") }, { QStringLiteral("url"), QStringLiteral("https://should-not-import.example.test/") }, { QStringLiteral("title"), QStringLiteral("Stale") } },
+                    } },
+              },
+          } },
+    };
+    writeFile(liveSessionPath, QJsonDocument(liveSession).toJson(QJsonDocument::Compact));
+    ImportProfile liveProf;
+    liveProf.sourceId = QStringLiteral("ardia-session:%1:p1").arg(liveSessionPath);
+    liveProf.browserId = QStringLiteral("ardia");
+    liveProf.browserName = QStringLiteral("Ardia");
+    liveProf.profileDirName = QStringLiteral("p1");
+    liveProf.profileName = QStringLiteral("Default");
+    liveProf.kind = ImportProfileKind::ArdiaSession;
+    liveProf.bookmarksPath = liveSessionPath;
+    ImportTree const liveTree = parseArdiaSession(liveProf);
+    ImportPlan const livePlan = buildImportPlan(liveTree);
+    expect(liveTree.error.isEmpty()
+            && livePlan.counts.essentials == 1
+            && livePlan.counts.pinned == 1
+            && livePlan.counts.folders == 1
+            && livePlan.counts.openTabs == 1,
+        QStringLiteral("Ardia live session parsed: 1 ess, 1 pinned in 1 folder, 1 live open (stale closedWindow ignored)"));
+    if (livePlan.counts.openTabs == 1) {
+        bool hasLiveOpen = false;
+        bool hasStale = false;
+        for (ImportPlanItem const& it : livePlan.items) {
+            if (it.url == QStringLiteral("https://live-open.example.test/") && it.forceToday)
+                hasLiveOpen = true;
+            if (it.url.contains(QStringLiteral("should-not-import")))
+                hasStale = true;
+        }
+        expect(hasLiveOpen && !hasStale, QStringLiteral("Ardia live session keeps live open tab and ignores stale closedWindow"));
+    }
+
+    // 3. Symlink escape & FIFO refusal for Ardia session.json
+    QTemporaryDir outside;
+    expect(outside.isValid(), QStringLiteral("outside dir valid"));
+    QString const outsideSession = outside.filePath(QStringLiteral("secret-session.json"));
+    writeFile(outsideSession, QJsonDocument(liveSession).toJson(QJsonDocument::Compact));
+
+    QTemporaryDir symSandbox;
+    expect(symSandbox.isValid(), QStringLiteral("symlink sandbox valid"));
+    QDir().mkpath(symSandbox.filePath(QStringLiteral("data/ardia-gpui")));
+    QString const symLinkPath = symSandbox.filePath(QStringLiteral("data/ardia-gpui/session.json"));
+    expect(::symlink(QFile::encodeName(outsideSession).constData(), QFile::encodeName(symLinkPath).constData()) == 0,
+        QStringLiteral("created escaping symlink for Ardia session.json"));
+    ImportEnv symEnv;
+    symEnv.home = symSandbox.filePath(QStringLiteral("home"));
+    symEnv.configHome = symSandbox.filePath(QStringLiteral("config"));
+    symEnv.dataHome = symSandbox.filePath(QStringLiteral("data"));
+    symEnv.cacheHome = symSandbox.filePath(QStringLiteral("cache"));
+    symEnv.root = symSandbox.path();
+    expect(BrowserProfileDiscovery::discoverProfiles(symEnv).isEmpty(),
+        QStringLiteral("Ardia session.json symlink escaping sandbox root is rejected"));
+
+    // FIFO refusal
+    QString const fifoPath = sandbox.filePath(QStringLiteral("ardia-fifo.json"));
+    if (::mkfifo(QFile::encodeName(fifoPath).constData(), 0600) == 0) {
+        ImportProfile fifoProf = liveProf;
+        fifoProf.bookmarksPath = fifoPath;
+        ImportTree const fifoTree = parseArdiaSession(fifoProf);
+        expect(!fifoTree.error.isEmpty(), QStringLiteral("Ardia FIFO refused immediately without blocking"));
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -825,6 +1145,7 @@ int main(int argc, char** argv)
     testFirefoxParserAndSnapshot();
     testNetscapeHtmlParser();
     testPlannerFlatteningCapsAndPruning();
+    testArdiaNativeSessionDiscoveryAndParser();
 
     if (g_failures > 0) {
         std::cerr << "ravel-importer-tests FAILED (" << g_failures << " failure(s))\n";

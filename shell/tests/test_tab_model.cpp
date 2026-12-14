@@ -4846,6 +4846,138 @@ void test_rav45_reader_mode_state_machine()
     tm.setReaderExtractHookForTesting({});
 }
 
+static void test_rav46_ardia_native_import_and_undo()
+{
+    Ravel::TabManager mgr;
+    QString const targetWs = mgr.createWorkspace(QStringLiteral("Ardia"));
+
+    // 1. Pre-populate 10 existing Essentials (1 of which duplicates an Ardia Essential URL)
+    int existingEssTabId = -1;
+    for (int i = 0; i < 10; ++i) {
+        int const tid = mgr.createTab(QStringLiteral("https://existing-ess-%1.example.test/").arg(i), false);
+        mgr.setTabEssential(tid, true);
+        if (i == 0)
+            existingEssTabId = tid;
+    }
+    check(mgr.essentialSlots().size() == 10, "RAV-46: 10 pre-existing Essentials created");
+    int const activeTabBefore = mgr.activeTabId();
+    QString const activeWsBefore = mgr.activeWorkspaceId();
+
+    // 2. Build an Ardia plan with:
+    //    - 5 Essentials (1 dup of existing-ess-0 + 4 new -> 2 fit up to cap 12, 2 overflow cleanly to loose Pinned)
+    //    - 1 Pinned Folder ("Dev") with 1 Pinned Tab (forcePinned=true)
+    //    - 1 Loose Pinned Tab (forcePinned=true)
+    //    - 2 Open Today Tabs (forceToday=true)
+    QVector<Ravel::ImportPlanFolder> const folders = {
+        { QStringLiteral("f-dev"), QStringLiteral("Dev"), {}, /*forcePinned=*/true },
+    };
+    QVector<Ravel::ImportPlanItem> const items = {
+        { QStringLiteral("https://existing-ess-0.example.test/"), QStringLiteral("Dup Ess"), {}, false, /*isEssential=*/true, false },
+        { QStringLiteral("https://ardia-ess-1.example.test/"), QStringLiteral("Ardia Ess 1"), {}, false, /*isEssential=*/true, false },
+        { QStringLiteral("https://ardia-ess-2.example.test/"), QStringLiteral("Ardia Ess 2"), {}, false, /*isEssential=*/true, false },
+        { QStringLiteral("https://ardia-ess-overflow-1.example.test/"), QStringLiteral("Overflow 1"), {}, false, /*isEssential=*/true, false },
+        { QStringLiteral("https://ardia-ess-overflow-2.example.test/"), QStringLiteral("Overflow 2"), {}, false, /*isEssential=*/true, false },
+        { QStringLiteral("https://ardia-folder-pin.example.test/"), QStringLiteral("Folder Pin"), QStringLiteral("f-dev"), /*forcePinned=*/true, false, false },
+        { QStringLiteral("https://ardia-loose-pin.example.test/"), QStringLiteral("Loose Pin"), {}, /*forcePinned=*/true, false, false },
+        { QStringLiteral("https://ardia-open-1.example.test/"), QStringLiteral("Open 1"), {}, false, false, /*forceToday=*/true },
+        { QStringLiteral("https://ardia-open-2.example.test/"), QStringLiteral("Open 2"), {}, false, false, /*forceToday=*/true },
+    };
+
+    int rowsInsertedCalls = 0;
+    int tabCreatedCalls = 0;
+    int tabsImportedCalls = 0;
+    QObject::connect(&mgr, &QAbstractItemModel::rowsInserted, [&]() { ++rowsInsertedCalls; });
+    QObject::connect(&mgr, &Ravel::TabManager::tabCreated, [&]() { ++tabCreatedCalls; });
+    QObject::connect(&mgr, &Ravel::TabManager::tabsImported, [&]() { ++tabsImportedCalls; });
+
+    // Pass pinned=false to verify Ardia's per-item placement overrides (Essentials, forcePinned folders/tabs, forceToday open tabs)
+    auto const res = mgr.applyImportPlan(targetWs, /*pinned=*/false, folders, items);
+    check(res.skippedDuplicates == 1
+            && res.addedTabs == 8
+            && res.addedEssentials == 2
+            && res.addedPinnedTabs == 4 // 2 overflow Essentials + 1 folder pin + 1 loose pin
+            && res.addedOpenTabs == 2
+            && res.addedFolders == 1
+            && mgr.essentialSlots().size() == Ravel::ImportLimits::kMaxImportedEssentials,
+        "RAV-46: applyImportPlan respects 12-Essential cap, deduplicates existing Essentials, pins folders/tabs, and puts open tabs in Today");
+    check(rowsInsertedCalls == 1 && tabCreatedCalls == 0 && tabsImportedCalls == 1,
+        "RAV-46: single rowsInserted transaction, 0 tabCreated, 1 tabsImported");
+    check(mgr.activeTabId() == activeTabBefore && mgr.activeWorkspaceId() == activeWsBefore,
+        "RAV-46: activeTabId and activeWorkspaceId unchanged after Ardia batch import");
+
+    bool allUnloadedAndProperlyPlaced = true;
+    int ess1Id = -1;
+    int ess2Id = -1;
+    int open1Id = -1;
+    int folderPinId = -1;
+    for (int tid : res.createdTabIds) {
+        auto const* t = mgr.tabById(tid);
+        if (!t || t->isLoaded || !t->explicitlyUnloaded
+            || t->lifecycleState != Ravel::LifecycleState::Discarded) {
+            allUnloadedAndProperlyPlaced = false;
+            continue;
+        }
+        if (t->url == QStringLiteral("https://ardia-ess-1.example.test/")) {
+            ess1Id = tid;
+            if (!t->isEssential || t->isPinned || !t->groupId.isEmpty())
+                allUnloadedAndProperlyPlaced = false;
+        } else if (t->url == QStringLiteral("https://ardia-ess-2.example.test/")) {
+            ess2Id = tid;
+            if (!t->isEssential || t->isPinned || !t->groupId.isEmpty())
+                allUnloadedAndProperlyPlaced = false;
+        } else if (t->url == QStringLiteral("https://ardia-folder-pin.example.test/")) {
+            folderPinId = tid;
+            auto const* grp = mgr.groupById(t->groupId);
+            if (t->isEssential || !t->isPinned || !grp || !grp->isPinned || grp->name != QStringLiteral("Dev"))
+                allUnloadedAndProperlyPlaced = false;
+        } else if (t->url == QStringLiteral("https://ardia-open-1.example.test/")) {
+            open1Id = tid;
+            if (t->isEssential || t->isPinned || !t->groupId.isEmpty() || t->workspaceId != targetWs)
+                allUnloadedAndProperlyPlaced = false;
+        }
+    }
+    check(allUnloadedAndProperlyPlaced && ess1Id > 0 && ess2Id > 0 && folderPinId > 0 && open1Id > 0,
+        "RAV-46: every imported Essential, Pinned folder tab, and Open Today tab starts unloaded/discarded with exact placement");
+
+    // 3. Undo batch:
+    //    - Leave ess1 untouched -> MUST be removed and cleaned from essentialSlots!
+    //    - Stack ess2 with existingEssTabId -> MUST survive undo with 0 dangling slots/stacks!
+    //    - Leave pinned folder tabs & open tabs untouched -> MUST be removed along with empty "Dev" folder!
+    QString const essStackId = mgr.stackTabs(existingEssTabId, ess2Id);
+    check(!essStackId.isEmpty(), "RAV-46: stacked imported Essential with existing Essential");
+
+    int const closedBeforeUndo = mgr.closedTabCount();
+    check(mgr.undoImportBatch(res.batchId), "RAV-46: undoImportBatch succeeds");
+    check(mgr.tabById(ess1Id) == nullptr, "RAV-46: untouched imported Essential removed on undo");
+    check(mgr.tabById(ess2Id) != nullptr && mgr.isTabEssential(ess2Id),
+        "RAV-46: stacked imported Essential survives undo");
+    check(mgr.tabById(folderPinId) == nullptr && mgr.tabById(open1Id) == nullptr,
+        "RAV-46: untouched pinned folder tab and open Today tab removed on undo");
+    check(mgr.workspaceTabCount(targetWs) == 0, "RAV-46: target Space has 0 tabs remaining after undo");
+    check(mgr.closedTabCount() == closedBeforeUndo, "RAV-46: undo does not push onto closed-tabs stack");
+
+    bool zeroDanglingEssentialSlots = true;
+    for (QString const& slot : mgr.essentialSlots()) {
+        if (slot.startsWith(QStringLiteral("tab:"))) {
+            int const tid = slot.mid(4).toInt();
+            if (mgr.tabById(tid) == nullptr || tid == ess1Id)
+                zeroDanglingEssentialSlots = false;
+        } else if (slot.startsWith(QStringLiteral("stack:"))) {
+            auto const* st = mgr.stackById(slot.mid(6));
+            if (!st)
+                zeroDanglingEssentialSlots = false;
+            else {
+                for (int mid : st->memberTabIds) {
+                    if (mgr.tabById(mid) == nullptr)
+                        zeroDanglingEssentialSlots = false;
+                }
+            }
+        }
+    }
+    check(zeroDanglingEssentialSlots,
+        "RAV-46: zero dangling essentialSlots or stack members after undoImportBatch");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -4879,6 +5011,7 @@ int main(int argc, char* argv[])
     test_rav43_sidebar_tile_rows();
     test_rav44_deferred_batch_import();
     test_rav45_reader_mode_state_machine();
+    test_rav46_ardia_native_import_and_undo();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

@@ -1415,6 +1415,7 @@ int main(int argc, char* argv[])
             realHome + QStringLiteral("/.config/BraveSoftware"),
             realHome + QStringLiteral("/.config/google-chrome"),
             realHome + QStringLiteral("/.config/ardia"),
+            realHome + QStringLiteral("/.local/share/ardia-gpui"),
         };
         for (QString const& p : browserRootsToWatch) {
             QFileInfo const fi(p);
@@ -1470,6 +1471,7 @@ int main(int argc, char* argv[])
         verifyImportEnv.home = sandboxHome;
         verifyImportEnv.configHome = cfgHome;
         verifyImportEnv.cacheHome = sandboxCache;
+        verifyImportEnv.dataHome = dataHome;
         verifyImportEnv.root = verifyConfigSandboxDir->path();
         Ravel::BrowserImportService::instance()->setImportEnvForTesting(verifyImportEnv);
     }
@@ -12361,6 +12363,7 @@ Window {
                 QString const sbRoot = QFileInfo(verifyConfigSandboxDir->path()).canonicalFilePath();
                 QString const sbHome = verifyConfigSandboxDir->filePath(QStringLiteral("home"));
                 QString const sbCfg = verifyConfigSandboxDir->filePath(QStringLiteral("config"));
+                QString const sbData = verifyConfigSandboxDir->filePath(QStringLiteral("data"));
                 QString const sbCache = verifyConfigSandboxDir->filePath(QStringLiteral("cache"));
 
                 // ---- Build synthetic browser fixtures strictly inside sandbox ----
@@ -12498,6 +12501,53 @@ Window {
                     watchedFixtureDirs << QFileInfo(ardiaBm).absolutePath();
                 }
 
+                // 4b) Native Ardia GPUI session.json (Personal + Work profiles, Essentials, Pinned Folders, Open Tabs)
+                QString const ardiaSessionPath = sbData + QStringLiteral("/ardia-gpui/session.json");
+                {
+                    QJsonObject const ardiaSessionDoc {
+                        { QStringLiteral("profileOrder"), QJsonArray { QStringLiteral("p-personal"), QStringLiteral("p-work") } },
+                        { QStringLiteral("profiles"), QJsonObject {
+                              { QStringLiteral("p-personal"), QJsonObject { { QStringLiteral("id"), QStringLiteral("p-personal") }, { QStringLiteral("name"), QStringLiteral("Personal") }, { QStringLiteral("color"), QStringLiteral("#4f46e5") } } },
+                              { QStringLiteral("p-work"), QJsonObject { { QStringLiteral("id"), QStringLiteral("p-work") }, { QStringLiteral("name"), QStringLiteral("Work") } } },
+                          } },
+                        { QStringLiteral("tabs"), QJsonObject {} },
+                        { QStringLiteral("groups"), QJsonObject {} },
+                        { QStringLiteral("parkedPins"), QJsonObject {
+                              { QStringLiteral("p-personal"), QJsonObject {
+                                    { QStringLiteral("groups"), QJsonArray {
+                                          QJsonObject { { QStringLiteral("id"), QStringLiteral("g-dev") }, { QStringLiteral("name"), QStringLiteral("Dev") }, { QStringLiteral("collapsed"), false } },
+                                      } },
+                                    { QStringLiteral("tabs"), QJsonArray {
+                                          QJsonObject { { QStringLiteral("id"), QStringLiteral("ae1") }, { QStringLiteral("url"), QStringLiteral("https://ardia-mail.example.test/inbox") }, { QStringLiteral("pinnedUrl"), QStringLiteral("https://ardia-mail.example.test/") }, { QStringLiteral("title"), QStringLiteral("Inbox") }, { QStringLiteral("customTitle"), QStringLiteral("Mail") }, { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("tile") } } }, { QStringLiteral("profileId"), QStringLiteral("p-personal") } },
+                                          QJsonObject { { QStringLiteral("id"), QStringLiteral("ae2") }, { QStringLiteral("url"), QStringLiteral("https://ardia-cal.example.test/") }, { QStringLiteral("title"), QStringLiteral("Calendar") }, { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("tile") } } }, { QStringLiteral("profileId"), QStringLiteral("p-personal") } },
+                                          QJsonObject { { QStringLiteral("id"), QStringLiteral("ap1") }, { QStringLiteral("url"), QStringLiteral("https://ardia-docs.example.test/") }, { QStringLiteral("title"), QStringLiteral("Docs") }, { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("pinned") } } }, { QStringLiteral("groupId"), QStringLiteral("g-dev") }, { QStringLiteral("profileId"), QStringLiteral("p-personal") } },
+                                          QJsonObject { { QStringLiteral("id"), QStringLiteral("ap2") }, { QStringLiteral("url"), QStringLiteral("https://ardia-notes.example.test/") }, { QStringLiteral("title"), QStringLiteral("Notes") }, { QStringLiteral("pin"), QJsonValue::Null }, { QStringLiteral("groupId"), QJsonValue::Null }, { QStringLiteral("profileId"), QStringLiteral("p-personal") } },
+                                      } },
+                                } },
+                              { QStringLiteral("p-work"), QJsonObject {
+                                    { QStringLiteral("groups"), QJsonArray {} },
+                                    { QStringLiteral("tabs"), QJsonArray {
+                                          QJsonObject { { QStringLiteral("id"), QStringLiteral("aw1") }, { QStringLiteral("url"), QStringLiteral("https://ardia-work.example.test/") }, { QStringLiteral("title"), QStringLiteral("Work Board") }, { QStringLiteral("pin"), QJsonObject { { QStringLiteral("as"), QStringLiteral("tile") } } }, { QStringLiteral("profileId"), QStringLiteral("p-work") } },
+                                      } },
+                                } },
+                          } },
+                        { QStringLiteral("closedWindows"), QJsonArray {
+                              QJsonObject {
+                                  { QStringLiteral("lastWindow"), true },
+                                  { QStringLiteral("window"), QJsonObject { { QStringLiteral("profileId"), QStringLiteral("p-personal") } } },
+                                  { QStringLiteral("tabs"), QJsonArray {
+                                        QJsonObject { { QStringLiteral("tabId"), QStringLiteral("ao1") }, { QStringLiteral("url"), QStringLiteral("https://ardia-open1.example.test/") }, { QStringLiteral("title"), QStringLiteral("Open 1") }, { QStringLiteral("pin"), QJsonValue::Null } },
+                                        QJsonObject { { QStringLiteral("tabId"), QStringLiteral("ao2") }, { QStringLiteral("url"), QStringLiteral("https://ardia-open2.example.test/") }, { QStringLiteral("title"), QStringLiteral("Open 2") }, { QStringLiteral("pin"), QJsonValue::Null } },
+                                    } },
+                                  { QStringLiteral("groups"), QJsonArray {} },
+                              },
+                          } },
+                    };
+                    writeFixtureFile(ardiaSessionPath, QJsonDocument(ardiaSessionDoc).toJson(QJsonDocument::Compact));
+                    watchedFixtureFiles << ardiaSessionPath;
+                    watchedFixtureDirs << QFileInfo(ardiaSessionPath).absolutePath();
+                }
+
                 // Helper to create Firefox-style places.sqlite
                 auto buildFirefoxPlaces = [&](QString const& dbPath, bool walMode, QString const& hostPrefix) {
                     QDir().mkpath(QFileInfo(dbPath).absolutePath());
@@ -12565,10 +12615,12 @@ Window {
                 svc->waitForIdleForTesting(5000);
                 QVariantList const sources = svc->sources();
 
-                auto findSource = [&](QString const& browserId, QString const& profileNameSub = QString()) -> QVariantMap {
+                auto findSource = [&](QString const& browserId, QString const& profileNameSub = QString(), QString const& kindFilter = QString()) -> QVariantMap {
                     for (QVariant const& v : sources) {
                         QVariantMap const m = v.toMap();
                         if (m.value(QStringLiteral("browserId")).toString() != browserId)
+                            continue;
+                        if (!kindFilter.isEmpty() && m.value(QStringLiteral("kind")).toString() != kindFilter)
                             continue;
                         if (!profileNameSub.isEmpty() && !m.value(QStringLiteral("profileName")).toString().contains(profileNameSub))
                             continue;
@@ -12581,7 +12633,9 @@ Window {
                 QVariantMap const chromWork = findSource(QStringLiteral("chromium"), QStringLiteral("Work"));
                 QVariantMap const heliumSrc = findSource(QStringLiteral("helium"));
                 QVariantMap const braveSrc = findSource(QStringLiteral("brave"));
-                QVariantMap const ardiaSrc = findSource(QStringLiteral("ardia"));
+                QVariantMap const ardiaNativePersonal = findSource(QStringLiteral("ardia"), QStringLiteral("Personal"), QStringLiteral("ardia-session"));
+                QVariantMap const ardiaNativeWork = findSource(QStringLiteral("ardia"), QStringLiteral("Work"), QStringLiteral("ardia-session"));
+                QVariantMap const ardiaSrc = findSource(QStringLiteral("ardia"), QString(), QStringLiteral("chromium"));
                 QVariantMap const ffXdgSrc = findSource(QStringLiteral("firefox"), QStringLiteral("XdgRelease"));
                 QVariantMap const ffLegSrc = findSource(QStringLiteral("firefox"), QStringLiteral("LegacyDefault"));
                 QVariantMap const zenSrc = findSource(QStringLiteral("zen"));
@@ -12605,7 +12659,9 @@ Window {
                     && !chromWork.isEmpty() && !chromWork.value(QStringLiteral("isDefault")).toBool()
                     && !heliumSrc.isEmpty()
                     && !braveSrc.isEmpty() && braveSrc.value(QStringLiteral("packaging")).toString() == QStringLiteral("Flatpak")
-                    && !ardiaSrc.isEmpty()
+                    && !ardiaNativePersonal.isEmpty() && ardiaNativePersonal.value(QStringLiteral("isDefault")).toBool()
+                    && !ardiaNativeWork.isEmpty() && !ardiaNativeWork.value(QStringLiteral("isDefault")).toBool()
+                    && !ardiaSrc.isEmpty() && ardiaSrc.value(QStringLiteral("packaging")).toString() == QStringLiteral("Bookmarks")
                     && !ffXdgSrc.isEmpty() && ffXdgSrc.value(QStringLiteral("isDefault")).toBool()
                     && !ffLegSrc.isEmpty()
                     && !zenSrc.isEmpty() && zenSrc.value(QStringLiteral("packaging")).toString() == QStringLiteral("Flatpak")
@@ -12617,6 +12673,7 @@ Window {
                 // ---- Check 1: sandbox-isolation ----
                 QString const envHome = QFileInfo(qEnvironmentVariable("HOME")).canonicalFilePath();
                 QString const envCfg = QFileInfo(qEnvironmentVariable("XDG_CONFIG_HOME")).canonicalFilePath();
+                QString const envData = QFileInfo(qEnvironmentVariable("XDG_DATA_HOME")).canonicalFilePath();
                 QString const envCache = QFileInfo(qEnvironmentVariable("XDG_CACHE_HOME")).canonicalFilePath();
                 QStringList const probed = svc->probedPathsForTesting();
                 bool allProbedInSandbox = !probed.isEmpty();
@@ -12632,6 +12689,7 @@ Window {
                 }
                 bool const sandboxOk = envHome.startsWith(sbRoot + QLatin1Char('/'))
                     && envCfg.startsWith(sbRoot + QLatin1Char('/'))
+                    && envData.startsWith(sbRoot + QLatin1Char('/'))
                     && envCache.startsWith(sbRoot + QLatin1Char('/'))
                     && allProbedInSandbox;
                 reportStep(QStringLiteral("sandbox-isolation"), sandboxOk,
@@ -12874,7 +12932,7 @@ Window {
                         .arg(rssDeltaBytes / 1024)
                         .arg(importMs));
 
-                // ---- Check 12: new-space ("Brave Import", current Space not switched) ----
+                // ---- Check 12: new-space ("Brave", current Space not switched) ----
                 QString const wsBeforeNew = tabMgr->activeWorkspaceId();
                 svc->setTarget(QStringLiteral("new"), QStringLiteral("pinned"));
                 svc->previewSource(braveSrc.value(QStringLiteral("sourceId")).toString());
@@ -12884,7 +12942,7 @@ Window {
                 QString const createdSpaceId = newSpaceRes.value(QStringLiteral("newSpaceId")).toString();
                 auto const* createdWs = tabMgr->workspaceById(createdSpaceId);
                 bool const newSpaceOk = (createdWs != nullptr)
-                    && (createdWs->name == QStringLiteral("Brave Import"))
+                    && (createdWs->name == QStringLiteral("Brave"))
                     && (tabMgr->workspaceTabCount(createdSpaceId) == 2)
                     && (tabMgr->activeWorkspaceId() == wsBeforeNew);
                 reportStep(QStringLiteral("new-space"), newSpaceOk,
@@ -12986,6 +13044,80 @@ Window {
                         .arg(rowsBeforeUndoImport).arg(tabMgr->rowCount())
                         .arg(groupsBeforeUndoImport).arg(tabMgr->groups().size()));
 
+                // ---- Check 17: ardia-native-import (discovery, preview toggles, Essentials+Folders+Pinned+Open Today, 0 WebContent, Undo) ----
+                {
+                    QString const ardiaSid = ardiaNativePersonal.value(QStringLiteral("sourceId")).toString();
+                    QString const wsBeforeArdia = tabMgr->activeWorkspaceId();
+                    int const essSlotsBeforeArdia = static_cast<int>(tabMgr->essentialSlots().size());
+                    svc->setTarget(QStringLiteral("new"), QStringLiteral("pinned"));
+                    svc->setArdiaOptions(true, true);
+                    svc->previewSource(ardiaSid);
+                    svc->waitForIdleForTesting(5000);
+                    QVariantMap const ardiaPrev = svc->preview();
+                    bool const ardiaPreviewOk = ardiaPrev.value(QStringLiteral("error")).toString().isEmpty()
+                        && ardiaPrev.value(QStringLiteral("isArdiaSession")).toBool()
+                        && ardiaPrev.value(QStringLiteral("essentials")).toInt() == 2
+                        && ardiaPrev.value(QStringLiteral("pinned")).toInt() == 2
+                        && ardiaPrev.value(QStringLiteral("folders")).toInt() == 1
+                        && ardiaPrev.value(QStringLiteral("openTabs")).toInt() == 2;
+
+                    svc->setIncludeEssentials(false);
+                    bool const toggleEssOk = svc->preview().value(QStringLiteral("essentials")).toInt() == 0;
+                    svc->setIncludeOpenTabs(false);
+                    bool const toggleOpenOk = svc->preview().value(QStringLiteral("openTabs")).toInt() == 0;
+                    svc->setArdiaOptions(true, true);
+
+                    svc->importSelected();
+                    QVariantMap const ardiaRes = svc->lastResult();
+                    QString const ardiaWsId = ardiaRes.value(QStringLiteral("newSpaceId")).toString();
+                    auto const* ardiaWs = tabMgr->workspaceById(ardiaWsId);
+
+                    int ardiaEssCount = 0;
+                    int ardiaPinCount = 0;
+                    int ardiaOpenCount = 0;
+                    bool ardiaZeroWeb = true;
+                    for (auto const& t : tabMgr->tabs()) {
+                        if (!t.url.contains(QStringLiteral("ardia-")))
+                            continue;
+                        auto* wv = tabMgr->webViewForTab(t.id);
+                        if (t.isLoaded || !t.explicitlyUnloaded || (wv != nullptr && wv->webContentPid() != 0))
+                            ardiaZeroWeb = false;
+                        if (t.isEssential)
+                            ++ardiaEssCount;
+                        else if (t.workspaceId == ardiaWsId && t.isPinned)
+                            ++ardiaPinCount;
+                        else if (t.workspaceId == ardiaWsId && !t.isPinned)
+                            ++ardiaOpenCount;
+                    }
+                    bool ardiaFolderOk = false;
+                    for (auto const& g : tabMgr->groups()) {
+                        if (g.workspaceId == ardiaWsId && g.name == QStringLiteral("Dev") && g.isPinned && !g.isExpanded)
+                            ardiaFolderOk = true;
+                    }
+                    bool const ardiaImportOk = ardiaWs != nullptr
+                        && ardiaWs->name == QStringLiteral("Ardia")
+                        && tabMgr->activeWorkspaceId() == wsBeforeArdia
+                        && ardiaRes.value(QStringLiteral("addedTabs")).toInt() == 6
+                        && ardiaEssCount == 2 && ardiaPinCount == 2 && ardiaOpenCount == 2
+                        && ardiaFolderOk && ardiaZeroWeb
+                        && tabMgr->essentialSlots().size() == essSlotsBeforeArdia + 2;
+
+                    bool const ardiaUndoOk = svc->undoLastImport()
+                        && tabMgr->workspaceById(ardiaWsId) == nullptr
+                        && tabMgr->essentialSlots().size() == essSlotsBeforeArdia;
+                    bool zeroDanglingSlots = true;
+                    for (QString const& slot : tabMgr->essentialSlots()) {
+                        if (slot.startsWith(QStringLiteral("tab:")) && tabMgr->tabById(slot.mid(4).toInt()) == nullptr)
+                            zeroDanglingSlots = false;
+                    }
+
+                    reportStep(QStringLiteral("ardia-native-import"),
+                        ardiaPreviewOk && toggleEssOk && toggleOpenOk && ardiaImportOk && ardiaUndoOk && zeroDanglingSlots,
+                        QStringLiteral("preview=%1 toggles=%2/%3 import=%4 undo=%5 zeroDangling=%6")
+                            .arg(ardiaPreviewOk).arg(toggleEssOk).arg(toggleOpenOk)
+                            .arg(ardiaImportOk).arg(ardiaUndoOk).arg(zeroDanglingSlots));
+                }
+
                 // ---- Check 6: source-untouched (sha256/size/mtime + dir listing on all fixtures) ----
                 bool allFixturesUntouched = true;
                 for (QString const& f : watchedFixtureFiles) {
@@ -13016,14 +13148,49 @@ Window {
                 QQuickItem* importCat = nullptr;
                 QQuickItem* importBtn = nullptr;
                 QQuickItem* resultBanner = nullptr;
+                QQuickItem* spaceDropdown = nullptr;
+                QQuickItem* ardiaEssToggle = nullptr;
+                QQuickItem* ardiaOpenToggle = nullptr;
                 pumpUntil([&]() {
                     importCat = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsCategory_import"));
                     if (!importCat)
                         return false;
                     importBtn = findQuickItem(importCat, QStringLiteral("importButton"));
                     resultBanner = findQuickItem(importCat, QStringLiteral("importResultBanner"));
-                    return importBtn != nullptr && resultBanner != nullptr;
+                    spaceDropdown = findQuickItem(importCat, QStringLiteral("importControl_space"));
+                    ardiaEssToggle = findQuickItem(importCat, QStringLiteral("importControl_ardiaEssentials"));
+                    ardiaOpenToggle = findQuickItem(importCat, QStringLiteral("importControl_ardiaOpenTabs"));
+                    return importBtn != nullptr && resultBanner != nullptr && spaceDropdown != nullptr;
                 }, 3000);
+                svc->waitForIdleForTesting(5000);
+                pumpMs(40);
+
+                // Verify Space dropdown defaults to "new" ("New Space (<Browser>)") and Ardia toggles + "items" button show when Ardia is selected
+                bool const defaultNewSpaceOk = spaceDropdown != nullptr
+                    && spaceDropdown->property("currentValue").toString() == QStringLiteral("new");
+                QMetaObject::invokeMethod(
+                    importCat,
+                    "selectSource",
+                    Q_ARG(QVariant, ardiaNativePersonal.value(QStringLiteral("sourceId"))),
+                    Q_ARG(QVariant, QStringLiteral("ardia")));
+                svc->waitForIdleForTesting(5000);
+                pumpMs(40);
+                bool const ardiaUiTogglesOk = ardiaEssToggle != nullptr && ardiaOpenToggle != nullptr
+                    && ardiaEssToggle->isVisible() && ardiaOpenToggle->isVisible();
+                QString const ardiaBtnAccessibleName = importBtn ? importBtn->property("Accessible.name").toString() : QString();
+                // Also inspect inner Text directly if Accessible.name isn't exposed as dynamic property
+                QString ardiaBtnText;
+                if (importBtn) {
+                    for (QQuickItem* ch : importBtn->childItems()) {
+                        if (ch && ch->property("text").isValid() && !ch->property("text").toString().isEmpty()) {
+                            ardiaBtnText = ch->property("text").toString();
+                            break;
+                        }
+                    }
+                }
+                bool const ardiaBtnLabelOk = ardiaBtnText.contains(QStringLiteral("item"))
+                    && !ardiaBtnText.contains(QStringLiteral("bookmark"));
+                Q_UNUSED(ardiaBtnAccessibleName);
 
                 // Verify importButton is disabled while busy
                 bool btnDisabledWhileBusy = false;
@@ -13091,11 +13258,15 @@ Window {
                 }
 
                 bool const uiOk = (importCat != nullptr) && importCat->isVisible()
+                    && defaultNewSpaceOk && ardiaUiTogglesOk && ardiaBtnLabelOk
                     && btnDisabledWhileBusy && bannerMatches && sessionHasUnloaded
                     && realHomeUntouched && qmlWarnings.isEmpty();
                 reportStep(QStringLiteral("ui"), uiOk,
-                    QStringLiteral("loaded=%1 busyDisablesBtn=%2 bannerMatch=%3 sessionUnloaded=%4 realHomeUntouched=%5 warnings=%6")
+                    QStringLiteral("loaded=%1 defaultNew=%2 ardiaToggles=%3 ardiaBtn='%4' busyDisablesBtn=%5 bannerMatch=%6 sessionUnloaded=%7 realHomeUntouched=%8 warnings=%9")
                         .arg(importCat != nullptr && importCat->isVisible())
+                        .arg(defaultNewSpaceOk)
+                        .arg(ardiaUiTogglesOk)
+                        .arg(ardiaBtnText)
                         .arg(btnDisabledWhileBusy)
                         .arg(bannerMatches)
                         .arg(sessionHasUnloaded)
@@ -13107,7 +13278,7 @@ Window {
                               << " check(s) failed, warnings=" << qmlWarnings.size() << ")\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-import OK (16/16 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-import OK (17/17 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });
