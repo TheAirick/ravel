@@ -4917,15 +4917,52 @@ void test_hover_overlay_and_qml_policy()
                                                 auto* peekView = peekWin->findChild<Ravel::RavelWebViewItem*>(QStringLiteral("peekWebView"));
                                                 auto* peekTopBar = peekWin->findChild<QQuickItem*>(QStringLiteral("peekTopBar"));
                                                 auto* peekFrameItem = peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowFrame"));
+                                                auto* peekTintItem = peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowTint"));
+                                                auto* peekOuterRim = peekWin->findChild<QQuickItem*>(QStringLiteral("peekWindowOuterRim"));
                                                 auto* peekCanvas = peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasContainer"));
+                                                auto* peekCanvasBg = peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasBackdrop"));
+                                                auto* peekCanvasRim = peekWin->findChild<QQuickItem*>(QStringLiteral("peekCanvasRim"));
+                                                qreal const expectedOuterRadius = Ravel::RavelConfig::instance()->isTilingDesktop() ? 0.0 : 14.0;
                                                 check(peekWin->isVisible()
                                                         && peekWin->property("peekActive").toBool()
                                                         && peekView != nullptr
                                                         && peekWin->property("hostLabel").toString() == QStringLiteral("example.com")
                                                         && peekTopBar != nullptr && std::abs(peekTopBar->height() - 40.0) < 0.5
-                                                        && peekFrameItem != nullptr && std::abs(peekFrameItem->property("radius").toReal() - 14.0) < 0.5
+                                                        && peekFrameItem != nullptr && std::abs(peekFrameItem->property("radius").toReal() - expectedOuterRadius) < 0.5
                                                         && peekCanvas != nullptr,
-                                                    "RAV-31: openPeekWindow shows 40px frosted top bar, radius 14 frame, live peekWebView, and hostLabel");
+                                                    "RAV-31: openPeekWindow shows 40px frosted top bar, desktop-aware outer frame, live peekWebView, and hostLabel");
+
+                                                // RAV-31 (#bug-01a272be): On tiling compositors (Hyprland/Sway/Niri/i3), outer frame & tint
+                                                // must fill edge-to-edge (radius 0, no duplicate outer border); on floating desktops, keep radius 14
+                                                // + subtle outer rim; inner web canvas stays crisply inset and rounded in BOTH modes.
+                                                {
+                                                    auto* cfg = Ravel::RavelConfig::instance();
+                                                    qreal const expectedCanvasRadius = static_cast<qreal>(cfg->windowRadius());
+                                                    cfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/true);
+                                                    QCoreApplication::processEvents();
+                                                    bool const tilingOk = cfg->isTilingDesktop()
+                                                        && peekFrameItem != nullptr && std::abs(peekFrameItem->property("radius").toReal() - 0.0) < 0.5
+                                                        && peekTintItem != nullptr && std::abs(peekTintItem->property("radius").toReal() - 0.0) < 0.5
+                                                        && peekOuterRim != nullptr && !peekOuterRim->isVisible()
+                                                        && peekCanvasBg != nullptr && std::abs(peekCanvasBg->property("radius").toReal() - expectedCanvasRadius) < 0.5
+                                                        && peekCanvasRim != nullptr && std::abs(peekCanvasRim->property("radius").toReal() - expectedCanvasRadius) < 0.5
+                                                        && peekView != nullptr && std::abs(peekView->property("cornerRadius").toReal() - expectedCanvasRadius) < 0.5;
+
+                                                    cfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
+                                                    QCoreApplication::processEvents();
+                                                    bool const floatingOk = !cfg->isTilingDesktop()
+                                                        && peekFrameItem != nullptr && std::abs(peekFrameItem->property("radius").toReal() - 14.0) < 0.5
+                                                        && peekTintItem != nullptr && std::abs(peekTintItem->property("radius").toReal() - 14.0) < 0.5
+                                                        && peekOuterRim != nullptr && peekOuterRim->isVisible() && std::abs(peekOuterRim->property("radius").toReal() - 14.0) < 0.5
+                                                        && peekCanvasBg != nullptr && std::abs(peekCanvasBg->property("radius").toReal() - expectedCanvasRadius) < 0.5
+                                                        && peekCanvasRim != nullptr && std::abs(peekCanvasRim->property("radius").toReal() - expectedCanvasRadius) < 0.5
+                                                        && peekView != nullptr && std::abs(peekView->property("cornerRadius").toReal() - expectedCanvasRadius) < 0.5;
+
+                                                    cfg->refreshPlatformCapabilities();
+                                                    QCoreApplication::processEvents();
+                                                    check(tilingOk && floatingOk,
+                                                        "RAV-31 (#bug-01a272be): peekWindowFrame.radius is 0 (no outer rim) on tilingDesktop and 14 (with outer rim) on floating desktop while inner canvasRadius stays rounded");
+                                                }
 
                                                 // Navigate inside PeekWindow
                                                 QMetaObject::invokeMethod(
