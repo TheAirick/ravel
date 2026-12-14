@@ -49,6 +49,8 @@ public:
     QStringList loadErrors() const { return m_loadErrors; }
 
     Q_INVOKABLE QVariantList matchingActions(QVariantMap const& context) const;
+    Q_INVOKABLE bool actionNeedsJsonPayload(QString const& actionId) const;
+    Q_INVOKABLE bool actionNeedsDomExtraction(QString const& actionId) const;
     Q_INVOKABLE bool executeAction(QString const& actionId, QVariantMap const& payload);
     Q_INVOKABLE void setActionEnabled(QString const& actionId, bool enabled);
     Q_INVOKABLE void reload();

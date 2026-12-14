@@ -739,6 +739,42 @@ std::optional<ContextAction> ContextActionsManager::findActionById(QString const
     return std::nullopt;
 }
 
+bool ContextActionsManager::actionNeedsJsonPayload(QString const& actionId) const
+{
+    auto const optAction = findActionById(actionId);
+    if (!optAction.has_value())
+        return false;
+    ContextAction const& action = *optAction;
+    if (action.kind == QStringLiteral("socket"))
+        return true;
+    return action.kind == QStringLiteral("command") && action.stdinJson;
+}
+
+bool ContextActionsManager::actionNeedsDomExtraction(QString const& actionId) const
+{
+    auto const optAction = findActionById(actionId);
+    if (!optAction.has_value())
+        return false;
+    ContextAction const& action = *optAction;
+    if (action.kind == QStringLiteral("socket"))
+        return true;
+    if (action.kind == QStringLiteral("clipboard"))
+        return true;
+    if (action.kind == QStringLiteral("command")) {
+        if (action.stdinJson)
+            return true;
+        for (QString const& arg : action.command) {
+            if (arg.contains(QStringLiteral("{selection}"))
+                || arg.contains(QStringLiteral("{selection_markdown}"))
+                || arg.contains(QStringLiteral("{page_markdown}"))
+                || arg.contains(QStringLiteral("{link_text}"))) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void ContextActionsManager::setActionEnabled(QString const& actionId, bool enabled)
 {
     if (auto* cfg = RavelConfig::instance()) {
@@ -928,7 +964,8 @@ bool ContextActionsManager::openActionsFolder()
                 "to my-action.toml to try one out.\n\n"
                 "Every command runs directly via argv (no shell interpolation) and can read\n"
                 "page metadata from stdin as JSON (url, title, link_url, link_text,\n"
-                "selection_text, selection_markdown, page_markdown, image_url, media_url, space).\n"
+                "selection_text, selection_markdown, page_markdown, image_url, media_url, space,\n"
+                "and optional embedded OpenGraph/meta/canonical/JSON-LD metadata on web pages).\n"
                 "Tip: place \"--\" before text placeholders like \"{title}\" or \"{selection}\"\n"
                 "so page text starting with '-' is never treated as a command flag.\n");
             readme.close();

@@ -1,5 +1,6 @@
 #include "RavelWebViewItem.h"
 
+#include "EmbeddedMetadata.h"
 #include "HoverOverlayRenderer.h"
 #include "RavelWebApplication.h"
 #include "RoundedWebViewNode.h"
@@ -3181,7 +3182,11 @@ void RavelWebViewItem::closeActiveFileDialog()
     dlg->deleteLater();
 }
 
-void RavelWebViewItem::extractReadabilityPayload(QJSValue callback, qreal contextX, qreal contextY)
+void RavelWebViewItem::extractReadabilityPayload(
+    QJSValue callback,
+    qreal contextX,
+    qreal contextY,
+    bool includeEmbedded)
 {
     if (!callback.isCallable())
         return;
@@ -3200,14 +3205,16 @@ void RavelWebViewItem::extractReadabilityPayload(QJSValue callback, qreal contex
         },
         contextX,
         contextY,
-        250);
+        250,
+        includeEmbedded);
 }
 
 void RavelWebViewItem::extractReadabilityPayload(
     std::function<void(QVariantMap)> callback,
     qreal contextX,
     qreal contextY,
-    int timeoutMs)
+    int timeoutMs,
+    bool includeEmbedded)
 {
     if (!callback)
         return;
@@ -3254,6 +3261,12 @@ void RavelWebViewItem::extractReadabilityPayload(
     QPoint const cssPt = mapLogicalItemPointToCss(contextX, contextY, zoom);
     int const cssX = cssPt.x();
     int const cssY = cssPt.y();
+
+    QString const pageUrlSnapshot = m_url;
+    bool const shouldExtractEmbedded = includeEmbedded && EmbeddedMetadata::isHttpPageUrl(pageUrlSnapshot);
+    QString const embeddedExpr = shouldExtractEmbedded
+        ? EmbeddedMetadata::buildExtractExpression(/*includeCaptionTracks=*/false)
+        : QStringLiteral("null");
 
     QString const script = QStringLiteral(
         "(() => {"
@@ -3320,15 +3333,16 @@ void RavelWebViewItem::extractReadabilityPayload(
         "      const anchor = hit && hit.closest ? hit.closest('a[href]') : null;"
         "      if (anchor) linkText = String(anchor.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 240);"
         "    }"
-        "    return JSON.stringify({ selection_text: selText, selection_markdown: selMd, page_markdown: pageMd, link_text: linkText });"
+        "    let embedded = null;"
+        "    try { embedded = %3; } catch (_) { embedded = null; }"
+        "    return JSON.stringify({ href: String(location.href || ''), selection_text: selText, selection_markdown: selMd, page_markdown: pageMd, link_text: linkText, embedded });"
         "  } catch (_) {"
-        "    return JSON.stringify({ selection_text: '', selection_markdown: '', page_markdown: '', link_text: '' });"
+        "    return JSON.stringify({ href: '', selection_text: '', selection_markdown: '', page_markdown: '', link_text: '', embedded: null });"
         "  }"
         "})()")
-                               .arg(cssX)
-                               .arg(cssY);
+                               .arg(QString::number(cssX), QString::number(cssY), embeddedExpr);
 
-    evaluateJavaScript(script, [completed, settle, fallback](QString const& rawResult) {
+    evaluateJavaScript(script, [completed, settle, fallback, shouldExtractEmbedded, pageUrlSnapshot](QString const& rawResult) {
         if (*completed)
             return;
 
@@ -3350,6 +3364,19 @@ void RavelWebViewItem::extractReadabilityPayload(
             out.insert(QStringLiteral("page_markdown"), pageMd);
             if (!linkText.isEmpty())
                 out.insert(QStringLiteral("link_text"), linkText);
+            if (shouldExtractEmbedded && obj.value(QStringLiteral("embedded")).isObject()) {
+                QString const jsHref = obj.value(QStringLiteral("href")).toString().trimmed();
+                QString const effectiveUrl = jsHref.isEmpty() ? pageUrlSnapshot : jsHref;
+                if (EmbeddedMetadata::isHttpPageUrl(effectiveUrl)) {
+                    QJsonObject const cleanEmbedded = EmbeddedMetadata::sanitize(
+                        obj.value(QStringLiteral("embedded")).toObject(),
+                        effectiveUrl,
+                        EmbeddedMetadata::kMaxEmbeddedBytes,
+                        /*allowCaptionTracks=*/false);
+                    if (!cleanEmbedded.isEmpty())
+                        out.insert(QStringLiteral("embedded"), cleanEmbedded.toVariantMap());
+                }
+            }
         }
         settle(out);
     });

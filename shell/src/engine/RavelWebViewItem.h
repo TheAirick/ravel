@@ -209,12 +209,17 @@ public:
     Q_INVOKABLE bool downloadContextUrl(QString const& rawUrl);
     Q_INVOKABLE void toggleContextMediaPlay();
     Q_INVOKABLE void toggleContextMediaMute();
-    Q_INVOKABLE void extractReadabilityPayload(QJSValue callback, qreal contextX = -1, qreal contextY = -1);
+    Q_INVOKABLE void extractReadabilityPayload(
+        QJSValue callback,
+        qreal contextX = -1,
+        qreal contextY = -1,
+        bool includeEmbedded = false);
     void extractReadabilityPayload(
         std::function<void(QVariantMap)> callback,
         qreal contextX = -1,
         qreal contextY = -1,
-        int timeoutMs = 250);
+        int timeoutMs = 250,
+        bool includeEmbedded = false);
     Q_INVOKABLE void triggerContextMenuForTesting(QVariantMap const& context);
     Q_INVOKABLE void probeAutofillField(bool manualTrigger = false);
     void probeAutofillField(

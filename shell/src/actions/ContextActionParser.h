@@ -42,6 +42,7 @@ struct ContextActionPayload {
     QString mediaUrl;
     QString space;
     QStringList scopes;
+    QJsonObject embedded;
 
     static ContextActionPayload fromVariantMap(QVariantMap const& map);
 };

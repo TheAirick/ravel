@@ -1,12 +1,14 @@
 #include "actions/ContextActionParser.h"
 #include "actions/ContextActionsManager.h"
 #include "config/RavelConfig.h"
+#include "engine/EmbeddedMetadata.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
@@ -25,6 +27,7 @@ using Ravel::ContextAction;
 using Ravel::ContextActionParser;
 using Ravel::ContextActionPayload;
 using Ravel::ContextActionsManager;
+using Ravel::EmbeddedMetadata;
 using Ravel::RavelConfig;
 
 namespace {
@@ -435,6 +438,24 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
     expect(sawYtDlp && ytDlpHasWorkDir, QStringLiteral("auto-detected builtin:download-yt-dlp with Download workingDirectory"));
     expect(!sawRunicBuiltin, QStringLiteral("core built-ins stay strictly distro-agnostic (no hardcoded RunicOS action)"));
 
+    // Verify actionNeedsJsonPayload / actionNeedsDomExtraction gating (zero extra JS on plain URL / clipboard / builtin actions)
+    expect(mgr.actionNeedsJsonPayload(QStringLiteral("capture-json")),
+        QStringLiteral("actionNeedsJsonPayload is true for stdin_json=true command"));
+    expect(mgr.actionNeedsDomExtraction(QStringLiteral("capture-json")),
+        QStringLiteral("actionNeedsDomExtraction is true for stdin_json=true command"));
+    expect(!mgr.actionNeedsJsonPayload(QStringLiteral("builtin:play-mpv")),
+        QStringLiteral("actionNeedsJsonPayload is false for builtin:play-mpv"));
+    expect(!mgr.actionNeedsDomExtraction(QStringLiteral("builtin:play-mpv")),
+        QStringLiteral("actionNeedsDomExtraction is false for builtin:play-mpv (zero JS work)"));
+    expect(!mgr.actionNeedsJsonPayload(QStringLiteral("builtin:download-yt-dlp")),
+        QStringLiteral("actionNeedsJsonPayload is false for builtin:download-yt-dlp"));
+    expect(!mgr.actionNeedsDomExtraction(QStringLiteral("builtin:download-yt-dlp")),
+        QStringLiteral("actionNeedsDomExtraction is false for builtin:download-yt-dlp (zero JS work)"));
+    expect(!mgr.actionNeedsJsonPayload(QStringLiteral("builtin:copy-markdown-link")),
+        QStringLiteral("actionNeedsJsonPayload is false for clipboard action"));
+    expect(!mgr.actionNeedsJsonPayload(QStringLiteral("builtin:copy-selection-markdown")),
+        QStringLiteral("actionNeedsJsonPayload is false for selection clipboard action"));
+
     // Malicious shell metacharacters in title & URL — MUST NOT execute shell commands!
     QString const evilTitle = QStringLiteral("Docs $(touch %1) `touch %1` ; touch %1 | cat").arg(pwnMarkerPath);
     QString const evilUrl = QStringLiteral("https://example.com/path?a=1&b=$(touch_%1)").arg(pwnMarkerPath);
@@ -461,6 +482,14 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
     payload.insert(QStringLiteral("media_url"), QStringLiteral("https://example.com/vid.mp4"));
     payload.insert(QStringLiteral("space"), QStringLiteral("Research"));
     payload.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("link"), QStringLiteral("page") }));
+    payload.insert(QStringLiteral("embedded"), QVariantMap {
+        { QStringLiteral("canonical"), QStringLiteral("/canonical-article") },
+        { QStringLiteral("open_graph"), QVariantMap {
+            { QStringLiteral("og:title"), QStringLiteral("Ravel Article") },
+            { QStringLiteral("og:image"), QStringLiteral("/poster.jpg") },
+            { QStringLiteral("og:url"), QStringLiteral("javascript:alert(1)") },
+        } },
+    });
 
     expect(mgr.executeAction(QStringLiteral("capture-json"), payload), QStringLiteral("executeAction started capture-json"));
     expect(waitUntil([&]() { return succeeded; }), QStringLiteral("capture-json finished with actionSucceeded"));
@@ -494,6 +523,14 @@ void testArgvNonShellInjectionAndStdinJsonDelivery()
         QStringLiteral("stdin JSON media_url"));
     expect(stdinObj.value(QStringLiteral("space")).toString() == QStringLiteral("Research"),
         QStringLiteral("stdin JSON space"));
+    QJsonObject const stdinEmbedded = stdinObj.value(QStringLiteral("embedded")).toObject();
+    expect(stdinEmbedded.value(QStringLiteral("canonical")).toString() == QStringLiteral("https://example.com/canonical-article"),
+        QStringLiteral("stdin JSON embedded canonical resolved"));
+    expect(stdinEmbedded.value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:image")).toString()
+            == QStringLiteral("https://example.com/poster.jpg"),
+        QStringLiteral("stdin JSON embedded og:image resolved"));
+    expect(!stdinEmbedded.value(QStringLiteral("open_graph")).toObject().contains(QStringLiteral("og:url")),
+        QStringLiteral("stdin JSON embedded strips javascript: og:url"));
 
     // MUST-FIX 2 regression: piping >128 KiB stdin JSON to a child that exits immediately without
     // reading stdin MUST NOT crash the process with SIGPIPE, and completes cleanly with actionSucceeded!
@@ -614,6 +651,10 @@ void testUnixSocketPayloadDelivery()
 
     ContextActionsManager mgr(nullptr);
     mgr.setActionsDirForTesting(actionsDir, false);
+    expect(mgr.actionNeedsJsonPayload(QStringLiteral("sock-test")),
+        QStringLiteral("actionNeedsJsonPayload is true for socket action"));
+    expect(mgr.actionNeedsDomExtraction(QStringLiteral("sock-test")),
+        QStringLiteral("actionNeedsDomExtraction is true for socket action"));
 
     bool sockOk = false;
     QObject::connect(&mgr, &ContextActionsManager::actionSucceeded,
@@ -627,6 +668,12 @@ void testUnixSocketPayloadDelivery()
     payload.insert(QStringLiteral("title"), QStringLiteral("Socket Note"));
     payload.insert(QStringLiteral("space"), QStringLiteral("Inbox"));
     payload.insert(QStringLiteral("scopes"), QStringList({ QStringLiteral("page") }));
+    payload.insert(QStringLiteral("embedded"), QVariantMap {
+        { QStringLiteral("open_graph"), QVariantMap {
+            { QStringLiteral("og:title"), QStringLiteral("Socket OG Title") },
+            { QStringLiteral("og:type"), QStringLiteral("website") },
+        } },
+    });
 
     expect(mgr.executeAction(QStringLiteral("sock-test"), payload), QStringLiteral("executeAction started sock-test"));
     expect(waitUntil([&]() { return sockOk && serverDone.load(); }), QStringLiteral("Unix socket received NDJSON payload"));
@@ -640,6 +687,9 @@ void testUnixSocketPayloadDelivery()
         QStringLiteral("Unix socket JSON url matches"));
     expect(obj.value(QStringLiteral("space")).toString() == QStringLiteral("Inbox"),
         QStringLiteral("Unix socket JSON space matches"));
+    expect(obj.value(QStringLiteral("embedded")).toObject().value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:title")).toString()
+            == QStringLiteral("Socket OG Title"),
+        QStringLiteral("Unix socket JSON preserves embedded metadata"));
 
     // Verify non-socket regular file is rejected cleanly
     QString const fakeSock = tmp.filePath(QStringLiteral("not-a-socket"));
@@ -711,6 +761,248 @@ void testUnixSocketPayloadDelivery()
     mgr.clearTestingOverrides();
 }
 
+void testEmbeddedMetadataSanitizationAndTruncation()
+{
+    QString const pageUrl = QStringLiteral("https://example.com/catalog/item");
+
+    // 1. Valid OpenGraph + Twitter Card + canonical + Schema.org JSON-LD (Movie, Restaurant, Product)
+    QJsonObject rawEmbedded;
+    rawEmbedded.insert(QStringLiteral("canonical"), QStringLiteral("/canonical/item"));
+    rawEmbedded.insert(QStringLiteral("open_graph"), QJsonObject {
+        { QStringLiteral("og:title"), QStringLiteral("Dune: Part Two\r\n\tExtra") },
+        { QStringLiteral("og:description"), QStringLiteral("Sci-fi epic film.") },
+        { QStringLiteral("og:image"), QStringLiteral("/posters/dune.jpg") },
+        { QStringLiteral("og:type"), QStringLiteral("video.movie") },
+        { QStringLiteral("og:site_name"), QStringLiteral("CinemaDB") },
+        { QStringLiteral("og:url"), QStringLiteral("javascript:alert(1)") },
+        { QStringLiteral("og:video"), QStringLiteral("file:///etc/passwd") },
+        { QStringLiteral("og:audio"), QStringLiteral("https://user:secret@evil.com/a.mp3") },
+    });
+    rawEmbedded.insert(QStringLiteral("meta"), QJsonObject {
+        { QStringLiteral("description"), QStringLiteral("Meta description") },
+        { QStringLiteral("twitter:card"), QStringLiteral("summary_large_image") },
+        { QStringLiteral("twitter:title"), QStringLiteral("Twitter Dune") },
+        { QStringLiteral("twitter:image"), QStringLiteral("//cdn.example.com/tw-poster.jpg") },
+        { QStringLiteral("twitter:url"), QStringLiteral("data:text/html,<script>alert(1)</script>") },
+        { QStringLiteral("evil_meta"), QStringLiteral("must be dropped") },
+    });
+
+    QJsonObject movieLd {
+        { QStringLiteral("@context"), QStringLiteral("https://schema.org") },
+        { QStringLiteral("@type"), QStringLiteral("Movie") },
+        { QStringLiteral("name"), QStringLiteral("Dune: Part Two") },
+        { QStringLiteral("image"), QStringLiteral("/posters/movie.jpg") },
+        { QStringLiteral("url"), QStringLiteral("https://example.com/movies/dune-2") },
+        { QStringLiteral("sameAs"), QJsonArray { QStringLiteral("https://www.imdb.com/title/tt15239678/"), QStringLiteral("javascript:evil()") } },
+        { QStringLiteral("__proto__"), QJsonObject { { QStringLiteral("polluted"), true } } },
+    };
+    QJsonObject restaurantLd {
+        { QStringLiteral("@context"), QStringLiteral("https://schema.org") },
+        { QStringLiteral("@type"), QStringLiteral("Restaurant") },
+        { QStringLiteral("name"), QStringLiteral("Noma") },
+        { QStringLiteral("servesCuisine"), QStringLiteral("Nordic") },
+        { QStringLiteral("image"), QStringLiteral("file:///etc/shadow") },
+    };
+    QJsonObject productLd {
+        { QStringLiteral("@context"), QStringLiteral("https://schema.org") },
+        { QStringLiteral("@type"), QStringLiteral("Product") },
+        { QStringLiteral("name"), QStringLiteral("Mechanical Keyboard") },
+        { QStringLiteral("offers"), QJsonObject {
+            { QStringLiteral("@type"), QStringLiteral("Offer") },
+            { QStringLiteral("price"), QStringLiteral("199.00") },
+            { QStringLiteral("priceCurrency"), QStringLiteral("USD") },
+        } },
+    };
+    rawEmbedded.insert(QStringLiteral("json_ld"), QJsonArray { movieLd, restaurantLd, productLd });
+
+    QJsonObject const clean = EmbeddedMetadata::sanitize(rawEmbedded, pageUrl);
+    expect(clean.value(QStringLiteral("canonical")).toString() == QStringLiteral("https://example.com/canonical/item"),
+        QStringLiteral("relative canonical resolves to https://"));
+    QJsonObject const cleanOg = clean.value(QStringLiteral("open_graph")).toObject();
+    expect(cleanOg.value(QStringLiteral("og:title")).toString() == QStringLiteral("Dune: Part Two Extra"),
+        QStringLiteral("og:title strips control characters"));
+    expect(cleanOg.value(QStringLiteral("og:description")).toString() == QStringLiteral("Sci-fi epic film."),
+        QStringLiteral("og:description preserved"));
+    expect(cleanOg.value(QStringLiteral("og:image")).toString() == QStringLiteral("https://example.com/posters/dune.jpg"),
+        QStringLiteral("relative og:image resolved"));
+    expect(cleanOg.value(QStringLiteral("og:type")).toString() == QStringLiteral("video.movie"),
+        QStringLiteral("og:type preserved"));
+    expect(cleanOg.value(QStringLiteral("og:site_name")).toString() == QStringLiteral("CinemaDB"),
+        QStringLiteral("og:site_name preserved"));
+    expect(!cleanOg.contains(QStringLiteral("og:url")), QStringLiteral("javascript: og:url stripped"));
+    expect(!cleanOg.contains(QStringLiteral("og:video")), QStringLiteral("file:// og:video stripped"));
+    expect(!cleanOg.contains(QStringLiteral("og:audio")), QStringLiteral("userinfo og:audio stripped"));
+
+    QJsonObject const cleanMeta = clean.value(QStringLiteral("meta")).toObject();
+    expect(cleanMeta.value(QStringLiteral("twitter:image")).toString() == QStringLiteral("https://cdn.example.com/tw-poster.jpg"),
+        QStringLiteral("protocol-relative twitter:image resolved"));
+    expect(!cleanMeta.contains(QStringLiteral("twitter:url")), QStringLiteral("data: twitter:url stripped"));
+    expect(!cleanMeta.contains(QStringLiteral("evil_meta")), QStringLiteral("non-allowlisted meta key stripped"));
+
+    QJsonArray const cleanLd = clean.value(QStringLiteral("json_ld")).toArray();
+    expect(cleanLd.size() == 3, QStringLiteral("all 3 Schema.org JSON-LD objects preserved"));
+    if (cleanLd.size() == 3) {
+        QJsonObject const m0 = cleanLd.at(0).toObject();
+        expect(m0.value(QStringLiteral("@type")).toString() == QStringLiteral("Movie"), QStringLiteral("Movie @type preserved"));
+        expect(m0.value(QStringLiteral("image")).toString() == QStringLiteral("https://example.com/posters/movie.jpg"),
+            QStringLiteral("Movie relative image resolved"));
+        expect(m0.value(QStringLiteral("sameAs")).toArray().size() == 1
+                && m0.value(QStringLiteral("sameAs")).toArray().first().toString() == QStringLiteral("https://www.imdb.com/title/tt15239678/"),
+            QStringLiteral("Movie sameAs strips javascript: and keeps https://"));
+        expect(!m0.contains(QStringLiteral("__proto__")), QStringLiteral("__proto__ key stripped from JSON-LD"));
+
+        QJsonObject const r1 = cleanLd.at(1).toObject();
+        expect(r1.value(QStringLiteral("@type")).toString() == QStringLiteral("Restaurant"), QStringLiteral("Restaurant @type preserved"));
+        expect(!r1.contains(QStringLiteral("image")), QStringLiteral("Restaurant file:// image stripped"));
+
+        QJsonObject const p2 = cleanLd.at(2).toObject();
+        expect(p2.value(QStringLiteral("@type")).toString() == QStringLiteral("Product")
+                && p2.value(QStringLiteral("offers")).toObject().value(QStringLiteral("price")).toString() == QStringLiteral("199.00"),
+            QStringLiteral("Product + nested Offer preserved"));
+    }
+
+    // 2. Hostile URLs & internal pages: strictly omitted from payload
+    expect(EmbeddedMetadata::sanitizeHttpUrl(QStringLiteral("javascript:alert(1)"), pageUrl).isEmpty(),
+        QStringLiteral("sanitizeHttpUrl rejects javascript:"));
+    expect(EmbeddedMetadata::sanitizeHttpUrl(QStringLiteral("java\nscript:alert(1)"), pageUrl).isEmpty(),
+        QStringLiteral("sanitizeHttpUrl rejects newline-obfuscated javascript:"));
+    expect(EmbeddedMetadata::sanitizeHttpUrl(QStringLiteral("file:///etc/passwd"), pageUrl).isEmpty(),
+        QStringLiteral("sanitizeHttpUrl rejects file://"));
+    expect(EmbeddedMetadata::sanitizeHttpUrl(QStringLiteral("ravel://settings"), pageUrl).isEmpty(),
+        QStringLiteral("sanitizeHttpUrl rejects ravel://"));
+    expect(EmbeddedMetadata::sanitizeHttpUrl(QStringLiteral("data:image/png;base64,AA=="), pageUrl).isEmpty(),
+        QStringLiteral("sanitizeHttpUrl rejects data:"));
+
+    for (QString const& internalUrl : QStringList {
+             QStringLiteral("ravel://settings"),
+             QStringLiteral("about:blank"),
+             QStringLiteral("file:///tmp/test.html"),
+         }) {
+        expect(EmbeddedMetadata::sanitize(rawEmbedded, internalUrl).isEmpty(),
+            QStringLiteral("EmbeddedMetadata::sanitize returns empty for internal page"));
+        ContextActionPayload ip;
+        ip.url = internalUrl;
+        ip.title = QStringLiteral("Internal");
+        ip.embedded = rawEmbedded;
+        QJsonObject const built = QJsonDocument::fromJson(ContextActionParser::buildJsonPayload(ip)).object();
+        expect(!built.contains(QStringLiteral("embedded")),
+            QStringLiteral("buildJsonPayload strictly omits embedded on internal page"));
+    }
+
+    // Empty or all-unsafe embedded is strictly omitted (no empty "embedded":{} key)
+    ContextActionPayload unsafeOnly;
+    unsafeOnly.url = pageUrl;
+    unsafeOnly.title = QStringLiteral("Clean Page");
+    unsafeOnly.embedded = QJsonObject {
+        { QStringLiteral("open_graph"), QJsonObject {
+            { QStringLiteral("og:image"), QStringLiteral("javascript:alert(1)") },
+            { QStringLiteral("og:url"), QStringLiteral("file:///etc/passwd") },
+        } },
+        { QStringLiteral("canonical"), QStringLiteral("ravel://settings") },
+    };
+    QJsonObject const unsafeBuilt = QJsonDocument::fromJson(ContextActionParser::buildJsonPayload(unsafeOnly)).object();
+    expect(!unsafeBuilt.contains(QStringLiteral("embedded")),
+        QStringLiteral("buildJsonPayload omits embedded when all fields were unsafe/stripped"));
+
+    // 3. Huge (>64 KiB) JSON-LD + deep nesting + >8 blocks strictly bounded to <= 32 KiB
+    QJsonObject deepObj { { QStringLiteral("leaf"), QStringLiteral("too deep") } };
+    for (int d = 0; d < 20; ++d) {
+        QJsonObject wrapper;
+        wrapper.insert(QStringLiteral("level"), deepObj);
+        deepObj = wrapper;
+    }
+    QJsonArray hugeReviews;
+    for (int i = 0; i < 120; ++i) {
+        hugeReviews.append(QJsonObject {
+            { QStringLiteral("@type"), QStringLiteral("Review") },
+            { QStringLiteral("reviewBody"), QString(900, QLatin1Char('R')) },
+        });
+    }
+    QJsonObject hugeProduct {
+        { QStringLiteral("@context"), QStringLiteral("https://schema.org") },
+        { QStringLiteral("@type"), QStringLiteral("Product") },
+        { QStringLiteral("name"), QStringLiteral("Ultra Monitor") },
+        { QStringLiteral("description"), QString(20000, QLatin1Char('D')) },
+        { QStringLiteral("review"), hugeReviews },
+        { QStringLiteral("deep"), deepObj },
+    };
+    for (int k = 0; k < 40; ++k) {
+        hugeProduct.insert(QStringLiteral("extra_%1").arg(k), QString(1200, QLatin1Char('X')));
+    }
+    QJsonArray manyBlocks;
+    for (int b = 0; b < 12; ++b)
+        manyBlocks.append(hugeProduct);
+
+    QJsonObject hugeRaw;
+    hugeRaw.insert(QStringLiteral("canonical"), QStringLiteral("https://example.com/ultra-monitor"));
+    hugeRaw.insert(QStringLiteral("open_graph"), QJsonObject {
+        { QStringLiteral("og:title"), QStringLiteral("Ultra Monitor") },
+        { QStringLiteral("og:image"), QStringLiteral("https://example.com/monitor.jpg") },
+    });
+    hugeRaw.insert(QStringLiteral("json_ld"), manyBlocks);
+    qsizetype const rawBytes = QJsonDocument(hugeRaw).toJson(QJsonDocument::Compact).size();
+    expect(rawBytes > 64 * 1024, QStringLiteral("huge test JSON-LD fixture is > 64 KiB"));
+
+    QJsonObject const bounded = EmbeddedMetadata::sanitize(hugeRaw, pageUrl);
+    qsizetype const boundedBytes = QJsonDocument(bounded).toJson(QJsonDocument::Compact).size();
+    expect(!bounded.isEmpty() && boundedBytes <= EmbeddedMetadata::kMaxEmbeddedBytes,
+        QStringLiteral("huge JSON-LD strictly bounded <= 32 KiB"));
+    expect(bounded.value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:title")).toString()
+            == QStringLiteral("Ultra Monitor"),
+        QStringLiteral("huge JSON-LD bounding preserves open_graph"));
+    QJsonArray const boundedLd = bounded.value(QStringLiteral("json_ld")).toArray();
+    expect(!boundedLd.isEmpty() && boundedLd.size() <= EmbeddedMetadata::kMaxJsonLdBlocks,
+        QStringLiteral("huge JSON-LD capped to <= 8 blocks while preserving core schema"));
+    if (!boundedLd.isEmpty()) {
+        expect(boundedLd.first().toObject().value(QStringLiteral("@type")).toString() == QStringLiteral("Product"),
+            QStringLiteral("huge JSON-LD bounding preserves @type=Product"));
+        expect(boundedLd.first().toObject().value(QStringLiteral("name")).toString() == QStringLiteral("Ultra Monitor"),
+            QStringLiteral("huge JSON-LD bounding preserves name"));
+    }
+
+    // 4. Progressive truncation with huge >256 KiB page_markdown:
+    // page_markdown shrinks FIRST while embedded survives 100% intact!
+    ContextActionPayload bigMdPayload;
+    bigMdPayload.url = pageUrl;
+    bigMdPayload.title = QStringLiteral("Huge Article");
+    bigMdPayload.selectionText = QStringLiteral("Short selection");
+    bigMdPayload.selectionMarkdown = QStringLiteral("**Short** selection");
+    bigMdPayload.pageMarkdown = QString(320 * 1024, QLatin1Char('M'));
+    bigMdPayload.space = QStringLiteral("Reading");
+    bigMdPayload.embedded = rawEmbedded;
+
+    QByteArray const builtBigMd = ContextActionParser::buildJsonPayload(bigMdPayload, ContextActionParser::kMaxStdinJsonBytes);
+    expect(!builtBigMd.isEmpty() && builtBigMd.size() <= ContextActionParser::kMaxStdinJsonBytes,
+        QStringLiteral("huge page_markdown + embedded payload capped <= 256 KiB"));
+    QJsonParseError jerr {};
+    QJsonDocument const bigDoc = QJsonDocument::fromJson(builtBigMd, &jerr);
+    expect(jerr.error == QJsonParseError::NoError && bigDoc.isObject(),
+        QStringLiteral("huge page_markdown + embedded payload is valid JSON"));
+    QJsonObject const bigObj = bigDoc.object();
+    expect(bigObj.value(QStringLiteral("embedded")).toObject() == clean,
+        QStringLiteral("embedded survives 100% intact when >256 KiB page_markdown shrinks"));
+    expect(bigObj.value(QStringLiteral("selection_markdown")).toString() == QStringLiteral("**Short** selection"),
+        QStringLiteral("selection_markdown survives when shrinking page_markdown alone suffices"));
+    expect(bigObj.value(QStringLiteral("page_markdown")).toString().size() < 260 * 1024,
+        QStringLiteral("page_markdown shrank to fit within 256 KiB cap"));
+
+    // 5. Last-resort embedded shrinking on small 16 KiB Unix socket cap when embedded itself > 16 KiB
+    ContextActionPayload sockHugeEmb;
+    sockHugeEmb.url = pageUrl;
+    sockHugeEmb.title = QStringLiteral("Socket Huge Embedded");
+    sockHugeEmb.pageMarkdown = QString(20 * 1024, QLatin1Char('P'));
+    sockHugeEmb.embedded = hugeRaw;
+    QByteArray const sockBytes = ContextActionParser::buildJsonPayload(sockHugeEmb, ContextActionParser::kMaxSocketJsonBytes - 1);
+    expect(!sockBytes.isEmpty() && sockBytes.size() <= ContextActionParser::kMaxSocketJsonBytes - 1,
+        QStringLiteral("oversized embedded shrinks gracefully for 16 KiB Unix socket cap"));
+    QJsonObject const sockObj = QJsonDocument::fromJson(sockBytes).object();
+    expect(sockObj.value(QStringLiteral("page_markdown")).toString().isEmpty(),
+        QStringLiteral("page_markdown shrunk before embedded on 16 KiB socket cap"));
+    expect(sockObj.value(QStringLiteral("embedded")).toObject().value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:title")).toString()
+            == QStringLiteral("Ultra Monitor"),
+        QStringLiteral("compact open_graph survives last-resort socket embedded bounding"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -731,6 +1023,7 @@ int main(int argc, char** argv)
     testFifoAndSizeLimitsAndHotReload();
     testArgvNonShellInjectionAndStdinJsonDelivery();
     testUnixSocketPayloadDelivery();
+    testEmbeddedMetadataSanitizationAndTruncation();
 
     if (g_failures > 0) {
         std::cerr << "ravel-actions-tests: FAILED (" << g_failures << " failure(s))\n";

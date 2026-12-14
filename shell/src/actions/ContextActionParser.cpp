@@ -3,10 +3,12 @@
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "config/TomlLite.h"
+#include "engine/EmbeddedMetadata.h"
 
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonValue>
 #include <QRegularExpression>
 #include <QUrl>
 
@@ -327,6 +329,16 @@ ContextActionPayload ContextActionPayload::fromVariantMap(QVariantMap const& map
     p.scopes = map.value(QStringLiteral("scopes")).toStringList();
     if (p.scopes.isEmpty())
         p.scopes.append(QStringLiteral("page"));
+    QVariant const rawEmbedded = map.value(QStringLiteral("embedded"));
+    if (rawEmbedded.isValid() && !rawEmbedded.isNull()) {
+        if (rawEmbedded.typeId() == QMetaType::QJsonObject) {
+            p.embedded = rawEmbedded.toJsonObject();
+        } else {
+            QJsonValue const jv = QJsonValue::fromVariant(rawEmbedded);
+            if (jv.isObject())
+                p.embedded = jv.toObject();
+        }
+    }
     return p;
 }
 
@@ -917,6 +929,17 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
         65536);
     QString pageMd = sanitizeMultilineText(payload.pageMarkdown, 200000);
 
+    bool const allowEmbedded = !isBlockedInternalPageUrl(payload.url)
+        && !safePageUrl.isEmpty()
+        && !payload.embedded.isEmpty();
+    QJsonObject embeddedObj = allowEmbedded
+        ? EmbeddedMetadata::sanitize(
+            payload.embedded,
+            safePageUrl,
+            EmbeddedMetadata::kMaxEmbeddedBytes,
+            /*allowCaptionTracks=*/false)
+        : QJsonObject {};
+
     auto serialize = [&]() -> QByteArray {
         QJsonObject obj;
         obj.insert(QStringLiteral("url"), safePageUrl);
@@ -929,6 +952,8 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
         obj.insert(QStringLiteral("image_url"), safeImageUrl);
         obj.insert(QStringLiteral("media_url"), safeMediaUrl);
         obj.insert(QStringLiteral("space"), cleanSpace);
+        if (!embeddedObj.isEmpty())
+            obj.insert(QStringLiteral("embedded"), embeddedObj);
         return QJsonDocument(obj).toJson(QJsonDocument::Compact);
     };
 
@@ -936,7 +961,8 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
     if (encoded.size() <= cap)
         return encoded;
 
-    // Progressively shrink large text bodies so we always emit valid JSON strictly <= maxBytes.
+    // Progressively shrink large text bodies FIRST so compact high-value `embedded` metadata
+    // survives intact inside <= maxBytes. Only shrink/drop `embedded` as a last resort.
     auto shrinkField = [&](QString& field) {
         if (encoded.size() <= cap || field.isEmpty())
             return;
@@ -958,6 +984,27 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
     shrinkField(pageMd);
     shrinkField(selMd);
     shrinkField(selText);
+
+    if (encoded.size() > cap && !embeddedObj.isEmpty()) {
+        embeddedObj = QJsonObject {};
+        QByteArray const baseEncoded = serialize();
+        int const remainingForEmbedded = cap - static_cast<int>(baseEncoded.size()) - 12; // ,"embedded":
+        if (remainingForEmbedded >= 64) {
+            embeddedObj = EmbeddedMetadata::sanitize(
+                payload.embedded,
+                safePageUrl,
+                remainingForEmbedded,
+                /*allowCaptionTracks=*/false);
+            encoded = serialize();
+            if (encoded.size() > cap) {
+                embeddedObj = QJsonObject {};
+                encoded = baseEncoded;
+            }
+        } else {
+            encoded = baseEncoded;
+        }
+    }
+
     if (encoded.size() > cap)
         return {};
     return encoded;

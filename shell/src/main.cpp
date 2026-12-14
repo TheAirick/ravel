@@ -16,6 +16,7 @@
 #include "credentials/CredentialMatcher.h"
 #include "credentials/CredentialTypes.h"
 #include "engine/DmaBufTextureImporter.h"
+#include "engine/EmbeddedMetadata.h"
 #include "engine/GlassBridge.h"
 #include "engine/HeadlessRunner.h"
 #include "engine/RavelWebApplication.h"
@@ -186,6 +187,7 @@ public:
 
     uint16_t port() const { return m_port; }
     void setContextActionsHtml(QByteArray html) { m_contextActionsHtml = std::move(html); }
+    void setContextActionsHostileHtml(QByteArray html) { m_contextActionsHostileHtml = std::move(html); }
     void setAutofillLoginHtml(QByteArray html) { m_autofillLoginHtml = std::move(html); }
     void setAutofillOtherHtml(QByteArray html) { m_autofillOtherHtml = std::move(html); }
 
@@ -674,7 +676,9 @@ private:
                     + bodyBytes;
             } else {
                 QByteArray bodyBytes;
-                if (req.contains("/context-actions") && !m_contextActionsHtml.isEmpty()) {
+                if (req.contains("/context-actions-hostile") && !m_contextActionsHostileHtml.isEmpty()) {
+                    bodyBytes = m_contextActionsHostileHtml;
+                } else if (req.contains("/context-actions") && !m_contextActionsHtml.isEmpty()) {
                     bodyBytes = m_contextActionsHtml;
                 } else if (req.contains("/autofill-login") && !m_autofillLoginHtml.isEmpty()) {
                     bodyBytes = m_autofillLoginHtml;
@@ -722,6 +726,7 @@ private:
     std::atomic<bool> m_stop { false };
     std::thread m_thread;
     QByteArray m_contextActionsHtml;
+    QByteArray m_contextActionsHostileHtml;
     QByteArray m_autofillLoginHtml;
     QByteArray m_autofillOtherHtml;
 };
@@ -5866,6 +5871,19 @@ Window {
                 QString const rawTitle = QStringLiteral("Ravel Guide $(touch %1)").arg(pwnMarker);
                 QByteArray const pageHtml = QStringLiteral(
                     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>%1</title>"
+                    "<link rel=\"canonical\" href=\"/canonical/ravel-guide\">"
+                    "<meta property=\"og:title\" content=\"Ravel Embedded Guide\">"
+                    "<meta property=\"og:description\" content=\"Structured metadata for Send-To-Anything actions.\">"
+                    "<meta property=\"og:image\" content=\"/assets/poster.jpg\">"
+                    "<meta property=\"og:type\" content=\"article\">"
+                    "<meta property=\"og:site_name\" content=\"Ravel Docs\">"
+                    "<meta property=\"og:url\" content=\"javascript:alert(1)\">"
+                    "<meta name=\"twitter:card\" content=\"summary_large_image\">"
+                    "<meta name=\"twitter:image\" content=\"file:///etc/passwd\">"
+                    "<script type=\"application/ld+json\">{malformed json-ld!!!</script>"
+                    "<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Movie\",\"name\":\"Dune: Part Two\",\"image\":\"/posters/dune.jpg\",\"director\":{\"@type\":\"Person\",\"name\":\"Denis Villeneuve\"}}</script>"
+                    "<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Restaurant\",\"name\":\"Noma\",\"servesCuisine\":\"Nordic\",\"image\":\"javascript:alert(2)\"}</script>"
+                    "<script type=\"application/ld+json\">{\"@context\":\"https://schema.org\",\"@type\":\"Product\",\"name\":\"Mechanical Keyboard\",\"offers\":{\"@type\":\"Offer\",\"price\":\"199.00\",\"priceCurrency\":\"USD\"}}</script>"
                     "<style>html,body{margin:0;padding:16px;background:#111827;color:#f8fafc;font:500 18px sans-serif}"
                     "#hero-link{display:inline-block;padding:24px 36px;background:#2563eb;color:#fff;text-decoration:none;border-radius:8px}</style>"
                     "</head><body>"
@@ -5878,7 +5896,35 @@ Window {
                                                 .arg(rawTitle)
                                                 .toUtf8();
 
+                // Hostile page fixture for Step 5: huge (>64 KiB) JSON-LD + malformed JSON-LD + unsafe og:image/og:url
+                QJsonArray hostileReviews;
+                for (int i = 0; i < 100; ++i) {
+                    hostileReviews.append(QJsonObject {
+                        { QStringLiteral("@type"), QStringLiteral("Review") },
+                        { QStringLiteral("reviewBody"), QString(750, QLatin1Char('H')) },
+                    });
+                }
+                QJsonObject hostileProduct {
+                    { QStringLiteral("@context"), QStringLiteral("https://schema.org") },
+                    { QStringLiteral("@type"), QStringLiteral("Product") },
+                    { QStringLiteral("name"), QStringLiteral("Hostile Bounded Gadget") },
+                    { QStringLiteral("description"), QString(12000, QLatin1Char('Z')) },
+                    { QStringLiteral("review"), hostileReviews },
+                };
+                QByteArray const hostileLdBytes = QJsonDocument(hostileProduct).toJson(QJsonDocument::Compact);
+                QByteArray const hostileHtml = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Hostile Embedded Page</title>"
+                    "<meta property=\"og:title\" content=\"Hostile Bound Page\">"
+                    "<meta property=\"og:image\" content=\"javascript:alert(1)\">"
+                    "<meta property=\"og:url\" content=\"file:///etc/shadow\">"
+                    "<script type=\"application/ld+json\">{broken json-ld</script>"
+                    "<script type=\"application/ld+json\">")
+                    + hostileLdBytes
+                    + QByteArrayLiteral(
+                        "</script></head><body><article><h1>Hostile Bound Page</h1><p>Bounded embedded metadata test.</p></article></body></html>");
+
                 verifyPeekHttpServer.setContextActionsHtml(pageHtml);
+                verifyPeekHttpServer.setContextActionsHostileHtml(hostileHtml);
                 if (!verifyPeekHttpServer.start()) {
                     std::cerr << "ravel-shell: verify-context-actions FAILED: could not start local HTTP server\n";
                     QCoreApplication::exit(1);
@@ -6030,7 +6076,128 @@ Window {
                         .arg(copiedClipboard)
                         .arg(actionToast->property("message").toString()));
 
-                // Step 5: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
+                // Step 5: Verify RAV-38 embedded metadata extraction (OG, canonical, Movie/Restaurant/Product JSON-LD,
+                // unsafe URL stripping, huge >64 KiB JSON-LD <= 32 KiB bounding, >256 KiB page_markdown progressive
+                // truncation preserving embedded, and zero embedded extraction when includeEmbedded=false)
+                QString const expectedCanon = QStringLiteral("http://127.0.0.1:%1/canonical/ravel-guide").arg(verifyPeekHttpServer.port());
+                QString const expectedPoster = QStringLiteral("http://127.0.0.1:%1/assets/poster.jpg").arg(verifyPeekHttpServer.port());
+                QString const expectedMoviePoster = QStringLiteral("http://127.0.0.1:%1/posters/dune.jpg").arg(verifyPeekHttpServer.port());
+
+                QJsonObject const emb = stdinObj.value(QStringLiteral("embedded")).toObject();
+                QJsonObject const embOg = emb.value(QStringLiteral("open_graph")).toObject();
+                QJsonObject const embMeta = emb.value(QStringLiteral("meta")).toObject();
+                QJsonArray const embLd = emb.value(QStringLiteral("json_ld")).toArray();
+
+                bool const ogCanonOk = emb.value(QStringLiteral("canonical")).toString() == expectedCanon
+                    && embOg.value(QStringLiteral("og:title")).toString() == QStringLiteral("Ravel Embedded Guide")
+                    && embOg.value(QStringLiteral("og:description")).toString() == QStringLiteral("Structured metadata for Send-To-Anything actions.")
+                    && embOg.value(QStringLiteral("og:image")).toString() == expectedPoster
+                    && embOg.value(QStringLiteral("og:type")).toString() == QStringLiteral("article")
+                    && embOg.value(QStringLiteral("og:site_name")).toString() == QStringLiteral("Ravel Docs")
+                    && !embOg.contains(QStringLiteral("og:url"))
+                    && embMeta.value(QStringLiteral("twitter:card")).toString() == QStringLiteral("summary_large_image")
+                    && !embMeta.contains(QStringLiteral("twitter:image"));
+
+                bool ldTypesOk = (embLd.size() == 3);
+                if (ldTypesOk) {
+                    QJsonObject const m0 = embLd.at(0).toObject();
+                    QJsonObject const r1 = embLd.at(1).toObject();
+                    QJsonObject const p2 = embLd.at(2).toObject();
+                    ldTypesOk = m0.value(QStringLiteral("@type")).toString() == QStringLiteral("Movie")
+                        && m0.value(QStringLiteral("name")).toString() == QStringLiteral("Dune: Part Two")
+                        && m0.value(QStringLiteral("image")).toString() == expectedMoviePoster
+                        && r1.value(QStringLiteral("@type")).toString() == QStringLiteral("Restaurant")
+                        && r1.value(QStringLiteral("name")).toString() == QStringLiteral("Noma")
+                        && !r1.contains(QStringLiteral("image"))
+                        && p2.value(QStringLiteral("@type")).toString() == QStringLiteral("Product")
+                        && p2.value(QStringLiteral("offers")).toObject().value(QStringLiteral("price")).toString() == QStringLiteral("199.00");
+                }
+
+                // Verify includeEmbedded=false skips embedded extraction completely (zero extra JS work on plain/clipboard actions)
+                bool noEmbExtractedDone = false;
+                QVariantMap noEmbExtracted;
+                if (webView) {
+                    webView->extractReadabilityPayload(
+                        [&](QVariantMap data) {
+                            noEmbExtracted = std::move(data);
+                            noEmbExtractedDone = true;
+                        },
+                        -1,
+                        -1,
+                        500,
+                        /*includeEmbedded=*/false);
+                    waitUntil([&]() { return noEmbExtractedDone; }, 2000);
+                }
+                bool const skippedWhenNotNeeded = noEmbExtractedDone && !noEmbExtracted.contains(QStringLiteral("embedded"));
+
+                // Load hostile >64 KiB JSON-LD page in real Ladybird tab and verify <= 32 KiB bounding + >256 KiB truncation order
+                QString const hostileUrl = QStringLiteral("http://127.0.0.1:%1/context-actions-hostile").arg(verifyPeekHttpServer.port());
+                int const hostileTab = tabMgr->createTab(hostileUrl, true, -1, true);
+                waitUntil([&]() { return tabMgr->activeWebView() != nullptr && tabMgr->activeTabId() == hostileTab; }, 3000);
+                auto* hostileView = tabMgr->activeWebView();
+                bool hostileLoaded = false;
+                if (hostileView) {
+                    QObject::connect(hostileView, &Ravel::RavelWebViewItem::loadFinished, &verifyConnGuard, [&](QString const& u) {
+                        if (u.contains(QStringLiteral("/context-actions-hostile")))
+                            hostileLoaded = true;
+                    });
+                    waitUntil([&]() { return hostileLoaded && hostileView->title() == QStringLiteral("Hostile Embedded Page"); }, 8000);
+                }
+
+                bool hostileExtractDone = false;
+                QVariantMap hostileExtracted;
+                if (hostileView && hostileLoaded) {
+                    hostileView->extractReadabilityPayload(
+                        [&](QVariantMap data) {
+                            hostileExtracted = std::move(data);
+                            hostileExtractDone = true;
+                        },
+                        -1,
+                        -1,
+                        800,
+                        /*includeEmbedded=*/true);
+                    waitUntil([&]() { return hostileExtractDone; }, 3000);
+                }
+                QJsonObject const hostileEmb = QJsonValue::fromVariant(hostileExtracted.value(QStringLiteral("embedded"))).toObject();
+                qsizetype const hostileEmbBytes = QJsonDocument(hostileEmb).toJson(QJsonDocument::Compact).size();
+                QJsonObject const hostileOg = hostileEmb.value(QStringLiteral("open_graph")).toObject();
+                QJsonArray const hostileLd = hostileEmb.value(QStringLiteral("json_ld")).toArray();
+                bool const hostileBoundedOk = hostileExtractDone
+                    && !hostileEmb.isEmpty()
+                    && hostileEmbBytes <= Ravel::EmbeddedMetadata::kMaxEmbeddedBytes
+                    && hostileOg.value(QStringLiteral("og:title")).toString() == QStringLiteral("Hostile Bound Page")
+                    && !hostileOg.contains(QStringLiteral("og:image"))
+                    && !hostileOg.contains(QStringLiteral("og:url"))
+                    && !hostileLd.isEmpty()
+                    && hostileLd.first().toObject().value(QStringLiteral("@type")).toString() == QStringLiteral("Product");
+
+                // Progressive truncation with huge >256 KiB page_markdown: embedded survives intact while page_markdown shrinks
+                Ravel::ContextActionPayload truncPayload;
+                truncPayload.url = pageUrl;
+                truncPayload.title = QStringLiteral("Huge Markdown Page");
+                truncPayload.pageMarkdown = QString(300 * 1024, QLatin1Char('A'));
+                truncPayload.embedded = emb;
+                QByteArray const truncJson = Ravel::ContextActionParser::buildJsonPayload(
+                    truncPayload, Ravel::ContextActionParser::kMaxStdinJsonBytes);
+                QJsonObject const truncObj = QJsonDocument::fromJson(truncJson).object();
+                bool const progressiveTruncOk = !truncJson.isEmpty()
+                    && truncJson.size() <= Ravel::ContextActionParser::kMaxStdinJsonBytes
+                    && truncObj.value(QStringLiteral("embedded")).toObject() == emb
+                    && truncObj.value(QStringLiteral("page_markdown")).toString().size() < 260 * 1024;
+
+                bool const step5EmbeddedOk = ogCanonOk && ldTypesOk && skippedWhenNotNeeded && hostileBoundedOk && progressiveTruncOk;
+                reportStep(
+                    QStringLiteral("5.embedded-metadata-and-bounds"),
+                    step5EmbeddedOk,
+                    QStringLiteral("ogCanon=%1 ldTypes=%2 skipWhenOff=%3 hostileBounded=%4(%5B) progTrunc=%6")
+                        .arg(ogCanonOk ? QStringLiteral("true") : QStringLiteral("false"),
+                             ldTypesOk ? QStringLiteral("true") : QStringLiteral("false"),
+                             skippedWhenNotNeeded ? QStringLiteral("true") : QStringLiteral("false"),
+                             hostileBoundedOk ? QStringLiteral("true") : QStringLiteral("false"),
+                             QString::number(hostileEmbBytes),
+                             progressiveTruncOk ? QStringLiteral("true") : QStringLiteral("false")));
+
+                // Step 6: Zero QML warnings & zero touches to live ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
                 QMetaObject::invokeMethod(webContextMenu, "closeInternally");
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                 actionsMgr->clearTestingOverrides();
@@ -6043,20 +6210,20 @@ Window {
                     runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
                         && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
                 }
-                bool const step5Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
+                bool const step6Ok = qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                 reportStep(
-                    QStringLiteral("5.warnings-and-isolation"),
-                    step5Ok,
+                    QStringLiteral("6.warnings-and-isolation"),
+                    step6Ok,
                     QStringLiteral("qmlWarnings=%1 configUntouched=%2 runtimeUntouched=%3")
-                        .arg(qmlWarnings.size())
-                        .arg(cfgUntouched ? "true" : "false")
-                        .arg(runtimeUntouched ? "true" : "false"));
+                        .arg(QString::number(qmlWarnings.size()),
+                             cfgUntouched ? QStringLiteral("true") : QStringLiteral("false"),
+                             runtimeUntouched ? QStringLiteral("true") : QStringLiteral("false")));
 
                 if (ctxFailures > 0) {
                     std::cerr << "ravel-shell: verify-context-actions FAILED (" << ctxFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-context-actions OK (5/5 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-context-actions OK (6/6 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

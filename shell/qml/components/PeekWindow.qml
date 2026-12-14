@@ -1566,7 +1566,9 @@ Window {
                 space: peekWin.activeSpaceName,
                 scopes: ctx.scopes || ["page"]
             }
-            if (view && view.extractReadabilityPayload) {
+            var needsDom = ContextActionsManager.actionNeedsDomExtraction(actId)
+            var needsEmbedded = ContextActionsManager.actionNeedsJsonPayload(actId)
+            if (needsDom && view && view.extractReadabilityPayload) {
                 view.extractReadabilityPayload(function(extracted) {
                     if (extracted) {
                         if (extracted.selection_text && String(extracted.selection_text).length > 0)
@@ -1577,9 +1579,11 @@ Window {
                             basePayload.page_markdown = String(extracted.page_markdown)
                         if (extracted.link_text && String(extracted.link_text).length > 0 && basePayload.link_text.length === 0)
                             basePayload.link_text = String(extracted.link_text)
+                        if (needsEmbedded && extracted.embedded && typeof extracted.embedded === "object")
+                            basePayload.embedded = extracted.embedded
                     }
                     ContextActionsManager.executeAction(actId, basePayload)
-                }, Number(ctx.x !== undefined ? ctx.x : -1), Number(ctx.y !== undefined ? ctx.y : -1))
+                }, Number(ctx.x !== undefined ? ctx.x : -1), Number(ctx.y !== undefined ? ctx.y : -1), needsEmbedded)
             } else {
                 ContextActionsManager.executeAction(actId, basePayload)
             }
