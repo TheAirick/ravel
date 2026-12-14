@@ -3269,9 +3269,11 @@ void RavelWebViewItem::extractReadabilityPayload(
         QString const scheme = u.scheme().toLower();
         if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
             return {};
-        QString const host = u.host(QUrl::FullyEncoded).trimmed().toLower();
+        QString host = u.host(QUrl::FullyEncoded).trimmed().toLower();
         if (host.isEmpty())
             return {};
+        if (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
+            host = QLatin1Char('[') + host + QLatin1Char(']');
         int const port = u.port(-1);
         bool const isDefaultPort = (port == -1)
             || (scheme == QStringLiteral("http") && port == 80)

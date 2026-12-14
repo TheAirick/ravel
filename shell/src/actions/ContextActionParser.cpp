@@ -989,29 +989,54 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
 
     // Progressive truncation order:
     // 1. Shrink `page_markdown` first so user selections and compact `embedded` survive intact.
-    // 2. On tight caps (e.g. 16 KiB Unix sockets), bound/shrink `embedded` to fit alongside the
-    //    intact user selection BEFORE ever touching `selection_markdown` or `selection_text`.
-    // 3. Only shrink `selection_markdown` / `selection_text` if the payload still exceeds cap
-    //    after `embedded` has been minimized or dropped.
+    // 2. On tight caps (e.g. 16 KiB Unix sockets):
+    //    - If keeping both `selection_text` and `selection_markdown` intact leaves room for
+    //      `embedded`, bound `embedded` to fit alongside the intact selection.
+    //    - Otherwise (e.g. a huge CJK selection whose `selection_text` + `selection_markdown`
+    //      alone exceeds the cap), shrink `selection_markdown` before dropping `embedded` while
+    //      keeping `selection_text` intact ahead of `embedded`.
+    // 3. Only shrink `selection_text` if the payload still exceeds cap with `embedded` dropped.
     shrinkField(pageMd);
 
     if (encoded.size() > cap && !embeddedObj.isEmpty()) {
         embeddedObj = QJsonObject {};
-        QByteArray const baseWithSelection = serialize();
-        int const remainingForEmbedded = cap - static_cast<int>(baseWithSelection.size()) - 12; // ,"embedded":
-        if (remainingForEmbedded >= 64) {
+        QByteArray const baseWithBothSelections = serialize();
+        int const remainingWithBoth = cap - static_cast<int>(baseWithBothSelections.size()) - 12; // ,"embedded":
+        if (remainingWithBoth >= 64) {
             embeddedObj = EmbeddedMetadata::sanitize(
                 payload.embedded,
                 safePageUrl,
-                remainingForEmbedded,
+                remainingWithBoth,
                 /*allowCaptionTracks=*/false);
             encoded = serialize();
             if (encoded.size() > cap) {
                 embeddedObj = QJsonObject {};
-                encoded = baseWithSelection;
+                encoded = baseWithBothSelections;
             }
         } else {
-            encoded = baseWithSelection;
+            // Keep `selection_text` intact, see if shrinking `selection_markdown` leaves room for `embedded`.
+            QString const savedSelMd = selMd;
+            selMd.clear();
+            QByteArray const baseWithSelTextOnly = serialize();
+            int const remainingWithSelText = cap - static_cast<int>(baseWithSelTextOnly.size()) - 12;
+            if (remainingWithSelText >= 64) {
+                embeddedObj = EmbeddedMetadata::sanitize(
+                    payload.embedded,
+                    safePageUrl,
+                    remainingWithSelText,
+                    /*allowCaptionTracks=*/false);
+                encoded = serialize();
+                if (encoded.size() > cap) {
+                    embeddedObj = QJsonObject {};
+                    encoded = baseWithSelTextOnly;
+                }
+                selMd = savedSelMd;
+                encoded = serialize();
+                shrinkField(selMd);
+            } else {
+                selMd = savedSelMd;
+                encoded = baseWithBothSelections;
+            }
         }
     }
 

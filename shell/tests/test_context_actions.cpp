@@ -1098,6 +1098,77 @@ void testEmbeddedMetadataSanitizationAndTruncation()
                 && art.value(QStringLiteral("headline")).toString() == QStringLiteral("Data: Summary"),
             QStringLiteral("S2: valid relative JSON-LD @id resolves cleanly while plain text survives"));
     }
+
+    // 8. S2 tightening regression: URL-suffix keys (downloadUrl, etc.), target/urlTemplate/license/hasMap,
+    // and arbitrary custom keys with bare dangerous URIs are ALL stripped while plain-text prefixes survive!
+    QJsonObject const s2TightRaw {
+        { QStringLiteral("json_ld"), QJsonArray {
+            QJsonObject {
+                { QStringLiteral("@type"), QStringLiteral("SoftwareApplication") },
+                { QStringLiteral("name"), QStringLiteral("About: Our Company") },
+                { QStringLiteral("description"), QStringLiteral("Data: Summary") },
+                { QStringLiteral("downloadUrl"), QStringLiteral("javascript:alert(1)") },
+                { QStringLiteral("target"), QStringLiteral("file:///etc/passwd") },
+                { QStringLiteral("urlTemplate"), QStringLiteral("data:text/html,x") },
+                { QStringLiteral("license"), QStringLiteral("ravel://settings") },
+                { QStringLiteral("hasMap"), QStringLiteral("javascript:alert(2)") },
+                { QStringLiteral("potentialAction"), QJsonObject {
+                    { QStringLiteral("@type"), QStringLiteral("SearchAction") },
+                    { QStringLiteral("target"), QStringLiteral("javascript:alert(3)") },
+                } },
+                { QStringLiteral("customUnsafeJs"), QStringLiteral("javascript:alert(1)") },
+                { QStringLiteral("customUnsafeFile"), QStringLiteral("file:///etc/passwd") },
+                { QStringLiteral("customUnsafeData"), QStringLiteral("data:text/html,x") },
+                { QStringLiteral("customUnsafeRavel"), QStringLiteral("ravel://settings") },
+                { QStringLiteral("customSafeText"), QStringLiteral("File: Notes") },
+            },
+        } },
+    };
+    QJsonObject const s2TightClean = EmbeddedMetadata::sanitize(s2TightRaw, pageUrl);
+    QJsonArray const s2TightLd = s2TightClean.value(QStringLiteral("json_ld")).toArray();
+    expect(s2TightLd.size() == 1, QStringLiteral("S2 tightening: SoftwareApplication block preserved"));
+    if (s2TightLd.size() == 1) {
+        QJsonObject const app = s2TightLd.first().toObject();
+        expect(app.value(QStringLiteral("name")).toString() == QStringLiteral("About: Our Company")
+                && app.value(QStringLiteral("description")).toString() == QStringLiteral("Data: Summary")
+                && app.value(QStringLiteral("customSafeText")).toString() == QStringLiteral("File: Notes"),
+            QStringLiteral("S2 tightening: plain-text About:/Data:/File: strings survive"));
+        expect(!app.contains(QStringLiteral("downloadUrl"))
+                && !app.contains(QStringLiteral("target"))
+                && !app.contains(QStringLiteral("urlTemplate"))
+                && !app.contains(QStringLiteral("license"))
+                && !app.contains(QStringLiteral("hasMap"))
+                && !app.value(QStringLiteral("potentialAction")).toObject().contains(QStringLiteral("target"))
+                && !app.contains(QStringLiteral("customUnsafeJs"))
+                && !app.contains(QStringLiteral("customUnsafeFile"))
+                && !app.contains(QStringLiteral("customUnsafeData"))
+                && !app.contains(QStringLiteral("customUnsafeRavel")),
+            QStringLiteral("S2 tightening: downloadUrl/target/urlTemplate/license/hasMap and custom bare dangerous URIs all stripped"));
+    }
+
+    // 9. Nit 1 regression: huge CJK selection on 16 KiB socket cap shrinks selection_markdown before dropping embedded,
+    // preserving BOTH full selection_text AND compact embedded metadata!
+    QString const cjkSelection(3000, QChar(0x6F22)); // 3000 CJK chars = 9000 UTF-8 bytes
+    ContextActionPayload cjkSockPayload;
+    cjkSockPayload.url = pageUrl;
+    cjkSockPayload.title = QStringLiteral("CJK Article");
+    cjkSockPayload.selectionText = cjkSelection;
+    cjkSockPayload.selectionMarkdown = QStringLiteral("**") + cjkSelection + QStringLiteral("**");
+    cjkSockPayload.embedded = QJsonObject {
+        { QStringLiteral("open_graph"), QJsonObject {
+            { QStringLiteral("og:title"), QStringLiteral("CJK OG Title") },
+        } },
+    };
+    QByteArray const cjkSockBytes = ContextActionParser::buildJsonPayload(
+        cjkSockPayload, ContextActionParser::kMaxSocketJsonBytes - 1);
+    expect(!cjkSockBytes.isEmpty() && cjkSockBytes.size() <= ContextActionParser::kMaxSocketJsonBytes - 1,
+        QStringLiteral("Nit 1: huge CJK selection + embedded fits <= 16 KiB socket cap"));
+    QJsonObject const cjkSockObj = QJsonDocument::fromJson(cjkSockBytes).object();
+    expect(cjkSockObj.value(QStringLiteral("selection_text")).toString() == cjkSelection,
+        QStringLiteral("Nit 1: huge CJK selection_text survives 100% intact"));
+    expect(cjkSockObj.value(QStringLiteral("embedded")).toObject().value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:title")).toString()
+            == QStringLiteral("CJK OG Title"),
+        QStringLiteral("Nit 1: embedded survives alongside huge CJK selection_text by shrinking selection_markdown first"));
 }
 
 }
