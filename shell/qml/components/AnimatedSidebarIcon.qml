@@ -13,6 +13,8 @@ Item {
     property bool collapsed: false
     property bool hovered: false
     property bool pressed: false
+    property bool dual: false
+    property bool dualActive: false
 
     readonly property real innerLeft: 3.0
     readonly property real innerTop: 3.0
@@ -152,6 +154,33 @@ Item {
                 height: root.innerHeight
                 antialiasing: true
                 color: root.color
+            }
+
+            // Second 1.5px column bar for dual-sidebar Space Organizer toggle (RAV-47 §4.1)
+            Rectangle {
+                id: dualBar
+                visible: root.dual
+                width: 1.5
+                height: root.innerHeight
+                y: 0
+                antialiasing: true
+                x: {
+                    var shown = root.dualActive || root.hovered
+                    if (root.isRight)
+                        return shown ? (9.5 - root.innerLeft - 0.75) : -2.0
+                    return shown ? (14.5 - root.innerLeft - 0.75) : (root.innerWidth + 1.0)
+                }
+                opacity: (root.dualActive || root.hovered) ? 1.0 : 0.65
+                color: root.color
+
+                Behavior on x {
+                    enabled: root.dual && !Motion.reducedMotion
+                    NumberAnimation {
+                        duration: Motion.iconMorph
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.emilEaseOut
+                    }
+                }
             }
         }
     }

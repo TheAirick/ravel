@@ -19,6 +19,8 @@ Item {
     property bool externalOverlayOpen: false
     property bool canvasMenuOpen: false
     property bool windowActive: targetWindow ? Boolean(targetWindow.active) : true
+    property Item organizerColumn: null
+    property bool organizerOpen: false
 
     readonly property bool urlBarFocused: urlPill.editing
     readonly property bool resizing: resizeMouse.resizeDragging
@@ -75,6 +77,7 @@ Item {
     signal sendToRequested(string actionId)
     signal boostCreatedToastRequested(string domain)
     signal toastRequested(string message, bool isInfo)
+    signal toggleOrganizerRequested()
 
     function openSiteControls() {
         siteControls.openNear(urlPill, false)
@@ -111,9 +114,25 @@ Item {
         tabHoverCard.dismiss(true)
         if (boundaryConfirm.visible)
             boundaryConfirm.close()
+        if (organizerColumn && organizerColumn.closePopovers)
+            organizerColumn.closePopovers()
         if (archiveDrawer.open)
             archiveDrawer.closeDrawer()
         cancelActiveDrag()
+    }
+
+    function openActiveTabMoveMenu() {
+        if (!sidebar.tabManager)
+            return
+        var tid = sidebar.tabManager.activeTabId
+        if (tid < 0)
+            return
+        var rowItem = sidebarList.rowItemForTab(tid)
+        sidebarList.openTabContextMenu(tid, false, "", 12, 12, rowItem || urlPill)
+    }
+
+    function openNewSpacePopover() {
+        bottomStrip.openCreateWorkspacePopover()
     }
 
     function moveReasonText(code) {
@@ -390,6 +409,12 @@ Item {
     }
 
     function listUnderPointer(gx, gy) {
+        var org = (sidebar.organizerColumn && sidebar.organizerColumn.visible) ? sidebar.organizerColumn.list : null
+        if (org && org.visible) {
+            var p = org.mapFromGlobal(gx, gy)
+            if (p.x >= 0 && p.y >= 0 && p.x <= org.width && p.y <= org.height)
+                return { list: org, key: "organizer", ws: String(sidebar.organizerColumn.workspaceId || "") }
+        }
         var m = sidebarList.mapFromGlobal(gx, gy)
         if (m.x >= 0 && m.y >= 0 && m.x <= sidebarList.width && m.y <= sidebarList.height)
             return { list: sidebarList, key: "main", ws: sidebar.tabManager ? String(sidebar.tabManager.activeWorkspaceId || "") : "" }
@@ -401,6 +426,8 @@ Item {
             return ""
         if (groupId && groupId.length > 0 && sidebar.tabManager)
             return String(sidebar.tabManager.groupWorkspaceId(groupId) || "")
+        if (listKey === "organizer" && sidebar.organizerColumn)
+            return String(sidebar.organizerColumn.workspaceId || "")
         return sidebar.tabManager ? String(sidebar.tabManager.activeWorkspaceId || "") : ""
     }
 
@@ -1060,6 +1087,7 @@ Item {
             canGoForward: sidebar.tabManager ? sidebar.tabManager.activeCanGoForward : false
             isLoading: sidebar.tabManager ? sidebar.tabManager.activeIsLoading : false
             sidebarCollapsed: sidebar.collapsed
+            organizerOpen: sidebar.organizerOpen
             targetWindow: sidebar.targetWindow
             onToggleSidebar: sidebar.toggleCollapsed()
             onBack: {
@@ -1084,6 +1112,7 @@ Item {
             onCommandPaletteRequested: sidebar.commandPaletteRequested()
             onMiniRavelRequested: sidebar.miniRavelRequested()
             onNewSpaceRequested: bottomStrip.openCreateWorkspacePopover()
+            onToggleOrganizerRequested: sidebar.toggleOrganizerRequested()
             onArchiveRequested: sidebar.openArchiveDrawer()
             onHistoryRequested: sidebar.historyRequested()
             onDownloadsRequested: bottomStrip.openDownloadsPopover()
@@ -1278,6 +1307,8 @@ Item {
             Layout.fillWidth: true
             tabManager: sidebar.tabManager
             dragActive: dragState.active
+            organizerOpen: sidebar.organizerOpen
+            onToggleOrganizerRequested: sidebar.toggleOrganizerRequested()
         }
     }
 

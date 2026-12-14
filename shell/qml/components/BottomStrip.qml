@@ -18,14 +18,20 @@ Item {
     property string spaceDropState: ""
     property string spaceDropBlockedReason: ""
     property bool dragActive: false
+    property bool organizerOpen: false
+
+    signal toggleOrganizerRequested()
 
     readonly property Item effectiveBackdropSource: backdropSourceItem
         ? backdropSourceItem
         : (Window.window && Window.window.popoverBackdropSource ? Window.window.popoverBackdropSource : null)
     readonly property bool hasOpenOverlay: downloadsPopup.visible || workspaceEditorPopup.visible
-    readonly property bool stripHovered: bottomStripHover.hovered || dlMouse.containsMouse || addWsMouse.containsMouse || hoveredForTesting
+    readonly property bool showOrganizerToggle: Boolean(tabManager && tabManager.workspaceCount >= 2 && tabManager.nonAutomationWorkspaceCount() >= 2)
+    readonly property int sideSlotWidth: showOrganizerToggle ? (2 * Theme.utilityBtn + 4) : Theme.utilityBtn
+    readonly property bool stripHovered: bottomStripHover.hovered || dlMouse.containsMouse || addWsMouse.containsMouse || orgMouse.containsMouse || hoveredForTesting
     readonly property bool downloadsRevealed: hasUntouchedDownloads || stripHovered || downloadsPopup.visible
     readonly property bool newWorkspaceRevealed: stripHovered || workspaceEditorPopup.visible
+    readonly property bool organizerRevealed: showOrganizerToggle && (stripHovered || organizerOpen || workspaceEditorPopup.visible)
 
     implicitHeight: Theme.bottomStripH
 
@@ -262,16 +268,19 @@ Item {
         anchors.fill: parent
         spacing: 4
 
-        // Fixed-width slot keeps SpaceSwitcher strictly centered whether [⤓] is hidden or revealed.
+        // Symmetrical outer slot keeps SpaceSwitcher strictly centered whether [⤓] or organizer toggle is hidden/revealed (§4.1).
         Item {
             id: downloadsSlot
-            Layout.preferredWidth: Theme.utilityBtn
+            Layout.preferredWidth: bottomStrip.sideSlotWidth
             Layout.preferredHeight: Theme.utilityBtn
 
             Rectangle {
                 id: downloadsBtn
                 objectName: "downloadsButton"
-                anchors.fill: parent
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.utilityBtn
+                height: Theme.utilityBtn
                 radius: Theme.radiusButton
                 opacity: bottomStrip.downloadsRevealed ? 1.0 : 0.0
                 visible: opacity > 0.01
@@ -346,16 +355,70 @@ Item {
             }
         }
 
-        // Fixed-width slot keeps SpaceSwitcher strictly centered whether [+] is hidden or revealed.
+        // Symmetrical right slot holds [Organize Spaces] (left of +) and [+ New Workspace] (§4.1).
         Item {
             id: newWorkspaceSlot
-            Layout.preferredWidth: Theme.utilityBtn
+            Layout.preferredWidth: bottomStrip.sideSlotWidth
             Layout.preferredHeight: Theme.utilityBtn
+
+            Rectangle {
+                id: organizeSpacesBtn
+                objectName: "organizeSpacesButton"
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.utilityBtn
+                height: Theme.utilityBtn
+                radius: Theme.radiusButton
+                opacity: bottomStrip.organizerRevealed ? 1.0 : 0.0
+                visible: bottomStrip.showOrganizerToggle && opacity > 0.01
+                enabled: bottomStrip.organizerRevealed
+                color: orgMouse.pressed
+                    ? Theme.fillPressed
+                    : (bottomStrip.organizerOpen
+                        ? Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.22 : 0.16)
+                        : (orgMouse.containsMouse ? Theme.fillButtonHover : "transparent"))
+
+                Behavior on opacity {
+                    enabled: !Motion.reducedMotion
+                    NumberAnimation {
+                        duration: Motion.quick
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.easeOutCurve
+                    }
+                }
+
+                AnimatedSidebarIcon {
+                    id: organizeSpacesIcon
+                    objectName: "organizeSpacesButtonIcon"
+                    anchors.centerIn: parent
+                    opticalSize: 16
+                    dual: true
+                    dualActive: bottomStrip.organizerOpen
+                    side: RavelConfig.sidebarSide
+                    hovered: orgMouse.containsMouse
+                    pressed: orgMouse.pressed
+                    color: bottomStrip.organizerOpen
+                        ? Theme.workspaceAccent
+                        : (orgMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary)
+                }
+
+                MouseArea {
+                    id: orgMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    enabled: organizeSpacesBtn.enabled
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: bottomStrip.toggleOrganizerRequested()
+                }
+            }
 
             Rectangle {
                 id: newWorkspaceBtn
                 objectName: "newWorkspaceButton"
-                anchors.fill: parent
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                width: Theme.utilityBtn
+                height: Theme.utilityBtn
                 radius: Theme.radiusButton
                 opacity: bottomStrip.newWorkspaceRevealed ? 1.0 : 0.0
                 visible: opacity > 0.01

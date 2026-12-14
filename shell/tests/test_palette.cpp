@@ -589,6 +589,72 @@ void testPaletteServerSecurityPermissionsAndSub10msLatency()
     server.stop();
 }
 
+void testOrganizeSpacesAndMoveTabActions()
+{
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    PaletteProvider provider(/*standaloneForTesting=*/true);
+    provider.bind(&mgr, &cfg);
+
+    // Search discovers action:organize-spaces with Ctrl+Shift+O shortcut.
+    QVariantList const orgSearch = provider.search(QStringLiteral("organize"), QStringLiteral("action"), 20);
+    bool foundOrganize = false;
+    for (QVariant const& v : orgSearch) {
+        QVariantMap const m = v.toMap();
+        if (m.value(QStringLiteral("id")).toString() == QStringLiteral("action:organize-spaces")) {
+            foundOrganize = true;
+            expect(m.value(QStringLiteral("shortcut")).toString() == QStringLiteral("Ctrl+Shift+O"),
+                QStringLiteral("organize-spaces reports Ctrl+Shift+O shortcut"));
+        }
+    }
+    expect(foundOrganize, QStringLiteral("search('organize') finds action:organize-spaces"));
+
+    // Without a receiver connected, organize-spaces returns ok:false "Organizer unavailable".
+    QVariantMap const noRecv = provider.execute(QStringLiteral("action:organize-spaces"));
+    expect(!noRecv.value(QStringLiteral("ok")).toBool()
+            && noRecv.value(QStringLiteral("message")).toString() == QStringLiteral("Organizer unavailable"),
+        QStringLiteral("organize-spaces returns Organizer unavailable when no receiver is connected"));
+
+    // With a receiver connected, organize-spaces emits signal and succeeds.
+    int organizeHits = 0;
+    QObject::connect(&provider, &PaletteProvider::organizeSpacesRequested, &provider, [&]() {
+        ++organizeHits;
+    });
+    QVariantMap const withRecv = provider.execute(QStringLiteral("action:organize-spaces"));
+    expect(withRecv.value(QStringLiteral("ok")).toBool() && organizeHits == 1,
+        QStringLiteral("organize-spaces emits organizeSpacesRequested and returns ok:true"));
+
+    // move-tab-to-space without active tab fails cleanly.
+    QVariantMap const noTabMove = provider.execute(QStringLiteral("action:move-tab-to-space"));
+    expect(!noTabMove.value(QStringLiteral("ok")).toBool()
+            && noTabMove.value(QStringLiteral("message")).toString() == QStringLiteral("No active tab to move"),
+        QStringLiteral("move-tab-to-space returns No active tab to move when no tab exists"));
+
+    // With active tab in single Space, move-tab-to-space reports no other Space available.
+    mgr.createTab(QStringLiteral("https://example.com"), true, -1, true);
+    QVariantMap const singleSpaceMove = provider.execute(QStringLiteral("action:move-tab-to-space"));
+    expect(!singleSpaceMove.value(QStringLiteral("ok")).toBool()
+            && singleSpaceMove.value(QStringLiteral("message")).toString() == QStringLiteral("No other Space available"),
+        QStringLiteral("move-tab-to-space returns No other Space available with 1 Space"));
+
+    // Add a second Space: without receiver returns Organizer unavailable; with receiver succeeds.
+    mgr.createWorkspace(QStringLiteral("Work"));
+    QVariantMap const moveNoRecv = provider.execute(QStringLiteral("action:move-tab-to-space"));
+    expect(!moveNoRecv.value(QStringLiteral("ok")).toBool()
+            && moveNoRecv.value(QStringLiteral("message")).toString() == QStringLiteral("Organizer unavailable"),
+        QStringLiteral("move-tab-to-space returns Organizer unavailable when no receiver is connected"));
+
+    int moveHits = 0;
+    QObject::connect(&provider, &PaletteProvider::moveActiveTabToSpaceRequested, &provider, [&]() {
+        ++moveHits;
+    });
+    QVariantMap const moveOk = provider.execute(QStringLiteral("action:move-tab-to-space"));
+    expect(moveOk.value(QStringLiteral("ok")).toBool() && moveHits == 1,
+        QStringLiteral("move-tab-to-space emits moveActiveTabToSpaceRequested and returns ok:true"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -601,6 +667,7 @@ int main(int argc, char** argv)
     testExecuteAndAllowListSecurity();
     testAutoDisableExternalLauncherLogic();
     testPaletteServerSecurityPermissionsAndSub10msLatency();
+    testOrganizeSpacesAndMoveTabActions();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " palette test(s) failed\n";

@@ -625,6 +625,19 @@ Window {
             chromeHost.renameFocusedSidebarGroup()
     }
 
+    function toggleOrganizer() {
+        if (chromeHost && chromeHost.toggleOrganizer)
+            chromeHost.toggleOrganizer()
+    }
+
+    function openActiveTabMoveMenu() {
+        if (chromeHost && chromeHost.sidebarItem && chromeHost.sidebarItem.openActiveTabMoveMenu) {
+            if (root.sidebarCollapsed && !root.sidebarPeeking && chromeHost.openSidebarPeek)
+                chromeHost.openSidebarPeek(false)
+            chromeHost.sidebarItem.openActiveTabMoveMenu()
+        }
+    }
+
     function hasEscapeAction() {
         if (onboardingWizard.isOpen)
             return true
@@ -649,6 +662,10 @@ Window {
         if (chromeHost.sidebarSiteControlsOpen)
             return true
         if (chromeHost.sidebarDragActive)
+            return true
+        if (chromeHost.organizerHasOpenOverlay)
+            return true
+        if (chromeHost.organizerOpen)
             return true
         if (tabManager.activeReaderOn
                 && !chromeHost.sidebarUrlBarFocused
@@ -707,6 +724,14 @@ Window {
         }
         if (chromeHost.sidebarDragActive) {
             chromeHost.cancelActiveSidebarDrag()
+            return
+        }
+        if (chromeHost.organizerHasOpenOverlay) {
+            chromeHost.closeOrganizerPopovers()
+            return
+        }
+        if (chromeHost.organizerOpen) {
+            chromeHost.closeOrganizer(false)
             return
         }
         if (tabManager.activeReaderOn
@@ -1418,6 +1443,12 @@ Window {
             var newId = tabManager.createWorkspace(qsTr("Space %1").arg(nextNum))
             if (newId && newId.length > 0)
                 tabManager.switchWorkspace(newId)
+        }
+        function onOrganizeSpacesRequested() {
+            root.toggleOrganizer()
+        }
+        function onMoveActiveTabToSpaceRequested() {
+            root.openActiveTabMoveMenu()
         }
         function onOpenFallbackRequested() {
             root.openActiveTabInFallback()
