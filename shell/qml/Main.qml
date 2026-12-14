@@ -93,6 +93,8 @@ Window {
     }
 
     function focusUrlBarAndReveal() {
+        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
+            webCanvas.autofillPopupItem.closeInternally()
         if (root.isHtmlFullscreen)
             tabManager.exitActiveHtmlFullscreen()
         if (chromeHost && chromeHost.focusUrlBarAndReveal)
@@ -209,6 +211,8 @@ Window {
         if (!PaletteProvider.builtinPaletteActive)
             return
         VimHintController.dismiss()
+        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
+            webCanvas.autofillPopupItem.closeInternally()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)
@@ -229,6 +233,8 @@ Window {
 
     function openHistoryPopover() {
         VimHintController.dismiss()
+        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
+            webCanvas.autofillPopupItem.closeInternally()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)
@@ -253,6 +259,8 @@ Window {
         if (!tabManager || tabManager.activeInternalPage.length > 0)
             return
         VimHintController.dismiss()
+        if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
+            webCanvas.autofillPopupItem.closeInternally()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)

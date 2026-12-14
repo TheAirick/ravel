@@ -174,7 +174,7 @@ Item {
                     canvasFrame.webContextToastRequested(qsTr("No login or password field found on this page."), true)
                 }
             } else if (autofillPopup.visible && _activeAutofillView === webView) {
-                autofillPopup.close()
+                autofillPopup.closeInternally()
             }
             return
         }
@@ -639,6 +639,18 @@ Item {
 
                             onAutofillFieldDetected: function(ctx) {
                                 canvasFrame.handleAutofillFieldDetected(tabWebView, ctx)
+                            }
+
+                            onInlineAutofillDismissRequested: {
+                                if (autofillPopup.visible && !autofillPopup.manualFocus
+                                        && (autofillPopup.anchorView === tabWebView || canvasFrame._activeAutofillView === tabWebView)) {
+                                    autofillPopup.closeInternally()
+                                }
+                                if (canvasFrame._activeAutofillView === tabWebView
+                                        && canvasFrame._activeAutofillContext
+                                        && !Boolean(canvasFrame._activeAutofillContext.manualTrigger)) {
+                                    canvasFrame._activeAutofillContext = null
+                                }
                             }
 
                             onNavigationStarted: {
@@ -1328,8 +1340,8 @@ Item {
             if (ctx)
                 CredentialManager.queryForOrigin(String(ctx.origin || ""), Number(ctx.tabId !== undefined ? ctx.tabId : -1))
         }
-        onClosed: {
-            if (!closedInternally && !closedBySelection && canvasFrame.tabManager)
+        onAboutToHide: {
+            if (!closedInternally && !closedBySelection && (closedByEscape || manualFocus) && canvasFrame.tabManager)
                 canvasFrame.tabManager.focusActiveWebView()
         }
     }
@@ -1361,6 +1373,23 @@ Item {
                     autofillPopup.closeInternally()
                 return
             }
+            var kind = String(ctx.fieldKind || "username")
+            if (!manual && kind === "otp") {
+                var anyTotp = false
+                if (RavelConfig.credentialsFillTotp && entries) {
+                    for (var i = 0; i < entries.length; ++i) {
+                        if (entries[i] && Boolean(entries[i].hasTotp)) {
+                            anyTotp = true
+                            break
+                        }
+                    }
+                }
+                if (!anyTotp) {
+                    if (autofillPopup.visible)
+                        autofillPopup.closeInternally()
+                    return
+                }
+            }
             var rect = {
                 x: Number(ctx.x || 0),
                 y: Number(ctx.y || 0),
@@ -1368,7 +1397,7 @@ Item {
                 height: Number(ctx.height || 34)
             }
             var host = CredentialManager.displayHostForUrl(String(ctx.url || origin))
-            autofillPopup.openForField(view, rect, origin, host, entries, String(ctx.fieldKind || "username"), String(statusMessage || ""))
+            autofillPopup.openForField(view, rect, origin, host, entries, kind, String(statusMessage || ""), manual)
         }
     }
 

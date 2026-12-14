@@ -315,6 +315,7 @@ signals:
     void framePainted(int width, int height);
     void contextMenuRequested(QVariantMap context);
     void autofillFieldDetected(QVariantMap context);
+    void inlineAutofillDismissRequested();
     void pasteConfirmationChanged();
     void vimInputBlockedChanged();
 
@@ -505,6 +506,7 @@ private:
     QTimer m_resizeWatchdogTimer;
     QTimer m_dragResizeThrottleTimer;
     QTimer m_autofillFocusProbeTimer;
+    quint64 m_inlineAutofillGeneration { 0 };
     QTimer m_jsEvalTimeoutTimer;
     std::deque<PendingJsEvaluation> m_jsEvalQueue;
     bool m_jsEvalInFlight { false };

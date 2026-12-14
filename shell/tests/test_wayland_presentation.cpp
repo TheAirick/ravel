@@ -7201,9 +7201,13 @@ void test_hover_overlay_and_qml_policy()
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                         }
 
-                        // RAV-9: Frosted inline AutofillPopup (overlayCovered, keyboard navigation, TOTP action, Escape dismiss, CSS->logical zoom math)
+                        // RAV-9: Frosted inline AutofillPopup (non-focus-stealing inline mode, typing auto-dismiss, manual focused keyboard navigation, TOTP action, Escape dismiss, CSS->logical zoom math)
                         if (auto* autofillPopup = webCanvas->findChild<QObject*>(QStringLiteral("autofillPopup"))) {
                             activeView->setUsesWaylandSubsurfaceForTesting(true);
+                            rootWindow->requestActivate();
+                            activeView->forceActiveFocus();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
                             QVariantList credEntries;
                             credEntries.append(QVariantMap {
                                 { QStringLiteral("providerId"), QStringLiteral("1password") },
@@ -7227,6 +7231,8 @@ void test_hover_overlay_and_qml_policy()
                                 { QStringLiteral("width"), 260.0 },
                                 { QStringLiteral("height"), 36.0 },
                             };
+
+                            // 1) Inline auto-open (takeFocus=false): must NOT steal activeFocus from RavelWebViewItem, still sets overlayCovered, auto-dismisses on typing
                             QMetaObject::invokeMethod(
                                 autofillPopup,
                                 "openForField",
@@ -7236,19 +7242,51 @@ void test_hover_overlay_and_qml_policy()
                                 Q_ARG(QVariant, QStringLiteral("github.com")),
                                 Q_ARG(QVariant, credEntries),
                                 Q_ARG(QVariant, QStringLiteral("username")),
-                                Q_ARG(QVariant, QString()));
+                                Q_ARG(QVariant, QString()),
+                                Q_ARG(QVariant, false));
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
 
-                            bool const afOpen = autofillPopup->property("visible").toBool();
+                            bool const afInlineOpen = autofillPopup->property("visible").toBool();
                             qreal const afX = autofillPopup->property("x").toReal();
                             qreal const afY = autofillPopup->property("y").toReal();
                             qreal const afW = autofillPopup->property("width").toReal();
                             qreal const afH = autofillPopup->property("height").toReal();
-                            check(afOpen, "RAV-9: frosted AutofillPopup opens anchored below login field");
+                            check(afInlineOpen, "RAV-9: frosted AutofillPopup opens anchored below login field");
                             check(afX >= 0 && afY >= 0 && afX + afW <= rootWindow->width() && afY + afH <= rootWindow->height(),
                                 "RAV-9: AutofillPopup clamps strictly inside window bounds");
                             check(activeView->overlayCovered(),
                                 "RAV-9: opening AutofillPopup sets overlayCovered == true for Wayland subsurface safety");
+                            check(!autofillPopup->property("manualFocus").toBool()
+                                    && !autofillPopup->property("focus").toBool()
+                                    && activeView->hasActiveFocus(),
+                                "RAV-9 (#bug-01a27583): inline AutofillPopup does NOT steal activeFocus from RavelWebViewItem");
+
+                            emit activeView->inlineAutofillDismissRequested();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                            check(!autofillPopup->property("visible").toBool()
+                                    && !activeView->overlayCovered()
+                                    && activeView->hasActiveFocus(),
+                                "RAV-9 (#bug-01a27583): typing into RavelWebViewItem auto-dismisses inline AutofillPopup and preserves focus");
+
+                            // 2) Manual trigger (takeFocus=true): takes keyboard focus for Down/Up/Enter and Escape returns focus to RavelWebViewItem
+                            QMetaObject::invokeMethod(
+                                autofillPopup,
+                                "openForField",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(activeView))),
+                                Q_ARG(QVariant, fieldRect),
+                                Q_ARG(QVariant, QStringLiteral("https://github.com")),
+                                Q_ARG(QVariant, QStringLiteral("github.com")),
+                                Q_ARG(QVariant, credEntries),
+                                Q_ARG(QVariant, QStringLiteral("username")),
+                                Q_ARG(QVariant, QString()),
+                                Q_ARG(QVariant, true));
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                            check(autofillPopup->property("visible").toBool()
+                                    && autofillPopup->property("manualFocus").toBool()
+                                    && autofillPopup->property("focus").toBool()
+                                    && !activeView->hasActiveFocus(),
+                                "RAV-9 (#bug-01a27583): manual AutofillPopup takes keyboard focus for arrow/Enter navigation");
 
                             // Keyboard navigation: selectNext moves 0 -> 1, selectPrevious moves 1 -> 0
                             check(autofillPopup->property("selectedIndex").toInt() == 0,
@@ -7260,13 +7298,15 @@ void test_hover_overlay_and_qml_policy()
                             check(autofillPopup->property("selectedIndex").toInt() == 0,
                                 "RAV-9: AutofillPopup Up returns selectedIndex to 0");
 
-                            // Escape dismisses popup and clears overlayCovered
+                            // Escape dismisses popup, clears overlayCovered, and restores activeFocus to RavelWebViewItem
                             QMetaObject::invokeMethod(root, "handleEscapeAction");
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
-                            check(!autofillPopup->property("visible").toBool() && !activeView->overlayCovered(),
-                                "RAV-9: Escape dismisses AutofillPopup and clears overlayCovered back to false");
+                            check(!autofillPopup->property("visible").toBool()
+                                    && !activeView->overlayCovered()
+                                    && activeView->hasActiveFocus(),
+                                "RAV-9: Escape dismisses AutofillPopup, clears overlayCovered, and restores focus to RavelWebViewItem");
 
-                            // Re-open and test explicit selection + Fill Code (totpOnly=true)
+                            // 3) Re-open inline for OTP (takeFocus=false) and test explicit Fill Code (totpOnly=true)
                             QMetaObject::invokeMethod(
                                 autofillPopup,
                                 "openForField",
@@ -7276,8 +7316,11 @@ void test_hover_overlay_and_qml_policy()
                                 Q_ARG(QVariant, QStringLiteral("github.com")),
                                 Q_ARG(QVariant, credEntries),
                                 Q_ARG(QVariant, QStringLiteral("otp")),
-                                Q_ARG(QVariant, QString()));
+                                Q_ARG(QVariant, QString()),
+                                Q_ARG(QVariant, false));
                             QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                            check(autofillPopup->property("visible").toBool() && activeView->hasActiveFocus(),
+                                "RAV-9 (#bug-01a27583): inline OTP AutofillPopup keeps RavelWebViewItem focused");
                             QVariant actRes;
                             QMetaObject::invokeMethod(
                                 autofillPopup,

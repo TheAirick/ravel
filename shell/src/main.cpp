@@ -6291,13 +6291,19 @@ Window {
                 QString const testUser = QStringLiteral("alice+verify@example.com");
                 QString const testPass = QStringLiteral("S3cr3t\"'\\$;");
                 QString const testTotp = QStringLiteral("482916");
+                QString const testUser2 = QStringLiteral("bob+verify@example.com");
+                QString const testPass2 = QStringLiteral("S3cr3tTwo!99");
 
                 struct VerifyAutofillBackend final : Ravel::CredentialBackendInterface {
                     QString user;
                     QString pass;
                     QString totp;
+                    QString user2;
+                    QString pass2;
                     std::atomic<bool> failList { false };
                     std::atomic<bool> includeSecond { false };
+                    std::atomic<bool> includeSecondMatching { false };
+                    std::atomic<bool> entryHasTotp { true };
                     QString listErr { QStringLiteral("Unlock 1Password to continue") };
                     QString providerId() const override { return QStringLiteral("1password"); }
                     QString providerName() const override { return QStringLiteral("1Password"); }
@@ -6315,8 +6321,19 @@ Window {
                         e.title = QStringLiteral("Local Dev Account");
                         e.username = user;
                         e.hosts = { QStringLiteral("127.0.0.1") };
-                        e.hasTotp = true;
+                        e.hasTotp = entryHasTotp.load();
                         out = { e };
+                        if (includeSecondMatching.load()) {
+                            Ravel::CredentialEntry em;
+                            em.providerId = QStringLiteral("1password");
+                            em.providerName = QStringLiteral("1Password");
+                            em.itemId = QStringLiteral("verify-login-2");
+                            em.title = QStringLiteral("Local Dev Secondary");
+                            em.username = user2;
+                            em.hosts = { QStringLiteral("127.0.0.1") };
+                            em.hasTotp = false;
+                            out.append(em);
+                        }
                         if (includeSecond.load()) {
                             Ravel::CredentialEntry e2;
                             e2.providerId = QStringLiteral("1password");
@@ -6331,17 +6348,31 @@ Window {
                     }
                     bool fetchSecret(QString const& itemId, bool totpOnly, Ravel::CredentialSecret& out, QString& err) override
                     {
+                        if (itemId == QStringLiteral("verify-login-2")) {
+                            if (totpOnly) {
+                                err = QStringLiteral("No TOTP");
+                                return false;
+                            }
+                            out.username = user2;
+                            out.password = pass2;
+                            return true;
+                        }
                         if (itemId != QStringLiteral("verify-login-1")) {
                             err = QStringLiteral("Not found");
                             return false;
                         }
                         if (totpOnly) {
+                            if (!entryHasTotp.load()) {
+                                err = QStringLiteral("No TOTP");
+                                return false;
+                            }
                             out.totp = totp;
                             return true;
                         }
                         out.username = user;
                         out.password = pass;
-                        out.totp = totp;
+                        if (entryHasTotp.load())
+                            out.totp = totp;
                         return true;
                     }
                 };
@@ -6350,6 +6381,8 @@ Window {
                 mockBackend->user = testUser;
                 mockBackend->pass = testPass;
                 mockBackend->totp = testTotp;
+                mockBackend->user2 = testUser2;
+                mockBackend->pass2 = testPass2;
                 credMgr->setTestProviderForTesting(mockBackend);
                 config->setCredentialsEnabled(true);
                 config->setCredentialsInlinePopup(true);
@@ -6666,6 +6699,8 @@ Window {
                             && autofillPopup->property("entryCount").toInt() == 1;
                     }, 2000);
                     QMetaObject::invokeMethod(autofillPopup, "closeInternally");
+                    if (auto* webCtxMenu = webCanvas->findChild<QObject*>(QStringLiteral("webContextMenu")))
+                        QMetaObject::invokeMethod(webCtxMenu, "closeInternally");
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
                 }
                 reportStep(
@@ -6683,7 +6718,284 @@ Window {
                         .arg(ctxMenuHiddenWhenDisabledOrIneligible ? "true" : "false")
                         .arg(ctxMenuTriggeredPopup ? "true" : "false"));
 
-                // Step 5: Modern SPA form-less email-only, email+password, and open Shadow DOM login detection
+                // Step 5: RAV-9 (#bug-01a27583-5617-7776-b54d-0ed30b3a4b8f):
+                //   (a) Inline auto-open does NOT steal focus from RavelWebViewItem; typing "123456" auto-dismisses popup with zero lost chars.
+                //   (b) OTP click with hasTotp=false (or credentialsFillTotp=false) does NOT auto-open popup; typing "654321" enters verbatim.
+                //   (c) OTP click with hasTotp=true & credentialsFillTotp=true opens non-focused inline popup; clicking "Fill Code" fills TOTP.
+                //   (d) Manual Ctrl+Shift+\ opens WITH keyboard focus so Down + Enter navigates and fills cleanly.
+                bool inlineOpenedNoSteal = false;
+                bool inlineTypedDismissedVerbatim = false;
+                bool otpNoTotpSkippedAndTyped = false;
+                bool otpFillTotpDisabledSkipped = false;
+                bool otpWithTotpOpenedAndFilled = false;
+                bool manualFocusedDownEnterOk = false;
+                QString typedLoginVal;
+                QString typedOtpVal;
+                QString filledOtpByClickVal;
+                QString manualFilledUserVal;
+                if (webView && loadedLogin && quickWin) {
+                    std::function<QQuickItem*(QQuickItem*, QString const&)> findQuickItem =
+                        [&](QQuickItem* root, QString const& name) -> QQuickItem* {
+                        if (!root)
+                            return nullptr;
+                        if (root->objectName() == name)
+                            return root;
+                        for (QQuickItem* child : root->childItems()) {
+                            if (auto* hit = findQuickItem(child, name))
+                                return hit;
+                        }
+                        return nullptr;
+                    };
+
+                    auto clickElementById = [&](QString const& elId) -> bool {
+                        QJsonObject const r = evalJson(QStringLiteral(
+                            "(() => { const el = document.getElementById('%1'); if (!el) return JSON.stringify({ok:false}); "
+                            "const b = el.getBoundingClientRect(); "
+                            "return JSON.stringify({ok:true, x: b.left + b.width * 0.5, y: b.top + b.height * 0.5}); })()")
+                                .arg(elId));
+                        if (!r.value(QStringLiteral("ok")).toBool(false))
+                            return false;
+                        QPointF const localPt(r.value(QStringLiteral("x")).toDouble(), r.value(QStringLiteral("y")).toDouble());
+                        QPointF const scenePt = webView->mapToScene(localPt);
+                        QPointF const globPt = quickWin->mapToGlobal(scenePt);
+                        QMouseEvent press(QEvent::MouseButtonPress, scenePt, globPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                        QMouseEvent release(QEvent::MouseButtonRelease, scenePt, globPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(quickWin, &press);
+                        QCoreApplication::sendEvent(quickWin, &release);
+                        return true;
+                    };
+
+                    auto sendKeyToWin = [&](int key, Qt::KeyboardModifiers mods, QString const& text) {
+                        QKeyEvent kp(QEvent::KeyPress, key, mods, text);
+                        QKeyEvent kr(QEvent::KeyRelease, key, mods, text);
+                        QCoreApplication::sendEvent(quickWin, &kp);
+                        QCoreApplication::sendEvent(quickWin, &kr);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                    };
+
+                    auto typeDigitsToWin = [&](QString const& digits) {
+                        for (QChar ch : digits) {
+                            int const key = Qt::Key_0 + (ch.unicode() - u'0');
+                            sendKeyToWin(key, Qt::NoModifier, QString(ch));
+                        }
+                    };
+
+                    auto waitIndexIdle = [&]() {
+                        credMgr->refreshIndex();
+                        waitUntil([&]() { return !credMgr->indexing(); }, 2000);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    };
+
+                    // (a) Click login input -> inline AutofillPopup opens without stealing focus -> typing "123456" auto-dismisses & enters verbatim
+                    QMetaObject::invokeMethod(autofillPopup, "closeInternally");
+                    webView->setUsesWaylandSubsurfaceForTesting(true);
+                    webView->runJavaScript(QStringLiteral(
+                        "document.getElementById('user').value='';"
+                        "document.getElementById('pass').value='';"
+                        "document.getElementById('otp').value='';"
+                        "if (document.activeElement && document.activeElement.blur) document.activeElement.blur();"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    quickWin->requestActivate();
+                    webView->forceActiveFocus();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                    bool const clickedUser = clickElementById(QStringLiteral("user"));
+                    bool const inlinePopupShown = clickedUser && waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("entryCount").toInt() == 1;
+                    }, 3000);
+                    inlineOpenedNoSteal = inlinePopupShown
+                        && !autofillPopup->property("manualFocus").toBool()
+                        && !autofillPopup->property("focus").toBool()
+                        && webView->hasActiveFocus()
+                        && quickWin->activeFocusItem() == webView
+                        && webView->overlayCovered();
+
+                    if (inlineOpenedNoSteal) {
+                        typeDigitsToWin(QStringLiteral("123456"));
+                        bool const dismissed = waitUntil([&]() {
+                            return !autofillPopup->property("visible").toBool();
+                        }, 1500);
+                        bool const valueMatched = waitUntil([&]() {
+                            typedLoginVal = evalJson(QStringLiteral("JSON.stringify({v: document.getElementById('user').value})"))
+                                                .value(QStringLiteral("v"))
+                                                .toString();
+                            return typedLoginVal == QStringLiteral("123456");
+                        }, 2000);
+                        inlineTypedDismissedVerbatim = dismissed
+                            && !webView->overlayCovered()
+                            && webView->hasActiveFocus()
+                            && valueMatched;
+                    }
+
+                    // (b) Click OTP input when matching entry has hasTotp=false -> popup MUST NOT auto-open; typing "654321" enters verbatim
+                    mockBackend->entryHasTotp.store(false);
+                    waitIndexIdle();
+                    webView->runJavaScript(QStringLiteral(
+                        "document.getElementById('otp').value='';"
+                        "if (document.activeElement && document.activeElement.blur) document.activeElement.blur();"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    bool const clickedOtpNoTotp = clickElementById(QStringLiteral("otp"));
+                    bool otpFocused = clickedOtpNoTotp && waitUntil([&]() {
+                        return evalJson(QStringLiteral("JSON.stringify({id: document.activeElement ? document.activeElement.id : ''})"))
+                                   .value(QStringLiteral("id"))
+                                   .toString()
+                            == QStringLiteral("otp");
+                    }, 1500);
+                    bool sawUnexpectedPopup = false;
+                    QElapsedTimer noOpenWait;
+                    noOpenWait.start();
+                    while (noOpenWait.elapsed() < 260) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        if (autofillPopup->property("visible").toBool())
+                            sawUnexpectedPopup = true;
+                        QThread::msleep(5);
+                    }
+                    if (otpFocused && !sawUnexpectedPopup && webView->hasActiveFocus()) {
+                        typeDigitsToWin(QStringLiteral("654321"));
+                        bool const otpMatched = waitUntil([&]() {
+                            typedOtpVal = evalJson(QStringLiteral("JSON.stringify({v: document.getElementById('otp').value})"))
+                                              .value(QStringLiteral("v"))
+                                              .toString();
+                            return typedOtpVal == QStringLiteral("654321");
+                        }, 2000);
+                        otpNoTotpSkippedAndTyped = otpMatched && !autofillPopup->property("visible").toBool();
+                    }
+
+                    // Also verify credentialsFillTotp=false skips OTP auto-open even when hasTotp=true
+                    mockBackend->entryHasTotp.store(true);
+                    waitIndexIdle();
+                    config->setCredentialsFillTotp(false);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                    webView->runJavaScript(QStringLiteral(
+                        "document.getElementById('otp').value='';"
+                        "if (document.activeElement && document.activeElement.blur) document.activeElement.blur();"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    bool const clickedOtpDisabled = clickElementById(QStringLiteral("otp"));
+                    bool sawDisabledPopup = false;
+                    QElapsedTimer disabledWait;
+                    disabledWait.start();
+                    while (disabledWait.elapsed() < 240) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                        if (autofillPopup->property("visible").toBool())
+                            sawDisabledPopup = true;
+                        QThread::msleep(5);
+                    }
+                    otpFillTotpDisabledSkipped = clickedOtpDisabled && !sawDisabledPopup;
+                    config->setCredentialsFillTotp(true);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    // (c) Click OTP input when hasTotp=true & credentialsFillTotp=true -> inline popup opens without stealing focus; clicking Fill Code fills TOTP
+                    webView->runJavaScript(QStringLiteral(
+                        "document.getElementById('otp').value='';"
+                        "if (document.activeElement && document.activeElement.blur) document.activeElement.blur();"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    bool const clickedOtpWithTotp = clickElementById(QStringLiteral("otp"));
+                    bool const otpPopupShown = clickedOtpWithTotp && waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("fieldKind").toString() == QStringLiteral("otp");
+                    }, 3000);
+                    bool const otpPopupNonFocused = otpPopupShown
+                        && !autofillPopup->property("manualFocus").toBool()
+                        && webView->hasActiveFocus();
+                    if (otpPopupNonFocused) {
+                        QQuickItem* totpBtn = nullptr;
+                        waitUntil([&]() {
+                            totpBtn = findQuickItem(quickWin->contentItem(), QStringLiteral("autofillTotpButton_0"));
+                            return totpBtn != nullptr && totpBtn->isVisible() && totpBtn->width() > 4.0 && totpBtn->height() > 4.0;
+                        }, 1500);
+                        if (totpBtn) {
+                            bool clickTotpSignal = false;
+                            QObject totpConnGuard;
+                            QObject::connect(credMgr, &Ravel::CredentialManager::autofillSucceeded, &totpConnGuard,
+                                [&](int tid, QString const&, bool totpOnly) {
+                                    if (tid == tabId && totpOnly)
+                                        clickTotpSignal = true;
+                                });
+                            QPointF const btnScene = totpBtn->mapToScene(QPointF(totpBtn->width() * 0.5, totpBtn->height() * 0.5));
+                            QPointF const btnGlob = quickWin->mapToGlobal(btnScene);
+                            QMouseEvent bp(QEvent::MouseButtonPress, btnScene, btnGlob, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            QMouseEvent br(QEvent::MouseButtonRelease, btnScene, btnGlob, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(quickWin, &bp);
+                            QCoreApplication::sendEvent(quickWin, &br);
+                            waitUntil([&]() { return clickTotpSignal && !autofillPopup->property("visible").toBool(); }, 3000);
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                            filledOtpByClickVal = evalJson(QStringLiteral("JSON.stringify({v: document.getElementById('otp').value})"))
+                                                      .value(QStringLiteral("v"))
+                                                      .toString();
+                            otpWithTotpOpenedAndFilled = clickTotpSignal
+                                && !autofillPopup->property("visible").toBool()
+                                && filledOtpByClickVal == testTotp;
+                        }
+                    }
+
+                    // (d) Manual trigger (Ctrl+Shift+\) STILL opens WITH keyboard focus so Down + Enter works
+                    mockBackend->includeSecondMatching.store(true);
+                    waitIndexIdle();
+                    QMetaObject::invokeMethod(autofillPopup, "closeInternally");
+                    webView->runJavaScript(QStringLiteral(
+                        "document.getElementById('user').value='';"
+                        "document.getElementById('pass').value='';"
+                        "document.getElementById('user').focus();"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    quickWin->requestActivate();
+                    webView->forceActiveFocus();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    sendKeyToWin(Qt::Key_Backslash, Qt::ControlModifier | Qt::ShiftModifier, QStringLiteral("\\"));
+                    bool const manualOpened = waitUntil([&]() {
+                        return autofillPopup->property("visible").toBool()
+                            && autofillPopup->property("entryCount").toInt() == 2;
+                    }, 2500);
+                    bool const manualHasFocus = manualOpened
+                        && autofillPopup->property("manualFocus").toBool()
+                        && autofillPopup->property("focus").toBool()
+                        && !webView->hasActiveFocus()
+                        && autofillPopup->property("selectedIndex").toInt() == 0;
+                    if (manualHasFocus) {
+                        sendKeyToWin(Qt::Key_Down, Qt::NoModifier, QString());
+                        bool const movedDown = (autofillPopup->property("selectedIndex").toInt() == 1);
+                        bool manualFillSignal = false;
+                        QObject manualConnGuard;
+                        QObject::connect(credMgr, &Ravel::CredentialManager::autofillSucceeded, &manualConnGuard,
+                            [&](int tid, QString const&, bool totpOnly) {
+                                if (tid == tabId && !totpOnly)
+                                    manualFillSignal = true;
+                            });
+                        sendKeyToWin(Qt::Key_Return, Qt::NoModifier, QStringLiteral("\r"));
+                        waitUntil([&]() { return manualFillSignal && !autofillPopup->property("visible").toBool(); }, 3000);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                        manualFilledUserVal = evalJson(QStringLiteral("JSON.stringify({u: document.getElementById('user').value})"))
+                                                  .value(QStringLiteral("u"))
+                                                  .toString();
+                        manualFocusedDownEnterOk = movedDown
+                            && manualFillSignal
+                            && !autofillPopup->property("visible").toBool()
+                            && webView->hasActiveFocus()
+                            && manualFilledUserVal == testUser2;
+                    }
+
+                    mockBackend->includeSecondMatching.store(false);
+                    mockBackend->entryHasTotp.store(true);
+                    waitIndexIdle();
+                    webView->setUsesWaylandSubsurfaceForTesting(false);
+                }
+                reportStep(
+                    QStringLiteral("5.inline-focus-typing-and-otp-gating"),
+                    inlineOpenedNoSteal && inlineTypedDismissedVerbatim
+                        && otpNoTotpSkippedAndTyped && otpFillTotpDisabledSkipped
+                        && otpWithTotpOpenedAndFilled && manualFocusedDownEnterOk,
+                    QStringLiteral("inlineNoSteal=%1 typed='%2' otpSkip=(%3,%4) otpTyped='%5' otpClick='%6' manualDownEnter=%7 manualUser='%8'")
+                        .arg(inlineOpenedNoSteal ? "true" : "false")
+                        .arg(typedLoginVal)
+                        .arg(otpNoTotpSkippedAndTyped ? "true" : "false")
+                        .arg(otpFillTotpDisabledSkipped ? "true" : "false")
+                        .arg(typedOtpVal)
+                        .arg(filledOtpByClickVal)
+                        .arg(manualFocusedDownEnterOk ? "true" : "false")
+                        .arg(manualFilledUserVal));
+
+                // Step 6: Modern SPA form-less email-only, email+password, and open Shadow DOM login detection
                 bool loadedSpa = false;
                 bool spaStep1Detected = false;
                 bool spaStep1FilledClean = false;
@@ -6770,7 +7082,7 @@ Window {
                         && s3.value(QStringLiteral("p")).toString() == testPass;
                 }
                 reportStep(
-                    QStringLiteral("5.spa-formless-and-shadow-login-detection"),
+                    QStringLiteral("6.spa-formless-and-shadow-login-detection"),
                     loadedSpa && spaStep1Detected && spaStep1FilledClean
                         && spaStep2Detected && spaStep2FilledClean
                         && spaShadowDetected && spaShadowFilledClean,
@@ -6783,7 +7095,7 @@ Window {
                         .arg(spaShadowDetected ? "det" : "FAIL")
                         .arg(spaShadowFilledClean ? "fill" : "FAIL"));
 
-                // Step 6: SettingsPasswords.qml live index count (singular/plural) & lastIndexError reactivity
+                // Step 7: SettingsPasswords.qml live index count (singular/plural) & lastIndexError reactivity
                 bool settingsStatusSingularOk = false;
                 bool settingsStatusErrorOk = false;
                 bool settingsStatusPluralOk = false;
@@ -6841,11 +7153,11 @@ Window {
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                 }
                 reportStep(
-                    QStringLiteral("6.settings-passwords-live-status"),
+                    QStringLiteral("7.settings-passwords-live-status"),
                     settingsStatusSingularOk && settingsStatusErrorOk && settingsStatusPluralOk,
                     QStringLiteral("singular='%1' error='%2' plural='%3'").arg(stSingular, stError, stPlural));
 
-                // Step 7: Navigation-race abort (post-commit AND M1 pre-commit pending-navigation race) + plain HTTP refusal
+                // Step 8: Navigation-race abort (post-commit AND M1 pre-commit pending-navigation race) + plain HTTP refusal
                 bool loadedOther = false;
                 if (webView) {
                     webView->setUsesWaylandSubsurfaceForTesting(false);
@@ -6908,7 +7220,7 @@ Window {
                 waitUntil([&]() { return httpQueryEmpty; }, 1000);
 
                 reportStep(
-                    QStringLiteral("7.navigation-race-and-http-refusal"),
+                    QStringLiteral("8.navigation-race-and-http-refusal"),
                     loadedOther && raceAborted && pendingProbeRefused && pendingRaceBlockedInDom && otherStillEmpty && plainHttpRefused && httpQueryEmpty,
                     QStringLiteral("loadedOther=%1 aborted=%2 pendingProbeRefused=%3 pendingDomBlocked=%4 httpRefused=%5")
                         .arg(loadedOther ? "true" : "false")
@@ -6917,7 +7229,7 @@ Window {
                         .arg(pendingRaceBlockedInDom ? "true" : "false")
                         .arg((plainHttpRefused && httpQueryEmpty) ? "true" : "false"));
 
-                // Step 8: ZERO secret strings on disk (session.json, config.toml, site-prefs.json) or logs,
+                // Step 9: ZERO secret strings on disk (session.json, config.toml, site-prefs.json) or logs,
                 //         ZERO QML warnings, ZERO touches to real ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
                 tabMgr->setSessionPathForTesting(verifySandboxSessionPath);
                 tabMgr->saveSessionNow();
@@ -6931,7 +7243,7 @@ Window {
                     QFile f(dirIt.next());
                     if (f.open(QIODevice::ReadOnly)) {
                         QByteArray const data = f.readAll();
-                        if (data.contains(testPass.toUtf8()) || data.contains(testTotp.toUtf8()))
+                        if (data.contains(testPass.toUtf8()) || data.contains(testPass2.toUtf8()) || data.contains(testTotp.toUtf8()))
                             secretOnDisk = true;
                     }
                 }
@@ -6939,7 +7251,7 @@ Window {
                 {
                     QMutexLocker lock(&s_logMutex);
                     for (QString const& line : s_capturedLogs) {
-                        if (line.contains(testPass) || line.contains(testTotp))
+                        if (line.contains(testPass) || line.contains(testPass2) || line.contains(testTotp))
                             secretInLogs = true;
                     }
                 }
@@ -6954,10 +7266,10 @@ Window {
                     runtimeUntouched = (rtAfter.exists() == realRuntimeExistedBefore)
                         && ((!rtAfter.exists()) || rtAfter.lastModified().toMSecsSinceEpoch() == realRuntimeMtimeBefore);
                 }
-                bool const step5Ok = !secretOnDisk && !secretInLogs && qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
+                bool const step9Ok = !secretOnDisk && !secretInLogs && qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                 reportStep(
-                    QStringLiteral("8.zero-secrets-logs-warnings-isolation"),
-                    step5Ok,
+                    QStringLiteral("9.zero-secrets-logs-warnings-isolation"),
+                    step9Ok,
                     QStringLiteral("diskClean=%1 logsClean=%2 qmlWarnings=%3 cfgUntouched=%4 rtUntouched=%5")
                         .arg(!secretOnDisk ? "true" : "false")
                         .arg(!secretInLogs ? "true" : "false")
@@ -6969,7 +7281,7 @@ Window {
                     std::cerr << "ravel-shell: verify-autofill FAILED (" << afFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-autofill OK (8/8 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-autofill OK (9/9 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

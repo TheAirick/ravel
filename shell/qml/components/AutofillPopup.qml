@@ -21,6 +21,8 @@ Popup {
     property bool closedBySelection: false
     property bool closedByEscape: false
     property bool closedInternally: false
+    property bool manualFocus: false
+    property Item anchorView: null
 
     readonly property int entryCount: credentials ? credentials.length : 0
 
@@ -29,7 +31,7 @@ Popup {
 
     popupType: Popup.Item
     modal: false
-    focus: true
+    focus: manualFocus
     padding: 6
     margins: 6
     clip: false
@@ -47,6 +49,10 @@ Popup {
         closedBySelection = false
         closedByEscape = false
         closedInternally = false
+    }
+
+    onClosed: {
+        popup.manualFocus = false
     }
 
     function closeInternally() {
@@ -90,9 +96,12 @@ Popup {
         return activateEntry(selectedIndex, Boolean(totpOnly))
     }
 
-    function openForField(anchorItem, fieldRect, targetOrigin, targetHost, entries, kind, statusMsg) {
+    function openForField(anchorItem, fieldRect, targetOrigin, targetHost, entries, kind, statusMsg, takeFocus) {
         if (!anchorItem)
             return
+        var shouldFocus = Boolean(takeFocus)
+        popup.anchorView = anchorItem
+        popup.manualFocus = shouldFocus
         popup.origin = String(targetOrigin || "")
         popup.displayHost = String(targetHost || "")
         popup.credentials = entries || []
@@ -151,7 +160,10 @@ Popup {
         popup.x = Math.round(Math.max(margin, Math.min(mappedTopLeft.x, maxX)))
         popup.y = Math.round(Math.max(margin, Math.min(chosenY, maxY)))
         popup.open()
-        contentFocusScope.forceActiveFocus()
+        if (shouldFocus)
+            contentFocusScope.forceActiveFocus()
+        else if (contentFocusScope.activeFocus && anchorItem)
+            anchorItem.forceActiveFocus()
     }
 
     property Transition _enterTransition: Transition {
@@ -215,7 +227,7 @@ Popup {
 
     contentItem: FocusScope {
         id: contentFocusScope
-        focus: true
+        focus: popup.manualFocus
         implicitWidth: popup.cardMinWidth - popup.leftPadding - popup.rightPadding
         implicitHeight: layoutCol.implicitHeight
 

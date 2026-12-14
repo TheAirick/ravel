@@ -2520,10 +2520,13 @@ void RavelWebViewItem::scheduleAutofillFocusProbe()
 void RavelWebViewItem::probeAutofillField(bool manualTrigger)
 {
     QPointer<RavelWebViewItem> self(this);
+    quint64 const inlineGen = m_inlineAutofillGeneration;
     probeAutofillField(
         manualTrigger,
-        [self](QVariantMap const& ctx) {
+        [self, manualTrigger, inlineGen](QVariantMap const& ctx) {
             if (!self)
+                return;
+            if (!manualTrigger && self->m_inlineAutofillGeneration != inlineGen)
                 return;
             emit self->autofillFieldDetected(ctx);
         },
@@ -5134,6 +5137,7 @@ void RavelWebViewItem::replayBufferedVimKeys()
     }
     auto pending = std::move(m_vimBufferedKeys);
     m_vimBufferedKeys.clear();
+    bool replayedTyping = false;
     for (BufferedVimKey const& k : pending) {
         QKeyEvent synthetic(
             k.isPress ? QEvent::KeyPress : QEvent::KeyRelease,
@@ -5141,9 +5145,17 @@ void RavelWebViewItem::replayBufferedVimKeys()
             k.modifiers,
             k.text,
             k.autoRepeat);
-        m_pageView->enqueue_input_event(build_web_key_event(
+        auto webEvent = build_web_key_event(
             synthetic,
-            k.isPress ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp));
+            k.isPress ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp);
+        if (k.isPress && webEvent.should_insert_text)
+            replayedTyping = true;
+        m_pageView->enqueue_input_event(std::move(webEvent));
+    }
+    if (replayedTyping) {
+        m_autofillFocusProbeTimer.stop();
+        ++m_inlineAutofillGeneration;
+        emit inlineAutofillDismissRequested();
     }
 }
 
@@ -5278,9 +5290,27 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
         return;
     }
 
-    m_pageView->enqueue_input_event(build_web_key_event(*event, Web::KeyEvent::Type::KeyDown));
+    auto webKeyEvent = build_web_key_event(*event, Web::KeyEvent::Type::KeyDown);
+    bool const insertsText = webKeyEvent.should_insert_text;
+    m_pageView->enqueue_input_event(std::move(webKeyEvent));
 
-    if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab)
+    bool const isTabKey = (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab);
+    bool const isPasteShortcut = (event->key() == Qt::Key_V
+        && (cleanMods == Qt::ControlModifier || cleanMods == (Qt::ControlModifier | Qt::ShiftModifier)));
+    bool const isAutofillTypingDismissKey = insertsText
+        || event->key() == Qt::Key_Backspace
+        || event->key() == Qt::Key_Delete
+        || isTabKey
+        || isPasteShortcut;
+    if (isAutofillTypingDismissKey) {
+        if (!isTabKey) {
+            m_autofillFocusProbeTimer.stop();
+            ++m_inlineAutofillGeneration;
+        }
+        emit inlineAutofillDismissRequested();
+    }
+
+    if (isTabKey)
         scheduleAutofillFocusProbe();
 
     event->accept();
@@ -5382,6 +5412,9 @@ void RavelWebViewItem::inputMethodEvent(QInputMethodEvent* event)
         return;
     }
 
+    bool const hasTextInput = !event->commitString().isEmpty()
+        || !event->preeditString().isEmpty()
+        || event->replacementLength() != 0;
     if (!event->commitString().isEmpty() || event->replacementLength() != 0) {
         m_pageView->commit_text_from_input_method(
             utf16_string_from_qstring(event->commitString()),
@@ -5389,6 +5422,11 @@ void RavelWebViewItem::inputMethodEvent(QInputMethodEvent* event)
             event->replacementLength());
     }
     m_pageView->set_marked_text_from_input_method(utf16_string_from_qstring(event->preeditString()));
+    if (hasTextInput) {
+        m_autofillFocusProbeTimer.stop();
+        ++m_inlineAutofillGeneration;
+        emit inlineAutofillDismissRequested();
+    }
     event->accept();
 }
 
