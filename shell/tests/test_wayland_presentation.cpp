@@ -1846,6 +1846,70 @@ void test_hover_overlay_and_qml_policy()
                             QCoreApplication::processEvents();
                             check(warnings.isEmpty(),
                                 "RAV-27 EssentialsGrid + TileSurface + StackPopover + BottomStrip + SpaceSwitcher + ArchiveDrawer emit 0 QML warnings");
+
+                            // RAV-39: New-tab URL focus retention + dynamic Search placeholder + live Settings Search dropdown
+                            {
+                                auto* cfg = Ravel::RavelConfig::instance();
+                                cfg->setSearchEngine(QStringLiteral("duckduckgo"));
+                                cfg->setSearchCustomUrl(QString());
+                                QCoreApplication::processEvents();
+
+                                QMetaObject::invokeMethod(root, "openNewTabAndFocusUrl");
+                                QCoreApplication::processEvents();
+                                auto* urlInput = sidebarItem->findChild<QQuickItem*>(QStringLiteral("urlInput"));
+                                auto* focusedPh = sidebarItem->findChild<QQuickItem*>(QStringLiteral("urlPillFocusedPlaceholder"));
+                                check(urlInput != nullptr
+                                        && urlInput->hasActiveFocus()
+                                        && urlInput->property("text").toString().isEmpty(),
+                                    "RAV-39: openNewTabAndFocusUrl focuses urlInput with empty text (never about:blank)");
+                                check(focusedPh != nullptr
+                                        && focusedPh->property("text").toString() == QStringLiteral("Search with DuckDuckGo or enter URL"),
+                                    "RAV-39: UrlPill placeholder reflects active search engine (DuckDuckGo)");
+
+                                // Pump events to confirm start-page load never steals URL bar focus
+                                {
+                                    QElapsedTimer focusTick;
+                                    focusTick.start();
+                                    while (focusTick.elapsed() < 80) {
+                                        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+                                        QThread::msleep(5);
+                                    }
+                                }
+                                QCoreApplication::processEvents();
+                                check(urlInput != nullptr && urlInput->hasActiveFocus(),
+                                    "RAV-39: new-tab urlInput retains activeFocus after start-page load ticks");
+
+                                // New Tab in Group also focuses UrlPill cleanly
+                                QString const searchGrp = tabMgr->createGroup(QStringLiteral("SearchFocusGroup"), false);
+                                int const grpSeed = tabMgr->createTabInGroup(searchGrp, QStringLiteral("https://seed.example.com"), true);
+                                QCoreApplication::processEvents();
+                                if (auto* grpMenu = sidebarList->findChild<QObject*>(QStringLiteral("groupContextMenu"))) {
+                                    grpMenu->setProperty("targetGroupId", searchGrp);
+                                    QMetaObject::invokeMethod(grpMenu, "menuItemTriggered", Q_ARG(QString, QStringLiteral("new-tab-in-group")));
+                                    QCoreApplication::processEvents();
+                                    QCoreApplication::processEvents();
+                                    check(urlInput != nullptr && urlInput->hasActiveFocus()
+                                            && urlInput->property("text").toString().isEmpty(),
+                                        "RAV-39: New Tab in Group focuses UrlPill with empty text");
+                                }
+                                tabMgr->closeGroup(searchGrp);
+                                (void)grpSeed;
+                                QCoreApplication::processEvents();
+
+                                // Live RavelConfig searchEngine change updates UrlPill placeholder instantaneously
+                                cfg->setSearchEngine(QStringLiteral("kagi"));
+                                QCoreApplication::processEvents();
+                                check(focusedPh != nullptr
+                                        && focusedPh->property("text").toString() == QStringLiteral("Search with Kagi or enter URL"),
+                                    "RAV-39: live RavelConfig.setSearchEngine updates UrlPill placeholder to Kagi");
+
+                                cfg->setSearchEngine(QStringLiteral("duckduckgo"));
+                                cfg->setSearchCustomUrl(QString());
+                                tabMgr->focusActiveWebView();
+                                QCoreApplication::processEvents();
+                                check(warnings.isEmpty(),
+                                    "RAV-39: UrlPill new-tab focus + dynamic search placeholder emit 0 QML warnings");
+                            }
                         }
 
                         // Clean up back to docked state.
@@ -6083,6 +6147,80 @@ void test_hover_overlay_and_qml_policy()
 
             check(warnings.size() == warningsBeforeSettingsUi,
                 "RAV-33 Fix 1 & Fix 2: SettingsDropdown and SettingsPage regression tests emit 0 QML warnings");
+
+            // RAV-39: Live Search Engine dropdown & Custom URL validation in SettingsPage #tabs
+            {
+                qsizetype const warningsBeforeSearchSettings = warnings.size();
+                auto* cfg = Ravel::RavelConfig::instance();
+                cfg->setSearchEngine(QStringLiteral("duckduckgo"));
+                cfg->setSearchCustomUrl(QString());
+                QQmlComponent searchSettingsComp(&engine);
+                searchSettingsComp.setData(
+                    "import QtQuick\n"
+                    "import Ravel.Shell\n"
+                    "Window {\n"
+                    "    width: 960\n"
+                    "    height: 760\n"
+                    "    visible: true\n"
+                    "    SettingsPage {\n"
+                    "        objectName: 'rav39SearchSettingsPage'\n"
+                    "        anchors.fill: parent\n"
+                    "        section: 'tabs'\n"
+                    "        hostMode: 'tab'\n"
+                    "    }\n"
+                    "}\n",
+                    QUrl(QStringLiteral("qrc:/test_rav39_search_settings.qml")));
+                QScopedPointer<QObject> searchSettingsWinObj(searchSettingsComp.create());
+                auto* searchSettingsWin = qobject_cast<QQuickWindow*>(searchSettingsWinObj.data());
+                QCoreApplication::processEvents();
+                QQuickItem* searchDropdown = nullptr;
+                QQuickItem* customUrlRow = nullptr;
+                QQuickItem* customUrlInput = nullptr;
+                check(searchSettingsWin != nullptr
+                        && wait_until([&]() {
+                            searchDropdown = searchSettingsWin->findChild<QQuickItem*>(QStringLiteral("settingsControl_search_engine"));
+                            customUrlRow = searchSettingsWin->findChild<QQuickItem*>(QStringLiteral("settingsRow_search_custom_url"));
+                            customUrlInput = searchSettingsWin->findChild<QQuickItem*>(QStringLiteral("settingsControl_search_custom_url"));
+                            return searchDropdown != nullptr && customUrlRow != nullptr && customUrlInput != nullptr;
+                        }),
+                    "RAV-39: Settings Search card controls mount cleanly in SettingsPage #tabs");
+
+                if (searchDropdown && customUrlRow && customUrlInput) {
+                    QMetaObject::invokeMethod(searchDropdown, "activate", Q_ARG(QVariant, QStringLiteral("kagi")));
+                    QCoreApplication::processEvents();
+                    check(cfg->searchEngine() == QStringLiteral("kagi")
+                            && cfg->searchEngineDisplayName() == QStringLiteral("Kagi")
+                            && !customUrlRow->isVisible(),
+                        "RAV-39: Settings Search dropdown switches engine to Kagi and hides custom URL row");
+
+                    QMetaObject::invokeMethod(searchDropdown, "activate", Q_ARG(QVariant, QStringLiteral("custom")));
+                    QCoreApplication::processEvents();
+                    check(cfg->searchEngine() == QStringLiteral("custom") && customUrlRow->isVisible(),
+                        "RAV-39: Choosing Custom reveals Custom search URL row");
+
+                    customUrlInput->setProperty("text", QStringLiteral("https://example.com/search"));
+                    QMetaObject::invokeMethod(customUrlInput, "textEdited");
+                    QCoreApplication::processEvents();
+                    check(customUrlRow->property("caption").toString().contains(QStringLiteral("%s"))
+                            && customUrlRow->property("captionDanger").toBool()
+                            && cfg->searchCustomUrl().isEmpty(),
+                        "RAV-39: Invalid custom URL shows plain-English %s hint and does not persist");
+
+                    customUrlInput->setProperty("text", QStringLiteral("https://kagi.com/search?q=%s"));
+                    QMetaObject::invokeMethod(customUrlInput, "textEdited");
+                    QCoreApplication::processEvents();
+                    check(!customUrlRow->property("captionDanger").toBool()
+                            && cfg->searchCustomUrl() == QStringLiteral("https://kagi.com/search?q=%s"),
+                        "RAV-39: Valid custom URL clears error and syncs live to RavelConfig");
+                }
+                if (searchSettingsWin)
+                    searchSettingsWin->close();
+                cfg->setSearchEngine(QStringLiteral("duckduckgo"));
+                cfg->setSearchCustomUrl(QString());
+                QCoreApplication::processEvents();
+                check(warnings.size() == warningsBeforeSearchSettings,
+                    "RAV-39: Settings Search card dropdown and custom URL validation emit 0 QML warnings");
+            }
 
             // RAV-8: CommandPalette open/filter/execute/Esc & external launcher auto-disable in live Main.qml.
             if (!engine.rootObjects().isEmpty()) {

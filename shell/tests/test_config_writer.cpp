@@ -800,6 +800,145 @@ void testPersistenceDefaultOffAndThemeFilePrecedence()
         QStringLiteral("aboutToQuit flushes pending slider value"));
 }
 
+void testSearchConfigAndAddressResolution()
+{
+    RavelConfig cfg(false);
+    expect(cfg.searchEngine() == QStringLiteral("duckduckgo"), QStringLiteral("default search engine is duckduckgo"));
+    expect(cfg.searchEngineDisplayName() == QStringLiteral("DuckDuckGo"), QStringLiteral("default search engine display name"));
+    expect(cfg.searchUrlTemplate() == QStringLiteral("https://duckduckgo.com/?q=%s"), QStringLiteral("default search template"));
+    expect(cfg.searchEnginePresets().size() == 7, QStringLiteral("all 7 search presets exposed"));
+
+    // Preset templates
+    expect(RavelConfig::searchTemplateForEngine(QStringLiteral("kagi")) == QStringLiteral("https://kagi.com/search?q=%s"),
+        QStringLiteral("kagi preset template"));
+    expect(RavelConfig::searchTemplateForEngine(QStringLiteral("google")) == QStringLiteral("https://www.google.com/search?q=%s"),
+        QStringLiteral("google preset template"));
+    expect(RavelConfig::searchTemplateForEngine(QStringLiteral("brave")) == QStringLiteral("https://search.brave.com/search?q=%s"),
+        QStringLiteral("brave preset template"));
+    expect(RavelConfig::searchTemplateForEngine(QStringLiteral("startpage")) == QStringLiteral("https://www.startpage.com/sp/search?query=%s"),
+        QStringLiteral("startpage preset template"));
+    expect(RavelConfig::searchTemplateForEngine(QStringLiteral("perplexity")) == QStringLiteral("https://www.perplexity.ai/search?q=%s"),
+        QStringLiteral("perplexity preset template"));
+
+    // Custom URL validation
+    QString err;
+    expect(RavelConfig::isValidSearchCustomUrl(QStringLiteral("https://kagi.com/search?q=%s"), &err) && err.isEmpty(),
+        QStringLiteral("https custom search URL valid"));
+    expect(RavelConfig::isValidSearchCustomUrl(QStringLiteral("http://localhost:8080/search?q=%s"), &err),
+        QStringLiteral("http localhost custom search URL valid (SearXNG)"));
+    expect(RavelConfig::isValidSearchCustomUrl(QStringLiteral("http://127.0.0.1:8888/search?q=%s"), &err),
+        QStringLiteral("http 127.0.0.1 custom search URL valid"));
+    expect(!RavelConfig::isValidSearchCustomUrl(QStringLiteral("https://example.com/search"), &err) && err.contains(QStringLiteral("%s")),
+        QStringLiteral("missing %s rejected with plain-English hint"));
+    expect(!RavelConfig::isValidSearchCustomUrl(QStringLiteral("http://example.com/search?q=%s"), &err),
+        QStringLiteral("remote http:// rejected"));
+    expect(!RavelConfig::isValidSearchCustomUrl(QStringLiteral("javascript:alert(%s)"), &err),
+        QStringLiteral("javascript: rejected"));
+    expect(!RavelConfig::isValidSearchCustomUrl(QStringLiteral("https://example.com/search?q= %s"), &err),
+        QStringLiteral("whitespace in custom URL rejected"));
+    expect(!RavelConfig::isValidSearchCustomUrl(QStringLiteral("https://user@example.com/search?q=%s"), &err),
+        QStringLiteral("userinfo in custom URL rejected"));
+    expect(!RavelConfig::isValidSearchCustomUrl(QStringLiteral("http://localhost:0/search?q=%s"), &err),
+        QStringLiteral("port 0 rejected"));
+
+    // Invalid custom URL falls back safely to DuckDuckGo
+    expect(RavelConfig::searchTemplateForEngine(QStringLiteral("custom"), QStringLiteral("not-a-url"))
+            == QStringLiteral("https://duckduckgo.com/?q=%s"),
+        QStringLiteral("invalid custom template falls back safely to DuckDuckGo"));
+    expect(!cfg.setSearchCustomUrl(QStringLiteral("javascript:alert(%s)")),
+        QStringLiteral("setSearchCustomUrl rejects invalid URL"));
+
+    // Smart address input resolution: URLs vs search queries
+    QString const kagi = QStringLiteral("https://kagi.com/search?q=%s");
+    QString const ddg = QStringLiteral("https://duckduckgo.com/?q=%s");
+    QString const searx = QStringLiteral("http://localhost:8080/search?q=%s");
+
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("ravel://settings"), kagi) == QStringLiteral("ravel://settings"),
+        QStringLiteral("internal ravel:// passes through"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("about:blank"), kagi) == QStringLiteral("about:blank"),
+        QStringLiteral("about: passes through"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("https://netflix.com/browse"), kagi) == QStringLiteral("https://netflix.com/browse"),
+        QStringLiteral("explicit https:// passes through"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("http://example.com"), kagi) == QStringLiteral("http://example.com"),
+        QStringLiteral("explicit http:// passes through"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("file:///tmp/test.html"), kagi) == QStringLiteral("file:///tmp/test.html"),
+        QStringLiteral("explicit file:// passes through"));
+
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("localhost"), kagi) == QStringLiteral("http://localhost"),
+        QStringLiteral("localhost normalizes to http://localhost"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("localhost:3000/api"), kagi) == QStringLiteral("http://localhost:3000/api"),
+        QStringLiteral("localhost:3000/api normalizes to http://"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("127.0.0.1:8080"), kagi) == QStringLiteral("http://127.0.0.1:8080"),
+        QStringLiteral("127.0.0.1:8080 normalizes to http://"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("[::1]:8080/health"), kagi) == QStringLiteral("http://[::1]:8080/health"),
+        QStringLiteral("[::1]:8080 normalizes to http://"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("192.168.1.1"), kagi) == QStringLiteral("https://192.168.1.1"),
+        QStringLiteral("non-loopback IPv4 normalizes to https://"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("netflix.com"), kagi) == QStringLiteral("https://netflix.com"),
+        QStringLiteral("bare domain normalizes to https://"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("github.com/LadybirdBrowser/ladybird"), kagi)
+            == QStringLiteral("https://github.com/LadybirdBrowser/ladybird"),
+        QStringLiteral("domain with path normalizes to https://"));
+
+    // Search queries (single-word, multi-word, punctuation, version numbers, `?` prefix)
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("netflix"), kagi) == QStringLiteral("https://kagi.com/search?q=netflix"),
+        QStringLiteral("single word searches with Kagi"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("how to bake sourdough"), ddg)
+            == QStringLiteral("https://duckduckgo.com/?q=how%20to%20bake%20sourdough"),
+        QStringLiteral("multi-word query searches with DuckDuckGo"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("c++ vector erase"), searx)
+            == QStringLiteral("http://localhost:8080/search?q=c%2B%2B%20vector%20erase"),
+        QStringLiteral("punctuation query percent-encodes '+' and searches with custom SearXNG"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("std::vector"), kagi)
+            == QStringLiteral("https://kagi.com/search?q=std%3A%3Avector"),
+        QStringLiteral("double-colon token is a search query"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("v2.0"), kagi)
+            == QStringLiteral("https://kagi.com/search?q=v2.0"),
+        QStringLiteral("numeric TLD token like v2.0 is a search query"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("?example.com"), kagi)
+            == QStringLiteral("https://kagi.com/search?q=example.com"),
+        QStringLiteral("explicit ? prefix forces search even for domain-like text"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral("foo."), kagi)
+            == QStringLiteral("https://kagi.com/search?q=foo."),
+        QStringLiteral("trailing dot is a search query"));
+    expect(RavelConfig::resolveAddressInput(QStringLiteral(".env"), kagi)
+            == QStringLiteral("https://kagi.com/search?q=.env"),
+        QStringLiteral("leading dot is a search query"));
+
+    // Strict TOML rejection & comment-preserving persistence for [search]
+    RavelConfig invalid(false);
+    expect(!invalid.loadFromTomlStrings(QStringLiteral("[search]\nengine = \"bing\"\n")),
+        QStringLiteral("unknown search.engine rejected"));
+    expect(!invalid.loadFromTomlStrings(QStringLiteral("[search]\ncustom_url = \"http://evil.com/?q=%s\"\n")),
+        QStringLiteral("non-local http search.custom_url rejected"));
+    expect(!invalid.loadFromTomlStrings(QStringLiteral("[search]\nunknown = \"x\"\n")),
+        QStringLiteral("unknown field in [search] rejected"));
+
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    expect(writeTextFile(cfgPath,
+               "# Keep my comment\n"
+               "[search]\n"
+               "engine = \"duckduckgo\" # default\n"),
+        QStringLiteral("seed search config"));
+    RavelConfig persist(false);
+    persist.loadFromPaths(cfgPath, themePath, false);
+    persist.setPersistenceEnabled(true);
+    persist.setSearchEngine(QStringLiteral("custom"));
+    expect(persist.setSearchCustomUrl(QStringLiteral("http://localhost:8080/search?q=%s")),
+        QStringLiteral("persist custom local SearXNG URL"));
+    persist.flushPendingWrites();
+    QString const saved = QString::fromUtf8(readRawFile(cfgPath));
+    expect(saved.contains(QStringLiteral("# Keep my comment")) && saved.contains(QStringLiteral("# default")),
+        QStringLiteral("search config persistence preserves comments"));
+    expect(persist.resolveAddressInput(QStringLiteral("linux")) == QStringLiteral("http://localhost:8080/search?q=linux"),
+        QStringLiteral("instance resolveAddressInput uses persisted custom URL"));
+    persist.resetKey(QStringLiteral("search"), QStringLiteral("engine"));
+    expect(persist.searchEngine() == QStringLiteral("duckduckgo"),
+        QStringLiteral("resetKey restores default search engine"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -814,6 +953,7 @@ int main(int argc, char** argv)
     testAtomicPermissionsSymlinksFifoAndOversize();
     testSelfWriteIgnoredAndExternalEditAndInvalidRecovery();
     testPersistenceDefaultOffAndThemeFilePrecedence();
+    testSearchConfigAndAddressResolution();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

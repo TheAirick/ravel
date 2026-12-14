@@ -38,6 +38,8 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QKeyEvent>
+#include <QMimeData>
 #include <QCommandLineOption>
 #include <QCommandLineParser>
 #include <QCoreApplication>
@@ -259,7 +261,43 @@ private:
             ssize_t const n = ::recv(clientFd, reqBuf, sizeof(reqBuf) - 1, 0);
             QByteArray req(n > 0 ? reqBuf : "", n > 0 ? static_cast<qsizetype>(n) : 0);
             QByteArray resp;
-            if (req.contains("/essentials-download")) {
+            if (req.contains("/clipboard-gmail")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Gmail Verification Code</title></head>"
+                    "<body>"
+                    "<p>Your sign-in verification code is:</p>"
+                    "<input id=\"code-input\" type=\"text\" value=\"482913\" readonly>"
+                    "<span id=\"code-span\">482913</span>"
+                    "</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/clipboard-netflix")) {
+                QByteArray const bodyBytes = QByteArrayLiteral(
+                    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Netflix Sign-In Code</title></head>"
+                    "<body>"
+                    "<input id=\"otp\" type=\"text\" value=\"\">"
+                    "<input id=\"otp-box\" type=\"text\" value=\"\">"
+                    "<input id=\"cut-input\" type=\"text\" value=\"HELLO-WORLD\">"
+                    "<div id=\"rich-editor\" contenteditable=\"true\"></div>"
+                    "<script>"
+                    "window.__pasteEvents = 0;"
+                    "window.__pastedText = '';"
+                    "document.getElementById('otp-box').addEventListener('paste', function(e) {"
+                    "  e.preventDefault();"
+                    "  window.__pasteEvents += 1;"
+                    "  var txt = (e.clipboardData && e.clipboardData.getData('text')) || '';"
+                    "  window.__pastedText = txt;"
+                    "  this.value = txt;"
+                    "});"
+                    "</script>"
+                    "</body></html>");
+                resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ")
+                    + QByteArray::number(static_cast<qulonglong>(bodyBytes.size()))
+                    + QByteArrayLiteral("\r\n\r\n")
+                    + bodyBytes;
+            } else if (req.contains("/essentials-download")) {
                 QByteArray const dlBody(kEssentialsDownloadBody);
                 resp = QByteArrayLiteral("HTTP/1.1 200 OK\r\n"
                                          "Content-Type: application/octet-stream\r\n"
@@ -597,6 +635,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyAuthReadOption(
         QStringLiteral("verify-auth-read"),
         QStringLiteral("Verify RAV-37 signed-in read-only background reads, Automation Space policy, redirect/CAPTCHA/read-only guards, embedded metadata extraction, and strict XDG/runtime isolation."));
+    const QCommandLineOption verifyClipboardOption(
+        QStringLiteral("verify-clipboard"),
+        QStringLiteral("Verify end-to-end Ladybird web copy/paste round-trip (Gmail -> Netflix OTP input & onpaste listener, external-to-web paste, Ctrl+X cut, Ctrl+Shift+V plain-text paste, and editable context menu)."));
     const QCommandLineOption peekOption(
         QStringLiteral("peek"),
         QStringLiteral("Open optional [url] (or focused empty URL bar) in a Little Arc floating Peek window (forwarding to an existing running instance if available)."));
@@ -641,6 +682,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyAutofillOption);
     parser.addOption(verifyEssentialsOption);
     parser.addOption(verifyAuthReadOption);
+    parser.addOption(verifyClipboardOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
     parser.addOption(paletteSocketOption);
@@ -683,6 +725,7 @@ int main(int argc, char* argv[])
     const bool verifyAutofill = parser.isSet(verifyAutofillOption);
     const bool verifyEssentials = parser.isSet(verifyEssentialsOption);
     const bool verifyAuthRead = parser.isSet(verifyAuthReadOption);
+    const bool verifyClipboard = parser.isSet(verifyClipboardOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
     const QString explicitPaletteSocket = parser.value(paletteSocketOption).trimmed();
@@ -697,7 +740,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead;
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyClipboard;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -812,7 +855,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyClipboard) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -837,7 +880,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyClipboard) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -6442,6 +6485,264 @@ Window {
             });
         }
 
+        // End-to-end RAV-35 / RAV-39 offscreen clipboard verification (`--verify-clipboard`):
+        // Proves real round-trip copy & paste across Ladybird tabs (Gmail -> Netflix OTP input & onpaste),
+        // external-to-web paste (Ctrl+V & context menu), Ctrl+X cut, Ctrl+Shift+V plain-text paste,
+        // and editable web context menu actions.
+        if (verifyClipboard && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(150, &app, [&, rootWindow = engine.rootObjects().first()]() {
+                int clipFailures = 0;
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    std::cout << "ravel-shell: verify-clipboard [" << name.toStdString() << "] "
+                              << (ok ? "PASS" : "FAIL")
+                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
+                              << std::flush;
+                    if (!ok)
+                        ++clipFailures;
+                };
+                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        if (pred())
+                            return true;
+                        QThread::msleep(10);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    return pred();
+                };
+                auto evalJs = [&](Ravel::RavelWebViewItem* view, QString const& js) -> QString {
+                    if (!view)
+                        return {};
+                    bool done = false;
+                    QString out;
+                    view->evaluateJavaScript(js, [&](QString const& res) {
+                        out = res;
+                        done = true;
+                    });
+                    waitUntil([&]() { return done; }, 4000);
+                    return out;
+                };
+                auto sendShortcut = [&](Ravel::RavelWebViewItem* view, Qt::Key key, Qt::KeyboardModifiers mods, QString const& ctrlText) {
+                    if (!view)
+                        return;
+                    view->forceActiveFocus();
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    QKeyEvent press(QEvent::KeyPress, key, mods, ctrlText);
+                    QKeyEvent release(QEvent::KeyRelease, key, mods, ctrlText);
+                    QCoreApplication::sendEvent(view, &press);
+                    QCoreApplication::sendEvent(view, &release);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                };
+
+                auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* webCanvas = rootWindow->findChild<QQuickItem*>(QStringLiteral("webCanvasFrame"));
+                auto* clipboard = QGuiApplication::clipboard();
+                if (!tabMgr || !webCanvas || !clipboard || !verifyConfigSandboxDir.has_value()) {
+                    std::cerr << "ravel-shell: verify-clipboard FAILED: missing shell components or clipboard\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                if (!verifyPeekHttpServer.start()) {
+                    std::cerr << "ravel-shell: verify-clipboard FAILED: could not start local HTTP server\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                QString const baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
+                QString const gmailUrl = baseUrl + QStringLiteral("/clipboard-gmail");
+                QString const netflixUrl = baseUrl + QStringLiteral("/clipboard-netflix");
+
+                // Step 1: Tab 1 Gmail-like verification code -> select & Ctrl+C (with Linux Qt "\x03" control char)
+                clipboard->setText(QStringLiteral("STALE-CLIPBOARD"), QClipboard::Clipboard);
+                int const gmailTabId = tabMgr->createTab(gmailUrl, true);
+                Ravel::RavelWebViewItem* gmailView = nullptr;
+                bool const gmailReady = waitUntil([&]() {
+                    gmailView = tabMgr->activeWebView();
+                    return gmailView != nullptr && gmailView->hasLivePageView()
+                        && gmailView->url() == gmailUrl && !gmailView->isLoading()
+                        && gmailView->title() == QStringLiteral("Gmail Verification Code");
+                }, 12000);
+
+                bool step1Ok = false;
+                QString step1Detail;
+                if (gmailReady && gmailView) {
+                    evalJs(gmailView, QStringLiteral(
+                        "(function(){ var el = document.getElementById('code-input'); el.focus(); el.select(); return el.value; })()"));
+                    sendShortcut(gmailView, Qt::Key_C, Qt::ControlModifier, QStringLiteral("\x03"));
+                    bool const copied = waitUntil([&]() {
+                        return clipboard->text(QClipboard::Clipboard) == QStringLiteral("482913");
+                    }, 4000);
+                    step1Ok = copied;
+                    step1Detail = QStringLiteral("clipboard='%1'").arg(clipboard->text(QClipboard::Clipboard));
+                } else {
+                    step1Detail = QStringLiteral("gmail tab failed to load");
+                }
+                reportStep(QStringLiteral("1.gmail-ctrl-c"), step1Ok, step1Detail);
+
+                // Step 2: Tab 2 Netflix-like OTP input + multi-box onpaste listener -> Ctrl+V (with Linux Qt "\x16")
+                int const netflixTabId = tabMgr->createTab(netflixUrl, true);
+                Ravel::RavelWebViewItem* netflixView = nullptr;
+                bool const netflixReady = waitUntil([&]() {
+                    netflixView = tabMgr->activeWebView();
+                    return netflixView != nullptr && netflixView->hasLivePageView()
+                        && netflixView->url() == netflixUrl && !netflixView->isLoading()
+                        && netflixView->title() == QStringLiteral("Netflix Sign-In Code");
+                }, 12000);
+
+                bool step2Ok = false;
+                QString step2Detail;
+                if (step1Ok && netflixReady && netflixView) {
+                    evalJs(netflixView, QStringLiteral(
+                        "(function(){ var el = document.getElementById('otp'); el.value = ''; el.focus(); return 'ok'; })()"));
+                    sendShortcut(netflixView, Qt::Key_V, Qt::ControlModifier, QStringLiteral("\x16"));
+                    QString otpVal;
+                    bool const inputPasted = waitUntil([&]() {
+                        otpVal = evalJs(netflixView, QStringLiteral("document.getElementById('otp').value"));
+                        return otpVal == QStringLiteral("482913");
+                    }, 4000);
+
+                    // Wait a short beat to prove zero double-paste!
+                    QThread::msleep(120);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    otpVal = evalJs(netflixView, QStringLiteral("document.getElementById('otp').value"));
+
+                    // Also test JS onpaste listener (Netflix multi-box OTP pattern)
+                    evalJs(netflixView, QStringLiteral(
+                        "(function(){ var el = document.getElementById('otp-box'); el.value = ''; el.focus(); return 'ok'; })()"));
+                    sendShortcut(netflixView, Qt::Key_V, Qt::ControlModifier, QStringLiteral("\x16"));
+                    QString pasteSummary;
+                    bool const onPasteFired = waitUntil([&]() {
+                        pasteSummary = evalJs(netflixView, QStringLiteral("window.__pasteEvents + ':' + window.__pastedText"));
+                        return pasteSummary == QStringLiteral("1:482913");
+                    }, 4000);
+                    QThread::msleep(120);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    pasteSummary = evalJs(netflixView, QStringLiteral("window.__pasteEvents + ':' + window.__pastedText"));
+
+                    step2Ok = inputPasted && otpVal == QStringLiteral("482913")
+                        && onPasteFired && pasteSummary == QStringLiteral("1:482913");
+                    step2Detail = QStringLiteral("otp='%1' onpaste='%2'").arg(otpVal, pasteSummary);
+                } else {
+                    step2Detail = QStringLiteral("netflix tab failed to load or step1 failed");
+                }
+                reportStep(QStringLiteral("2.netflix-ctrl-v-input-and-onpaste"), step2Ok, step2Detail);
+
+                // Step 3: External-to-web paste (direct QGuiApplication::clipboard()->setText -> Ctrl+V & context Paste)
+                bool step3Ok = false;
+                QString step3Detail;
+                if (netflixReady && netflixView) {
+                    clipboard->setText(QStringLiteral("991122"), QClipboard::Clipboard);
+                    evalJs(netflixView, QStringLiteral(
+                        "(function(){ var el = document.getElementById('otp'); el.value = ''; el.focus(); return 'ok'; })()"));
+                    sendShortcut(netflixView, Qt::Key_V, Qt::ControlModifier, QStringLiteral("\x16"));
+                    QString extCtrlV;
+                    bool const extCtrlVOk = waitUntil([&]() {
+                        extCtrlV = evalJs(netflixView, QStringLiteral("document.getElementById('otp').value"));
+                        return extCtrlV == QStringLiteral("991122");
+                    }, 4000);
+
+                    clipboard->setText(QStringLiteral("774455"), QClipboard::Clipboard);
+                    evalJs(netflixView, QStringLiteral(
+                        "(function(){ var el = document.getElementById('otp'); el.value = ''; el.focus(); return 'ok'; })()"));
+                    netflixView->pasteFromClipboard(false);
+                    QString ctxPasteVal;
+                    bool const ctxPasteOk = waitUntil([&]() {
+                        ctxPasteVal = evalJs(netflixView, QStringLiteral("document.getElementById('otp').value"));
+                        return ctxPasteVal == QStringLiteral("774455");
+                    }, 4000);
+
+                    step3Ok = extCtrlVOk && ctxPasteOk;
+                    step3Detail = QStringLiteral("ctrlV='%1' ctxPaste='%2'").arg(extCtrlV, ctxPasteVal);
+                } else {
+                    step3Detail = QStringLiteral("netflix tab unavailable");
+                }
+                reportStep(QStringLiteral("3.external-to-web-paste"), step3Ok, step3Detail);
+
+                // Step 4: Ctrl+A + Ctrl+X cut removes text & writes clipboard; Ctrl+Shift+V pastes plain text only
+                bool step4Ok = false;
+                QString step4Detail;
+                if (netflixReady && netflixView) {
+                    evalJs(netflixView, QStringLiteral(
+                        "(function(){ var el = document.getElementById('cut-input'); el.focus(); return el.value; })()"));
+                    sendShortcut(netflixView, Qt::Key_A, Qt::ControlModifier, QStringLiteral("\x01"));
+                    sendShortcut(netflixView, Qt::Key_X, Qt::ControlModifier, QStringLiteral("\x18"));
+                    QString cutRemaining;
+                    bool const cutOk = waitUntil([&]() {
+                        cutRemaining = evalJs(netflixView, QStringLiteral("document.getElementById('cut-input').value"));
+                        return cutRemaining.isEmpty() && clipboard->text(QClipboard::Clipboard) == QStringLiteral("HELLO-WORLD");
+                    }, 4000);
+                    QString const cutClipText = clipboard->text(QClipboard::Clipboard);
+
+                    // Put BOTH rich HTML and plain text on the system clipboard, then paste with Ctrl+Shift+V
+                    auto* richMime = new QMimeData();
+                    richMime->setHtml(QStringLiteral("<b>RICH-BOLD-77</b>"));
+                    richMime->setText(QStringLiteral("PLAIN-TEXT-77"));
+                    clipboard->setMimeData(richMime, QClipboard::Clipboard);
+
+                    evalJs(netflixView, QStringLiteral(
+                        "(function(){ var el = document.getElementById('rich-editor'); el.innerHTML = ''; el.focus(); return 'ok'; })()"));
+                    sendShortcut(netflixView, Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier, QStringLiteral("\x16"));
+                    QString richResult;
+                    bool const plainOk = waitUntil([&]() {
+                        richResult = evalJs(netflixView, QStringLiteral(
+                            "(function(){ var el = document.getElementById('rich-editor'); "
+                            "return (el.textContent || '') + '|bold=' + (el.querySelector('b') ? '1' : '0'); })()"));
+                        return richResult == QStringLiteral("PLAIN-TEXT-77|bold=0");
+                    }, 4000);
+
+                    step4Ok = cutOk && plainOk;
+                    step4Detail = QStringLiteral("cutRemaining='%1' cutClip='%2' plain='%3'")
+                        .arg(cutRemaining, cutClipText, richResult);
+                } else {
+                    step4Detail = QStringLiteral("netflix tab unavailable");
+                }
+                reportStep(QStringLiteral("4.ctrl-x-cut-and-ctrl-shift-v-plain"), step4Ok, step4Detail);
+
+                // Step 5: Editable context menu exposes Cut / Copy / Paste / Paste as Plain Text / Select All
+                bool step5Ok = false;
+                QString step5Detail;
+                {
+                    QVariantMap fakeCtx;
+                    fakeCtx.insert(QStringLiteral("pageUrl"), netflixUrl);
+                    fakeCtx.insert(QStringLiteral("isEditable"), true);
+                    fakeCtx.insert(QStringLiteral("hasSelection"), true);
+                    fakeCtx.insert(QStringLiteral("selectedText"), QStringLiteral("482913"));
+                    QVariant itemsVar;
+                    QMetaObject::invokeMethod(
+                        webCanvas,
+                        "buildWebContextMenuItems",
+                        Q_RETURN_ARG(QVariant, itemsVar),
+                        Q_ARG(QVariant, fakeCtx));
+                    QStringList ids;
+                    for (QVariant const& v : itemsVar.toList()) {
+                        QString const id = v.toMap().value(QStringLiteral("id")).toString();
+                        if (!id.isEmpty())
+                            ids.append(id);
+                    }
+                    step5Ok = ids.contains(QStringLiteral("web:cut-selection"))
+                        && ids.contains(QStringLiteral("web:copy-selection"))
+                        && ids.contains(QStringLiteral("web:paste"))
+                        && ids.contains(QStringLiteral("web:paste-plain-text"))
+                        && ids.contains(QStringLiteral("web:select-all"));
+                    step5Detail = QStringLiteral("ids=[%1]").arg(ids.join(QStringLiteral(",")));
+                }
+                reportStep(QStringLiteral("5.editable-context-menu"), step5Ok, step5Detail);
+
+                (void)gmailTabId;
+                (void)netflixTabId;
+                if (clipFailures > 0) {
+                    std::cerr << "ravel-shell: verify-clipboard FAILED (" << clipFailures << " check(s) failed)\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-clipboard OK (5/5 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
         exitCode = app.exec();
         verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
@@ -6454,7 +6755,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyClipboard) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;
