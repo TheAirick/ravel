@@ -4992,7 +4992,10 @@ static void test_rav46_ardia_native_import_and_undo()
 void test_workspace_moves_and_session_boundary()
 {
     Ravel::RavelConfig cfg(false);
-    Ravel::TabManager tm;
+    struct ProbeTabManager : Ravel::TabManager {
+        using QObject::receivers;
+    };
+    ProbeTabManager tm;
     tm.setConfigForTesting(&cfg);
 
     Ravel::WorkspacesModel wsModel;
@@ -5330,7 +5333,10 @@ void test_workspace_moves_and_session_boundary()
 void test_cross_space_mutators_refuse()
 {
     Ravel::RavelConfig cfg(false);
-    Ravel::TabManager tm;
+    struct ProbeTabManager : Ravel::TabManager {
+        using QObject::receivers;
+    };
+    ProbeTabManager tm;
     tm.setConfigForTesting(&cfg);
 
     QString const space1 = QStringLiteral("default");
@@ -5382,6 +5388,120 @@ void test_cross_space_mutators_refuse()
         "RAV-47 mutator guard: Essential demote via reorderTabRelative lands in space2 and unloads on Sandboxed jar (B6)");
 }
 
+void test_sidebar_list_model_workspace_targeting()
+{
+    Ravel::RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nnew_tab_position = \"top\"\n"));
+
+    struct ProbeTabManager : Ravel::TabManager {
+        using QObject::receivers;
+    };
+    ProbeTabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    QString const space1 = QStringLiteral("default");
+    QString const space2 = tm.createWorkspace(QStringLiteral("Work"));
+
+    int const s1Tab = tm.createTab(QStringLiteral("https://s1.example.com"), true);
+    int const s1Pin = tm.createTab(QStringLiteral("https://s1pin.example.com"), false);
+    tm.setTabPinned(s1Pin, true);
+
+    tm.switchWorkspace(space2);
+    int const s2Tab = tm.activeTabId();
+    QString const s2GridGrp = tm.createGroup(QStringLiteral("WorkGrid"), true);
+    tm.setGroupViewMode(s2GridGrp, QStringLiteral("grid"));
+    int const s2GridTab1 = tm.createTabInGroup(s2GridGrp, QStringLiteral("https://wg1.example.com"), false);
+    int const s2GridTab2 = tm.createTabInGroup(s2GridGrp, QStringLiteral("https://wg2.example.com"), false);
+    tm.switchWorkspace(space1);
+
+    // Collapse pinned globally in Space 1.
+    tm.setPinnedCollapsed(true);
+
+    // 1. Default model follows active Space; explicit model shows Space 2 while Space 1 is active.
+    Ravel::SidebarListModel mainModel;
+    mainModel.setConfig(&cfg);
+    mainModel.setTabManager(&tm);
+
+    int const baselineStructureReceivers = tm.receivers(SIGNAL(structureChanged()));
+
+    {
+        Ravel::SidebarListModel explicitModel;
+        explicitModel.setConfig(&cfg);
+        explicitModel.setTabManager(&tm);
+        explicitModel.setWorkspaceId(space2);
+
+        check(mainModel.effectiveWorkspaceId() == space1
+                && mainModel.rowIndexForTab(s1Tab) >= 0
+                && mainModel.rowIndexForTab(s2Tab) == -1
+                && explicitModel.effectiveWorkspaceId() == space2
+                && !explicitModel.workspaceMissing()
+                && explicitModel.rowIndexForTab(s2Tab) >= 0
+                && explicitModel.rowIndexForTab(s1Tab) == -1,
+            "RAV-47 SidebarListModel: default follows active Space while explicit targets Space 2");
+
+        // 2. Explicit model ignores pinnedCollapsed, has no newTab rows, and DOES have a divider.
+        bool explicitHasNewTab = false;
+        bool explicitHasDivider = false;
+        bool explicitHasPinnedGroup = false;
+        for (int i = 0; i < explicitModel.rowCount(); ++i) {
+            auto const* row = explicitModel.rowAt(i);
+            if (row->kind == QStringLiteral("newTab"))
+                explicitHasNewTab = true;
+            if (row->kind == QStringLiteral("divider"))
+                explicitHasDivider = true;
+            if (row->kind == QStringLiteral("group") && row->groupId == s2GridGrp)
+                explicitHasPinnedGroup = true;
+        }
+        bool mainHasNewTab = false;
+        for (int i = 0; i < mainModel.rowCount(); ++i) {
+            if (mainModel.rowAt(i)->kind == QStringLiteral("newTab"))
+                mainHasNewTab = true;
+        }
+        check(mainHasNewTab && !explicitHasNewTab && explicitHasDivider && explicitHasPinnedGroup,
+            "RAV-47 SidebarListModel: explicit mode ignores pinnedCollapsed, omits newTab, keeps divider");
+
+        // 3. Scoped explicit model yields tiles for Space 2 grid folder while Space 1 is active.
+        Ravel::SidebarListModel scopedModel;
+        scopedModel.setConfig(&cfg);
+        scopedModel.setTabManager(&tm);
+        scopedModel.setWorkspaceId(space2);
+        scopedModel.setScopeGroupId(s2GridGrp);
+        check(scopedModel.rowCount() == 2
+                && scopedModel.rowIndexForTab(s2GridTab1) >= 0
+                && scopedModel.rowIndexForTab(s2GridTab2) >= 0,
+            "RAV-47 SidebarListModel: scoped explicit model yields Space 2 grid folder tiles");
+
+        // 4. After a move, both models diff cleanly (rowsRemoved / rowsInserted, ZERO modelReset).
+        int mainRemoved = 0, mainReset = 0, expInserted = 0, expReset = 0;
+        QObject::connect(&mainModel, &QAbstractItemModel::rowsRemoved, &mainModel, [&]() { ++mainRemoved; });
+        QObject::connect(&mainModel, &QAbstractItemModel::modelReset, &mainModel, [&]() { ++mainReset; });
+        QObject::connect(&explicitModel, &QAbstractItemModel::rowsInserted, &explicitModel, [&]() { ++expInserted; });
+        QObject::connect(&explicitModel, &QAbstractItemModel::modelReset, &explicitModel, [&]() { ++expReset; });
+
+        int const moveCandidate = tm.createTab(QStringLiteral("https://diff-move.example.com"), false);
+        mainRemoved = 0;
+        mainReset = 0;
+        expInserted = 0;
+        expReset = 0;
+        QVariantMap const mres = tm.moveTabToWorkspace(moveCandidate, space2);
+        check(mres.value(QStringLiteral("ok")).toBool()
+                && mainRemoved >= 1 && mainReset == 0
+                && expInserted >= 1 && expReset == 0
+                && mainModel.rowIndexForTab(moveCandidate) == -1
+                && explicitModel.rowIndexForTab(moveCandidate) >= 0,
+            "RAV-47 SidebarListModel: cross-Space move diffs both models with zero modelReset");
+
+        // 5. Deleting space2 sets workspaceMissing=true and rowCount==0.
+        tm.deleteWorkspace(space2);
+        check(explicitModel.workspaceMissing() && explicitModel.rowCount() == 0,
+            "RAV-47 SidebarListModel: deleting targeted Space sets workspaceMissing=true and rowCount=0");
+    }
+
+    // 6. Destroyed explicit models leave zero dangling connections on TabManager.
+    check(tm.receivers(SIGNAL(structureChanged())) == baselineStructureReceivers,
+        "RAV-47 SidebarListModel: destroyed explicit models return structureChanged receivers to baseline");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -5418,6 +5538,7 @@ int main(int argc, char* argv[])
     test_rav46_ardia_native_import_and_undo();
     test_workspace_moves_and_session_boundary();
     test_cross_space_mutators_refuse();
+    test_sidebar_list_model_workspace_targeting();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

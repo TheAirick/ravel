@@ -8,6 +8,7 @@ Item {
     id: grid
 
     property var tabManager: null
+    property string workspaceId: ""
     property int gridRowIndex: -1
     property string rowKey: ""
     property string groupId: ""
@@ -240,6 +241,7 @@ Item {
         id: tilesModel
         objectName: "folderTilesModel_" + grid.groupId
         tabManager: grid.tabManager
+        workspaceId: grid.workspaceId
         scopeGroupId: grid.groupId
         scopePeekOnly: grid.isPeek
     }

@@ -9,6 +9,9 @@ Item {
     id: sidebarList
 
     property var tabManager: null
+    property string workspaceId: ""
+    property bool organizerMode: false
+    property string modelObjectName: "sidebarListModel"
     property string newTabPosition: RavelConfig.newTabPosition
     property string renamingGroupId: ""
     property string lastFocusedGroupId: ""
@@ -50,6 +53,7 @@ Item {
     readonly property bool listOverflows: height > 0
         && (estimatedContentHeight + Theme.rowH + Theme.rowGap) > height
     readonly property int rowCount: listModel.count
+    readonly property bool workspaceMissing: listModel.workspaceMissing
     readonly property bool dragSuppressHover: dragTargetFolderId.length > 0
         || splitDropTargetRowKey.length > 0
         || dropTargetRowKey.length > 0
@@ -73,6 +77,26 @@ Item {
 
     function bumpLayoutRevision() {
         _layoutRevision += 1
+    }
+
+    function activateFromRow(tabId) {
+        if (!sidebarList.tabManager)
+            return
+        if (sidebarList.organizerMode)
+            sidebarList.tabManager.openTabInSpace(tabId)
+        else
+            sidebarList.tabManager.activateTab(tabId)
+        sidebarList.focusWebViewRequested()
+    }
+
+    function activateStackFromRow(stackId) {
+        if (!sidebarList.tabManager)
+            return
+        if (sidebarList.organizerMode)
+            sidebarList.tabManager.openStackInSpace(stackId)
+        else
+            sidebarList.tabManager.activateStack(stackId)
+        sidebarList.focusWebViewRequested()
     }
 
     onDragTargetFolderIdChanged: bumpLayoutRevision()
@@ -1073,8 +1097,9 @@ Item {
 
     SidebarListModel {
         id: listModel
-        objectName: "sidebarListModel"
+        objectName: sidebarList.modelObjectName
         tabManager: sidebarList.tabManager
+        workspaceId: sidebarList.workspaceId
     }
 
     Connections {
@@ -1327,9 +1352,7 @@ Item {
                     }
                     onPressedForHoverCard: sidebarList.rowPressed()
                     onActivateRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.activateTab(id)
-                        sidebarList.focusWebViewRequested()
+                        sidebarList.activateFromRow(id)
                     }
                     onUnloadRequested: function(id) {
                         if (sidebarList.tabManager)
@@ -1391,9 +1414,7 @@ Item {
                         sidebarList.setRowHovered(splitDelegate.rowKey, splitDelegate.index, splitDelegate, isNowHovered)
                     }
                     onActivatePaneRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.activateTab(id)
-                        sidebarList.focusWebViewRequested()
+                        sidebarList.activateFromRow(id)
                     }
                     onUnloadPaneRequested: function(id) {
                         if (sidebarList.tabManager)
@@ -1505,6 +1526,7 @@ Item {
 
                     width: listView.width
                     tabManager: sidebarList.tabManager
+                    workspaceId: sidebarList.workspaceId
                     gridRowIndex: index
                     folderName: title
                     morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
@@ -1526,14 +1548,10 @@ Item {
                     }
                     onTilePressedForHoverCard: sidebarList.rowPressed()
                     onActivateTabRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.activateTab(id)
-                        sidebarList.focusWebViewRequested()
+                        sidebarList.activateFromRow(id)
                     }
                     onActivateStackRequested: function(sid) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.activateStack(sid)
-                        sidebarList.focusWebViewRequested()
+                        sidebarList.activateStackFromRow(sid)
                     }
                     onOpenStackPopoverRequested: function(sid, sname, anchor) {
                         sidebarList.openStackPopoverRequested(sid, sname, anchor)
@@ -1582,9 +1600,9 @@ Item {
                     objectName: "sectionDivider"
                     required property int index
                     width: listView.width
-                    pinnedCollapsed: sidebarList.tabManager ? sidebarList.tabManager.pinnedCollapsed : false
-                    pinnedCount: sidebarList.tabManager ? sidebarList.tabManager.pinnedCount : 0
-                    todayCount: sidebarList.tabManager ? sidebarList.tabManager.todayCount : 0
+                    pinnedCollapsed: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCollapsed : false
+                    pinnedCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCount : 0
+                    todayCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.todayCount : 0
                     transform: Translate {
                         y: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
                         Behavior on y {
@@ -1640,7 +1658,7 @@ Item {
         // Inline bottom "+ New Tab" row when list does not overflow (Mac Ardia §2.9)
         footer: Item {
             width: listView.width
-            height: (sidebarList.newTabPosition === "bottom" && !sidebarList.listOverflows)
+            height: (!sidebarList.organizerMode && sidebarList.newTabPosition === "bottom" && !sidebarList.listOverflows)
                 ? (Theme.rowH + Theme.rowGap)
                 : 0
             visible: height > 0
@@ -1673,7 +1691,7 @@ Item {
     NewTabRow {
         id: stickyBottomNewTabRow
         objectName: "newTabRowSticky"
-        visible: sidebarList.newTabPosition === "bottom" && sidebarList.listOverflows
+        visible: !sidebarList.organizerMode && sidebarList.newTabPosition === "bottom" && sidebarList.listOverflows
         todayMenuOpen: todayMenu.visible
         anchors.left: parent.left
         anchors.right: parent.right
