@@ -232,6 +232,8 @@ public:
         qreal contextY = -1,
         int timeoutMs = 250,
         bool includeEmbedded = false);
+    void extractReaderArticle(
+        std::function<void(QString rawJson, quint64 navGen, QString url)> callback);
     Q_INVOKABLE void triggerContextMenuForTesting(QVariantMap const& context);
     Q_INVOKABLE void probeAutofillField(bool manualTrigger = false);
     void probeAutofillField(

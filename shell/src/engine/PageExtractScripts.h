@@ -1,6 +1,13 @@
 #pragma once
 
-#include <AK/StringView.h>
+#include <string_view>
+
+#if __has_include(<AK/StringView.h>)
+#    include <AK/StringView.h>
+#    define RAVEL_HAS_AK_STRINGVIEW 1
+#else
+#    define RAVEL_HAS_AK_STRINGVIEW 0
+#endif
 
 namespace Ravel {
 
@@ -329,6 +336,7 @@ namespace Ravel {
     }
 )RAVEL_VIS_JS"
 
+#if RAVEL_HAS_AK_STRINGVIEW
 inline constexpr AK::StringView kRavelTextVisibilityHelperJs = RAVEL_TEXT_VISIBILITY_HELPER_JS ""sv;
 
 // Shared read-only DOM-to-Markdown readability extractor used by both HeadlessRunner (RAV-10)
@@ -615,5 +623,767 @@ inline constexpr AK::StringView kMarkdownExtractScript =
     });
 })()
 )RAVEL_JS"sv;
+#endif
+
+// Read-only structured article extractor for Native Reader Mode (RAV-45).
+// Reuses RAVEL_TEXT_VISIBILITY_HELPER_JS (RAV-37/42 hidden-text & prompt-injection rules).
+// Placeholders %EXPECTED_ORIGIN% and %EMB% are substituted by ReaderExtractor::buildExtractScript().
+// Treated as UNTRUSTED data by C++ ReaderExtractor::parse().
+#define RAVEL_READER_EXTRACT_SCRIPT_TEMPLATE \
+    R"RAVEL_READER_JS(
+(() => {
+    try {
+        const proto = (typeof location === 'object' && location && typeof location.protocol === 'string')
+            ? location.protocol.toLowerCase()
+            : '';
+        if (proto !== 'http:' && proto !== 'https:') {
+            return JSON.stringify({ v: 1, ok: false, reason: 'not-web' });
+        }
+    } catch (_) {
+        return JSON.stringify({ v: 1, ok: false, reason: 'not-web' });
+    }
+    const EXPECTED_ORIGIN = %EXPECTED_ORIGIN%;
+    const EMBEDDED = (() => {
+        try {
+            if (EXPECTED_ORIGIN && typeof location !== 'undefined' && location.origin !== EXPECTED_ORIGIN)
+                return null;
+            return %EMB%;
+        } catch (_) {
+            return null;
+        }
+    })();
+)RAVEL_READER_JS" \
+    RAVEL_TEXT_VISIBILITY_HELPER_JS \
+    R"RAVEL_READER_JS(
+    const nowMs = () => (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+    const T0 = nowMs();
+    const DEADLINE = T0 + 900;
+    const MAX_ELEMENTS = 20000;
+    const MAX_BLOCKS = 2500;
+    const MAX_CHARS = 300000;
+    const MAX_SERIALIZED = 1500000;
+    let visited = 0;
+    let truncated = false;
+    let totalChars = 0;
+
+    function budgetOk() {
+        if (visited >= MAX_ELEMENTS) {
+            truncated = true;
+            return false;
+        }
+        if ((visited & 63) === 0 && nowMs() > DEADLINE) {
+            truncated = true;
+            return false;
+        }
+        return true;
+    }
+
+    const __visCache = (typeof WeakMap === 'function') ? new WeakMap() : null;
+    function isShown(el) {
+        if (!el || el.nodeType !== 1) return false;
+        if (__visCache && __visCache.has(el)) return __visCache.get(el);
+        const shown = ravelTextVisibility(el) === 'visible';
+        if (__visCache) __visCache.set(el, shown);
+        return shown;
+    }
+
+    const SKIP_SUBTREE = new Set([
+        'SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'CANVAS', 'IFRAME',
+        'OBJECT', 'EMBED', 'VIDEO', 'AUDIO', 'FORM', 'BUTTON', 'INPUT',
+        'SELECT', 'TEXTAREA', 'NAV', 'ASIDE', 'FOOTER', 'DIALOG', 'MENU'
+    ]);
+    const SKIP_ROLES = new Set([
+        'navigation', 'complementary', 'banner', 'contentinfo', 'dialog', 'alertdialog', 'search'
+    ]);
+    const NEG_RE = /comment|meta|footer|footnote|nav|menu|sidebar|sponsor|ad-|advert|promo|related|share|social|subscribe|newsletter|cookie|consent|banner|popup|modal|breadcrumb|pagination|widget/i;
+    const POS_RE = /article|body|content|entry|main|page|post|text|blog|story|prose/i;
+    const CHROME_RE = /cookie|consent|share|social|newsletter|subscribe|promo|advert|sponsor/i;
+    const WIKI_SKIP_SEL = '.mw-editsection, sup.reference, .reference, .navbox, .vertical-navbox, .metadata, .noprint, #toc, .toc, .mw-jump-link, .shortdescription';
+    const BLOCK_TAGS = new Set([
+        'P', 'DIV', 'SECTION', 'ARTICLE', 'MAIN', 'HEADER', 'FOOTER', 'ASIDE', 'NAV',
+        'BLOCKQUOTE', 'PRE', 'UL', 'OL', 'LI', 'TABLE', 'THEAD', 'TBODY', 'TFOOT', 'TR',
+        'HR', 'FIGURE', 'FIGCAPTION', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'ADDRESS', 'DETAILS', 'DL', 'DT', 'DD'
+    ]);
+
+    function classIdStr(el) {
+        if (!el || el.nodeType !== 1) return '';
+        const cn = (typeof el.className === 'string') ? el.className : '';
+        const id = (typeof el.id === 'string') ? el.id : '';
+        return cn + ' ' + id;
+    }
+
+    function matchesWikiSkip(el) {
+        try {
+            return !!(el && typeof el.matches === 'function' && el.matches(WIKI_SKIP_SEL));
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function fastTextLen(el) {
+        if (!el) return 0;
+        const raw = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+        return raw.length;
+    }
+
+    function linkDensity(el) {
+        if (!el || el.nodeType !== 1) return 0;
+        const total = fastTextLen(el);
+        if (total <= 0) return 0;
+        let linkLen = 0;
+        const links = el.querySelectorAll ? el.querySelectorAll('a') : [];
+        const lim = Math.min(links.length, 300);
+        for (let i = 0; i < lim; i++) {
+            linkLen += fastTextLen(links[i]);
+        }
+        return Math.min(1, linkLen / total);
+    }
+
+    function isSkippedElement(el, rootWinner) {
+        if (!el || el.nodeType !== 1) return true;
+        const tag = (el.tagName || '').toUpperCase();
+        if (SKIP_SUBTREE.has(tag)) return true;
+        if (el !== rootWinner && tag === 'HEADER') return true;
+        if (el.hidden || (el.hasAttribute && el.hasAttribute('hidden'))) {
+            __ravelMarkHidden(el);
+            return true;
+        }
+        if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') {
+            __ravelMarkHidden(el);
+            return true;
+        }
+        const role = (el.getAttribute && el.getAttribute('role') || '').trim().toLowerCase();
+        if (role && SKIP_ROLES.has(role)) return true;
+        if (matchesWikiSkip(el)) return true;
+        if (!isShown(el)) return true;
+        if (el !== rootWinner) {
+            const cid = classIdStr(el);
+            if (cid && NEG_RE.test(cid)) {
+                const ld = linkDensity(el);
+                if (ld > 0.5) return true;
+                if (CHROME_RE.test(cid)) {
+                    const tlen = fastTextLen(el);
+                    if (tlen < 500 || (el.querySelector && el.querySelector('button, input, form'))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    function pickExplicitCandidate() {
+        const selectors = [
+            '[itemprop="articleBody"]',
+            'article',
+            '.mw-parser-output',
+            '[role="main"] article',
+            'main article',
+            '.post-content, .entry-content, .article-body, .article-content, .story-body, .post-body, .markup',
+            '[role="main"]',
+            'main'
+        ];
+        for (const sel of selectors) {
+            let nodes = [];
+            try { nodes = Array.from(document.querySelectorAll(sel)); } catch (_) { nodes = []; }
+            let best = null;
+            let bestLen = 0;
+            for (const n of nodes) {
+                if (!n || !isShown(n)) continue;
+                const len = fastTextLen(n);
+                if (len > bestLen) {
+                    best = n;
+                    bestLen = len;
+                }
+            }
+            if (best && bestLen > 0) return { el: best, len: bestLen };
+        }
+        return null;
+    }
+
+    function pickScoredCandidate() {
+        const body = document.body;
+        if (!body) return null;
+        const scores = new Map();
+        const addScore = (el, delta) => {
+            if (!el || el.nodeType !== 1) return;
+            const tag = (el.tagName || '').toUpperCase();
+            if (tag === 'HTML') return;
+            scores.set(el, (scores.get(el) || 0) + delta);
+        };
+        let paras = [];
+        try { paras = Array.from(body.querySelectorAll('p, pre, blockquote')); } catch (_) { paras = []; }
+        for (const p of paras) {
+            visited++;
+            if (!budgetOk()) break;
+            if (!isShown(p)) continue;
+            const txt = (p.textContent || '').replace(/\s+/g, ' ').trim();
+            if (txt.length < 25) continue;
+            const commas = (txt.match(/[,，]/g) || []).length;
+            const s = 1 + commas + Math.min(3, Math.floor(txt.length / 100));
+            const parent = p.parentElement;
+            if (parent) {
+                addScore(parent, s);
+                if (parent.parentElement) addScore(parent.parentElement, s / 2);
+            }
+        }
+        let best = null;
+        let bestScore = -Infinity;
+        for (const [el, rawScore] of scores.entries()) {
+            let adj = rawScore;
+            const cid = classIdStr(el);
+            if (cid && NEG_RE.test(cid)) adj -= 25;
+            if (cid && POS_RE.test(cid)) adj += 25;
+            const finalScore = adj * (1 - linkDensity(el));
+            if (finalScore > bestScore) {
+                bestScore = finalScore;
+                best = el;
+            }
+        }
+        return best ? { el: best, len: fastTextLen(best) } : null;
+    }
+
+    const explicitCand = pickExplicitCandidate();
+    const scoredCand = pickScoredCandidate();
+    let winner = null;
+    let winnerLen = 0;
+    if (explicitCand && (!scoredCand || explicitCand.len >= 0.7 * scoredCand.len)) {
+        winner = explicitCand.el;
+        winnerLen = explicitCand.len;
+    } else if (scoredCand) {
+        winner = scoredCand.el;
+        winnerLen = scoredCand.len;
+    }
+
+    if (!winner || winnerLen < 200) {
+        return JSON.stringify({
+            v: 1,
+            ok: false,
+            reason: 'not-article',
+            stats: { elements: visited, ms: Math.round(nowMs() - T0), hidden: __hiddenFiltered, truncated }
+        });
+    }
+
+    function metaContent(sel) {
+        try {
+            const m = document.querySelector(sel);
+            return m ? ravelStripInvisible(m.getAttribute('content') || '', false) : '';
+        } catch (_) {
+            return '';
+        }
+    }
+
+    let site = metaContent('meta[property="og:site_name"]');
+    if (!site && typeof location !== 'undefined' && location.hostname) {
+        site = String(location.hostname).replace(/^www\./i, '');
+    }
+
+    function firstVisibleText(root, sel) {
+        try {
+            const list = root.querySelectorAll(sel);
+            for (const el of Array.from(list)) {
+                if (isShown(el)) {
+                    const t = ravelExtractVisibleText(el);
+                    if (t) return t;
+                }
+            }
+        } catch (_) {}
+        return '';
+    }
+
+    let title = metaContent('meta[property="og:title"]');
+    if (!title) title = firstVisibleText(winner, 'h1');
+    if (!title) title = firstVisibleText(document, 'h1');
+    if (!title) {
+        title = ravelStripInvisible(document.title || '', false);
+        if (title && site) {
+            const seps = [' | ', ' — ', ' – ', ' - '];
+            for (const sep of seps) {
+                const idx = title.lastIndexOf(sep);
+                if (idx > 0) {
+                    const tail = title.slice(idx + sep.length).trim();
+                    if (tail.toLowerCase() === site.toLowerCase()) {
+                        title = title.slice(0, idx).trim();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    const bylineSel = '[rel="author"], [itemprop="author"] [itemprop="name"], [itemprop="author"], .byline, .author, .p-author';
+    let byline = firstVisibleText(winner, bylineSel) || firstVisibleText(document, bylineSel) || metaContent('meta[name="author"]');
+
+    let published = metaContent('meta[property="article:published_time"]');
+    if (!published) {
+        try {
+            const tEl = winner.querySelector('time[datetime]') || document.querySelector('time[datetime]');
+            if (tEl) published = ravelStripInvisible(tEl.getAttribute('datetime') || '', false);
+        } catch (_) {}
+    }
+
+    const lang = (document.documentElement && document.documentElement.lang) ? String(document.documentElement.lang) : '';
+    let dir = (document.documentElement && document.documentElement.dir) ? String(document.documentElement.dir) : '';
+    if (!dir && typeof getComputedStyle === 'function') {
+        try { dir = getComputedStyle(winner).direction || ''; } catch (_) {}
+    }
+
+    function sanitizeReaderLink(anchorEl) {
+        const rawAttr = (anchorEl.getAttribute('href') || '').trim();
+        if (!rawAttr || rawAttr.startsWith('#')) return '';
+        if (/^(?:javascript|data|file|ravel|vbscript|blob|about):/i.test(rawAttr)) return '';
+        try {
+            const u = new URL(rawAttr, location.href);
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+            if (u.username || u.password) return '';
+            // Anchor-only link pointing to the same document + #fragment -> plain text in v1.
+            if (u.hash && u.origin === location.origin && u.pathname === location.pathname && u.search === location.search) {
+                return '';
+            }
+            const clean = ravelSanitizeHref(u.href);
+            return /^https?:/i.test(clean) ? clean : '';
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function sanitizeReaderImgSrc(imgEl) {
+        const raw = (imgEl.currentSrc || imgEl.getAttribute('src') || imgEl.src || '').trim();
+        if (!raw || /^(?:javascript|data|file|ravel|vbscript|blob|about):/i.test(raw)) return '';
+        try {
+            const u = new URL(raw, location.href);
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
+            if (u.username || u.password) return '';
+            return u.href;
+        } catch (_) {
+            return '';
+        }
+    }
+
+    function isTinyImage(imgEl) {
+        if (!imgEl) return true;
+        const nw = Number(imgEl.naturalWidth) || 0;
+        const nh = Number(imgEl.naturalHeight) || 0;
+        if (nw > 0 && nh > 0 && (nw < 64 || nh < 64)) return true;
+        if (typeof imgEl.getBoundingClientRect === 'function') {
+            try {
+                const r = imgEl.getBoundingClientRect();
+                if (r && r.width > 0 && r.height > 0 && (r.width < 64 || r.height < 64)) return true;
+            } catch (_) {}
+        }
+        const aw = parseInt(imgEl.getAttribute('width') || '', 10);
+        const ah = parseInt(imgEl.getAttribute('height') || '', 10);
+        if ((aw > 0 && aw < 64) || (ah > 0 && ah < 64)) return true;
+        return false;
+    }
+
+    function mergeAndTrimRuns(rawRuns) {
+        const merged = [];
+        for (const r of rawRuns) {
+            if (!r || !r.x) continue;
+            if (r.x === '\n') {
+                if (merged.length > 0 && merged[merged.length - 1].x !== '\n') {
+                    merged.push({ x: '\n' });
+                }
+                continue;
+            }
+            const prev = merged.length > 0 ? merged[merged.length - 1] : null;
+            if (prev && prev.x !== '\n' && !!prev.b === !!r.b && !!prev.i === !!r.i && !!prev.c === !!r.c && (prev.h || '') === (r.h || '')) {
+                prev.x += r.x;
+            } else {
+                const item = { x: r.x };
+                if (r.b) item.b = 1;
+                if (r.i) item.i = 1;
+                if (r.c) item.c = 1;
+                if (r.h) item.h = r.h;
+                merged.push(item);
+            }
+        }
+        while (merged.length > 0) {
+            if (merged[0].x === '\n') { merged.shift(); continue; }
+            merged[0].x = merged[0].x.replace(/^\s+/, '');
+            if (!merged[0].x) merged.shift();
+            else break;
+        }
+        while (merged.length > 0) {
+            const last = merged[merged.length - 1];
+            if (last.x === '\n') { merged.pop(); continue; }
+            last.x = last.x.replace(/\s+$/, '');
+            if (!last.x) merged.pop();
+            else break;
+        }
+        return merged;
+    }
+
+    function runsPlainText(runs) {
+        let s = '';
+        for (const r of runs) s += r.x;
+        return s.replace(/\s+/g, ' ').trim();
+    }
+
+    function collectRuns(node, style, outRuns) {
+        if (!node || !budgetOk() || outRuns.length >= 200) return;
+        if (node.nodeType === 3) {
+            const parent = node.parentElement;
+            if (parent && ravelElementInkHidden(parent)) {
+                __ravelMarkHidden(parent);
+                return;
+            }
+            const collapsed = String(node.nodeValue || '').replace(/\s+/g, ' ');
+            if (collapsed) {
+                outRuns.push({ x: collapsed, b: style.b, i: style.i, c: style.c, h: style.h });
+            }
+            return;
+        }
+        if (node.nodeType !== 1) return;
+        visited++;
+        if (!budgetOk()) return;
+        const tag = (node.tagName || '').toUpperCase();
+        if (SKIP_SUBTREE.has(tag) || tag === 'IMG') return;
+        if (matchesWikiSkip(node)) return;
+        if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden')) || (node.getAttribute && node.getAttribute('aria-hidden') === 'true')) {
+            __ravelMarkHidden(node);
+            return;
+        }
+        if (tag === 'A' || (node.hasAttribute && (node.hasAttribute('style') || node.hasAttribute('class')))) {
+            if (!isShown(node)) return;
+        }
+        if (tag === 'BR') {
+            outRuns.push({ x: '\n' });
+            return;
+        }
+        const nextStyle = {
+            b: style.b || tag === 'STRONG' || tag === 'B',
+            i: style.i || tag === 'EM' || tag === 'I' || tag === 'CITE',
+            c: style.c || tag === 'CODE' || tag === 'KBD' || tag === 'SAMP' || tag === 'TT',
+            h: style.h
+        };
+        if (tag === 'A' && node.hasAttribute && node.hasAttribute('href')) {
+            const h = sanitizeReaderLink(node);
+            if (h) nextStyle.h = h;
+        }
+        for (const ch of Array.from(node.childNodes || [])) {
+            collectRuns(ch, nextStyle, outRuns);
+            if (outRuns.length >= 200 || !budgetOk()) break;
+        }
+    }
+
+    function hasBlockChildren(el) {
+        for (const ch of Array.from(el.children || [])) {
+            const t = (ch.tagName || '').toUpperCase();
+            if (BLOCK_TAGS.has(t)) return true;
+        }
+        return false;
+    }
+
+    const blocks = [];
+    let droppedTitleH1 = false;
+    const normTitle = title.replace(/\s+/g, ' ').trim().toLowerCase();
+
+    function pushBlock(blk, charLen) {
+        if (blocks.length >= MAX_BLOCKS || totalChars >= MAX_CHARS) {
+            truncated = true;
+            return false;
+        }
+        blocks.push(blk);
+        totalChars += charLen;
+        return true;
+    }
+
+    function walkList(listEl, depth) {
+        const ordered = (listEl.tagName || '').toUpperCase() === 'OL';
+        let num = parseInt(listEl.getAttribute('start') || '1', 10);
+        if (Number.isNaN(num) || num < 1) num = 1;
+        const clampedDepth = Math.min(3, depth);
+        for (const child of Array.from(listEl.children || [])) {
+            visited++;
+            if (!budgetOk() || blocks.length >= MAX_BLOCKS || totalChars >= MAX_CHARS) {
+                truncated = true;
+                return;
+            }
+            const ctag = (child.tagName || '').toUpperCase();
+            if (ctag !== 'LI' || isSkippedElement(child, winner)) continue;
+            const rawVal = child.getAttribute('value');
+            if (ordered && rawVal) {
+                const parsedVal = parseInt(rawVal, 10);
+                if (!Number.isNaN(parsedVal) && parsedVal >= 1) num = parsedVal;
+            }
+            const nestedLists = [];
+            const rawRuns = [];
+            for (const sub of Array.from(child.childNodes || [])) {
+                if (sub.nodeType === 1) {
+                    const stag = (sub.tagName || '').toUpperCase();
+                    if (stag === 'UL' || stag === 'OL') {
+                        nestedLists.push(sub);
+                        continue;
+                    }
+                }
+                collectRuns(sub, { b: false, i: false, c: false, h: '' }, rawRuns);
+            }
+            const runs = mergeAndTrimRuns(rawRuns);
+            const curNum = num++;
+            if (runs.length > 0) {
+                const plain = runsPlainText(runs);
+                if (plain) {
+                    pushBlock({ t: 'li', o: ordered ? 1 : 0, d: clampedDepth, n: curNum, r: runs }, plain.length);
+                }
+            }
+            for (const nl of nestedLists) {
+                if (!isSkippedElement(nl, winner)) walkList(nl, depth + 1);
+            }
+        }
+    }
+
+    function walkTable(tableEl) {
+        const role = (tableEl.getAttribute('role') || '').trim().toLowerCase();
+        if (role === 'presentation' || role === 'none') return;
+        if (tableEl.querySelector && tableEl.querySelector('table')) return;
+        const allRows = Array.from(tableEl.querySelectorAll('tr'));
+        let totalCells = 0;
+        const visibleRows = [];
+        for (const tr of allRows) {
+            if (visibleRows.length >= 60) break;
+            if (!isShown(tr)) continue;
+            const cells = Array.from(tr.children || []).filter(c => {
+                const ct = (c.tagName || '').toUpperCase();
+                return (ct === 'TH' || ct === 'TD') && isShown(c);
+            });
+            if (cells.length === 0) continue;
+            totalCells += cells.length;
+            visibleRows.push({ tr, cells: cells.slice(0, 8) });
+        }
+        if (totalCells <= 1) return;
+        for (const row of visibleRows) {
+            if (!budgetOk() || blocks.length >= MAX_BLOCKS || totalChars >= MAX_CHARS) {
+                truncated = true;
+                return;
+            }
+            const parentTag = row.tr.parentElement ? (row.tr.parentElement.tagName || '').toUpperCase() : '';
+            const allTh = row.cells.every(c => (c.tagName || '').toUpperCase() === 'TH');
+            const isHd = parentTag === 'THEAD' || allTh;
+            const cellRuns = [];
+            let rowChars = 0;
+            for (const c of row.cells) {
+                const rr = [];
+                collectRuns(c, { b: false, i: false, c: false, h: '' }, rr);
+                const merged = mergeAndTrimRuns(rr);
+                rowChars += runsPlainText(merged).length;
+                cellRuns.push(merged);
+            }
+            if (rowChars > 0) {
+                pushBlock({ t: 'tr', hd: isHd ? 1 : 0, c: cellRuns }, rowChars);
+            }
+        }
+    }
+
+    function emitFigure(figEl, imgEl) {
+        if (imgEl && isTinyImage(imgEl)) return;
+        const src = imgEl ? sanitizeReaderImgSrc(imgEl) : '';
+        const alt = imgEl ? ravelStripInvisible(imgEl.getAttribute('alt') || '', false) : '';
+        let cap = '';
+        if (figEl) {
+            const fc = figEl.querySelector ? figEl.querySelector('figcaption') : null;
+            if (fc && isShown(fc)) cap = ravelExtractVisibleText(fc);
+        }
+        if (!src && !alt && !cap) return;
+        pushBlock({ t: 'fig', src, alt, cap }, alt.length + cap.length);
+    }
+
+    function walkBlock(el) {
+        if (!el || el.nodeType !== 1) return;
+        visited++;
+        if (!budgetOk() || blocks.length >= MAX_BLOCKS || totalChars >= MAX_CHARS) {
+            truncated = true;
+            return;
+        }
+        if (el !== winner && isSkippedElement(el, winner)) return;
+        const tag = (el.tagName || '').toUpperCase();
+
+        if (/^H[1-6]$/.test(tag)) {
+            const rawRuns = [];
+            collectRuns(el, { b: false, i: false, c: false, h: '' }, rawRuns);
+            const runs = mergeAndTrimRuns(rawRuns);
+            const plain = runsPlainText(runs);
+            if (!plain) return;
+            if (tag === 'H1' && !droppedTitleH1 && normTitle && plain.toLowerCase() === normTitle) {
+                droppedTitleH1 = true;
+                return;
+            }
+            const hNum = parseInt(tag.charAt(1), 10);
+            const lvl = hNum <= 2 ? 2 : (hNum === 3 ? 3 : 4);
+            pushBlock({ t: 'h', l: lvl, r: runs }, plain.length);
+            return;
+        }
+
+        if (tag === 'HR') {
+            pushBlock({ t: 'hr' }, 0);
+            return;
+        }
+
+        if (tag === 'PRE') {
+            let codeText = String(el.textContent || '');
+            if (codeText.length > 40000) codeText = codeText.slice(0, 40000);
+            let codeLang = '';
+            const codeChild = el.querySelector ? el.querySelector('code') : null;
+            const classes = ((typeof el.className === 'string' ? el.className : '') + ' ' + (codeChild && typeof codeChild.className === 'string' ? codeChild.className : '')).split(/\s+/);
+            for (const cls of classes) {
+                const m = /^language-([a-z0-9+#-]{1,20})$/i.exec(cls);
+                if (m) { codeLang = m[1].toLowerCase(); break; }
+            }
+            if (codeText.trim()) {
+                pushBlock({ t: 'pre', s: codeText, lang: codeLang }, codeText.length);
+            }
+            return;
+        }
+
+        if (tag === 'UL' || tag === 'OL') {
+            walkList(el, 0);
+            return;
+        }
+
+        if (tag === 'TABLE') {
+            walkTable(el);
+            return;
+        }
+
+        if (tag === 'FIGURE') {
+            const img = el.querySelector ? el.querySelector('img') : null;
+            emitFigure(el, img);
+            return;
+        }
+
+        if (tag === 'IMG') {
+            emitFigure(null, el);
+            return;
+        }
+
+        if (tag === 'BLOCKQUOTE') {
+            const innerPs = Array.from(el.children || []).filter(c => {
+                const ct = (c.tagName || '').toUpperCase();
+                return (ct === 'P' || ct === 'DIV') && !isSkippedElement(c, winner);
+            });
+            const cites = Array.from(el.children || []).filter(c => (c.tagName || '').toUpperCase() === 'CITE' && !isSkippedElement(c, winner));
+            if (innerPs.length > 0) {
+                for (const ip of innerPs) {
+                    const rr = [];
+                    collectRuns(ip, { b: false, i: false, c: false, h: '' }, rr);
+                    const runs = mergeAndTrimRuns(rr);
+                    const plain = runsPlainText(runs);
+                    if (plain) pushBlock({ t: 'q', r: runs }, plain.length);
+                }
+                for (const ct of cites) {
+                    const rr = [];
+                    collectRuns(ct, { b: false, i: true, c: false, h: '' }, rr);
+                    const runs = mergeAndTrimRuns(rr);
+                    const plain = runsPlainText(runs);
+                    if (plain) pushBlock({ t: 'q', r: runs }, plain.length);
+                }
+            } else {
+                const rr = [];
+                collectRuns(el, { b: false, i: false, c: false, h: '' }, rr);
+                const runs = mergeAndTrimRuns(rr);
+                const plain = runsPlainText(runs);
+                if (plain) pushBlock({ t: 'q', r: runs }, plain.length);
+            }
+            return;
+        }
+
+        if (tag === 'P') {
+            const rawRuns = [];
+            collectRuns(el, { b: false, i: false, c: false, h: '' }, rawRuns);
+            const runs = mergeAndTrimRuns(rawRuns);
+            const plain = runsPlainText(runs);
+            if (plain) {
+                pushBlock({ t: 'p', r: runs }, plain.length);
+            } else {
+                const onlyImg = el.querySelector ? el.querySelector('img') : null;
+                if (onlyImg && isShown(onlyImg)) emitFigure(null, onlyImg);
+            }
+            return;
+        }
+
+        if (!hasBlockChildren(el)) {
+            const rawRuns = [];
+            collectRuns(el, { b: false, i: false, c: false, h: '' }, rawRuns);
+            const runs = mergeAndTrimRuns(rawRuns);
+            const plain = runsPlainText(runs);
+            if (plain) {
+                pushBlock({ t: 'p', r: runs }, plain.length);
+            } else {
+                const imgs = el.querySelectorAll ? Array.from(el.querySelectorAll('img')) : [];
+                for (const im of imgs) {
+                    if (isShown(im)) emitFigure(null, im);
+                }
+            }
+            return;
+        }
+
+        let inlineBuf = [];
+        const flushInlineBuf = () => {
+            const runs = mergeAndTrimRuns(inlineBuf);
+            inlineBuf = [];
+            const plain = runsPlainText(runs);
+            if (plain) pushBlock({ t: 'p', r: runs }, plain.length);
+        };
+        for (const child of Array.from(el.childNodes || [])) {
+            if (!budgetOk() || blocks.length >= MAX_BLOCKS || totalChars >= MAX_CHARS) {
+                truncated = true;
+                break;
+            }
+            if (child.nodeType === 3) {
+                collectRuns(child, { b: false, i: false, c: false, h: '' }, inlineBuf);
+                continue;
+            }
+            if (child.nodeType !== 1) continue;
+            const ctag = (child.tagName || '').toUpperCase();
+            if (BLOCK_TAGS.has(ctag) || ctag === 'IMG' || hasBlockChildren(child)) {
+                flushInlineBuf();
+                walkBlock(child);
+            } else {
+                collectRuns(child, { b: false, i: false, c: false, h: '' }, inlineBuf);
+            }
+        }
+        flushInlineBuf();
+    }
+
+    walkBlock(winner);
+
+    const payload = {
+        v: 1,
+        ok: true,
+        title,
+        byline,
+        site,
+        published,
+        lang,
+        dir,
+        blocks,
+        embedded: EMBEDDED,
+        stats: {
+            elements: visited,
+            ms: Math.round(nowMs() - T0),
+            hidden: __hiddenFiltered,
+            truncated
+        }
+    };
+
+    let serialized = JSON.stringify(payload);
+    while (serialized.length > MAX_SERIALIZED && payload.blocks.length > 1) {
+        const drop = Math.max(1, Math.floor(payload.blocks.length * 0.2));
+        payload.blocks.splice(payload.blocks.length - drop);
+        payload.stats.truncated = true;
+        serialized = JSON.stringify(payload);
+    }
+    return serialized;
+})()
+)RAVEL_READER_JS"
+
+inline constexpr std::string_view kReaderExtractScriptTemplate = RAVEL_READER_EXTRACT_SCRIPT_TEMPLATE;
+
+#if RAVEL_HAS_AK_STRINGVIEW
+inline constexpr AK::StringView kReaderExtractScript = RAVEL_READER_EXTRACT_SCRIPT_TEMPLATE ""sv;
+#endif
 
 }

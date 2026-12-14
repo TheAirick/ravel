@@ -488,6 +488,12 @@ qt_add_qml_module(ravel-shell
         src/palette/PaletteProvider.cpp
         src/palette/PaletteServer.h
         src/palette/PaletteServer.cpp
+        src/reader/ReaderArticleModel.h
+        src/reader/ReaderArticleModel.cpp
+        src/reader/ReaderExtractor.h
+        src/reader/ReaderExtractor.cpp
+        src/reader/ReaderText.h
+        src/reader/ReaderText.cpp
         src/vim/VimHintController.h
         src/vim/VimHintController.cpp
     QML_FILES
@@ -606,6 +612,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
 )
 
@@ -839,6 +846,12 @@ add_executable(ravel-presentation-tests
     src/palette/PaletteProvider.cpp
     src/palette/PaletteServer.h
     src/palette/PaletteServer.cpp
+    src/reader/ReaderArticleModel.h
+    src/reader/ReaderArticleModel.cpp
+    src/reader/ReaderExtractor.h
+    src/reader/ReaderExtractor.cpp
+    src/reader/ReaderText.h
+    src/reader/ReaderText.cpp
 )
 
 set_target_properties(ravel-presentation-tests PROPERTIES
@@ -867,6 +880,7 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
 )
 
@@ -1043,6 +1057,12 @@ add_executable(ravel-tabmodel-tests
     src/palette/PaletteProvider.cpp
     src/palette/PaletteServer.h
     src/palette/PaletteServer.cpp
+    src/reader/ReaderArticleModel.h
+    src/reader/ReaderArticleModel.cpp
+    src/reader/ReaderExtractor.h
+    src/reader/ReaderExtractor.cpp
+    src/reader/ReaderText.h
+    src/reader/ReaderText.cpp
 )
 
 set_target_properties(ravel-tabmodel-tests PROPERTIES
@@ -1059,6 +1079,7 @@ target_include_directories(ravel-tabmodel-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
 )
 
 target_compile_definitions(ravel-tabmodel-tests PRIVATE
@@ -1296,6 +1317,12 @@ add_executable(ravel-lifecycle-tests
     src/importer/ImportTypes.h
     src/model/TabManager.h
     src/model/TabManager.cpp
+    src/reader/ReaderArticleModel.h
+    src/reader/ReaderArticleModel.cpp
+    src/reader/ReaderExtractor.h
+    src/reader/ReaderExtractor.cpp
+    src/reader/ReaderText.h
+    src/reader/ReaderText.cpp
 )
 
 set_target_properties(ravel-lifecycle-tests PROPERTIES
@@ -1310,6 +1337,7 @@ target_include_directories(ravel-lifecycle-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
 )
 
 target_compile_options(ravel-lifecycle-tests PRIVATE
@@ -1433,6 +1461,12 @@ add_executable(ravel-palette-tests
     src/palette/PaletteProvider.cpp
     src/palette/PaletteServer.h
     src/palette/PaletteServer.cpp
+    src/reader/ReaderArticleModel.h
+    src/reader/ReaderArticleModel.cpp
+    src/reader/ReaderExtractor.h
+    src/reader/ReaderExtractor.cpp
+    src/reader/ReaderText.h
+    src/reader/ReaderText.cpp
 )
 
 set_target_properties(ravel-palette-tests PROPERTIES
@@ -1447,6 +1481,7 @@ target_include_directories(ravel-palette-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
 )
 
 target_compile_options(ravel-palette-tests PRIVATE
@@ -1699,6 +1734,12 @@ add_executable(ravel-essentials-tests
     src/model/TabManager.cpp
     src/palette/LauncherDiscovery.h
     src/palette/LauncherDiscovery.cpp
+    src/reader/ReaderArticleModel.h
+    src/reader/ReaderArticleModel.cpp
+    src/reader/ReaderExtractor.h
+    src/reader/ReaderExtractor.cpp
+    src/reader/ReaderText.h
+    src/reader/ReaderText.cpp
 )
 
 set_target_properties(ravel-essentials-tests PROPERTIES
@@ -1712,6 +1753,7 @@ target_include_directories(ravel-essentials-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
 )
 
 target_compile_options(ravel-essentials-tests PRIVATE
@@ -1881,6 +1923,12 @@ add_executable(ravel-boosts-vim-tests
     src/model/TabManager.cpp
     src/palette/LauncherDiscovery.h
     src/palette/LauncherDiscovery.cpp
+    src/reader/ReaderArticleModel.h
+    src/reader/ReaderArticleModel.cpp
+    src/reader/ReaderExtractor.h
+    src/reader/ReaderExtractor.cpp
+    src/reader/ReaderText.h
+    src/reader/ReaderText.cpp
     src/vim/VimHintController.h
     src/vim/VimHintController.cpp
 )
@@ -1898,6 +1946,7 @@ target_include_directories(ravel-boosts-vim-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
 )
 
@@ -1982,4 +2031,37 @@ target_link_libraries(ravel-importer-tests PRIVATE
 )
 
 add_test(NAME ravel-importer-tests COMMAND ravel-importer-tests)
+
+add_executable(ravel-reader-tests
+    tests/test_reader_extractor.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
+    src/reader/ReaderArticleModel.h
+    src/reader/ReaderArticleModel.cpp
+    src/reader/ReaderExtractor.h
+    src/reader/ReaderExtractor.cpp
+)
+
+set_target_properties(ravel-reader-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-reader-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/reader"
+)
+
+target_compile_options(ravel-reader-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-reader-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Qml
+)
+
+add_test(NAME ravel-reader-tests COMMAND ravel-reader-tests)
 endif()
