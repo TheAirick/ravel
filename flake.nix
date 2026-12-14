@@ -425,6 +425,9 @@ EOF
             # wrapQtAppsHook compiles a real ELF binary wrapper via makeBinaryWrapper
             # (root-owned 0555 in /nix/store) and never modifies user PATH so host
             # wrappers such as /run/wrappers/bin/op remain first in PATH.
+            # Host /run/opengl-driver Vulkan/VA-API/EGL discovery is handled inside
+            # shell/src/main.cpp with existence checks so unset XDG_DATA_DIRS keeps
+            # its standard /usr/local/share:/usr/share fallback.
             qtWrapperArgs = [
               "--prefix"
               "QML_IMPORT_PATH"
@@ -443,21 +446,6 @@ EOF
               "--set"
               "LADYBIRD_LIBEXEC_DIR"
               "${ladybirdEngine}/libexec"
-              "--suffix"
-              "XDG_DATA_DIRS"
-              ":"
-              "/run/opengl-driver/share"
-              "--set-default"
-              "LIBVA_DRIVERS_PATH"
-              "/run/opengl-driver/lib/dri"
-              "--suffix"
-              "__EGL_VENDOR_LIBRARY_DIRS"
-              ":"
-              "/run/opengl-driver/share/glvnd/egl_vendor.d"
-              "--suffix"
-              "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS"
-              ":"
-              "/run/opengl-driver/share/egl/egl_external_platform.d"
             ];
 
             meta = {
@@ -495,7 +483,7 @@ EOF
           };
 
           ravelAssets = pkgs.runCommand "ravel-desktop-assets-${ravelVersion}" { } ''
-            install -Dm644 ${./packaging/ravel.desktop} "$out/share/applications/ravel.desktop"
+            install -Dm644 ${./packaging/com.ravelbrowser.ravel.desktop} "$out/share/applications/com.ravelbrowser.ravel.desktop"
             install -Dm644 ${./packaging/ravel.svg} "$out/share/icons/hicolor/scalable/apps/ravel.svg"
           '';
 

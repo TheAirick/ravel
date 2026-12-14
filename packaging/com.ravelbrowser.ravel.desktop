@@ -5,6 +5,7 @@ Name=Ravel
 GenericName=Web Browser
 Comment=Composed for Linux
 Exec=ravel-shell %u
+Icon=ravel
 Terminal=false
 Categories=Network;WebBrowser;
 MimeType=x-scheme-handler/http;x-scheme-handler/https;
@@ -13,5 +14,5 @@ StartupWMClass=com.ravelbrowser.ravel
 Actions=new-peek;
 
 [Desktop Action new-peek]
-Name=Open Peek Window
+Name=New Mini Ravel Window
 Exec=ravel-shell --peek
