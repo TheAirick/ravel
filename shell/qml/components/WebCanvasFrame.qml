@@ -436,6 +436,17 @@ Item {
     readonly property int visiblePaneCount: (!isHtmlFullscreen && splitPaneIds && splitPaneIds.length >= 2) ? splitPaneIds.length : 1
     readonly property bool isSplitView: visiblePaneCount >= 2
     readonly property int paneGap: Theme.canvasInset
+    readonly property bool activePaneReaderCovered: {
+        if (canvasFrame.isSplitView || !canvasFrame.tabManager || !canvasFrame.tabManager.activeReaderOn)
+            return false
+        var tid = canvasFrame.tabManager.activeTabId
+        for (var i = 0; i < tabRepeater.count; ++i) {
+            var slot = tabRepeater.itemAt(i)
+            if (slot && slot.tabId === tid)
+                return Boolean(slot.readerCoversWebView)
+        }
+        return false
+    }
 
     function paneLayoutForIndex(paneIdx, totalW) {
         var count = canvasFrame.visiblePaneCount
@@ -515,10 +526,11 @@ Item {
         }
     }
 
-    // Single-pane dark opaque canvas backdrop (hidden in Split View so the 6 px gutter lets Wayland glass show)
+    // Single-pane dark opaque canvas backdrop (hidden in Split View so the 6 px gutter lets Wayland glass show,
+    // and hidden while a settled opaque ReaderOverlay owns the exact same rounded surface so zero corner fringe bleeds).
     Rectangle {
         anchors.fill: parent
-        visible: !canvasFrame.isSplitView
+        visible: !canvasFrame.isSplitView && !canvasFrame.activePaneReaderCovered
         radius: canvasFrame.cornerRadius
         color: Theme.canvasBackdrop
     }
@@ -550,6 +562,9 @@ Item {
                 anchors.fill: parent
 
                 readonly property bool readerOn: Boolean(tabSlot && tabSlot.readerOn)
+                readonly property bool readerCoversWebView: Boolean(paneBody.readerOn
+                    && readerLoader.item
+                    && readerLoader.item.settledOpaque)
                 onReaderOnChanged: {
                     if (readerOn) {
                         readerOverlayActive = true
@@ -639,17 +654,22 @@ Item {
                 }
 
                 // Per-pane dark opaque canvas backdrop matching the pane's rounded corners
+                // (hidden once ReaderOverlay is settled and opaque to prevent Porter-Duff corner fringe)
                 Rectangle {
                     anchors.fill: parent
+                    visible: !paneBody.readerCoversWebView
                     radius: canvasFrame.cornerRadius
                     color: Theme.canvasBackdrop
                 }
 
-                // Web content Loader: inactive for internal pages and never-loaded tabs so zero WebContent processes spawn (§3.2, RAV-44 §2.5)
+                // Web content Loader: inactive for internal pages and never-loaded tabs so zero WebContent processes spawn (§3.2, RAV-44 §2.5).
+                // Visually muted via opacity (never tabWebView.visible) once ReaderOverlay is settled and opaque so the bright
+                // underlying webview quad cannot leak a 1px anti-aliased fringe along curved corners while WebContent stays live.
                 Loader {
                     id: webViewLoader
                     anchors.fill: parent
                     active: Boolean(paneBody.tabSlot && paneBody.tabSlot.internalPage === "" && (paneBody.tabSlot.isLoaded || paneBody.tabSlot.everLoaded))
+                    opacity: (paneBody.readerCoversWebView && !paneBody.isInPip) ? 0.0 : 1.0
                     onLoaded: paneBody.syncPipHosting()
                     sourceComponent: Component {
                         RavelWebViewItem {
@@ -1215,6 +1235,7 @@ Item {
                 readonly property Item webViewItem: paneContentLoader.item ? paneContentLoader.item.webViewItem : null
                 readonly property Item internalPageItem: paneContentLoader.item ? paneContentLoader.item.internalPageItem : null
                 readonly property Item readerOverlayItem: paneContentLoader.item ? paneContentLoader.item.readerOverlayItem : null
+                readonly property bool readerCoversWebView: Boolean(paneContentLoader.item && paneContentLoader.item.readerCoversWebView)
 
                 x: paneGeom.x
                 y: 0

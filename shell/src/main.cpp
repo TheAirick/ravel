@@ -13119,10 +13119,11 @@ Window {
         }
 
         // End-to-end RAV-45 offscreen Native Reader Mode verification (`--verify-reader`):
-        // 17-step gate covering extraction, XSS/URL/trap hygiene, virtualized rendering,
+        // 20-step gate covering extraction, XSS/URL/trap hygiene, virtualized rendering,
         // Light/Dark/Sepia/Match + font/size/width persistence, per-tab scoping, exit on
         // navigation/fragment vs pushState, zero reload on exit, non-article fallback,
-        // internal page guard, 3,000-paragraph performance, palette action, and 0 warnings.
+        // internal page guard, 3,000-paragraph performance, palette action, wheel isolation,
+        // rapid re-entry race, 4-corner zero white fringe pixel check, and 0 warnings.
         if (verifyReader && !engine.rootObjects().isEmpty()) {
             QTimer::singleShot(150, &app, [&, rootWindow = engine.rootObjects().first()]() {
                 static QStringList* capturedReaderQtWarnings = nullptr;
@@ -13820,15 +13821,105 @@ Window {
                         .arg(rapidStartOn).arg(rapid0Ok).arg(midWasExiting).arg(rapid60Ok)
                         .arg(op60).arg(cnt60));
 
-                // Step 19: Warnings & sandbox hygiene
+                // Step 19: Corner anti-aliasing fringe regression check (bright #ffffff page under Dark Reader Mode)
+                config->setThemeMode(QStringLiteral("dark"));
+                config->setReaderTheme(QStringLiteral("dark"));
+                config->setWindowRadius(12);
+                tabMgr->activateTab(tab2);
+                evalJsSync(tab2View, QStringLiteral(
+                    "(() => { document.documentElement.style.background = '#ffffff'; document.body.style.background = '#ffffff'; document.body.style.margin = '0'; window.scrollTo(0, 0); return 'ok'; })()"));
+                auto colorLum = [](QColor const& c) -> double {
+                    return 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue();
+                };
+                auto sampleScenePx = [&](QImage const& img, double sx, double sy) -> QColor {
+                    double const dpr = img.devicePixelRatio() > 0.0 ? img.devicePixelRatio() : 1.0;
+                    int const px = std::clamp(static_cast<int>(std::lround(sx * dpr)), 0, std::max(0, img.width() - 1));
+                    int const py = std::clamp(static_cast<int>(std::lround(sy * dpr)), 0, std::max(0, img.height() - 1));
+                    return img.pixelColor(px, py);
+                };
+                QPointF const canvasOrigin = webCanvas->mapToScene(QPointF(0.0, 0.0));
+                double const canvasW = webCanvas->width();
+                double const canvasH = webCanvas->height();
+                double preWhiteLum = 0.0;
+                bool const prePageWhite = waitUntil([&]() {
+                    QImage const preGrab = quickWin->grabWindow();
+                    if (preGrab.isNull())
+                        return false;
+                    preWhiteLum = colorLum(sampleScenePx(preGrab, canvasOrigin.x() + 40.0, canvasOrigin.y() + 24.0));
+                    return preWhiteLum >= 240.0;
+                }, 3000);
+                tabMgr->enterReaderMode(tab2);
+                bool const darkReaderSettled = waitUntil([&]() {
+                    auto* ov = findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2));
+                    return tabMgr->activeReaderOn() && ov && ov->property("settledOpaque").toBool() && ov->opacity() >= 0.999;
+                }, 3000);
+                waitMs(60);
+                QQuickItem* tab2Loader = tab2View ? tab2View->parentItem() : nullptr;
+                bool const loaderHiddenAtRest = tab2Loader && tab2Loader->opacity() < 0.001;
+                bool const webViewStayedVisible = tab2View && tab2View->isVisible();
+                QImage const darkReaderGrab = quickWin->grabWindow();
+                double const dpr = darkReaderGrab.devicePixelRatio() > 0.0 ? darkReaderGrab.devicePixelRatio() : 1.0;
+                double outerBackdropLum = 0.0;
+                double readerInteriorLum = 0.0;
+                double maxCornerLum = 0.0;
+                int maxCornerChannel = 0;
+                int fringePixelCount = 0;
+                if (!darkReaderGrab.isNull()) {
+                    outerBackdropLum = std::max(
+                        colorLum(sampleScenePx(darkReaderGrab, std::max(0.0, canvasOrigin.x() - 4.0), canvasOrigin.y() + 6.0)),
+                        colorLum(sampleScenePx(darkReaderGrab, canvasOrigin.x(), canvasOrigin.y())));
+                    readerInteriorLum = colorLum(sampleScenePx(darkReaderGrab, canvasOrigin.x() + 24.0, canvasOrigin.y() + 24.0));
+                    double const allowedMaxLum = std::max(outerBackdropLum, readerInteriorLum) + 32.0;
+                    auto scanCorner = [&](double startX, double startY, double endX, double endY) {
+                        int const x0 = std::clamp(static_cast<int>(std::floor(startX * dpr)), 0, darkReaderGrab.width() - 1);
+                        int const x1 = std::clamp(static_cast<int>(std::ceil(endX * dpr)), 0, darkReaderGrab.width() - 1);
+                        int const y0 = std::clamp(static_cast<int>(std::floor(startY * dpr)), 0, darkReaderGrab.height() - 1);
+                        int const y1 = std::clamp(static_cast<int>(std::ceil(endY * dpr)), 0, darkReaderGrab.height() - 1);
+                        for (int py = y0; py <= y1; ++py) {
+                            for (int px = x0; px <= x1; ++px) {
+                                QColor const c = darkReaderGrab.pixelColor(px, py);
+                                double const lum = colorLum(c);
+                                int const hi = std::max({ c.red(), c.green(), c.blue() });
+                                maxCornerLum = std::max(maxCornerLum, lum);
+                                maxCornerChannel = std::max(maxCornerChannel, hi);
+                                if (lum > allowedMaxLum || hi > 95)
+                                    ++fringePixelCount;
+                            }
+                        }
+                    };
+                    // Scan 16x16 logical corner boxes across all 4 rounded corners
+                    scanCorner(canvasOrigin.x(), canvasOrigin.y(), canvasOrigin.x() + 16.0, canvasOrigin.y() + 16.0);
+                    scanCorner(canvasOrigin.x() + canvasW - 16.0, canvasOrigin.y(), canvasOrigin.x() + canvasW - 1.0, canvasOrigin.y() + 16.0);
+                    scanCorner(canvasOrigin.x(), canvasOrigin.y() + canvasH - 16.0, canvasOrigin.x() + 16.0, canvasOrigin.y() + canvasH - 1.0);
+                    scanCorner(canvasOrigin.x() + canvasW - 16.0, canvasOrigin.y() + canvasH - 16.0, canvasOrigin.x() + canvasW - 1.0, canvasOrigin.y() + canvasH - 1.0);
+                }
+                // Immediately upon starting exit fade, webViewLoader opacity must snap back to 1.0
+                tabMgr->exitReaderMode(tab2);
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                bool const loaderRestoredOnExitStart = tab2Loader && tab2Loader->opacity() >= 0.999;
+                bool const cornerExitDone = waitUntil([&]() {
+                    return !tabMgr->activeReaderOn()
+                        && findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2)) == nullptr;
+                }, 1500);
+                bool const step19CornerOk = prePageWhite && darkReaderSettled
+                    && loaderHiddenAtRest && webViewStayedVisible
+                    && !darkReaderGrab.isNull() && fringePixelCount == 0
+                    && loaderRestoredOnExitStart && cornerExitDone;
+                reportStep(QStringLiteral("19.corner-fringe-zero-bleed"), step19CornerOk,
+                    QStringLiteral("preWhiteLum=%1 settled=%2 loaderOp0=%3 webVis=%4 outerLum=%5 bgLum=%6 maxCornerLum=%7 maxCh=%8 fringePx=%9 restoredOnExit=%10")
+                        .arg(preWhiteLum, 0, 'f', 1).arg(darkReaderSettled).arg(loaderHiddenAtRest).arg(webViewStayedVisible)
+                        .arg(outerBackdropLum, 0, 'f', 1).arg(readerInteriorLum, 0, 'f', 1)
+                        .arg(maxCornerLum, 0, 'f', 1).arg(maxCornerChannel).arg(fringePixelCount).arg(loaderRestoredOnExitStart));
+
+                // Step 20: Warnings & sandbox hygiene
                 int const totalWarnings = static_cast<int>(qmlWarnings.size() + readerQtWarnings.size());
                 if (!readerQtWarnings.isEmpty()) {
                     for (QString const& w : readerQtWarnings)
                         std::cerr << "verify-reader tracked warning: " << w.toStdString() << '\n';
                 }
-                bool const step19Ok = (totalWarnings == 0)
+                bool const step20Ok = (totalWarnings == 0)
                     && config->configFilePath().startsWith(verifyConfigSandboxDir->path());
-                reportStep(QStringLiteral("19.warnings-and-hygiene"), step19Ok,
+                reportStep(QStringLiteral("20.warnings-and-hygiene"), step20Ok,
                     QStringLiteral("qmlWarnings=%1 qtWarnings=%2 cfg='%3'")
                         .arg(qmlWarnings.size()).arg(readerQtWarnings.size()).arg(config->configFilePath()));
 
@@ -13841,7 +13932,7 @@ Window {
                     std::cerr << "ravel-shell: verify-reader FAILED (" << readerFailures << " check(s) failed, warnings=" << totalWarnings << ")\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-reader OK (19/19 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-reader OK (20/20 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });
