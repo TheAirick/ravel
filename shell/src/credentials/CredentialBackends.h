@@ -18,7 +18,10 @@ namespace Ravel {
 class CredentialBackends {
 public:
     static constexpr int kDefaultTimeoutMs = 10000;
-    static constexpr qsizetype kMaxStdoutBytes = 1024 * 1024; // 1 MiB cap
+    static constexpr int kOnePasswordTimeoutMs = 25000;
+    static constexpr qsizetype kMaxStdoutBytes = 1024 * 1024; // 1 MiB default cap
+    static constexpr qsizetype kMaxListStdoutBytes = 8 * 1024 * 1024; // 8 MiB metadata list cap
+    static constexpr qsizetype kMaxSecretStdoutBytes = 256 * 1024; // 256 KiB secret fetch cap
 
     // Runs an executable strictly via posix_spawn argv array (NEVER /bin/sh -c),
     // with stdin redirected to /dev/null, bounded timeout, and bounded stdout cap.

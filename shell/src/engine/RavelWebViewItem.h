@@ -225,7 +225,7 @@ public:
     void probeAutofillField(
         bool manualTrigger,
         std::function<void(QVariantMap)> callback,
-        int timeoutMs = 200);
+        int timeoutMs = 600);
     bool fillCredentials(
         QString const& expectedOrigin,
         QString const& username,

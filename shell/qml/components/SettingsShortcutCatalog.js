@@ -231,7 +231,7 @@ function shortcutGroups(config) {
                 {
                     label: "Autofill Login",
                     sequences: ["Ctrl+Shift+\\"],
-                    covered: ["Ctrl+Shift+\\"],
+                    covered: ["Ctrl+Shift+\\", "Ctrl+Shift+|", "Ctrl+|"],
                     off: !credentialsOn
                 }
             ]

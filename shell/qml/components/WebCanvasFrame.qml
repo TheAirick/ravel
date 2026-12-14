@@ -113,6 +113,15 @@ Item {
             items.push({ id: "web:paste", label: qsTr("Paste"), shortcut: "Ctrl+V" })
             items.push({ id: "web:paste-plain-text", label: qsTr("Paste as Plain Text"), shortcut: "Ctrl+Shift+V" })
             items.push({ id: "web:select-all", label: qsTr("Select All"), shortcut: "Ctrl+A" })
+            if (RavelConfig.credentialsEnabled && CredentialManager.isOriginEligible(pageUrl)) {
+                items.push({ separator: true })
+                items.push({
+                    id: "web:fill-password",
+                    label: qsTr("Fill Password\u2026"),
+                    icon: "lightning-bolt",
+                    shortcut: "Ctrl+Shift+\\"
+                })
+            }
             items.push({ separator: true })
         } else if (hasSelection) {
             items.push({ id: "web:copy-selection", label: qsTr("Copy"), shortcut: "Ctrl+C" })
@@ -287,6 +296,12 @@ Item {
         if (actionId === "web:select-all") {
             if (view && view.selectAll)
                 view.selectAll()
+            return
+        }
+        if (actionId === "web:fill-password") {
+            if (canvasFrame.tabManager && tabId >= 0 && canvasFrame.tabManager.activeTabId !== tabId)
+                canvasFrame.tabManager.activateTab(tabId)
+            canvasFrame.triggerManualAutofill()
             return
         }
         if (actionId === "web:back") {

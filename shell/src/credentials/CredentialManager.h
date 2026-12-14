@@ -47,6 +47,7 @@ class CredentialManager : public QObject {
 
 public:
     static constexpr qint64 kDefaultIndexTtlMs = 5 * 60 * 1000; // 5 minutes
+    static constexpr qint64 kDefaultFailureBackoffMs = 5000; // 5-second backoff on consecutive index failures
 
     enum class FillOutcome {
         Succeeded,
@@ -99,6 +100,7 @@ public:
     void setSearchPathsForTesting(QStringList const& pathDirs);
     void setSecretServiceAvailableForTesting(std::optional<bool> available);
     void setIndexTtlMsForTesting(qint64 ttlMs);
+    void setFailureBackoffMsForTesting(qint64 backoffMs);
     void clearTestingOverrides();
     int cachedEntryCountForTesting() const { return static_cast<int>(m_cachedEntries.size()); }
 
@@ -144,11 +146,14 @@ private:
     bool m_providersRefreshing { false };
     bool m_indexing { false };
     bool m_hasIndex { false };
+    bool m_lastIndexFailed { false };
     QString m_indexedProviderId;
     QVector<CredentialEntry> m_cachedEntries;
     QString m_lastIndexError;
     QElapsedTimer m_indexAgeTimer;
+    QElapsedTimer m_lastIndexFailureTimer;
     qint64 m_indexTtlMs { kDefaultIndexTtlMs };
+    qint64 m_failureBackoffMs { kDefaultFailureBackoffMs };
     QVector<PendingOriginQuery> m_pendingQueries;
 
     quint64 m_providerGen { 0 };

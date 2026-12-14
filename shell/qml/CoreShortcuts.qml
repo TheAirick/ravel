@@ -104,8 +104,10 @@ Item {
     }
 
     // Native Password & TOTP Autofill (RAV-9)
+    // On Wayland/Qt US keyboards, Ctrl+Shift+\ arrives as Key_Bar (|) with Ctrl+Shift or Ctrl.
     Shortcut {
-        sequence: "Ctrl+Shift+\\"
+        sequences: ["Ctrl+Shift+\\", "Ctrl+Shift+|", "Ctrl+|"]
+        context: Qt.WindowShortcut
         enabled: RavelConfig.credentialsEnabled
         onActivated: shortcutsRoot.targetRoot.triggerAutofill()
     }

@@ -155,6 +155,8 @@ Popup {
                 var leftX = m.indent ? 18 : 10
                 if (m.dotColor)
                     leftX += 15
+                else if (m.icon)
+                    leftX += 22
                 var lblW = measureTextWidth(labelMetrics, m.label)
                 var hasSub = Boolean(m.submenu && m.submenu.length > 0)
                 var rightPad = 14
@@ -654,12 +656,32 @@ Popup {
                             }
                         }
 
+                        // Optional Lucide icon for menu items (e.g. Fill Password…)
+                        Loader {
+                            id: actionIconLoader
+                            active: !groupDot.visible && Boolean(menuEntry.modelData.icon)
+                            visible: active
+                            x: menuEntry.modelData.indent ? 18 : 10
+                            width: active ? 16 : 0
+                            height: active ? 16 : 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            sourceComponent: WonderIcon {
+                                name: menuEntry.modelData.icon ? String(menuEntry.modelData.icon) : ""
+                                opticalSize: 16
+                                color: !menuEntry.isEnabled
+                                    ? Theme.textDisabled
+                                    : (menuEntry.isDestructive ? Theme.danger : Theme.iconSecondary)
+                            }
+                        }
+
                         Text {
                             id: actionLabel
                             anchors.verticalCenter: parent.verticalCenter
                             x: {
                                 if (groupDot.visible)
                                     return groupDot.x + groupDot.width + 7
+                                if (actionIconLoader.active)
+                                    return actionIconLoader.x + actionIconLoader.width + 6
                                 return menuEntry.modelData.indent ? 18 : 10
                             }
                             width: Math.max(0, parent.width - x - (submenuChevron.visible ? 26 : (shortcutLabel.visible ? (shortcutLabel.implicitWidth + 18) : (checkMark.visible ? 26 : 10))))

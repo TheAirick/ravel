@@ -335,9 +335,14 @@ bool CredentialBackends::runSubprocess(
         ::waitpid(pid, &status, 0);
         secureWipeByteArray(stdoutOut);
         secureWipeByteArray(stderrBuf);
-        errorOut = stdoutExceeded
-            ? QStringLiteral("Password manager output exceeded 1 MiB safety limit.")
-            : QStringLiteral("Password manager timed out.");
+        if (stdoutExceeded) {
+            QString const limitLabel = (maxStdoutBytes >= 1024 * 1024 && (maxStdoutBytes % (1024 * 1024)) == 0)
+                ? QStringLiteral("%1 MiB").arg(maxStdoutBytes / (1024 * 1024))
+                : QStringLiteral("%1 KiB").arg(std::max<qsizetype>(1, maxStdoutBytes / 1024));
+            errorOut = QStringLiteral("Password manager output exceeded %1 safety limit.").arg(limitLabel);
+        } else {
+            errorOut = QStringLiteral("Password manager timed out.");
+        }
         return false;
     }
 
@@ -778,7 +783,9 @@ bool CredentialBackends::listEntriesForBackend(
             programPath,
             { QStringLiteral("item"), QStringLiteral("list"), QStringLiteral("--categories"), QStringLiteral("Login"), QStringLiteral("--format"), QStringLiteral("json") },
             stdoutBuf,
-            errorOut);
+            errorOut,
+            kOnePasswordTimeoutMs,
+            kMaxListStdoutBytes);
         if (!ok)
             return false;
         bool const parsed = parseOnePasswordListJson(stdoutBuf, out);
@@ -802,7 +809,9 @@ bool CredentialBackends::listEntriesForBackend(
             programPath,
             { QStringLiteral("list"), QStringLiteral("--raw") },
             stdoutBuf,
-            errorOut);
+            errorOut,
+            kDefaultTimeoutMs,
+            kMaxListStdoutBytes);
         if (!ok)
             return false;
         bool const parsed = parseBitwardenListOutput(stdoutBuf, out);
@@ -863,7 +872,9 @@ bool CredentialBackends::fetchSecretForBackend(
                 programPath,
                 { QStringLiteral("item"), QStringLiteral("get"), QStringLiteral("--otp"), QStringLiteral("--"), itemId },
                 stdoutBuf,
-                errorOut);
+                errorOut,
+                kOnePasswordTimeoutMs,
+                kMaxSecretStdoutBytes);
             if (!ok)
                 return false;
             out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
@@ -878,7 +889,9 @@ bool CredentialBackends::fetchSecretForBackend(
             programPath,
             { QStringLiteral("item"), QStringLiteral("get"), QStringLiteral("--format"), QStringLiteral("json"), QStringLiteral("--"), itemId },
             stdoutBuf,
-            errorOut);
+            errorOut,
+            kOnePasswordTimeoutMs,
+            kMaxSecretStdoutBytes);
         if (!ok)
             return false;
         bool const parsed = parseOnePasswordItemJson(stdoutBuf, out, /*includeTotp=*/false);
@@ -916,7 +929,9 @@ bool CredentialBackends::fetchSecretForBackend(
                 programPath,
                 { QStringLiteral("code"), QStringLiteral("--"), itemId },
                 stdoutBuf,
-                errorOut);
+                errorOut,
+                kDefaultTimeoutMs,
+                kMaxSecretStdoutBytes);
             if (!ok)
                 return false;
             out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
@@ -931,7 +946,9 @@ bool CredentialBackends::fetchSecretForBackend(
             programPath,
             { QStringLiteral("get"), QStringLiteral("--raw"), QStringLiteral("--"), itemId },
             stdoutBuf,
-            errorOut);
+            errorOut,
+            kDefaultTimeoutMs,
+            kMaxSecretStdoutBytes);
         if (!ok)
             return false;
         bool const parsed = parseBitwardenGetOutput(stdoutBuf, out);
@@ -949,7 +966,7 @@ bool CredentialBackends::fetchSecretForBackend(
         QStringList const args = totpOnly
             ? QStringList { QStringLiteral("show"), QStringLiteral("--totp"), QStringLiteral("--"), dbPath, itemId }
             : QStringList { QStringLiteral("show"), QStringLiteral("--show-protected"), QStringLiteral("--"), dbPath, itemId };
-        bool const ok = runSubprocess(programPath, args, stdoutBuf, errorOut);
+        bool const ok = runSubprocess(programPath, args, stdoutBuf, errorOut, kDefaultTimeoutMs, kMaxSecretStdoutBytes);
         if (!ok)
             return false;
         if (totpOnly) {
@@ -973,7 +990,9 @@ bool CredentialBackends::fetchSecretForBackend(
                 programPath,
                 { QStringLiteral("otp"), QStringLiteral("--"), itemId },
                 stdoutBuf,
-                errorOut);
+                errorOut,
+                kDefaultTimeoutMs,
+                kMaxSecretStdoutBytes);
             if (!ok)
                 return false;
             out.totp = extractCleanTotpDigits(QString::fromUtf8(stdoutBuf));
@@ -988,7 +1007,9 @@ bool CredentialBackends::fetchSecretForBackend(
             programPath,
             { QStringLiteral("show"), QStringLiteral("--"), itemId },
             stdoutBuf,
-            errorOut);
+            errorOut,
+            kDefaultTimeoutMs,
+            kMaxSecretStdoutBytes);
         if (!ok)
             return false;
         bool const parsed = parsePassShowOutput(stdoutBuf, out);

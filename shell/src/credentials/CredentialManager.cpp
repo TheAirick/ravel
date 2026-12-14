@@ -38,6 +38,8 @@ CredentialManager::CredentialManager(bool autoRefreshProviders, QObject* parent)
             recomputeActiveProvider(/*forceEmit=*/false);
             if (prevActive != m_activeProviderId) {
                 m_hasIndex = false;
+                m_lastIndexFailed = false;
+                m_lastIndexFailureTimer.invalidate();
                 m_indexedProviderId.clear();
                 m_cachedEntries.clear();
                 m_lastIndexError.clear();
@@ -128,6 +130,8 @@ void CredentialManager::setTestProviderForTesting(std::shared_ptr<CredentialBack
     ++m_providerGen;
     ++m_indexGen;
     m_hasIndex = false;
+    m_lastIndexFailed = false;
+    m_lastIndexFailureTimer.invalidate();
     m_indexedProviderId.clear();
     m_cachedEntries.clear();
     m_lastIndexError.clear();
@@ -152,6 +156,8 @@ void CredentialManager::setSecretServiceClientForTesting(std::shared_ptr<SecretS
     m_secretServiceClientOverride = std::move(client);
     ++m_indexGen;
     m_hasIndex = false;
+    m_lastIndexFailed = false;
+    m_lastIndexFailureTimer.invalidate();
     m_indexedProviderId.clear();
     m_cachedEntries.clear();
     m_lastIndexError.clear();
@@ -176,6 +182,11 @@ void CredentialManager::setIndexTtlMsForTesting(qint64 ttlMs)
     m_indexTtlMs = ttlMs > 0 ? ttlMs : kDefaultIndexTtlMs;
 }
 
+void CredentialManager::setFailureBackoffMsForTesting(qint64 backoffMs)
+{
+    m_failureBackoffMs = backoffMs >= 0 ? backoffMs : kDefaultFailureBackoffMs;
+}
+
 void CredentialManager::clearTestingOverrides()
 {
     m_testProvider.reset();
@@ -183,9 +194,12 @@ void CredentialManager::clearTestingOverrides()
     m_searchPathsOverride.reset();
     m_secretServiceAvailableOverride.reset();
     m_indexTtlMs = kDefaultIndexTtlMs;
+    m_failureBackoffMs = kDefaultFailureBackoffMs;
     ++m_providerGen;
     ++m_indexGen;
     m_hasIndex = false;
+    m_lastIndexFailed = false;
+    m_lastIndexFailureTimer.invalidate();
     m_indexedProviderId.clear();
     m_cachedEntries.clear();
     m_lastIndexError.clear();
@@ -454,7 +468,7 @@ std::optional<CredentialEntry> CredentialManager::findVerifiedCachedEntry(
 
 bool CredentialManager::isCacheFreshForActiveProvider() const
 {
-    if (!m_hasIndex || m_indexedProviderId != m_activeProviderId)
+    if (m_indexing || !m_hasIndex || m_lastIndexFailed || !m_lastIndexError.isEmpty() || m_indexedProviderId != m_activeProviderId)
         return false;
     if (!m_indexAgeTimer.isValid())
         return false;
@@ -466,6 +480,8 @@ void CredentialManager::refreshIndex()
     auto* cfg = RavelConfig::instance();
     if ((cfg && !cfg->credentialsEnabled()) || m_activeProviderId.isEmpty() || m_activeProviderId == QStringLiteral("none")) {
         m_hasIndex = false;
+        m_lastIndexFailed = false;
+        m_lastIndexFailureTimer.invalidate();
         m_cachedEntries.clear();
         m_indexedProviderId.clear();
         flushPendingOriginQueries(m_providerStatusText);
@@ -480,11 +496,16 @@ void CredentialManager::refreshIndex()
     if (!testBackend && programPath.isEmpty()) {
         m_hasIndex = false;
         m_cachedEntries.clear();
+        m_indexedProviderId.clear();
         m_lastIndexError = m_providerStatusText;
+        m_lastIndexFailed = true;
+        m_lastIndexFailureTimer.restart();
         flushPendingOriginQueries(m_providerStatusText);
         return;
     }
 
+    m_lastIndexFailed = false;
+    m_lastIndexFailureTimer.invalidate();
     quint64 const gen = ++m_indexGen;
     if (!m_indexing) {
         m_indexing = true;
@@ -513,18 +534,26 @@ void CredentialManager::refreshIndex()
                 self->m_indexing = false;
                 emit self->indexingChanged();
 
-                if (ok) {
+                bool const effectiveOk = ok && !(entries.isEmpty() && !err.isEmpty());
+                if (effectiveOk) {
                     self->m_cachedEntries = std::move(entries);
                     self->m_indexedProviderId = targetProviderId;
                     self->m_hasIndex = true;
                     self->m_lastIndexError.clear();
+                    self->m_lastIndexFailed = false;
+                    self->m_lastIndexFailureTimer.invalidate();
                     self->m_indexAgeTimer.restart();
                     emit self->indexUpdated();
                     self->flushPendingOriginQueries(QString());
                 } else {
+                    self->m_hasIndex = false;
+                    self->m_cachedEntries.clear();
+                    self->m_indexedProviderId.clear();
                     self->m_lastIndexError = err.isEmpty()
                         ? QStringLiteral("Could not load logins from %1.").arg(displayNameForProvider(targetProviderId))
                         : err;
+                    self->m_lastIndexFailed = true;
+                    self->m_lastIndexFailureTimer.restart();
                     self->flushPendingOriginQueries(self->m_lastIndexError);
                 }
             },
@@ -583,6 +612,14 @@ void CredentialManager::queryForOrigin(QString const& url, int tabId)
 
     if (isCacheFreshForActiveProvider()) {
         answerOriginQueryFromCache(PendingOriginQuery { tabId, parsed });
+        return;
+    }
+
+    if (!m_indexing
+        && m_lastIndexFailed
+        && m_lastIndexFailureTimer.isValid()
+        && m_lastIndexFailureTimer.elapsed() < m_failureBackoffMs) {
+        emit originQueryReady(tabId, parsed.origin, {}, m_lastIndexError);
         return;
     }
 
