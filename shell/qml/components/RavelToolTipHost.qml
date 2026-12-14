@@ -12,6 +12,8 @@ Item {
     visible: false
     enabled: false
 
+    readonly property var sharedToolTip: ToolTip.toolTip
+
     Component.onCompleted: {
         RavelToolTipStyle.apply(ToolTip.toolTip)
     }

@@ -10,6 +10,11 @@ import "components"
 QtObject {
     id: style
 
+    // Stack strictly above every in-window Popup / Overlay card (SiteControlPopover z=112,
+    // TabHoverPopover z=111, PopoverCard z=100/105, AutofillPopup z=102, CommandPalette z=220,
+    // OnboardingWizard z=240, ChromeHost z=20..32) and above QQuickOverlay's own default z (1000001).
+    readonly property real tooltipZ: 2000000
+
     // Splits an explicit shortcut suffix separated by "\t" or double-space "  " so shortcut hints
     // render in an inline keycap pill without ever mis-splitting ordinary titles or sentences.
     function splitTooltipText(raw) {
@@ -177,6 +182,21 @@ QtObject {
                 }
             }
 
+            function ensureTopStacking() {
+                if (!ctrl.toolTip)
+                    return
+                ctrl.toolTip.popupType = Popup.Item
+                if (ctrl.toolTip.z < RavelToolTipStyle.tooltipZ)
+                    ctrl.toolTip.z = RavelToolTipStyle.tooltipZ
+                var popupVisual = (ctrl.toolTip.background && ctrl.toolTip.background.parent)
+                    ? ctrl.toolTip.background.parent
+                    : ((ctrl.toolTip.contentItem && ctrl.toolTip.contentItem.parent)
+                        ? ctrl.toolTip.contentItem.parent
+                        : null)
+                if (popupVisual && popupVisual.z < RavelToolTipStyle.tooltipZ)
+                    popupVisual.z = RavelToolTipStyle.tooltipZ
+            }
+
             function updateVerticalPlacement() {
                 if (!ctrl.toolTip || !ctrl.toolTip.parent) {
                     ctrl.flipBelow = false
@@ -192,6 +212,13 @@ QtObject {
                     ctrl.toolTip.enter = null
                     ctrl.toolTip.exit = null
                 }
+            }
+
+            readonly property Binding zBinding: Binding {
+                when: ctrl.toolTip !== null
+                target: ctrl.toolTip
+                property: "z"
+                value: RavelToolTipStyle.tooltipZ
             }
 
             readonly property Binding enterBinding: Binding {
@@ -233,7 +260,11 @@ QtObject {
             readonly property Connections tipConnections: Connections {
                 target: ctrl.toolTip
                 function onAboutToShow() {
+                    ctrl.ensureTopStacking()
                     ctrl.updateVerticalPlacement()
+                }
+                function onOpened() {
+                    ctrl.ensureTopStacking()
                 }
             }
         }
@@ -242,8 +273,12 @@ QtObject {
     function apply(tip) {
         if (!tip)
             return
-        if (tip.background && tip.background.objectName === "ravelToolTipBackground")
+        if (tip.background && tip.background.objectName === "ravelToolTipBackground") {
+            tip.popupType = Popup.Item
+            if (tip.z < style.tooltipZ)
+                tip.z = style.tooltipZ
             return
+        }
 
         if (!tip.objectName || tip.objectName.length === 0)
             tip.objectName = "ravelStyledToolTip"
@@ -251,7 +286,7 @@ QtObject {
         tip.popupType = Popup.Item
         tip.modal = false
         tip.focus = false
-        tip.z = 1000
+        tip.z = style.tooltipZ
         tip.margins = 8
         tip.leftInset = 0
         tip.rightInset = 0

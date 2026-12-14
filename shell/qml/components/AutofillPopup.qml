@@ -199,6 +199,7 @@ Popup {
     exit: Motion.scale > 0 ? _exitTransition : null
 
     background: Item {
+        RavelToolTipHost {}
         SoftShadow {
             objectName: "autofillSoftShadow"
             anchors.fill: parent

@@ -627,6 +627,7 @@ Popup {
     }
 
     background: Item {
+        RavelToolTipHost {}
         SoftShadow {
             objectName: "tabHoverSoftShadow"
             anchors.fill: parent

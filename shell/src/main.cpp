@@ -11586,8 +11586,52 @@ Window {
                         .arg(pillMore ? pillMore->opacity() : -1.0)
                         .arg(pillActions ? pillActions->opacity() : -1.0));
 
-                // Step 2: Reveal via forceRevealForTesting -> check opacity, right-to-left order, text x unchanged
-                urlPill->setProperty("forceRevealForTesting", true);
+                // Step 2: Hovering URL text or Reader Mode badge MUST NOT expand tray or shift Reader Mode badge X;
+                // hovering trailing "..." reveals actions right-to-left without moving host text, and gliding onto
+                // Copy URL holds the tray open with zero flicker!
+                auto* pillReaderBadge = findVisual(urlPill, QStringLiteral("urlPillReaderBadge"));
+                auto* pillReaderBtn = findVisual(urlPill, QStringLiteral("urlPillReaderBadgeButton"));
+                urlPill->setProperty("readerState", QStringLiteral("on"));
+                waitUntil([&]() {
+                    return pillReaderBadge && pillReaderBadge->isVisible()
+                        && pillReaderBadge->opacity() > 0.95
+                        && pillReaderBadge->scale() > 0.99;
+                }, 800);
+                qreal const badgeRestX = pillReaderBadge ? pillReaderBadge->x() : -1.0;
+
+                // Hover URL text -> stays collapsed & Reader Mode badge stationary
+                QPointF const urlTextScene = urlPill->mapToScene(QPointF(40.0, urlPill->height() * 0.5));
+                {
+                    QHoverEvent hvText(QEvent::HoverMove, urlTextScene, urlTextScene, urlTextScene, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &hvText);
+                    waitMs(60);
+                }
+                qreal const badgeXOnText = pillReaderBadge ? pillReaderBadge->x() : -2.0;
+                bool const textHoverCollapsed = !urlPill->property("revealed").toBool()
+                    && pillActions && pillActions->opacity() < 0.05
+                    && qAbs(badgeXOnText - badgeRestX) < 0.1;
+
+                // Hover directly over Reader Mode badge -> stays collapsed & Reader Mode badge 100% stationary
+                bool badgeHoverStationary = false;
+                if (pillReaderBtn) {
+                    QPointF const badgeScene = pillReaderBtn->mapToScene(QPointF(pillReaderBtn->width() * 0.5, pillReaderBtn->height() * 0.5));
+                    QHoverEvent hvBadge(QEvent::HoverMove, badgeScene, badgeScene, urlTextScene, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &hvBadge);
+                    waitMs(60);
+                    qreal const badgeXOnSelf = pillReaderBadge ? pillReaderBadge->x() : -3.0;
+                    badgeHoverStationary = !urlPill->property("revealed").toBool()
+                        && pillActions && pillActions->opacity() < 0.05
+                        && qAbs(badgeXOnSelf - badgeRestX) < 0.1;
+                }
+
+                // Hover trailing "..." trigger -> expands right-to-left cleanly without shifting host text
+                QPointF const moreScene = pillMore
+                    ? pillMore->mapToScene(QPointF(pillMore->width() * 0.5, pillMore->height() * 0.5))
+                    : urlPill->mapToScene(QPointF(urlPill->width() - 16.0, urlPill->height() * 0.5));
+                {
+                    QHoverEvent hvMore(QEvent::HoverMove, moreScene, moreScene, urlTextScene, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &hvMore);
+                }
                 bool const revealSettled = waitUntil([&]() {
                     return pillActions && pillMore
                         && qAbs(pillActions->opacity() - 1.0) < 0.05
@@ -11596,12 +11640,32 @@ Window {
                 qreal const step2IdleX = idleText ? idleText->mapToItem(urlPill, QPointF(0, 0)).x() : -2.0;
                 qreal const siteBtnX = pillSiteBtn ? pillSiteBtn->mapToItem(urlPill, QPointF(0, 0)).x() : -1.0;
                 qreal const copyBtnX = pillCopyBtn ? pillCopyBtn->mapToItem(urlPill, QPointF(0, 0)).x() : -1.0;
-                bool const step2Ok = revealSettled && pillSiteBtn && pillCopyBtn
+
+                // Glide left from "..." onto Copy URL button -> tray stays open past 120ms collapse delay
+                bool glideHeldOpen = false;
+                if (pillCopyBtn) {
+                    QPointF const copyScene = pillCopyBtn->mapToScene(QPointF(pillCopyBtn->width() * 0.5, pillCopyBtn->height() * 0.5));
+                    QHoverEvent hvCopy(QEvent::HoverMove, copyScene, copyScene, moreScene, Qt::NoModifier);
+                    QCoreApplication::sendEvent(quickWin, &hvCopy);
+                    waitMs(180);
+                    glideHeldOpen = urlPill->property("revealed").toBool()
+                        && pillActions && pillActions->opacity() > 0.95;
+                }
+
+                // Restore readerState off and hold tray revealed for subsequent action steps (3..13)
+                urlPill->setProperty("readerState", QStringLiteral("off"));
+                urlPill->setProperty("forceRevealForTesting", true);
+                waitMs(40);
+
+                bool const step2Ok = textHoverCollapsed && badgeHoverStationary
+                    && revealSettled && glideHeldOpen && pillSiteBtn && pillCopyBtn
                     && pillSiteBtn->isVisible() && pillCopyBtn->isVisible()
                     && siteBtnX > copyBtnX
                     && qAbs(step2IdleX - step1IdleX) < 0.5;
                 reportStep(QStringLiteral("2.pill-hover-reveal"), step2Ok,
-                    QStringLiteral("siteX=%1 copyX=%2 idleX=%3->%4").arg(siteBtnX).arg(copyBtnX).arg(step1IdleX).arg(step2IdleX));
+                    QStringLiteral("textColl=%1 badgeStat=%2 glide=%3 siteX=%4 copyX=%5 idleX=%6->%7")
+                        .arg(textHoverCollapsed).arg(badgeHoverStationary).arg(glideHeldOpen)
+                        .arg(siteBtnX).arg(copyBtnX).arg(step1IdleX).arg(step2IdleX));
 
                 // Step 3: Invoke urlPillCopyButton.clicked() -> clipboard + copy morph + no edit focus
                 clipboard->setText(QStringLiteral("STALE"), QClipboard::Clipboard);
@@ -12122,14 +12186,88 @@ Window {
                         .arg(spoofParts.value(QStringLiteral("host")).toString())
                         .arg(spoofParts.value(QStringLiteral("kind")).toString()));
 
-                // Step 22: Hygiene (0 QML warnings + sandboxed config only + styled tooltip host active)
+                // Step 22: Tooltip triggered inside SiteControlPopover stacks strictly above SiteControlPopover
+                // (both z-order in Overlay.overlay AND offscreen grabWindow pixel check over the overlap region!)
+                {
+                    waitMs(240);
+                    QMetaObject::invokeMethod(sidebar, "openSiteControls");
+                    bool const scReadyForTip = waitUntil([&]() {
+                        return siteControls->property("opened").toBool()
+                            && siteControls->property("opacity").toDouble() > 0.95;
+                    }, 1000);
+                    QImage const beforeTipGrab = quickWin->grabWindow();
+                    auto* tipHost = rootWindow->findChild<QObject*>(QStringLiteral("ravelToolTipHost"));
+                    QObject* sharedTip = tipHost ? tipHost->property("sharedToolTip").value<QObject*>() : nullptr;
+                    auto* fbTileTip = findVisual(popupItem(siteControls), QStringLiteral("siteControlsTile_fallback"));
+                    bool tipShown = false;
+                    if (scReadyForTip && fbTileTip && sharedTip) {
+                        QPointF const fbPt = fbTileTip->mapToScene(QPointF(fbTileTip->width() * 0.5, fbTileTip->height() * 0.5));
+                        QHoverEvent hvFb(QEvent::HoverMove, fbPt, fbPt, fbPt, Qt::NoModifier);
+                        QCoreApplication::sendEvent(quickWin, &hvFb);
+                        tipShown = waitUntil([&]() {
+                            return sharedTip->property("visible").toBool()
+                                && sharedTip->property("opacity").toDouble() > 0.95;
+                        }, 1000);
+                        waitMs(40);
+                    }
+                    auto* scBgTip = qobject_cast<QQuickItem*>(siteControls->property("background").value<QObject*>());
+                    auto* scPopupItemTip = scBgTip ? scBgTip->parentItem() : nullptr;
+                    auto* tipBgItem = sharedTip ? qobject_cast<QQuickItem*>(sharedTip->property("background").value<QObject*>()) : nullptr;
+                    auto* tipPopupItem = tipBgItem ? tipBgItem->parentItem() : nullptr;
+                    auto* tipSurfItem = tipBgItem ? findVisual(tipBgItem, QStringLiteral("ravelToolTipSurface")) : nullptr;
+                    qreal const scZVal = siteControls->property("z").toDouble();
+                    qreal const scItemZVal = scPopupItemTip ? scPopupItemTip->z() : -1.0;
+                    qreal const tipZVal = sharedTip ? sharedTip->property("z").toDouble() : -1.0;
+                    qreal const tipItemZVal = tipPopupItem ? tipPopupItem->z() : -1.0;
+                    bool const sameOverlay = scPopupItemTip && tipPopupItem
+                        && scPopupItemTip->parentItem() != nullptr
+                        && scPopupItemTip->parentItem() == tipPopupItem->parentItem();
+                    QImage const afterTipGrab = quickWin->grabWindow();
+                    int overlapChanged = 0;
+                    QRect overlapTipRect;
+                    if (scPopupItemTip && tipSurfItem && !beforeTipGrab.isNull() && !afterTipGrab.isNull()) {
+                        qreal const dpr = quickWin->devicePixelRatio();
+                        QPointF const scTL = scPopupItemTip->mapToScene(QPointF(0, 0));
+                        QRect const scPx(qRound(scTL.x() * dpr), qRound(scTL.y() * dpr),
+                            qRound(scPopupItemTip->width() * dpr), qRound(scPopupItemTip->height() * dpr));
+                        QPointF const tipTL = tipSurfItem->mapToScene(QPointF(0, 0));
+                        QRect const tipPx(qRound(tipTL.x() * dpr), qRound(tipTL.y() * dpr),
+                            qRound(tipSurfItem->width() * dpr), qRound(tipSurfItem->height() * dpr));
+                        overlapTipRect = scPx.intersected(tipPx).intersected(afterTipGrab.rect());
+                        for (int y = overlapTipRect.top(); y <= overlapTipRect.bottom(); ++y) {
+                            for (int x = overlapTipRect.left(); x <= overlapTipRect.right(); ++x) {
+                                QColor const c0 = beforeTipGrab.pixelColor(x, y);
+                                QColor const c1 = afterTipGrab.pixelColor(x, y);
+                                if (qAbs(c0.red() - c1.red()) + qAbs(c0.green() - c1.green()) + qAbs(c0.blue() - c1.blue()) >= 12)
+                                    ++overlapChanged;
+                            }
+                        }
+                    }
+                    bool const step22TipOk = tipShown && sameOverlay
+                        && tipBgItem && tipBgItem->objectName() == QStringLiteral("ravelToolTipBackground")
+                        && tipZVal >= 2000000.0 && tipItemZVal >= 2000000.0
+                        && tipZVal > scZVal && tipItemZVal > scItemZVal
+                        && overlapTipRect.width() >= 20 && overlapTipRect.height() >= 15
+                        && overlapChanged >= 150;
+                    reportStep(QStringLiteral("22.site-controls-tooltip-z"), step22TipOk,
+                        QStringLiteral("shown=%1 sameOverlay=%2 tipZ=%3/%4 scZ=%5/%6 overlap=%7x%8 changedPx=%9")
+                            .arg(tipShown).arg(sameOverlay).arg(tipZVal).arg(tipItemZVal)
+                            .arg(scZVal).arg(scItemZVal)
+                            .arg(overlapTipRect.width()).arg(overlapTipRect.height()).arg(overlapChanged));
+                    if (sharedTip)
+                        QMetaObject::invokeMethod(sharedTip, "hide");
+                    QMetaObject::invokeMethod(siteControls, "close");
+                    waitMs(60);
+                }
+
+                // Step 23: Hygiene (0 QML warnings + sandboxed config only + styled tooltip host active)
                 boostsMgr->clearTestingOverrides();
                 actionsMgr->clearTestingOverrides();
                 bool const tooltipHostActive = rootWindow->findChild<QObject*>(QStringLiteral("ravelToolTipHost")) != nullptr;
-                bool const step22Ok = qmlWarnings.isEmpty()
+                bool const step23Ok = qmlWarnings.isEmpty()
                     && config->configFilePath().startsWith(sandboxRoot)
                     && tooltipHostActive;
-                reportStep(QStringLiteral("22.hygiene-warnings-sandbox"), step22Ok,
+                reportStep(QStringLiteral("23.hygiene-warnings-sandbox"), step23Ok,
                     QStringLiteral("warnings=%1 tooltipHost=%2 cfg='%3'")
                         .arg(qmlWarnings.size())
                         .arg(tooltipHostActive)
@@ -12139,7 +12277,7 @@ Window {
                     std::cerr << "ravel-shell: verify-popouts FAILED (" << popFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-popouts OK (22/22 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-popouts OK (23/23 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

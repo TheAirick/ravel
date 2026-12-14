@@ -4,7 +4,8 @@ import Ravel.Shell
 
 // Sidebar URL pill (§2.4, RAV-40 §2): 34 px tall, radius 10.
 // At rest shows bold host + muted path with a GPU right-edge fade and quiet trailing "...".
-// On hover unfolds [contextual] [Copy] [Site Controls] in place right-to-left without moving text.
+// Hovering/clicking the trailing "..." unfolds [contextual] [Copy] [Site Controls] right-to-left
+// without moving the URL text, while hovering the URL text or Reader Mode badge keeps them stationary.
 Rectangle {
     id: pill
 
@@ -26,6 +27,7 @@ Rectangle {
     property var boostState: ({ eligible: false, host: "", exists: false, domain: "", hasCss: false, hasJs: false, enabled: false, fileLabel: "" })
     property bool autofillEligible: false
     property bool _copied: false
+    property bool _clickRevealed: false
     property bool revealed: false
 
     signal navigate(string rawUrl)
@@ -78,10 +80,17 @@ Rectangle {
         : 0
 
     readonly property bool copyFeedbackActive: pill._copied
+    readonly property bool actionsHaveFocus: contextualBtn.activeFocus || copyBtn.activeFocus || siteControlsBtn.activeFocus
+    readonly property bool actionTrayHovered: moreTriggerHover.hovered || (pill.revealed && actionsTrayHover.hovered)
     readonly property bool revealWanted: pill.quickActionsEnabled
         && !pill.editing
         && pill.showMore
-        && (pillHover.hovered || pill.siteControlsOpen || pill.copyFeedbackActive || pill.forceRevealForTesting)
+        && (pill.actionTrayHovered
+            || pill.actionsHaveFocus
+            || pill._clickRevealed
+            || pill.siteControlsOpen
+            || pill.copyFeedbackActive
+            || pill.forceRevealForTesting)
 
     readonly property real _readerBadgeReserve: (pill.readerOn && pill.showMore) ? 26 : 0
     readonly property real restRightInset: ((!pill.quickActionsEnabled || !pill.showMore)
@@ -136,6 +145,7 @@ Rectangle {
     }
 
     function triggerCopyAction(): void {
+        pill._clickRevealed = false
         if (pill.tabManager && pill.tabManager.copyActiveUrl)
             pill.tabManager.copyActiveUrl()
         pill.copyUrlRequested()
@@ -149,13 +159,22 @@ Rectangle {
     }
 
     onUrlChanged: {
+        pill._clickRevealed = false
         pill.refreshParts()
         if (!urlInput.activeFocus)
             urlInput.text = pill.editableUrl
         pill.syncRevealState()
     }
     onRevealWantedChanged: pill.syncRevealState()
-    onEditingChanged: pill.syncRevealState()
+    onEditingChanged: {
+        if (pill.editing)
+            pill._clickRevealed = false
+        pill.syncRevealState()
+    }
+    onSiteControlsOpenChanged: {
+        if (!pill.siteControlsOpen)
+            pill._clickRevealed = false
+    }
     onQuickActionsEnabledChanged: pill.syncRevealState()
     onShowMoreChanged: pill.syncRevealState()
 
@@ -386,7 +405,13 @@ Rectangle {
             tooltipText: pill.readerState === "loading"
                 ? qsTr("Preparing Reader Mode\u2026")
                 : qsTr("Exit Reader Mode  Ctrl+Alt+R")
-            onClicked: pill.readerToggleRequested()
+            ToolTip.visible: hovered && tooltipText.length > 0
+            ToolTip.delay: 450
+            ToolTip.text: tooltipText
+            onClicked: {
+                pill._clickRevealed = false
+                pill.readerToggleRequested()
+            }
 
             SequentialAnimation on opacity {
                 running: pill.readerState === "loading" && !Motion.reducedMotion
@@ -440,20 +465,75 @@ Rectangle {
         }
     }
 
-    // Hover-revealed action cluster: L->R [contextual?] [Copy] [Site Controls] (§2.1, §2.5, §2.7).
-    // Stagger runs right-to-left from the "..." slot: Site Controls (0ms), Copy (+28ms), Contextual (+56ms).
-    Row {
-        id: actionsCluster
-        objectName: "urlPillActions"
+    // Trailing "..." hover & click trigger zone: strictly scoped to the rightmost "..." slot
+    // so hovering the URL text or Reader Mode badge never expands the tray or shifts the badge.
+    Item {
+        id: moreTriggerZone
+        objectName: "urlPillMoreTriggerZone"
         anchors.right: parent.right
-        anchors.rightMargin: 5
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: 2
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: 29
+        z: 1
+        visible: pill.quickActionsEnabled && !pill.editing && pill.showMore
+
+        HoverHandler {
+            id: moreTriggerHover
+            enabled: pill.quickActionsEnabled && !pill.editing && pill.showMore
+        }
+
+        MouseArea {
+            id: moreTriggerMouse
+            objectName: "urlPillMoreTrigger"
+            anchors.fill: parent
+            enabled: pill.quickActionsEnabled && !pill.editing && pill.showMore && !pill.revealed
+            acceptedButtons: Qt.LeftButton | Qt.RightButton
+            cursorShape: Qt.PointingHandCursor
+            onClicked: function(mouse) {
+                if (mouse.button === Qt.RightButton) {
+                    const pt = moreTriggerMouse.mapToItem(pill, mouse.x, mouse.y)
+                    pill.openUrlContextMenu(pt.x, pt.y)
+                } else {
+                    pill._clickRevealed = true
+                }
+            }
+        }
+    }
+
+    // Expanded action tray container: wraps actionsCluster so its passive HoverHandler is an
+    // ancestor of every action IconButton MouseArea (never stolen when gliding across buttons).
+    Item {
+        id: actionsTrayZone
+        objectName: "urlPillActionsTrayZone"
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        width: pill.actionClusterWidth + 5
         z: 2
-        readonly property bool shown: pill.quickActionsEnabled && !pill.editing && pill.showMore && pill.revealed
-        opacity: shown ? 1.0 : 0.0
-        visible: pill.quickActionsEnabled && !pill.editing && pill.showMore && (shown || opacity > 0.001)
-        enabled: shown
+        visible: pill.quickActionsEnabled && !pill.editing && pill.showMore && (actionsCluster.shown || actionsCluster.opacity > 0.001)
+
+        HoverHandler {
+            id: actionsTrayHover
+            enabled: pill.quickActionsEnabled && !pill.editing && pill.showMore && pill.revealed
+            onHoveredChanged: {
+                if (!hovered && !moreTriggerHover.hovered)
+                    pill._clickRevealed = false
+            }
+        }
+
+        // Hover-revealed action cluster: L->R [contextual?] [Copy] [Site Controls] (§2.1, §2.5, §2.7).
+        // Stagger runs right-to-left from the "..." slot: Site Controls (0ms), Copy (+28ms), Contextual (+56ms).
+        Row {
+            id: actionsCluster
+            objectName: "urlPillActions"
+            anchors.right: parent.right
+            anchors.rightMargin: 5
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: 2
+            readonly property bool shown: pill.quickActionsEnabled && !pill.editing && pill.showMore && pill.revealed
+            opacity: shown ? 1.0 : 0.0
+            visible: pill.quickActionsEnabled && !pill.editing && pill.showMore && (shown || opacity > 0.001)
+            enabled: shown
 
         Behavior on opacity {
             enabled: !Motion.reducedMotion
@@ -548,6 +628,7 @@ Rectangle {
                     ToolTip.delay: 450
                     ToolTip.text: tooltipText
                     onClicked: {
+                        pill._clickRevealed = false
                         if (pill.showBoostContextual)
                             pill.siteControlsFocusThisSiteRequested(siteControlsBtn)
                         else
@@ -745,9 +826,13 @@ Rectangle {
                     ToolTip.visible: hovered && tooltipText.length > 0
                     ToolTip.delay: 450
                     ToolTip.text: tooltipText
-                    onClicked: pill.siteControlsToggleRequested(siteControlsBtn)
+                    onClicked: {
+                        pill._clickRevealed = false
+                        pill.siteControlsToggleRequested(siteControlsBtn)
+                    }
                 }
             }
+        }
         }
     }
 
@@ -854,6 +939,7 @@ Rectangle {
     }
 
     onActiveTabIdChanged: {
+        pill._clickRevealed = false
         const wasEditing = urlInput.activeFocus
         urlInput.text = pill.editableUrl
         if (wasEditing) {
