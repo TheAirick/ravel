@@ -17,7 +17,18 @@ public:
     {
     }
 
-    void processSection(ImportNode const& root, QString const& wrapperFolderName)
+    void addEssentials(QVector<ImportNode> const& essentials)
+    {
+        for (ImportNode const& node : essentials) {
+            if (node.kind != ImportNode::Kind::Bookmark)
+                continue;
+            if (!canAcceptBookmark(node.url))
+                continue;
+            commitItem(node.url, node.title, {}, /*forcePinned=*/false, /*isEssential=*/true, /*forceToday=*/false);
+        }
+    }
+
+    void processSection(ImportNode const& root, QString const& wrapperFolderName, bool forcePinnedItems = false)
     {
         if (root.children.isEmpty())
             return;
@@ -26,9 +37,9 @@ public:
             // Toolbar: loose bookmarks go top-level; child folders become top-level folders.
             for (ImportNode const& child : root.children) {
                 if (child.kind == ImportNode::Kind::Bookmark) {
-                    addBookmark(child.url, child.title, {}, false);
+                    addBookmark(child.url, child.title, {}, forcePinnedItems);
                 } else {
-                    walkFolderSubtree(child, /*topFolderName=*/child.title, /*subPath=*/{});
+                    walkFolderSubtree(child, /*topFolderName=*/child.title, /*subPath=*/{}, forcePinnedItems);
                 }
             }
         } else {
@@ -38,10 +49,10 @@ public:
                 if (child.kind == ImportNode::Kind::Bookmark) {
                     if (!canAcceptBookmark(child.url))
                         continue;
-                    QString const key = ensureTopFolder(topName);
-                    commitBookmark(child.url, child.title, key, false);
+                    QString const key = ensureTopFolder(topName, forcePinnedItems);
+                    commitItem(child.url, child.title, key, forcePinnedItems, false, false);
                 } else {
-                    walkFolderSubtree(child, topName, { child.title });
+                    walkFolderSubtree(child, topName, { child.title }, forcePinnedItems);
                 }
             }
         }
@@ -53,7 +64,18 @@ public:
             if (!canAcceptBookmark(url))
                 continue;
             QString const title = sanitizeImportTitle({}, url);
-            commitBookmark(url, title, {}, /*forcePinned=*/true);
+            commitItem(url, title, {}, /*forcePinned=*/true, /*isEssential=*/false, /*forceToday=*/false);
+        }
+    }
+
+    void addOpenTabs(QVector<ImportNode> const& openTabs)
+    {
+        for (ImportNode const& node : openTabs) {
+            if (node.kind != ImportNode::Kind::Bookmark)
+                continue;
+            if (!canAcceptBookmark(node.url))
+                continue;
+            commitItem(node.url, node.title, {}, /*forcePinned=*/false, /*isEssential=*/false, /*forceToday=*/true);
         }
     }
 
@@ -87,8 +109,14 @@ public:
 
         int regularBookmarks = 0;
         int pinnedCount = 0;
+        int essentialCount = 0;
+        int openTabCount = 0;
         for (ImportPlanItem const& item : plan.items) {
-            if (item.forcePinned)
+            if (item.isEssential)
+                ++essentialCount;
+            else if (item.forceToday)
+                ++openTabCount;
+            else if (item.forcePinned)
                 ++pinnedCount;
             else
                 ++regularBookmarks;
@@ -96,11 +124,13 @@ public:
         plan.counts.folders = static_cast<int>(plan.folders.size());
         plan.counts.bookmarks = regularBookmarks;
         plan.counts.pinned = pinnedCount;
+        plan.counts.essentials = essentialCount;
+        plan.counts.openTabs = openTabCount;
         return plan;
     }
 
 private:
-    QString ensureTopFolder(QString const& rawName)
+    QString ensureTopFolder(QString const& rawName, bool forcePinned)
     {
         QString const clean = sanitizeFolderName(rawName);
         QString const lookup = clean.toLower();
@@ -112,12 +142,12 @@ private:
             return {}; // Cap hit: flatten to top-level
 
         QString const key = QStringLiteral("f-%1").arg(++m_nextFolderSeq);
-        m_folders.append(ImportPlanFolder { key, clean, {} });
+        m_folders.append(ImportPlanFolder { key, clean, {}, forcePinned });
         m_topFolderByLowerName.insert(lookup, key);
         return key;
     }
 
-    QString ensureSubFolder(QString const& parentKey, QStringList const& subPath)
+    QString ensureSubFolder(QString const& parentKey, QStringList const& subPath, bool forcePinned)
     {
         if (parentKey.isEmpty() || subPath.isEmpty())
             return parentKey;
@@ -134,13 +164,17 @@ private:
             return parentKey; // Cap hit: flatten into kept parent ancestor
 
         QString const key = QStringLiteral("f-%1").arg(++m_nextFolderSeq);
-        m_folders.append(ImportPlanFolder { key, subName, parentKey });
+        m_folders.append(ImportPlanFolder { key, subName, parentKey, forcePinned });
         m_subFolderByKey.insert(lookup, key);
         return key;
     }
 
     // Iterative walk of a folder subtree (zero recursion).
-    void walkFolderSubtree(ImportNode const& startFolder, QString const& topFolderName, QStringList const& initialSubPath)
+    void walkFolderSubtree(
+        ImportNode const& startFolder,
+        QString const& topFolderName,
+        QStringList const& initialSubPath,
+        bool forcePinned)
     {
         struct Frame {
             ImportNode const* node { nullptr };
@@ -162,11 +196,11 @@ private:
             if (child.kind == ImportNode::Kind::Bookmark) {
                 if (!canAcceptBookmark(child.url))
                     continue;
-                QString const topKey = ensureTopFolder(topFolderName);
+                QString const topKey = ensureTopFolder(topFolderName, forcePinned);
                 QString const targetKey = top.subPath.isEmpty()
                     ? topKey
-                    : ensureSubFolder(topKey, top.subPath);
-                commitBookmark(child.url, child.title, targetKey, false);
+                    : ensureSubFolder(topKey, top.subPath, forcePinned);
+                commitItem(child.url, child.title, targetKey, forcePinned, false, false);
             } else {
                 QStringList nextSub = top.subPath;
                 nextSub.append(child.title);
@@ -191,17 +225,23 @@ private:
         return true;
     }
 
-    void commitBookmark(QString const& url, QString const& title, QString const& folderKey, bool forcePinned)
+    void commitItem(
+        QString const& url,
+        QString const& title,
+        QString const& folderKey,
+        bool forcePinned,
+        bool isEssential,
+        bool forceToday)
     {
         m_seenKeys.insert(importDedupKey(url));
-        m_items.append(ImportPlanItem { url, title, folderKey, forcePinned });
+        m_items.append(ImportPlanItem { url, title, folderKey, forcePinned, isEssential, forceToday });
     }
 
     void addBookmark(QString const& url, QString const& title, QString const& folderKey, bool forcePinned)
     {
         if (!canAcceptBookmark(url))
             return;
-        commitBookmark(url, title, folderKey, forcePinned);
+        commitItem(url, title, folderKey, forcePinned, false, false);
     }
 
     QSet<QString> const* m_existingKeys { nullptr };
@@ -220,14 +260,20 @@ private:
 ImportPlan buildImportPlan(
     ImportTree const& tree,
     QSet<QString> const* existingDedupKeys,
-    bool enforceItemCap)
+    bool enforceItemCap,
+    ImportPlanOptions const& options)
 {
     PlanBuilder builder(existingDedupKeys, enforceItemCap);
-    builder.processSection(tree.toolbar, {});
+    if (options.includeEssentials)
+        builder.addEssentials(tree.essentials);
+    bool const isArdia = (tree.kind == ImportProfileKind::ArdiaSession);
+    builder.processSection(tree.toolbar, {}, isArdia);
     builder.processSection(tree.other, QStringLiteral("Other Bookmarks"));
     builder.processSection(tree.menu, QStringLiteral("Bookmarks Menu"));
     builder.processSection(tree.mobile, QStringLiteral("Mobile Bookmarks"));
     builder.addPinnedTabs(tree.pinnedTabUrls);
+    if (options.includeOpenTabs)
+        builder.addOpenTabs(tree.openTabs);
     return builder.finalize(tree.counts);
 }
 

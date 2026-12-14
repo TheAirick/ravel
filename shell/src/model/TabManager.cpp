@@ -7304,12 +7304,15 @@ TabManager::ImportApplyResult TabManager::applyImportPlan(
         return res;
 
     QSet<QString> dedupKeys = importDedupKeysForWorkspace(workspaceId);
+    int essentialSlotsUsed = static_cast<int>(m_essentialSlots.size());
 
     struct ValidatedItem {
         QString url;
         QString title;
         QString folderKey;
         bool forcePinned { false };
+        bool isEssential { false };
+        bool forceToday { false };
     };
     QVector<ValidatedItem> keptItems;
     keptItems.reserve(std::min<int>(static_cast<int>(items.size()), ImportLimits::kMaxImportedItems));
@@ -7328,11 +7331,35 @@ TabManager::ImportApplyResult TabManager::applyImportPlan(
             continue;
         }
         dedupKeys.insert(key);
+
+        bool makeEssential = item.isEssential;
+        bool makeForcePinned = item.forcePinned;
+        bool makeForceToday = item.forceToday;
+        QString folderKey = item.folderKey;
+
+        if (makeEssential) {
+            folderKey.clear();
+            makeForceToday = false;
+            if (essentialSlotsUsed < ImportLimits::kMaxImportedEssentials) {
+                ++essentialSlotsUsed;
+                makeForcePinned = false;
+            } else {
+                // Essentials grid cap reached: keep the link safely as a loose Pinned tab.
+                makeEssential = false;
+                makeForcePinned = true;
+            }
+        } else if (makeForceToday) {
+            folderKey.clear();
+            makeForcePinned = false;
+        }
+
         keptItems.append(ValidatedItem {
             sanitized.url,
             sanitizeImportTitle(item.title, sanitized.url),
-            item.forcePinned ? QString() : item.folderKey,
-            item.forcePinned,
+            folderKey,
+            makeForcePinned,
+            makeEssential,
+            makeForceToday,
         });
     }
 
@@ -7367,7 +7394,8 @@ TabManager::ImportApplyResult TabManager::applyImportPlan(
                 return;
         }
         QString const cleanName = sanitizeFolderName(f.name);
-        QString const existingId = findImportTargetGroup(workspaceId, resolvedParentId, cleanName, pinned);
+        bool const groupPinned = pinned || f.forcePinned;
+        QString const existingId = findImportTargetGroup(workspaceId, resolvedParentId, cleanName, groupPinned);
         if (!existingId.isEmpty()) {
             resolvedGroupIds.insert(f.key, existingId);
             ++res.mergedFolders;
@@ -7377,7 +7405,7 @@ TabManager::ImportApplyResult TabManager::applyImportPlan(
         grp.id = QStringLiteral("group-%1").arg(m_nextGroupId++);
         grp.name = cleanName;
         grp.color = QColor();
-        grp.isPinned = pinned;
+        grp.isPinned = groupPinned;
         grp.isExpanded = false;
         grp.parentGroupId = resolvedParentId;
         grp.workspaceId = workspaceId;
@@ -7414,8 +7442,26 @@ TabManager::ImportApplyResult TabManager::applyImportPlan(
         entry.isActive = false;
         entry.recentlySpawned = false;
         entry.skipStartPage = true;
-        entry.isPinned = pinned || it.forcePinned;
-        entry.groupId = it.forcePinned ? QString() : resolvedGroupIds.value(it.folderKey);
+        if (it.isEssential) {
+            entry.isEssential = true;
+            entry.isPinned = false;
+            entry.groupId = QString();
+            res.createdEssentialTabIds.append(entry.id);
+            ++res.addedEssentials;
+        } else if (it.forceToday) {
+            entry.isEssential = false;
+            entry.isPinned = false;
+            entry.groupId = QString();
+            ++res.addedOpenTabs;
+        } else {
+            entry.isEssential = false;
+            entry.isPinned = pinned || it.forcePinned;
+            entry.groupId = resolvedGroupIds.value(it.folderKey);
+            if (entry.isPinned)
+                ++res.addedPinnedTabs;
+            else
+                ++res.addedOpenTabs;
+        }
         entry.workspaceId = workspaceId;
         entry.lastActiveMs = nowMs;
         entry.lastActivatedMs = nowMs;
@@ -7431,6 +7477,12 @@ TabManager::ImportApplyResult TabManager::applyImportPlan(
         m_tabs.append(std::move(e));
     endInsertRows();
 
+    for (int essId : res.createdEssentialTabIds) {
+        QString const slotKey = essential_tab_slot_key(essId);
+        if (!m_essentialSlots.contains(slotKey))
+            m_essentialSlots.append(slotKey);
+    }
+
     res.batchId = QStringLiteral("import-%1").arg(m_nextImportBatchId++);
     res.addedTabs = static_cast<int>(res.createdTabIds.size());
 
@@ -7438,6 +7490,7 @@ TabManager::ImportApplyResult TabManager::applyImportPlan(
     rec.batchId = res.batchId;
     rec.workspaceId = workspaceId;
     rec.createdTabIds = res.createdTabIds;
+    rec.createdEssentialTabIds = res.createdEssentialTabIds;
     rec.createdGroupIds = res.createdGroupIds;
     m_importBatches.append(std::move(rec));
     while (m_importBatches.size() > 3)
@@ -7471,9 +7524,13 @@ bool TabManager::undoImportBatch(QString const& batchId)
 
     ImportBatchRecord const rec = m_importBatches.takeAt(batchIdx);
     QSet<int> const batchTabIds(rec.createdTabIds.cbegin(), rec.createdTabIds.cend());
+    QSet<int> const batchEssentialTabIds(rec.createdEssentialTabIds.cbegin(), rec.createdEssentialTabIds.cend());
 
     // Only remove tabs from this batch that still exist, remain unloaded/never woken,
-    // and have not been promoted to Essential, stacked, split, or moved to another Space.
+    // and have not been stacked, split, modified across Spaces, or manually promoted/demoted.
+    // Newly imported Essentials are undone safely only if still untouched Essentials (with
+    // their essentialSlots cleaned up); regular imported tabs manually promoted to Essential
+    // by the user survive undo.
     QVector<int> rowsToRemove;
     rowsToRemove.reserve(rec.createdTabIds.size());
     for (int row = 0; row < m_tabs.size(); ++row) {
@@ -7481,9 +7538,16 @@ bool TabManager::undoImportBatch(QString const& batchId)
         if (!batchTabIds.contains(tab.id))
             continue;
         if (tab.isLoaded || !tab.explicitlyUnloaded || tab.isActive || tab.webView
-            || tab.isEssential || !tab.stackId.isEmpty() || !tab.splitGroupId.isEmpty()
-            || tab.workspaceId != rec.workspaceId) {
+            || !tab.stackId.isEmpty() || !tab.splitGroupId.isEmpty()) {
             continue;
+        }
+        bool const wasImportedEssential = batchEssentialTabIds.contains(tab.id);
+        if (wasImportedEssential) {
+            if (!tab.isEssential)
+                continue;
+        } else {
+            if (tab.isEssential || tab.workspaceId != rec.workspaceId)
+                continue;
         }
         rowsToRemove.append(row);
     }
@@ -7501,6 +7565,8 @@ bool TabManager::undoImportBatch(QString const& batchId)
             beginRemoveRows(QModelIndex(), rangeStart, rangeEnd);
             for (int r = rangeStart; r <= rangeEnd; ++r) {
                 int const removedId = m_tabs[r].id;
+                if (m_tabs[r].isEssential)
+                    removeEssentialSlotKey(essential_tab_slot_key(removedId));
                 if (m_hoveredPaneTabId == removedId)
                     m_hoveredPaneTabId = -1;
                 for (WorkspaceEntry& ws : m_workspaces) {

@@ -7,18 +7,26 @@
 
 namespace Ravel {
 
+struct ImportPlanOptions {
+    bool includeEssentials { true };
+    bool includeOpenTabs { true };
+};
+
 // Maps a parsed ImportTree into a flat 2-level ImportPlan (folders + items)
-// matching §2.3:
+// matching §2.3 and RAV-46:
+// - Ardia Essentials -> items with isEssential=true (when options.includeEssentials)
 // - Toolbar loose bookmarks -> top-level (no folder)
 // - Toolbar folder F -> top-level folder F; F/G -> subfolder G under F;
 //   F/G/H/... -> subfolder "G / H / ..." under F
 // - Other/Menu/Mobile -> top-level folder "Other Bookmarks" / "Bookmarks Menu" /
 //   "Mobile Bookmarks" with children underneath
 // - Chromium pinned_tabs -> loose items with forcePinned=true
+// - Ardia open/last-window tabs -> loose items with forceToday=true (when options.includeOpenTabs)
 // - Empty folders pruned; folder cap = 200; optional dedup & item cap = 2000.
 ImportPlan buildImportPlan(
     ImportTree const& tree,
     QSet<QString> const* existingDedupKeys = nullptr,
-    bool enforceItemCap = true);
+    bool enforceItemCap = true,
+    ImportPlanOptions const& options = {});
 
 } // namespace Ravel
