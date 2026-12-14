@@ -313,6 +313,7 @@ signals:
     void isMutedChanged();
     void htmlFullscreenChanged();
     void initialUrlChanged();
+    void pageViewUnloaded();
     void tabIdChanged();
     void workspaceProfileKeyChanged();
     void skipInitialStartPageChanged();

@@ -32,6 +32,7 @@
 #include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
 #include "model/WorkspacesModel.h"
+#include "reader/ReaderText.h"
 
 #include <QClipboard>
 #include <QCloseEvent>
@@ -833,6 +834,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "OnboardingManager", Ravel::OnboardingManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "VimHintController", Ravel::VimHintController::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BrowserImportService", Ravel::BrowserImportService::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ReaderText", Ravel::ReaderText::instance());
         QTemporaryDir cleanImportSandbox;
         Ravel::ImportEnv cleanImportEnv;
         cleanImportEnv.home = cleanImportSandbox.filePath(QStringLiteral("home"));
@@ -911,6 +913,8 @@ void test_hover_overlay_and_qml_policy()
                  "PipWindow",
                  "PopoverCard",
                  "PopoutTile",
+                 "ReaderOverlay",
+                 "ReaderToolbar",
                  "SectionDivider",
                  "SettingsAppearance",
                  "SettingsAutomation",
@@ -6326,6 +6330,56 @@ void test_hover_overlay_and_qml_policy()
                 check(scRows >= 25 && scCaps >= 50 && scBadRows == 0,
                     "RAV-33 (#bug-01a272dc-77c5): SettingsShortcuts renders non-empty visible keycap badges strictly inside row bounds");
 
+                // RAV-45: ReaderToolbar compact mode (< 560 px) and reduced-motion zero-running-animations check
+                {
+                    int const warningsBefore = warnings.size();
+                    QString const prevMotion = Ravel::RavelConfig::instance()->motionMode();
+                    Ravel::RavelConfig::instance()->setMotionMode(QStringLiteral("reduced"));
+                    QQmlComponent tbComp(&engine);
+                    tbComp.setData(
+                        "import QtQuick\n"
+                        "import Ravel.Shell\n"
+                        "Window {\n"
+                        "    width: 720; height: 240; visible: true\n"
+                        "    ReaderToolbar {\n"
+                        "        id: tb\n"
+                        "        objectName: 'testReaderToolbar'\n"
+                        "        anchors.horizontalCenter: parent.horizontalCenter\n"
+                        "        paneWidth: parent.width\n"
+                        "        shown: true\n"
+                        "    }\n"
+                        "}\n",
+                        QUrl(QStringLiteral("qrc:/test_rav45_reader_toolbar.qml")));
+                    QScopedPointer<QObject> tbWinObj(tbComp.create());
+                    auto* tbWin = qobject_cast<QQuickWindow*>(tbWinObj.data());
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    auto* tbItem = tbWin ? findQuickExact(tbWin->contentItem(), QStringLiteral("testReaderToolbar")) : nullptr;
+                    auto* fullRow = tbItem ? findQuickExact(tbItem, QStringLiteral("readerToolbarFullRow")) : nullptr;
+                    auto* compactRow = tbItem ? findQuickExact(tbItem, QStringLiteral("readerToolbarCompactRow")) : nullptr;
+                    check(tbWin != nullptr && tbItem != nullptr && fullRow != nullptr && compactRow != nullptr
+                            && !tbItem->property("compactMode").toBool()
+                            && fullRow->isVisible()
+                            && !compactRow->isVisible(),
+                        "RAV-45: ReaderToolbar shows full layout at >= 560 px");
+
+                    if (tbWin && tbItem && fullRow && compactRow) {
+                        tbWin->resize(480, 240);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        check(tbItem->property("compactMode").toBool()
+                                && !fullRow->isVisible()
+                                && compactRow->isVisible(),
+                            "RAV-45: ReaderToolbar switches to compact [Aa][x] layout below 560 px");
+
+                        tbItem->setProperty("shown", false);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        check(tbItem->opacity() < 0.01 && qFuzzyCompare(tbItem->y(), 14.0),
+                            "RAV-45: ReaderToolbar honors reduced motion (instant opacity, no y-slide)");
+                    }
+                    Ravel::RavelConfig::instance()->setMotionMode(prevMotion);
+                    check(warnings.size() == warningsBefore,
+                        "RAV-45: ReaderToolbar standalone presentation check emits 0 QML warnings");
+                }
+
                 // Narrow 460px (720px window with sidebar) & 280px floor: all 7 pills visible, unclipped, and clickable!
                 QStringList const sections {
                     QStringLiteral("appearance"),
@@ -9437,6 +9491,78 @@ void test_shell_handoff_and_peek_geometry_store()
             std::cerr << "Missing shortcut sequences in SettingsShortcutCatalog.js: " << missing.join(", ").toStdString() << "\n";
         check(missing.isEmpty(),
             "RAV-33: every Shortcut sequence in CoreShortcuts.qml and PeekWindow.qml is listed in SettingsShortcutCatalog.js");
+    }
+
+    // RAV-45: Static security & text-format lint over ReaderOverlay.qml and ReaderToolbar.qml.
+    // Guarantees zero QML Image/AnimatedImage, zero RichText/MarkdownText/AutoText, every Text
+    // declares explicit textFormat, and StyledText appears only on ReaderText.markup(...) bindings.
+    {
+        QString const shellSrcDir = QStringLiteral(RAVEL_SHELL_SOURCE_DIR);
+        QStringList const readerQmlFiles = {
+            shellSrcDir + QStringLiteral("/qml/components/ReaderOverlay.qml"),
+            shellSrcDir + QStringLiteral("/qml/components/ReaderToolbar.qml"),
+        };
+        static QRegularExpression const forbiddenRe(
+            QStringLiteral("\\b(?:Image\\s*\\{|AnimatedImage\\b|Text\\.RichText|Text\\.MarkdownText|Text\\.AutoText)"));
+        static QRegularExpression const textBlockRe(QStringLiteral("\\bText\\s*\\{"));
+
+        for (QString const& path : readerQmlFiles) {
+            QFile f(path);
+            check(f.open(QIODevice::ReadOnly),
+                QStringLiteral("RAV-45 lint: readable %1").arg(path).toStdString().c_str());
+            if (!f.isOpen())
+                continue;
+            QString const src = QString::fromUtf8(f.readAll());
+            auto const forbMatch = forbiddenRe.match(src);
+            check(!forbMatch.hasMatch(),
+                QStringLiteral("RAV-45 lint: no Image/AnimatedImage/RichText/MarkdownText/AutoText in %1 (matched: %2)")
+                    .arg(path, forbMatch.captured(0))
+                    .toStdString()
+                    .c_str());
+
+            int textBlockCount = 0;
+            auto it = textBlockRe.globalMatch(src);
+            while (it.hasNext()) {
+                auto const m = it.next();
+                ++textBlockCount;
+                qsizetype const openBrace = src.indexOf(QLatin1Char('{'), m.capturedStart());
+                int depth = 0;
+                qsizetype closeBrace = -1;
+                for (qsizetype pos = openBrace; pos < src.size(); ++pos) {
+                    QChar const c = src.at(pos);
+                    if (c == QLatin1Char('{'))
+                        ++depth;
+                    else if (c == QLatin1Char('}')) {
+                        --depth;
+                        if (depth == 0) {
+                            closeBrace = pos;
+                            break;
+                        }
+                    }
+                }
+                check(closeBrace > openBrace, "RAV-45 lint: balanced braces on Text block");
+                if (closeBrace <= openBrace)
+                    continue;
+                QString const body = src.mid(openBrace, closeBrace - openBrace + 1);
+                bool const hasPlain = body.contains(QStringLiteral("textFormat: Text.PlainText"));
+                bool const hasStyled = body.contains(QStringLiteral("textFormat: Text.StyledText"));
+                check(hasPlain || hasStyled,
+                    QStringLiteral("RAV-45 lint: Text block #%1 in %2 declares explicit PlainText or StyledText")
+                        .arg(textBlockCount)
+                        .arg(path)
+                        .toStdString()
+                        .c_str());
+                if (hasStyled) {
+                    check(body.contains(QStringLiteral("text: ReaderText.markup(")),
+                        QStringLiteral("RAV-45 lint: StyledText block #%1 in %2 binds text exclusively to ReaderText.markup(...)")
+                            .arg(textBlockCount)
+                            .arg(path)
+                            .toStdString()
+                            .c_str());
+                }
+            }
+            check(textBlockCount > 0, "RAV-45 lint: found Text blocks to validate");
+        }
     }
 }
 

@@ -981,6 +981,7 @@ void RavelWebViewItem::unloadPageView()
         if (WebView::Application::is_initialized())
             RavelWebApplication::the().clear_active_view(m_pageView.ptr());
         m_pageView.clear();
+        emit pageViewUnloaded();
     } else if (m_htmlFullscreen) {
         m_htmlFullscreen = false;
         emit htmlFullscreenChanged();

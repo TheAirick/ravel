@@ -262,6 +262,14 @@ Window {
     function openFindBar() {
         if (!tabManager || tabManager.activeInternalPage.length > 0)
             return
+        if (tabManager.activeReaderOn) {
+            tabManager.exitReaderMode(tabManager.activeTabId)
+            Qt.callLater(function() {
+                if (root && !root.mainWindowClosing)
+                    root.openFindBar()
+            })
+            return
+        }
         VimHintController.dismiss()
         if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem)
             webCanvas.autofillPopupItem.closeInternally()
@@ -297,9 +305,29 @@ Window {
         }
     }
 
+    function toggleReaderMode() {
+        if (!tabManager)
+            return false
+        if (historyPopover.isOpen)
+            historyPopover.closeHistory()
+        if (commandPalette.isOpen)
+            commandPalette.closePalette()
+        return tabManager.toggleReaderModeActive()
+    }
+
+    function showReaderTextSizeToast() {
+        actionToast.pendingPrimaryAction = ""
+        actionToast.showToast(qsTr("Text size %1").arg(RavelConfig.readerFontSize), true, "", "", "")
+    }
+
     function zoomInActiveTab() {
         if (!tabManager || tabManager.activeInternalPage.length > 0)
             return 1.0
+        if (tabManager.activeReaderOn) {
+            RavelConfig.stepReaderFontSize(1)
+            showReaderTextSizeToast()
+            return tabManager.activeZoomLevel
+        }
         var nextZoom = tabManager.zoomInActive()
         showZoomToast(nextZoom)
         return nextZoom
@@ -308,6 +336,11 @@ Window {
     function zoomOutActiveTab() {
         if (!tabManager || tabManager.activeInternalPage.length > 0)
             return 1.0
+        if (tabManager.activeReaderOn) {
+            RavelConfig.stepReaderFontSize(-1)
+            showReaderTextSizeToast()
+            return tabManager.activeZoomLevel
+        }
         var nextZoom = tabManager.zoomOutActive()
         showZoomToast(nextZoom)
         return nextZoom
@@ -316,6 +349,11 @@ Window {
     function resetZoomActiveTab() {
         if (!tabManager || tabManager.activeInternalPage.length > 0)
             return 1.0
+        if (tabManager.activeReaderOn) {
+            RavelConfig.setReaderFontSize(18)
+            showReaderTextSizeToast()
+            return tabManager.activeZoomLevel
+        }
         var nextZoom = tabManager.resetZoomActive()
         showZoomToast(nextZoom)
         return nextZoom
@@ -593,6 +631,10 @@ Window {
             return true
         if (chromeHost.sidebarDragActive)
             return true
+        if (tabManager.activeReaderOn
+                && !chromeHost.sidebarUrlBarFocused
+                && root.isItemInside(root.activeFocusItem, webCanvas))
+            return true
         return !root.isZeroChrome && root.sidebarCollapsed && root.sidebarPeeking
             && !chromeHost.sidebarUrlBarFocused && !chromeHost.sidebarHasOpenOverlay
     }
@@ -648,6 +690,12 @@ Window {
             chromeHost.cancelActiveSidebarDrag()
             return
         }
+        if (tabManager.activeReaderOn
+                && !chromeHost.sidebarUrlBarFocused
+                && root.isItemInside(root.activeFocusItem, webCanvas)) {
+            tabManager.exitReaderMode(tabManager.activeTabId)
+            return
+        }
         if (root.sidebarCollapsed && root.sidebarPeeking) {
             root.dismissSidebarPeek()
             tabManager.focusActiveWebView()
@@ -662,6 +710,18 @@ Window {
         }
         onInternalPageFocusRequested: function(tabId) {
             Qt.callLater(function() { webCanvas.focusInternalPage(tabId) })
+        }
+        onReaderFocusRequested: function(tabId) {
+            Qt.callLater(function() { webCanvas.focusReader(tabId) })
+        }
+        onReaderUnavailable: function(tabId, reason) {
+            actionToast.pendingPrimaryAction = ""
+            if (reason === "not-article")
+                actionToast.showToast(qsTr("Reader Mode isn't available for this page"), true, "", "", "")
+            else if (reason === "timeout")
+                actionToast.showToast(qsTr("This page took too long to prepare for Reader Mode"), true, "", "", "")
+            else
+                actionToast.showToast(qsTr("Couldn't open Reader Mode on this page"), true, "", "", "")
         }
         onInternalPageErrorToast: function(message) {
             chromeToast.showMessage(message)

@@ -275,6 +275,9 @@ foreach(_comp
     PopoverCard.qml
     PopoutGeometry.js
     PopoutTile.qml
+    ReaderOverlay.qml
+    ReaderPalette.js
+    ReaderToolbar.qml
     SectionDivider.qml
     SettingsAppearance.qml
     SettingsAutomation.qml
@@ -543,6 +546,8 @@ qt_add_qml_module(ravel-shell
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
         qml/components/PopoutTile.qml
+        qml/components/ReaderOverlay.qml
+        qml/components/ReaderToolbar.qml
         qml/components/SectionDivider.qml
         qml/components/SettingsAppearance.qml
         qml/components/SettingsAutomation.qml
@@ -595,6 +600,7 @@ qt_add_qml_module(ravel-shell
         qml/icons/ravel-256.png
         qml/icons/wonder/WonderPaths.js
         qml/components/PopoutGeometry.js
+        qml/components/ReaderPalette.js
         qml/components/SettingsShortcutCatalog.js
 )
 

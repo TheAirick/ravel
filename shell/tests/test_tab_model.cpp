@@ -4681,6 +4681,169 @@ void test_rav44_deferred_batch_import()
     Q_UNUSED(existingTargetTab);
 }
 
+void test_rav45_reader_mode_state_machine()
+{
+    using Ravel::RavelConfig;
+    using Ravel::TabManager;
+
+    RavelConfig cfg(false);
+    cfg.setAutomationEnabled(false);
+    TabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    QString const validArticleJson = QStringLiteral(
+        "{\"v\":1,\"ok\":true,\"title\":\"Reader Test Article\",\"site\":\"Example\","
+        "\"blocks\":["
+        "{\"t\":\"p\",\"r\":[{\"x\":\"")
+        + QString(200, QLatin1Char('a'))
+        + QStringLiteral("\"}]},"
+        "{\"t\":\"p\",\"r\":[{\"x\":\"")
+        + QString(200, QLatin1Char('b'))
+        + QStringLiteral("\"}]},"
+        "{\"t\":\"p\",\"r\":[{\"x\":\"")
+        + QString(200, QLatin1Char('c'))
+        + QStringLiteral("\"}]}"
+        "]}");
+
+    int const tabA = tm.createTab(QStringLiteral("https://example.com/article-a"), true);
+    int const tabB = tm.createTab(QStringLiteral("https://example.com/article-b"), false);
+    tm.activateTab(tabA);
+
+    struct PendingExtract {
+        int tabId { -1 };
+        std::function<void(QString)> cb;
+    };
+    QVector<PendingExtract> pending;
+    tm.setReaderExtractHookForTesting([&pending](int tabId, std::function<void(QString)> cb) {
+        pending.append(PendingExtract { tabId, std::move(cb) });
+    });
+
+    int focusRequestedTab = -1;
+    QString lastUnavailableReason;
+    QString lastExitCause;
+    int exitCount = 0;
+    QObject::connect(&tm, &TabManager::readerFocusRequested, [&](int tid) { focusRequestedTab = tid; });
+    QObject::connect(&tm, &TabManager::readerUnavailable, [&](int, QString const& r) { lastUnavailableReason = r; });
+    QObject::connect(&tm, &TabManager::readerExited, [&](int, QString const& c) {
+        lastExitCause = c;
+        ++exitCount;
+    });
+
+    // 1. off -> loading -> on
+    check(tm.activeReaderState() == QStringLiteral("off") && !tm.activeReaderOn() && tm.activeReaderAvailable(),
+        "RAV-45: reader starts off and available on web tab");
+    check(tm.toggleReaderMode(tabA) && tm.activeReaderState() == QStringLiteral("loading") && pending.size() == 1,
+        "RAV-45: toggleReaderMode transitions off -> loading");
+    auto firstReq = pending.takeFirst();
+    firstReq.cb(validArticleJson);
+    check(tm.activeReaderState() == QStringLiteral("on")
+            && tm.activeReaderOn()
+            && tm.readerArticleModel(tabA) != nullptr
+            && tm.activeReaderMinutes() >= 1
+            && focusRequestedTab == tabA,
+        "RAV-45: extraction completion transitions loading -> on and requests reader focus");
+
+    // 2. focusActiveWebView routes to readerFocusRequested while reader is on
+    focusRequestedTab = -1;
+    tm.focusActiveWebView();
+    check(focusRequestedTab == tabA,
+        "RAV-45: focusActiveWebView emits readerFocusRequested when reader is on");
+
+    // 3. Per-tab isolation: A on, switch to B (off), back to A (still on)
+    tm.activateTab(tabB);
+    check(tm.activeReaderState() == QStringLiteral("off") && !tm.activeReaderOn(),
+        "RAV-45: switching to tab B shows reader off");
+    tm.activateTab(tabA);
+    check(tm.activeReaderState() == QStringLiteral("on") && tm.activeReaderOn() && tm.readerArticleModel(tabA) != nullptr,
+        "RAV-45: switching back to tab A keeps reader on");
+
+    // 4. Reader state absent from session JSON
+    QString const sessionStr = QString::fromUtf8(QJsonDocument(tm.serializeSessionToJson()).toJson(QJsonDocument::Compact));
+    check(!sessionStr.contains(QStringLiteral("readerState"))
+            && !sessionStr.contains(QStringLiteral("Reader Test Article")),
+        "RAV-45: reader state and article content are absent from session JSON");
+
+    // 5. Fragment-only URL change keeps reader; path change exits it
+    tm.setTabUrlForTesting(tabA, QStringLiteral("https://example.com/article-a#section-2"));
+    check(tm.activeReaderOn(), "RAV-45: fragment-only URL change keeps reader on");
+    tm.setTabUrlForTesting(tabA, QStringLiteral("https://example.com/article-other"));
+    check(!tm.activeReaderOn() && lastExitCause == QStringLiteral("navigation"),
+        "RAV-45: path URL change exits reader with cause=navigation");
+
+    // 6. Toggle during loading cancels and late callback is dropped
+    check(tm.toggleReaderMode(tabA) && tm.activeReaderState() == QStringLiteral("loading") && pending.size() == 1,
+        "RAV-45: re-entering starts loading");
+    check(tm.toggleReaderMode(tabA) && tm.activeReaderState() == QStringLiteral("off"),
+        "RAV-45: toggle during loading cancels back to off");
+    auto cancelledReq = pending.takeFirst();
+    cancelledReq.cb(validArticleJson);
+    check(tm.activeReaderState() == QStringLiteral("off") && tm.readerArticleModel(tabA) == nullptr,
+        "RAV-45: late callback after cancel is silently dropped");
+
+    // 7. navGen change drops stale extraction result
+    check(tm.toggleReaderMode(tabA) && pending.size() == 1, "RAV-45: loading started for navGen race");
+    tm.bumpTabNavigationGenerationForTesting(tabA);
+    auto staleNavReq = pending.takeFirst();
+    staleNavReq.cb(validArticleJson);
+    check(tm.activeReaderState() == QStringLiteral("loading"),
+        "RAV-45: mismatched navGen drops result without turning reader on");
+    tm.toggleReaderMode(tabA); // cancel loading back to off
+
+    // 8. not-article emits readerUnavailable and sets activeReaderUnavailableHere
+    lastUnavailableReason.clear();
+    check(tm.toggleReaderMode(tabA) && pending.size() == 1, "RAV-45: loading started for not-article");
+    auto notArtReq = pending.takeFirst();
+    notArtReq.cb(QStringLiteral("{\"v\":1,\"ok\":false,\"reason\":\"not-article\"}"));
+    check(tm.activeReaderState() == QStringLiteral("off")
+            && lastUnavailableReason == QStringLiteral("not-article")
+            && tm.activeReaderUnavailableHere(),
+        "RAV-45: not-article emits readerUnavailable and sets activeReaderUnavailableHere");
+
+    // 9. Exits on PiP, fullscreen, agent (when automation enabled), unload
+    auto enterNow = [&]() {
+        tm.toggleReaderMode(tabA);
+        if (!pending.isEmpty())
+            pending.takeFirst().cb(validArticleJson);
+    };
+
+    enterNow();
+    check(tm.activeReaderOn(), "RAV-45: entered reader before PiP test");
+    tm.setTabInPip(tabA, true);
+    check(!tm.activeReaderOn() && lastExitCause == QStringLiteral("pip"), "RAV-45: PiP exits reader");
+    tm.setTabInPip(tabA, false);
+
+    enterNow();
+    check(tm.activeReaderOn(), "RAV-45: entered reader before fullscreen test");
+    tm.setTabHtmlFullscreenForTesting(tabA, true);
+    check(!tm.activeReaderOn() && lastExitCause == QStringLiteral("fullscreen"), "RAV-45: fullscreen exits reader");
+    tm.setTabHtmlFullscreenForTesting(tabA, false);
+
+    cfg.setAutomationEnabled(true);
+    enterNow();
+    check(tm.activeReaderOn(), "RAV-45: entered reader before agent test");
+    tm.setTabAgentActive(tabA, true);
+    check(!tm.activeReaderOn() && lastExitCause == QStringLiteral("agent"), "RAV-45: agentActive exits reader");
+    tm.setTabAgentActive(tabA, false);
+    cfg.setAutomationEnabled(false);
+
+    enterNow();
+    check(tm.activeReaderOn(), "RAV-45: entered reader before unload test");
+    tm.unloadTab(tabA);
+    check(tm.tabById(tabA)->readerState == QStringLiteral("off") && lastExitCause == QStringLiteral("unloaded"),
+        "RAV-45: unload exits reader with cause=unloaded");
+
+    // Close tab deletes readerModel cleanly with NO readerExited signal
+    tm.activateTab(tabB);
+    tm.toggleReaderMode(tabB);
+    pending.takeFirst().cb(validArticleJson);
+    check(tm.activeReaderOn(), "RAV-45: tab B reader on before close");
+    int const exitsBeforeClose = exitCount;
+    tm.closeTab(tabB);
+    check(exitCount == exitsBeforeClose, "RAV-45: closeTab deletes reader model without emitting readerExited");
+
+    tm.setReaderExtractHookForTesting({});
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -4713,6 +4876,7 @@ int main(int argc, char* argv[])
     test_rav43_folder_view_mode();
     test_rav43_sidebar_tile_rows();
     test_rav44_deferred_batch_import();
+    test_rav45_reader_mode_state_machine();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

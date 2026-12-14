@@ -30,6 +30,7 @@ namespace Ravel {
 
 class RavelConfig;
 class RavelWebViewItem;
+class ReaderArticleModel;
 
 struct WorkspaceEntry {
     QString id;
@@ -160,6 +161,15 @@ struct TabEntry {
     int spawnedFromTabId { -1 };
     QPointer<RavelWebViewItem> webView;
     QVector<QMetaObject::Connection> connections;
+    // In-memory Native Reader Mode state (RAV-45; NEVER serialized to session.json or disk).
+    QString readerState { QStringLiteral("off") }; // "off" | "loading" | "on"
+    QPointer<ReaderArticleModel> readerModel;
+    QString readerUrlNoFragment;
+    quint64 readerNavGen { 0 };
+    QPointer<RavelWebViewItem> readerView;
+    quint64 readerRequestSeq { 0 };
+    QString readerUnavailableUrl;
+    QString readerUnavailableReason;
 };
 
 // Multi-tab model and controller exposed to QML.
@@ -186,6 +196,12 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QString activeFaviconSource READ activeFaviconSource NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeHtmlFullscreen READ activeHtmlFullscreen NOTIFY activeHtmlFullscreenChanged)
     Q_PROPERTY(double activeZoomLevel READ activeZoomLevel NOTIFY activeTabStateChanged)
+    Q_PROPERTY(QString activeReaderState READ activeReaderState NOTIFY activeTabStateChanged)
+    Q_PROPERTY(bool activeReaderOn READ activeReaderOn NOTIFY activeTabStateChanged)
+    Q_PROPERTY(int activeReaderMinutes READ activeReaderMinutes NOTIFY activeTabStateChanged)
+    Q_PROPERTY(bool activeReaderAvailable READ activeReaderAvailable NOTIFY activeTabStateChanged)
+    Q_PROPERTY(bool activeReaderUnavailableHere READ activeReaderUnavailableHere NOTIFY activeTabStateChanged)
+    Q_PROPERTY(QString activeReaderUnavailableReason READ activeReaderUnavailableReason NOTIFY activeTabStateChanged)
     Q_PROPERTY(int activeFindMatchIndex READ activeFindMatchIndex NOTIFY activeTabStateChanged)
     Q_PROPERTY(int activeFindMatchCount READ activeFindMatchCount NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeSplitGroupId READ activeSplitGroupId NOTIFY activeTabStateChanged)
@@ -254,6 +270,8 @@ public:
         AgentLiveRole,
         WorkspaceSandboxedRole,
         PaneIndexRole,
+        ReaderStateRole,
+        ReaderOnRole,
     };
     Q_ENUM(Roles)
 
@@ -280,6 +298,13 @@ public:
     QString activeFaviconSource() const;
     bool activeHtmlFullscreen() const;
     double activeZoomLevel() const;
+    QString activeReaderState() const;
+    bool activeReaderOn() const;
+    int activeReaderMinutes() const;
+    bool activeReaderAvailable() const;
+    bool activeReaderUnavailableHere() const;
+    QString activeReaderUnavailableReason() const;
+    qint64 lastReaderParseMs() const { return m_lastReaderParseMs; }
     int activeFindMatchIndex() const;
     int activeFindMatchCount() const;
     QString activeSplitGroupId() const;
@@ -353,6 +378,14 @@ public:
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stop();
     Q_INVOKABLE void exitActiveHtmlFullscreen();
+    Q_INVOKABLE bool toggleReaderMode(int tabId);
+    Q_INVOKABLE bool enterReaderMode(int tabId);
+    Q_INVOKABLE void exitReaderMode(int tabId, QString const& cause = QStringLiteral("user"));
+    Q_INVOKABLE QObject* readerArticleModel(int tabId) const;
+    Q_INVOKABLE bool toggleReaderModeActive();
+    void setReaderExtractHookForTesting(std::function<void(int tabId, std::function<void(QString)>)> hook);
+    void setTabUrlForTesting(int tabId, QString const& url);
+    void bumpTabNavigationGenerationForTesting(int tabId);
     Q_INVOKABLE double zoomInActive();
     Q_INVOKABLE double zoomOutActive();
     Q_INVOKABLE double resetZoomActive();
@@ -610,6 +643,9 @@ signals:
     void openInPeekRequested(QString const& url, bool focusUrl);
     void internalPageFocusRequested(int tabId);
     void internalPageErrorToast(QString const& message);
+    void readerFocusRequested(int tabId);
+    void readerUnavailable(int tabId, QString const& reason);
+    void readerExited(int tabId, QString const& cause);
 
 private:
     struct CreateTabOptions {
@@ -642,6 +678,19 @@ private:
     qint64 nextActivationTimestamp();
     void disconnectTabConnections(TabEntry& entry);
     void exitTabHtmlFullscreen(int tabId);
+    static QString stripUrlFragment(QString const& rawUrl);
+    static QString urlOrigin(QString const& rawUrl);
+    bool isReaderAvailableForTab(TabEntry const& tab, QString* unavailableCodeOut = nullptr) const;
+    void clearReaderModelSilent(TabEntry& entry);
+    void handleReaderExtractionResult(
+        int tabId,
+        quint64 requestSeq,
+        quint64 navGenSnapshot,
+        QString const& urlSnapshot,
+        QString const& urlNoFragmentSnapshot,
+        QString const& originSnapshot,
+        RavelWebViewItem* viewSnapshot,
+        QString const& rawJson);
     void syncTabFromWebView(int tabId, RavelWebViewItem* view);
     void emitRowDataChanged(int row, QList<int> const& roles);
     int computeSpawnInsertIndex(
@@ -745,6 +794,9 @@ private:
     QHash<QString, bool> m_lastWorkspaceSandboxed;
     QHash<QString, QString> m_spaceAttention;
     std::function<void(int tabId)> m_beforeTabWakeCallback;
+    std::function<void(int tabId, std::function<void(QString)>)> m_readerExtractHook;
+    QHash<int, quint64> m_testNavGenOverrides;
+    qint64 m_lastReaderParseMs { -1 };
 };
 
 }

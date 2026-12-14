@@ -419,6 +419,17 @@ Item {
         return false
     }
 
+    function focusReader(tabId) {
+        for (var i = 0; i < tabRepeater.count; ++i) {
+            var slot = tabRepeater.itemAt(i)
+            if (slot && slot.tabId === tabId && slot.readerOverlayItem) {
+                slot.readerOverlayItem.forceActiveFocus()
+                return true
+            }
+        }
+        return false
+    }
+
     readonly property var splitPanes: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPanes : []
     readonly property var splitPaneIds: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPaneIds : []
     readonly property bool isHtmlFullscreen: canvasFrame.tabManager ? Boolean(canvasFrame.tabManager.activeHtmlFullscreen) : false
@@ -529,12 +540,25 @@ Item {
                 readonly property var tabSlot: parent ? parent.slotItem : null
                 readonly property Item webViewItem: webViewLoader.item
                 readonly property Item internalPageItem: internalPageLoader.item
+                readonly property Item readerOverlayItem: readerLoader.item
                 property bool internalEverShown: false
                 property bool pipPlaceholderEverShown: false
                 property bool agentChromeEverShown: false
                 property bool reparentingPip: false
+                property bool readerOverlayActive: false
 
                 anchors.fill: parent
+
+                readonly property bool readerOn: Boolean(tabSlot && tabSlot.readerOn)
+                onReaderOnChanged: {
+                    if (readerOn) {
+                        readerOverlayActive = true
+                    } else if (readerLoader.item && readerLoader.item.startExitAnimation) {
+                        readerLoader.item.startExitAnimation()
+                    } else {
+                        readerOverlayActive = false
+                    }
+                }
 
                 readonly property bool showAgentChrome: Boolean(tabSlot
                     && RavelConfig.automationEnabled
@@ -565,6 +589,8 @@ Item {
                         agentChromeEverShown = true
                     if (isInPip)
                         pipPlaceholderEverShown = true
+                    if (readerOn)
+                        readerOverlayActive = true
                 }
 
                 function syncPipHosting() {
@@ -650,6 +676,8 @@ Item {
                                 || canvasFrame.autofillPopupOpen
                                 || canvasFrame.findBarOpen
                                 || canvasFrame.pasteConfirmBarVisible
+                                || paneBody.readerOn
+                                || paneBody.readerOverlayActive
                             overlayCovered: (paneBody.isInPip
                                     ? canvasFrame.pipControlsVisible
                                     : (canvasFrame.sidebarPeeking
@@ -661,7 +689,9 @@ Item {
                                         || canvasFrame.pasteConfirmBarVisible
                                         || VimHintController.active
                                         || canvasFrame.isSplitView
-                                        || paneBody.showAgentChrome))
+                                        || paneBody.showAgentChrome
+                                        || paneBody.readerOn
+                                        || paneBody.readerOverlayActive))
                                 && tabWebView.usesWaylandSubsurface
 
                             onContextMenuRequested: function(ctx) {
@@ -699,6 +729,34 @@ Item {
                             Component.onDestruction: {
                                 if (canvasFrame.tabManager && paneBody.tabSlot)
                                     canvasFrame.tabManager.detachWebView(paneBody.tabSlot.tabId, tabWebView)
+                            }
+                        }
+                    }
+                }
+
+                // Native Reader Mode overlay (RAV-45): sits above webViewLoader without touching the live page
+                Loader {
+                    id: readerLoader
+                    anchors.fill: parent
+                    z: 2
+                    active: paneBody.readerOverlayActive && Boolean(paneBody.tabSlot && paneBody.tabSlot.internalPage === "")
+                    onLoaded: {
+                        if (item && paneBody.tabSlot && paneBody.tabSlot.isActive && paneBody.readerOn)
+                            item.forceActiveFocus()
+                    }
+                    sourceComponent: Component {
+                        ReaderOverlay {
+                            tabManager: canvasFrame.tabManager
+                            tabId: paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
+                            isActivePane: Boolean(paneBody.tabSlot && paneBody.tabSlot.isActive)
+                            agentBlocked: Boolean(paneBody.tabSlot && (paneBody.tabSlot.agentOpened || paneBody.tabSlot.agentActive))
+                            cornerRadius: canvasFrame.cornerRadius
+                            articleModel: (canvasFrame.tabManager && paneBody.tabSlot)
+                                ? canvasFrame.tabManager.readerArticleModel(paneBody.tabSlot.tabId)
+                                : null
+                            onExitFinished: {
+                                if (!paneBody.readerOn)
+                                    paneBody.readerOverlayActive = false
                             }
                         }
                     }
@@ -1117,6 +1175,8 @@ Item {
                 required property bool workspaceSandboxed
                 required property string workspaceProfileKey
                 required property int paneIndex
+                required property string readerState
+                required property bool readerOn
 
                 readonly property bool paneVisible: paneIndex >= 0
                 // True one-way latches (initialized to false, latched imperatively so discarding
@@ -1146,6 +1206,7 @@ Item {
                     : ({ x: 0, width: Math.max(2, viewStack.width) })
                 readonly property Item webViewItem: paneContentLoader.item ? paneContentLoader.item.webViewItem : null
                 readonly property Item internalPageItem: paneContentLoader.item ? paneContentLoader.item.internalPageItem : null
+                readonly property Item readerOverlayItem: paneContentLoader.item ? paneContentLoader.item.readerOverlayItem : null
 
                 x: paneGeom.x
                 y: 0
@@ -1436,6 +1497,7 @@ Item {
             visible: canvasFrame.tabManager !== null
                 && canvasFrame.tabManager.activeHoveredUrl.length > 0
                 && canvasFrame.tabManager.activePresentationMode !== "wayland-dmabuf"
+                && !canvasFrame.tabManager.activeReaderOn
 
             Text {
                 id: hoverText

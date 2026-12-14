@@ -10,12 +10,15 @@
 #include "engine/StringUtils.h"
 #include "importer/ImportSafety.h"
 #include "model/SessionStore.h"
+#include "reader/ReaderArticleModel.h"
+#include "reader/ReaderExtractor.h"
 
 #include <LibWebView/Application.h>
 
 #include <QDate>
 #include <QClipboard>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QHash>
 #include <QJsonArray>
@@ -303,6 +306,10 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return !tab.isEssential && isWorkspaceSandboxed(tab.workspaceId);
     case PaneIndexRole:
         return paneIndexForTab(tab.id);
+    case ReaderStateRole:
+        return tab.readerState;
+    case ReaderOnRole:
+        return tab.readerState == QStringLiteral("on");
     default:
         return {};
     }
@@ -344,6 +351,8 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { AgentLiveRole, QByteArrayLiteral("agentLive") },
         { WorkspaceSandboxedRole, QByteArrayLiteral("workspaceSandboxed") },
         { PaneIndexRole, QByteArrayLiteral("paneIndex") },
+        { ReaderStateRole, QByteArrayLiteral("readerState") },
+        { ReaderOnRole, QByteArrayLiteral("readerOn") },
     };
 }
 
@@ -1766,6 +1775,8 @@ bool TabManager::closeTab(int tabId)
 
     // Synchronously thaw BEFORE tearing down WebContent so IPC/exit never stalls on a frozen process.
     notifyBeforeTabWake(tabId);
+    clearReaderModelSilent(m_tabs[removeRow]);
+    m_testNavGenOverrides.remove(tabId);
     disconnectTabConnections(m_tabs[removeRow]);
     if (m_tabs[removeRow].webView)
         m_tabs[removeRow].webView->shutdown();
@@ -2327,6 +2338,8 @@ void TabManager::setTabLoaded(int tabId, bool loaded)
         return;
     if (!loaded && !m_tabs[row].internalPage.isEmpty())
         return;
+    if (!loaded && m_tabs[row].readerState != QStringLiteral("off"))
+        exitReaderMode(tabId, QStringLiteral("unloaded"));
     notifyBeforeTabWake(tabId);
     m_tabs[row].isLoaded = loaded;
     if (loaded)
@@ -2365,6 +2378,10 @@ void TabManager::setTabAgentActive(int tabId, bool active)
     if (prevActive == active && (active || !prevPaused))
         return;
     m_tabs[row].agentActive = active;
+    if (active && effectiveConfig() && effectiveConfig()->automationEnabled()
+        && m_tabs[row].readerState != QStringLiteral("off")) {
+        exitReaderMode(tabId, QStringLiteral("agent"));
+    }
     QList<int> changedRoles { AgentActiveRole };
     if (!active && m_tabs[row].agentPaused) {
         m_tabs[row].agentPaused = false;
@@ -2632,6 +2649,9 @@ bool TabManager::discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot)
     if (m_activeTabId == tabId || isTabInActiveSplit(tabId))
         return false;
 
+    if (m_tabs[row].readerState != QStringLiteral("off"))
+        exitReaderMode(tabId, QStringLiteral("unloaded"));
+
     notifyBeforeTabWake(tabId);
 
     int const resolvedRow = findIndexById(tabId);
@@ -2682,6 +2702,8 @@ bool TabManager::unloadTab(int tabId)
 
     notifyBeforeTabWake(tabId);
     exitTabHtmlFullscreen(tabId);
+    if (auto const* pre = tabById(tabId); pre && pre->readerState != QStringLiteral("off"))
+        exitReaderMode(tabId, QStringLiteral("unloaded"));
 
     int const resolvedRow = findIndexById(tabId);
     if (resolvedRow < 0 || !m_tabs[resolvedRow].isLoaded)
@@ -2818,7 +2840,11 @@ void TabManager::setTabInPip(int tabId, bool inPip)
     if (row < 0 || m_tabs[row].isInPip == inPip)
         return;
     m_tabs[row].isInPip = inPip;
+    if (inPip && m_tabs[row].readerState != QStringLiteral("off"))
+        exitReaderMode(tabId, QStringLiteral("pip"));
     emitRowDataChanged(row, { IsInPipRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
     emit structureChanged();
 }
 
@@ -2854,6 +2880,8 @@ void TabManager::setTabHtmlFullscreenForTesting(int tabId, bool fullscreen)
     if (m_tabs[row].htmlFullscreen == fullscreen)
         return;
     m_tabs[row].htmlFullscreen = fullscreen;
+    if (fullscreen && m_tabs[row].readerState != QStringLiteral("off"))
+        exitReaderMode(tabId, QStringLiteral("fullscreen"));
     if (m_activeTabId == tabId)
         emit activeTabStateChanged();
 }
@@ -5546,11 +5574,28 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
             return;
         if (m_tabs[row].url != view->url()) {
             m_tabs[row].url = view->url();
+            if (m_tabs[row].readerState != QStringLiteral("off")) {
+                QString const newNoFrag = stripUrlFragment(m_tabs[row].url);
+                if (newNoFrag != m_tabs[row].readerUrlNoFragment)
+                    exitReaderMode(tabId, QStringLiteral("navigation"));
+            }
             emitRowDataChanged(row, { UrlRole });
             if (m_activeTabId == tabId)
                 emit activeTabStateChanged();
             emit structureChanged();
         }
+    });
+
+    connectProp(&RavelWebViewItem::navigationStarted, [this, tabId]() {
+        auto const* tab = tabById(tabId);
+        if (tab && tab->readerState != QStringLiteral("off"))
+            exitReaderMode(tabId, QStringLiteral("navigation"));
+    });
+
+    connectProp(&RavelWebViewItem::pageViewUnloaded, [this, tabId]() {
+        auto const* tab = tabById(tabId);
+        if (tab && tab->readerState != QStringLiteral("off"))
+            exitReaderMode(tabId, QStringLiteral("unloaded"));
     });
 
     connectProp(&RavelWebViewItem::isLoadingChanged, [this, tabId, view]() {
@@ -5696,6 +5741,8 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
         }
         if (m_tabs[row].htmlFullscreen != fs) {
             m_tabs[row].htmlFullscreen = fs;
+            if (fs && m_tabs[row].readerState != QStringLiteral("off"))
+                exitReaderMode(tabId, QStringLiteral("fullscreen"));
             if (m_activeTabId == tabId)
                 emit activeTabStateChanged();
         }
@@ -5746,6 +5793,8 @@ void TabManager::detachWebView(int tabId, RavelWebViewItem* view)
     auto* entry = mutableTabById(tabId);
     if (!entry || entry->webView != view)
         return;
+    if (entry->readerState != QStringLiteral("off"))
+        exitReaderMode(tabId, QStringLiteral("unloaded"));
     emit tabWebViewDetaching(tabId);
     bool const wasFullscreen = entry->htmlFullscreen;
     entry->htmlFullscreen = false;
@@ -5877,6 +5926,10 @@ void TabManager::bindToWebApplication()
 
 void TabManager::focusActiveWebView()
 {
+    if (auto const* active = tabById(m_activeTabId); active && active->readerState == QStringLiteral("on")) {
+        emit readerFocusRequested(m_activeTabId);
+        return;
+    }
     if (auto const* active = tabById(m_activeTabId); active && !active->internalPage.isEmpty()) {
         emit internalPageFocusRequested(m_activeTabId);
         return;
@@ -5885,6 +5938,356 @@ void TabManager::focusActiveWebView()
         view->forceActiveFocus(Qt::OtherFocusReason);
         view->syncSystemFocus();
     }
+}
+
+QString TabManager::stripUrlFragment(QString const& rawUrl)
+{
+    QString const trimmed = rawUrl.trimmed();
+    qsizetype const hash = trimmed.indexOf(QLatin1Char('#'));
+    return hash >= 0 ? trimmed.left(hash) : trimmed;
+}
+
+QString TabManager::urlOrigin(QString const& rawUrl)
+{
+    QUrl const u(rawUrl.trimmed(), QUrl::TolerantMode);
+    if (!u.isValid() || u.isRelative())
+        return {};
+    QString const scheme = u.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return {};
+    QString host = u.host(QUrl::FullyEncoded).trimmed().toLower();
+    if (host.isEmpty())
+        return {};
+    if (host.contains(QLatin1Char(':')) && !host.startsWith(QLatin1Char('[')))
+        host = QLatin1Char('[') + host + QLatin1Char(']');
+    int const port = u.port(-1);
+    bool const isDefaultPort = (port == -1)
+        || (scheme == QStringLiteral("http") && port == 80)
+        || (scheme == QStringLiteral("https") && port == 443);
+    if (isDefaultPort)
+        return scheme + QStringLiteral("://") + host;
+    return scheme + QStringLiteral("://") + host + QLatin1Char(':') + QString::number(port);
+}
+
+bool TabManager::isReaderAvailableForTab(TabEntry const& tab, QString* unavailableCodeOut) const
+{
+    auto setCode = [&](QString const& code) {
+        if (unavailableCodeOut)
+            *unavailableCodeOut = code;
+        return false;
+    };
+
+    if (!tab.internalPage.isEmpty() || !ReaderExtractor::isEligibleUrl(tab.url))
+        return setCode(QStringLiteral("not-web"));
+    if (!tab.isLoaded)
+        return setCode(QStringLiteral("unloaded"));
+    if (tab.isInPip)
+        return setCode(QStringLiteral("pip"));
+    if (tab.htmlFullscreen)
+        return setCode(QStringLiteral("fullscreen"));
+    RavelConfig const* cfg = effectiveConfig();
+    if (cfg && cfg->automationEnabled() && tab.agentActive)
+        return setCode(QStringLiteral("agent"));
+    if (!tab.webView && !m_readerExtractHook)
+        return setCode(QStringLiteral("not-web"));
+    if (unavailableCodeOut)
+        unavailableCodeOut->clear();
+    return true;
+}
+
+QString TabManager::activeReaderState() const
+{
+    auto const* tab = tabById(m_activeTabId);
+    return tab ? tab->readerState : QStringLiteral("off");
+}
+
+bool TabManager::activeReaderOn() const
+{
+    auto const* tab = tabById(m_activeTabId);
+    return tab && tab->readerState == QStringLiteral("on");
+}
+
+int TabManager::activeReaderMinutes() const
+{
+    auto const* tab = tabById(m_activeTabId);
+    if (!tab || tab->readerState != QStringLiteral("on") || !tab->readerModel)
+        return 0;
+    return tab->readerModel->article().readingMinutes;
+}
+
+bool TabManager::activeReaderAvailable() const
+{
+    auto const* tab = tabById(m_activeTabId);
+    return tab && isReaderAvailableForTab(*tab);
+}
+
+bool TabManager::activeReaderUnavailableHere() const
+{
+    auto const* tab = tabById(m_activeTabId);
+    if (!tab || tab->readerUnavailableUrl.isEmpty())
+        return false;
+    return stripUrlFragment(tab->url) == tab->readerUnavailableUrl;
+}
+
+QString TabManager::activeReaderUnavailableReason() const
+{
+    auto const* tab = tabById(m_activeTabId);
+    if (!tab)
+        return QStringLiteral("not-web");
+    QString code;
+    isReaderAvailableForTab(*tab, &code);
+    return code;
+}
+
+void TabManager::clearReaderModelSilent(TabEntry& entry)
+{
+    ++entry.readerRequestSeq;
+    entry.readerState = QStringLiteral("off");
+    if (entry.readerModel) {
+        ReaderArticleModel* old = entry.readerModel.data();
+        entry.readerModel = nullptr;
+        old->deleteLater();
+    }
+    entry.readerUrlNoFragment.clear();
+    entry.readerNavGen = 0;
+    entry.readerView = nullptr;
+}
+
+QObject* TabManager::readerArticleModel(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    if (!tab || tab->readerState != QStringLiteral("on"))
+        return nullptr;
+    return tab->readerModel.data();
+}
+
+bool TabManager::toggleReaderModeActive()
+{
+    return toggleReaderMode(m_activeTabId);
+}
+
+bool TabManager::toggleReaderMode(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return false;
+    QString const state = m_tabs[row].readerState;
+    if (state == QStringLiteral("on")) {
+        exitReaderMode(tabId, QStringLiteral("user"));
+        return true;
+    }
+    if (state == QStringLiteral("loading")) {
+        ++m_tabs[row].readerRequestSeq;
+        m_tabs[row].readerState = QStringLiteral("off");
+        m_tabs[row].readerUrlNoFragment.clear();
+        m_tabs[row].readerNavGen = 0;
+        m_tabs[row].readerView = nullptr;
+        emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
+        return true;
+    }
+    return enterReaderMode(tabId);
+}
+
+bool TabManager::enterReaderMode(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return false;
+    TabEntry& entry = m_tabs[row];
+    if (entry.readerState != QStringLiteral("off"))
+        return false;
+    if (!isReaderAvailableForTab(entry))
+        return false;
+
+    QString const urlSnapshot = entry.url;
+    QString const urlNoFragSnapshot = stripUrlFragment(urlSnapshot);
+    QString const originSnapshot = urlOrigin(urlSnapshot);
+    if (originSnapshot.isEmpty())
+        return false;
+
+    RavelWebViewItem* viewSnapshot = entry.webView.data();
+    quint64 const navGenSnapshot = viewSnapshot
+        ? viewSnapshot->navigationGeneration()
+        : m_testNavGenOverrides.value(tabId, 0);
+    quint64 const requestSeq = ++entry.readerRequestSeq;
+
+    entry.readerState = QStringLiteral("loading");
+    entry.readerUrlNoFragment = urlNoFragSnapshot;
+    entry.readerNavGen = navGenSnapshot;
+    entry.readerView = viewSnapshot;
+
+    emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+
+    QPointer<TabManager> safeSelf(this);
+    if (m_readerExtractHook) {
+        m_readerExtractHook(tabId,
+            [safeSelf, tabId, requestSeq, navGenSnapshot, urlSnapshot, urlNoFragSnapshot, originSnapshot, viewSnapshot](QString rawJson) {
+                if (!safeSelf)
+                    return;
+                safeSelf->handleReaderExtractionResult(
+                    tabId, requestSeq, navGenSnapshot, urlSnapshot, urlNoFragSnapshot, originSnapshot, viewSnapshot, rawJson);
+            });
+        return true;
+    }
+
+    if (!viewSnapshot) {
+        entry.readerState = QStringLiteral("off");
+        emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
+        return false;
+    }
+
+    viewSnapshot->extractReaderArticle(
+        [safeSelf, tabId, requestSeq, navGenSnapshot, urlSnapshot, urlNoFragSnapshot, originSnapshot, viewSnapshot](
+            QString rawJson, quint64 cbNavGen, QString cbUrl) {
+            if (!safeSelf)
+                return;
+            if (cbNavGen != navGenSnapshot || stripUrlFragment(cbUrl) != urlNoFragSnapshot)
+                return;
+            safeSelf->handleReaderExtractionResult(
+                tabId, requestSeq, navGenSnapshot, urlSnapshot, urlNoFragSnapshot, originSnapshot, viewSnapshot, rawJson);
+        });
+    return true;
+}
+
+void TabManager::handleReaderExtractionResult(
+    int tabId,
+    quint64 requestSeq,
+    quint64 navGenSnapshot,
+    QString const& urlSnapshot,
+    QString const& urlNoFragmentSnapshot,
+    QString const& originSnapshot,
+    RavelWebViewItem* viewSnapshot,
+    QString const& rawJson)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    TabEntry& entry = m_tabs[row];
+    if (entry.readerState != QStringLiteral("loading") || entry.readerRequestSeq != requestSeq)
+        return;
+    if (entry.webView.data() != viewSnapshot)
+        return;
+    quint64 const currentNavGen = entry.webView
+        ? entry.webView->navigationGeneration()
+        : m_testNavGenOverrides.value(tabId, 0);
+    if (currentNavGen != navGenSnapshot)
+        return;
+    if (urlOrigin(entry.url) != originSnapshot || stripUrlFragment(entry.url) != urlNoFragmentSnapshot)
+        return;
+    if (!isReaderAvailableForTab(entry)) {
+        entry.readerState = QStringLiteral("off");
+        emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
+        return;
+    }
+
+    QElapsedTimer parseTimer;
+    parseTimer.start();
+    ReaderResult res;
+    if (rawJson.isEmpty()) {
+        res.ok = false;
+        res.reason = QStringLiteral("timeout");
+    } else {
+        res = ReaderExtractor::parse(rawJson, urlSnapshot);
+    }
+    m_lastReaderParseMs = parseTimer.elapsed();
+
+    if (!res.ok) {
+        entry.readerState = QStringLiteral("off");
+        entry.readerUrlNoFragment.clear();
+        entry.readerNavGen = 0;
+        entry.readerView = nullptr;
+        entry.readerUnavailableUrl = urlNoFragmentSnapshot;
+        entry.readerUnavailableReason = res.reason.isEmpty() ? QStringLiteral("error") : res.reason;
+        emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
+        if (m_activeTabId == tabId)
+            emit activeTabStateChanged();
+        emit readerUnavailable(tabId, entry.readerUnavailableReason);
+        return;
+    }
+
+    if (entry.readerModel) {
+        ReaderArticleModel* old = entry.readerModel.data();
+        entry.readerModel = nullptr;
+        old->deleteLater();
+    }
+
+    auto* model = new ReaderArticleModel(std::move(res.article), this);
+    QQmlEngine::setObjectOwnership(model, QQmlEngine::CppOwnership);
+    entry.readerModel = model;
+    entry.readerState = QStringLiteral("on");
+    entry.readerUnavailableUrl.clear();
+    entry.readerUnavailableReason.clear();
+
+    emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
+    if (m_activeTabId == tabId) {
+        emit activeTabStateChanged();
+        emit readerFocusRequested(tabId);
+    }
+}
+
+void TabManager::exitReaderMode(int tabId, QString const& cause)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    TabEntry& entry = m_tabs[row];
+    if (entry.readerState == QStringLiteral("off"))
+        return;
+
+    bool const wasOn = (entry.readerState == QStringLiteral("on"));
+    ++entry.readerRequestSeq;
+    entry.readerState = QStringLiteral("off");
+    if (entry.readerModel) {
+        ReaderArticleModel* old = entry.readerModel.data();
+        entry.readerModel = nullptr;
+        old->deleteLater();
+    }
+    entry.readerUrlNoFragment.clear();
+    entry.readerNavGen = 0;
+    entry.readerView = nullptr;
+
+    emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit readerExited(tabId, cause);
+
+    if (wasOn && m_activeTabId == tabId && cause == QStringLiteral("user"))
+        focusActiveWebView();
+}
+
+void TabManager::setReaderExtractHookForTesting(std::function<void(int tabId, std::function<void(QString)>)> hook)
+{
+    m_readerExtractHook = std::move(hook);
+}
+
+void TabManager::setTabUrlForTesting(int tabId, QString const& url)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    if (m_tabs[row].url == url)
+        return;
+    m_tabs[row].url = url;
+    if (m_tabs[row].readerState != QStringLiteral("off")) {
+        if (stripUrlFragment(url) != m_tabs[row].readerUrlNoFragment)
+            exitReaderMode(tabId, QStringLiteral("navigation"));
+    }
+    emitRowDataChanged(row, { UrlRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+}
+
+void TabManager::bumpTabNavigationGenerationForTesting(int tabId)
+{
+    m_testNavGenOverrides[tabId] = m_testNavGenOverrides.value(tabId, 0) + 1;
 }
 
 CredentialManager::FillOutcome TabManager::fillAutofillCredential(
