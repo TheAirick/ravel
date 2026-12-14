@@ -44,6 +44,9 @@ class CredentialManager : public QObject {
     Q_PROPERTY(QString autoDetectedProviderName READ autoDetectedProviderName NOTIFY providersChanged)
     Q_PROPERTY(QString providerStatusText READ providerStatusText NOTIFY providersChanged)
     Q_PROPERTY(bool indexing READ indexing NOTIFY indexingChanged)
+    Q_PROPERTY(int indexedCount READ indexedCount NOTIFY indexUpdated)
+    Q_PROPERTY(bool hasIndex READ hasIndex NOTIFY indexUpdated)
+    Q_PROPERTY(QString lastIndexError READ lastIndexError NOTIFY indexUpdated)
 
 public:
     static constexpr qint64 kDefaultIndexTtlMs = 5 * 60 * 1000; // 5 minutes
@@ -74,6 +77,9 @@ public:
     QString autoDetectedProviderName() const { return m_autoDetectedProviderName; }
     QString providerStatusText() const { return m_providerStatusText; }
     bool indexing() const { return m_indexing; }
+    int indexedCount() const { return static_cast<int>(m_cachedEntries.size()); }
+    bool hasIndex() const { return m_hasIndex; }
+    QString lastIndexError() const { return m_lastIndexError; }
 
     Q_INVOKABLE void refreshProviders();
     Q_INVOKABLE void refreshIndex();
@@ -144,6 +150,7 @@ private:
     QString m_providerStatusText { QStringLiteral("Checking installed password managers...") };
 
     bool m_providersRefreshing { false };
+    bool m_pendingRefreshIndex { false };
     bool m_indexing { false };
     bool m_hasIndex { false };
     bool m_lastIndexFailed { false };

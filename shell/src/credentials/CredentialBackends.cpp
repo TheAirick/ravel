@@ -390,10 +390,15 @@ bool CredentialBackends::parseOnePasswordListJson(QByteArray const& jsonBytes, Q
 
         QJsonArray const urls = obj.value(QStringLiteral("urls")).toArray();
         for (QJsonValue const& uVal : urls) {
-            if (uVal.isObject())
-                appendNormalizedHost(entry.hosts, uVal.toObject().value(QStringLiteral("href")).toString());
-            else if (uVal.isString())
+            if (uVal.isObject()) {
+                QJsonObject const uObj = uVal.toObject();
+                QString href = uObj.value(QStringLiteral("href")).toString();
+                if (href.isEmpty())
+                    href = uObj.value(QStringLiteral("url")).toString();
+                appendNormalizedHost(entry.hosts, href);
+            } else if (uVal.isString()) {
                 appendNormalizedHost(entry.hosts, uVal.toString());
+            }
         }
 
         if (obj.value(QStringLiteral("has_totp")).toBool(false))

@@ -6296,10 +6296,18 @@ Window {
                     QString user;
                     QString pass;
                     QString totp;
+                    std::atomic<bool> failList { false };
+                    std::atomic<bool> includeSecond { false };
+                    QString listErr { QStringLiteral("Unlock 1Password to continue") };
                     QString providerId() const override { return QStringLiteral("1password"); }
                     QString providerName() const override { return QStringLiteral("1Password"); }
-                    bool listEntries(QVector<Ravel::CredentialEntry>& out, QString&) override
+                    bool listEntries(QVector<Ravel::CredentialEntry>& out, QString& err) override
                     {
+                        if (failList.load()) {
+                            err = listErr;
+                            out.clear();
+                            return false;
+                        }
                         Ravel::CredentialEntry e;
                         e.providerId = QStringLiteral("1password");
                         e.providerName = QStringLiteral("1Password");
@@ -6309,6 +6317,16 @@ Window {
                         e.hosts = { QStringLiteral("127.0.0.1") };
                         e.hasTotp = true;
                         out = { e };
+                        if (includeSecond.load()) {
+                            Ravel::CredentialEntry e2;
+                            e2.providerId = QStringLiteral("1password");
+                            e2.providerName = QStringLiteral("1Password");
+                            e2.itemId = QStringLiteral("5yjea5vqq5h6tp0rgkm3wzr74a");
+                            e2.title = QStringLiteral("Secondary Account");
+                            e2.username = QStringLiteral("bob@example.com");
+                            e2.hosts = { QStringLiteral("obsidian.md") };
+                            out.append(e2);
+                        }
                         return true;
                     }
                     bool fetchSecret(QString const& itemId, bool totpOnly, Ravel::CredentialSecret& out, QString& err) override
@@ -6368,10 +6386,24 @@ Window {
                     "<label for=\"spa-u\">Email</label><input id=\"spa-u\" type=\"text\" value=\"\">"
                     "<label for=\"spa-p\">Password</label><input id=\"spa-p\" type=\"password\" value=\"\">"
                     "</div>"
+                    "<div id=\"shadow-host\" style=\"display:none\"></div>"
                     "<script>"
                     "window.showStep2 = () => {"
                     "  document.getElementById('step1').style.display = 'none';"
                     "  document.getElementById('step2').style.display = 'block';"
+                    "};"
+                    "window.showShadowStep = () => {"
+                    "  document.getElementById('step1').style.display = 'none';"
+                    "  document.getElementById('step2').style.display = 'none';"
+                    "  const host = document.getElementById('shadow-host');"
+                    "  host.style.display = 'block';"
+                    "  if (!host.shadowRoot) {"
+                    "    const sr = host.attachShadow({ mode: 'open' });"
+                    "    sr.innerHTML = '<style>input{display:block;width:280px;height:34px;margin:10px 0}</style>"
+                    "<input id=\"sh-u\" type=\"email\" placeholder=\"Email\">"
+                    "<input id=\"sh-p\" type=\"password\" placeholder=\"Password\">';"
+                    "  }"
+                    "  host.shadowRoot.getElementById('sh-u').focus();"
                     "};"
                     "</script></body></html>");
 
@@ -6651,12 +6683,14 @@ Window {
                         .arg(ctxMenuHiddenWhenDisabledOrIneligible ? "true" : "false")
                         .arg(ctxMenuTriggeredPopup ? "true" : "false"));
 
-                // Step 5: Modern SPA form-less email-only & email+password login detection (ignoring navbar search box)
+                // Step 5: Modern SPA form-less email-only, email+password, and open Shadow DOM login detection
                 bool loadedSpa = false;
                 bool spaStep1Detected = false;
                 bool spaStep1FilledClean = false;
                 bool spaStep2Detected = false;
                 bool spaStep2FilledClean = false;
+                bool spaShadowDetected = false;
+                bool spaShadowFilledClean = false;
                 if (webView) {
                     webView->setUsesWaylandSubsurfaceForTesting(false);
                     QObject::connect(webView, &Ravel::RavelWebViewItem::loadFinished, &connGuard, [&](QString const& u) {
@@ -6712,18 +6746,106 @@ Window {
                     spaStep2FilledClean = s2.value(QStringLiteral("u")).toString() == testUser
                         && s2.value(QStringLiteral("p")).toString() == testPass
                         && s2.value(QStringLiteral("search")).toString().isEmpty();
+
+                    // Switch to open Shadow DOM Web Component login view with focused shadow input
+                    webView->runJavaScript(QStringLiteral("window.showShadowStep();"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                    bool p3Done = false;
+                    webView->probeAutofillField(false, [&](QVariantMap const& pctx) {
+                        spaShadowDetected = pctx.value(QStringLiteral("eligible")).toBool()
+                            && pctx.value(QStringLiteral("fieldKind")).toString() == QStringLiteral("username")
+                            && pctx.value(QStringLiteral("hasUsernameField")).toBool()
+                            && pctx.value(QStringLiteral("hasPasswordField")).toBool();
+                        p3Done = true;
+                    });
+                    waitUntil([&]() { return p3Done; }, 1500);
+
+                    spaFill1Done = false;
+                    credMgr->fillCredential(tabId, loginOrigin, QStringLiteral("1password"), QStringLiteral("verify-login-1"), false, QStringLiteral("username"));
+                    waitUntil([&]() { return spaFill1Done; }, 2000);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 60);
+                    QJsonObject const s3 = evalJson(QStringLiteral(
+                        "JSON.stringify({ u: document.getElementById('shadow-host').shadowRoot.getElementById('sh-u').value, p: document.getElementById('shadow-host').shadowRoot.getElementById('sh-p').value })"));
+                    spaShadowFilledClean = s3.value(QStringLiteral("u")).toString() == testUser
+                        && s3.value(QStringLiteral("p")).toString() == testPass;
                 }
                 reportStep(
-                    QStringLiteral("5.spa-formless-login-detection"),
-                    loadedSpa && spaStep1Detected && spaStep1FilledClean && spaStep2Detected && spaStep2FilledClean,
-                    QStringLiteral("loaded=%1 step1=(%2,%3) step2=(%4,%5)")
+                    QStringLiteral("5.spa-formless-and-shadow-login-detection"),
+                    loadedSpa && spaStep1Detected && spaStep1FilledClean
+                        && spaStep2Detected && spaStep2FilledClean
+                        && spaShadowDetected && spaShadowFilledClean,
+                    QStringLiteral("loaded=%1 step1=(%2,%3) step2=(%4,%5) shadow=(%6,%7)")
                         .arg(loadedSpa ? "true" : "false")
                         .arg(spaStep1Detected ? "det" : "FAIL")
                         .arg(spaStep1FilledClean ? "fill" : "FAIL")
                         .arg(spaStep2Detected ? "det" : "FAIL")
-                        .arg(spaStep2FilledClean ? "fill" : "FAIL"));
+                        .arg(spaStep2FilledClean ? "fill" : "FAIL")
+                        .arg(spaShadowDetected ? "det" : "FAIL")
+                        .arg(spaShadowFilledClean ? "fill" : "FAIL"));
 
-                // Step 6: Navigation-race abort (post-commit AND M1 pre-commit pending-navigation race) + plain HTTP refusal
+                // Step 6: SettingsPasswords.qml live index count (singular/plural) & lastIndexError reactivity
+                bool settingsStatusSingularOk = false;
+                bool settingsStatusErrorOk = false;
+                bool settingsStatusPluralOk = false;
+                QString stSingular, stError, stPlural;
+                if (quickWin && quickWin->contentItem()) {
+                    std::function<QQuickItem*(QQuickItem*, QString const&)> findQuickByName =
+                        [&](QQuickItem* root, QString const& name) -> QQuickItem* {
+                        if (!root)
+                            return nullptr;
+                        if (root->objectName() == name)
+                            return root;
+                        for (QQuickItem* child : root->childItems()) {
+                            if (auto* hit = findQuickByName(child, name))
+                                return hit;
+                        }
+                        return nullptr;
+                    };
+                    int const settingsTabId = tabMgr->openSettings(QStringLiteral("passwords"));
+                    QQuickItem* statusLabel = nullptr;
+                    waitUntil([&]() {
+                        statusLabel = findQuickByName(quickWin->contentItem(), QStringLiteral("settingsText_credentialsStatus"));
+                        return statusLabel != nullptr;
+                    }, 3000);
+                    if (statusLabel) {
+                        waitUntil([&]() {
+                            stSingular = statusLabel->property("text").toString();
+                            return stSingular.contains(QStringLiteral("1 saved login indexed"));
+                        }, 2000);
+                        settingsStatusSingularOk = stSingular.contains(QStringLiteral("1Password ready"))
+                            && stSingular.contains(QStringLiteral("1 saved login indexed"));
+
+                        mockBackend->failList.store(true);
+                        credMgr->refreshIndex();
+                        waitUntil([&]() {
+                            stError = statusLabel->property("text").toString();
+                            return !credMgr->indexing() && stError.contains(QStringLiteral("Unlock 1Password to continue"));
+                        }, 2000);
+                        settingsStatusErrorOk = stError.contains(QStringLiteral("1Password ready"))
+                            && stError.contains(QStringLiteral("Unlock 1Password to continue"));
+
+                        mockBackend->failList.store(false);
+                        mockBackend->includeSecond.store(true);
+                        credMgr->refreshIndex();
+                        waitUntil([&]() {
+                            stPlural = statusLabel->property("text").toString();
+                            return !credMgr->indexing() && stPlural.contains(QStringLiteral("2 saved logins indexed"));
+                        }, 2000);
+                        settingsStatusPluralOk = stPlural.contains(QStringLiteral("1Password ready"))
+                            && stPlural.contains(QStringLiteral("2 saved logins indexed"));
+                    }
+                    mockBackend->includeSecond.store(false);
+                    if (settingsTabId >= 0)
+                        tabMgr->closeTab(settingsTabId);
+                    tabMgr->activateTab(tabId);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                }
+                reportStep(
+                    QStringLiteral("6.settings-passwords-live-status"),
+                    settingsStatusSingularOk && settingsStatusErrorOk && settingsStatusPluralOk,
+                    QStringLiteral("singular='%1' error='%2' plural='%3'").arg(stSingular, stError, stPlural));
+
+                // Step 7: Navigation-race abort (post-commit AND M1 pre-commit pending-navigation race) + plain HTTP refusal
                 bool loadedOther = false;
                 if (webView) {
                     webView->setUsesWaylandSubsurfaceForTesting(false);
@@ -6786,7 +6908,7 @@ Window {
                 waitUntil([&]() { return httpQueryEmpty; }, 1000);
 
                 reportStep(
-                    QStringLiteral("6.navigation-race-and-http-refusal"),
+                    QStringLiteral("7.navigation-race-and-http-refusal"),
                     loadedOther && raceAborted && pendingProbeRefused && pendingRaceBlockedInDom && otherStillEmpty && plainHttpRefused && httpQueryEmpty,
                     QStringLiteral("loadedOther=%1 aborted=%2 pendingProbeRefused=%3 pendingDomBlocked=%4 httpRefused=%5")
                         .arg(loadedOther ? "true" : "false")
@@ -6795,7 +6917,7 @@ Window {
                         .arg(pendingRaceBlockedInDom ? "true" : "false")
                         .arg((plainHttpRefused && httpQueryEmpty) ? "true" : "false"));
 
-                // Step 7: ZERO secret strings on disk (session.json, config.toml, site-prefs.json) or logs,
+                // Step 8: ZERO secret strings on disk (session.json, config.toml, site-prefs.json) or logs,
                 //         ZERO QML warnings, ZERO touches to real ~/.config/ravel or $XDG_RUNTIME_DIR/ravel
                 tabMgr->setSessionPathForTesting(verifySandboxSessionPath);
                 tabMgr->saveSessionNow();
@@ -6834,7 +6956,7 @@ Window {
                 }
                 bool const step5Ok = !secretOnDisk && !secretInLogs && qmlWarnings.isEmpty() && cfgUntouched && runtimeUntouched;
                 reportStep(
-                    QStringLiteral("7.zero-secrets-logs-warnings-isolation"),
+                    QStringLiteral("8.zero-secrets-logs-warnings-isolation"),
                     step5Ok,
                     QStringLiteral("diskClean=%1 logsClean=%2 qmlWarnings=%3 cfgUntouched=%4 rtUntouched=%5")
                         .arg(!secretOnDisk ? "true" : "false")
@@ -6847,7 +6969,7 @@ Window {
                     std::cerr << "ravel-shell: verify-autofill FAILED (" << afFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-autofill OK (7/7 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-autofill OK (8/8 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

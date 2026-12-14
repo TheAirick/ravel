@@ -320,13 +320,22 @@ void testTotpSanitizationAndBackendParsers()
 
     // 1. 1Password list & item JSON (includeTotp=false omits TOTP; includeTotp=true extracts numeric only)
     {
+        expect(Ravel::CredentialMatcher::isValidItemId(QStringLiteral("5yjea5vqq5h6tp0rgkm3wzr74a")),
+            QStringLiteral("real 26-char alphanumeric 1Password item ID passes isValidItemId"));
+
         QByteArray const listJson = R"([
             {
-                "id": "op-item-1",
+                "id": "5yjea5vqq5h6tp0rgkm3wzr74a",
                 "title": "GitHub",
                 "additional_information": "alice@example.com",
                 "urls": [{"primary": true, "href": "https://github.com/login"}],
                 "tags": ["2fa"]
+            },
+            {
+                "id": "op-url-fallback-2",
+                "title": "Obsidian",
+                "additional_information": "erik@obsidian.md",
+                "urls": [{"primary": true, "url": "https://obsidian.md/account"}]
             },
             {
                 "id": "-bad-flag-id",
@@ -337,12 +346,14 @@ void testTotpSanitizationAndBackendParsers()
         QVector<Ravel::CredentialEntry> entries;
         expect(CredentialBackends::parseOnePasswordListJson(listJson, entries),
             QStringLiteral("parseOnePasswordListJson succeeds"));
-        expect(entries.size() == 1
-                && entries.at(0).itemId == QStringLiteral("op-item-1")
+        expect(entries.size() == 2
+                && entries.at(0).itemId == QStringLiteral("5yjea5vqq5h6tp0rgkm3wzr74a")
                 && entries.at(0).username == QStringLiteral("alice@example.com")
                 && entries.at(0).hosts == QStringList({ QStringLiteral("github.com") })
-                && entries.at(0).hasTotp,
-            QStringLiteral("1Password parser extracts metadata and skips leading-dash IDs"));
+                && entries.at(0).hasTotp
+                && entries.at(1).itemId == QStringLiteral("op-url-fallback-2")
+                && entries.at(1).hosts == QStringList({ QStringLiteral("obsidian.md") }),
+            QStringLiteral("1Password parser accepts 26-char IDs, urls[].href and urls[].url fallback, and skips leading-dash IDs"));
 
         QByteArray const itemJson = R"({
             "id": "op-item-1",
@@ -919,11 +930,17 @@ void testIndexFailureRecoveryAndLargeVaultCaps()
                 gotStatus = status;
             });
 
-        // Initial query while 1Password is locked fails cleanly
+        // Initial query while 1Password is locked fails cleanly and updates exposed properties
+        int indexUpdatedCount = 0;
+        QObject::connect(&mgr, &Ravel::CredentialManager::indexUpdated, [&]() { ++indexUpdatedCount; });
+
         mgr.queryForOrigin(QStringLiteral("https://obsidian.md/account"), 70);
         expect(waitUntil([&]() { return gotTab == 70; }), QStringLiteral("failed initial index delivers error"));
         expect(gotEntries.isEmpty() && gotStatus.contains(QStringLiteral("locked")) && mock->listCalls.load() == 1,
             QStringLiteral("failed initial index records error and invokes listEntries once"));
+        expect(!mgr.hasIndex() && mgr.indexedCount() == 0 && mgr.lastIndexError().contains(QStringLiteral("locked"))
+                && indexUpdatedCount >= 1,
+            QStringLiteral("CredentialManager exposes hasIndex=false, indexedCount=0, and lastIndexError reactively on failure"));
 
         // Immediate retry inside backoff window returns error without spamming backend
         gotTab = -1;
@@ -942,6 +959,8 @@ void testIndexFailureRecoveryAndLargeVaultCaps()
         expect(waitUntil([&]() { return gotTab == 72; }), QStringLiteral("post-backoff query automatically re-indexes"));
         expect(gotEntries.size() == 1 && mock->listCalls.load() == 2 && gotStatus.isEmpty(),
             QStringLiteral("CredentialManager automatically recovers after failed index and returns matching login"));
+        expect(mgr.hasIndex() && mgr.indexedCount() == 1 && mgr.lastIndexError().isEmpty(),
+            QStringLiteral("CredentialManager exposes hasIndex=true, indexedCount=1, and empty lastIndexError on recovery"));
 
         // Also verify 0-entries-with-error recovery
         mock->emptyWithError.store(true);
@@ -956,6 +975,34 @@ void testIndexFailureRecoveryAndLargeVaultCaps()
         expect(waitUntil([&]() { return gotTab == 73; }), QStringLiteral("0-entries-with-error recovers after backoff"));
         expect(gotEntries.size() == 1 && mock->listCalls.load() == 4,
             QStringLiteral("CredentialManager recovers from 0-entries-with-error state automatically"));
+    }
+
+    // 4. Async Refresh race: refreshProviders() followed synchronously by refreshIndex() queues index until detection completes
+    {
+        QTemporaryDir fakeBin;
+        QString const fakeOp = fakeBin.filePath(QStringLiteral("op"));
+        writeExecutable(
+            fakeOp,
+            "#!/bin/sh\n"
+            "printf '[{\"id\":\"5yjea5vqq5h6tp0rgkm3wzr74a\",\"title\":\"Obsidian\",\"additional_information\":\"a@b.c\",\"urls\":[{\"url\":\"https://obsidian.md\"}]}]'\n");
+
+        auto* cfg = Ravel::RavelConfig::instance();
+        cfg->setCredentialsEnabled(true);
+        cfg->setCredentialsProvider(QStringLiteral("auto"));
+
+        Ravel::CredentialManager mgr(false);
+        mgr.setSecretServiceAvailableForTesting(false);
+        mgr.setSearchPathsForTesting({ fakeBin.path() });
+        // Immediately call refreshIndex() while refreshProviders() is still in flight (exact SettingsPasswords.qml Refresh button sequence)
+        mgr.refreshIndex();
+        expect(waitUntil([&]() {
+            return mgr.activeProviderId() == QStringLiteral("1password")
+                && !mgr.indexing()
+                && mgr.hasIndex()
+                && mgr.indexedCount() == 1
+                && mgr.lastIndexError().isEmpty();
+        }),
+            QStringLiteral("refreshProviders() + synchronous refreshIndex() queues and completes indexing cleanly"));
     }
 }
 

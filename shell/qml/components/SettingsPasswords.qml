@@ -113,10 +113,25 @@ Column {
                         objectName: "settingsText_credentialsStatus"
                         Layout.fillWidth: true
                         Layout.alignment: Qt.AlignVCenter
-                        text: CredentialManager.indexing
-                            ? qsTr("Refreshing saved logins...")
-                            : String(CredentialManager.providerStatusText || "")
-                        color: Theme.textSecondary
+                        text: {
+                            if (CredentialManager.indexing)
+                                return qsTr("Refreshing saved logins...")
+                            var base = String(CredentialManager.providerStatusText || "")
+                            var err = String(CredentialManager.lastIndexError || "")
+                            if (err.length > 0 && err !== base)
+                                return base.length > 0 ? (base + " \u00B7 " + err) : err
+                            if (CredentialManager.hasIndex) {
+                                var count = Number(CredentialManager.indexedCount)
+                                var countText = count === 1
+                                    ? qsTr("1 saved login indexed")
+                                    : qsTr("%1 saved logins indexed").arg(count)
+                                return base.length > 0 ? (base + " \u00B7 " + countText) : countText
+                            }
+                            return base
+                        }
+                        color: (!CredentialManager.indexing && String(CredentialManager.lastIndexError || "").length > 0)
+                            ? Theme.danger
+                            : Theme.textSecondary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall + 1
                         font.hintingPreference: Font.PreferNoHinting

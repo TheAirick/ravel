@@ -43,6 +43,7 @@ CredentialManager::CredentialManager(bool autoRefreshProviders, QObject* parent)
                 m_indexedProviderId.clear();
                 m_cachedEntries.clear();
                 m_lastIndexError.clear();
+                emit indexUpdated();
             }
         });
     }
@@ -130,6 +131,7 @@ void CredentialManager::setTestProviderForTesting(std::shared_ptr<CredentialBack
     ++m_providerGen;
     ++m_indexGen;
     m_hasIndex = false;
+    m_pendingRefreshIndex = false;
     m_lastIndexFailed = false;
     m_lastIndexFailureTimer.invalidate();
     m_indexedProviderId.clear();
@@ -149,6 +151,7 @@ void CredentialManager::setTestProviderForTesting(std::shared_ptr<CredentialBack
         m_providers.clear();
     }
     recomputeActiveProvider(/*forceEmit=*/true);
+    emit indexUpdated();
 }
 
 void CredentialManager::setSecretServiceClientForTesting(std::shared_ptr<SecretServiceClient> client)
@@ -162,6 +165,7 @@ void CredentialManager::setSecretServiceClientForTesting(std::shared_ptr<SecretS
     m_cachedEntries.clear();
     m_lastIndexError.clear();
     m_pendingQueries.clear();
+    emit indexUpdated();
     refreshProviders();
 }
 
@@ -198,6 +202,7 @@ void CredentialManager::clearTestingOverrides()
     ++m_providerGen;
     ++m_indexGen;
     m_hasIndex = false;
+    m_pendingRefreshIndex = false;
     m_lastIndexFailed = false;
     m_lastIndexFailureTimer.invalidate();
     m_indexedProviderId.clear();
@@ -205,6 +210,7 @@ void CredentialManager::clearTestingOverrides()
     m_lastIndexError.clear();
     m_pendingQueries.clear();
     recomputeActiveProvider(/*forceEmit=*/true);
+    emit indexUpdated();
 }
 
 void CredentialManager::spawnBackgroundWorker(std::function<void()> task)
@@ -356,7 +362,9 @@ void CredentialManager::applyDetectedProviders(QVector<DetectedCredentialProvide
 {
     m_providers = std::move(providers);
     recomputeActiveProvider(/*forceEmit=*/true);
-    if (!m_pendingQueries.isEmpty() && !m_indexing)
+    bool const shouldRefresh = m_pendingRefreshIndex || !m_pendingQueries.isEmpty();
+    m_pendingRefreshIndex = false;
+    if (shouldRefresh && !m_indexing)
         refreshIndex();
 }
 
@@ -477,6 +485,12 @@ bool CredentialManager::isCacheFreshForActiveProvider() const
 
 void CredentialManager::refreshIndex()
 {
+    if (m_providersRefreshing && !m_testProvider) {
+        m_pendingRefreshIndex = true;
+        return;
+    }
+    m_pendingRefreshIndex = false;
+
     auto* cfg = RavelConfig::instance();
     if ((cfg && !cfg->credentialsEnabled()) || m_activeProviderId.isEmpty() || m_activeProviderId == QStringLiteral("none")) {
         m_hasIndex = false;
@@ -484,6 +498,8 @@ void CredentialManager::refreshIndex()
         m_lastIndexFailureTimer.invalidate();
         m_cachedEntries.clear();
         m_indexedProviderId.clear();
+        m_lastIndexError.clear();
+        emit indexUpdated();
         flushPendingOriginQueries(m_providerStatusText);
         return;
     }
@@ -500,6 +516,7 @@ void CredentialManager::refreshIndex()
         m_lastIndexError = m_providerStatusText;
         m_lastIndexFailed = true;
         m_lastIndexFailureTimer.restart();
+        emit indexUpdated();
         flushPendingOriginQueries(m_providerStatusText);
         return;
     }
@@ -554,6 +571,7 @@ void CredentialManager::refreshIndex()
                         : err;
                     self->m_lastIndexFailed = true;
                     self->m_lastIndexFailureTimer.restart();
+                    emit self->indexUpdated();
                     self->flushPendingOriginQueries(self->m_lastIndexError);
                 }
             },
