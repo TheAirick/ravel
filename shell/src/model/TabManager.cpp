@@ -2111,8 +2111,6 @@ void TabManager::setTabAgentActive(int tabId, bool active)
     if (row < 0)
         return;
     if (active) {
-        if (auto* cfg = effectiveConfig(); !cfg || !cfg->automationEnabled())
-            return;
         if (m_tabs[row].agentTakenOver)
             return;
         notifyBeforeTabWake(tabId);
