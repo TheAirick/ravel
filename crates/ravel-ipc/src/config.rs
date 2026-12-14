@@ -14,6 +14,7 @@ pub struct RavelConfig {
     pub sidebar: SidebarConfig,
     pub window: WindowConfig,
     pub theme: ThemeConfig,
+    pub search: SearchConfig,
     pub tabs: TabsConfig,
     pub lifecycle: LifecycleConfig,
     pub palette: PaletteConfig,
@@ -31,6 +32,80 @@ pub struct RavelConfig {
 fn is_valid_hex_rgb(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+}
+
+/// Validates a `[search] custom_url` template (`https://...%s...`, or `http://localhost...%s...`
+/// / `http://127.0.0.1...%s...` for local self-hosted search engines like SearXNG).
+/// Empty string is permitted (clearing custom URL).
+pub fn validate_search_custom_url(raw: &str) -> Result<String, ConfigError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) || trimmed.chars().any(char::is_whitespace) {
+        return Err(ConfigError::Validation(
+            "search.custom_url must not contain control characters or whitespace".to_owned(),
+        ));
+    }
+    if !trimmed.contains("%s") {
+        return Err(ConfigError::Validation(
+            "search.custom_url must contain '%s' placeholder".to_owned(),
+        ));
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let (is_https, scheme_len) = if lower.starts_with("https://") {
+        (true, 8)
+    } else if lower.starts_with("http://") {
+        (false, 7)
+    } else {
+        return Err(ConfigError::Validation(
+            "search.custom_url must start with https:// (or http://localhost / http://127.0.0.1)"
+                .to_owned(),
+        ));
+    };
+    let rest = &trimmed[scheme_len..];
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return Err(ConfigError::Validation(
+            "search.custom_url must have a valid host without userinfo".to_owned(),
+        ));
+    }
+    let host_raw = if authority.starts_with('[') {
+        return Err(ConfigError::Validation(
+            "search.custom_url must use a hostname or IPv4 address".to_owned(),
+        ));
+    } else if let Some((h, port)) = authority.split_once(':') {
+        let port_num: u16 = port.parse().map_err(|_| {
+            ConfigError::Validation("search.custom_url contains an invalid port".to_owned())
+        })?;
+        if port_num == 0 {
+            return Err(ConfigError::Validation(
+                "search.custom_url contains an invalid port".to_owned(),
+            ));
+        }
+        h
+    } else {
+        authority
+    };
+    let host = host_raw.to_ascii_lowercase();
+    if host.is_empty()
+        || host.starts_with('.')
+        || host.ends_with('.')
+        || host.contains("..")
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return Err(ConfigError::Validation(
+            "search.custom_url contains an invalid host".to_owned(),
+        ));
+    }
+    if !is_https && host != "localhost" && host != "127.0.0.1" {
+        return Err(ConfigError::Validation(
+            "search.custom_url requires https:// for non-local hosts".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Validates and lowercases a `[fallback] domains` pattern (`"netflix.com"` or `"*.spotify.com"`).
@@ -487,6 +562,7 @@ impl RavelConfig {
                 self.theme.glass_tint
             )));
         }
+        let _ = validate_search_custom_url(&self.search.custom_url)?;
         if self.fallback.browser.trim().is_empty()
             || self.fallback.browser.bytes().any(|b| b < 0x20 || b == 0x7f)
         {
@@ -513,6 +589,7 @@ impl RavelConfig {
 
     fn normalize_in_place(&mut self) -> Result<(), ConfigError> {
         self.palette.shortcut = self.palette.shortcut.trim().to_owned();
+        self.search.custom_url = validate_search_custom_url(&self.search.custom_url)?;
         let mut normalized_disabled = Vec::with_capacity(self.actions.disabled.len());
         for raw in &self.actions.disabled {
             let clean = raw.trim().to_owned();
@@ -1047,6 +1124,28 @@ impl Default for PeekConfig {
             open_external_links_in_peek: true,
         }
     }
+}
+
+/// Default search engine preset (`[search] engine`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SearchEngine {
+    #[default]
+    Duckduckgo,
+    Kagi,
+    Google,
+    Brave,
+    Startpage,
+    Perplexity,
+    Custom,
+}
+
+/// Address bar search settings (`[search]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SearchConfig {
+    pub engine: SearchEngine,
+    pub custom_url: String,
 }
 
 /// Per-domain and 1-click fallback browser escape hatch (`[fallback]`).
@@ -1726,6 +1825,8 @@ mod tests {
         assert_eq!(cfg.theme.glass_opacity, Some(0.72));
         assert_eq!(cfg.theme.glass_tint, "#161B26");
         assert_eq!(cfg.theme.mode, ThemeMode::Light);
+        assert_eq!(cfg.search.engine, SearchEngine::Kagi);
+        assert_eq!(cfg.search.custom_url, "https://kagi.com/search?q=%s");
         assert_eq!(cfg.tabs.archive_after, "24h");
         assert_eq!(cfg.tabs.close_button_behavior, CloseButtonBehavior::Close);
         assert_eq!(
@@ -1787,6 +1888,79 @@ mod tests {
             !effective.allow_agent_auth,
             "global kill switch must block effective auth even when space allows it"
         );
+    }
+
+    #[test]
+    fn parses_and_validates_rav39_search_section_strictly() {
+        let default_cfg = RavelConfig::default();
+        assert_eq!(default_cfg.search.engine, SearchEngine::Duckduckgo);
+        assert!(default_cfg.search.custom_url.is_empty());
+
+        for (raw, expected) in [
+            ("duckduckgo", SearchEngine::Duckduckgo),
+            ("kagi", SearchEngine::Kagi),
+            ("google", SearchEngine::Google),
+            ("brave", SearchEngine::Brave),
+            ("startpage", SearchEngine::Startpage),
+            ("perplexity", SearchEngine::Perplexity),
+            ("custom", SearchEngine::Custom),
+        ] {
+            let cfg = RavelConfig::from_toml_str(&format!("[search]\nengine = \"{raw}\"\n"))
+                .expect("valid search engine must parse");
+            assert_eq!(cfg.search.engine, expected);
+        }
+
+        let local_searx = RavelConfig::from_toml_str(
+            "[search]\nengine = \"custom\"\ncustom_url = \"http://localhost:8080/search?q=%s\"\n",
+        )
+        .expect("localhost http custom search URL must be allowed");
+        assert_eq!(local_searx.search.engine, SearchEngine::Custom);
+        assert_eq!(
+            local_searx.search.custom_url,
+            "http://localhost:8080/search?q=%s"
+        );
+
+        let loopback_searx = RavelConfig::from_toml_str(
+            "[search]\nengine = \"custom\"\ncustom_url = \"http://127.0.0.1:8888/search?q=%s\"\n",
+        )
+        .expect("127.0.0.1 http custom search URL must be allowed");
+        assert_eq!(
+            loopback_searx.search.custom_url,
+            "http://127.0.0.1:8888/search?q=%s"
+        );
+
+        for (label, toml_str) in [
+            ("unknown engine", "[search]\nengine = \"bing\"\n"),
+            ("uppercase engine", "[search]\nengine = \"Kagi\"\n"),
+            ("unknown field", "[search]\nfoo = \"bar\"\n"),
+            (
+                "missing %s",
+                "[search]\ncustom_url = \"https://example.com/search\"\n",
+            ),
+            (
+                "remote http",
+                "[search]\ncustom_url = \"http://example.com/search?q=%s\"\n",
+            ),
+            (
+                "javascript scheme",
+                "[search]\ncustom_url = \"javascript:alert(%s)\"\n",
+            ),
+            (
+                "whitespace in url",
+                "[search]\ncustom_url = \"https://example.com/search?q= %s\"\n",
+            ),
+            (
+                "userinfo in url",
+                "[search]\ncustom_url = \"https://user@example.com/search?q=%s\"\n",
+            ),
+            (
+                "port zero",
+                "[search]\ncustom_url = \"http://localhost:0/search?q=%s\"\n",
+            ),
+        ] {
+            RavelConfig::from_toml_str(toml_str)
+                .expect_err(&format!("must reject {label} strictly"));
+        }
     }
 
     #[test]

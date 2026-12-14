@@ -49,6 +49,14 @@ class RavelConfig : public QObject {
     Q_PROPERTY(qreal workspaceTintAlpha READ workspaceTintAlpha NOTIFY configChanged)
     Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY configChanged)
 
+    Q_PROPERTY(QString searchEngine READ searchEngine WRITE setSearchEngine NOTIFY configChanged)
+    Q_PROPERTY(QString searchCustomUrl READ searchCustomUrl WRITE setSearchCustomUrl NOTIFY configChanged)
+    Q_PROPERTY(QString searchEngineDisplayName READ searchEngineDisplayName NOTIFY configChanged)
+    Q_PROPERTY(QString searchUrlTemplate READ searchUrlTemplate NOTIFY configChanged)
+    Q_PROPERTY(bool searchCustomUrlValid READ searchCustomUrlValid NOTIFY configChanged)
+    Q_PROPERTY(QString searchCustomUrlError READ searchCustomUrlError NOTIFY configChanged)
+    Q_PROPERTY(QVariantList searchEnginePresets READ searchEnginePresets CONSTANT)
+
     Q_PROPERTY(int sidebarWidth READ sidebarWidth WRITE setSidebarWidth NOTIFY sidebarWidthChanged)
     Q_PROPERTY(bool sidebarCollapsed READ sidebarCollapsed WRITE setSidebarCollapsed NOTIFY sidebarCollapsedChanged)
     Q_PROPERTY(QString sidebarSide READ sidebarSide WRITE setSidebarSide NOTIFY configChanged)
@@ -143,6 +151,11 @@ public:
     static QString slugifySpaceName(QString const& raw);
     static QString normalizeAutomationDomainPattern(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
+    static bool isValidSearchEngine(QString const& engine);
+    static bool isValidSearchCustomUrl(QString const& url, QString* outError = nullptr);
+    static QString searchEngineDisplayNameFor(QString const& engine);
+    static QString searchTemplateForEngine(QString const& engine, QString const& customUrl = QString());
+    static QString resolveAddressInput(QString const& rawInput, QString const& searchTemplate);
 
     struct SpaceAutomationPolicy {
         std::optional<QString> trust; // "off" | "read-only" | "full-control"
@@ -210,6 +223,18 @@ public:
     QColor danger() const { return m_state.danger; }
     qreal workspaceTintAlpha() const { return m_state.workspaceTintAlpha; }
     QString fontFamily() const { return m_state.fontFamily; }
+
+    QString searchEngine() const { return m_state.searchEngine; }
+    Q_INVOKABLE void setSearchEngine(QString const& engine);
+    QString searchCustomUrl() const { return m_state.searchCustomUrl; }
+    Q_INVOKABLE bool setSearchCustomUrl(QString const& url);
+    QString searchEngineDisplayName() const;
+    QString searchUrlTemplate() const;
+    bool searchCustomUrlValid() const;
+    QString searchCustomUrlError() const;
+    Q_INVOKABLE QString validateSearchCustomUrl(QString const& url) const;
+    Q_INVOKABLE QVariantList searchEnginePresets() const;
+    Q_INVOKABLE QString resolveAddressInput(QString const& rawInput) const;
 
     int sidebarWidth() const { return m_state.sidebarWidth; }
     void setSidebarWidth(int width);
@@ -471,6 +496,9 @@ private:
         QString fallbackBrowser { QStringLiteral("auto") };
         QStringList fallbackDomains;
         bool fallbackAutoRedirect { true };
+
+        QString searchEngine { QStringLiteral("duckduckgo") };
+        QString searchCustomUrl;
 
         QString toggleSidebarKey { QStringLiteral("Ctrl+Shift+S") };
         QString workspacePrevKey { QStringLiteral("Ctrl+Alt+Left") };

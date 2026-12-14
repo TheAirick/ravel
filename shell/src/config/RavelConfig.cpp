@@ -2122,6 +2122,427 @@ void RavelConfig::setPeekOpenExternalLinks(bool enabled)
         [enabled](ConfigState& s) { s.peekOpenExternalLinks = enabled; });
 }
 
+bool RavelConfig::isValidSearchEngine(QString const& engine)
+{
+    return engine == QStringLiteral("duckduckgo")
+        || engine == QStringLiteral("kagi")
+        || engine == QStringLiteral("google")
+        || engine == QStringLiteral("brave")
+        || engine == QStringLiteral("startpage")
+        || engine == QStringLiteral("perplexity")
+        || engine == QStringLiteral("custom");
+}
+
+bool RavelConfig::isValidSearchCustomUrl(QString const& url, QString* outError)
+{
+    auto setErr = [&](QString const& msg) {
+        if (outError)
+            *outError = msg;
+        return false;
+    };
+
+    QString const trimmed = url.trimmed();
+    if (trimmed.isEmpty())
+        return setErr(QStringLiteral("Enter a search web address with %s"));
+
+    if (TomlLite::hasAsciiControlChars(trimmed))
+        return setErr(QStringLiteral("Remove spaces or invalid characters"));
+
+    for (QChar const ch : trimmed) {
+        if (ch.isSpace())
+            return setErr(QStringLiteral("Remove spaces or invalid characters"));
+    }
+
+    if (!trimmed.contains(QStringLiteral("%s")))
+        return setErr(QStringLiteral("Include %s where your search words go"));
+
+    QString const lower = trimmed.toLower();
+    bool isHttps = false;
+    qsizetype schemeLen = 0;
+    if (lower.startsWith(QStringLiteral("https://"))) {
+        isHttps = true;
+        schemeLen = 8;
+    } else if (lower.startsWith(QStringLiteral("http://"))) {
+        isHttps = false;
+        schemeLen = 7;
+    } else {
+        return setErr(QStringLiteral("Start with https:// (or http://localhost)"));
+    }
+
+    QString const rest = trimmed.mid(schemeLen);
+    qsizetype authEnd = rest.size();
+    for (QChar const sep : { QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#') }) {
+        qsizetype const idx = rest.indexOf(sep);
+        if (idx >= 0 && idx < authEnd)
+            authEnd = idx;
+    }
+    QString const authority = rest.left(authEnd);
+    if (authority.isEmpty() || authority.contains(QLatin1Char('@')) || authority.startsWith(QLatin1Char('[')))
+        return setErr(QStringLiteral("Enter a valid website address"));
+
+    QString hostRaw = authority;
+    qsizetype const colonIdx = authority.indexOf(QLatin1Char(':'));
+    if (colonIdx >= 0) {
+        if (authority.indexOf(QLatin1Char(':'), colonIdx + 1) >= 0)
+            return setErr(QStringLiteral("Enter a valid website address"));
+        QString const portStr = authority.mid(colonIdx + 1);
+        bool portOk = false;
+        int const portNum = portStr.toInt(&portOk);
+        if (!portOk || portNum < 1 || portNum > 65535)
+            return setErr(QStringLiteral("Enter a valid port number"));
+        hostRaw = authority.left(colonIdx);
+    }
+
+    QString const host = hostRaw.toLower();
+    if (host.isEmpty()
+        || host.startsWith(QLatin1Char('.'))
+        || host.endsWith(QLatin1Char('.'))
+        || host.contains(QStringLiteral(".."))) {
+        return setErr(QStringLiteral("Enter a valid website address"));
+    }
+    for (QChar const ch : host) {
+        ushort const u = ch.unicode();
+        bool const ok = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-' || u == '.';
+        if (!ok)
+            return setErr(QStringLiteral("Enter a valid website address"));
+    }
+
+    if (!isHttps && host != QStringLiteral("localhost") && host != QStringLiteral("127.0.0.1"))
+        return setErr(QStringLiteral("Start with https:// (or http://localhost)"));
+
+    if (outError)
+        outError->clear();
+    return true;
+}
+
+QString RavelConfig::searchEngineDisplayNameFor(QString const& engine)
+{
+    if (engine == QStringLiteral("kagi"))
+        return QStringLiteral("Kagi");
+    if (engine == QStringLiteral("google"))
+        return QStringLiteral("Google");
+    if (engine == QStringLiteral("brave"))
+        return QStringLiteral("Brave Search");
+    if (engine == QStringLiteral("startpage"))
+        return QStringLiteral("Startpage");
+    if (engine == QStringLiteral("perplexity"))
+        return QStringLiteral("Perplexity");
+    if (engine == QStringLiteral("custom"))
+        return QStringLiteral("Custom");
+    return QStringLiteral("DuckDuckGo");
+}
+
+QString RavelConfig::searchTemplateForEngine(QString const& engine, QString const& customUrl)
+{
+    if (engine == QStringLiteral("kagi"))
+        return QStringLiteral("https://kagi.com/search?q=%s");
+    if (engine == QStringLiteral("google"))
+        return QStringLiteral("https://www.google.com/search?q=%s");
+    if (engine == QStringLiteral("brave"))
+        return QStringLiteral("https://search.brave.com/search?q=%s");
+    if (engine == QStringLiteral("startpage"))
+        return QStringLiteral("https://www.startpage.com/sp/search?query=%s");
+    if (engine == QStringLiteral("perplexity"))
+        return QStringLiteral("https://www.perplexity.ai/search?q=%s");
+    if (engine == QStringLiteral("custom")) {
+        if (isValidSearchCustomUrl(customUrl))
+            return customUrl.trimmed();
+    }
+    return QStringLiteral("https://duckduckgo.com/?q=%s");
+}
+
+namespace {
+
+bool is_valid_port_number(QString const& portStr)
+{
+    if (portStr.isEmpty() || portStr.size() > 5)
+        return false;
+    for (QChar const ch : portStr) {
+        if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+            return false;
+    }
+    bool ok = false;
+    int const port = portStr.toInt(&ok);
+    return ok && port >= 1 && port <= 65535;
+}
+
+bool is_ipv4_host(QString const& host)
+{
+    QStringList const parts = host.split(QLatin1Char('.'));
+    if (parts.size() != 4)
+        return false;
+    for (QString const& part : parts) {
+        if (part.isEmpty() || part.size() > 3)
+            return false;
+        for (QChar const ch : part) {
+            if (ch < QLatin1Char('0') || ch > QLatin1Char('9'))
+                return false;
+        }
+        bool ok = false;
+        int const octet = part.toInt(&ok);
+        if (!ok || octet < 0 || octet > 255)
+            return false;
+    }
+    return true;
+}
+
+bool is_valid_domain_host(QString const& host)
+{
+    if (host.isEmpty()
+        || host.size() > 253
+        || host.startsWith(QLatin1Char('.'))
+        || host.endsWith(QLatin1Char('.'))
+        || host.contains(QStringLiteral(".."))) {
+        return false;
+    }
+    QStringList const labels = host.split(QLatin1Char('.'));
+    if (labels.size() < 2)
+        return false;
+    for (QString const& label : labels) {
+        if (label.isEmpty() || label.size() > 63
+            || label.startsWith(QLatin1Char('-'))
+            || label.endsWith(QLatin1Char('-'))) {
+            return false;
+        }
+        for (QChar const ch : label) {
+            ushort const u = ch.unicode();
+            bool const ok = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-';
+            if (!ok)
+                return false;
+        }
+    }
+    QString const& tld = labels.last();
+    if (tld.startsWith(QStringLiteral("xn--")))
+        return tld.size() >= 6;
+    if (tld.size() < 2)
+        return false;
+    for (QChar const ch : tld) {
+        ushort const u = ch.unicode();
+        if (u < 'a' || u > 'z')
+            return false;
+    }
+    return true;
+}
+
+QString format_search_query_url(QString const& query, QString const& searchTemplate)
+{
+    QString effectiveTemplate = RavelConfig::isValidSearchCustomUrl(searchTemplate)
+        ? searchTemplate.trimmed()
+        : QStringLiteral("https://duckduckgo.com/?q=%s");
+    QString const encoded = QString::fromLatin1(QUrl::toPercentEncoding(query));
+    return effectiveTemplate.replace(QStringLiteral("%s"), encoded);
+}
+
+}
+
+QString RavelConfig::resolveAddressInput(QString const& rawInput, QString const& searchTemplate)
+{
+    QString const trimmed = rawInput.trimmed();
+    if (trimmed.isEmpty())
+        return QString();
+
+    // Explicit search shortcut prefix: `?query` always searches even if query looks like a domain.
+    if (trimmed.startsWith(QLatin1Char('?'))) {
+        QString const query = trimmed.mid(1).trimmed();
+        if (query.isEmpty())
+            return QString();
+        return format_search_query_url(query, searchTemplate);
+    }
+
+    QString const lower = trimmed.toLower();
+    bool hasWhitespace = false;
+    for (QChar const ch : trimmed) {
+        if (ch.isSpace()) {
+            hasWhitespace = true;
+            break;
+        }
+    }
+
+    // Pass through internal Ravel/about pages and explicit web/file/data URLs unchanged.
+    if (!hasWhitespace) {
+        if (lower.startsWith(QStringLiteral("ravel://"))
+            || lower.startsWith(QStringLiteral("about:"))
+            || lower.startsWith(QStringLiteral("chrome://settings"))
+            || lower.startsWith(QStringLiteral("https://"))
+            || lower.startsWith(QStringLiteral("http://"))
+            || lower.startsWith(QStringLiteral("file://"))
+            || lower.startsWith(QStringLiteral("data:"))) {
+            return trimmed;
+        }
+    }
+
+    if (hasWhitespace)
+        return format_search_query_url(trimmed, searchTemplate);
+
+    // Split authority before first '/', '?', or '#'.
+    qsizetype authEnd = trimmed.size();
+    for (QChar const sep : { QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#') }) {
+        qsizetype const idx = trimmed.indexOf(sep);
+        if (idx >= 0 && idx < authEnd)
+            authEnd = idx;
+    }
+    QString const authority = trimmed.left(authEnd);
+
+    if (!authority.isEmpty() && !authority.contains(QLatin1Char('@'))) {
+        // Bracketed IPv6 host, e.g. `[::1]:8080` or `[::1]/status`
+        if (authority.startsWith(QLatin1Char('['))) {
+            qsizetype const closeBracket = authority.indexOf(QLatin1Char(']'));
+            if (closeBracket > 1) {
+                QString const ipv6Host = authority.mid(1, closeBracket - 1).toLower();
+                QString const afterBracket = authority.mid(closeBracket + 1);
+                bool validAfter = afterBracket.isEmpty()
+                    || (afterBracket.startsWith(QLatin1Char(':')) && is_valid_port_number(afterBracket.mid(1)));
+                bool validIpv6 = ipv6Host.contains(QLatin1Char(':'));
+                for (QChar const ch : ipv6Host) {
+                    ushort const u = ch.unicode();
+                    bool const ok = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f') || u == ':' || u == '.';
+                    if (!ok) {
+                        validIpv6 = false;
+                        break;
+                    }
+                }
+                if (validAfter && validIpv6) {
+                    bool const isLoopback = (ipv6Host == QStringLiteral("::1")
+                        || ipv6Host == QStringLiteral("0:0:0:0:0:0:0:1"));
+                    return (isLoopback ? QStringLiteral("http://") : QStringLiteral("https://")) + trimmed;
+                }
+            }
+        } else {
+            qsizetype const colonIdx = authority.indexOf(QLatin1Char(':'));
+            bool portValid = true;
+            QString hostRaw = authority;
+            if (colonIdx >= 0) {
+                // Reject multiple colons (e.g. `std::vector`) or non-numeric ports (e.g. `foo:bar`).
+                if (authority.indexOf(QLatin1Char(':'), colonIdx + 1) >= 0) {
+                    portValid = false;
+                } else {
+                    QString const portStr = authority.mid(colonIdx + 1);
+                    portValid = is_valid_port_number(portStr);
+                    hostRaw = authority.left(colonIdx);
+                }
+            }
+
+            if (portValid) {
+                QString const host = hostRaw.toLower();
+                if (host == QStringLiteral("localhost"))
+                    return QStringLiteral("http://") + trimmed;
+                if (is_ipv4_host(host)) {
+                    bool const isLoopback = (host == QStringLiteral("127.0.0.1"));
+                    return (isLoopback ? QStringLiteral("http://") : QStringLiteral("https://")) + trimmed;
+                }
+                if (is_valid_domain_host(host))
+                    return QStringLiteral("https://") + trimmed;
+            }
+        }
+    }
+
+    return format_search_query_url(trimmed, searchTemplate);
+}
+
+void RavelConfig::setSearchEngine(QString const& engine)
+{
+    QString const normalized = engine.trimmed().toLower();
+    if (!isValidSearchEngine(normalized))
+        return;
+    if (m_state.searchEngine == normalized)
+        return;
+    commitSetting(
+        QStringLiteral("search"),
+        QStringLiteral("engine"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(normalized)),
+        [normalized](ConfigState& s) { s.searchEngine = normalized; });
+}
+
+bool RavelConfig::setSearchCustomUrl(QString const& url)
+{
+    QString const trimmed = url.trimmed();
+    if (!trimmed.isEmpty() && !isValidSearchCustomUrl(trimmed))
+        return false;
+    if (m_state.searchCustomUrl == trimmed)
+        return true;
+    commitSetting(
+        QStringLiteral("search"),
+        QStringLiteral("custom_url"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(trimmed)),
+        [trimmed](ConfigState& s) { s.searchCustomUrl = trimmed; });
+    return true;
+}
+
+QString RavelConfig::searchEngineDisplayName() const
+{
+    return searchEngineDisplayNameFor(m_state.searchEngine);
+}
+
+QString RavelConfig::searchUrlTemplate() const
+{
+    return searchTemplateForEngine(m_state.searchEngine, m_state.searchCustomUrl);
+}
+
+bool RavelConfig::searchCustomUrlValid() const
+{
+    return isValidSearchCustomUrl(m_state.searchCustomUrl);
+}
+
+QString RavelConfig::searchCustomUrlError() const
+{
+    QString err;
+    isValidSearchCustomUrl(m_state.searchCustomUrl, &err);
+    return err;
+}
+
+QString RavelConfig::validateSearchCustomUrl(QString const& url) const
+{
+    QString err;
+    isValidSearchCustomUrl(url, &err);
+    return err;
+}
+
+QVariantList RavelConfig::searchEnginePresets() const
+{
+    return {
+        QVariantMap {
+            { QStringLiteral("value"), QStringLiteral("kagi") },
+            { QStringLiteral("label"), QStringLiteral("Kagi") },
+            { QStringLiteral("template"), QStringLiteral("https://kagi.com/search?q=%s") },
+        },
+        QVariantMap {
+            { QStringLiteral("value"), QStringLiteral("duckduckgo") },
+            { QStringLiteral("label"), QStringLiteral("DuckDuckGo") },
+            { QStringLiteral("template"), QStringLiteral("https://duckduckgo.com/?q=%s") },
+        },
+        QVariantMap {
+            { QStringLiteral("value"), QStringLiteral("google") },
+            { QStringLiteral("label"), QStringLiteral("Google") },
+            { QStringLiteral("template"), QStringLiteral("https://www.google.com/search?q=%s") },
+        },
+        QVariantMap {
+            { QStringLiteral("value"), QStringLiteral("brave") },
+            { QStringLiteral("label"), QStringLiteral("Brave Search") },
+            { QStringLiteral("template"), QStringLiteral("https://search.brave.com/search?q=%s") },
+        },
+        QVariantMap {
+            { QStringLiteral("value"), QStringLiteral("startpage") },
+            { QStringLiteral("label"), QStringLiteral("Startpage") },
+            { QStringLiteral("template"), QStringLiteral("https://www.startpage.com/sp/search?query=%s") },
+        },
+        QVariantMap {
+            { QStringLiteral("value"), QStringLiteral("perplexity") },
+            { QStringLiteral("label"), QStringLiteral("Perplexity") },
+            { QStringLiteral("template"), QStringLiteral("https://www.perplexity.ai/search?q=%s") },
+        },
+        QVariantMap {
+            { QStringLiteral("value"), QStringLiteral("custom") },
+            { QStringLiteral("label"), QStringLiteral("Custom") },
+            { QStringLiteral("template"), QString() },
+        },
+    };
+}
+
+QString RavelConfig::resolveAddressInput(QString const& rawInput) const
+{
+    return resolveAddressInput(rawInput, searchUrlTemplate());
+}
+
 void RavelConfig::setFallbackBrowser(QString const& browser)
 {
     QString const trimmed = browser.trimmed();
@@ -2571,6 +2992,17 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("search")) {
+        if (key == QStringLiteral("engine")) {
+            s.searchEngine = QStringLiteral("duckduckgo");
+            return true;
+        }
+        if (key == QStringLiteral("custom_url")) {
+            s.searchCustomUrl.clear();
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("tabs")) {
         if (key == QStringLiteral("essential_glow")) {
             s.essentialGlow = QStringLiteral("favicon");
@@ -2798,6 +3230,8 @@ void RavelConfig::resetCategory(QString const& category)
         };
     } else if (category == QStringLiteral("tabs")) {
         keys = {
+            { QStringLiteral("search"), QStringLiteral("engine") },
+            { QStringLiteral("search"), QStringLiteral("custom_url") },
             { QStringLiteral("tabs"), QStringLiteral("essential_glow") },
             { QStringLiteral("tabs"), QStringLiteral("close_button_behavior") },
             { QStringLiteral("tabs"), QStringLiteral("show_close_on_active") },
@@ -2815,6 +3249,11 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("lifecycle"), QStringLiteral("psi_stall_ms") },
             { QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned") },
             { QStringLiteral("lifecycle"), QStringLiteral("exempt_audio") },
+        };
+    } else if (category == QStringLiteral("search")) {
+        keys = {
+            { QStringLiteral("search"), QStringLiteral("engine") },
+            { QStringLiteral("search"), QStringLiteral("custom_url") },
         };
     } else if (category == QStringLiteral("lifecycle")) {
         keys = {
@@ -3103,6 +3542,31 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         target.themeInclude = v.trimmed();
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [theme]").arg(key));
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("search")) {
+                if (key == QStringLiteral("engine")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidSearchEngine(v))
+                        fail(QStringLiteral("invalid search.engine '%1'").arg(v));
+                    else
+                        target.searchEngine = v;
+                } else if (key == QStringLiteral("custom_url")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)) {
+                        fail(QStringLiteral("search.custom_url must be a string"));
+                    } else {
+                        QString const trimmed = v.trimmed();
+                        QString err;
+                        if (!trimmed.isEmpty() && !isValidSearchCustomUrl(trimmed, &err))
+                            fail(QStringLiteral("invalid search.custom_url '%1'").arg(trimmed));
+                        else
+                            target.searchCustomUrl = trimmed;
+                    }
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [search]").arg(key));
                 }
                 return;
             }

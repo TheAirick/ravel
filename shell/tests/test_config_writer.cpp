@@ -234,6 +234,9 @@ void testGoldenFixtureParity()
     cfg.setThemeGlassOpacity(0.72);
     cfg.setThemeGlassTint(QStringLiteral("#161B26"));
     cfg.setThemeMode(QStringLiteral("light"));
+    cfg.setSearchEngine(QStringLiteral("kagi"));
+    expect(cfg.setSearchCustomUrl(QStringLiteral("https://kagi.com/search?q=%s")),
+        QStringLiteral("valid custom search URL accepted"));
     cfg.setArchiveAfter(QStringLiteral("24h"));
     cfg.setCloseButtonBehavior(QStringLiteral("close"));
     cfg.setCollapsedGroupShows(QStringLiteral("active-and-loaded"));
@@ -297,6 +300,9 @@ void testGoldenFixtureParity()
     expect(parsed.chromeMode() == QStringLiteral("none"), QStringLiteral("golden chromeMode"));
     expect(parsed.density() == QStringLiteral("compact"), QStringLiteral("golden density"));
     expect(parsed.themeMode() == QStringLiteral("light"), QStringLiteral("golden themeMode"));
+    expect(parsed.searchEngine() == QStringLiteral("kagi"), QStringLiteral("golden searchEngine"));
+    expect(parsed.searchCustomUrl() == QStringLiteral("https://kagi.com/search?q=%s"), QStringLiteral("golden searchCustomUrl"));
+    expect(parsed.searchEngineDisplayName() == QStringLiteral("Kagi"), QStringLiteral("golden searchEngineDisplayName"));
     expect(parsed.fallbackBrowser() == QStringLiteral("ardia-nightly.desktop"), QStringLiteral("golden fallbackBrowser"));
     expect(!parsed.lifecycleEnabled(), QStringLiteral("golden lifecycleEnabled"));
     expect(parsed.lifecycleFreezeAfter() == QStringLiteral("5m"), QStringLiteral("golden lifecycleFreezeAfter"));
