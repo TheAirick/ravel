@@ -93,6 +93,10 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.archiveMinutesRemaining;
     case LifecycleStateRole:
         return row.lifecycleState;
+    case AgentActiveRole:
+        return row.agentActive;
+    case AgentPausedRole:
+        return row.agentPaused;
     default:
         return {};
     }
@@ -132,6 +136,8 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { ArchiveSoonFractionRole, QByteArrayLiteral("archiveSoonFraction") },
         { ArchiveMinutesRemainingRole, QByteArrayLiteral("archiveMinutesRemaining") },
         { LifecycleStateRole, QByteArrayLiteral("lifecycleState") },
+        { AgentActiveRole, QByteArrayLiteral("agentActive") },
+        { AgentPausedRole, QByteArrayLiteral("agentPaused") },
     };
 }
 
@@ -328,6 +334,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isLoaded = tab.isLoaded;
         row.isLoading = tab.isLoading;
         row.lifecycleState = lifecycleStateToString(tab.lifecycleState);
+        row.agentActive = tab.agentActive;
+        row.agentPaused = tab.agentPaused;
         row.isAudible = tab.isAudible;
         row.isMuted = tab.isMuted;
         row.isInPip = tab.isInPip;
@@ -349,6 +357,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         bool anyLoading = false;
         bool anyAudible = false;
         bool anyInPip = false;
+        bool anyAgentActive = false;
+        bool anyAgentPaused = false;
         bool allMuted = true;
         QStringList favicons;
         int validCount = 0;
@@ -374,6 +384,10 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 anyAudible = true;
             if (m->isInPip)
                 anyInPip = true;
+            if (m->agentActive)
+                anyAgentActive = true;
+            if (m->agentPaused)
+                anyAgentPaused = true;
             if (!m->isMuted)
                 allMuted = false;
         }
@@ -398,6 +412,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isAudible = anyAudible;
         row.isMuted = anyAudible && allMuted;
         row.isInPip = anyInPip;
+        row.agentActive = anyAgentActive;
+        row.agentPaused = anyAgentPaused;
         row.isPinned = true;
         row.isPeek = isPeek;
         row.isStack = true;
@@ -415,6 +431,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         bool anyLoading = false;
         bool anyAudible = false;
         bool anyInPip = false;
+        bool anyAgentActive = false;
+        bool anyAgentPaused = false;
         bool allMuted = true;
         QVariantList panes;
 
@@ -434,6 +452,10 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                 anyAudible = true;
             if (p->isInPip)
                 anyInPip = true;
+            if (p->agentActive)
+                anyAgentActive = true;
+            if (p->agentPaused)
+                anyAgentPaused = true;
             if (!p->isMuted)
                 allMuted = false;
 
@@ -446,6 +468,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
             m.insert(QStringLiteral("isLoading"), p->isLoading);
             m.insert(QStringLiteral("isLoaded"), p->isLoaded);
             m.insert(QStringLiteral("lifecycleState"), lifecycleStateToString(p->lifecycleState));
+            m.insert(QStringLiteral("agentActive"), p->agentActive);
+            m.insert(QStringLiteral("agentPaused"), p->agentPaused);
             m.insert(QStringLiteral("isAudible"), p->isAudible);
             m.insert(QStringLiteral("isMuted"), p->isMuted);
             m.insert(QStringLiteral("isInPip"), p->isInPip);
@@ -472,6 +496,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         row.isAudible = anyAudible;
         row.isMuted = anyAudible && allMuted;
         row.isInPip = anyInPip;
+        row.agentActive = anyAgentActive;
+        row.agentPaused = anyAgentPaused;
         row.isPinned = sg.isPinned;
         row.isPeek = isPeek;
         row.splitGroupId = sg.id;
@@ -731,6 +757,10 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(ArchiveMinutesRemainingRole);
     if (a.lifecycleState != b.lifecycleState)
         roles.append(LifecycleStateRole);
+    if (a.agentActive != b.agentActive)
+        roles.append(AgentActiveRole);
+    if (a.agentPaused != b.agentPaused)
+        roles.append(AgentPausedRole);
     return roles;
 }
 

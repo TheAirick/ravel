@@ -213,6 +213,8 @@ Item {
                     readonly property bool paneLoaded: modelData.isLoaded !== undefined ? Boolean(modelData.isLoaded) : true
                     readonly property string paneLifecycleState: String(modelData.lifecycleState || "awake")
                     readonly property bool paneFrozen: paneLoaded && paneLifecycleState === "frozen"
+                    readonly property bool paneAgentActive: Boolean(modelData.agentActive)
+                    readonly property bool paneAgentPaused: Boolean(modelData.agentPaused)
                     readonly property bool pillHovered: pillHover.hovered || closeBtnMouse.containsMouse
                     readonly property bool paneUnloadActive: paneLoaded && RavelConfig.closeButtonBehavior === "unload-then-close"
                     readonly property bool showPaneAction: pillHovered || (RavelConfig.showCloseOnActive && paneActive)
@@ -440,6 +442,20 @@ Item {
                             anchors.bottomMargin: -1
                             color: Theme.tabFrozenDot
                             opacity: 0.65
+                        }
+
+                        Rectangle {
+                            objectName: "splitPaneAgentDot_" + miniPill.paneTabId
+                            visible: RavelConfig.automationEnabled && miniPill.paneAgentActive
+                            width: 5
+                            height: 5
+                            radius: 2.5
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.rightMargin: -1
+                            anchors.topMargin: -1
+                            color: Qt.tint(Theme.workspaceAccent, "#3838BDF8")
+                            opacity: miniPill.paneAgentPaused ? 0.50 : 0.95
                         }
                     }
 

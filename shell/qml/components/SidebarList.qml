@@ -1034,6 +1034,8 @@ Item {
                     required isLoaded
                     required isLoading
                     required lifecycleState
+                    required agentActive
+                    required agentPaused
                     required isAudible
                     required isMuted
                     required isPinned

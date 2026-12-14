@@ -474,10 +474,16 @@ Item {
                 required property bool skipStartPage
                 required property bool isActive
                 required property bool isLoaded
+                required property bool agentActive
+                required property bool agentPaused
                 required property string workspaceProfileKey
 
                 readonly property int paneIndex: canvasFrame.paneIndexForTab(tabSlot.tabId)
                 readonly property bool paneVisible: paneIndex >= 0
+                readonly property bool showAgentChrome: RavelConfig.automationEnabled
+                    && tabSlot.paneVisible
+                    && tabSlot.agentActive
+                    && tabSlot.internalPage === ""
                 readonly property bool isInPip: (canvasFrame.mediaController !== null
                         && canvasFrame.mediaController.pipActive
                         && canvasFrame.mediaController.pipTabId === tabSlot.tabId)
@@ -594,7 +600,8 @@ Item {
                                         || canvasFrame.autofillPopupOpen
                                         || canvasFrame.findBarOpen
                                         || canvasFrame.pasteConfirmBarVisible
-                                        || canvasFrame.isSplitView))
+                                        || canvasFrame.isSplitView
+                                        || tabSlot.showAgentChrome))
                                 && tabWebView.usesWaylandSubsurface
 
                             onContextMenuRequested: function(ctx) {
@@ -809,7 +816,7 @@ Item {
                     anchors.fill: parent
                     z: 5
                     opacity: canvasFrame.rimOpacity
-                    visible: opacity > 0.001
+                    visible: opacity > 0.001 && !tabSlot.showAgentChrome
                     color: "transparent"
                     radius: canvasFrame.cornerRadius
                     border.width: (canvasFrame.isSplitView && tabSlot.isActive) ? 1.5 : Theme.borderWidth
@@ -817,6 +824,174 @@ Item {
                         ? Theme.withA(Theme.workspaceAccent, 0.55)
                         : Theme.canvasRim
                     enabled: false
+                }
+
+                // Visible colored agent rim glow ONLY when automation is enabled AND an assistant is actively driving this tab (RAV-11b).
+                Rectangle {
+                    id: agentRim
+                    objectName: "agentRim_" + tabSlot.tabId
+                    anchors.fill: parent
+                    z: 6
+                    visible: tabSlot.showAgentChrome
+                    color: "transparent"
+                    radius: canvasFrame.cornerRadius
+                    border.width: 2
+                    border.color: tabSlot.agentPaused
+                        ? Theme.withA(Theme.workspaceAccent, 0.48)
+                        : Theme.withA(Qt.tint(Theme.workspaceAccent, "#3838BDF8"), 0.90)
+                    enabled: false
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 2
+                        radius: Math.max(0, canvasFrame.cornerRadius - 2)
+                        color: "transparent"
+                        border.width: 1
+                        border.color: tabSlot.agentPaused
+                            ? Theme.withA(Theme.workspaceAccent, 0.16)
+                            : Theme.withA(Qt.tint(Theme.workspaceAccent, "#3838BDF8"), 0.28)
+                        enabled: false
+                    }
+                }
+
+                // Compact frosted floating Assistant control pill with 1-click Pause / Resume & Take Over (RAV-11b).
+                // Strictly hidden when idle or automation.enabled == false.
+                Rectangle {
+                    id: agentControlPill
+                    objectName: "agentControlPill_" + tabSlot.tabId
+                    visible: tabSlot.showAgentChrome
+                    z: 24
+                    anchors.top: parent.top
+                    anchors.topMargin: 10
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    height: 32
+                    width: Math.min(Math.max(120, parent.width - 24), agentControlRow.implicitWidth + 18)
+                    radius: height / 2
+                    color: Theme.popover
+                    border.width: 1
+                    border.color: tabSlot.agentPaused
+                        ? Theme.withA(Theme.workspaceAccent, 0.42)
+                        : Theme.withA(Qt.tint(Theme.workspaceAccent, "#3838BDF8"), 0.72)
+
+                    Row {
+                        id: agentControlRow
+                        anchors.centerIn: parent
+                        spacing: 8
+
+                        Rectangle {
+                            width: 7
+                            height: 7
+                            radius: 3.5
+                            anchors.verticalCenter: parent.verticalCenter
+                            color: tabSlot.agentPaused
+                                ? Theme.withA(Theme.workspaceAccent, 0.55)
+                                : Qt.tint(Theme.workspaceAccent, "#3838BDF8")
+                        }
+
+                        WonderIcon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            name: "sparkle"
+                            opticalSize: 16
+                            color: tabSlot.agentPaused ? Theme.textSecondary : Theme.workspaceAccent
+                        }
+
+                        Text {
+                            objectName: "agentStatusLabel_" + tabSlot.tabId
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: tabSlot.agentPaused ? qsTr("Assistant paused") : qsTr("Assistant active")
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSmall + 1
+                            font.weight: Theme.fontWeightMedium
+                            font.hintingPreference: Font.PreferNoHinting
+                        }
+
+                        Rectangle {
+                            id: agentPauseBtn
+                            objectName: "agentPauseButton_" + tabSlot.tabId
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 22
+                            width: agentPauseRow.implicitWidth + 14
+                            radius: height / 2
+                            color: agentPauseMouse.containsMouse ? Theme.fillHover : Theme.fillMuted
+                            border.width: Theme.borderWidth
+                            border.color: Theme.stroke
+
+                            Row {
+                                id: agentPauseRow
+                                anchors.centerIn: parent
+                                spacing: 4
+
+                                WonderIcon {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    name: tabSlot.agentPaused ? "play" : "pause"
+                                    opticalSize: 16
+                                    color: Theme.textPrimary
+                                }
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: tabSlot.agentPaused ? qsTr("Resume") : qsTr("Pause")
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSmall
+                                    font.weight: Theme.fontWeightMedium
+                                    font.hintingPreference: Font.PreferNoHinting
+                                }
+                            }
+
+                            MouseArea {
+                                id: agentPauseMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (!canvasFrame.tabManager)
+                                        return
+                                    if (tabSlot.agentPaused)
+                                        canvasFrame.tabManager.resumeAgentOnTab(tabSlot.tabId)
+                                    else
+                                        canvasFrame.tabManager.pauseAgentOnTab(tabSlot.tabId)
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            id: agentTakeOverBtn
+                            objectName: "agentTakeOverButton_" + tabSlot.tabId
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 22
+                            width: agentTakeOverLabel.implicitWidth + 14
+                            radius: height / 2
+                            color: agentTakeOverMouse.containsMouse
+                                ? Theme.withA(Theme.workspaceAccent, 0.28)
+                                : Theme.withA(Theme.workspaceAccent, 0.18)
+                            border.width: Theme.borderWidth
+                            border.color: Theme.withA(Theme.workspaceAccent, 0.55)
+
+                            Text {
+                                id: agentTakeOverLabel
+                                anchors.centerIn: parent
+                                text: qsTr("Take Over")
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSmall
+                                font.weight: Theme.fontWeightSemiBold
+                                font.hintingPreference: Font.PreferNoHinting
+                            }
+
+                            MouseArea {
+                                id: agentTakeOverMouse
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (canvasFrame.tabManager)
+                                        canvasFrame.tabManager.takeOverAgentTab(tabSlot.tabId)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

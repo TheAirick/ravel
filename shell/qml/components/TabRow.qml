@@ -18,6 +18,8 @@ Item {
     property bool isLoaded: true
     property bool isLoading: false
     property string lifecycleState: "awake"
+    property bool agentActive: false
+    property bool agentPaused: false
     property bool isAudible: false
     property bool isMuted: false
     property bool isPinned: false
@@ -512,6 +514,22 @@ Item {
             anchors.bottomMargin: -1
             color: Theme.tabFrozenDot
             opacity: 0.65
+        }
+
+        // Quiet assistant-active dot on sidebar tab row ONLY when automation is enabled and active on this tab (RAV-11b).
+        Rectangle {
+            id: agentActiveDot
+            objectName: "tabAgentDot_" + tabRow.tabId
+            visible: RavelConfig.automationEnabled && tabRow.agentActive
+            width: 6
+            height: 6
+            radius: 3
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.rightMargin: -2
+            anchors.topMargin: -2
+            color: Qt.tint(Theme.workspaceAccent, "#3838BDF8")
+            opacity: tabRow.agentPaused ? 0.50 : 0.95
         }
     }
 

@@ -156,6 +156,8 @@ void TabManager::connectConfigSignals()
     }
     if (auto* cfg = effectiveConfig()) {
         m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this]() {
+            if (auto* curCfg = effectiveConfig(); !curCfg || !curCfg->automationEnabled())
+                clearAllAgentStates();
             if (auto const* ws = workspaceById(m_currentWorkspaceId);
                 !ws || !ws->accent.isValid() || ws->accent.alpha() == 0) {
                 emit activeWorkspaceChanged();
@@ -264,6 +266,10 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.internalPage;
     case LifecycleStateRole:
         return lifecycleStateToString(tab.lifecycleState);
+    case AgentActiveRole:
+        return tab.agentActive;
+    case AgentPausedRole:
+        return tab.agentPaused;
     default:
         return {};
     }
@@ -299,6 +305,8 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { WorkspaceProfileKeyRole, QByteArrayLiteral("workspaceProfileKey") },
         { InternalPageRole, QByteArrayLiteral("internalPage") },
         { LifecycleStateRole, QByteArrayLiteral("lifecycleState") },
+        { AgentActiveRole, QByteArrayLiteral("agentActive") },
+        { AgentPausedRole, QByteArrayLiteral("agentPaused") },
     };
 }
 
@@ -2100,18 +2108,143 @@ bool TabManager::isTabUnloaded(int tabId) const
 void TabManager::setTabAgentActive(int tabId, bool active)
 {
     int const row = findIndexById(tabId);
-    if (row < 0 || m_tabs[row].agentActive == active)
+    if (row < 0)
         return;
-    if (active)
+    if (active) {
+        if (auto* cfg = effectiveConfig(); !cfg || !cfg->automationEnabled())
+            return;
+        if (m_tabs[row].agentTakenOver)
+            return;
         notifyBeforeTabWake(tabId);
+    }
+    bool const prevActive = m_tabs[row].agentActive;
+    bool const prevPaused = m_tabs[row].agentPaused;
+    if (prevActive == active && (active || !prevPaused))
+        return;
     m_tabs[row].agentActive = active;
-    emit tabAgentActiveChanged(tabId, active);
+    QList<int> changedRoles { AgentActiveRole };
+    if (!active && m_tabs[row].agentPaused) {
+        m_tabs[row].agentPaused = false;
+        changedRoles.append(AgentPausedRole);
+    }
+    emitRowDataChanged(row, changedRoles);
+    if (prevActive != active)
+        emit tabAgentActiveChanged(tabId, active);
+    if (prevPaused && !m_tabs[row].agentPaused)
+        emit tabAgentPausedChanged(tabId, false);
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
 }
 
 bool TabManager::isTabAgentActive(int tabId) const
 {
     auto const* tab = tabById(tabId);
     return tab ? tab->agentActive : false;
+}
+
+bool TabManager::isTabAgentPaused(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? tab->agentPaused : false;
+}
+
+bool TabManager::isTabAgentTakenOver(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? tab->agentTakenOver : false;
+}
+
+void TabManager::pauseAgentOnTab(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs[row].agentPaused)
+        return;
+    m_tabs[row].agentPaused = true;
+    emitRowDataChanged(row, { AgentPausedRole });
+    emit tabAgentPausedChanged(tabId, true);
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+}
+
+void TabManager::resumeAgentOnTab(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || !m_tabs[row].agentPaused)
+        return;
+    m_tabs[row].agentPaused = false;
+    emitRowDataChanged(row, { AgentPausedRole });
+    emit tabAgentPausedChanged(tabId, false);
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
+    emit structureChanged();
+}
+
+void TabManager::takeOverAgentTab(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    bool const wasActive = m_tabs[row].agentActive;
+    bool const wasPaused = m_tabs[row].agentPaused;
+    m_tabs[row].agentActive = false;
+    m_tabs[row].agentPaused = false;
+    m_tabs[row].agentTakenOver = true;
+    QList<int> changedRoles;
+    if (wasActive)
+        changedRoles.append(AgentActiveRole);
+    if (wasPaused)
+        changedRoles.append(AgentPausedRole);
+    if (!changedRoles.isEmpty())
+        emitRowDataChanged(row, changedRoles);
+    if (wasActive)
+        emit tabAgentActiveChanged(tabId, false);
+    if (wasPaused)
+        emit tabAgentPausedChanged(tabId, false);
+    emit tabAgentTakenOver(tabId);
+    activateTab(tabId);
+    focusActiveWebView();
+    emit structureChanged();
+}
+
+void TabManager::clearAgentTakeOver(int tabId)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    m_tabs[row].agentTakenOver = false;
+}
+
+void TabManager::clearAllAgentStates()
+{
+    bool anyChanged = false;
+    for (int i = 0; i < m_tabs.size(); ++i) {
+        bool const wasActive = m_tabs[i].agentActive;
+        bool const wasPaused = m_tabs[i].agentPaused;
+        if (!wasActive && !wasPaused && !m_tabs[i].agentTakenOver)
+            continue;
+        int const tid = m_tabs[i].id;
+        m_tabs[i].agentActive = false;
+        m_tabs[i].agentPaused = false;
+        m_tabs[i].agentTakenOver = false;
+        QList<int> roles;
+        if (wasActive)
+            roles.append(AgentActiveRole);
+        if (wasPaused)
+            roles.append(AgentPausedRole);
+        if (!roles.isEmpty())
+            emitRowDataChanged(i, roles);
+        if (wasActive)
+            emit tabAgentActiveChanged(tid, false);
+        if (wasPaused)
+            emit tabAgentPausedChanged(tid, false);
+        anyChanged = true;
+    }
+    if (anyChanged) {
+        emit activeTabStateChanged();
+        emit structureChanged();
+    }
 }
 
 QString TabManager::tabLifecycleState(int tabId) const

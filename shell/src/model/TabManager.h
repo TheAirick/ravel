@@ -119,6 +119,8 @@ struct TabEntry {
     bool explicitlyUnloaded { false };
     LifecycleState lifecycleState { LifecycleState::Awake };
     bool agentActive { false };
+    bool agentPaused { false };
+    bool agentTakenOver { false };
     // Strictly in-memory Stage-2 discard snapshot (NEVER written to session.json or disk).
     std::optional<DiscardSnapshot> discardSnapshot;
     bool isAudible { false };
@@ -229,6 +231,8 @@ public:
         WorkspaceProfileKeyRole,
         InternalPageRole,
         LifecycleStateRole,
+        AgentActiveRole,
+        AgentPausedRole,
     };
     Q_ENUM(Roles)
 
@@ -336,6 +340,13 @@ public:
     Q_INVOKABLE bool isTabUnloaded(int tabId) const;
     Q_INVOKABLE void setTabAgentActive(int tabId, bool active);
     Q_INVOKABLE bool isTabAgentActive(int tabId) const;
+    Q_INVOKABLE bool isTabAgentPaused(int tabId) const;
+    Q_INVOKABLE bool isTabAgentTakenOver(int tabId) const;
+    Q_INVOKABLE void pauseAgentOnTab(int tabId);
+    Q_INVOKABLE void resumeAgentOnTab(int tabId);
+    Q_INVOKABLE void takeOverAgentTab(int tabId);
+    Q_INVOKABLE void clearAgentTakeOver(int tabId);
+    Q_INVOKABLE void clearAllAgentStates();
     Q_INVOKABLE QString tabLifecycleState(int tabId) const;
     void setTabLifecycleState(int tabId, LifecycleState state);
     bool discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot);
@@ -516,6 +527,8 @@ signals:
     void tabWebViewDetaching(int tabId);
     void tabLifecycleStateChanged(int tabId, QString const& state);
     void tabAgentActiveChanged(int tabId, bool active);
+    void tabAgentPausedChanged(int tabId, bool paused);
+    void tabAgentTakenOver(int tabId);
     void tabSpawnedInBackground(int tabId);
     void openInPeekRequested(QString const& url, bool focusUrl);
     void internalPageFocusRequested(int tabId);
