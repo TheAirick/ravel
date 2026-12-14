@@ -88,6 +88,13 @@ enabled = false
 enabled = false
 hint_chars = "jfkdls"
 
+[reader]
+font = "mono"
+font_size = 21
+line_height = 1.80
+max_width = 800
+theme = "sepia"
+
 [automation.spaces.automation]
 allow_agent_auth = true
 allowed_domains = ["netflix.com", "youtube.com"]

@@ -12,9 +12,9 @@ pub use config::{
     sanitize_vim_hint_chars, slugify_space_name, validate_auth_http_url, AutomationConfig,
     AutomationLogins, AutomationTrust, BoostsConfig, ChromeConfig, ChromeMode, ConfigError,
     ConfigSource, EffectiveSpaceAutomation, EssentialGlowMode, FallbackConfig, LinkOpenPosition,
-    LoadedConfig, PaletteConfig, PaletteProviderMode, RavelConfig, SidebarPosition,
-    SpaceAutomationConfig, ThemeConfig, ThemeMode, VimConfig, WorkspacesConfig,
-    DEFAULT_VIM_HINT_CHARS,
+    LoadedConfig, PaletteConfig, PaletteProviderMode, RavelConfig, ReaderConfig, ReaderFont,
+    ReaderTheme, SidebarPosition, SpaceAutomationConfig, ThemeConfig, ThemeMode, VimConfig,
+    WorkspacesConfig, DEFAULT_VIM_HINT_CHARS,
 };
 pub use launchers::{
     discover_launchers, discover_launchers_in_dirs, launcher_adapter_snippet,

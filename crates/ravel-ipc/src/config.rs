@@ -27,6 +27,7 @@ pub struct RavelConfig {
     pub keys: KeysConfig,
     pub boosts: BoostsConfig,
     pub vim: VimConfig,
+    pub reader: ReaderConfig,
     pub workspaces: WorkspacesConfig,
     pub automation: AutomationConfig,
 }
@@ -631,6 +632,21 @@ impl RavelConfig {
             let _ = normalize_boost_domain(domain)?;
         }
         let _ = normalize_vim_hint_chars(&self.vim.hint_chars)?;
+        if !(14..=26).contains(&self.reader.font_size) {
+            return Err(ConfigError::Validation(
+                "reader.font_size must be between 14 and 26".to_owned(),
+            ));
+        }
+        if !(560..=840).contains(&self.reader.max_width) {
+            return Err(ConfigError::Validation(
+                "reader.max_width must be between 560 and 840".to_owned(),
+            ));
+        }
+        if !self.reader.line_height.is_finite() || !(1.4..=2.0).contains(&self.reader.line_height) {
+            return Err(ConfigError::Validation(
+                "reader.line_height must be between 1.4 and 2.0".to_owned(),
+            ));
+        }
         for (space_key, policy) in &self.automation.spaces {
             let normalized_key = normalize_space_automation_key(space_key)?;
             if normalized_key != *space_key {
@@ -1303,6 +1319,50 @@ impl Default for VimConfig {
             hint_chars: DEFAULT_VIM_HINT_CHARS.to_owned(),
         }
     }
+}
+
+/// Reader Mode appearance (`[reader]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReaderConfig {
+    pub theme: ReaderTheme,
+    pub font: ReaderFont,
+    pub font_size: u8,
+    pub max_width: u16,
+    pub line_height: f64,
+}
+
+impl Default for ReaderConfig {
+    fn default() -> Self {
+        Self {
+            theme: ReaderTheme::Match,
+            font: ReaderFont::Serif,
+            font_size: 18,
+            max_width: 680,
+            line_height: 1.65,
+        }
+    }
+}
+
+/// Reader Mode surface color scheme (`[reader] theme`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderTheme {
+    #[default]
+    Match,
+    Light,
+    Dark,
+    Sepia,
+}
+
+/// Reader Mode typeface choice (`[reader] font`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReaderFont {
+    Sans,
+    #[default]
+    Serif,
+    Mono,
 }
 
 /// Workspace defaults.
@@ -2014,6 +2074,11 @@ mod tests {
         );
         assert!(!cfg.vim.enabled);
         assert_eq!(cfg.vim.hint_chars, "jfkdls");
+        assert_eq!(cfg.reader.theme, ReaderTheme::Sepia);
+        assert_eq!(cfg.reader.font, ReaderFont::Mono);
+        assert_eq!(cfg.reader.font_size, 21);
+        assert_eq!(cfg.reader.max_width, 800);
+        assert!((cfg.reader.line_height - 1.80).abs() < 1e-9);
         assert!(!cfg.automation.enabled);
         let auto_space = cfg
             .automation
@@ -2676,5 +2741,114 @@ mod tests {
             .is_err(),
             "deny_unknown_fields must reject typos"
         );
+    }
+
+    #[test]
+    fn defaults_reader_section() {
+        let cfg = RavelConfig::default();
+        assert_eq!(cfg.reader.theme, ReaderTheme::Match);
+        assert_eq!(cfg.reader.font, ReaderFont::Serif);
+        assert_eq!(cfg.reader.font_size, 18);
+        assert_eq!(cfg.reader.max_width, 680);
+        assert!((cfg.reader.line_height - 1.65).abs() < 1e-9);
+    }
+
+    #[test]
+    fn parses_reader_section() {
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [reader]
+            theme = "sepia"
+            font = "mono"
+            font_size = 22
+            max_width = 800
+            line_height = 1.85
+            "#,
+        )
+        .expect("valid [reader] section must parse");
+        assert_eq!(cfg.reader.theme, ReaderTheme::Sepia);
+        assert_eq!(cfg.reader.font, ReaderFont::Mono);
+        assert_eq!(cfg.reader.font_size, 22);
+        assert_eq!(cfg.reader.max_width, 800);
+        assert!((cfg.reader.line_height - 1.85).abs() < 1e-9);
+
+        for (raw, expected) in [
+            ("match", ReaderTheme::Match),
+            ("light", ReaderTheme::Light),
+            ("dark", ReaderTheme::Dark),
+            ("sepia", ReaderTheme::Sepia),
+        ] {
+            let parsed = RavelConfig::from_toml_str(&format!("[reader]\ntheme = \"{raw}\"\n"))
+                .expect("valid reader.theme");
+            assert_eq!(parsed.reader.theme, expected);
+        }
+        for (raw, expected) in [
+            ("sans", ReaderFont::Sans),
+            ("serif", ReaderFont::Serif),
+            ("mono", ReaderFont::Mono),
+        ] {
+            let parsed = RavelConfig::from_toml_str(&format!("[reader]\nfont = \"{raw}\"\n"))
+                .expect("valid reader.font");
+            assert_eq!(parsed.reader.font, expected);
+        }
+    }
+
+    #[test]
+    fn rejects_reader_font_size_out_of_range() {
+        for bad in [13, 27] {
+            let err = RavelConfig::from_toml_str(&format!("[reader]\nfont_size = {bad}\n"))
+                .expect_err("out-of-range reader.font_size must fail");
+            assert!(
+                err.to_string()
+                    .contains("reader.font_size must be between 14 and 26"),
+                "unexpected error: {err}"
+            );
+        }
+        RavelConfig::from_toml_str("[reader]\nfont_size = 300\n")
+            .expect_err("u8 overflow reader.font_size must fail");
+    }
+
+    #[test]
+    fn rejects_reader_max_width_out_of_range() {
+        for bad in [559, 841] {
+            let err = RavelConfig::from_toml_str(&format!("[reader]\nmax_width = {bad}\n"))
+                .expect_err("out-of-range reader.max_width must fail");
+            assert!(
+                err.to_string()
+                    .contains("reader.max_width must be between 560 and 840"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_reader_line_height_out_of_range() {
+        for bad in ["1.39", "2.01", "nan", "inf"] {
+            let err = RavelConfig::from_toml_str(&format!("[reader]\nline_height = {bad}\n"))
+                .expect_err("out-of-range/non-finite reader.line_height must fail");
+            assert!(
+                err.to_string()
+                    .contains("reader.line_height must be between 1.4 and 2.0"),
+                "unexpected error for {bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_reader_field() {
+        RavelConfig::from_toml_str("[reader]\nunknown_key = true\n")
+            .expect_err("unknown field in [reader] must fail");
+    }
+
+    #[test]
+    fn rejects_bad_reader_enum() {
+        for toml_str in [
+            "[reader]\ntheme = \"paper\"\n",
+            "[reader]\ntheme = \"Dark\"\n",
+            "[reader]\nfont = \"comic\"\n",
+            "[reader]\nfont = \"Serif\"\n",
+        ] {
+            RavelConfig::from_toml_str(toml_str).expect_err("bad enum in [reader] must fail");
+        }
     }
 }

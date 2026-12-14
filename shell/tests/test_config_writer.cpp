@@ -15,6 +15,7 @@
 #include <cmath>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -278,6 +279,11 @@ void testGoldenFixtureParity()
     cfg.setBoostDomainDisabled(QStringLiteral("news.ycombinator.com"), true);
     cfg.setVimEnabled(false);
     expect(cfg.setVimHintChars(QStringLiteral("JFKDLS")), QStringLiteral("valid vim.hint_chars accepted"));
+    cfg.setReaderTheme(QStringLiteral("sepia"));
+    cfg.setReaderFont(QStringLiteral("mono"));
+    cfg.setReaderFontSize(21);
+    cfg.setReaderMaxWidth(800);
+    cfg.setReaderLineHeight(1.8);
     cfg.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("read-only"));
     cfg.setSpaceAutomationAllowAuth(QStringLiteral("automation"), true);
     cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("netflix.com"));
@@ -336,6 +342,11 @@ void testGoldenFixtureParity()
     expect(parsed.boostsDisabledDomains() == QStringList { QStringLiteral("news.ycombinator.com") }, QStringLiteral("golden boostsDisabledDomains"));
     expect(!parsed.vimEnabled(), QStringLiteral("golden vimEnabled"));
     expect(parsed.vimHintChars() == QStringLiteral("jfkdls"), QStringLiteral("golden vimHintChars"));
+    expect(parsed.readerTheme() == QStringLiteral("sepia"), QStringLiteral("golden readerTheme"));
+    expect(parsed.readerFont() == QStringLiteral("mono"), QStringLiteral("golden readerFont"));
+    expect(parsed.readerFontSize() == 21, QStringLiteral("golden readerFontSize"));
+    expect(parsed.readerMaxWidth() == 800, QStringLiteral("golden readerMaxWidth"));
+    expect(std::abs(parsed.readerLineHeight() - 1.80) < 1e-6, QStringLiteral("golden readerLineHeight"));
     expect(!parsed.automationEnabled(), QStringLiteral("golden automationEnabled remains false by default"));
     expect(parsed.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("read-only"), QStringLiteral("golden space automation trust"));
     expect(parsed.spaceAutomationAllowAuth(QStringLiteral("automation")), QStringLiteral("golden space allow_agent_auth"));
@@ -1051,6 +1062,124 @@ void testSpaceLoginsConfig()
         QStringLiteral("resetCategory(automation) clears logins back to shared"));
 }
 
+void testReaderConfig()
+{
+    RavelConfig defCfg(false);
+    expect(defCfg.readerTheme() == QStringLiteral("match"), QStringLiteral("reader.theme defaults to match"));
+    expect(defCfg.readerFont() == QStringLiteral("serif"), QStringLiteral("reader.font defaults to serif"));
+    expect(defCfg.readerFontSize() == 18, QStringLiteral("reader.font_size defaults to 18"));
+    expect(defCfg.readerMaxWidth() == 680, QStringLiteral("reader.max_width defaults to 680"));
+    expect(std::abs(defCfg.readerLineHeight() - 1.65) < 1e-6, QStringLiteral("reader.line_height defaults to 1.65"));
+
+    struct BadCase {
+        QString toml;
+        QString expectedError;
+    };
+    QVector<BadCase> const badCases = {
+        { QStringLiteral("[reader]\ntheme = \"paper\"\n"),
+            QStringLiteral("invalid reader.theme 'paper' (expected \"match\", \"light\", \"dark\", or \"sepia\")") },
+        { QStringLiteral("[reader]\ntheme = \"Dark\"\n"),
+            QStringLiteral("invalid reader.theme 'Dark' (expected \"match\", \"light\", \"dark\", or \"sepia\")") },
+        { QStringLiteral("[reader]\nfont = \"comic\"\n"),
+            QStringLiteral("invalid reader.font 'comic' (expected \"sans\", \"serif\", or \"mono\")") },
+        { QStringLiteral("[reader]\nfont_size = 13\n"),
+            QStringLiteral("reader.font_size must be between 14 and 26") },
+        { QStringLiteral("[reader]\nfont_size = 27\n"),
+            QStringLiteral("reader.font_size must be between 14 and 26") },
+        { QStringLiteral("[reader]\nmax_width = 559\n"),
+            QStringLiteral("reader.max_width must be between 560 and 840") },
+        { QStringLiteral("[reader]\nmax_width = 841\n"),
+            QStringLiteral("reader.max_width must be between 560 and 840") },
+        { QStringLiteral("[reader]\nline_height = 1.39\n"),
+            QStringLiteral("reader.line_height must be between 1.4 and 2.0") },
+        { QStringLiteral("[reader]\nline_height = 2.01\n"),
+            QStringLiteral("reader.line_height must be between 1.4 and 2.0") },
+        { QStringLiteral("[reader]\nline_height = nan\n"),
+            QStringLiteral("reader.line_height must be between 1.4 and 2.0") },
+        { QStringLiteral("[reader]\nline_height = inf\n"),
+            QStringLiteral("reader.line_height must be between 1.4 and 2.0") },
+        { QStringLiteral("[reader]\nx = 1\n"),
+            QStringLiteral("unknown field 'x' in [reader]") },
+    };
+    for (BadCase const& c : badCases) {
+        RavelConfig bad(false);
+        expect(!bad.loadFromTomlStrings(c.toml),
+            QStringLiteral("reader invalid config rejected: %1").arg(c.toml.trimmed()));
+        expect(bad.lastConfigError() == c.expectedError,
+            QStringLiteral("reader error exact match: got '%1', expected '%2'")
+                .arg(bad.lastConfigError(), c.expectedError));
+    }
+
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+
+    // Invalid setters are silent no-ops with no file written.
+    cfg.setReaderTheme(QStringLiteral("paper"));
+    cfg.setReaderFont(QStringLiteral("comic"));
+    cfg.setReaderFontSize(13);
+    cfg.setReaderFontSize(27);
+    cfg.setReaderMaxWidth(559);
+    cfg.setReaderMaxWidth(841);
+    cfg.setReaderLineHeight(1.39);
+    cfg.setReaderLineHeight(2.01);
+    cfg.setReaderLineHeight(std::numeric_limits<double>::quiet_NaN());
+    cfg.setReaderLineHeight(std::numeric_limits<double>::infinity());
+    cfg.flushPendingWrites();
+    expect(!QFileInfo::exists(cfgPath), QStringLiteral("invalid reader setters write nothing"));
+    expect(cfg.readerTheme() == QStringLiteral("match"), QStringLiteral("invalid readerTheme unchanged"));
+    expect(cfg.readerFont() == QStringLiteral("serif"), QStringLiteral("invalid readerFont unchanged"));
+    expect(cfg.readerFontSize() == 18, QStringLiteral("invalid readerFontSize unchanged"));
+    expect(cfg.readerMaxWidth() == 680, QStringLiteral("invalid readerMaxWidth unchanged"));
+    expect(std::abs(cfg.readerLineHeight() - 1.65) < 1e-6, QStringLiteral("invalid readerLineHeight unchanged"));
+
+    // stepReaderFontSize clamps to [14, 26].
+    cfg.stepReaderFontSize(20);
+    expect(cfg.readerFontSize() == 26, QStringLiteral("stepReaderFontSize clamps high at 26"));
+    cfg.stepReaderFontSize(-50);
+    expect(cfg.readerFontSize() == 14, QStringLiteral("stepReaderFontSize clamps low at 14"));
+
+    // line_height rounding: 1.655 -> 1.66, written as 1.66.
+    cfg.setReaderLineHeight(1.655);
+    cfg.setReaderTheme(QStringLiteral("dark"));
+    cfg.setReaderFont(QStringLiteral("sans"));
+    cfg.setReaderMaxWidth(600);
+    cfg.flushPendingWrites();
+
+    expect(std::abs(cfg.readerLineHeight() - 1.66) < 1e-6, QStringLiteral("1.655 rounds to 1.66"));
+    QString const saved = QString::fromUtf8(readRawFile(cfgPath));
+    expect(saved.contains(QStringLiteral("line_height = 1.66")),
+        QStringLiteral("rounded line_height written as 1.66, got:\n%1").arg(saved));
+
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    expect(reloaded.lastConfigValid(), QStringLiteral("persisted [reader] reloads validly"));
+    expect(reloaded.readerTheme() == QStringLiteral("dark"), QStringLiteral("reloaded readerTheme"));
+    expect(reloaded.readerFont() == QStringLiteral("sans"), QStringLiteral("reloaded readerFont"));
+    expect(reloaded.readerFontSize() == 14, QStringLiteral("reloaded readerFontSize"));
+    expect(reloaded.readerMaxWidth() == 600, QStringLiteral("reloaded readerMaxWidth"));
+    expect(std::abs(reloaded.readerLineHeight() - 1.66) < 1e-6, QStringLiteral("reloaded readerLineHeight"));
+
+    // resetCategory("reader") restores defaults and removes all 5 keys from disk.
+    cfg.resetCategory(QStringLiteral("reader"));
+    cfg.flushPendingWrites();
+    expect(cfg.readerTheme() == QStringLiteral("match"), QStringLiteral("reset readerTheme"));
+    expect(cfg.readerFont() == QStringLiteral("serif"), QStringLiteral("reset readerFont"));
+    expect(cfg.readerFontSize() == 18, QStringLiteral("reset readerFontSize"));
+    expect(cfg.readerMaxWidth() == 680, QStringLiteral("reset readerMaxWidth"));
+    expect(std::abs(cfg.readerLineHeight() - 1.65) < 1e-6, QStringLiteral("reset readerLineHeight"));
+    QString const afterReset = QString::fromUtf8(readRawFile(cfgPath));
+    expect(!afterReset.contains(QStringLiteral("theme ="))
+            && !afterReset.contains(QStringLiteral("font ="))
+            && !afterReset.contains(QStringLiteral("font_size ="))
+            && !afterReset.contains(QStringLiteral("max_width ="))
+            && !afterReset.contains(QStringLiteral("line_height =")),
+        QStringLiteral("resetCategory(reader) removes keys from file, got:\n%1").arg(afterReset));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1068,6 +1197,7 @@ int main(int argc, char** argv)
     testSearchConfigAndAddressResolution();
     testTabHoverCardsConfig();
     testSpaceLoginsConfig();
+    testReaderConfig();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

@@ -2239,6 +2239,86 @@ bool RavelConfig::setVimHintChars(QString const& chars)
     return true;
 }
 
+void RavelConfig::setReaderTheme(QString const& theme)
+{
+    if (theme != QStringLiteral("match")
+        && theme != QStringLiteral("light")
+        && theme != QStringLiteral("dark")
+        && theme != QStringLiteral("sepia")) {
+        return;
+    }
+    if (m_state.readerTheme == theme)
+        return;
+    commitSetting(
+        QStringLiteral("reader"),
+        QStringLiteral("theme"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(theme)),
+        [theme](ConfigState& s) { s.readerTheme = theme; });
+}
+
+void RavelConfig::setReaderFont(QString const& font)
+{
+    if (font != QStringLiteral("sans")
+        && font != QStringLiteral("serif")
+        && font != QStringLiteral("mono")) {
+        return;
+    }
+    if (m_state.readerFont == font)
+        return;
+    commitSetting(
+        QStringLiteral("reader"),
+        QStringLiteral("font"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(font)),
+        [font](ConfigState& s) { s.readerFont = font; });
+}
+
+void RavelConfig::setReaderFontSize(int size)
+{
+    if (size < 14 || size > 26)
+        return;
+    if (m_state.readerFontSize == size)
+        return;
+    commitSetting(
+        QStringLiteral("reader"),
+        QStringLiteral("font_size"),
+        ConfigTomlValue::fromLiteral(QString::number(size)),
+        [size](ConfigState& s) { s.readerFontSize = size; });
+}
+
+void RavelConfig::stepReaderFontSize(int delta)
+{
+    int const clamped = std::clamp(m_state.readerFontSize + delta, 14, 26);
+    setReaderFontSize(clamped);
+}
+
+void RavelConfig::setReaderMaxWidth(int width)
+{
+    if (width < 560 || width > 840)
+        return;
+    if (m_state.readerMaxWidth == width)
+        return;
+    commitSetting(
+        QStringLiteral("reader"),
+        QStringLiteral("max_width"),
+        ConfigTomlValue::fromLiteral(QString::number(width)),
+        [width](ConfigState& s) { s.readerMaxWidth = width; });
+}
+
+void RavelConfig::setReaderLineHeight(qreal lineHeight)
+{
+    double const raw = static_cast<double>(lineHeight);
+    if (!std::isfinite(raw) || raw < 1.4 || raw > 2.0)
+        return;
+    double const rounded = std::clamp(std::floor(raw * 100.0 + 0.5 + 1e-9) / 100.0, 1.4, 2.0);
+    if (std::abs(m_state.readerLineHeight - rounded) < 1e-6)
+        return;
+    commitSetting(
+        QStringLiteral("reader"),
+        QStringLiteral("line_height"),
+        ConfigTomlValue::fromLiteral(QString::number(rounded, 'f', 2)),
+        [rounded](ConfigState& s) { s.readerLineHeight = rounded; });
+}
+
 void RavelConfig::setCredentialsEnabled(bool enabled)
 {
     if (m_state.credentialsEnabled == enabled)
@@ -3569,6 +3649,29 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("reader")) {
+        if (key == QStringLiteral("theme")) {
+            s.readerTheme = QStringLiteral("match");
+            return true;
+        }
+        if (key == QStringLiteral("font")) {
+            s.readerFont = QStringLiteral("serif");
+            return true;
+        }
+        if (key == QStringLiteral("font_size")) {
+            s.readerFontSize = 18;
+            return true;
+        }
+        if (key == QStringLiteral("max_width")) {
+            s.readerMaxWidth = 680;
+            return true;
+        }
+        if (key == QStringLiteral("line_height")) {
+            s.readerLineHeight = 1.65;
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("automation")) {
         if (key == QStringLiteral("enabled")) {
             s.automationEnabled = false;
@@ -3712,6 +3815,14 @@ void RavelConfig::resetCategory(QString const& category)
         keys = {
             { QStringLiteral("vim"), QStringLiteral("enabled") },
             { QStringLiteral("vim"), QStringLiteral("hint_chars") },
+        };
+    } else if (category == QStringLiteral("reader")) {
+        keys = {
+            { QStringLiteral("reader"), QStringLiteral("theme") },
+            { QStringLiteral("reader"), QStringLiteral("font") },
+            { QStringLiteral("reader"), QStringLiteral("font_size") },
+            { QStringLiteral("reader"), QStringLiteral("max_width") },
+            { QStringLiteral("reader"), QStringLiteral("line_height") },
         };
     } else if (category == QStringLiteral("actions")) {
         keys = {
@@ -4412,6 +4523,51 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     }
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [vim]").arg(key));
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("reader")) {
+                if (key == QStringLiteral("theme")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)
+                        || (v != QStringLiteral("match") && v != QStringLiteral("light")
+                            && v != QStringLiteral("dark") && v != QStringLiteral("sepia"))) {
+                        fail(QStringLiteral("invalid reader.theme '%1' (expected \"match\", \"light\", \"dark\", or \"sepia\")")
+                                 .arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.readerTheme = v;
+                    }
+                } else if (key == QStringLiteral("font")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v)
+                        || (v != QStringLiteral("sans") && v != QStringLiteral("serif")
+                            && v != QStringLiteral("mono"))) {
+                        fail(QStringLiteral("invalid reader.font '%1' (expected \"sans\", \"serif\", or \"mono\")")
+                                 .arg(unquote_toml_string(rawValue)));
+                    } else {
+                        target.readerFont = v;
+                    }
+                } else if (key == QStringLiteral("font_size")) {
+                    int v = 18;
+                    if (!parse_toml_int(rawValue, v) || v < 14 || v > 26)
+                        fail(QStringLiteral("reader.font_size must be between 14 and 26"));
+                    else
+                        target.readerFontSize = v;
+                } else if (key == QStringLiteral("max_width")) {
+                    int v = 680;
+                    if (!parse_toml_int(rawValue, v) || v < 560 || v > 840)
+                        fail(QStringLiteral("reader.max_width must be between 560 and 840"));
+                    else
+                        target.readerMaxWidth = v;
+                } else if (key == QStringLiteral("line_height")) {
+                    double v = 1.65;
+                    if (!parse_toml_double(rawValue, v) || v < 1.4 || v > 2.0)
+                        fail(QStringLiteral("reader.line_height must be between 1.4 and 2.0"));
+                    else
+                        target.readerLineHeight = v;
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [reader]").arg(key));
                 }
                 return;
             }

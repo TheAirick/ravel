@@ -122,6 +122,13 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool vimEnabled READ vimEnabled WRITE setVimEnabled NOTIFY configChanged)
     Q_PROPERTY(QString vimHintChars READ vimHintChars NOTIFY configChanged)
 
+    // Native Reader Mode appearance (RAV-45)
+    Q_PROPERTY(QString readerTheme READ readerTheme WRITE setReaderTheme NOTIFY configChanged)
+    Q_PROPERTY(QString readerFont READ readerFont WRITE setReaderFont NOTIFY configChanged)
+    Q_PROPERTY(int readerFontSize READ readerFontSize WRITE setReaderFontSize NOTIFY configChanged)
+    Q_PROPERTY(int readerMaxWidth READ readerMaxWidth WRITE setReaderMaxWidth NOTIFY configChanged)
+    Q_PROPERTY(qreal readerLineHeight READ readerLineHeight WRITE setReaderLineHeight NOTIFY configChanged)
+
     // Opt-in local automation & per-Space access policy (RAV-37)
     Q_PROPERTY(bool automationEnabled READ automationEnabled WRITE setAutomationEnabled NOTIFY configChanged)
     Q_PROPERTY(QString automationDefaultTrust READ automationDefaultTrust WRITE setAutomationDefaultTrust NOTIFY configChanged)
@@ -373,6 +380,18 @@ public:
     QString vimHintChars() const { return m_state.vimHintChars; }
     Q_INVOKABLE bool setVimHintChars(QString const& chars);
 
+    QString readerTheme() const { return m_state.readerTheme; }
+    Q_INVOKABLE void setReaderTheme(QString const& theme);
+    QString readerFont() const { return m_state.readerFont; }
+    Q_INVOKABLE void setReaderFont(QString const& font);
+    int readerFontSize() const { return m_state.readerFontSize; }
+    Q_INVOKABLE void setReaderFontSize(int size);
+    Q_INVOKABLE void stepReaderFontSize(int delta);
+    int readerMaxWidth() const { return m_state.readerMaxWidth; }
+    Q_INVOKABLE void setReaderMaxWidth(int width);
+    qreal readerLineHeight() const { return m_state.readerLineHeight; }
+    Q_INVOKABLE void setReaderLineHeight(qreal lineHeight);
+
     bool automationEnabled() const { return m_state.automationEnabled; }
     Q_INVOKABLE void setAutomationEnabled(bool enabled);
     QString automationDefaultTrust() const { return m_state.automationDefaultTrust; }
@@ -547,6 +566,12 @@ private:
 
         bool vimEnabled { true };
         QString vimHintChars { QStringLiteral("asdfghjkl") };
+
+        QString readerTheme { QStringLiteral("match") };
+        QString readerFont { QStringLiteral("serif") };
+        int readerFontSize { 18 };
+        int readerMaxWidth { 680 };
+        double readerLineHeight { 1.65 };
 
         bool automationEnabled { false };
         QString automationDefaultTrust { QStringLiteral("off") };
