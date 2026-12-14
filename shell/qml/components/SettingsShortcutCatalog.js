@@ -57,6 +57,11 @@ function shortcutGroups(config) {
                     covered: ["Shift+F3"]
                 },
                 {
+                    label: "Reader Mode",
+                    sequences: ["Ctrl+Alt+R"],
+                    covered: ["Ctrl+Alt+R"]
+                },
+                {
                     label: "Zoom in",
                     sequences: ["Ctrl+="],
                     covered: ["Ctrl+=", "Ctrl++"]

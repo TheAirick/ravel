@@ -59,6 +59,42 @@ Popup {
         || String(siteControls.site.activeInternalPage || "").length > 0
     readonly property bool isWebUrl: siteControls.urlKind === "web" || siteControls.urlKind === "insecure"
     readonly property int zoomPercent: Math.round(siteControls.zoomLevel * 100)
+    readonly property bool showReaderRow: !siteControls.isInternalPage && siteControls.isWebUrl
+    readonly property string readerState: siteControls.tabManager
+        ? String(siteControls.tabManager.activeReaderState || "off")
+        : "off"
+    readonly property bool readerAvailable: siteControls.tabManager
+        ? Boolean(siteControls.tabManager.activeReaderAvailable)
+        : false
+    readonly property bool readerUnavailableHere: siteControls.tabManager
+        ? Boolean(siteControls.tabManager.activeReaderUnavailableHere)
+        : false
+    readonly property int readerMinutes: siteControls.tabManager
+        ? Number(siteControls.tabManager.activeReaderMinutes || 0)
+        : 0
+
+    function readerUnavailableReasonText(): string {
+        const code = siteControls.tabManager ? String(siteControls.tabManager.activeReaderUnavailableReason || "") : ""
+        if (code === "pip")
+            return qsTr("Not available during Picture-in-Picture")
+        if (code === "fullscreen")
+            return qsTr("Exit full screen to use Reader Mode")
+        if (code === "agent")
+            return qsTr("Paused while the assistant is working")
+        if (code === "unloaded")
+            return qsTr("Tab is asleep")
+        return qsTr("Works on web pages")
+    }
+
+    function toggleReader(): void {
+        if (!siteControls.tabManager)
+            return
+        siteControls._suppressFocusReturnOnClose = true
+        const wasOff = siteControls.readerState === "off"
+        siteControls.tabManager.toggleReaderMode(Number(siteControls.tabManager.activeTabId))
+        if (wasOff)
+            siteControls.close()
+    }
 
     readonly property bool showAutofillTool: !siteControls.isInternalPage && siteControls.isWebUrl && RavelConfig.credentialsEnabled
     readonly property bool showBoostTool: !siteControls.isInternalPage && RavelConfig.boostsEnabled && Boolean(siteControls.site.boost && siteControls.site.boost.eligible)
@@ -536,16 +572,18 @@ Popup {
                         objectName: "siteControlsTile_zoom"
                         width: siteControls.tileW
                         height: Theme.popoutTileH
-                        enabled: !siteControls.isInternalPage
+                        enabled: !siteControls.isInternalPage && siteControls.readerState !== "on"
                         iconName: siteControls.zoomPercent === 100 ? "zoom-in" : ""
                         valueText: siteControls.zoomPercent === 100 ? "" : (siteControls.zoomPercent + "%")
                         active: siteControls.zoomStepperOpen || siteControls.zoomPercent !== 100
-                        tooltipText: qsTr("Zoom")
+                        tooltipText: siteControls.readerState === "on"
+                            ? qsTr("Use A\u2212 / A+ in Reader Mode")
+                            : qsTr("Zoom")
                         KeyNavigation.left: copyTile
                         KeyNavigation.right: splitTile
                         onClicked: siteControls.zoomStepperOpen = !siteControls.zoomStepperOpen
                         onWheel: function(steps) {
-                            if (!siteControls.tabManager || siteControls.isInternalPage)
+                            if (!siteControls.tabManager || siteControls.isInternalPage || siteControls.readerState === "on")
                                 return
                             if (steps > 0 && siteControls.tabManager.zoomInActive)
                                 siteControls.tabManager.zoomInActive()
@@ -609,8 +647,8 @@ Popup {
                     id: zoomStepperWrap
                     objectName: "siteControlsZoomStepper"
                     width: parent.width
-                    height: (siteControls.zoomStepperOpen && !siteControls.isInternalPage) ? 38 : 0
-                    opacity: (siteControls.zoomStepperOpen && !siteControls.isInternalPage) ? 1.0 : 0.0
+                    height: (siteControls.zoomStepperOpen && !siteControls.isInternalPage && siteControls.readerState !== "on") ? 38 : 0
+                    opacity: (siteControls.zoomStepperOpen && !siteControls.isInternalPage && siteControls.readerState !== "on") ? 1.0 : 0.0
                     visible: height > 0.5 || opacity > 0.01
                     clip: true
 
@@ -728,6 +766,44 @@ Popup {
                                     siteControls.refresh()
                                 }
                             }
+                        }
+                    }
+                }
+
+                // ---- Reader Mode row (RAV-45 §6.1) ----
+                Column {
+                    id: readerRowWrap
+                    width: parent.width
+                    visible: siteControls.showReaderRow
+                    topPadding: Theme.popoutSectionGap
+
+                    SiteControlRow {
+                        id: readerRow
+                        objectName: "siteControlRow_reader"
+                        visible: siteControls.showReaderRow
+                        iconName: "book-open"
+                        active: siteControls.readerState === "on"
+                        title: qsTr("Reader Mode")
+                        subtitle: siteControls.readerState === "on"
+                            ? qsTr("On \u00B7 %1 min read").arg(siteControls.readerMinutes)
+                            : (siteControls.readerState === "loading"
+                                ? qsTr("Preparing\u2026")
+                                : (!siteControls.readerAvailable
+                                    ? siteControls.readerUnavailableReasonText()
+                                    : (siteControls.readerUnavailableHere
+                                        ? qsTr("This page doesn't look like an article")
+                                        : qsTr("Ctrl+Alt+R"))))
+                        clickableRow: siteControls.readerAvailable || siteControls.readerState !== "off"
+                        rowEnabled: clickableRow
+                        onRowClicked: siteControls.toggleReader()
+
+                        SettingsToggle {
+                            id: readerToggle
+                            objectName: "siteControlsReaderToggle"
+                            currentValue: siteControls.readerState !== "off"
+                            enabled: readerRow.rowEnabled
+                            opacity: enabled ? 1.0 : 0.45
+                            onActivated: siteControls.toggleReader()
                         }
                     }
                 }

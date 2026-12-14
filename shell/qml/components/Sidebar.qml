@@ -756,6 +756,12 @@ Item {
             isLoading: sidebar.tabManager ? sidebar.tabManager.activeIsLoading : false
             loadProgress: sidebar.tabManager ? sidebar.tabManager.activeLoadProgress : 0.0
             siteControlsOpen: siteControls.visible
+            readerState: sidebar.tabManager ? sidebar.tabManager.activeReaderState : "off"
+            readerMinutes: sidebar.tabManager ? sidebar.tabManager.activeReaderMinutes : 0
+            onReaderToggleRequested: {
+                if (sidebar.tabManager)
+                    sidebar.tabManager.toggleReaderModeActive()
+            }
             onNavigate: function(rawUrl) {
                 if (sidebar.tabManager)
                     sidebar.tabManager.navigateActive(rawUrl)

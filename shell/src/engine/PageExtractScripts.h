@@ -966,12 +966,14 @@ inline constexpr AK::StringView kMarkdownExtractScript =
         if (!imgEl) return true;
         const nw = Number(imgEl.naturalWidth) || 0;
         const nh = Number(imgEl.naturalHeight) || 0;
-        if (nw > 0 && nh > 0 && (nw < 64 || nh < 64)) return true;
-        if (typeof imgEl.getBoundingClientRect === 'function') {
-            try {
-                const r = imgEl.getBoundingClientRect();
-                if (r && r.width > 0 && r.height > 0 && (r.width < 64 || r.height < 64)) return true;
-            } catch (_) {}
+        if (nw > 0 && nh > 0) {
+            if (nw < 64 || nh < 64) return true;
+            if (typeof imgEl.getBoundingClientRect === 'function') {
+                try {
+                    const r = imgEl.getBoundingClientRect();
+                    if (r && r.width > 0 && r.height > 0 && (r.width < 64 || r.height < 64)) return true;
+                } catch (_) {}
+            }
         }
         const aw = parseInt(imgEl.getAttribute('width') || '', 10);
         const ah = parseInt(imgEl.getAttribute('height') || '', 10);

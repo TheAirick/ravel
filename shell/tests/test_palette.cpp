@@ -295,6 +295,26 @@ void testExecuteAndAllowListSecurity()
             && settingsSignals == 1,
         QStringLiteral("action:settings emits openSettingsRequested"));
 
+    // 4b. RAV-45: reader-mode appears in action list and reports "No active tab" when no tabs exist
+    {
+        auto const readerItems = provider.searchItems(QStringLiteral("reader"), QStringLiteral("actions"), 20);
+        bool hasReaderAction = false;
+        for (auto const& item : readerItems) {
+            if (item.id == QStringLiteral("action:reader-mode"))
+                hasReaderAction = true;
+        }
+        expect(hasReaderAction, QStringLiteral("action:reader-mode appears in palette actions"));
+
+        TabManager emptyMgr;
+        emptyMgr.setConfigForTesting(&cfg);
+        PaletteProvider emptyProvider(/*standaloneForTesting=*/true);
+        emptyProvider.bind(&emptyMgr, &cfg);
+        QVariantMap const noTabRes = emptyProvider.execute(QStringLiteral("action:reader-mode"));
+        expect(!noTabRes.value(QStringLiteral("ok")).toBool()
+                && noTabRes.value(QStringLiteral("message")).toString() == QStringLiteral("No active tab"),
+            QStringLiteral("action:reader-mode returns 'No active tab' when there is no active tab"));
+    }
+
     // 5. Security: disallow unknown, malformed, shell-injection, or arbitrary URL IDs
     QStringList const badIds = {
         QString(),

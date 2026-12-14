@@ -6380,6 +6380,129 @@ void test_hover_overlay_and_qml_policy()
                         "RAV-45: ReaderToolbar standalone presentation check emits 0 QML warnings");
                 }
 
+                // RAV-45: UrlPill readerBadge visibility, restRightInset +26, and rightMargin glide on revealed
+                {
+                    int const warningsBefore = warnings.size();
+                    QString const prevMotion = Ravel::RavelConfig::instance()->motionMode();
+                    Ravel::RavelConfig::instance()->setMotionMode(QStringLiteral("reduced"));
+                    QQmlComponent pillComp(&engine);
+                    pillComp.setData(
+                        "import QtQuick\n"
+                        "import Ravel.Shell\n"
+                        "Window {\n"
+                        "    width: 340; height: 80; visible: true\n"
+                        "    UrlPill {\n"
+                        "        id: p\n"
+                        "        objectName: 'testReaderUrlPill'\n"
+                        "        anchors.centerIn: parent\n"
+                        "        width: 280\n"
+                        "        url: 'https://example.com/article'\n"
+                        "        readerState: 'off'\n"
+                        "    }\n"
+                        "}\n",
+                        QUrl(QStringLiteral("qrc:/test_rav45_url_pill.qml")));
+                    QScopedPointer<QObject> pillWinObj(pillComp.create());
+                    auto* pillWin = qobject_cast<QQuickWindow*>(pillWinObj.data());
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    auto* pillItem = pillWin ? findQuickExact(pillWin->contentItem(), QStringLiteral("testReaderUrlPill")) : nullptr;
+                    auto* badge = pillItem ? findQuickExact(pillItem, QStringLiteral("urlPillReaderBadge")) : nullptr;
+                    check(pillItem != nullptr && badge != nullptr && !badge->isVisible(),
+                        "RAV-45: UrlPill hides urlPillReaderBadge when readerState=off");
+                    if (pillItem && badge) {
+                        qreal const insetOff = pillItem->property("restRightInset").toReal();
+                        pillItem->setProperty("readerState", QStringLiteral("on"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        qreal const insetOn = pillItem->property("restRightInset").toReal();
+                        qreal const badgeXRest = badge->x();
+                        check(badge->isVisible() && qAbs((insetOn - insetOff) - 26.0) < 0.5,
+                            "RAV-45: UrlPill shows urlPillReaderBadge at rest and grows restRightInset by 26 px");
+                        pillItem->setProperty("forceRevealForTesting", true);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        qreal const badgeXRevealed = badge->x();
+                        check(badgeXRevealed < badgeXRest - 10.0,
+                            "RAV-45: urlPillReaderBadge glides left when hover action cluster reveals");
+                    }
+                    Ravel::RavelConfig::instance()->setMotionMode(prevMotion);
+                    check(warnings.size() == warningsBefore,
+                        "RAV-45: UrlPill readerBadge presentation check emits 0 QML warnings");
+                }
+
+                // RAV-45: SiteControlPopover reader row subtitles across states + zoom tile disabled while reader is on
+                {
+                    int const warningsBefore = warnings.size();
+                    Ravel::TabManager scTm;
+                    scTm.setConfigForTesting(Ravel::RavelConfig::instance());
+                    QString const validJson = QStringLiteral(
+                        "{\"v\":1,\"ok\":true,\"title\":\"SC Article\",\"blocks\":["
+                        "{\"t\":\"p\",\"r\":[{\"x\":\"") + QString(200, QLatin1Char('a')) + QStringLiteral("\"}]},"
+                        "{\"t\":\"p\",\"r\":[{\"x\":\"") + QString(200, QLatin1Char('b')) + QStringLiteral("\"}]},"
+                        "{\"t\":\"p\",\"r\":[{\"x\":\"") + QString(200, QLatin1Char('c')) + QStringLiteral("\"}]}"
+                        "]}");
+                    std::function<void(QString)> pendingCb;
+                    scTm.setReaderExtractHookForTesting([&](int, std::function<void(QString)> cb) {
+                        pendingCb = std::move(cb);
+                    });
+                    int const tid = scTm.createTab(QStringLiteral("https://example.com/sc-article"), true);
+                    QQmlComponent scComp(&engine);
+                    scComp.setData(
+                        "import QtQuick\n"
+                        "import Ravel.Shell\n"
+                        "Window {\n"
+                        "    id: scTestWin\n"
+                        "    width: 640; height: 720; visible: true\n"
+                        "    property var tm: null\n"
+                        "    Item { id: hostCanvas; anchors.fill: parent }\n"
+                        "    Item { id: hostSidebar; width: 280; height: parent.height }\n"
+                        "    SiteControlPopover {\n"
+                        "        id: sc\n"
+                        "        objectName: 'testReaderSiteControls'\n"
+                        "        tabManager: scTestWin.tm\n"
+                        "        canvasItem: hostCanvas\n"
+                        "        sidebarItem: hostSidebar\n"
+                        "    }\n"
+                        "}\n",
+                        QUrl(QStringLiteral("qrc:/test_rav45_site_controls.qml")));
+                    QScopedPointer<QObject> scWinObj(scComp.create());
+                    auto* scWin = qobject_cast<QQuickWindow*>(scWinObj.data());
+                    if (scWin)
+                        scWin->setProperty("tm", QVariant::fromValue<QObject*>(&scTm));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    auto* scPop = scWin ? scWin->findChild<QObject*>(QStringLiteral("testReaderSiteControls")) : nullptr;
+                    if (scPop) {
+                        QMetaObject::invokeMethod(scPop, "refresh");
+                        QMetaObject::invokeMethod(scPop, "open");
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    }
+                    auto* scContent = scPop ? qobject_cast<QQuickItem*>(scPop->property("contentItem").value<QObject*>()) : nullptr;
+                    auto* rRow = scContent ? findQuickExact(scContent, QStringLiteral("siteControlRow_reader")) : nullptr;
+                    auto* zTile = scContent ? findQuickExact(scContent, QStringLiteral("siteControlsTile_zoom")) : nullptr;
+                    check(rRow != nullptr && zTile != nullptr
+                            && rRow->property("subtitle").toString() == QStringLiteral("Ctrl+Alt+R")
+                            && zTile->isEnabled(),
+                        "RAV-45: SiteControlPopover shows 'Ctrl+Alt+R' subtitle and enabled zoom tile when reader is off");
+                    if (rRow && zTile) {
+                        scTm.toggleReaderMode(tid);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        check(rRow->property("subtitle").toString() == QStringLiteral("Preparing\u2026"),
+                            "RAV-45: SiteControlPopover shows 'Preparing...' subtitle while loading");
+                        if (pendingCb)
+                            pendingCb(validJson);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        check(rRow->property("subtitle").toString().startsWith(QStringLiteral("On \u00B7 "))
+                                && !zTile->isEnabled(),
+                            "RAV-45: SiteControlPopover shows 'On · N min read' subtitle and disables zoom tile when reader is on");
+                        scTm.exitReaderMode(tid);
+                        scTm.setTabInPip(tid, true);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        check(rRow->property("subtitle").toString() == QStringLiteral("Not available during Picture-in-Picture"),
+                            "RAV-45: SiteControlPopover shows PiP unavailable reason subtitle");
+                        scTm.setTabInPip(tid, false);
+                    }
+                    scTm.setReaderExtractHookForTesting({});
+                    check(warnings.size() == warningsBefore,
+                        "RAV-45: SiteControlPopover reader presentation check emits 0 QML warnings");
+                }
+
                 // Narrow 460px (720px window with sidebar) & 280px floor: all 7 pills visible, unclipped, and clickable!
                 QStringList const sections {
                     QStringLiteral("appearance"),

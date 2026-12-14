@@ -134,6 +134,14 @@ Item {
         onActivated: shortcutsRoot.targetRoot.findPreviousInPage()
     }
 
+    // Native Reader Mode toggle (RAV-45)
+    Shortcut {
+        sequence: "Ctrl+Alt+R"
+        context: Qt.WindowShortcut
+        enabled: !shortcutsRoot.targetRoot.mainWindowClosing
+        onActivated: shortcutsRoot.targetRoot.toggleReaderMode()
+    }
+
     // Per-Site Page Zoom (RAV-35)
     Shortcut {
         sequences: ["Ctrl+=", "Ctrl++"]

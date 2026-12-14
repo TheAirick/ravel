@@ -162,6 +162,12 @@ Item {
                     url: cmdRoot.tabManager ? cmdRoot.tabManager.activeUrl : ""
                     isLoading: cmdRoot.tabManager ? cmdRoot.tabManager.activeIsLoading : false
                     loadProgress: cmdRoot.tabManager ? cmdRoot.tabManager.activeLoadProgress : 0.0
+                    readerState: cmdRoot.tabManager ? cmdRoot.tabManager.activeReaderState : "off"
+                    readerMinutes: cmdRoot.tabManager ? cmdRoot.tabManager.activeReaderMinutes : 0
+                    onReaderToggleRequested: {
+                        if (cmdRoot.tabManager)
+                            cmdRoot.tabManager.toggleReaderModeActive()
+                    }
                     onNavigate: function(rawUrl) {
                         if (cmdRoot.tabManager)
                             cmdRoot.tabManager.navigateActive(rawUrl)

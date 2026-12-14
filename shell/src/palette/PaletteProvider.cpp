@@ -32,6 +32,7 @@ constexpr ActionSpec kAllowedActions[] = {
     { "open-peek", "Open Mini Ravel", "Open the floating quick-browse window", "Ctrl+Shift+L" },
     { "open-fallback", "Open Current Page in Fallback Browser", "Hand off the active page to your fallback browser", "Ctrl+Shift+F" },
     { "site-controls", "Site Controls", "Open tools and per-site settings for this page", "" },
+    { "reader-mode", "Reader Mode", "Read this page in a clean, distraction-free view", "Ctrl+Alt+R" },
     { "new-space", "New Space", "Create a fresh Space for tabs", "" },
     { "open-archive", "Open Archive", "Browse and restore archived tabs", "" },
     { "pause-idle-tabs", "Pause Idle Background Tabs", "Freeze eligible background tabs to save CPU", "" },
@@ -842,6 +843,17 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
             emit openSiteControlsRequested();
             emit raiseMainWindowRequested();
             return makeExecResult(true, trimmed, target, QStringLiteral("Opened Site Controls"));
+        }
+        if (target == QStringLiteral("reader-mode")) {
+            if (!m_tabManager || m_tabManager->activeTabId() < 0)
+                return makeExecResult(false, trimmed, target, QStringLiteral("No active tab"));
+            bool const wasActiveOrLoading = m_tabManager->activeReaderState() != QStringLiteral("off");
+            bool const ok = m_tabManager->toggleReaderModeActive();
+            emit raiseMainWindowRequested();
+            QString const msg = !ok
+                ? QStringLiteral("Reader Mode isn't available here")
+                : (wasActiveOrLoading ? QStringLiteral("Reader Mode off") : QStringLiteral("Reader Mode on"));
+            return makeExecResult(ok, trimmed, target, msg);
         }
         if (target == QStringLiteral("new-space")) {
             if (receivers(SIGNAL(newSpaceRequested())) > 0) {

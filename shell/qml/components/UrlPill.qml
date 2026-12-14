@@ -16,6 +16,8 @@ Rectangle {
     property bool quickActionsEnabled: true
     property bool siteControlsOpen: false
     property bool forceRevealForTesting: false
+    property string readerState: "off"
+    property int readerMinutes: 0
 
     // AOT-safe cached state refreshed via Connections + refreshParts().
     property var parts: ({ host: "", path: "", kind: "blank", secure: true, showMore: false })
@@ -31,6 +33,9 @@ Rectangle {
     signal siteControlsFocusThisSiteRequested(Item anchor)
     signal autofillRequested()
     signal copyUrlRequested()
+    signal readerToggleRequested()
+
+    readonly property bool readerOn: readerState === "on" || readerState === "loading"
 
     readonly property bool editing: urlInput.activeFocus
     readonly property bool hovered: (pillHover.hovered || pillMouse.containsMouse) && !editing
@@ -76,14 +81,17 @@ Rectangle {
         && pill.showMore
         && (pillHover.hovered || pill.siteControlsOpen || pill.copyFeedbackActive || pill.forceRevealForTesting)
 
-    readonly property real restRightInset: (!pill.quickActionsEnabled || !pill.showMore)
+    readonly property real _readerBadgeReserve: (pill.readerOn && pill.showMore) ? 26 : 0
+    readonly property real restRightInset: ((!pill.quickActionsEnabled || !pill.showMore)
         ? Theme.urlPadX
-        : (24 + 5 + 4)
+        : (24 + 5 + 4)) + pill._readerBadgeReserve
     readonly property real textRightInset: {
-        if (!pill.quickActionsEnabled || !pill.showMore)
+        if (!pill.showMore)
             return Theme.urlPadX
+        if (!pill.quickActionsEnabled)
+            return Theme.urlPadX + pill._readerBadgeReserve
         if (pill.revealed)
-            return pill.actionClusterWidth + 5 + 4
+            return pill.actionClusterWidth + 5 + 4 + pill._readerBadgeReserve
         return pill.restRightInset
     }
 
@@ -315,6 +323,76 @@ Rectangle {
                 pill.openUrlContextMenu(mouse.x, mouse.y)
             else
                 pill.focusAndSelect()
+        }
+    }
+
+    // Persistent Reader Mode badge left of the trailing slot (RAV-45 §6.2).
+    // Visible at rest (including Zero-Chrome) and glides smoothly as the hover cluster reveals.
+    Item {
+        id: readerBadge
+        objectName: "urlPillReaderBadge"
+        width: 24
+        height: 24
+        z: 3
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.right: parent.right
+        anchors.rightMargin: 5 + (pill.quickActionsEnabled ? ((pill.revealed ? pill.actionClusterWidth : 24) + 2) : 0)
+
+        Behavior on anchors.rightMargin {
+            enabled: !Motion.reducedMotion
+            NumberAnimation {
+                duration: Motion.quick
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+
+        readonly property bool shown: pill.readerOn && !pill.editing && pill.showMore
+        opacity: shown ? 1.0 : 0.0
+        scale: shown ? 1.0 : 0.8
+        visible: opacity > 0.001
+
+        Behavior on opacity {
+            enabled: !Motion.reducedMotion
+            OpacityAnimator {
+                duration: readerBadge.shown ? Motion.quick : Motion.fast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: readerBadge.shown ? Motion.emilEaseOut : Motion.easeInCurve
+            }
+        }
+
+        Behavior on scale {
+            enabled: !Motion.reducedMotion
+            ScaleAnimator {
+                duration: Motion.fast
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: readerBadge.shown ? Motion.emilEaseOut : Motion.easeInCurve
+            }
+        }
+
+        IconButton {
+            id: readerBadgeButton
+            objectName: "urlPillReaderBadgeButton"
+            anchors.fill: parent
+            buttonRadius: Theme.radiusButton
+            iconOpticalSize: 16
+            iconName: "book-open"
+            active: true
+            activeGlyphColor: Theme.workspaceAccent
+            hoverGlyphColor: Theme.workspaceAccent
+            activeFocusOnTab: false
+            tooltipText: pill.readerState === "loading"
+                ? qsTr("Preparing Reader Mode\u2026")
+                : qsTr("Exit Reader Mode  Ctrl+Alt+R")
+            onClicked: pill.readerToggleRequested()
+
+            SequentialAnimation on opacity {
+                running: pill.readerState === "loading" && !Motion.reducedMotion
+                loops: Animation.Infinite
+                onStopped: readerBadgeButton.opacity = 1.0
+                NumberAnimation { to: 0.45; duration: 420 }
+                NumberAnimation { to: 1.0; duration: 420 }
+            }
         }
     }
 
