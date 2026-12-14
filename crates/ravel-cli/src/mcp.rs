@@ -1,10 +1,10 @@
 use crate::{send_request_raw, unwrap_response, CliError};
 use ravel_ipc::{
     resolve_automation_socket_path, resolve_socket_path, validate_auth_http_url, validate_url,
-    AgentResponse, AuthReadResponse, ClickRequest, Command, FillRequest, KeyRequest,
-    LiveTabsRequest, OpenVisibleRequest, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
-    ResponsePayload, ScreenshotRequest, SleepTabRequest, SnapshotRequest, TypeRequest, WaitRequest,
-    MAX_FRAME_BYTES,
+    AgentResponse, AuthReadResponse, ClickRequest, CloseTabRequest, Command, ConsoleRequest,
+    FillRequest, KeyRequest, LiveTabsRequest, NavigateRequest, OpenTabRequest, OpenVisibleRequest,
+    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponsePayload, ScreenshotRequest,
+    SleepTabRequest, SnapshotRequest, TypeRequest, WaitRequest, MAX_FRAME_BYTES,
 };
 use serde_json::{json, Value};
 use std::io::{self, BufRead, ErrorKind, Write};
@@ -509,6 +509,74 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
         "ravel_tabs" => Ok(Command::Tabs(LiveTabsRequest {
             space: opt_str(args, "space"),
         })),
+        "ravel_open_tab" => {
+            let space = opt_str(args, "space");
+            let raw_url = opt_str(args, "url").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_open_tab requires a 'url'",
+                    space.clone(),
+                    None,
+                ))
+            })?;
+            let (norm, _) = validate_auth_http_url(&raw_url).map_err(|msg| {
+                Box::new(AgentResponse::denied(
+                    "domain_not_allowed",
+                    msg,
+                    space.clone(),
+                    None,
+                ))
+            })?;
+            Ok(Command::OpenTab(OpenTabRequest { url: norm, space }))
+        }
+        "ravel_navigate" => {
+            let space = opt_str(args, "space");
+            let tab_id = opt_str(args, "tab_id").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_navigate requires a 'tab_id'",
+                    space.clone(),
+                    None,
+                ))
+            })?;
+            let raw_url = opt_str(args, "url").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_navigate requires a 'url'",
+                    space.clone(),
+                    None,
+                ))
+            })?;
+            let (norm, _) = validate_auth_http_url(&raw_url).map_err(|msg| {
+                Box::new(AgentResponse::denied(
+                    "domain_not_allowed",
+                    msg,
+                    space.clone(),
+                    None,
+                ))
+            })?;
+            Ok(Command::Navigate(NavigateRequest {
+                tab_id,
+                url: norm,
+                space,
+            }))
+        }
+        "ravel_close_tab" => {
+            let space = opt_str(args, "space");
+            let tab_id = opt_str(args, "tab_id").ok_or_else(|| {
+                Box::new(AgentResponse::error(
+                    "invalid_request",
+                    "ravel_close_tab requires a 'tab_id'",
+                    space.clone(),
+                    None,
+                ))
+            })?;
+            Ok(Command::CloseTab(CloseTabRequest { tab_id, space }))
+        }
+        "ravel_console" => Ok(Command::Console(ConsoleRequest {
+            tab_id: opt_str(args, "tab_id"),
+            space: opt_str(args, "space"),
+        })),
         "ravel_snapshot" => Ok(Command::Snapshot(SnapshotRequest {
             tab_id: opt_str(args, "tab_id"),
             space: opt_str(args, "space"),
@@ -833,7 +901,7 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "ravel_sleep_tab",
-            "description": "Freeze or unload a full-control Space tab back to 0% CPU / ~0 MB RAM after automation.",
+            "description": "Freeze or unload a full-control Space tab back to 0% CPU / ~0 MB RAM after automation. Runs in the background; never switches the user's Space or takes their focus.",
             "annotations": {
                 "readOnlyHint": false,
                 "destructiveHint": false,
@@ -847,6 +915,78 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
                     "space": { "type": "string" }
                 },
                 "required": ["tab_id"]
+            }
+        }),
+        json!({
+            "name": "ravel_open_tab",
+            "description": "Open a new live tab in an agent-allowed Space (defaults to Automation). Runs in the background; never switches the user's Space or takes their focus.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "url": { "type": "string" },
+                    "space": { "type": "string" }
+                },
+                "required": ["url"]
+            }
+        }),
+        json!({
+            "name": "ravel_navigate",
+            "description": "Navigate an existing tab in an agent-allowed Space to an allowlisted URL. Runs in the background; never switches the user's Space or takes their focus.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": false,
+                "idempotentHint": false,
+                "openWorldHint": true
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "url": { "type": "string" },
+                    "space": { "type": "string" }
+                },
+                "required": ["tab_id", "url"]
+            }
+        }),
+        json!({
+            "name": "ravel_close_tab",
+            "description": "Close an agent-opened or allowlisted background tab in a full-control Space (refuses to close the user's active tab). Runs in the background; never switches the user's Space or takes their focus.",
+            "annotations": {
+                "readOnlyHint": false,
+                "destructiveHint": true,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" }
+                },
+                "required": ["tab_id"]
+            }
+        }),
+        json!({
+            "name": "ravel_console",
+            "description": "Read origin-isolated console log entries from an allowlisted tab. Runs in the background; never switches the user's Space or takes their focus.",
+            "annotations": {
+                "readOnlyHint": true,
+                "destructiveHint": false,
+                "idempotentHint": true,
+                "openWorldHint": false
+            },
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab_id": { "type": "string" },
+                    "space": { "type": "string" }
+                }
             }
         }),
     ]
@@ -908,6 +1048,10 @@ mod tests {
             "ravel_wait",
             "ravel_open_visible",
             "ravel_sleep_tab",
+            "ravel_open_tab",
+            "ravel_navigate",
+            "ravel_close_tab",
+            "ravel_console",
         ] {
             assert!(names.contains(&expected), "missing MCP tool {expected}");
         }
@@ -1004,7 +1148,7 @@ mod tests {
     #[test]
     fn mcp_tools_list_includes_annotations_on_every_tool() {
         let tools = mcp_tool_definitions();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 15);
         for tool in &tools {
             let name = tool["name"].as_str().expect("name");
             let ann = tool
@@ -1210,5 +1354,54 @@ mod tests {
             .expect("should fall back when daemon socket is NotFound");
         server_thread.join().expect("join");
         assert!(matches!(resp.result, ravel_ipc::ResponseResult::Ok { .. }));
+    }
+
+    #[test]
+    fn mcp_rav42_open_tab_blocked_with_zero_socket_connects_when_disabled() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(&cfg_path, "[automation]\nenabled = false\n").expect("write cfg");
+
+        let canary_sock = dir.path().join("canary.sock");
+        let listener = UnixListener::bind(&canary_sock).expect("bind canary");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hits_c = Arc::clone(&hits);
+        let stop_c = Arc::clone(&stop);
+        let canary_thread = thread::spawn(move || {
+            while !stop_c.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok(_) => {
+                        hits_c.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let input = r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"ravel_open_tab","arguments":{"url":"https://github.com/ravel"}}}"#;
+        let mut reader = Cursor::new(format!("{input}\n").into_bytes());
+        let mut output = Vec::new();
+        serve_mcp(&mut reader, &mut output, &cfg_path, Some(&canary_sock)).expect("serve_mcp");
+
+        stop.store(true, Ordering::SeqCst);
+        canary_thread.join().expect("join canary");
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "ravel_open_tab with automation.enabled=false must make zero socket connections"
+        );
+        let line: Value =
+            serde_json::from_str(String::from_utf8(output).expect("utf8").trim()).expect("json");
+        assert_eq!(line["result"]["isError"], true);
+        let inner: Value =
+            serde_json::from_str(line["result"]["content"][0]["text"].as_str().expect("txt"))
+                .expect("inner");
+        assert_eq!(inner["reason"], "automation_disabled");
     }
 }

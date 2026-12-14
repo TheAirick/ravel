@@ -705,6 +705,86 @@ impl DaemonState {
                     &cfg,
                 )
             }
+            Command::OpenTab(mut open_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            open_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let (norm, host) = match validate_auth_http_url(&open_req.url) {
+                    Ok(pair) => pair,
+                    Err(msg) => {
+                        return ResponseEnvelope::ok(
+                            req.id,
+                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                                "domain_not_allowed",
+                                msg,
+                                open_req.space,
+                                None,
+                            ))),
+                        );
+                    }
+                };
+                open_req.url = norm;
+                let space = open_req
+                    .space
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("automation")
+                    .to_owned();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::OpenTab(open_req),
+                    Some(&space),
+                    Some(&host),
+                    true,
+                    &cfg,
+                )
+            }
+            Command::Navigate(mut nav_req) => {
+                if !automation_enabled {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                            "automation_disabled",
+                            "local automation is disabled in config.toml",
+                            nav_req.space,
+                            None,
+                        ))),
+                    );
+                }
+                let (norm, host) = match validate_auth_http_url(&nav_req.url) {
+                    Ok(pair) => pair,
+                    Err(msg) => {
+                        return ResponseEnvelope::ok(
+                            req.id,
+                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                                "domain_not_allowed",
+                                msg,
+                                nav_req.space,
+                                None,
+                            ))),
+                        );
+                    }
+                };
+                nav_req.url = norm;
+                let space = nav_req.space.clone();
+                self.handle_live_agent_command(
+                    req.id,
+                    Command::Navigate(nav_req),
+                    space.as_deref(),
+                    Some(&host),
+                    true,
+                    &cfg,
+                )
+            }
             Command::ListTabs => {
                 if !automation_enabled {
                     return ResponseEnvelope::error(
@@ -716,11 +796,35 @@ impl DaemonState {
                 self.handle_list_tabs(req.id)
             }
             Command::CloseTab(close) => {
+                let is_live_tab_id =
+                    !close.tab_id.is_empty() && close.tab_id.bytes().all(|b| b.is_ascii_digit());
                 if !automation_enabled {
+                    if is_live_tab_id {
+                        return ResponseEnvelope::ok(
+                            req.id,
+                            ResponsePayload::Agent(Box::new(AgentResponse::denied(
+                                "automation_disabled",
+                                "local automation is disabled in config.toml",
+                                close.space,
+                                None,
+                            ))),
+                        );
+                    }
                     return ResponseEnvelope::error(
                         req.id,
                         ErrorCode::AutomationDisabled,
                         "local automation was disabled in config.toml".to_owned(),
+                    );
+                }
+                if is_live_tab_id {
+                    let space = close.space.clone();
+                    return self.handle_live_agent_command(
+                        req.id,
+                        Command::CloseTab(close),
+                        space.as_deref(),
+                        None,
+                        true,
+                        &cfg,
                     );
                 }
                 self.handle_close_tab(req.id, &close.tab_id)

@@ -8,12 +8,12 @@ use ravel_ipc::{
     resolve_palette_socket_path, resolve_socket_path, supported_launcher_ids,
     validate_auth_http_url, validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse,
     ClickRequest, CloseTabRequest, Command, ConfigError, ConsoleRequest, ErrorCode, FillRequest,
-    FrameError, KeyRequest, LiveTabsRequest, OpenRequest, OpenVisibleRequest, OpenVisibleResponse,
-    PaletteExecRequest, PaletteItem, PaletteListRequest, PathError, ProtocolVersionError,
-    RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload,
-    ResponseResult, ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest,
-    SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest, UrlValidationError, WaitRequest,
-    MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    FrameError, KeyRequest, LiveTabsRequest, NavigateRequest, OpenRequest, OpenTabRequest,
+    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteListRequest,
+    PathError, ProtocolVersionError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
+    ResponseEnvelope, ResponsePayload, ResponseResult, ScreenshotRequest, SleepTabRequest,
+    SnapshotElement, SnapshotRequest, SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest,
+    UrlValidationError, WaitRequest, MAX_FRAME_BYTES, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -133,6 +133,42 @@ pub enum CliCommand {
         /// Only include interactive elements in the snapshot.
         #[arg(long)]
         interactive_only: bool,
+    },
+
+    /// Open a background tab in an agent-allowed Space (default: Automation). Never switches Space or steals focus.
+    #[command(name = "open-tab")]
+    OpenTab {
+        /// Allowlisted HTTPS (or loopback) URL to open.
+        url: String,
+
+        /// Target Space name or ID (defaults to Automation).
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+    },
+
+    /// Navigate an existing live tab to an allowlisted URL in the background.
+    Navigate {
+        /// Target tab ID.
+        #[arg(long, value_name = "TAB_ID")]
+        tab: String,
+
+        /// Allowlisted HTTPS (or loopback) URL to navigate to.
+        url: String,
+
+        /// Optional Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
+    },
+
+    /// Close a live shell tab in a full-control Space (refuses to close the user's active tab).
+    #[command(name = "close-tab")]
+    CloseTab {
+        /// Numeric live tab ID to close.
+        tab_id: String,
+
+        /// Optional Space name or ID.
+        #[arg(long, value_name = "SPACE")]
+        space: Option<String>,
     },
 
     /// List open tabs in `raveld` or live Spaces (`--space <name>`).
@@ -280,7 +316,7 @@ pub enum CliCommand {
         tab: Option<String>,
     },
 
-    /// Switch the active Space (strictly requires Full Control on target Space).
+    /// Ask the user to look at a Space (never switches the active Space automatically).
     #[command(name = "switch-space")]
     SwitchSpace {
         /// Target Space name or ID.
@@ -547,6 +583,31 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 interactive_only: *interactive_only,
             })
         }
+        CliCommand::OpenTab { url, space } => {
+            let (norm, _) = validate_auth_http_url(url).map_err(|reason| UrlValidationError {
+                url: url.clone(),
+                reason,
+            })?;
+            Command::OpenTab(OpenTabRequest {
+                url: norm,
+                space: space.clone(),
+            })
+        }
+        CliCommand::Navigate { tab, url, space } => {
+            let (norm, _) = validate_auth_http_url(url).map_err(|reason| UrlValidationError {
+                url: url.clone(),
+                reason,
+            })?;
+            Command::Navigate(NavigateRequest {
+                tab_id: tab.clone(),
+                url: norm,
+                space: space.clone(),
+            })
+        }
+        CliCommand::CloseTab { tab_id, space } => Command::CloseTab(CloseTabRequest {
+            tab_id: tab_id.clone(),
+            space: space.clone(),
+        }),
         CliCommand::Tabs { space } => Command::Tabs(LiveTabsRequest {
             space: space.clone(),
         }),
@@ -663,6 +724,7 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
         CliCommand::Mcp => Command::Status,
         CliCommand::Close { tab_id } => Command::CloseTab(CloseTabRequest {
             tab_id: tab_id.clone(),
+            space: None,
         }),
         CliCommand::Palette { command } => match command {
             PaletteCommand::List {
@@ -739,7 +801,10 @@ pub fn run(args: CliArgs) -> Result<String, CliError> {
     );
     let is_live_agent_cmd = matches!(
         args.command,
-        CliCommand::Tabs { .. }
+        CliCommand::OpenTab { .. }
+            | CliCommand::Navigate { .. }
+            | CliCommand::CloseTab { .. }
+            | CliCommand::Tabs { .. }
             | CliCommand::Click { .. }
             | CliCommand::Fill { .. }
             | CliCommand::Type { .. }
@@ -2265,5 +2330,55 @@ mod tests {
         assert!(ss_out.contains("saved screenshot"));
         let written = fs::read(&out_png).expect("read written png");
         assert!(written.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn rav42_cli_parses_open_tab_navigate_and_close_tab() {
+        let open_args = CliArgs::try_parse_from([
+            "ravel",
+            "open-tab",
+            "https://github.com/ravel",
+            "--space",
+            "Automation",
+        ])
+        .expect("parse open-tab");
+        let open_env = build_request_envelope(&open_args.command).expect("build open-tab env");
+        assert_eq!(
+            open_env.command,
+            Command::OpenTab(OpenTabRequest {
+                url: "https://github.com/ravel".to_owned(),
+                space: Some("Automation".to_owned()),
+            })
+        );
+
+        let nav_args = CliArgs::try_parse_from([
+            "ravel",
+            "navigate",
+            "--tab",
+            "9",
+            "https://github.com/ravel/issues",
+        ])
+        .expect("parse navigate");
+        let nav_env = build_request_envelope(&nav_args.command).expect("build navigate env");
+        assert_eq!(
+            nav_env.command,
+            Command::Navigate(NavigateRequest {
+                tab_id: "9".to_owned(),
+                url: "https://github.com/ravel/issues".to_owned(),
+                space: None,
+            })
+        );
+
+        let close_args =
+            CliArgs::try_parse_from(["ravel", "close-tab", "9", "--space", "Automation"])
+                .expect("parse close-tab");
+        let close_env = build_request_envelope(&close_args.command).expect("build close-tab env");
+        assert_eq!(
+            close_env.command,
+            Command::CloseTab(CloseTabRequest {
+                tab_id: "9".to_owned(),
+                space: Some("Automation".to_owned()),
+            })
+        );
     }
 }

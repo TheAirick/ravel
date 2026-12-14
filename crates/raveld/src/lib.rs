@@ -523,6 +523,7 @@ mod tests {
                 6,
                 Command::CloseTab(CloseTabRequest {
                     tab_id: tab_id.clone(),
+                    space: None,
                 }),
             ),
         );
@@ -1080,6 +1081,7 @@ mod tests {
                                 None
                             },
                             surfaced: None,
+                            attention_requested: None,
                             truncated: None,
                             logins: None,
                         })),
@@ -1095,6 +1097,7 @@ mod tests {
                             space_id: Some("automation".to_owned()),
                             tab_id: Some(7),
                             url: Some(ov.url),
+                            attention_requested: None,
                         }),
                     ),
                     _ => ResponseEnvelope::error(
@@ -1521,5 +1524,255 @@ mod tests {
 
         sd.trigger();
         handle.join().expect("join daemon");
+    }
+
+    #[test]
+    fn rav42_open_tab_navigate_and_close_tab_routing_and_local_denial() {
+        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
+        use ravel_ipc::{AgentResponse, ErrorCode, NavigateRequest, OpenTabRequest};
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = temp.path().join("config.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+[automation]
+enabled = true
+default_trust = "off"
+
+[automation.spaces.automation]
+trust = "full-control"
+allowed_domains = ["github.com"]
+
+[automation.spaces.readonly_space]
+trust = "read-only"
+allowed_domains = ["github.com"]
+"#,
+        )
+        .expect("write config");
+
+        let daemon_sock = temp.path().join("ravel").join("socket");
+        let mock_auto_dir = temp.path().join("mock-auto");
+        fs::create_dir_all(&mock_auto_dir).expect("mkdir mock auto");
+        fs::set_permissions(&mock_auto_dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        let mock_auto_sock = mock_auto_dir.join("automation.sock");
+
+        // Mock live automation socket with an accept counter so we prove denied calls NEVER forward.
+        let listener = UnixListener::bind(&mock_auto_sock).expect("bind mock auto");
+        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop_mock = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hits_clone = Arc::clone(&hits);
+        let stop_clone = Arc::clone(&stop_mock);
+        let mock_thread = thread::spawn(move || {
+            while !stop_clone.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        hits_clone.fetch_add(1, Ordering::SeqCst);
+                        let write_stream = stream.try_clone().expect("clone");
+                        let mut reader = BufReader::new(stream);
+                        let mut writer = BufWriter::new(write_stream);
+                        let line = read_bounded_line(&mut reader, MAX_FRAME_BYTES)
+                            .expect("read")
+                            .expect("line");
+                        let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+                        let resp = match req.command {
+                            Command::CloseTab(ref ct) => {
+                                assert_eq!(ct.tab_id, "17");
+                                ResponseEnvelope::ok(
+                                    req.id,
+                                    ResponsePayload::Agent(Box::new(AgentResponse {
+                                        ok: true,
+                                        status: "ok".to_owned(),
+                                        tab_id: Some(17),
+                                        space: Some("Automation".to_owned()),
+                                        ..AgentResponse::default()
+                                    })),
+                                )
+                            }
+                            Command::OpenTab(ref ot) => ResponseEnvelope::ok(
+                                req.id,
+                                ResponsePayload::Agent(Box::new(AgentResponse {
+                                    ok: true,
+                                    status: "ok".to_owned(),
+                                    tab_id: Some(21),
+                                    space: Some("Automation".to_owned()),
+                                    url: Some(ot.url.clone()),
+                                    ..AgentResponse::default()
+                                })),
+                            ),
+                            other => panic!("unexpected forwarded cmd: {other:?}"),
+                        };
+                        write_ndjson_frame(&mut writer, &resp, MAX_FRAME_BYTES).expect("write");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => panic!("mock accept error: {e}"),
+                }
+            }
+        });
+
+        let loaded = RavelConfig::load_from_path(&cfg_path).expect("load cfg");
+        let server = DaemonServer::bind_with_socket_targets(
+            daemon_sock.clone(),
+            loaded.config,
+            Some(cfg_path),
+            false,
+            PaletteSocketTarget::Disabled,
+            AutomationSocketTarget::Custom(mock_auto_sock),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind daemon");
+        let sd = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("run daemon"));
+
+        // 1. open_tab to read-only Space denied locally -> 0 forwards!
+        let ro_open = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                1,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://github.com/ravel".to_owned(),
+                    space: Some("readonly_space".to_owned()),
+                }),
+            ),
+        );
+        match ro_open.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.reason.as_deref(), Some("read_only_violation"));
+            }
+            other => panic!("expected read_only_violation, got {other:?}"),
+        }
+
+        // 2. open_tab / navigate to non-allowlisted host denied locally -> 0 forwards!
+        let bad_open = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                2,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://evil.example/phish".to_owned(),
+                    space: Some("automation".to_owned()),
+                }),
+            ),
+        );
+        match bad_open.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.reason.as_deref(), Some("domain_not_allowed"));
+            }
+            other => panic!("expected domain_not_allowed, got {other:?}"),
+        }
+
+        let bad_nav = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                3,
+                Command::Navigate(NavigateRequest {
+                    tab_id: "17".to_owned(),
+                    url: "https://evil.example/phish".to_owned(),
+                    space: Some("automation".to_owned()),
+                }),
+            ),
+        );
+        match bad_nav.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.reason.as_deref(), Some("domain_not_allowed"));
+            }
+            other => panic!("expected domain_not_allowed, got {other:?}"),
+        }
+
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "locally denied open_tab/navigate must never forward to live socket"
+        );
+
+        // 3. close_tab "17" (digits) forwards to live automation socket!
+        let live_close = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                4,
+                Command::CloseTab(CloseTabRequest {
+                    tab_id: "17".to_owned(),
+                    space: Some("automation".to_owned()),
+                }),
+            ),
+        );
+        match live_close.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(ar.ok);
+                assert_eq!(ar.tab_id, Some(17));
+            }
+            other => panic!("expected live Agent close_tab response, got {other:?}"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 4. close_tab "tab_1" (legacy format) hits raveld legacy registry, NOT live socket!
+        let legacy_close = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                5,
+                Command::CloseTab(CloseTabRequest {
+                    tab_id: "tab_1".to_owned(),
+                    space: None,
+                }),
+            ),
+        );
+        assert!(matches!(
+            legacy_close.result,
+            ResponseResult::Error {
+                code: ErrorCode::TabNotFound,
+                ..
+            }
+        ));
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "legacy tab_1 close_tab must not forward to live socket"
+        );
+
+        // 5. Allowed open_tab forwards to live socket!
+        let good_open = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                6,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://github.com/ravel".to_owned(),
+                    space: None,
+                }),
+            ),
+        );
+        match good_open.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(ar),
+            } => {
+                assert!(ar.ok);
+                assert_eq!(ar.tab_id, Some(21));
+            }
+            other => panic!("expected forwarded open_tab ok, got {other:?}"),
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        sd.trigger();
+        handle.join().expect("join daemon");
+        stop_mock.store(true, Ordering::SeqCst);
+        mock_thread.join().expect("join mock");
     }
 }

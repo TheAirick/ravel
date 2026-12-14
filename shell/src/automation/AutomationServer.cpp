@@ -642,6 +642,9 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
     auto isAgentBridgeCmd = [](QString const& t) {
         QString const l = t.trimmed().toLower();
         return l == QStringLiteral("tabs")
+            || l == QStringLiteral("open_tab")
+            || l == QStringLiteral("navigate")
+            || l == QStringLiteral("close_tab")
             || l == QStringLiteral("snapshot")
             || l == QStringLiteral("screenshot")
             || l == QStringLiteral("console")

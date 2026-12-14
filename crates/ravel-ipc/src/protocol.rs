@@ -113,6 +113,8 @@ pub enum Command {
     Status,
     Open(OpenRequest),
     OpenVisible(OpenVisibleRequest),
+    OpenTab(OpenTabRequest),
+    Navigate(NavigateRequest),
     Read(ReadRequest),
     SpaceAction(SpaceActionRequest),
     Snapshot(SnapshotRequest),
@@ -147,6 +149,23 @@ pub struct OpenRequest {
 /// Parameters for opening a visible reconnect tab inside a live Space (`ravel open --visible --space <name> <url>`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenVisibleRequest {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// Parameters for opening a live background tab in an agent-allowed Space (`ravel open-tab`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenTabRequest {
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+}
+
+/// Parameters for navigating an existing live tab (`ravel navigate --tab <ID> <URL>`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NavigateRequest {
+    pub tab_id: String,
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
@@ -320,10 +339,12 @@ pub struct SleepTabRequest {
     pub space: Option<String>,
 }
 
-/// Parameters for closing a tracked tab.
+/// Parameters for closing a tracked tab (legacy `tab_N` in `raveld` or numeric live shell tab ID).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloseTabRequest {
     pub tab_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
 }
 
 fn default_palette_kind() -> String {
@@ -452,6 +473,8 @@ pub struct AuthReadResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surfaced: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_requested: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logins: Option<String>,
@@ -479,6 +502,7 @@ impl AuthReadResponse {
             text: None,
             embedded: None,
             surfaced: None,
+            attention_requested: None,
             truncated: None,
             logins: None,
         }
@@ -505,6 +529,7 @@ impl AuthReadResponse {
             text: None,
             embedded: None,
             surfaced: None,
+            attention_requested: None,
             truncated: None,
             logins: None,
         }
@@ -528,6 +553,8 @@ pub struct OpenVisibleResponse {
     pub tab_id: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_requested: Option<bool>,
 }
 
 impl OpenVisibleResponse {
@@ -547,6 +574,7 @@ impl OpenVisibleResponse {
             space_id: None,
             tab_id: None,
             url,
+            attention_requested: None,
         }
     }
 
@@ -566,6 +594,7 @@ impl OpenVisibleResponse {
             space_id: None,
             tab_id: None,
             url,
+            attention_requested: None,
         }
     }
 }
@@ -631,6 +660,12 @@ pub struct AgentResponse {
     pub fetched_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logins: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub woke: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_visible_tab: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention_requested: Option<bool>,
 }
 
 impl AgentResponse {
@@ -1219,11 +1254,34 @@ mod tests {
                     space: Some("Automation".to_owned()),
                 }),
             ),
+            RequestEnvelope::new(
+                25,
+                Command::OpenTab(OpenTabRequest {
+                    url: "https://github.com/ravel".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
+            RequestEnvelope::new(
+                26,
+                Command::Navigate(NavigateRequest {
+                    tab_id: "4".to_owned(),
+                    url: "https://github.com/ravel/issues".to_owned(),
+                    space: Some("Automation".to_owned()),
+                }),
+            ),
             RequestEnvelope::new(6, Command::ListTabs),
             RequestEnvelope::new(
                 7,
                 Command::CloseTab(CloseTabRequest {
                     tab_id: "tab_1".to_owned(),
+                    space: None,
+                }),
+            ),
+            RequestEnvelope::new(
+                27,
+                Command::CloseTab(CloseTabRequest {
+                    tab_id: "4".to_owned(),
+                    space: Some("Automation".to_owned()),
                 }),
             ),
             RequestEnvelope::new(
@@ -1353,5 +1411,18 @@ mod tests {
         ] {
             assert!(validate_url(bad).is_err(), "expected error for '{bad}'");
         }
+    }
+
+    #[test]
+    fn close_tab_backward_compat_without_space_field() {
+        let parsed: Command = serde_json::from_str(r#"{"type":"close_tab","tab_id":"tab_1"}"#)
+            .expect("legacy close_tab JSON without space must deserialize");
+        assert_eq!(
+            parsed,
+            Command::CloseTab(CloseTabRequest {
+                tab_id: "tab_1".to_owned(),
+                space: None,
+            })
+        );
     }
 }

@@ -94,6 +94,9 @@ private:
     void cancelOpsForTab(int tabId, QString const& reason, QString const& message, bool takenOver);
 
     void handleTabs(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleOpenTab(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleNavigate(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleCloseTab(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleSnapshot(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleScreenshot(QJsonObject const& cmdObj, CompletionCallback callback);
     void handleConsole(QJsonObject const& cmdObj, CompletionCallback callback);

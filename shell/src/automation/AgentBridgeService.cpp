@@ -812,6 +812,9 @@ bool AgentBridgeService::isSupportedCommand(QString const& cmdType)
 {
     static const QSet<QString> kCommands = {
         QStringLiteral("tabs"),
+        QStringLiteral("open_tab"),
+        QStringLiteral("navigate"),
+        QStringLiteral("close_tab"),
         QStringLiteral("snapshot"),
         QStringLiteral("screenshot"),
         QStringLiteral("console"),
@@ -1125,6 +1128,14 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 resolvedSpaceName);
             return out;
         }
+        if (tab->isEssential && requireFullControl) {
+            out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("essential_tab"),
+                QStringLiteral("Essentials tabs cannot be controlled by automation."),
+                resolvedSpaceName);
+            return out;
+        }
         if (!resolvedSpaceId.isEmpty() && tab->workspaceId != resolvedSpaceId) {
             out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("denied"),
@@ -1422,6 +1433,12 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
     QString const lower = cmdType.trimmed().toLower();
     if (lower == QStringLiteral("tabs")) {
         handleTabs(cmdObj, std::move(callback));
+    } else if (lower == QStringLiteral("open_tab")) {
+        handleOpenTab(cmdObj, std::move(callback));
+    } else if (lower == QStringLiteral("navigate")) {
+        handleNavigate(cmdObj, std::move(callback));
+    } else if (lower == QStringLiteral("close_tab")) {
+        handleCloseTab(cmdObj, std::move(callback));
     } else if (lower == QStringLiteral("snapshot")) {
         handleSnapshot(cmdObj, std::move(callback));
     } else if (lower == QStringLiteral("screenshot")) {
@@ -1563,6 +1580,302 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
     if (!filterSpaceName.isEmpty())
         res.insert(QStringLiteral("space"), filterSpaceName);
     res.insert(QStringLiteral("tabs"), tabsArr);
+    callback(res);
+}
+
+void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCallback callback)
+{
+    RavelConfig* cfg = effectiveConfig();
+    if (!m_tabManager || !cfg) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("shell_not_running"),
+            QStringLiteral("TabManager is unavailable.")));
+        return;
+    }
+
+    QString const rawUrl = cmdObj.value(QStringLiteral("url")).toString().trimmed();
+    if (rawUrl.isEmpty()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("invalid_request"),
+            QStringLiteral("open_tab requires a non-empty 'url' parameter.")));
+        return;
+    }
+
+    // RAV-42 §3.2: Default to the Automation Space; NEVER fall back to the user's active Space.
+    QString const spaceQuery = cmdObj.value(QStringLiteral("space")).toString().trimmed();
+    QString const effectiveQuery = spaceQuery.isEmpty() ? QStringLiteral("automation") : spaceQuery;
+    QString spaceId;
+    QString spaceName;
+    if (!resolveSpace(effectiveQuery, spaceId, spaceName)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("space_not_found"),
+            spaceQuery.isEmpty()
+                ? QStringLiteral("Create the Automation Space in Settings -> Automation.")
+                : QStringLiteral("The requested Space was not found."),
+            spaceQuery.isEmpty() ? QStringLiteral("Automation") : spaceQuery));
+        return;
+    }
+
+    // Policy & allowlist check strictly BEFORE creating any tab (S1: never echo non-allowlisted URLs).
+    PolicyDecision const dec = AuthReadPolicy::evaluateLiveTabPolicy(
+        cfg, true, spaceId, spaceName, rawUrl, /*requireFullControl=*/true);
+    if (!dec.allowed) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(dec.status, dec.reason, dec.message, spaceName));
+        return;
+    }
+
+    // RAV-42 §1.5: Enforce per-Space (8) and total (12) agent-opened tab caps without silent eviction.
+    int spaceAgentCount = 0;
+    int totalAgentCount = 0;
+    for (TabEntry const& t : m_tabManager->tabs()) {
+        if (!t.agentOpened)
+            continue;
+        ++totalAgentCount;
+        if (t.workspaceId == spaceId)
+            ++spaceAgentCount;
+    }
+    if (spaceAgentCount >= kMaxAgentTabsPerSpace || totalAgentCount >= kMaxAgentTabsTotal) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("agent_tab_limit"),
+            QStringLiteral("Close a tab in this Space first."),
+            spaceName));
+        return;
+    }
+
+    int const tabId = m_tabManager->createAgentTab(spaceId, dec.normalizedUrl);
+    if (tabId < 0) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("open_tab_failed"),
+            QStringLiteral("Failed to create background tab in Space."),
+            spaceName));
+        return;
+    }
+
+    markTabAgentDriven(tabId);
+    QJsonObject res;
+    res.insert(QStringLiteral("ok"), true);
+    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    res.insert(QStringLiteral("tab_id"), tabId);
+    res.insert(QStringLiteral("space"), spaceName);
+    res.insert(QStringLiteral("space_id"), spaceId);
+    res.insert(QStringLiteral("url"), sanitizePublicTabUrl(dec.normalizedUrl));
+    res.insert(QStringLiteral("logins"), cfg->spaceLoginsMode(spaceId, spaceName));
+    res.insert(QStringLiteral("lifecycle_state"), m_tabManager->tabLifecycleState(tabId));
+    callback(res);
+}
+
+void AgentBridgeService::handleNavigate(QJsonObject const& cmdObj, CompletionCallback callback)
+{
+    bool hasTabId = false;
+    int requestedTabId = -1;
+    if (!parseOptionalTabId(cmdObj, hasTabId, requestedTabId) || !hasTabId) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("invalid_request"),
+            QStringLiteral("navigate requires an explicit 'tab_id' parameter.")));
+        return;
+    }
+
+    QString const rawUrl = cmdObj.value(QStringLiteral("url")).toString().trimmed();
+    if (rawUrl.isEmpty()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("invalid_request"),
+            QStringLiteral("navigate requires a non-empty 'url' parameter.")));
+        return;
+    }
+
+    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/true, /*requireWebUrl=*/true);
+    if (!target.ok) {
+        callback(target.errorJson);
+        return;
+    }
+
+    RavelConfig* cfg = effectiveConfig();
+    PolicyDecision const targetDec = AuthReadPolicy::evaluateLiveTabPolicy(
+        cfg, true, target.spaceId, target.spaceName, rawUrl, /*requireFullControl=*/true);
+    if (!targetDec.allowed) {
+        // S1: Never echo non-allowlisted target URLs on denial.
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            targetDec.status, targetDec.reason, targetDec.message, target.spaceName));
+        return;
+    }
+
+    auto const* tab = m_tabManager->tabById(target.tabId);
+    if (!tab) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("tab_not_found"),
+            QStringLiteral("Tab was closed before navigate."),
+            target.spaceName));
+        return;
+    }
+    if (tab->isEssential) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("essential_tab"),
+            QStringLiteral("Essentials tabs cannot be navigated by automation."),
+            target.spaceName));
+        return;
+    }
+    // RAV-42 §3.2: Tab must be agentOpened OR in a non-active Space; refuse to hijack user's visible tab.
+    if (!tab->agentOpened && tab->workspaceId == m_tabManager->activeWorkspaceId()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("user_visible_tab"),
+            QStringLiteral("Cannot navigate a user tab in the active Space."),
+            target.spaceName));
+        return;
+    }
+
+    QPointer<AgentBridgeService> safeThis(this);
+    QString const normUrl = targetDec.normalizedUrl;
+    ensureTabReadyForOp(target, std::move(callback), [safeThis, target, normUrl](RavelWebViewItem* view, CompletionCallback wrappedCb) {
+        if (!safeThis || !view)
+            return;
+        safeThis->cancelOpsForTab(
+            target.tabId,
+            QStringLiteral("navigation_replaced"),
+            QStringLiteral("Tab navigated to a new page."),
+            false);
+        view->cancelPendingJsEvaluations();
+        view->loadUrl(normUrl);
+        safeThis->markTabAgentDriven(target.tabId);
+
+        QJsonObject res;
+        res.insert(QStringLiteral("ok"), true);
+        res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+        res.insert(QStringLiteral("tab_id"), target.tabId);
+        res.insert(QStringLiteral("space"), target.spaceName);
+        res.insert(QStringLiteral("url"), sanitizePublicTabUrl(normUrl));
+        wrappedCb(res);
+    });
+}
+
+void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCallback callback)
+{
+    RavelConfig* cfg = effectiveConfig();
+    if (!m_tabManager || !cfg) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("shell_not_running"),
+            QStringLiteral("TabManager is unavailable.")));
+        return;
+    }
+
+    bool hasTabId = false;
+    int tabId = -1;
+    if (!parseOptionalTabId(cmdObj, hasTabId, tabId) || !hasTabId) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("invalid_request"),
+            QStringLiteral("close_tab requires an explicit 'tab_id' parameter.")));
+        return;
+    }
+
+    QString const spaceQuery = cmdObj.value(QStringLiteral("space")).toString().trimmed();
+    QString filterSpaceId;
+    QString filterSpaceName;
+    if (!spaceQuery.isEmpty()) {
+        if (!resolveSpace(spaceQuery, filterSpaceId, filterSpaceName)) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("space_not_found"),
+                QStringLiteral("The requested Space was not found."),
+                spaceQuery));
+            return;
+        }
+    }
+
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("tab_not_found"),
+            QStringLiteral("No open tab with id %1.").arg(tabId),
+            filterSpaceName));
+        return;
+    }
+
+    if (!filterSpaceId.isEmpty() && tab->workspaceId != filterSpaceId) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("tab_space_mismatch"),
+            QStringLiteral("Tab %1 does not belong to Space '%2'.").arg(tabId).arg(filterSpaceName),
+            filterSpaceName));
+        return;
+    }
+
+    QString const spaceId = tab->workspaceId;
+    auto const* ws = m_tabManager->workspaceById(spaceId);
+    QString const spaceName = ws ? ws->name : spaceId;
+
+    if (tab->isEssential) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("essential_tab"),
+            QStringLiteral("Essentials tabs cannot be closed by automation."),
+            spaceName));
+        return;
+    }
+
+    // RAV-42 §3.2: Check user's active tab refusal and Space trust (full-control required).
+    bool const isUserActiveTab = (tab->isActive || m_tabManager->activeTabId() == tab->id)
+        && tab->workspaceId == m_tabManager->activeWorkspaceId();
+    QString const trust = cfg->spaceAutomationTrust(spaceId, spaceName);
+    if (isUserActiveTab) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("user_active_tab"),
+            QStringLiteral("Cannot close the user's currently active tab."),
+            spaceName));
+        return;
+    }
+    if (trust == QStringLiteral("off")) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("space_trust_off"),
+            QStringLiteral("Automation access is turned off for this Space."),
+            spaceName));
+        return;
+    }
+    if (trust != QStringLiteral("full-control")) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("read_only_violation"),
+            QStringLiteral("Closing tabs requires Full Control trust on this Space."),
+            spaceName));
+        return;
+    }
+
+    // M4-parity: non-agentOpened tabs must have an allowlisted URL (never close Erik's unrelated tabs).
+    // An agentOpened tab on a now-foreign URL may always be closed for cleanup.
+    if (!tab->agentOpened) {
+        QString const currentUrl = !tab->internalPage.isEmpty()
+            ? (QStringLiteral("ravel://") + tab->internalPage)
+            : (tab->url.isEmpty() ? QStringLiteral("about:blank") : tab->url);
+        PolicyDecision const dec = AuthReadPolicy::evaluateLiveTabPolicy(
+            cfg, true, spaceId, spaceName, currentUrl, /*requireFullControl=*/true);
+        if (!dec.allowed) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(dec.status, dec.reason, dec.message, spaceName));
+            return;
+        }
+    }
+
+    clearTabAgentTimer(tabId);
+    cancelOpsForTab(tabId, QStringLiteral("tab_closed"), QStringLiteral("Tab was closed."), false);
+    m_tabManager->closeTab(tabId);
+
+    QJsonObject res;
+    res.insert(QStringLiteral("ok"), true);
+    res.insert(QStringLiteral("status"), QStringLiteral("ok"));
+    res.insert(QStringLiteral("tab_id"), tabId);
+    res.insert(QStringLiteral("space"), spaceName);
     callback(res);
 }
 
