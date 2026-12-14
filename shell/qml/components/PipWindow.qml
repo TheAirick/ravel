@@ -74,6 +74,8 @@ Window {
     width: 420
     height: 236
 
+    RavelToolTipHost {}
+
     function formatTime(sec) {
         if (!isFinite(sec) || sec < 0)
             sec = 0

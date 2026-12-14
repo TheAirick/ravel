@@ -80,6 +80,8 @@ Window {
     width: 960
     height: 680
 
+    RavelToolTipHost {}
+
     WorkspacesModel {
         id: peekWorkspacesModel
         objectName: "peekWorkspacesModel"

@@ -8,6 +8,8 @@ import Ravel.Shell
 Rectangle {
     id: pill
 
+    RavelToolTipHost {}
+
     property var tabManager: null
     property string url: ""
     property int activeTabId: -1

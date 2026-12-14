@@ -11916,13 +11916,18 @@ Window {
                         .arg(spoofParts.value(QStringLiteral("host")).toString())
                         .arg(spoofParts.value(QStringLiteral("kind")).toString()));
 
-                // Step 22: Hygiene (0 QML warnings + sandboxed config only)
+                // Step 22: Hygiene (0 QML warnings + sandboxed config only + styled tooltip host active)
                 boostsMgr->clearTestingOverrides();
                 actionsMgr->clearTestingOverrides();
+                bool const tooltipHostActive = rootWindow->findChild<QObject*>(QStringLiteral("ravelToolTipHost")) != nullptr;
                 bool const step22Ok = qmlWarnings.isEmpty()
-                    && config->configFilePath().startsWith(sandboxRoot);
+                    && config->configFilePath().startsWith(sandboxRoot)
+                    && tooltipHostActive;
                 reportStep(QStringLiteral("22.hygiene-warnings-sandbox"), step22Ok,
-                    QStringLiteral("warnings=%1 cfg='%2'").arg(qmlWarnings.size()).arg(config->configFilePath()));
+                    QStringLiteral("warnings=%1 tooltipHost=%2 cfg='%3'")
+                        .arg(qmlWarnings.size())
+                        .arg(tooltipHostActive)
+                        .arg(config->configFilePath()));
 
                 if (popFailures > 0) {
                     std::cerr << "ravel-shell: verify-popouts FAILED (" << popFailures << " check(s) failed)\n";

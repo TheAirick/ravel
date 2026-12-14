@@ -72,6 +72,8 @@ Window {
     color: isZeroChrome ? Theme.canvasBackdrop : "transparent"
     title: tabManager.activeTitle.length > 0 ? (tabManager.activeTitle + " — Ravel") : qsTr("Ravel")
 
+    RavelToolTipHost {}
+
     function setSidebarCollapsedAnimated(nextCollapsed) {
         if (chromeHost && chromeHost.setSidebarCollapsedAnimated)
             chromeHost.setSidebarCollapsedAnimated(nextCollapsed)

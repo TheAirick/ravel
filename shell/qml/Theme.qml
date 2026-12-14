@@ -209,6 +209,19 @@ QtObject {
     readonly property color popoutTileStroke: inkA(dark ? 0.09 : 0.095)
     readonly property color popoutDivider: inkA(0.06)
 
+    // ---- RAV-40 styled hover tooltips (global frosted pill) ----
+    readonly property color tooltipBg: dark
+        ? withA(Qt.darker(RavelConfig.popoverColor, 1.25), 0.96)
+        : withA(RavelConfig.popoverColor, 0.98)
+    readonly property color tooltipStroke: dark ? inkA(0.14) : inkA(0.12)
+    readonly property color tooltipInnerRim: dark ? inkA(0.06) : Qt.rgba(1, 1, 1, 0.65)
+    readonly property color tooltipKeyBg: dark ? inkA(0.10) : inkA(0.065)
+    readonly property color tooltipKeyStroke: dark ? inkA(0.14) : inkA(0.11)
+    readonly property int tooltipRadius: 8
+    readonly property int tooltipPadX: 10
+    readonly property int tooltipPadY: 6
+    readonly property int tooltipFontSize: 12
+
     readonly property int fadeW: 24
     readonly property int loadingLineH: 2
     readonly property int loadingLineInset: 10

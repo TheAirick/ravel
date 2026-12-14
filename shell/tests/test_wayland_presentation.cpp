@@ -865,6 +865,12 @@ void test_hover_overlay_and_qml_policy()
             1,
             0,
             "Motion");
+        qmlRegisterSingletonType(
+            QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/RavelToolTipStyle.qml")),
+            "Ravel.Shell",
+            1,
+            0,
+            "RavelToolTipStyle");
         qmlRegisterType(
             QUrl::fromLocalFile(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/CoreShortcuts.qml")),
             "Ravel.Shell",
@@ -913,6 +919,8 @@ void test_hover_overlay_and_qml_policy()
                  "PipWindow",
                  "PopoverCard",
                  "PopoutTile",
+                 "RavelToolTip",
+                 "RavelToolTipHost",
                  "ReaderOverlay",
                  "ReaderToolbar",
                  "SectionDivider",
@@ -8003,9 +8011,258 @@ void test_hover_overlay_and_qml_policy()
                         "RAV-40 FadeText back-compat: single-text implicitWidth matches plain Text and two-tone extends cleanly");
                 }
 
+                // 6. RAV-40 global styled hover tooltips (pixel-level non-yellow check on dark & light themes,
+                //    shortcut keycap splitting, Text.PlainText injection guard, explicit RavelToolTip, PeekWindow host)
+                {
+                    QString const prevTheme40 = ravelCfg->themeMode();
+                    ravelCfg->setThemeMode(QStringLiteral("dark"));
+                    ravelCfg->setMotionMode(QStringLiteral("reduced"));
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                    auto hasBasicYellowPixels = [](QImage const& img) -> bool {
+                        if (img.isNull())
+                            return true;
+                        for (int y = 0; y < img.height(); ++y) {
+                            for (int x = 0; x < img.width(); ++x) {
+                                QColor const c = img.pixelColor(x, y);
+                                if (c.alpha() > 200
+                                    && c.red() >= 245 && c.green() >= 245
+                                    && c.blue() >= 200 && c.blue() <= 235) {
+                                    return true;
+                                }
+                            }
+                        }
+                        return false;
+                    };
+
+                    // Verify Main.qml and PeekWindow.qml both mount RavelToolTipHost
+                    QObject* mainRoot = engine.rootObjects().isEmpty() ? nullptr : engine.rootObjects().first();
+                    QObject* peekWinObj = mainRoot ? mainRoot->findChild<QObject*>(QStringLiteral("peekWindow")) : nullptr;
+                    check(mainRoot && mainRoot->findChild<QObject*>(QStringLiteral("ravelToolTipHost")) != nullptr
+                            && peekWinObj && peekWinObj->findChild<QObject*>(QStringLiteral("ravelToolTipHost")) != nullptr,
+                        "RAV-40 tooltips: MainWindow and PeekWindow mount RavelToolTipHost");
+
+                    QQmlComponent tipComp(&engine);
+                    tipComp.setData(
+                        "import QtQuick\n"
+                        "import QtQuick.Controls\n"
+                        "import Ravel.Shell\n"
+                        "Window {\n"
+                        "    id: w\n"
+                        "    width: 340; height: 180; visible: true; color: '#0B0D12'\n"
+                        "    property var sharedTip: probeItem.ToolTip.toolTip\n"
+                        "    Item { id: probeItem; width: 1; height: 1 }\n"
+                        "    UrlPill {\n"
+                        "        id: pTip\n"
+                        "        objectName: 'tipTestPill'\n"
+                        "        x: 20; y: 92; width: 290\n"
+                        "        quickActionsEnabled: true\n"
+                        "        forceRevealForTesting: true\n"
+                        "        url: 'https://www.nullbee.com/p/ravel'\n"
+                        "    }\n"
+                        "    Item {\n"
+                        "        id: explicitAnchor\n"
+                        "        x: 120; y: 120; width: 40; height: 24\n"
+                        "        RavelToolTip {\n"
+                        "            id: explicitTip\n"
+                        "            objectName: 'explicitRavelToolTip'\n"
+                        "            text: 'Site Controls'\n"
+                        "        }\n"
+                        "    }\n"
+                        "    function findCopyBtn() {\n"
+                        "        var stack = [pTip]\n"
+                        "        while (stack.length > 0) {\n"
+                        "            var cur = stack.pop()\n"
+                        "            if (cur.objectName === 'urlPillCopyButton') return cur\n"
+                        "            for (var i = 0; i < cur.children.length; ++i) stack.push(cur.children[i])\n"
+                        "        }\n"
+                        "        return null\n"
+                        "    }\n"
+                        "    function showAttachedOnCopyBtn(customText) {\n"
+                        "        var copyBtn = findCopyBtn()\n"
+                        "        if (!copyBtn) return false\n"
+                        "        var txt = (customText !== undefined && customText !== '') ? customText : copyBtn.tooltipText\n"
+                        "        copyBtn.ToolTip.show(txt)\n"
+                        "        return true\n"
+                        "    }\n"
+                        "    function hideAttached() {\n"
+                        "        var copyBtn = findCopyBtn()\n"
+                        "        if (copyBtn) copyBtn.ToolTip.hide()\n"
+                        "        var tip = probeItem.ToolTip.toolTip\n"
+                        "        if (tip) tip.hide()\n"
+                        "    }\n"
+                        "    function openExplicit() { explicitTip.open() }\n"
+                        "    function closeExplicit() { explicitTip.close() }\n"
+                        "}\n",
+                        QUrl(QStringLiteral("qrc:/test_rav40_styled_tooltips.qml")));
+                    QScopedPointer<QObject> tipWinObj(tipComp.create());
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    auto* tipWin = qobject_cast<QQuickWindow*>(tipWinObj.data());
+                    auto* sharedTip = tipWinObj ? tipWinObj->property("sharedTip").value<QObject*>() : nullptr;
+                    check(tipWin != nullptr && sharedTip != nullptr,
+                        "RAV-40 tooltips: styled tooltip probe window and shared ToolTip.toolTip instantiate cleanly");
+
+                    if (tipWin && sharedTip) {
+                        // First test real pointer hover on UrlPill's Copy URL button -> waits past 450ms ToolTip.delay
+                        auto* tipPill = findVis40(tipWin->contentItem(), QStringLiteral("tipTestPill"));
+                        auto* tipCopyBtn = tipPill ? findVis40(tipPill, QStringLiteral("urlPillCopyButton")) : nullptr;
+                        bool realHoverTriggered = false;
+                        if (tipCopyBtn) {
+                            QPointF const btnCenter = tipCopyBtn->mapToScene(QPointF(tipCopyBtn->width() * 0.5, tipCopyBtn->height() * 0.5));
+                            QHoverEvent hoverCopy(QEvent::HoverMove, btnCenter, btnCenter, btnCenter, Qt::NoModifier);
+                            QCoreApplication::sendEvent(tipWin, &hoverCopy);
+                            QElapsedTimer tTip;
+                            tTip.start();
+                            while (tTip.elapsed() < 900 && !sharedTip->property("visible").toBool()) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                                QThread::msleep(10);
+                            }
+                            realHoverTriggered = sharedTip->property("visible").toBool();
+                        }
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                        auto* tipBg = qobject_cast<QQuickItem*>(sharedTip->property("background").value<QObject*>());
+                        auto* tipContent = qobject_cast<QQuickItem*>(sharedTip->property("contentItem").value<QObject*>());
+                        auto* tipSurface = tipBg ? findVis40(tipBg, QStringLiteral("ravelToolTipSurface")) : nullptr;
+                        auto* tipLabel = tipContent ? findVis40(tipContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                        auto* tipShortcut = tipContent ? findVis40(tipContent, QStringLiteral("ravelToolTipShortcut")) : nullptr;
+                        auto* tipShortcutLabel = tipContent ? findVis40(tipContent, QStringLiteral("ravelToolTipShortcutLabel")) : nullptr;
+
+                        QColor const darkBgColor = tipSurface ? tipSurface->property("color").value<QColor>() : QColor();
+                        bool const attachedStyledOk = realHoverTriggered
+                            && sharedTip->property("visible").toBool()
+                            && !sharedTip->property("focus").toBool()
+                            && sharedTip->property("margins").toInt() == 8
+                            && sharedTip->property("z").toDouble() >= 1000.0
+                            && tipBg && tipBg->objectName() == QStringLiteral("ravelToolTipBackground")
+                            && tipSurface && qAbs(tipSurface->property("radius").toDouble() - 8.0) < 0.1
+                            && tipSurface->width() >= 100.0 && tipSurface->height() >= 24.0
+                            && darkBgColor.isValid() && darkBgColor.red() < 60 && darkBgColor.green() < 60 && darkBgColor.blue() < 65
+                            && tipLabel && tipLabel->property("text").toString() == QStringLiteral("Copy URL")
+                            && tipLabel->property("textFormat").toInt() == static_cast<int>(Qt::PlainText)
+                            && tipShortcut && tipShortcut->isVisible()
+                            && tipShortcutLabel && tipShortcutLabel->property("text").toString() == QStringLiteral("Ctrl+Shift+C")
+                            && tipShortcutLabel->property("textFormat").toInt() == static_cast<int>(Qt::PlainText);
+                        if (!attachedStyledOk) {
+                            std::cerr << "  [diag attachedStyledOk] hover=" << realHoverTriggered
+                                      << " vis=" << sharedTip->property("visible").toBool()
+                                      << " surf=" << (tipSurface ? tipSurface->width() : -1) << "x" << (tipSurface ? tipSurface->height() : -1)
+                                      << " bg=" << (tipBg ? tipBg->objectName().toStdString() : "null")
+                                      << " darkBg=" << darkBgColor.name(QColor::HexArgb).toStdString()
+                                      << " label='" << (tipLabel ? tipLabel->property("text").toString().toStdString() : "null") << "'"
+                                      << " fmt=" << (tipLabel ? tipLabel->property("textFormat").toInt() : -1)
+                                      << " scVis=" << (tipShortcut ? tipShortcut->isVisible() : false)
+                                      << " sc='" << (tipShortcutLabel ? tipShortcutLabel->property("text").toString().toStdString() : "null") << "'\n";
+                        }
+                        check(attachedStyledOk,
+                            "RAV-40 tooltips: hovering UrlPill Copy URL button opens frosted dark pill with PlainText label and Ctrl+Shift+C keycap");
+
+                        // Pixel-level check on dark theme: ZERO Basic #ffffdc yellow pixels + dark obsidian surface pixel
+                        QImage const darkGrab = tipWin->grabWindow();
+                        bool darkPixelOk = !darkGrab.isNull() && !hasBasicYellowPixels(darkGrab)
+                            && tipSurface && tipSurface->width() >= 100.0 && tipSurface->height() >= 24.0;
+                        if (darkPixelOk) {
+                            qreal const dpr = tipWin->devicePixelRatio();
+                            // Sample inside left 10px padding gutter (x=5, y=mid) -> pure tooltip surface fill
+                            QPointF const sampleScene = tipSurface->mapToScene(QPointF(5.0, tipSurface->height() * 0.5));
+                            int const sx = qBound(0, qRound(sampleScene.x() * dpr), darkGrab.width() - 1);
+                            int const sy = qBound(0, qRound(sampleScene.y() * dpr), darkGrab.height() - 1);
+                            QColor const sampled = darkGrab.pixelColor(sx, sy);
+                            darkPixelOk = sampled.red() >= 15 && sampled.red() < 65
+                                && sampled.green() >= 15 && sampled.green() < 65
+                                && sampled.blue() >= 15 && sampled.blue() < 70;
+                        }
+                        check(darkPixelOk,
+                            "RAV-40 tooltips (dark pixel check): grabWindow proves 0 Basic #ffffdc yellow pixels and dark obsidian tooltip surface");
+
+                        // Switch live to light theme -> crisp alabaster pill, STILL 0 Basic #ffffdc yellow pixels
+                        ravelCfg->setThemeMode(QStringLiteral("light"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        QThread::msleep(20);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                        QColor const lightBgColor = tipSurface ? tipSurface->property("color").value<QColor>() : QColor();
+                        QImage const lightGrab = tipWin->grabWindow();
+                        bool lightPixelOk = lightBgColor.isValid()
+                            && lightBgColor.red() > 235 && lightBgColor.green() > 235 && lightBgColor.blue() > 235
+                            && qAbs(lightBgColor.red() - lightBgColor.blue()) < 15
+                            && !lightGrab.isNull() && !hasBasicYellowPixels(lightGrab)
+                            && tipSurface && tipSurface->width() >= 100.0 && tipSurface->height() >= 24.0;
+                        if (lightPixelOk) {
+                            qreal const dpr = tipWin->devicePixelRatio();
+                            QPointF const sampleScene = tipSurface->mapToScene(QPointF(5.0, tipSurface->height() * 0.5));
+                            int const sx = qBound(0, qRound(sampleScene.x() * dpr), lightGrab.width() - 1);
+                            int const sy = qBound(0, qRound(sampleScene.y() * dpr), lightGrab.height() - 1);
+                            QColor const sampled = lightGrab.pixelColor(sx, sy);
+                            lightPixelOk = sampled.red() > 225 && sampled.green() > 225 && sampled.blue() > 225
+                                && qAbs(sampled.red() - sampled.blue()) < 15;
+                            if (!lightPixelOk) {
+                                std::cerr << "  [diag lightPixelOk] lightBg=" << lightBgColor.name(QColor::HexArgb).toStdString()
+                                          << " surf=(" << tipSurface->width() << "x" << tipSurface->height() << ")"
+                                          << " scene=(" << sampleScene.x() << "," << sampleScene.y() << ")"
+                                          << " sampled=" << sampled.name(QColor::HexArgb).toStdString() << "\n";
+                            }
+                        }
+                        check(lightPixelOk,
+                            "RAV-40 tooltips (light pixel check): grabWindow proves crisp alabaster pill and 0 Basic #ffffdc yellow pixels");
+
+                        // Security: untrusted HTML payload MUST render strictly as Text.PlainText (never rich text, never mis-split)
+                        QVariant shownVar;
+                        QString const htmlPayload = QStringLiteral("<b>Evil</b> <img src='x'>  <i>not-a-key</i>");
+                        QMetaObject::invokeMethod(tipWin, "showAttachedOnCopyBtn",
+                            Q_RETURN_ARG(QVariant, shownVar),
+                            Q_ARG(QVariant, htmlPayload));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        bool const plainTextOk = shownVar.toBool()
+                            && sharedTip->property("visible").toBool()
+                            && tipLabel
+                            && tipLabel->property("textFormat").toInt() == static_cast<int>(Qt::PlainText)
+                            && tipLabel->property("text").toString() == htmlPayload
+                            && tipShortcut && !tipShortcut->isVisible();
+                        check(plainTextOk,
+                            "RAV-40 tooltips security: adversarial HTML payload stays literal Text.PlainText without mis-splitting");
+
+                        // Reduced motion: enter & exit transitions are null (instant settle); full motion restores transitions
+                        bool const reducedNullOk = sharedTip->property("enter").value<QObject*>() == nullptr
+                            && sharedTip->property("exit").value<QObject*>() == nullptr;
+                        ravelCfg->setMotionMode(QStringLiteral("full"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        bool const fullAnimOk = sharedTip->property("enter").value<QObject*>() != nullptr
+                            && sharedTip->property("exit").value<QObject*>() != nullptr;
+                        ravelCfg->setMotionMode(QStringLiteral("reduced"));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        check(reducedNullOk && fullAnimOk,
+                            "RAV-40 tooltips motion: respects Motion.reducedMotion (null transitions) and full motion fade transitions");
+
+                        QMetaObject::invokeMethod(tipWin, "hideAttached");
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        // Explicit RavelToolTip component shares identical frosted pill styling & PlainText guarantee
+                        auto* explicitTip = tipWinObj->findChild<QObject*>(QStringLiteral("explicitRavelToolTip"));
+                        QMetaObject::invokeMethod(tipWin, "openExplicit");
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                        auto* expBg = explicitTip ? qobject_cast<QQuickItem*>(explicitTip->property("background").value<QObject*>()) : nullptr;
+                        auto* expContent = explicitTip ? qobject_cast<QQuickItem*>(explicitTip->property("contentItem").value<QObject*>()) : nullptr;
+                        auto* expLabel = expContent ? findVis40(expContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                        auto* expShortcut = expContent ? findVis40(expContent, QStringLiteral("ravelToolTipShortcut")) : nullptr;
+                        check(explicitTip && explicitTip->property("visible").toBool()
+                                && expBg && expBg->objectName() == QStringLiteral("ravelToolTipBackground")
+                                && expLabel && expLabel->property("text").toString() == QStringLiteral("Site Controls")
+                                && expLabel->property("textFormat").toInt() == static_cast<int>(Qt::PlainText)
+                                && expShortcut && !expShortcut->isVisible(),
+                            "RAV-40 tooltips: explicit RavelToolTip component renders frosted pill with PlainText and hides shortcut badge when absent");
+                        QMetaObject::invokeMethod(tipWin, "closeExplicit");
+
+                        tipWin->close();
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    }
+
+                    ravelCfg->setThemeMode(prevTheme40);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                }
+
                 ravelCfg->setMotionMode(prevMotion40);
                 check(warnings.size() == warningsBeforeRav40,
-                    "RAV-40: PopoutGeometry, UrlPill, SiteControlPopover, and FadeText tests emit 0 QML warnings");
+                    "RAV-40: PopoutGeometry, UrlPill, SiteControlPopover, FadeText, and styled tooltip tests emit 0 QML warnings");
             }
 
             // RAV-35: Daily-Driver Browser Essentials QML presentation & overlayCovered checks

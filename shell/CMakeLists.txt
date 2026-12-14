@@ -221,6 +221,12 @@ set_source_files_properties(qml/Motion.qml
         QT_RESOURCE_ALIAS Motion.qml
 )
 
+set_source_files_properties(qml/RavelToolTipStyle.qml
+    PROPERTIES
+        QT_QML_SINGLETON_TYPE TRUE
+        QT_RESOURCE_ALIAS RavelToolTipStyle.qml
+)
+
 set_source_files_properties(qml/Main.qml
     PROPERTIES
         QT_RESOURCE_ALIAS Main.qml
@@ -275,6 +281,8 @@ foreach(_comp
     PopoverCard.qml
     PopoutGeometry.js
     PopoutTile.qml
+    RavelToolTip.qml
+    RavelToolTipHost.qml
     ReaderOverlay.qml
     ReaderPalette.js
     ReaderToolbar.qml
@@ -502,6 +510,7 @@ qt_add_qml_module(ravel-shell
     QML_FILES
         qml/Theme.qml
         qml/Motion.qml
+        qml/RavelToolTipStyle.qml
         qml/CoreShortcuts.qml
         qml/Main.qml
         qml/components/AnimatedCloseIcon.qml
@@ -546,6 +555,8 @@ qt_add_qml_module(ravel-shell
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
         qml/components/PopoutTile.qml
+        qml/components/RavelToolTip.qml
+        qml/components/RavelToolTipHost.qml
         qml/components/ReaderOverlay.qml
         qml/components/ReaderToolbar.qml
         qml/components/SectionDivider.qml
