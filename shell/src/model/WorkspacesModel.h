@@ -22,6 +22,8 @@ struct WorkspaceRow {
     QString profileKey;
     bool agentBusy { false };
     bool needsAttention { false };
+    bool isSandboxed { false };
+    bool isAutomation { false };
 
     bool operator==(WorkspaceRow const& other) const = default;
 };
@@ -45,6 +47,8 @@ public:
         ProfileKeyRole,
         AgentBusyRole,
         AttentionRole,
+        IsSandboxedRole,
+        IsAutomationRole,
     };
     Q_ENUM(Roles)
 
