@@ -1,0 +1,789 @@
+import QtQuick
+import QtQuick.Controls
+import Ravel.Shell
+
+// Folder Tile Grid cell: Essentials-style tile inside a sidebar folder (RAV-43 §3.3, §4.2–§4.4, §5).
+Item {
+    id: tile
+
+    property int slotIndex: 0
+    property string kind: "tab" // "tab" | "split"
+    property string rowKey: ""
+    property int tabId: -1
+    property string groupId: ""
+    property string folderName: ""
+    property string title: ""
+    property string url: ""
+    property string faviconSource: ""
+    property bool isActive: false
+    property bool isLoaded: true
+    property bool isLoading: false
+    property string lifecycleState: "awake"
+    property bool agentActive: false
+    property bool agentPaused: false
+    property bool agentTakenOver: false
+    property bool isAudible: false
+    property bool isMuted: false
+    property bool isInPip: false
+    property bool isPinned: false
+    property bool isPeek: false
+    property bool recentlySpawned: false
+    property bool isStack: false
+    property string stackId: ""
+    property string stackName: ""
+    property int stackCount: 0
+    property var stackFavicons: []
+    property string splitGroupId: ""
+    property var splitPanes: []
+    property real archiveSoonFraction: 0.0
+    property int archiveMinutesRemaining: -1
+    property color groupColor: "transparent"
+
+    // Hover card & grid coordination properties (RAV-40 duck type + RAV-43)
+    property string tileLineKey: ""
+    property bool stackOpen: false
+    property bool dropTargetActive: false
+    property bool splitDropTargetActive: false
+    property bool splitDropInsertLeft: false
+    property string reorderEdge: "" // "" | "left" | "right"
+    property bool isBeingDragged: false
+    property bool suppressHoverHighlight: false
+    property bool forceHoverForTesting: false
+    property bool animateEntrance: false
+    property int entranceDelayMs: 0
+
+    signal activateRequested(int tabId)
+    signal activateStackRequested(string stackId)
+    signal openStackRequested(string stackId, string stackName, Item anchorTile)
+    signal closeStackRequested()
+    signal closeTabRequested(int tabId)
+    signal unloadTabRequested(int tabId)
+    signal closeAllStackRequested(string stackId)
+    signal toggleMuteRequested(int tabId)
+    signal contextMenuRequested(real localX, real localY, Item anchorTile)
+    signal splitContextMenuRequested(string splitGroupId, int paneTabId, int paneIndex, real localX, real localY, Item anchorTile)
+    signal dragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
+    signal splitDragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
+    signal dragMoved(real globalX, real globalY)
+    signal dragEnded(real globalX, real globalY)
+    signal hoverStateChanged(bool hovered)
+    signal pressedForHoverCard()
+
+    readonly property bool isHovered: forceHoverForTesting
+        || tileHover.hovered
+        || closeMouse.containsMouse
+        || audioMouse.containsMouse
+        || badgeMouse.containsMouse
+    // Alias for TabHoverPopover's cardHover.onHoveredChanged check (RAV-40 parity)
+    readonly property bool rowHovered: isHovered
+    readonly property bool isFrozen: isLoaded && lifecycleState === "frozen"
+    readonly property bool archiveSoon: archiveSoonFraction > 0.01 && !isPinned && !isActive
+    readonly property bool isSplit: kind === "split" && splitPanes && splitPanes.length >= 2
+    readonly property bool showStackSideBySide: isStack && !isLoaded
+    readonly property bool showStackBadge: isStack && isLoaded
+    readonly property bool showSplitSideBySide: isSplit && width >= 52
+    readonly property bool showSplitMicroBadge: isSplit && width < 52
+    readonly property bool hasGroupColor: groupColor !== undefined
+        && groupColor.a > 0.01
+        && !Qt.colorEqual(groupColor, "#000000")
+    readonly property color tileBaseColor: hasGroupColor ? groupColor : Theme.workspaceAccent
+    readonly property color surfaceFill: Theme.withA(tileBaseColor, Theme.dark ? 0.22 : 0.16)
+    readonly property color surfaceRing: Theme.withA(tileBaseColor, 0.92)
+    readonly property bool isInternalTab: url.toLowerCase().indexOf("ravel://") === 0
+    readonly property bool unloadActionActive: !isStack && !isSplit && isLoaded && !isInternalTab
+        && RavelConfig.closeButtonBehavior === "unload-then-close"
+    readonly property bool showCloseButton: isHovered
+        && !isPeek
+        && !isSplit
+        && !suppressHoverHighlight
+        && !isBeingDragged
+        && width >= Theme.folderTileMinW
+    readonly property bool showAudioAny: isAudible || isMuted
+    readonly property bool showAudioButton: showAudioAny
+        && isHovered
+        && !isPeek
+        && !suppressHoverHighlight
+        && !isBeingDragged
+    readonly property bool showAudioDot: showAudioAny && !showAudioButton
+
+    readonly property var splitFaviconList: {
+        if (!isSplit)
+            return []
+        var list = []
+        for (var i = 0; i < splitPanes.length; ++i)
+            list.push(String(splitPanes[i].faviconSource || ""))
+        return list
+    }
+    readonly property var splitActiveList: {
+        if (!isSplit)
+            return []
+        var list = []
+        for (var i = 0; i < splitPanes.length; ++i)
+            list.push(Boolean(splitPanes[i].isActive))
+        return list
+    }
+
+    function paneIndexAtX(mx) {
+        if (!isSplit || splitPanes.length <= 0)
+            return 0
+        return Math.max(0, Math.min(splitPanes.length - 1, Math.floor((mx / Math.max(1, width)) * splitPanes.length)))
+    }
+
+    function triggerLandingGlow() {
+        if (Motion.scale <= 0.0)
+            return
+        landingGlowAnim.restart()
+        landingPopAnim.restart()
+    }
+
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: title.length > 0 ? title : RavelConfig.displayHostForUrl(url)
+    Accessible.description: folderName.length > 0 ? qsTr("In folder %1").arg(folderName) : ""
+
+    opacity: isBeingDragged ? 0.35 : 1.0
+    scale: tileMouse.pressed ? Motion.pressScaleControl : 1.0
+
+    Behavior on scale {
+        enabled: Motion.scale > 0.0
+        ScaleAnimator {
+            duration: tileMouse.pressed ? Motion.pressDown : Motion.pressUp
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeOutCurve
+        }
+    }
+
+    onIsHoveredChanged: tile.hoverStateChanged(isHovered)
+    onRecentlySpawnedChanged: {
+        if (recentlySpawned)
+            triggerLandingGlow()
+    }
+
+    Component.onCompleted: {
+        if (animateEntrance && Motion.scale > 0.0) {
+            entranceHost.opacity = 0.0
+            entranceHost.scale = 0.92
+            entranceAnim.restart()
+        }
+        if (recentlySpawned)
+            triggerLandingGlow()
+    }
+
+    Component.onDestruction: {
+        if (isHovered)
+            tile.hoverStateChanged(false)
+    }
+
+    Keys.onPressed: function(event) {
+        if (tile.isStack && (event.key === Qt.Key_Space || event.key === Qt.Key_Down)) {
+            tile.openStackRequested(tile.stackId, tile.stackName, tile)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            if (tile.isStack) {
+                if (tile.stackOpen)
+                    tile.closeStackRequested()
+                else if (tile.isActive)
+                    tile.openStackRequested(tile.stackId, tile.stackName, tile)
+                else
+                    tile.activateStackRequested(tile.stackId)
+            } else {
+                tile.activateRequested(tile.tabId)
+            }
+            event.accepted = true
+        }
+    }
+
+    // Staggered entrance animation (render-thread animators on entranceHost, §5.1 & §5.3)
+    SequentialAnimation {
+        id: entranceAnim
+        PauseAnimation { duration: tile.entranceDelayMs }
+        ParallelAnimation {
+            OpacityAnimator {
+                target: entranceHost
+                from: 0.0
+                to: 1.0
+                duration: Motion.quick
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+            ScaleAnimator {
+                target: entranceHost
+                from: 0.92
+                to: 1.0
+                duration: Motion.quick
+                easing.type: Easing.BezierSpline
+                easing.bezierCurve: Motion.emilEaseOut
+            }
+        }
+    }
+
+    // Smart middle-click spawn landing pop (§3.3)
+    SequentialAnimation {
+        id: landingPopAnim
+        ScaleAnimator {
+            target: entranceHost
+            from: 1.0
+            to: 1.03
+            duration: Math.max(1, Math.round(Motion.quick * 0.5))
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.popCurve
+        }
+        ScaleAnimator {
+            target: entranceHost
+            from: 1.03
+            to: 1.0
+            duration: Math.max(1, Math.round(Motion.quick * 0.5))
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeOutCurve
+        }
+    }
+
+    // Vertical accent insertion bar in left/right gap during grid drag reorder (§3.3 & §4.5)
+    Rectangle {
+        id: reorderIndicator
+        objectName: "folderTileReorderIndicator"
+        visible: tile.reorderEdge === "left" || tile.reorderEdge === "right"
+        x: tile.reorderEdge === "right" ? (parent.width + 2) : -4
+        y: 3
+        width: 2
+        height: Math.max(8, parent.height - 6)
+        radius: 1
+        color: Theme.workspaceAccent
+        z: 10
+    }
+
+    Item {
+        id: entranceHost
+        anchors.fill: parent
+
+        // Outer 2px accent drop ring sitting in the gap (pinned-stack dwell, §3.3)
+        Rectangle {
+            id: dropRing
+            objectName: "folderTileDropRing"
+            x: -2
+            y: -2
+            width: parent.width + 4
+            height: parent.height + 4
+            radius: Theme.folderTileRadius + 2
+            color: Theme.withA(Theme.workspaceAccent, 0.14)
+            border.width: 2
+            border.color: Theme.workspaceAccent
+            opacity: tile.dropTargetActive ? 1.0 : 0.0
+            visible: opacity > 0.001
+
+            Behavior on opacity {
+                enabled: Motion.scale > 0.0
+                OpacityAnimator {
+                    duration: Motion.quick
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+        }
+
+        // Split-drop left/right half highlight (§3.3 & §4.5)
+        Item {
+            id: splitDropHalf
+            objectName: "folderTileSplitDropHalf"
+            visible: tile.splitDropTargetActive
+            x: tile.splitDropInsertLeft ? 0 : Math.floor(parent.width * 0.5)
+            y: 0
+            width: Math.ceil(parent.width * 0.5)
+            height: parent.height
+            z: 2
+
+            Rectangle {
+                anchors.fill: parent
+                radius: Theme.folderTileRadius
+                color: Theme.withA(Theme.workspaceAccent, 0.16)
+            }
+
+            Rectangle {
+                width: 1.5
+                height: Math.max(8, parent.height - 4)
+                y: 2
+                x: tile.splitDropInsertLeft ? 0 : (parent.width - width)
+                radius: 1
+                color: Theme.workspaceAccent
+            }
+        }
+
+        // Translucent frosted jewel-ring SDF surface (folder colour uniform glow palette, §3.3)
+        TileSurface {
+            id: tileSurface
+            objectName: "tileSurface"
+            anchors.fill: parent
+            radius: Theme.folderTileRadius
+            ringWidth: 2.0
+            active: tile.isActive
+            glowEnabled: RavelConfig.essentialGlow !== "none"
+            hovered: tile.isHovered && !tile.suppressHoverHighlight
+            pressed: tileMouse.pressed
+            stackOpen: tile.stackOpen
+            opacity: tile.isPeek ? 0.92 : 1.0
+            fillA: tile.surfaceFill
+            fillB: tile.surfaceFill
+            ringA: tile.surfaceRing
+            ringB: tile.surfaceRing
+            ringTL: tile.surfaceRing
+            ringTR: tile.surfaceRing
+            ringBR: tile.surfaceRing
+            ringBL: tile.surfaceRing
+        }
+
+        // Smart-spawn landing accent fade (§3.3)
+        Rectangle {
+            id: landingGlow
+            anchors.fill: parent
+            radius: Theme.folderTileRadius
+            color: Theme.withA(Theme.workspaceAccent, 0.22)
+            opacity: 0.0
+            visible: opacity > 0.001
+
+            SequentialAnimation {
+                id: landingGlowAnim
+                PropertyAction { target: landingGlow; property: "opacity"; value: 1.0 }
+                OpacityAnimator {
+                    target: landingGlow
+                    from: 1.0
+                    to: 0.0
+                    duration: Motion.ms(600)
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+        }
+
+        // Keyboard-only focus ring (§3.3)
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: Theme.folderTileRadius - 1
+            color: "transparent"
+            border.width: 2
+            border.color: Theme.focusRing
+            visible: tile.activeFocus
+                && (tile.focusReason === Qt.TabFocusReason || tile.focusReason === Qt.BacktabFocusReason)
+        }
+
+        HoverHandler {
+            id: tileHover
+        }
+
+        MouseArea {
+            id: tileMouse
+            objectName: "folderTileMouse_" + tile.tabId
+            anchors.fill: parent
+            acceptedButtons: Qt.LeftButton | Qt.MiddleButton | Qt.RightButton
+            preventStealing: true
+            cursorShape: Qt.PointingHandCursor
+            property real pressX: 0
+            property real pressY: 0
+            property bool dragging: false
+
+            onPressed: function(mouse) {
+                tile.pressedForHoverCard()
+                if (mouse.button !== Qt.LeftButton)
+                    return
+                pressX = mouse.x
+                pressY = mouse.y
+                dragging = false
+            }
+
+            onPositionChanged: function(mouse) {
+                if (!(mouse.buttons & Qt.LeftButton))
+                    return
+                var dist = Math.hypot(mouse.x - pressX, mouse.y - pressY)
+                if (!dragging && dist >= Qt.styleHints.startDragDistance) {
+                    dragging = true
+                    var gStart = tile.mapToGlobal(mouse.x, mouse.y)
+                    if (tile.isSplit) {
+                        tile.splitDragStarted(
+                            tile.splitGroupId,
+                            tile.tabId,
+                            tile.isPinned,
+                            tile.title,
+                            tile.faviconSource,
+                            gStart.x,
+                            gStart.y)
+                    } else {
+                        tile.dragStarted(
+                            tile.tabId,
+                            tile.isPinned,
+                            tile.isStack,
+                            tile.stackId,
+                            tile.isStack ? tile.stackName : tile.title,
+                            tile.faviconSource,
+                            gStart.x,
+                            gStart.y)
+                    }
+                } else if (dragging) {
+                    var gMove = tile.mapToGlobal(mouse.x, mouse.y)
+                    tile.dragMoved(gMove.x, gMove.y)
+                }
+            }
+
+            onReleased: function(mouse) {
+                if (dragging) {
+                    dragging = false
+                    var gEnd = tile.mapToGlobal(mouse.x, mouse.y)
+                    tile.dragEnded(gEnd.x, gEnd.y)
+                    return
+                }
+                if (mouse.button === Qt.MiddleButton) {
+                    if (tile.isStack) {
+                        tile.closeAllStackRequested(tile.stackId)
+                    } else if (tile.isSplit) {
+                        var mIdx = tile.paneIndexAtX(mouse.x)
+                        tile.closeTabRequested(Number(tile.splitPanes[mIdx].tabId))
+                    } else {
+                        tile.closeTabRequested(tile.tabId)
+                    }
+                    return
+                }
+                if (mouse.button === Qt.RightButton) {
+                    if (tile.isSplit) {
+                        var rIdx = tile.paneIndexAtX(mouse.x)
+                        tile.splitContextMenuRequested(
+                            tile.splitGroupId,
+                            Number(tile.splitPanes[rIdx].tabId),
+                            rIdx,
+                            mouse.x,
+                            mouse.y,
+                            tile)
+                    } else {
+                        tile.contextMenuRequested(mouse.x, mouse.y, tile)
+                    }
+                    return
+                }
+                if (mouse.button !== Qt.LeftButton)
+                    return
+
+                if (tile.isSplit) {
+                    var lIdx = tile.paneIndexAtX(mouse.x)
+                    tile.activateRequested(Number(tile.splitPanes[lIdx].tabId))
+                } else if (tile.isStack) {
+                    if (tile.stackOpen)
+                        tile.closeStackRequested()
+                    else if (tile.isActive)
+                        tile.openStackRequested(tile.stackId, tile.stackName, tile)
+                    else
+                        tile.activateStackRequested(tile.stackId)
+                } else {
+                    tile.activateRequested(tile.tabId)
+                }
+            }
+
+            onCanceled: {
+                if (dragging) {
+                    dragging = false
+                    tile.dragEnded(-1, -1)
+                }
+            }
+        }
+
+        // Centered single 16x16 favicon block (plain tab, loaded stack, or narrow split, §3.3)
+        Item {
+            id: faviconBlock
+            objectName: "folderTileFaviconBlock"
+            visible: !tile.showStackSideBySide && !tile.showSplitSideBySide
+            width: Theme.favicon
+            height: Theme.favicon
+            anchors.centerIn: parent
+            opacity: !tile.isLoaded ? 0.55 : (tile.isFrozen ? 0.78 : (tile.archiveSoon ? 0.60 : 1.0))
+
+            Behavior on opacity {
+                enabled: Motion.scale > 0.0
+                OpacityAnimator {
+                    duration: Motion.quick
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            TileFavicon {
+                id: tileFavicon
+                anchors.fill: parent
+                faviconSource: tile.faviconSource
+                title: tile.title
+                url: tile.url
+                isActive: tile.isActive
+                isLoading: tile.isLoading
+                monogramFromHost: true
+            }
+
+            // Frozen dot (5px bottom-right, §3.3)
+            Rectangle {
+                id: frozenDot
+                objectName: "folderTileFrozenDot"
+                visible: tile.isFrozen
+                width: 5
+                height: 5
+                radius: 2.5
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.rightMargin: -1
+                anchors.bottomMargin: -1
+                color: Theme.tabFrozenDot
+                opacity: 0.65
+            }
+
+            // Assistant dot (6px top-right, only when automationEnabled && agentActive, §3.3)
+            Rectangle {
+                id: agentDot
+                objectName: "folderTileAgentDot_" + tile.tabId
+                visible: RavelConfig.automationEnabled && tile.agentActive
+                width: 6
+                height: 6
+                radius: 3
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.rightMargin: -2
+                anchors.topMargin: -2
+                color: Theme.agentTint(Theme.workspaceAccent)
+                opacity: tile.agentPaused ? 0.50 : 0.95
+            }
+        }
+
+        // Unloaded Stack side-by-side favicons (§3.3)
+        TileStackFavicons {
+            id: unloadedStackRow
+            visible: tile.showStackSideBySide
+            anchors.fill: parent
+            favicons: tile.stackFavicons
+            memberCount: Math.max(2, tile.stackCount)
+            divider: false
+            pitchMin2: 22
+            pitchMax2: 30
+            pitchMin3: 18
+            pitchMax3: 24
+            opacity: 0.55
+        }
+
+        // Split tile side-by-side pane favicons with 1x12 hairline divider (§3.3)
+        TileStackFavicons {
+            id: splitFaviconRow
+            visible: tile.showSplitSideBySide
+            anchors.fill: parent
+            favicons: tile.splitFaviconList
+            activeStates: tile.splitActiveList
+            memberCount: Math.max(2, tile.splitPanes ? tile.splitPanes.length : 2)
+            divider: true
+            pitchMin2: 22
+            pitchMax2: 30
+            pitchMin3: 18
+            pitchMax3: 24
+            opacity: !tile.isLoaded ? 0.55 : 1.0
+        }
+
+        // Loaded Stack corner badge (20x20 hit zone, MicroFolderGlyph anchored right 6 / bottom 5, §3.3)
+        Item {
+            id: stackBadgeZone
+            objectName: "folderTileStackBadge"
+            visible: tile.showStackBadge
+            width: 20
+            height: 20
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            z: 5
+
+            MicroFolderGlyph {
+                anchors.right: parent.right
+                anchors.rightMargin: 6
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 5
+                color: badgeMouse.containsMouse ? Theme.iconPrimary : Theme.iconSecondary
+            }
+
+            MouseArea {
+                id: badgeMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: tile.openStackRequested(tile.stackId, tile.stackName, tile)
+            }
+        }
+
+        // Narrow Split tile micro badge (10x8 MicroSplitGlyph bottom-right, §3.3)
+        MicroSplitGlyph {
+            id: splitMicroBadge
+            objectName: "folderTileSplitBadge"
+            visible: tile.showSplitMicroBadge
+            anchors.right: parent.right
+            anchors.rightMargin: 5
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: 4
+            color: Theme.iconSecondary
+            z: 5
+        }
+
+        // Audio indicator at rest: 6px filled accent dot (playing) or hollow 1.25px muted ring (muted) (§3.3)
+        Rectangle {
+            id: audioDot
+            objectName: "folderTileAudioDot"
+            x: Theme.folderTileCornerInset + 2
+            y: Theme.folderTileCornerInset + 2
+            width: 6
+            height: 6
+            radius: 3
+            color: tile.isMuted ? "transparent" : Theme.withA(Theme.workspaceAccent, 0.95)
+            border.width: tile.isMuted ? 1.25 : 0
+            border.color: tile.isMuted ? Theme.iconMuted : "transparent"
+            opacity: tile.showAudioDot ? 1.0 : 0.0
+            visible: opacity > 0.001
+            z: 6
+
+            Behavior on opacity {
+                enabled: Motion.scale > 0.0
+                OpacityAnimator {
+                    duration: tile.showAudioDot ? Motion.iconFadeIn : Motion.iconFadeOut
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+        }
+
+        // Audio indicator on hover: 16x16 mute toggle button with 12px sound / sound-muted icon (§3.3)
+        Rectangle {
+            id: audioBtn
+            objectName: "folderTileAudioButton"
+            x: Theme.folderTileCornerInset
+            y: Theme.folderTileCornerInset
+            width: 16
+            height: 16
+            radius: 8
+            color: audioMouse.containsMouse
+                ? Theme.inkA(0.14)
+                : Theme.inkA(Theme.dark ? 0.10 : 0.08)
+            opacity: tile.showAudioButton ? 1.0 : 0.0
+            visible: opacity > 0.001
+            z: 6
+
+            Behavior on opacity {
+                enabled: Motion.scale > 0.0
+                OpacityAnimator {
+                    duration: tile.showAudioButton ? Motion.iconFadeIn : Motion.iconFadeOut
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.easeOutCurve
+                }
+            }
+
+            WonderIcon {
+                anchors.centerIn: parent
+                name: tile.isMuted ? "sound-muted" : "sound"
+                opticalSize: 12
+                color: audioMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.76)
+            }
+
+            MouseArea {
+                id: audioMouse
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: tile.toggleMuteRequested(tile.tabId)
+            }
+        }
+
+        // Hover close/unload micro button (18x18 circle at top-right, §3.3)
+        Rectangle {
+            id: closeBtn
+            objectName: "folderTileCloseButton"
+            x: tile.width - Theme.folderTileCloseSize - Theme.folderTileCornerInset
+            y: Theme.folderTileCornerInset
+            width: Theme.folderTileCloseSize
+            height: Theme.folderTileCloseSize
+            radius: width / 2
+            color: closeMouse.containsMouse
+                ? Theme.inkA(0.14)
+                : Theme.inkA(Theme.dark ? 0.10 : 0.08)
+            opacity: tile.showCloseButton ? 1.0 : 0.0
+            visible: opacity > 0.001
+            scale: closeMouse.pressed ? Motion.pressScaleIcon : 1.0
+            z: 6
+
+            Behavior on opacity {
+                enabled: Motion.scale > 0.0
+                OpacityAnimator {
+                    duration: tile.showCloseButton ? Motion.hoverInMs : Motion.hoverOutMs
+                    easing.type: Easing.OutCubic
+                }
+            }
+
+            Behavior on scale {
+                enabled: Motion.scale > 0.0
+                ScaleAnimator {
+                    duration: closeMouse.pressed ? Motion.pressDown : Motion.pressUp
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
+            }
+
+            ToolTip.visible: closeMouse.containsMouse
+            ToolTip.delay: 450
+            ToolTip.text: tile.unloadActionActive
+                ? qsTr("Unload tab")
+                : (tile.isStack ? qsTr("Close stack") : qsTr("Close tab"))
+
+            AnimatedCloseIcon {
+                anchors.centerIn: parent
+                opticalSize: 12
+                mode: tile.unloadActionActive ? "minus" : "close"
+                color: closeMouse.containsMouse ? Theme.inkA(0.95) : Theme.inkA(0.72)
+                hovered: closeMouse.containsMouse
+                pressed: closeMouse.pressed
+            }
+
+            MouseArea {
+                id: closeMouse
+                objectName: "folderTileCloseMouse_" + tile.tabId
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: function(mouse) {
+                    if (tile.isStack) {
+                        tile.closeAllStackRequested(tile.stackId)
+                    } else if (tile.unloadActionActive && !(mouse.modifiers & Qt.ShiftModifier)) {
+                        tile.unloadTabRequested(tile.tabId)
+                    } else {
+                        tile.closeTabRequested(tile.tabId)
+                    }
+                }
+            }
+        }
+
+        // Loading hairline (12x2 rounded bar centered at y = tileH - 4, §3.3 & §5.4)
+        Rectangle {
+            id: loadingHairline
+            objectName: "folderTileLoadingHairline"
+            visible: tile.isLoading
+            width: 12
+            height: 2
+            radius: 1
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: tile.height - 4
+            color: Theme.withA(Theme.workspaceAccent, 0.7)
+            opacity: 0.7
+
+            SequentialAnimation {
+                id: loadingPulse
+                loops: Animation.Infinite
+                running: tile.isLoading && !Motion.reducedMotion
+                onStopped: loadingHairline.opacity = 0.7
+                OpacityAnimator {
+                    target: loadingHairline
+                    from: 0.35
+                    to: 0.90
+                    duration: Math.round(Motion.iconLoopPeriod * 0.5)
+                    easing.type: Easing.InOutSine
+                }
+                OpacityAnimator {
+                    target: loadingHairline
+                    from: 0.90
+                    to: 0.35
+                    duration: Math.round(Motion.iconLoopPeriod * 0.5)
+                    easing.type: Easing.InOutSine
+                }
+            }
+        }
+    }
+}

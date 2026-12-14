@@ -137,6 +137,14 @@ QtObject {
     readonly property int urlPadX: 12
     readonly property int tileH: pick(34, 40, 46)
     readonly property int tileGap: pick(5, 6, 8)
+    // ---- RAV-43 folder Tile Grid ----
+    readonly property int folderTileH: pick(32, 36, 40)       // rowH + 2: one tile line ≈ one list row
+    readonly property int folderPeekTileH: folderTileH - 4    // collapsed-folder peek strip (TabRow peek is rowH - 3)
+    readonly property int folderTileRadius: pick(8, 9, 10)
+    readonly property int folderTileMinW: 46                  // below this: 2 columns
+    readonly property int folderGridPadY: 2                   // above the first and below the last tile line
+    readonly property int folderTileCloseSize: 18             // hover close/unload micro button
+    readonly property int folderTileCornerInset: 3
     readonly property int rowH: pick(30, 34, 38)
     readonly property int rowGap: pick(2, 3, 4)
     readonly property int dividerBlockH: pick(13, 17, 21)

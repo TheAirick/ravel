@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Shapes
 import Ravel.Shell
 
@@ -12,6 +13,7 @@ Item {
     property int depth: 0
     property bool isPinned: false
     property bool isExpanded: true
+    property string viewMode: "list"
     property color groupColor: "transparent"
     property int childCount: 0
     property bool activeInGroup: false
@@ -22,6 +24,7 @@ Item {
     property bool forceHoverForTesting: false
 
     signal toggleRequested(string groupId)
+    signal viewModeToggleRequested(string groupId)
     signal renameCommitted(string groupId, string newName)
     signal renameCancelled(string groupId)
     signal contextMenuRequested(string groupId, real localX, real localY, Item anchorItem)
@@ -36,7 +39,7 @@ Item {
     readonly property int nameX: iconX + Theme.favicon + Theme.iconTextGap
     readonly property real pillX: depth > 0 ? Math.round(14 + (depth - 1) * Theme.indentStep) : 0
     readonly property real pillWidth: Math.max(0, width - pillX - (depth > 0 ? 6 : 0))
-    readonly property bool rowHovered: forceHoverForTesting || groupHover.hovered
+    readonly property bool rowHovered: forceHoverForTesting || groupHover.hovered || viewToggle.hovered
 
     height: Theme.rowH
     activeFocusOnTab: true
@@ -192,12 +195,12 @@ Item {
         color: groupRow.iconColor
     }
 
-    // Group title (13px / 600, FadeText, §2.6)
+    // Group title (13px / 600, FadeText, §2.6; reserves fixed 27px right lane for view toggle, RAV-43 §3.4)
     FadeText {
         id: nameLabel
         visible: !groupRow.renaming
         x: groupRow.nameX
-        width: Math.max(0, groupRow.width - x - 26)
+        width: Math.max(0, groupRow.width - x - 26 - 27)
         height: parent.height
         text: groupRow.title
         color: Theme.textPrimary
@@ -209,13 +212,14 @@ Item {
     Item {
         id: chevronBox
         visible: !groupRow.renaming
-        x: Math.round(Math.min(nameLabel.x + nameLabel.contentImplicitWidth + 8, groupRow.width - 18))
+        x: Math.round(Math.min(nameLabel.x + nameLabel.contentImplicitWidth + 8, groupRow.width - 18 - 27))
         width: 10
         height: 10
         anchors.verticalCenter: parent.verticalCenter
         rotation: groupRow.isExpanded ? 90 : 0
 
         Behavior on rotation {
+            enabled: Motion.scale > 0.0
             RotationAnimator {
                 duration: Motion.base
                 easing.type: Easing.BezierSpline
@@ -229,6 +233,57 @@ Item {
             opticalSize: 16
             color: Theme.iconSecondary
         }
+    }
+
+    // Hover-revealed List <-> Tile Grid layout toggle button (RAV-43 §4.1)
+    IconButton {
+        id: viewToggle
+        objectName: "groupViewToggle_" + groupRow.groupId
+        width: Theme.closeBtnSize
+        height: Theme.closeBtnSize
+        anchors.right: parent.right
+        anchors.rightMargin: (groupRow.depth > 0 ? 6 : 0) + Theme.closeBtnInset
+        anchors.verticalCenter: parent.verticalCenter
+        z: 2
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: tooltipText
+        iconName: groupRow.viewMode === "grid" ? "list" : "layout-grid"
+        iconOpticalSize: 16
+        tooltipText: groupRow.viewMode === "grid" ? qsTr("Switch to List View") : qsTr("Switch to Tile Grid")
+        ToolTip.visible: hovered && tooltipText.length > 0
+        ToolTip.delay: 450
+        ToolTip.text: tooltipText
+        visible: opacity > 0.001
+        opacity: (groupRow.rowHovered || activeFocus) && !groupRow.renaming && !groupRow.suppressHoverHighlight ? 1.0 : 0.0
+
+        Behavior on opacity {
+            enabled: Motion.scale > 0.0
+            OpacityAnimator {
+                duration: viewToggle.opacity < 0.5 ? Motion.hoverInMs : Motion.hoverOutMs
+                easing.type: Easing.OutCubic
+            }
+        }
+
+        ScaleAnimator {
+            id: viewTogglePopAnim
+            target: viewToggle
+            from: 0.85
+            to: 1.0
+            duration: Motion.iconPop
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.popCurve
+        }
+
+        Connections {
+            target: groupRow
+            function onViewModeChanged() {
+                if (Motion.scale > 0.0 && viewToggle.visible)
+                    viewTogglePopAnim.restart()
+            }
+        }
+
+        onClicked: groupRow.viewModeToggleRequested(groupRow.groupId)
     }
 
     // Inline group rename editor (F2 or context menu "Rename")

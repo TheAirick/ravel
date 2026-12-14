@@ -291,117 +291,26 @@ Item {
     }
 
     // Helper: centered single 16px favicon (plain Essential or S1 active stack, §2.5 & §3.2)
-    Item {
+    TileFavicon {
         id: singleFaviconHost
         visible: !tile.showSideBySideFavicons
-        width: Theme.favicon
-        height: Theme.favicon
         anchors.centerIn: parent
-
-        Image {
-            id: singleFavImg
-            anchors.fill: parent
-            source: tile.activeFavicon
-            asynchronous: true
-            cache: true
-            smooth: true
-            sourceSize: Qt.size(32, 32)
-            fillMode: Image.PreserveAspectFit
-            visible: status === Image.Ready
-        }
-
-        // Clean initial letter badge only when the tab has no favicon image yet
-        Rectangle {
-            anchors.fill: parent
-            radius: 4
-            color: tile.isActive ? Theme.inkA(0.14) : Theme.inkA(0.10)
-            visible: singleFavImg.status !== Image.Ready
-
-            Text {
-                anchors.centerIn: parent
-                text: tile.title.length > 0 ? tile.title.charAt(0).toUpperCase() : "R"
-                color: tile.isActive ? Theme.textActive : Theme.textSecondary
-                font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall
-                font.weight: Theme.fontWeightSemiBold
-                font.hintingPreference: Font.PreferNoHinting
-            }
-        }
+        faviconSource: tile.activeFavicon
+        title: tile.title
+        url: tile.url
+        isActive: tile.isActive
+        isLoading: false
+        monogramFromHost: false
     }
 
     // S2 / S3 side-by-side favicon row (§3.3)
-    // - 2 members: pitch clamp(tileW * 0.36, 24, 33)
-    // - 3 members: pitch clamp(tileW * 0.28, 20, 26)
-    // - 4+: 2 favicons + "+N" label (11px / 600, ink α0.60)
-    Item {
+    TileStackFavicons {
         id: stackFaviconRow
         visible: tile.showSideBySideFavicons
         anchors.fill: parent
-
-        readonly property int slotCount: tile.memberCount <= 2 ? 2 : 3
-        readonly property real pitch: tile.memberCount <= 2
-            ? Math.max(24, Math.min(33, tile.width * 0.36))
-            : Math.max(20, Math.min(26, tile.width * 0.28))
-        readonly property real span: (slotCount - 1) * pitch
-        readonly property real startCenterX: (tile.width - span) * 0.5
-
-        Repeater {
-            model: stackFaviconRow.slotCount
-
-            delegate: Item {
-                id: favSlot
-                required property int index
-                readonly property bool isOverflowChip: tile.memberCount >= 4 && index === 2
-                readonly property string favSrc: (!isOverflowChip && tile.favicons && index < tile.favicons.length)
-                    ? String(tile.favicons[index] || "")
-                    : ""
-
-                x: Math.round(stackFaviconRow.startCenterX + index * stackFaviconRow.pitch - width * 0.5)
-                y: Math.round((tile.height - height) * 0.5)
-                width: isOverflowChip ? 20 : Theme.favicon
-                height: Theme.favicon
-
-                Image {
-                    id: memberFavImg
-                    anchors.fill: parent
-                    visible: !favSlot.isOverflowChip && status === Image.Ready
-                    source: favSlot.favSrc
-                    asynchronous: true
-                    cache: true
-                    smooth: true
-                    sourceSize: Qt.size(32, 32)
-                    fillMode: Image.PreserveAspectFit
-                }
-
-                Rectangle {
-                    anchors.fill: parent
-                    radius: 4
-                    color: Theme.inkA(0.14)
-                    visible: !favSlot.isOverflowChip && memberFavImg.status !== Image.Ready
-
-                    Text {
-                        anchors.centerIn: parent
-                        text: String(favSlot.index + 1)
-                        color: Theme.textSecondary
-                        font.family: Theme.fontFamily
-                        font.pixelSize: 9
-                        font.weight: Theme.fontWeightSemiBold
-                        font.hintingPreference: Font.PreferNoHinting
-                    }
-                }
-
-                Text {
-                    visible: favSlot.isOverflowChip
-                    anchors.centerIn: parent
-                    text: "+" + (tile.memberCount - 2)
-                    color: Theme.inkA(0.60)
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSmall
-                    font.weight: Theme.fontWeightSemiBold
-                    font.hintingPreference: Font.PreferNoHinting
-                }
-            }
-        }
+        favicons: tile.favicons
+        memberCount: tile.memberCount
+        divider: false
     }
 
     // S1 Stack Badge: 11x9 folder-outline glyph anchored 6px right / 5px bottom, 20x20 hit zone (§3.2)

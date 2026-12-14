@@ -257,6 +257,7 @@ foreach(_comp
     EssentialsGrid.qml
     FadeText.qml
     FindBar.qml
+    FolderTile.qml
     FolderTileGrid.qml
     FrostedBackdrop.qml
     FullscreenToast.qml
@@ -265,6 +266,7 @@ foreach(_comp
     IconButton.qml
     LoadingLine.qml
     MicroFolderGlyph.qml
+    MicroSplitGlyph.qml
     MiniMediaPlayer.qml
     NewTabRow.qml
     OnboardingWizard.qml
@@ -307,6 +309,8 @@ foreach(_comp
     TabGroupSection.qml
     TabHoverPopover.qml
     TabRow.qml
+    TileFavicon.qml
+    TileStackFavicons.qml
     TileSurface.qml
     ToastBanner.qml
     TopUtilityRow.qml
@@ -502,6 +506,7 @@ qt_add_qml_module(ravel-shell
         qml/components/EssentialsGrid.qml
         qml/components/FadeText.qml
         qml/components/FindBar.qml
+        qml/components/FolderTile.qml
         qml/components/FolderTileGrid.qml
         qml/components/FrostedBackdrop.qml
         qml/components/FullscreenToast.qml
@@ -510,6 +515,7 @@ qt_add_qml_module(ravel-shell
         qml/components/IconButton.qml
         qml/components/LoadingLine.qml
         qml/components/MicroFolderGlyph.qml
+        qml/components/MicroSplitGlyph.qml
         qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
         qml/components/OnboardingWizard.qml
@@ -550,6 +556,8 @@ qt_add_qml_module(ravel-shell
         qml/components/TabGroupSection.qml
         qml/components/TabHoverPopover.qml
         qml/components/TabRow.qml
+        qml/components/TileFavicon.qml
+        qml/components/TileStackFavicons.qml
         qml/components/TileSurface.qml
         qml/components/ToastBanner.qml
         qml/components/TopUtilityRow.qml

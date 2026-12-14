@@ -21,6 +21,12 @@ Item {
     // Whole-folder drag container highlight & live child displacement (RAV-32)
     property string dragTargetFolderId: ""
     property int dragFolderInsertIndex: -1
+    // RAV-43 grid tile reorder indicator & List <-> Grid morph state
+    property string gridReorderRowKey: ""
+    property string gridReorderEdge: ""
+    property string openStackId: ""
+    property string morphGroupId: ""
+    property real morphFromHeight: 0
     // Shared hover tracking for whole-folder halo & zero-lag gliding hover pill (RAV-32)
     property string hoveredRowKey: ""
     property Item hoveredRowItem: null
@@ -39,6 +45,8 @@ Item {
         || todayMenu.hasOpenSubmenu
         || renamingGroupId.length > 0
     readonly property int estimatedContentHeight: listModel.count * (Theme.rowH + Theme.rowGap)
+        + listModel.tileLineCount * (Theme.folderTileH + Theme.tileGap)
+        + listModel.tileGridCount * (2 * Theme.folderGridPadY - Theme.rowH)
     readonly property bool listOverflows: height > 0
         && (estimatedContentHeight + Theme.rowH + Theme.rowGap) > height
     readonly property int rowCount: listModel.count
@@ -50,10 +58,13 @@ Item {
     signal focusUrlBarRequested()
     signal focusWebViewRequested()
     signal openStackPopoverRequested(string stackId, string stackName, Item anchorItem)
+    signal closeStackPopoverRequested()
     signal openArchiveDrawerRequested()
     signal moveSettingsToPeekRequested(int tabId)
     signal rowDragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
+    signal tileDragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
     signal splitRowDragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
+    signal splitTileDragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
     signal rowDragMoved(real globalX, real globalY)
     signal rowDragEnded(real globalX, real globalY)
     signal rowHoverChanged(Item rowItem, bool isNowHovered)
@@ -69,7 +80,60 @@ Item {
 
     function rowItemForTab(tabId) {
         var idx = listModel.rowIndexForTab(tabId)
-        return idx >= 0 ? listView.itemAtIndex(idx) : null
+        if (idx < 0)
+            return null
+        var item = listView.itemAtIndex(idx)
+        if (item && typeof item.tileItemForTab === "function")
+            return item.tileItemForTab(tabId)
+        return item
+    }
+
+    function directChildSpanHeight(gid) {
+        var startIdx = listModel.rowIndexForGroup(gid)
+        if (startIdx < 0)
+            return 0
+        var startMi = listModel.index(startIdx, 0)
+        if (!Boolean(listModel.data(startMi, SidebarListModel.IsExpandedRole)))
+            return 0
+        var headerDepth = Number(listModel.data(startMi, SidebarListModel.DepthRole))
+        var total = 0
+        var childRows = 0
+        for (var i = startIdx + 1; i < listModel.count; ++i) {
+            var mi = listModel.index(i, 0)
+            var d = Number(listModel.data(mi, SidebarListModel.DepthRole))
+            if (d <= headerDepth)
+                break
+            var k = String(listModel.data(mi, SidebarListModel.KindRole) || "")
+            if (k === "group")
+                break
+            if (k === "tileGrid")
+                return 0
+            var item = listView.itemAtIndex(i)
+            total += (item && item.height > 1) ? item.height : Theme.rowH
+            ++childRows
+        }
+        if (childRows > 1)
+            total += (childRows - 1) * Theme.rowGap
+        return total
+    }
+
+    function toggleGroupViewMode(gid) {
+        if (!sidebarList.tabManager)
+            return
+        morphGroupId = gid
+        morphFromHeight = directChildSpanHeight(gid)
+        sidebarList.tabManager.toggleGroupViewMode(gid)
+        Qt.callLater(function() {
+            sidebarList.morphGroupId = ""
+            sidebarList.morphFromHeight = 0
+        })
+    }
+
+    function groupTitleById(gid) {
+        var idx = listModel.rowIndexForGroup(gid)
+        if (idx < 0)
+            return ""
+        return String(listModel.data(listModel.index(idx, 0), SidebarListModel.TitleRole) || "")
     }
 
     function hasRowForTab(tabId) {
@@ -79,6 +143,17 @@ Item {
     function rowItemForGroup(groupId) {
         var idx = listModel.rowIndexForGroup(groupId)
         return idx >= 0 ? listView.itemAtIndex(idx) : null
+    }
+
+    function rowItemForTileGrid(groupId) {
+        for (var i = 0; i < listModel.count; ++i) {
+            var mi = listModel.index(i, 0)
+            if (String(listModel.data(mi, SidebarListModel.KindRole)) === "tileGrid"
+                && String(listModel.data(mi, SidebarListModel.GroupIdRole)) === groupId) {
+                return listView.itemAtIndex(i)
+            }
+        }
+        return null
     }
 
     function dividerRowItem() {
@@ -103,6 +178,11 @@ Item {
             var k = String(listModel.data(mi, SidebarListModel.KindRole) || "")
             if (k === "tab" || k === "split")
                 return Number(listModel.data(mi, SidebarListModel.TabIdRole))
+            if (k === "tileGrid") {
+                var gridItem = listView.itemAtIndex(i)
+                if (gridItem && typeof gridItem.firstTabId === "function")
+                    return gridItem.firstTabId()
+            }
         }
         return -1
     }
@@ -273,14 +353,21 @@ Item {
     }
 
     function setRowHovered(rKey, rowIdx, itemRef, isNowHovered) {
+        setRowHoveredInternal(rKey, rowIdx, itemRef, isNowHovered, true)
+    }
+
+    function setRowHoveredInternal(rKey, rowIdx, itemRef, isNowHovered, forwardCard) {
+        var shouldForwardCard = Boolean(forwardCard)
         var eligibleTabRow = false
-        if (rowIdx >= 0 && rowIdx < listModel.count) {
-            var mi = listModel.index(rowIdx, 0)
-            var kind = String(listModel.data(mi, SidebarListModel.KindRole) || "")
-            var isStack = Boolean(listModel.data(mi, SidebarListModel.IsStackRole))
-            eligibleTabRow = (kind === "tab" && !isStack)
-        } else if (!isNowHovered && itemRef && itemRef.tabId !== undefined && !Boolean(itemRef.isStack)) {
-            eligibleTabRow = true
+        if (shouldForwardCard) {
+            if (rowIdx >= 0 && rowIdx < listModel.count) {
+                var mi = listModel.index(rowIdx, 0)
+                var kind = String(listModel.data(mi, SidebarListModel.KindRole) || "")
+                var isStack = Boolean(listModel.data(mi, SidebarListModel.IsStackRole))
+                eligibleTabRow = (kind === "tab" && !isStack)
+            } else if (!isNowHovered && itemRef && itemRef.tabId !== undefined && !Boolean(itemRef.isStack)) {
+                eligibleTabRow = true
+            }
         }
 
         if (isNowHovered) {
@@ -303,6 +390,15 @@ Item {
 
         if (eligibleTabRow && itemRef)
             sidebarList.rowHoverChanged(itemRef, isNowHovered)
+    }
+
+    function setTileHovered(tileItem, gridRowIdx, isNowHovered) {
+        if (!tileItem)
+            return
+        setRowHoveredInternal("tiles:" + tileItem.groupId, gridRowIdx, tileItem, isNowHovered, false)
+        var eligible = tileItem.kind === "tab" && !tileItem.isStack
+        if (eligible)
+            sidebarList.rowHoverChanged(tileItem, isNowHovered)
     }
 
     function clearRowHoverImmediate() {
@@ -566,9 +662,64 @@ Item {
         }
     }
 
+    function rowInfoFromListModel(tabId, isStack, stackId) {
+        var idx = listModel.rowIndexForTab(tabId)
+        var info = {
+            tabId: tabId,
+            isStack: Boolean(isStack),
+            stackId: stackId ? String(stackId) : "",
+            isPinned: false,
+            isMuted: false,
+            isLoaded: true,
+            isActive: false,
+            agentTakenOver: false,
+            lifecycleState: "awake",
+            groupId: "",
+            url: ""
+        }
+        if (idx >= 0) {
+            var modelIdx = listModel.index(idx, 0)
+            var rowKind = String(listModel.data(modelIdx, SidebarListModel.KindRole) || "")
+            if (rowKind === "tab") {
+                info.isPinned = Boolean(listModel.data(modelIdx, SidebarListModel.IsPinnedRole))
+                info.isMuted = Boolean(listModel.data(modelIdx, SidebarListModel.IsMutedRole))
+                info.isLoaded = Boolean(listModel.data(modelIdx, SidebarListModel.IsLoadedRole))
+                info.isActive = Boolean(listModel.data(modelIdx, SidebarListModel.IsActiveRole))
+                info.agentTakenOver = Boolean(listModel.data(modelIdx, SidebarListModel.AgentTakenOverRole))
+                info.lifecycleState = String(listModel.data(modelIdx, SidebarListModel.LifecycleStateRole) || "awake")
+                info.isStack = info.isStack || Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
+                info.groupId = String(listModel.data(modelIdx, SidebarListModel.GroupIdRole) || "")
+                info.url = String(listModel.data(modelIdx, SidebarListModel.UrlRole) || "")
+            } else if (rowKind === "tileGrid") {
+                var tile = rowItemForTab(tabId)
+                if (tile) {
+                    info.isPinned = Boolean(tile.isPinned)
+                    info.isMuted = Boolean(tile.isMuted)
+                    info.isLoaded = Boolean(tile.isLoaded)
+                    info.isActive = Boolean(tile.isActive)
+                    info.agentTakenOver = Boolean(tile.agentTakenOver)
+                    info.lifecycleState = String(tile.lifecycleState || "awake")
+                    info.isStack = info.isStack || Boolean(tile.isStack)
+                    info.stackId = info.stackId.length > 0 ? info.stackId : String(tile.stackId || "")
+                    info.groupId = String(tile.groupId || "")
+                    info.url = String(tile.url || "")
+                }
+            }
+        }
+        return info
+    }
+
     function openTabContextMenu(tabId, isStack, stackId, localX, localY, anchorItem) {
-        if (!sidebarList.tabManager)
+        openTabContextMenuFor(rowInfoFromListModel(tabId, isStack, stackId), localX, localY, anchorItem)
+    }
+
+    function openTabContextMenuFor(info, localX, localY, anchorItem) {
+        if (!sidebarList.tabManager || !info)
             return
+
+        var tabId = Number(info.tabId)
+        var isStack = Boolean(info.isStack)
+        var stackId = String(info.stackId || "")
 
         if (isStack && stackId.length > 0) {
             tabContextMenu.targetTabId = tabId
@@ -586,28 +737,15 @@ Item {
             return
         }
 
-        var idx = listModel.rowIndexForTab(tabId)
-        var isPinned = false
-        var isMuted = false
-        var isLoadedRow = true
-        var isActiveRow = false
-        var isAgentTakenOverRow = false
-        var rowLifecycleState = "awake"
+        var isPinned = Boolean(info.isPinned)
+        var isMuted = Boolean(info.isMuted)
+        var isLoadedRow = info.isLoaded !== undefined ? Boolean(info.isLoaded) : true
+        var isActiveRow = Boolean(info.isActive)
+        var isAgentTakenOverRow = Boolean(info.agentTakenOver)
+        var rowLifecycleState = String(info.lifecycleState || "awake")
         var isStackedRow = Boolean(isStack)
-        var currentGroupId = ""
-        var rowUrl = ""
-        if (idx >= 0) {
-            var modelIdx = listModel.index(idx, 0)
-            isPinned = Boolean(listModel.data(modelIdx, SidebarListModel.IsPinnedRole))
-            isMuted = Boolean(listModel.data(modelIdx, SidebarListModel.IsMutedRole))
-            isLoadedRow = Boolean(listModel.data(modelIdx, SidebarListModel.IsLoadedRole))
-            isActiveRow = Boolean(listModel.data(modelIdx, SidebarListModel.IsActiveRole))
-            isAgentTakenOverRow = Boolean(listModel.data(modelIdx, SidebarListModel.AgentTakenOverRole))
-            rowLifecycleState = String(listModel.data(modelIdx, SidebarListModel.LifecycleStateRole) || "awake")
-            isStackedRow = isStackedRow || Boolean(listModel.data(modelIdx, SidebarListModel.IsStackRole))
-            currentGroupId = String(listModel.data(modelIdx, SidebarListModel.GroupIdRole) || "")
-            rowUrl = String(listModel.data(modelIdx, SidebarListModel.UrlRole) || "")
-        }
+        var currentGroupId = String(info.groupId || "")
+        var rowUrl = String(info.url || "")
 
         var isInternalRow = rowUrl.toLowerCase().indexOf("ravel://") === 0
         var items = []
@@ -731,10 +869,12 @@ Item {
             return
         var idx = listModel.rowIndexForGroup(groupId)
         var isPinned = false
+        var viewMode = "list"
         var activeColor = Qt.rgba(0, 0, 0, 0)
         if (idx >= 0) {
             var modelIdx = listModel.index(idx, 0)
             isPinned = Boolean(listModel.data(modelIdx, SidebarListModel.IsPinnedRole))
+            viewMode = String(listModel.data(modelIdx, SidebarListModel.ViewModeRole) || "list")
             var c = listModel.data(modelIdx, SidebarListModel.GroupColorRole)
             if (c)
                 activeColor = c
@@ -758,6 +898,10 @@ Item {
             },
             { separator: true },
             { id: "new-tab-in-group", label: qsTr("New tab in group") },
+            {
+                id: "toggle-view-mode",
+                label: viewMode === "grid" ? qsTr("Switch to List View") : qsTr("Switch to Tile Grid")
+            },
             { id: "pin-group", label: isPinned ? qsTr("Unpin group") : qsTr("Pin group") },
             { separator: true },
             { id: "close-group", label: qsTr("Close group"), destructive: true }
@@ -1194,6 +1338,7 @@ Item {
                     required depth
                     required isPinned
                     required isExpanded
+                    required viewMode
                     required groupColor
                     required childCount
                     required activeInGroup
@@ -1226,6 +1371,9 @@ Item {
                     onToggleRequested: function(gid) {
                         if (sidebarList.tabManager)
                             sidebarList.tabManager.toggleGroupExpanded(gid)
+                    }
+                    onViewModeToggleRequested: function(gid) {
+                        sidebarList.toggleGroupViewMode(gid)
                     }
                     onRenameCommitted: function(gid, nextName) {
                         if (sidebarList.tabManager)
@@ -1263,6 +1411,75 @@ Item {
                     required tileCount
 
                     width: listView.width
+                    tabManager: sidebarList.tabManager
+                    gridRowIndex: index
+                    folderName: sidebarList.groupTitleById(groupId)
+                    morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
+                    dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
+                    suppressHoverHighlight: sidebarList.dragSuppressHover
+                    draggingTabId: sidebarList.draggingTabId
+                    draggingStackId: sidebarList.draggingStackId
+                    draggingSplitGroupId: sidebarList.draggingSplitGroupId
+                    dropTargetRowKey: sidebarList.dropTargetRowKey
+                    splitDropTargetRowKey: sidebarList.splitDropTargetRowKey
+                    splitDropInsertLeft: sidebarList.splitDropInsertLeft
+                    gridReorderRowKey: sidebarList.gridReorderRowKey
+                    gridReorderEdge: sidebarList.gridReorderEdge
+                    openStackId: sidebarList.openStackId
+
+                    onLayoutChanged: sidebarList.bumpLayoutRevision()
+                    onTileHoverStateChanged: function(tileItem, isNowHovered) {
+                        sidebarList.setTileHovered(tileItem, tileGridDelegate.index, isNowHovered)
+                    }
+                    onTilePressedForHoverCard: sidebarList.rowPressed()
+                    onActivateTabRequested: function(id) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.activateTab(id)
+                        sidebarList.focusWebViewRequested()
+                    }
+                    onActivateStackRequested: function(sid) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.activateStack(sid)
+                        sidebarList.focusWebViewRequested()
+                    }
+                    onOpenStackPopoverRequested: function(sid, sname, anchor) {
+                        sidebarList.openStackPopoverRequested(sid, sname, anchor)
+                    }
+                    onCloseStackPopoverRequested: sidebarList.closeStackPopoverRequested()
+                    onCloseTabRequested: function(id) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.closeTab(id)
+                    }
+                    onUnloadTabRequested: function(id) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.unloadTab(id)
+                    }
+                    onCloseStackRequested: function(sid) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.closeStack(sid)
+                    }
+                    onToggleMuteRequested: function(id) {
+                        if (sidebarList.tabManager)
+                            sidebarList.tabManager.toggleTabMuted(id)
+                    }
+                    onTileContextMenuRequested: function(info, lx, ly, anchor) {
+                        sidebarList.openTabContextMenuFor(info, lx, ly, anchor)
+                    }
+                    onSplitContextMenuRequested: function(sgId, paneId, paneIdx, lx, ly, anchor) {
+                        sidebarList.openSplitContextMenu(sgId, paneId, paneIdx, lx, ly, anchor)
+                    }
+                    onTileDragStarted: function(id, pinned, stacked, sid, ttl, fav, gx, gy) {
+                        sidebarList.tileDragStarted(id, pinned, stacked, sid, ttl, fav, gx, gy)
+                    }
+                    onSplitTileDragStarted: function(sgId, leadId, pinned, ttl, fav, gx, gy) {
+                        sidebarList.splitTileDragStarted(sgId, leadId, pinned, ttl, fav, gx, gy)
+                    }
+                    onTileDragMoved: function(gx, gy) {
+                        sidebarList.rowDragMoved(gx, gy)
+                    }
+                    onTileDragEnded: function(gx, gy) {
+                        sidebarList.rowDragEnded(gx, gy)
+                    }
                 }
             }
 
@@ -1498,6 +1715,8 @@ Item {
             } else if (actionId === "new-tab-in-group") {
                 sidebarList.tabManager.createTabInGroup(targetGroupId, "", true)
                 Qt.callLater(sidebarList.focusUrlBarRequested)
+            } else if (actionId === "toggle-view-mode") {
+                sidebarList.toggleGroupViewMode(targetGroupId)
             } else if (actionId === "pin-group") {
                 sidebarList.tabManager.setGroupPinned(targetGroupId, !targetPinned)
             } else if (actionId === "close-group") {

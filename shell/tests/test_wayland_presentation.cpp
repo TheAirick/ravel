@@ -40,6 +40,7 @@
 #include <QHoverEvent>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QQuickItemGrabResult>
 #include <QRegularExpression>
 #include <QTemporaryDir>
 
@@ -885,6 +886,7 @@ void test_hover_overlay_and_qml_policy()
                  "EssentialsGrid",
                  "FadeText",
                  "FindBar",
+                 "FolderTile",
                  "FolderTileGrid",
                  "FrostedBackdrop",
                  "HexColorField",
@@ -892,6 +894,7 @@ void test_hover_overlay_and_qml_policy()
                  "IconButton",
                  "LoadingLine",
                  "MicroFolderGlyph",
+                 "MicroSplitGlyph",
                  "MiniMediaPlayer",
                  "NewTabRow",
                  "OnboardingWizard",
@@ -932,6 +935,8 @@ void test_hover_overlay_and_qml_policy()
                  "TabGroupSection",
                  "TabHoverPopover",
                  "TabRow",
+                 "TileFavicon",
+                 "TileStackFavicons",
                  "TileSurface",
                  "ToastBanner",
                  "TopUtilityRow",
@@ -8244,6 +8249,358 @@ void test_hover_overlay_and_qml_policy()
 
                 check(warnings.size() == warningsBeforeQaFocus,
                     "RAV-39 & RAV-35 focus/URL-sync QA regression tests emit 0 QML warnings");
+            }
+
+            // RAV-43: Tile-Grid Folders (visuals, toggle, menus, collapsed peek, reduced motion & list icon dot-cap render)
+            if (!engine.rootObjects().isEmpty()) {
+                auto* root = engine.rootObjects().first();
+                auto* tabMgr = root->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* ravelCfg = Ravel::RavelConfig::instance();
+                int const warningsBeforeRav43 = warnings.size();
+                static int rav43BindingOrTypeErrors = 0;
+                rav43BindingOrTypeErrors = 0;
+                static QtMessageHandler prevRav43Handler = nullptr;
+                prevRav43Handler = qInstallMessageHandler([](QtMsgType type, QMessageLogContext const& ctx, QString const& msg) {
+                    if (msg.contains(QStringLiteral("Binding loop detected"))
+                        || msg.contains(QStringLiteral("TypeError"))) {
+                        ++rav43BindingOrTypeErrors;
+                        std::cerr << "RAV-43 message error: " << msg.toStdString() << '\n';
+                    }
+                    if (prevRav43Handler)
+                        prevRav43Handler(type, ctx, msg);
+                });
+
+                auto waitMsRav43 = [](int ms) {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < ms) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                        QThread::msleep(8);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                };
+
+                auto* curSidebarList = root->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
+                auto* curTabList = curSidebarList ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("tabList")) : nullptr;
+                check(curSidebarList != nullptr && curTabList != nullptr,
+                    "RAV-43: sidebarList and tabList exist in Main.qml");
+
+                if (curSidebarList && curTabList && tabMgr) {
+                    QString const prevWsId = tabMgr->activeWorkspaceId();
+                    QString const prevMotionMode = ravelCfg->motionMode();
+                    QString const prevCollapsedShows = ravelCfg->collapsedGroupShows();
+
+                    ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n[tabs]\ncollapsed_group_shows = \"active\"\n"));
+                    QString const tileWsId = tabMgr->createWorkspace(QStringLiteral("RAV43Tiles"));
+                    tabMgr->switchWorkspace(tileWsId);
+                    QCoreApplication::processEvents();
+
+                    // Create pinned folder "Banking" with 5 tabs (t0 active, t3 unloaded)
+                    QString const bankGid = tabMgr->createGroup(QStringLiteral("Banking"), /*isPinned=*/true, QColor(QStringLiteral("#9ECE6A")));
+                    int const bt0 = tabMgr->createTabInGroup(bankGid, QStringLiteral("https://bank.example/a"), true);
+                    int const bt1 = tabMgr->createTabInGroup(bankGid, QStringLiteral("https://cards.example/b"), false);
+                    int const bt2 = tabMgr->createTabInGroup(bankGid, QStringLiteral("https://invest.example/c"), false);
+                    int const bt3 = tabMgr->createTabInGroup(bankGid, QStringLiteral("https://tax.example/d"), false);
+                    int const bt4 = tabMgr->createTabInGroup(bankGid, QStringLiteral("https://bills.example/e"), false);
+                    tabMgr->setTabLoaded(bt3, false);
+                    tabMgr->setTabLoaded(bt4, false);
+                    QCoreApplication::processEvents();
+                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                    QCoreApplication::processEvents();
+
+                    // Folder context menu in List mode -> offers "Switch to Tile Grid"
+                    QObject* grpMenuObj = curSidebarList->findChild<QObject*>(QStringLiteral("groupContextMenu"));
+                    QVariant grpRowVar;
+                    QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup",
+                        Q_RETURN_ARG(QVariant, grpRowVar), Q_ARG(QVariant, bankGid));
+                    auto* grpRowItem = qobject_cast<QQuickItem*>(grpRowVar.value<QObject*>());
+                    check(grpMenuObj != nullptr && grpRowItem != nullptr,
+                        "RAV-43: Banking group header and groupContextMenu exist");
+                    if (grpMenuObj && grpRowItem) {
+                        QMetaObject::invokeMethod(curSidebarList, "openGroupContextMenu",
+                            Q_ARG(QVariant, bankGid), Q_ARG(QVariant, 10.0), Q_ARG(QVariant, 10.0),
+                            Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(grpRowItem))));
+                        QCoreApplication::processEvents();
+                        QVariantList const listMenuItems = grpMenuObj->property("menuItems").toList();
+                        bool foundSwitchToGrid = false;
+                        for (auto const& itemVar : listMenuItems) {
+                            if (itemVar.toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Switch to Tile Grid"))
+                                foundSwitchToGrid = true;
+                        }
+                        check(foundSwitchToGrid, "RAV-43: folder context menu offers 'Switch to Tile Grid' in list mode");
+                        QMetaObject::invokeMethod(grpMenuObj, "close");
+                        QCoreApplication::processEvents();
+                    }
+
+                    // Toggle to Tile Grid and wait through Motion.folderGridMorph + 50ms
+                    QMetaObject::invokeMethod(curSidebarList, "toggleGroupViewMode", Q_ARG(QVariant, bankGid));
+                    waitMsRav43(260);
+                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                    QCoreApplication::processEvents();
+
+                    auto getGridItem = [&](QString const& gid) -> QQuickItem* {
+                        QVariant v;
+                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTileGrid",
+                            Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, gid));
+                        return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                    };
+                    auto getTabItem = [&](int tid) -> QQuickItem* {
+                        QVariant v;
+                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTab",
+                            Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, tid));
+                        return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                    };
+                    auto getGroupItem = [&](QString const& gid) -> QQuickItem* {
+                        QVariant v;
+                        QMetaObject::invokeMethod(curSidebarList, "rowItemForGroup",
+                            Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, gid));
+                        return qobject_cast<QQuickItem*>(v.value<QObject*>());
+                    };
+
+                    auto* gridItem = getGridItem(bankGid);
+                    check(gridItem != nullptr
+                            && gridItem->objectName() == (QStringLiteral("folderTileGrid_") + bankGid),
+                        "RAV-43: folderTileGrid_<gid> is materialized after toggle");
+
+                    if (gridItem) {
+                        QQuickItem* tItems[5] = {
+                            getTabItem(bt0),
+                            getTabItem(bt1),
+                            getTabItem(bt2),
+                            getTabItem(bt3),
+                            getTabItem(bt4),
+                        };
+                        bool const allTilesExist = tItems[0] && tItems[1] && tItems[2] && tItems[3] && tItems[4]
+                            && tItems[0]->objectName() == QStringLiteral("folderTile_%1").arg(bt0)
+                            && tItems[4]->objectName() == QStringLiteral("folderTile_%1").arg(bt4);
+                        check(allTilesExist, "RAV-43: all 5 folderTile_<tabId> delegates exist inside grid");
+
+                        // Verify list tabRow items for direct members are gone from SidebarListModel
+                        auto* lm = qobject_cast<Ravel::SidebarListModel*>(
+                            curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+                        bool anyMemberTabRow = false;
+                        if (lm) {
+                            for (int r = 0; r < lm->rowCount(); ++r) {
+                                auto const* row = lm->rowAt(r);
+                                if (row && row->kind == QStringLiteral("tab") && row->groupId == bankGid)
+                                    anyMemberTabRow = true;
+                            }
+                        }
+                        check(!anyMemberTabRow, "RAV-43: list tabRow delegates for grid folder members are removed");
+
+                        if (allTilesExist) {
+                            int const tileW = gridItem->property("tileW").toInt();
+                            int const tileH = gridItem->property("tileH").toInt();
+                            int const gap = gridItem->property("gap").toInt();
+                            int const expectedGridH = 2 * 2 + 2 * tileH + gap;
+                            check(std::abs(tItems[0]->height() - tileH) < 0.5
+                                    && std::abs((tItems[1]->x() - tItems[0]->x()) - (tileW + gap)) < 0.5
+                                    && std::abs((tItems[2]->x() - tItems[1]->x()) - (tileW + gap)) < 0.5
+                                    && std::abs(tItems[3]->x() - tItems[0]->x()) < 0.5
+                                    && std::abs((tItems[3]->y() - tItems[0]->y()) - (tileH + gap)) < 0.5
+                                    && std::abs(gridItem->height() - expectedGridH) < 0.5,
+                                "RAV-43: 3-column tile geometry, line-2 wrap, and grid height match spec exactly");
+
+                            // 4. Faviconless tile monogram from host ("B" for bank.example)
+                            auto* monoText = tItems[0]->findChild<QQuickItem*>(QStringLiteral("tileMonogramText"));
+                            check(monoText != nullptr && monoText->property("text").toString() == QStringLiteral("B"),
+                                "RAV-43: faviconless tile displays host monogram 'B' for bank.example");
+
+                            // 5. Active tile TileSurface.active == true; unloaded tile favicon block opacity == 0.55
+                            auto* surf0 = tItems[0]->findChild<QQuickItem*>(QStringLiteral("tileSurface"));
+                            auto* favBlock3 = tItems[3]->findChild<QQuickItem*>(QStringLiteral("folderTileFaviconBlock"));
+                            check(surf0 != nullptr && surf0->property("active").toBool()
+                                    && favBlock3 != nullptr && std::abs(favBlock3->opacity() - 0.55) < 0.02,
+                                "RAV-43: active tile sets TileSurface.active=true and unloaded tile dims favicon block to 0.55");
+
+                            // 8b. Folder menu in Grid mode -> "Switch to List View"
+                            auto* curGrpRow = getGroupItem(bankGid);
+                            if (grpMenuObj && curGrpRow) {
+                                QMetaObject::invokeMethod(curSidebarList, "openGroupContextMenu",
+                                    Q_ARG(QVariant, bankGid), Q_ARG(QVariant, 10.0), Q_ARG(QVariant, 10.0),
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(curGrpRow))));
+                                QCoreApplication::processEvents();
+                                QVariantList const gridMenuItems = grpMenuObj->property("menuItems").toList();
+                                bool foundSwitchToList = false;
+                                for (auto const& itemVar : gridMenuItems) {
+                                    if (itemVar.toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Switch to List View"))
+                                        foundSwitchToList = true;
+                                }
+                                check(foundSwitchToList, "RAV-43: folder context menu offers 'Switch to List View' in grid mode");
+                                QMetaObject::invokeMethod(grpMenuObj, "close");
+                                QCoreApplication::processEvents();
+                            }
+
+                            // 9. Tile context menu (A9 regression): pinned grid tile gets "Unpin tab" + "Remove from group"
+                            QObject* tabMenuObj = curSidebarList->findChild<QObject*>(QStringLiteral("tabContextMenu"));
+                            if (tabMenuObj) {
+                                QVariantMap tileInfo;
+                                tileInfo.insert(QStringLiteral("tabId"), bt0);
+                                tileInfo.insert(QStringLiteral("isStack"), false);
+                                tileInfo.insert(QStringLiteral("stackId"), QString());
+                                tileInfo.insert(QStringLiteral("isPinned"), true);
+                                tileInfo.insert(QStringLiteral("isMuted"), false);
+                                tileInfo.insert(QStringLiteral("isLoaded"), true);
+                                tileInfo.insert(QStringLiteral("isActive"), true);
+                                tileInfo.insert(QStringLiteral("agentTakenOver"), false);
+                                tileInfo.insert(QStringLiteral("lifecycleState"), QStringLiteral("active"));
+                                tileInfo.insert(QStringLiteral("groupId"), bankGid);
+                                tileInfo.insert(QStringLiteral("url"), QStringLiteral("https://bank.example/a"));
+                                QMetaObject::invokeMethod(curSidebarList, "openTabContextMenuFor",
+                                    Q_ARG(QVariant, tileInfo), Q_ARG(QVariant, 10.0), Q_ARG(QVariant, 10.0),
+                                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tItems[0]))));
+                                QCoreApplication::processEvents();
+                                QVariantList const tileMenuItems = tabMenuObj->property("menuItems").toList();
+                                bool hasUnpin = false;
+                                bool hasRemoveFromGroup = false;
+                                for (auto const& itemVar : tileMenuItems) {
+                                    QString const lbl = itemVar.toMap().value(QStringLiteral("label")).toString();
+                                    if (lbl == QStringLiteral("Unpin tab"))
+                                        hasUnpin = true;
+                                    if (lbl == QStringLiteral("Remove from group"))
+                                        hasRemoveFromGroup = true;
+                                }
+                                check(hasUnpin && hasRemoveFromGroup,
+                                    "RAV-43 A9 regression: pinned grid tile context menu includes 'Unpin tab' and 'Remove from group'");
+                                QMetaObject::invokeMethod(tabMenuObj, "close");
+                                QCoreApplication::processEvents();
+                            }
+
+                            // 10. Collapsed modes ("active", "active-and-loaded", "none")
+                            tabMgr->setGroupExpanded(bankGid, false);
+                            QCoreApplication::processEvents();
+                            auto* collapsedGrid = getGridItem(bankGid);
+                            check(collapsedGrid != nullptr
+                                    && collapsedGrid->property("isPeek").toBool()
+                                    && collapsedGrid->property("count").toInt() == 1,
+                                "RAV-43: collapsed grid ('active') shows 1 peek tile");
+
+                            ravelCfg->loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active-and-loaded\"\n"));
+                            QCoreApplication::processEvents();
+                            collapsedGrid = getGridItem(bankGid);
+                            check(collapsedGrid != nullptr
+                                    && collapsedGrid->property("isPeek").toBool()
+                                    && collapsedGrid->property("count").toInt() == 3,
+                                "RAV-43: collapsed grid ('active-and-loaded') shows 3 loaded peek tiles");
+
+                            ravelCfg->loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"none\"\n"));
+                            QCoreApplication::processEvents();
+                            collapsedGrid = getGridItem(bankGid);
+                            check(collapsedGrid == nullptr,
+                                "RAV-43: collapsed grid ('none') removes tileGrid delegate cleanly");
+
+                            ravelCfg->loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+                            tabMgr->setGroupExpanded(bankGid, true);
+                            QCoreApplication::processEvents();
+                        }
+                    }
+
+                    // 6. Reduced motion: height snaps to targetHeight in the same event-loop turn (no animation)
+                    ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"reduced\"\n"));
+                    QCoreApplication::processEvents();
+                    QMetaObject::invokeMethod(curSidebarList, "toggleGroupViewMode", Q_ARG(QVariant, bankGid));
+                    QCoreApplication::processEvents();
+                    QMetaObject::invokeMethod(curSidebarList, "toggleGroupViewMode", Q_ARG(QVariant, bankGid));
+                    QCoreApplication::processEvents();
+                    QMetaObject::invokeMethod(curTabList, "forceLayout");
+                    QCoreApplication::processEvents();
+                    auto* rmGrid = getGridItem(bankGid);
+                    check(rmGrid != nullptr
+                            && !rmGrid->property("_morphing").toBool()
+                            && std::abs(rmGrid->height() - rmGrid->property("targetHeight").toReal()) < 0.5,
+                        "RAV-43: reduced motion snaps grid height to targetHeight immediately without morph animation");
+
+                    // 7. Header view toggle button: iconName == "list" in grid mode; clicking returns to list without changing isExpanded
+                    auto* curGrpRowForToggle = getGroupItem(bankGid);
+                    auto* toggleBtn = curGrpRowForToggle
+                        ? curGrpRowForToggle->findChild<QQuickItem*>(QStringLiteral("groupViewToggle_") + bankGid)
+                        : nullptr;
+                    bool const wasExpanded = tabMgr->groupById(bankGid)->isExpanded;
+                    check(toggleBtn != nullptr && toggleBtn->property("iconName").toString() == QStringLiteral("list"),
+                        "RAV-43: groupViewToggle_<gid> exists with iconName=='list' in grid mode");
+                    if (toggleBtn) {
+                        QMetaObject::invokeMethod(toggleBtn, "clicked");
+                        QCoreApplication::processEvents();
+                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                        QCoreApplication::processEvents();
+                        auto* returnedTabRow = getTabItem(bt0);
+                        check(tabMgr->groupViewMode(bankGid) == QStringLiteral("list")
+                                && tabMgr->groupById(bankGid)->isExpanded == wasExpanded
+                                && returnedTabRow != nullptr
+                                && returnedTabRow->findChild<QQuickItem*>(QStringLiteral("tabRowMouse_%1").arg(bt0)) != nullptr,
+                            "RAV-43: clicking header view toggle returns folder to List View without changing isExpanded");
+                    }
+
+                    // 11. Verify Lucide `list` icon dot-cap rendering at 16px (1x and 2x) under Shape.CurveRenderer (§6)
+                    {
+                        QQmlComponent listProbeComp(&engine);
+                        listProbeComp.setData(
+                            "import QtQuick\n"
+                            "import Ravel.Shell\n"
+                            "Window {\n"
+                            "    width: 64; height: 64; visible: true; color: \"transparent\"\n"
+                            "    WonderIcon { id: ic; objectName: \"listProbeIcon\"; x: 0; y: 0; name: \"list\"; opticalSize: 16; color: \"#FFFFFF\" }\n"
+                            "}\n",
+                            QUrl(QStringLiteral("qrc:/rav43_list_probe.qml")));
+                        std::unique_ptr<QObject> probeObj(listProbeComp.create());
+                        auto* probeWin = qobject_cast<QQuickWindow*>(probeObj.get());
+                        auto* probeIcon = probeWin ? probeWin->findChild<QQuickItem*>(QStringLiteral("listProbeIcon")) : nullptr;
+                        QCoreApplication::processEvents();
+                        bool dots1xOk = false;
+                        bool dots2xOk = false;
+                        if (probeWin && probeIcon) {
+                            auto sampleDots = [&](QSize const& targetSize) -> bool {
+                                auto grab = probeIcon->grabToImage(targetSize);
+                                if (!grab)
+                                    return false;
+                                QElapsedTimer gt;
+                                gt.start();
+                                while (grab->image().isNull() && gt.elapsed() < 1500) {
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                                    QThread::msleep(8);
+                                }
+                                QImage const img = grab->image();
+                                if (img.isNull())
+                                    return false;
+                                // Three dot caps sit at viewBox x=3, y=6/12/18 -> scaled to targetSize (16x16 or 32x32)
+                                int const colX = qRound(3.0 * img.width() / 24.0);
+                                int hits = 0;
+                                for (double vy : { 6.0, 12.0, 18.0 }) {
+                                    int const cy = qRound(vy * img.height() / 24.0);
+                                    bool foundNear = false;
+                                    for (int dx = -1; dx <= 1 && !foundNear; ++dx) {
+                                        for (int dy = -1; dy <= 1 && !foundNear; ++dy) {
+                                            int const px = qBound(0, colX + dx, img.width() - 1);
+                                            int const py = qBound(0, cy + dy, img.height() - 1);
+                                            if (qAlpha(img.pixel(px, py)) > 20)
+                                                foundNear = true;
+                                        }
+                                    }
+                                    if (foundNear)
+                                        ++hits;
+                                }
+                                return hits == 3;
+                            };
+                            dots1xOk = sampleDots(QSize(16, 16));
+                            dots2xOk = sampleDots(QSize(32, 32));
+                            probeWin->close();
+                        }
+                        check(dots1xOk && dots2xOk,
+                            "RAV-43 §6: Lucide `list` icon dot caps render cleanly at both 1x (16px) and 2x (32px)");
+                    }
+
+                    // Clean up test workspace & restore config
+                    tabMgr->switchWorkspace(prevWsId);
+                    tabMgr->deleteWorkspace(tileWsId);
+                    ravelCfg->loadFromTomlStrings(
+                        QStringLiteral("[motion]\nmode = \"%1\"\n[tabs]\ncollapsed_group_shows = \"%2\"\n")
+                            .arg(prevMotionMode, prevCollapsedShows));
+                    QCoreApplication::processEvents();
+                }
+
+                qInstallMessageHandler(prevRav43Handler);
+                check(rav43BindingOrTypeErrors == 0 && warnings.size() == warningsBeforeRav43,
+                    "RAV-43 Commit 3: zero QML warnings, zero binding loops, zero TypeErrors");
             }
         }
     }

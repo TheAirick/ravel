@@ -60,6 +60,12 @@ QtObject {
     readonly property int tileConfirm: ms(160)
     readonly property int tabHoverGlide: hoverGlideMs
 
+    // RAV-43 folder Tile Grid durations
+    readonly property int folderGridMorph: ms(200)            // List <-> Grid height morph (= base)
+    readonly property int folderTileStagger: ms(14)           // per-tile entrance delay
+    readonly property int folderTileStaggerMax: ms(84)        // cap (7th tile onward lands together)
+    readonly property int tabHoverTileRetargetDelay: 110      // NOT scaled: dwell timer, like tabHoverOpenDelay
+
     // Easing curves (§5.1, Ardia EmilEaseOut)
     readonly property var emilEaseOut: [0.22, 1.0, 0.36, 1.0, 1.0, 1.0]
     readonly property var easeOutCurve: emilEaseOut
