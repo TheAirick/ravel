@@ -22,6 +22,10 @@ glass_opacity = 0.72
 glass_tint = "#161B26"
 mode = "light"
 
+[appearance]
+app_icon = "slate"
+app_icon_desktop = false
+
 [search]
 custom_url = "https://kagi.com/search?q=%s"
 engine = "kagi"

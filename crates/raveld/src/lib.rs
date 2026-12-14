@@ -151,9 +151,15 @@ fn format_config_summary(loaded: &LoadedConfig, socket_display: &str) -> String 
         ConfigSource::Defaults => "defaults (file not found)",
     };
     format!(
-        "config: ok\nsource: {source}\npath: {}\nchrome.mode: {:?}\nworkspaces.default_workspace: {}\nautomation.enabled: {}\nautomation.default_trust: {:?}\nautomation.allow_agent_auth: {}\nsocket_path: {socket_display}",
+        "config: ok\nsource: {source}\npath: {}\nchrome.mode: {:?}\nappearance.app_icon: {} (desktop: {})\nworkspaces.default_workspace: {}\nautomation.enabled: {}\nautomation.default_trust: {:?}\nautomation.allow_agent_auth: {}\nsocket_path: {socket_display}",
         loaded.path.display(),
         loaded.config.chrome.mode,
+        loaded.config.appearance.app_icon.as_str(),
+        if loaded.config.appearance.app_icon_desktop {
+            "on"
+        } else {
+            "off"
+        },
         loaded.config.workspaces.default_workspace,
         loaded.config.automation.enabled,
         loaded.config.automation.default_trust,

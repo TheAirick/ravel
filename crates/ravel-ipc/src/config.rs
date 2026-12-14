@@ -14,6 +14,7 @@ pub struct RavelConfig {
     pub sidebar: SidebarConfig,
     pub window: WindowConfig,
     pub theme: ThemeConfig,
+    pub appearance: AppearanceConfig,
     pub search: SearchConfig,
     pub tabs: TabsConfig,
     pub lifecycle: LifecycleConfig,
@@ -923,6 +924,48 @@ pub enum ThemeMode {
     Light,
 }
 
+/// App icon choice (`[appearance]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AppearanceConfig {
+    pub app_icon: AppIconVariant,
+    pub app_icon_desktop: bool,
+}
+
+impl Default for AppearanceConfig {
+    fn default() -> Self {
+        Self {
+            app_icon: AppIconVariant::Carbon,
+            app_icon_desktop: true,
+        }
+    }
+}
+
+/// Official Ravel app icon variants (`[appearance] app_icon`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppIconVariant {
+    #[default]
+    Carbon,
+    Vapor,
+    Slate,
+    Indigo,
+}
+
+impl AppIconVariant {
+    pub const ALL: [Self; 4] = [Self::Carbon, Self::Vapor, Self::Slate, Self::Indigo];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Carbon => "carbon",
+            Self::Vapor => "vapor",
+            Self::Slate => "slate",
+            Self::Indigo => "indigo",
+        }
+    }
+}
+
 /// Tab lifecycle and group behavior (`[tabs]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -1754,6 +1797,8 @@ mod tests {
         assert_eq!(valid.config.theme.glass_tint, "#181926");
         assert_eq!(valid.config.theme.font_family, "Inter");
         assert!(valid.config.theme.include.is_empty());
+        assert_eq!(valid.config.appearance.app_icon, AppIconVariant::Indigo);
+        assert!(!valid.config.appearance.app_icon_desktop);
         assert_eq!(valid.config.tabs.essential_glow, EssentialGlowMode::OsTheme);
         assert_eq!(
             valid.config.tabs.link_open_position,
@@ -1800,6 +1845,10 @@ mod tests {
             (
                 "uppercase zero_chrome bool",
                 "[zero_chrome]\ncommand_bar = TRUE\n",
+            ),
+            (
+                "uppercase appearance enum",
+                "[appearance]\napp_icon = \"Slate\"\n",
             ),
         ] {
             let err = RavelConfig::from_toml_str(toml_str)
@@ -2020,6 +2069,8 @@ mod tests {
         assert_eq!(cfg.theme.glass_opacity, Some(0.72));
         assert_eq!(cfg.theme.glass_tint, "#161B26");
         assert_eq!(cfg.theme.mode, ThemeMode::Light);
+        assert_eq!(cfg.appearance.app_icon, AppIconVariant::Slate);
+        assert!(!cfg.appearance.app_icon_desktop);
         assert_eq!(cfg.search.engine, SearchEngine::Kagi);
         assert_eq!(cfg.search.custom_url, "https://kagi.com/search?q=%s");
         assert_eq!(cfg.tabs.archive_after, "24h");
@@ -2849,6 +2900,49 @@ mod tests {
             "[reader]\nfont = \"Serif\"\n",
         ] {
             RavelConfig::from_toml_str(toml_str).expect_err("bad enum in [reader] must fail");
+        }
+    }
+
+    #[test]
+    fn appearance_defaults_are_carbon_and_desktop_on() {
+        let cfg = RavelConfig::default();
+        assert_eq!(cfg.appearance.app_icon, AppIconVariant::Carbon);
+        assert!(cfg.appearance.app_icon_desktop);
+    }
+
+    #[test]
+    fn appearance_parses_all_variants() {
+        for variant in AppIconVariant::ALL {
+            let raw = format!("[appearance]\napp_icon = \"{}\"\n", variant.as_str());
+            let parsed = RavelConfig::from_toml_str(&raw)
+                .unwrap_or_else(|err| panic!("variant '{}' must parse: {err}", variant.as_str()));
+            assert_eq!(parsed.appearance.app_icon, variant);
+            assert!(parsed.appearance.app_icon_desktop);
+            let serialized = toml::to_string(&parsed).expect("serialize appearance config");
+            let reparsed =
+                RavelConfig::from_toml_str(&serialized).expect("reparse appearance config");
+            assert_eq!(reparsed.appearance, parsed.appearance);
+        }
+    }
+
+    #[test]
+    fn appearance_rejects_bad_values() {
+        for (label, toml_str) in [
+            ("uppercase variant", "[appearance]\napp_icon = \"Vapor\"\n"),
+            ("unknown variant", "[appearance]\napp_icon = \"neon\"\n"),
+            ("non-string app_icon", "[appearance]\napp_icon = 1\n"),
+            (
+                "non-bool app_icon_desktop",
+                "[appearance]\napp_icon_desktop = \"yes\"\n",
+            ),
+            ("unknown field", "[appearance]\nicon = \"vapor\"\n"),
+        ] {
+            let err = RavelConfig::from_toml_str(toml_str)
+                .expect_err(&format!("must reject {label} strictly"));
+            assert!(
+                matches!(err, ConfigError::Parse(_)),
+                "expected ConfigError::Parse for {label}, got {err:?}"
+            );
         }
     }
 }
