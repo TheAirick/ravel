@@ -40,6 +40,8 @@ class BrowserImportService : public QObject {
     Q_PROPERTY(QVariantMap preview READ preview NOTIFY previewChanged)
     Q_PROPERTY(QVariantMap lastResult READ lastResult NOTIFY lastResultChanged)
     Q_PROPERTY(bool sqliteAvailable READ sqliteAvailable CONSTANT)
+    Q_PROPERTY(bool includeEssentials READ includeEssentials WRITE setIncludeEssentials NOTIFY importOptionsChanged)
+    Q_PROPERTY(bool includeOpenTabs READ includeOpenTabs WRITE setIncludeOpenTabs NOTIFY importOptionsChanged)
 
 public:
     static BrowserImportService* instance();
@@ -51,10 +53,15 @@ public:
     QVariantMap preview() const { return m_previewMap; }
     QVariantMap lastResult() const { return m_lastResultMap; }
     bool sqliteAvailable() const;
+    bool includeEssentials() const { return m_includeEssentials; }
+    bool includeOpenTabs() const { return m_includeOpenTabs; }
 
     Q_INVOKABLE void refreshSources();
     Q_INVOKABLE void previewSource(QString const& sourceId);
     Q_INVOKABLE void setTarget(QString const& spaceChoice, QString const& mode);
+    Q_INVOKABLE void setIncludeEssentials(bool include);
+    Q_INVOKABLE void setIncludeOpenTabs(bool include);
+    Q_INVOKABLE void setArdiaOptions(bool includeEssentials, bool includeOpenTabs);
     Q_INVOKABLE void importSelected();
     Q_INVOKABLE void chooseHtmlFile();
     Q_INVOKABLE void cancel();
@@ -78,6 +85,7 @@ signals:
     void busyChanged();
     void previewChanged();
     void lastResultChanged();
+    void importOptionsChanged();
 
 private:
     explicit BrowserImportService(QObject* parent = nullptr);
@@ -90,7 +98,11 @@ private:
     QString resolveTargetWorkspaceIdForPreview() const;
     QString computeNewSpaceName() const;
     QString formatResultSummary(
+        bool isArdiaSession,
         int addedTabs,
+        int addedEssentials,
+        int addedPinnedTabs,
+        int addedOpenTabs,
         int addedFolders,
         int skippedDuplicates,
         int skippedUnsafe,
@@ -119,8 +131,10 @@ private:
     std::atomic<int> m_activeWorkers { 0 };
 
     QString m_selectedSourceId;
-    QString m_targetSpaceChoice { QStringLiteral("current") };
+    QString m_targetSpaceChoice { QStringLiteral("new") };
     QString m_importMode { QStringLiteral("pinned") };
+    bool m_includeEssentials { true };
+    bool m_includeOpenTabs { true };
 
     std::optional<ImportTree> m_cachedTree;
     std::optional<ImportPlan> m_cachedFullPlan;

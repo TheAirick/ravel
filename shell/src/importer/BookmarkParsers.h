@@ -40,4 +40,13 @@ ImportTree parseNetscapeHtml(
     QDeadlineTimer deadline = QDeadlineTimer(ImportLimits::kParseDeadlineMs),
     ImportProbeHook const& probeHook = {});
 
+// Pure, thread-safe native Ardia GPUI session.json parser (RAV-46).
+// Extracts Essentials (pin.as == "tile"), Pinned Folders & Pinned Tabs, and Open/Last-Window Tabs
+// for the selected profileId, strictly read-only, bounded 32 MiB, FIFO/symlink safe.
+ImportTree parseArdiaSession(
+    ImportProfile const& profile,
+    CancelToken const& cancel = {},
+    QDeadlineTimer deadline = QDeadlineTimer(ImportLimits::kParseDeadlineMs),
+    ImportProbeHook const& probeHook = {});
+
 } // namespace Ravel

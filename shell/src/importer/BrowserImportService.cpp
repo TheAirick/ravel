@@ -235,10 +235,16 @@ void BrowserImportService::previewSource(QString const& sourceId)
         }
         m_previewMap = QVariantMap {
             { QStringLiteral("sourceId"), sourceId },
+            { QStringLiteral("kind"), QString() },
+            { QStringLiteral("isArdiaSession"), false },
             { QStringLiteral("reading"), false },
             { QStringLiteral("folders"), 0 },
             { QStringLiteral("bookmarks"), 0 },
             { QStringLiteral("pinned"), 0 },
+            { QStringLiteral("essentials"), 0 },
+            { QStringLiteral("openTabs"), 0 },
+            { QStringLiteral("availableEssentials"), 0 },
+            { QStringLiteral("availableOpenTabs"), 0 },
             { QStringLiteral("duplicatesInTarget"), 0 },
             { QStringLiteral("skippedUnsafe"), 0 },
             { QStringLiteral("skippedCredentialed"), 0 },
@@ -257,10 +263,16 @@ void BrowserImportService::previewSource(QString const& sourceId)
         }
         m_previewMap = QVariantMap {
             { QStringLiteral("sourceId"), sourceId },
+            { QStringLiteral("kind"), importProfileKindToString(foundProfile->kind) },
+            { QStringLiteral("isArdiaSession"), foundProfile->kind == ImportProfileKind::ArdiaSession },
             { QStringLiteral("reading"), false },
             { QStringLiteral("folders"), 0 },
             { QStringLiteral("bookmarks"), 0 },
             { QStringLiteral("pinned"), 0 },
+            { QStringLiteral("essentials"), 0 },
+            { QStringLiteral("openTabs"), 0 },
+            { QStringLiteral("availableEssentials"), 0 },
+            { QStringLiteral("availableOpenTabs"), 0 },
             { QStringLiteral("duplicatesInTarget"), 0 },
             { QStringLiteral("skippedUnsafe"), 0 },
             { QStringLiteral("skippedCredentialed"), 0 },
@@ -283,10 +295,16 @@ void BrowserImportService::previewSource(QString const& sourceId)
     }
     m_previewMap = QVariantMap {
         { QStringLiteral("sourceId"), sourceId },
+        { QStringLiteral("kind"), importProfileKindToString(profileCopy.kind) },
+        { QStringLiteral("isArdiaSession"), profileCopy.kind == ImportProfileKind::ArdiaSession },
         { QStringLiteral("reading"), true },
         { QStringLiteral("folders"), 0 },
         { QStringLiteral("bookmarks"), 0 },
         { QStringLiteral("pinned"), 0 },
+        { QStringLiteral("essentials"), 0 },
+        { QStringLiteral("openTabs"), 0 },
+        { QStringLiteral("availableEssentials"), 0 },
+        { QStringLiteral("availableOpenTabs"), 0 },
         { QStringLiteral("duplicatesInTarget"), 0 },
         { QStringLiteral("skippedUnsafe"), 0 },
         { QStringLiteral("skippedCredentialed"), 0 },
@@ -298,10 +316,11 @@ void BrowserImportService::previewSource(QString const& sourceId)
 
     auto const probeHook = makeProbeHook();
     auto const workerHook = m_workerHook;
+    ImportPlanOptions const planOpts { m_includeEssentials, m_includeOpenTabs };
     QPointer<BrowserImportService> self(this);
     m_activeWorkers.fetch_add(1, std::memory_order_acq_rel);
 
-    QThreadPool::globalInstance()->start([self, jobId, profileCopy, env, token, probeHook, workerHook]() {
+    QThreadPool::globalInstance()->start([self, jobId, profileCopy, env, token, probeHook, workerHook, planOpts]() {
         if (workerHook)
             workerHook();
 
@@ -309,6 +328,8 @@ void BrowserImportService::previewSource(QString const& sourceId)
         ImportTree tree;
         if (isCancelled(token)) {
             tree.cancelled = true;
+        } else if (profileCopy.kind == ImportProfileKind::ArdiaSession) {
+            tree = parseArdiaSession(profileCopy, token, deadline, probeHook);
         } else if (profileCopy.kind == ImportProfileKind::Chromium) {
             tree = parseChromiumBookmarks(profileCopy, token, deadline, probeHook);
         } else if (profileCopy.kind == ImportProfileKind::Firefox) {
@@ -321,7 +342,7 @@ void BrowserImportService::previewSource(QString const& sourceId)
         // Build full un-capped plan off the GUI thread so apply & target-space dedup stay fast.
         ImportPlan fullPlan;
         if (!tree.cancelled && tree.error.isEmpty())
-            fullPlan = buildImportPlan(tree, /*existingDedupKeys=*/nullptr, /*enforceItemCap=*/false);
+            fullPlan = buildImportPlan(tree, /*existingDedupKeys=*/nullptr, /*enforceItemCap=*/false, planOpts);
 
         if (!self)
             return;
@@ -347,10 +368,16 @@ void BrowserImportService::previewSource(QString const& sourceId)
                     self->m_cachedFullPlan.reset();
                     self->m_previewMap = QVariantMap {
                         { QStringLiteral("sourceId"), tree.sourceId },
+                        { QStringLiteral("kind"), importProfileKindToString(tree.kind) },
+                        { QStringLiteral("isArdiaSession"), tree.kind == ImportProfileKind::ArdiaSession },
                         { QStringLiteral("reading"), false },
                         { QStringLiteral("folders"), 0 },
                         { QStringLiteral("bookmarks"), 0 },
                         { QStringLiteral("pinned"), 0 },
+                        { QStringLiteral("essentials"), 0 },
+                        { QStringLiteral("openTabs"), 0 },
+                        { QStringLiteral("availableEssentials"), 0 },
+                        { QStringLiteral("availableOpenTabs"), 0 },
                         { QStringLiteral("duplicatesInTarget"), 0 },
                         { QStringLiteral("skippedUnsafe"), tree.counts.skippedUnsafe },
                         { QStringLiteral("skippedCredentialed"), tree.counts.skippedCredentialed },
@@ -442,12 +469,40 @@ void BrowserImportService::chooseHtmlFile()
 
 void BrowserImportService::setTarget(QString const& spaceChoice, QString const& mode)
 {
-    QString const cleanSpace = spaceChoice.trimmed().isEmpty() ? QStringLiteral("current") : spaceChoice.trimmed();
+    QString const cleanSpace = spaceChoice.trimmed().isEmpty() ? QStringLiteral("new") : spaceChoice.trimmed();
     QString const cleanMode = (mode.trimmed().compare(QStringLiteral("today"), Qt::CaseInsensitive) == 0)
         ? QStringLiteral("today")
         : QStringLiteral("pinned");
     m_targetSpaceChoice = cleanSpace;
     m_importMode = cleanMode;
+    recomputePreviewForTarget();
+}
+
+void BrowserImportService::setIncludeEssentials(bool include)
+{
+    if (m_includeEssentials == include)
+        return;
+    m_includeEssentials = include;
+    emit importOptionsChanged();
+    recomputePreviewForTarget();
+}
+
+void BrowserImportService::setIncludeOpenTabs(bool include)
+{
+    if (m_includeOpenTabs == include)
+        return;
+    m_includeOpenTabs = include;
+    emit importOptionsChanged();
+    recomputePreviewForTarget();
+}
+
+void BrowserImportService::setArdiaOptions(bool includeEssentials, bool includeOpenTabs)
+{
+    bool const changed = (m_includeEssentials != includeEssentials) || (m_includeOpenTabs != includeOpenTabs);
+    m_includeEssentials = includeEssentials;
+    m_includeOpenTabs = includeOpenTabs;
+    if (changed)
+        emit importOptionsChanged();
     recomputePreviewForTarget();
 }
 
@@ -466,8 +521,11 @@ QString BrowserImportService::resolveTargetWorkspaceIdForPreview() const
 
 void BrowserImportService::recomputePreviewForTarget()
 {
-    if (!m_cachedTree.has_value() || !m_cachedFullPlan.has_value())
+    if (!m_cachedTree.has_value())
         return;
+
+    ImportPlanOptions const planOpts { m_includeEssentials, m_includeOpenTabs };
+    m_cachedFullPlan = buildImportPlan(*m_cachedTree, /*existingDedupKeys=*/nullptr, /*enforceItemCap=*/false, planOpts);
 
     QSet<QString> existingKeys;
     if (m_tabManager) {
@@ -485,13 +543,20 @@ void BrowserImportService::recomputePreviewForTarget()
     int const remainingAfterDedup = std::max(0, totalItems - dupCount);
     bool const willTruncate = m_cachedFullPlan->counts.truncated
         || (remainingAfterDedup > ImportLimits::kMaxImportedItems);
+    bool const isArdia = (m_cachedTree->kind == ImportProfileKind::ArdiaSession);
 
     m_previewMap = QVariantMap {
         { QStringLiteral("sourceId"), m_cachedTree->sourceId },
+        { QStringLiteral("kind"), importProfileKindToString(m_cachedTree->kind) },
+        { QStringLiteral("isArdiaSession"), isArdia },
         { QStringLiteral("reading"), false },
         { QStringLiteral("folders"), m_cachedFullPlan->counts.folders },
         { QStringLiteral("bookmarks"), m_cachedFullPlan->counts.bookmarks },
         { QStringLiteral("pinned"), m_cachedFullPlan->counts.pinned },
+        { QStringLiteral("essentials"), m_cachedFullPlan->counts.essentials },
+        { QStringLiteral("openTabs"), m_cachedFullPlan->counts.openTabs },
+        { QStringLiteral("availableEssentials"), static_cast<int>(m_cachedTree->essentials.size()) },
+        { QStringLiteral("availableOpenTabs"), static_cast<int>(m_cachedTree->openTabs.size()) },
         { QStringLiteral("duplicatesInTarget"), dupCount },
         { QStringLiteral("skippedUnsafe"), m_cachedFullPlan->counts.skippedUnsafe },
         { QStringLiteral("skippedCredentialed"), m_cachedFullPlan->counts.skippedCredentialed },
@@ -507,15 +572,19 @@ QString BrowserImportService::computeNewSpaceName() const
     QString baseName = QStringLiteral("Imported");
     if (m_cachedTree.has_value() && !m_cachedTree->browserName.isEmpty()) {
         if (m_cachedTree->browserName == QStringLiteral("bookmarks.html"))
-            baseName = QStringLiteral("Bookmarks Import");
+            baseName = QStringLiteral("Bookmarks");
         else
-            baseName = QStringLiteral("%1 Import").arg(m_cachedTree->browserName);
+            baseName = m_cachedTree->browserName;
     }
     return baseName;
 }
 
 QString BrowserImportService::formatResultSummary(
+    bool isArdiaSession,
     int addedTabs,
+    int addedEssentials,
+    int addedPinnedTabs,
+    int addedOpenTabs,
     int addedFolders,
     int skippedDuplicates,
     int skippedUnsafe,
@@ -527,7 +596,28 @@ QString BrowserImportService::formatResultSummary(
     QString const& createdSpaceName) const
 {
     QStringList parts;
-    if (!createdSpaceName.isEmpty()) {
+    if (isArdiaSession) {
+        QStringList breakdown;
+        if (addedEssentials > 0)
+            breakdown.append(pluralize(addedEssentials, QStringLiteral("essential"), QStringLiteral("essentials")));
+        if (addedPinnedTabs > 0)
+            breakdown.append(QStringLiteral("%1 pinned").arg(addedPinnedTabs));
+        if (addedFolders > 0)
+            breakdown.append(pluralize(addedFolders, QStringLiteral("folder"), QStringLiteral("folders")));
+        if (addedOpenTabs > 0)
+            breakdown.append(pluralize(addedOpenTabs, QStringLiteral("open tab"), QStringLiteral("open tabs")));
+
+        if (!createdSpaceName.isEmpty()) {
+            parts.append(QStringLiteral("Imported %1 into the new Space \u201C%2\u201D.")
+                             .arg(pluralize(addedTabs, QStringLiteral("item"), QStringLiteral("items")),
+                                 createdSpaceName));
+        } else {
+            parts.append(QStringLiteral("Imported %1")
+                             .arg(pluralize(addedTabs, QStringLiteral("item"), QStringLiteral("items"))));
+        }
+        if (!breakdown.isEmpty())
+            parts.append(breakdown.join(QStringLiteral(", ")));
+    } else if (!createdSpaceName.isEmpty()) {
         parts.append(QStringLiteral("Imported %1 into the new Space \u201C%2\u201D.")
                          .arg(pluralize(addedTabs, QStringLiteral("bookmark"), QStringLiteral("bookmarks")),
                              createdSpaceName));
@@ -555,7 +645,9 @@ QString BrowserImportService::formatResultSummary(
                              QStringLiteral("links containing a password"))));
     }
     if (skippedOverLimit > 0 || truncated) {
-        parts.append(QStringLiteral("Stopped at 2,000 bookmarks"));
+        parts.append(isArdiaSession
+                ? QStringLiteral("Stopped at 2,000 items")
+                : QStringLiteral("Stopped at 2,000 bookmarks"));
     }
     if (walFallbackUsed) {
         parts.append(QStringLiteral("Some very recent bookmarks may be missing. Close Firefox and import again to include them."));
@@ -602,16 +694,20 @@ void BrowserImportService::importSelected()
         return;
     }
 
-    bool const pinned = (m_importMode != QStringLiteral("today"));
+    bool const isArdia = (m_cachedTree->kind == ImportProfileKind::ArdiaSession);
+    bool const pinned = isArdia ? true : (m_importMode != QStringLiteral("today"));
     TabManager::ImportApplyResult const applied = m_tabManager->applyImportPlan(
         targetSpaceId,
         pinned,
         m_cachedFullPlan->folders,
         m_cachedFullPlan->items);
 
-    // If a new Space was created but nothing ended up being added, delete the empty Space cleanly.
-    if (!createdSpaceId.isEmpty() && applied.addedTabs == 0) {
+    // If a new Space was created but no workspace-scoped tabs ended up inside it, delete the empty Space cleanly.
+    // TabManager::deleteWorkspace reassigns any surviving global Essentials to a live Space first.
+    if (!createdSpaceId.isEmpty() && (applied.addedTabs == 0 || m_tabManager->workspaceTabCount(createdSpaceId) == 0)) {
         m_tabManager->deleteWorkspace(createdSpaceId);
+        if (m_tabManager->isAutoSaveEnabled())
+            m_tabManager->saveSessionNow();
         createdSpaceId.clear();
         createdSpaceName.clear();
     }
@@ -626,7 +722,11 @@ void BrowserImportService::importSelected()
     bool const autoSave = m_tabManager->isAutoSaveEnabled();
 
     QString const summary = formatResultSummary(
+        isArdia,
         applied.addedTabs,
+        applied.addedEssentials,
+        applied.addedPinnedTabs,
+        applied.addedOpenTabs,
         applied.addedFolders,
         applied.skippedDuplicates,
         skippedUnsafe,
@@ -646,6 +746,9 @@ void BrowserImportService::importSelected()
         { QStringLiteral("canUndo"), applied.addedTabs > 0 && !applied.batchId.isEmpty() },
         { QStringLiteral("newSpaceId"), createdSpaceId },
         { QStringLiteral("addedTabs"), applied.addedTabs },
+        { QStringLiteral("addedEssentials"), applied.addedEssentials },
+        { QStringLiteral("addedPinnedTabs"), applied.addedPinnedTabs },
+        { QStringLiteral("addedOpenTabs"), applied.addedOpenTabs },
         { QStringLiteral("addedFolders"), applied.addedFolders },
         { QStringLiteral("mergedFolders"), applied.mergedFolders },
         { QStringLiteral("skippedDuplicates"), applied.skippedDuplicates },
@@ -653,7 +756,8 @@ void BrowserImportService::importSelected()
     };
 
     // Info-level log shows counts and display names only, never URLs, titles, or absolute paths (§3.5).
-    std::cout << "ravel-shell: imported " << applied.addedTabs << " bookmark(s) in "
+    std::cout << "ravel-shell: imported " << applied.addedTabs
+              << (isArdia ? " item(s) in " : " bookmark(s) in ")
               << applied.addedFolders << " folder(s) from "
               << m_cachedTree->browserName.toStdString()
               << " (" << m_cachedTree->profileName.toStdString() << ")\n";
@@ -686,8 +790,11 @@ bool BrowserImportService::undoLastImport()
     m_lastBatchId.clear();
 
     if (ok && !m_lastCreatedSpaceId.isEmpty()) {
-        if (m_tabManager->workspaceTabCount(m_lastCreatedSpaceId) == 0)
+        if (m_tabManager->workspaceTabCount(m_lastCreatedSpaceId) == 0) {
             m_tabManager->deleteWorkspace(m_lastCreatedSpaceId);
+            if (m_tabManager->isAutoSaveEnabled())
+                m_tabManager->saveSessionNow();
+        }
     }
     m_lastCreatedSpaceId.clear();
 

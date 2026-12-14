@@ -4,6 +4,7 @@
 #include "importer/ImportSafety.h"
 #include "importer/ProfileSnapshot.h"
 
+#include <QDateTime>
 #include <QFileInfo>
 #include <QHash>
 #include <QJsonArray>
@@ -14,6 +15,7 @@
 #include <QSqlError>
 #include <QSqlQuery>
 
+#include <algorithm>
 #include <atomic>
 
 namespace Ravel {
@@ -432,6 +434,7 @@ ImportTree parseChromiumBookmarks(
     tree.sourceId = profile.sourceId;
     tree.browserName = profile.browserName;
     tree.profileName = profile.profileName;
+    tree.kind = ImportProfileKind::Chromium;
 
     if (isCancelled(cancel)) {
         tree.cancelled = true;
@@ -540,6 +543,7 @@ ImportTree parseFirefoxPlaces(
     tree.sourceId = profile.sourceId;
     tree.browserName = profile.browserName;
     tree.profileName = profile.profileName;
+    tree.kind = ImportProfileKind::Firefox;
 
     if (isCancelled(cancel)) {
         tree.cancelled = true;
@@ -1065,6 +1069,530 @@ ImportTree parseNetscapeHtml(
 
     tree.toolbar = materializeArenaSubtree(arena, toolbarArenaIdx);
     tree.other = materializeArenaSubtree(arena, otherArenaIdx);
+    tree.kind = ImportProfileKind::Html;
+    return tree;
+}
+
+namespace {
+
+struct ArdiaGroupInfo {
+    QString id;
+    QString name;
+    bool pinned { false };
+    QString profileId;
+};
+
+QString ardiaExtractTabId(QJsonObject const& obj)
+{
+    QString id = obj.value(QStringLiteral("id")).toString().trimmed();
+    if (id.isEmpty())
+        id = obj.value(QStringLiteral("tabId")).toString().trimmed();
+    return id;
+}
+
+QString ardiaExtractRawUrl(QJsonObject const& obj)
+{
+    QString const pinnedUrl = obj.value(QStringLiteral("pinnedUrl")).toString().trimmed();
+    if (!pinnedUrl.isEmpty())
+        return pinnedUrl;
+    return obj.value(QStringLiteral("url")).toString().trimmed();
+}
+
+QString ardiaExtractRawTitle(QJsonObject const& obj)
+{
+    QString const customTitle = obj.value(QStringLiteral("customTitle")).toString().trimmed();
+    if (!customTitle.isEmpty())
+        return customTitle;
+    return obj.value(QStringLiteral("title")).toString();
+}
+
+bool ardiaIsTilePin(QJsonObject const& obj)
+{
+    QJsonValue const pinVal = obj.value(QStringLiteral("pin"));
+    if (pinVal.isObject()) {
+        return pinVal.toObject().value(QStringLiteral("as")).toString()
+                   .compare(QStringLiteral("tile"), Qt::CaseInsensitive)
+            == 0;
+    }
+    if (pinVal.isString())
+        return pinVal.toString().compare(QStringLiteral("tile"), Qt::CaseInsensitive) == 0;
+    return false;
+}
+
+bool ardiaIsExplicitPinned(QJsonObject const& obj)
+{
+    if (ardiaIsTilePin(obj))
+        return false;
+    QJsonValue const pinVal = obj.value(QStringLiteral("pin"));
+    if (pinVal.isObject() && !pinVal.toObject().isEmpty())
+        return true;
+    if (pinVal.isBool() && pinVal.toBool())
+        return true;
+    if (pinVal.isString() && !pinVal.toString().trimmed().isEmpty())
+        return true;
+    if (obj.value(QStringLiteral("pinned")).toBool(false))
+        return true;
+    return false;
+}
+
+qint64 ardiaParseClosedAtMs(QJsonValue const& v, bool& hasValue)
+{
+    hasValue = false;
+    if (v.isDouble()) {
+        hasValue = true;
+        return static_cast<qint64>(v.toDouble());
+    }
+    if (v.isString()) {
+        QString const s = v.toString().trimmed();
+        if (s.isEmpty())
+            return -1;
+        bool okNum = false;
+        qint64 const num = s.toLongLong(&okNum);
+        if (okNum) {
+            hasValue = true;
+            return num;
+        }
+        QDateTime const dt = QDateTime::fromString(s, Qt::ISODateWithMs);
+        if (dt.isValid()) {
+            hasValue = true;
+            return dt.toMSecsSinceEpoch();
+        }
+        QDateTime const dt2 = QDateTime::fromString(s, Qt::ISODate);
+        if (dt2.isValid()) {
+            hasValue = true;
+            return dt2.toMSecsSinceEpoch();
+        }
+    }
+    return -1;
+}
+
+void ardiaCollectGroups(
+    QJsonValue const& groupsVal,
+    bool forcePinned,
+    QHash<QString, ArdiaGroupInfo>& groupsById,
+    QStringList& groupOrder)
+{
+    auto ingestGroupObj = [&](QString const& fallbackId, QJsonObject const& gObj) {
+        QString gid = gObj.value(QStringLiteral("id")).toString().trimmed();
+        if (gid.isEmpty())
+            gid = fallbackId.trimmed();
+        if (gid.isEmpty())
+            return;
+        ArdiaGroupInfo info;
+        info.id = gid;
+        info.name = sanitizeFolderName(gObj.value(QStringLiteral("name")).toString());
+        info.pinned = forcePinned || gObj.value(QStringLiteral("pinned")).toBool(false);
+        info.profileId = gObj.value(QStringLiteral("profileId")).toString().trimmed();
+        if (!groupsById.contains(gid)) {
+            groupsById.insert(gid, info);
+            groupOrder.append(gid);
+        } else {
+            if (info.pinned)
+                groupsById[gid].pinned = true;
+            if (groupsById[gid].name == QStringLiteral("Untitled Folder")
+                && info.name != QStringLiteral("Untitled Folder")) {
+                groupsById[gid].name = info.name;
+            }
+        }
+    };
+
+    if (groupsVal.isArray()) {
+        for (QJsonValue const& v : groupsVal.toArray()) {
+            if (v.isObject())
+                ingestGroupObj({}, v.toObject());
+        }
+    } else if (groupsVal.isObject()) {
+        QJsonObject const obj = groupsVal.toObject();
+        for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+            if (it.value().isObject())
+                ingestGroupObj(it.key(), it.value().toObject());
+        }
+    }
+}
+
+} // namespace
+
+ImportTree parseArdiaSession(
+    ImportProfile const& profile,
+    CancelToken const& cancel,
+    QDeadlineTimer deadline,
+    ImportProbeHook const& probeHook)
+{
+    ImportTree tree;
+    tree.sourceId = profile.sourceId;
+    tree.browserName = profile.browserName.isEmpty() ? QStringLiteral("Ardia") : profile.browserName;
+    tree.profileName = profile.profileName;
+    tree.kind = ImportProfileKind::ArdiaSession;
+
+    if (isCancelled(cancel)) {
+        tree.cancelled = true;
+        return tree;
+    }
+    if (deadline.hasExpired()) {
+        tree.timedOut = true;
+        tree.error = QStringLiteral("Reading this profile took too long. Nothing was imported.");
+        return tree;
+    }
+
+    if (profile.bookmarksPath.isEmpty()) {
+        tree.error = QStringLiteral("Couldn't read this profile. Nothing was imported.");
+        return tree;
+    }
+    if (probeHook)
+        probeHook(profile.bookmarksPath);
+
+    ReadFileResult const read = readRegularFileUtf8(profile.bookmarksPath, ImportLimits::kMaxJsonBytes);
+    if (read.status == ReadFileStatus::TooLarge) {
+        tree.error = QStringLiteral("This Ardia session file is too large (over 32 MB).");
+        return tree;
+    }
+    if (read.status != ReadFileStatus::Ok) {
+        tree.error = QStringLiteral("Couldn't read this profile. Nothing was imported.");
+        return tree;
+    }
+
+    QJsonParseError err {};
+    QJsonDocument const doc = QJsonDocument::fromJson(read.rawBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject()) {
+        tree.error = QStringLiteral("This profile uses a format Ravel doesn't understand yet.");
+        return tree;
+    }
+
+    QJsonObject const root = doc.object();
+    QString const targetProfileId = profile.profileDirName.trimmed().isEmpty()
+        ? QStringLiteral("Default")
+        : profile.profileDirName.trimmed();
+    QJsonObject const profilesObj = root.value(QStringLiteral("profiles")).toObject();
+    bool const singleOrFallbackProfile = profilesObj.isEmpty()
+        || (profilesObj.size() == 1 && profilesObj.contains(targetProfileId));
+
+    auto matchesProfile = [&](QString const& itemProfileId, QString const& fallbackProfileId) -> bool {
+        QString const pid = itemProfileId.trimmed();
+        if (!pid.isEmpty())
+            return pid == targetProfileId;
+        QString const fpid = fallbackProfileId.trimmed();
+        if (!fpid.isEmpty())
+            return fpid == targetProfileId;
+        return singleOrFallbackProfile || targetProfileId == QStringLiteral("Default");
+    };
+
+    // 1. Collect all known groups (live, parkedPins[profileId], and later selected closedWindow).
+    QHash<QString, ArdiaGroupInfo> allGroupsById;
+    QStringList allGroupOrder;
+    QSet<QString> pinnedGroupIds;
+    QStringList pinnedGroupOrder;
+    auto markGroupPinned = [&](QString const& gid) {
+        if (gid.isEmpty() || !allGroupsById.contains(gid))
+            return;
+        if (!pinnedGroupIds.contains(gid)) {
+            pinnedGroupIds.insert(gid);
+            pinnedGroupOrder.append(gid);
+        }
+    };
+
+    // Parked pins groups for targetProfileId (all parked groups are pinned folders).
+    QJsonObject const parkedForProfile = root.value(QStringLiteral("parkedPins"))
+                                             .toObject()
+                                             .value(targetProfileId)
+                                             .toObject();
+    QHash<QString, ArdiaGroupInfo> parkedGroupsTmp;
+    QStringList parkedGroupOrderTmp;
+    ardiaCollectGroups(parkedForProfile.value(QStringLiteral("groups")), /*forcePinned=*/true, parkedGroupsTmp, parkedGroupOrderTmp);
+    for (QString const& gid : parkedGroupOrderTmp) {
+        allGroupsById.insert(gid, parkedGroupsTmp.value(gid));
+        allGroupOrder.append(gid);
+        markGroupPinned(gid);
+    }
+
+    // Live groups.
+    QHash<QString, ArdiaGroupInfo> liveGroupsTmp;
+    QStringList liveGroupOrderTmp;
+    ardiaCollectGroups(root.value(QStringLiteral("groups")), /*forcePinned=*/false, liveGroupsTmp, liveGroupOrderTmp);
+    for (QString const& gid : liveGroupOrderTmp) {
+        ArdiaGroupInfo const& info = liveGroupsTmp.value(gid);
+        if (!allGroupsById.contains(gid)) {
+            allGroupsById.insert(gid, info);
+            allGroupOrder.append(gid);
+        } else if (info.pinned) {
+            allGroupsById[gid].pinned = true;
+        }
+        if (info.pinned && matchesProfile(info.profileId, {}))
+            markGroupPinned(gid);
+    }
+
+    // 2. Collect live tabs matching targetProfileId.
+    QVector<QJsonObject> liveTabs;
+    {
+        QJsonValue const tabsVal = root.value(QStringLiteral("tabs"));
+        auto ingestLiveTab = [&](QJsonObject const& tObj) {
+            if (!matchesProfile(tObj.value(QStringLiteral("profileId")).toString(), {}))
+                return;
+            liveTabs.append(tObj);
+            if (ardiaIsExplicitPinned(tObj)) {
+                QString const gid = tObj.value(QStringLiteral("groupId")).toString().trimmed();
+                if (!gid.isEmpty() && allGroupsById.contains(gid))
+                    markGroupPinned(gid);
+            }
+        };
+        if (tabsVal.isArray()) {
+            for (QJsonValue const& v : tabsVal.toArray()) {
+                if (v.isObject())
+                    ingestLiveTab(v.toObject());
+            }
+        } else if (tabsVal.isObject()) {
+            QJsonObject const obj = tabsVal.toObject();
+            for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+                if (it.value().isObject())
+                    ingestLiveTab(it.value().toObject());
+            }
+        }
+    }
+    bool const hasLiveTabsForProfile = !liveTabs.isEmpty();
+
+    // 3. Collect parkedPins[targetProfileId].tabs.
+    QVector<QJsonObject> parkedTabs;
+    {
+        QJsonArray const arr = parkedForProfile.value(QStringLiteral("tabs")).toArray();
+        parkedTabs.reserve(arr.size());
+        for (QJsonValue const& v : arr) {
+            if (!v.isObject())
+                continue;
+            QJsonObject const tObj = v.toObject();
+            if (!matchesProfile(tObj.value(QStringLiteral("profileId")).toString(), targetProfileId))
+                continue;
+            parkedTabs.append(tObj);
+            QString const gid = tObj.value(QStringLiteral("groupId")).toString().trimmed();
+            if (!gid.isEmpty() && allGroupsById.contains(gid))
+                markGroupPinned(gid);
+        }
+    }
+
+    // 4. When live tabs for this profile are empty, pick the most recent matching closedWindows entry.
+    QVector<QJsonObject> closedWinTabs;
+    if (!hasLiveTabsForProfile) {
+        QJsonArray const closedArr = root.value(QStringLiteral("closedWindows")).toArray();
+        int bestIdx = -1;
+        bool bestIsLast = false;
+        bool bestHasClosedAt = false;
+        qint64 bestClosedAtMs = -1;
+
+        for (int i = 0; i < closedArr.size(); ++i) {
+            QJsonValue const v = closedArr.at(i);
+            if (!v.isObject())
+                continue;
+            QJsonObject const cwObj = v.toObject();
+            QJsonArray const cwTabs = cwObj.value(QStringLiteral("tabs")).toArray();
+            if (cwTabs.isEmpty())
+                continue;
+
+            QString winProfileId = cwObj.value(QStringLiteral("window")).toObject().value(QStringLiteral("profileId")).toString().trimmed();
+            if (winProfileId.isEmpty())
+                winProfileId = cwObj.value(QStringLiteral("profileId")).toString().trimmed();
+
+            bool hasMatchingTab = false;
+            for (QJsonValue const& tv : cwTabs) {
+                if (!tv.isObject())
+                    continue;
+                if (matchesProfile(tv.toObject().value(QStringLiteral("profileId")).toString(), winProfileId)) {
+                    hasMatchingTab = true;
+                    break;
+                }
+            }
+            if (!hasMatchingTab)
+                continue;
+
+            bool const isLast = cwObj.value(QStringLiteral("lastWindow")).toBool(false);
+            bool hasClosedAt = false;
+            qint64 const closedAtMs = ardiaParseClosedAtMs(cwObj.value(QStringLiteral("closedAt")), hasClosedAt);
+
+            bool better = false;
+            if (bestIdx < 0) {
+                better = true;
+            } else if (isLast != bestIsLast) {
+                better = isLast;
+            } else if (hasClosedAt && bestHasClosedAt) {
+                better = (closedAtMs > bestClosedAtMs);
+            } else if (hasClosedAt && !bestHasClosedAt) {
+                better = true;
+            }
+
+            if (better) {
+                bestIdx = i;
+                bestIsLast = isLast;
+                bestHasClosedAt = hasClosedAt;
+                bestClosedAtMs = closedAtMs;
+            }
+        }
+
+        if (bestIdx >= 0) {
+            QJsonObject const cwObj = closedArr.at(bestIdx).toObject();
+            QString winProfileId = cwObj.value(QStringLiteral("window")).toObject().value(QStringLiteral("profileId")).toString().trimmed();
+            if (winProfileId.isEmpty())
+                winProfileId = cwObj.value(QStringLiteral("profileId")).toString().trimmed();
+
+            QHash<QString, ArdiaGroupInfo> cwGroupsTmp;
+            QStringList cwGroupOrderTmp;
+            ardiaCollectGroups(cwObj.value(QStringLiteral("groups")), /*forcePinned=*/false, cwGroupsTmp, cwGroupOrderTmp);
+            for (QString const& gid : cwGroupOrderTmp) {
+                ArdiaGroupInfo const& info = cwGroupsTmp.value(gid);
+                if (!allGroupsById.contains(gid)) {
+                    allGroupsById.insert(gid, info);
+                    allGroupOrder.append(gid);
+                } else if (info.pinned) {
+                    allGroupsById[gid].pinned = true;
+                }
+                if (info.pinned)
+                    markGroupPinned(gid);
+            }
+
+            QJsonArray const cwTabs = cwObj.value(QStringLiteral("tabs")).toArray();
+            closedWinTabs.reserve(cwTabs.size());
+            for (QJsonValue const& tv : cwTabs) {
+                if (!tv.isObject())
+                    continue;
+                QJsonObject const tObj = tv.toObject();
+                if (!matchesProfile(tObj.value(QStringLiteral("profileId")).toString(), winProfileId))
+                    continue;
+                closedWinTabs.append(tObj);
+                if (ardiaIsExplicitPinned(tObj)) {
+                    QString const gid = tObj.value(QStringLiteral("groupId")).toString().trimmed();
+                    if (!gid.isEmpty() && allGroupsById.contains(gid))
+                        markGroupPinned(gid);
+                }
+            }
+        }
+    }
+
+    // 5. Three-pass extraction with strict dedup priority: Essentials > Pinned > Open Tabs.
+    QSet<QString> seenDedupKeys;
+    QSet<QString> seenRawTabIds;
+    int parsedNodes = 0;
+
+    auto tryAcceptTab = [&](QJsonObject const& tabObj, QString& outUrl, QString& outTitle) -> bool {
+        if ((parsedNodes & 255) == 0) {
+            if (isCancelled(cancel)) {
+                tree.cancelled = true;
+                return false;
+            }
+            if (deadline.hasExpired()) {
+                tree.timedOut = true;
+                tree.error = QStringLiteral("Reading this profile took too long. Nothing was imported.");
+                return false;
+            }
+        }
+        if (parsedNodes >= ImportLimits::kMaxParsedNodes) {
+            tree.counts.truncated = true;
+            return false;
+        }
+
+        QString const tabId = ardiaExtractTabId(tabObj);
+        if (!tabId.isEmpty()) {
+            if (seenRawTabIds.contains(tabId))
+                return false;
+            seenRawTabIds.insert(tabId);
+        }
+
+        ++parsedNodes;
+        QString const rawUrl = ardiaExtractRawUrl(tabObj);
+        auto const cleanUrl = sanitizeImportUrlCounting(rawUrl, tree.counts);
+        if (!cleanUrl.has_value())
+            return false;
+
+        QString const dedupKey = importDedupKey(*cleanUrl);
+        if (seenDedupKeys.contains(dedupKey))
+            return false;
+        seenDedupKeys.insert(dedupKey);
+
+        outUrl = *cleanUrl;
+        outTitle = sanitizeImportTitle(ardiaExtractRawTitle(tabObj), *cleanUrl);
+        return true;
+    };
+
+    // Pass 1: Essentials (pin.as == "tile")
+    auto collectEssentialsFrom = [&](QVector<QJsonObject> const& list) {
+        for (QJsonObject const& tabObj : list) {
+            if (tree.cancelled || tree.timedOut || tree.counts.truncated)
+                return;
+            if (!ardiaIsTilePin(tabObj))
+                continue;
+            QString url;
+            QString title;
+            if (tryAcceptTab(tabObj, url, title))
+                tree.essentials.append(ImportNode { ImportNode::Kind::Bookmark, title, url, {} });
+        }
+    };
+    collectEssentialsFrom(liveTabs);
+    collectEssentialsFrom(parkedTabs);
+    if (!hasLiveTabsForProfile)
+        collectEssentialsFrom(closedWinTabs);
+    if (tree.cancelled || tree.timedOut)
+        return tree;
+
+    // Pass 2: Pinned Folders & Pinned Tabs
+    QVector<ImportNode> loosePinned;
+    QHash<QString, QVector<ImportNode>> pinnedByGroup;
+
+    auto collectPinnedFrom = [&](QVector<QJsonObject> const& list, bool treatAllNonTileAsPinned) {
+        for (QJsonObject const& tabObj : list) {
+            if (tree.cancelled || tree.timedOut || tree.counts.truncated)
+                return;
+            if (ardiaIsTilePin(tabObj))
+                continue;
+            QString const gid = tabObj.value(QStringLiteral("groupId")).toString().trimmed();
+            bool const inPinnedGroup = !gid.isEmpty() && pinnedGroupIds.contains(gid);
+            if (!treatAllNonTileAsPinned && !ardiaIsExplicitPinned(tabObj) && !inPinnedGroup)
+                continue;
+            QString url;
+            QString title;
+            if (!tryAcceptTab(tabObj, url, title))
+                continue;
+            ImportNode node { ImportNode::Kind::Bookmark, title, url, {} };
+            if (!gid.isEmpty() && allGroupsById.contains(gid)) {
+                markGroupPinned(gid);
+                pinnedByGroup[gid].append(std::move(node));
+            } else {
+                loosePinned.append(std::move(node));
+            }
+        }
+    };
+    collectPinnedFrom(liveTabs, /*treatAllNonTileAsPinned=*/false);
+    collectPinnedFrom(parkedTabs, /*treatAllNonTileAsPinned=*/true);
+    if (!hasLiveTabsForProfile)
+        collectPinnedFrom(closedWinTabs, /*treatAllNonTileAsPinned=*/false);
+    if (tree.cancelled || tree.timedOut)
+        return tree;
+
+    for (ImportNode& n : loosePinned)
+        tree.toolbar.children.append(std::move(n));
+    for (QString const& gid : pinnedGroupOrder) {
+        auto it = pinnedByGroup.find(gid);
+        if (it == pinnedByGroup.end() || it->isEmpty())
+            continue;
+        ImportNode folderNode;
+        folderNode.kind = ImportNode::Kind::Folder;
+        folderNode.title = allGroupsById.value(gid).name;
+        folderNode.children = std::move(*it);
+        tree.toolbar.children.append(std::move(folderNode));
+    }
+
+    // Pass 3: Open Tabs (live tabs if present for profile, else latest closed window)
+    QVector<QJsonObject> const& openSource = hasLiveTabsForProfile ? liveTabs : closedWinTabs;
+    for (QJsonObject const& tabObj : openSource) {
+        if (tree.cancelled || tree.timedOut || tree.counts.truncated)
+            break;
+        if (ardiaIsTilePin(tabObj) || ardiaIsExplicitPinned(tabObj))
+            continue;
+        QString const gid = tabObj.value(QStringLiteral("groupId")).toString().trimmed();
+        if (!gid.isEmpty() && pinnedGroupIds.contains(gid))
+            continue;
+        QString url;
+        QString title;
+        if (tryAcceptTab(tabObj, url, title))
+            tree.openTabs.append(ImportNode { ImportNode::Kind::Bookmark, title, url, {} });
+    }
+
+    tree.counts.essentials = static_cast<int>(tree.essentials.size());
+    tree.counts.openTabs = static_cast<int>(tree.openTabs.size());
     return tree;
 }
 

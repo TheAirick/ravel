@@ -548,15 +548,19 @@ public:
         QString const& fieldKind,
         QString& detailOut);
 
-    // RAV-44: Single-transaction deferred batch import (0 WebContent spawns)
+    // RAV-44 / RAV-46: Single-transaction deferred batch import (0 WebContent spawns)
     struct ImportApplyResult {
         QString batchId;
         int addedTabs { 0 };
+        int addedEssentials { 0 };
+        int addedPinnedTabs { 0 };
+        int addedOpenTabs { 0 };
         int addedFolders { 0 };
         int mergedFolders { 0 };
         int skippedDuplicates { 0 };
         int skippedOverLimit { 0 };
         QVector<int> createdTabIds;
+        QVector<int> createdEssentialTabIds;
         QStringList createdGroupIds;
     };
     ImportApplyResult applyImportPlan(
@@ -746,6 +750,7 @@ private:
         QString batchId;
         QString workspaceId;
         QVector<int> createdTabIds;
+        QVector<int> createdEssentialTabIds;
         QStringList createdGroupIds;
     };
 

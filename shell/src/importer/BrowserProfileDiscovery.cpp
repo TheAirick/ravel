@@ -212,10 +212,154 @@ QHash<QString, QString> readChromiumProfileNames(
     return names;
 }
 
+bool hasChromiumBookmarksContent(QString const& bookmarksPath, QString const& canonicalRoot, ImportProbeHook const& probeHook)
+{
+    if (!isWithinRoot(bookmarksPath, canonicalRoot))
+        return false;
+    if (probeHook)
+        probeHook(bookmarksPath);
+
+    ReadFileResult const read = readRegularFileUtf8(bookmarksPath, ImportLimits::kMaxJsonBytes);
+    if (read.status != ReadFileStatus::Ok)
+        return false;
+    QJsonParseError err {};
+    QJsonDocument const doc = QJsonDocument::fromJson(read.rawBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+    QJsonObject const roots = doc.object().value(QStringLiteral("roots")).toObject();
+    static QStringList const kRootKeys = {
+        QStringLiteral("bookmark_bar"),
+        QStringLiteral("other"),
+        QStringLiteral("synced"),
+    };
+    for (QString const& key : kRootKeys) {
+        QJsonValue const v = roots.value(key);
+        if (v.isObject() && !v.toObject().value(QStringLiteral("children")).toArray().isEmpty())
+            return true;
+    }
+    return false;
+}
+
+bool discoverArdiaSession(
+    ImportEnv const& env,
+    QString const& containmentRoot,
+    QVector<ImportProfile>& out,
+    ImportProbeHook const& probeHook)
+{
+    QString dataBase = env.dataHome;
+    if (dataBase.isEmpty() && !env.home.isEmpty())
+        dataBase = QDir(env.home).filePath(QStringLiteral(".local/share"));
+    if (dataBase.isEmpty())
+        return false;
+
+    QString const sessionPath = QDir(dataBase).filePath(QStringLiteral("ardia-gpui/session.json"));
+    if (!isRegularFileNoLock(sessionPath, containmentRoot, probeHook))
+        return false;
+
+    QFileInfo const fi(sessionPath);
+    QString const canonSessionPath = fi.canonicalFilePath().isEmpty()
+        ? QDir::cleanPath(fi.absoluteFilePath())
+        : fi.canonicalFilePath();
+    if (!isWithinRoot(canonSessionPath, containmentRoot))
+        return false;
+
+    QString const sessionDir = QFileInfo(canonSessionPath).absolutePath();
+    ReadFileResult const read = readRegularFileUtf8(canonSessionPath, ImportLimits::kMaxJsonBytes);
+    if (read.status == ReadFileStatus::TooLarge) {
+        ImportProfile prof;
+        prof.sourceId = QStringLiteral("ardia-session:%1:Default").arg(canonSessionPath);
+        prof.browserId = QStringLiteral("ardia");
+        prof.browserName = QStringLiteral("Ardia");
+        prof.profileDirName = QStringLiteral("Default");
+        prof.profileName = QStringLiteral("Default");
+        prof.packaging = QString();
+        prof.kind = ImportProfileKind::ArdiaSession;
+        prof.rootPath = sessionDir;
+        prof.profilePath = sessionDir;
+        prof.bookmarksPath = canonSessionPath;
+        prof.isDefault = true;
+        out.append(std::move(prof));
+        return true;
+    }
+    if (read.status != ReadFileStatus::Ok)
+        return false;
+
+    QJsonParseError err {};
+    QJsonDocument const doc = QJsonDocument::fromJson(read.rawBytes, &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return false;
+
+    QJsonObject const root = doc.object();
+    QJsonObject const profilesObj = root.value(QStringLiteral("profiles")).toObject();
+    QJsonArray const profileOrderArr = root.value(QStringLiteral("profileOrder")).toArray();
+
+    QStringList profileIds;
+    QSet<QString> seenIds;
+    auto addProfileId = [&](QString const& pid) {
+        QString const cleaned = pid.trimmed();
+        if (cleaned.isEmpty() || seenIds.contains(cleaned))
+            return;
+        if (profileIds.size() >= ImportLimits::kMaxProfilesPerRoot)
+            return;
+        seenIds.insert(cleaned);
+        profileIds.append(cleaned);
+    };
+
+    for (QJsonValue const& v : profileOrderArr) {
+        if (v.isString())
+            addProfileId(v.toString());
+    }
+
+    QStringList extraKeys = profilesObj.keys();
+    std::sort(extraKeys.begin(), extraKeys.end(), [](QString const& a, QString const& b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    for (QString const& key : extraKeys)
+        addProfileId(key);
+
+    if (profileIds.isEmpty()) {
+        QJsonValue const tabsVal = root.value(QStringLiteral("tabs"));
+        bool const hasTabs = (tabsVal.isObject() && !tabsVal.toObject().isEmpty())
+            || (tabsVal.isArray() && !tabsVal.toArray().isEmpty());
+        bool const hasParked = !root.value(QStringLiteral("parkedPins")).toObject().isEmpty();
+        bool const hasClosed = !root.value(QStringLiteral("closedWindows")).toArray().isEmpty();
+        if (!hasTabs && !hasParked && !hasClosed)
+            return false;
+        profileIds.append(QStringLiteral("Default"));
+    }
+
+    int added = 0;
+    for (QString const& pid : profileIds) {
+        QJsonObject const pObj = profilesObj.value(pid).toObject();
+        QString const rawName = pObj.value(QStringLiteral("name")).toString();
+        QString const displayName = !rawName.trimmed().isEmpty()
+            ? sanitizeFolderName(rawName)
+            : sanitizeFolderName(pid);
+
+        ImportProfile prof;
+        prof.sourceId = QStringLiteral("ardia-session:%1:%2").arg(canonSessionPath, pid);
+        prof.browserId = QStringLiteral("ardia");
+        prof.browserName = QStringLiteral("Ardia");
+        prof.profileDirName = pid;
+        prof.profileName = displayName;
+        prof.packaging = QString();
+        prof.kind = ImportProfileKind::ArdiaSession;
+        prof.rootPath = sessionDir;
+        prof.profilePath = sessionDir;
+        prof.bookmarksPath = canonSessionPath;
+        prof.isDefault = (added == 0);
+        out.append(std::move(prof));
+        ++added;
+    }
+
+    return added > 0;
+}
+
 void discoverChromiumRoot(
     RootSpec const& spec,
     QString const& canonicalRootDir,
     QString const& containmentRoot,
+    bool ardiaNativePresent,
     QVector<ImportProfile>& out,
     ImportProbeHook const& probeHook)
 {
@@ -266,8 +410,15 @@ void discoverChromiumRoot(
         QString const accountBookmarksPath = QDir(profPath).filePath(QStringLiteral("AccountBookmarks"));
         QString const prefsPath = QDir(profPath).filePath(QStringLiteral("Preferences"));
 
-        bool const hasBookmarks = isRegularFileNoLock(bookmarksPath, containmentRoot, probeHook);
-        bool const hasAccountBookmarks = isRegularFileNoLock(accountBookmarksPath, containmentRoot, probeHook);
+        bool const suppressEmptyArdiaBookmarks = ardiaNativePresent && spec.browserId == QStringLiteral("ardia");
+        bool hasBookmarks = isRegularFileNoLock(bookmarksPath, containmentRoot, probeHook);
+        bool hasAccountBookmarks = isRegularFileNoLock(accountBookmarksPath, containmentRoot, probeHook);
+        if (suppressEmptyArdiaBookmarks) {
+            if (hasBookmarks && !hasChromiumBookmarksContent(bookmarksPath, containmentRoot, probeHook))
+                hasBookmarks = false;
+            if (hasAccountBookmarks && !hasChromiumBookmarksContent(accountBookmarksPath, containmentRoot, probeHook))
+                hasAccountBookmarks = false;
+        }
         bool const hasPinned = !hasBookmarks && !hasAccountBookmarks
             ? hasChromiumPinnedTabs(prefsPath, containmentRoot, probeHook)
             : false;
@@ -287,21 +438,24 @@ void discoverChromiumRoot(
         } else {
             prof.profileName = sanitizeFolderName(dirName);
         }
-        prof.packaging = spec.packaging;
+        prof.packaging = suppressEmptyArdiaBookmarks
+            ? (spec.packaging.isEmpty() ? QStringLiteral("Bookmarks") : spec.packaging)
+            : spec.packaging;
         prof.kind = ImportProfileKind::Chromium;
         prof.rootPath = canonicalRootDir;
         prof.profilePath = profFi.canonicalFilePath().isEmpty() ? profPath : profFi.canonicalFilePath();
         prof.bookmarksPath = hasBookmarks ? bookmarksPath : QString();
         prof.accountBookmarksPath = hasAccountBookmarks ? accountBookmarksPath : QString();
         prof.preferencesPath = isRegularFileNoLock(prefsPath, containmentRoot, probeHook) ? prefsPath : QString();
-        prof.isDefault = (dirName == QStringLiteral("Default"));
+        prof.isDefault = !suppressEmptyArdiaBookmarks && (dirName == QStringLiteral("Default"));
 
         out.append(std::move(prof));
         ++addedForRoot;
     }
 
-    // If no profile was named "Default", mark the first profile of this root as default.
-    if (addedForRoot > 0) {
+    // If no profile was named "Default", mark the first profile of this root as default
+    // (unless native Ardia session already owns the default Ardia entry).
+    if (addedForRoot > 0 && !(ardiaNativePresent && spec.browserId == QStringLiteral("ardia"))) {
         bool anyDefault = false;
         int const startIdx = static_cast<int>(out.size()) - addedForRoot;
         for (int i = startIdx; i < out.size(); ++i) {
@@ -537,6 +691,12 @@ ImportEnv BrowserProfileDiscovery::systemImportEnv()
     else
         env.cacheHome = QDir(env.home).filePath(QStringLiteral(".cache"));
 
+    QString const xdgData = QString::fromLocal8Bit(qgetenv("XDG_DATA_HOME")).trimmed();
+    if (!xdgData.isEmpty() && QDir::isAbsolutePath(xdgData))
+        env.dataHome = QDir::cleanPath(xdgData);
+    else
+        env.dataHome = QDir(env.home).filePath(QStringLiteral(".local/share"));
+
     return env;
 }
 
@@ -549,6 +709,10 @@ QVector<ImportProfile> BrowserProfileDiscovery::discoverProfiles(
     QDeadlineTimer const deadline(ImportLimits::kDiscoveryDeadlineMs);
     QString const containmentRoot = normalizedContainmentRoot(env);
     bool const sqliteAvailable = QSqlDatabase::isDriverAvailable(QStringLiteral("QSQLITE"));
+
+    bool hasNativeArdiaSession = false;
+    if (!isCancelled(cancel) && !deadline.hasExpired())
+        hasNativeArdiaSession = discoverArdiaSession(env, containmentRoot, results, probeHook);
 
     QSet<QString> seenRoots;
     for (RootSpec const& spec : browserRootTable()) {
@@ -579,7 +743,7 @@ QVector<ImportProfile> BrowserProfileDiscovery::discoverProfiles(
         seenRoots.insert(canonRoot);
 
         if (spec.kind == ImportProfileKind::Chromium) {
-            discoverChromiumRoot(spec, canonRoot, containmentRoot, results, probeHook);
+            discoverChromiumRoot(spec, canonRoot, containmentRoot, hasNativeArdiaSession, results, probeHook);
         } else if (spec.kind == ImportProfileKind::Firefox) {
             discoverFirefoxRoot(spec, canonRoot, containmentRoot, sqliteAvailable, results, probeHook);
         }
