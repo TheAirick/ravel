@@ -1,4 +1,5 @@
 #include "config/RavelConfig.h"
+#include "model/UrlDisplayParts.h"
 
 #include "config/SafeFileRead.h"
 #include "config/TomlLite.h"
@@ -2816,6 +2817,16 @@ QVariantList RavelConfig::searchEnginePresets() const
 QString RavelConfig::resolveAddressInput(QString const& rawInput) const
 {
     return resolveAddressInput(rawInput, searchUrlTemplate());
+}
+
+QString RavelConfig::displayHostForUrl(QString const& rawUrl)
+{
+    return display_host_for_url(rawUrl);
+}
+
+QVariantMap RavelConfig::urlDisplayParts(QString const& rawUrl)
+{
+    return url_display_parts(rawUrl);
 }
 
 void RavelConfig::setFallbackBrowser(QString const& browser)

@@ -2,6 +2,8 @@ import QtQuick
 import Ravel.Shell
 
 // Single-line text with a smooth right-edge alpha fade and zero ellipsis (§2.7 & §5.3).
+// Supports an optional two-tone secondary text run (RAV-40 §2.3) and left-elision anti-spoof
+// mode while remaining 100% backward compatible with existing single-text call sites.
 // Enables a GPU shader layer ONLY while overflowing on a hardware-accelerated backend,
 // and gracefully falls back to clean clipping under GraphicsInfo.Software (offscreen).
 Item {
@@ -11,6 +13,12 @@ Item {
     property color color: Theme.textRow
     property int fontPixelSize: Theme.fontBody
     property int fontWeight: Theme.fontWeightMedium
+    property string secondaryText: ""
+    property color secondaryColor: Theme.textTertiary
+    property int secondaryWeight: Theme.fontWeightRegular
+    property string primaryObjectName: ""
+    property string secondaryObjectName: ""
+    property bool elideLeftPrimary: false
     property real fadeWidth: Theme.fadeW
     property real rightInset: 0
 
@@ -18,11 +26,13 @@ Item {
         GraphicsInfo.api === GraphicsInfo.Software || GraphicsInfo.api === GraphicsInfo.Unknown
     readonly property real availableWidth: Math.max(0, width - animatedRightInset)
     readonly property real contentImplicitWidth: label.implicitWidth
-    readonly property bool overflowing: width > 1 && label.implicitWidth > availableWidth + 0.5
-    readonly property bool useShaderFade: overflowing && !isSoftwareRenderer
+        + (secondaryLabel.visible ? secondaryLabel.implicitWidth : 0)
+    readonly property bool overflowing: width > 1 && contentImplicitWidth > availableWidth + 0.5
+    readonly property bool useShaderFade: overflowing && !isSoftwareRenderer && !elideLeftPrimary
 
     property real animatedRightInset: rightInset
     Behavior on animatedRightInset {
+        enabled: !Motion.reducedMotion
         NumberAnimation {
             duration: Motion.fast
             easing.type: Easing.BezierSpline
@@ -30,8 +40,8 @@ Item {
         }
     }
 
-    implicitWidth: label.implicitWidth
-    implicitHeight: label.implicitHeight
+    implicitWidth: contentImplicitWidth
+    implicitHeight: Math.max(label.implicitHeight, secondaryLabel.visible ? secondaryLabel.implicitHeight : 0)
 
     Item {
         id: textLayerHost
@@ -41,7 +51,7 @@ Item {
         // Under software fallback, clip cleanly to availableWidth.
         width: fadeRoot.isSoftwareRenderer ? fadeRoot.availableWidth : fadeRoot.width
         height: fadeRoot.height
-        clip: fadeRoot.isSoftwareRenderer && fadeRoot.overflowing
+        clip: (fadeRoot.isSoftwareRenderer && fadeRoot.overflowing) || fadeRoot.elideLeftPrimary
 
         layer.enabled: fadeRoot.useShaderFade
         layer.smooth: true
@@ -57,19 +67,41 @@ Item {
             }
         }
 
-        Text {
-            id: label
+        Row {
+            id: textRow
             x: 0
             anchors.verticalCenter: parent.verticalCenter
-            text: fadeRoot.text
-            color: fadeRoot.color
-            font.family: Theme.fontFamily
-            font.pixelSize: fadeRoot.fontPixelSize
-            font.weight: fadeRoot.fontWeight
-            font.hintingPreference: Font.PreferNoHinting
-            elide: Text.ElideNone
-            wrapMode: Text.NoWrap
-            textFormat: Text.PlainText
+            spacing: 0
+
+            Text {
+                id: label
+                objectName: fadeRoot.primaryObjectName
+                width: fadeRoot.elideLeftPrimary ? fadeRoot.availableWidth : implicitWidth
+                text: fadeRoot.text
+                color: fadeRoot.color
+                font.family: Theme.fontFamily
+                font.pixelSize: fadeRoot.fontPixelSize
+                font.weight: fadeRoot.fontWeight
+                font.hintingPreference: Font.PreferNoHinting
+                elide: fadeRoot.elideLeftPrimary ? Text.ElideLeft : Text.ElideNone
+                wrapMode: Text.NoWrap
+                textFormat: Text.PlainText
+            }
+
+            Text {
+                id: secondaryLabel
+                objectName: fadeRoot.secondaryObjectName
+                visible: fadeRoot.secondaryText.length > 0 && !fadeRoot.elideLeftPrimary
+                text: fadeRoot.secondaryText
+                color: fadeRoot.secondaryColor
+                font.family: Theme.fontFamily
+                font.pixelSize: fadeRoot.fontPixelSize
+                font.weight: fadeRoot.secondaryWeight
+                font.hintingPreference: Font.PreferNoHinting
+                elide: Text.ElideNone
+                wrapMode: Text.NoWrap
+                textFormat: Text.PlainText
+            }
         }
     }
 }

@@ -248,6 +248,8 @@ public:
     Q_INVOKABLE QString validateSearchCustomUrl(QString const& url) const;
     Q_INVOKABLE QVariantList searchEnginePresets() const;
     Q_INVOKABLE QString resolveAddressInput(QString const& rawInput) const;
+    Q_INVOKABLE static QString displayHostForUrl(QString const& rawUrl);
+    Q_INVOKABLE static QVariantMap urlDisplayParts(QString const& rawUrl);
 
     int sidebarWidth() const { return m_state.sidebarWidth; }
     void setSidebarWidth(int width);
