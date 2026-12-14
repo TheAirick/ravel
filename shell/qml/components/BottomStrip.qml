@@ -14,6 +14,10 @@ Item {
     property Item backdropSourceItem: null
     property bool hasUntouchedDownloads: DownloadsManager.hasUntouched || DownloadsManager.activeCount > 0
     property bool hoveredForTesting: false
+    property string spaceDropTargetWorkspaceId: ""
+    property string spaceDropState: ""
+    property string spaceDropBlockedReason: ""
+    property bool dragActive: false
 
     readonly property Item effectiveBackdropSource: backdropSourceItem
         ? backdropSourceItem
@@ -33,6 +37,18 @@ Item {
         "#BB9AF7",
         "#7DCFFF"
     ]
+
+    function spaceSwitcherHit(globalX, globalY) {
+        return spaceSwitcher.hitTestDot(globalX, globalY)
+    }
+
+    function spaceDotItemFor(workspaceId) {
+        return spaceSwitcher.dotItemFor(workspaceId)
+    }
+
+    function pulseSpaceDotAbsorb(workspaceId) {
+        spaceSwitcher.pulseAbsorb(workspaceId)
+    }
 
     function openUpwardPopup(popupObj, anchorItem, desiredW, desiredH) {
         if (!anchorItem)
@@ -153,6 +169,90 @@ Item {
         wsNameInput.selectAll()
     }
 
+    // Floating Space-dot drop chip above the hovered dot (RAV-47 §3.3)
+    Item {
+        id: spaceDropChipLayer
+        anchors.fill: parent
+        z: 50
+        enabled: false
+
+        readonly property var targetInfo: bottomStrip.spaceDropTargetWorkspaceId.length > 0
+            ? spaceSwitcher.dotInfoFor(bottomStrip.spaceDropTargetWorkspaceId)
+            : null
+        readonly property bool chipActive: targetInfo !== null && bottomStrip.spaceDropState.length > 0
+
+        Rectangle {
+            id: spaceDropChip
+            objectName: "spaceDotDropChip"
+            visible: opacity > 0.01
+            opacity: spaceDropChipLayer.chipActive ? 1.0 : 0.0
+            height: 22
+            width: Math.min(bottomStrip.width, chipRow.implicitWidth + 14)
+            radius: 6
+            color: bottomStrip.spaceDropState === "confirm" ? Theme.settingsWarningFill : Theme.popover
+            border.width: 1
+            border.color: bottomStrip.spaceDropState === "confirm"
+                ? Theme.settingsWarningStroke
+                : (bottomStrip.spaceDropState === "blocked" ? Theme.settingsDangerStroke : Theme.popoverStroke)
+            y: -height - 6
+            x: {
+                var info = spaceDropChipLayer.targetInfo
+                if (!info || !info.item)
+                    return Math.round((bottomStrip.width - width) * 0.5)
+                var mapped = info.item.mapToItem(bottomStrip, info.item.width * 0.5, 0)
+                return Math.round(Math.max(0, Math.min(mapped.x - width * 0.5, bottomStrip.width - width)))
+            }
+
+            Behavior on opacity {
+                enabled: Motion.scale > 0.0
+                OpacityAnimator {
+                    duration: Motion.hoverInMs
+                    easing.type: Easing.OutCubic
+                }
+            }
+
+            Row {
+                id: chipRow
+                anchors.centerIn: parent
+                spacing: 4
+
+                WonderIcon {
+                    visible: bottomStrip.spaceDropState === "confirm"
+                    name: "lock"
+                    opticalSize: 12
+                    color: Theme.settingsWarningTone
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+
+                Text {
+                    text: {
+                        var info = spaceDropChipLayer.targetInfo
+                        if (!info)
+                            return ""
+                        if (bottomStrip.spaceDropState === "blocked") {
+                            return bottomStrip.spaceDropBlockedReason === "assistant-active"
+                                ? qsTr("Assistant busy")
+                                : qsTr("Can't move here")
+                        }
+                        if (bottomStrip.spaceDropState === "confirm") {
+                            return qsTr("Move to %1").arg(info.name) + " \u00B7 "
+                                + (info.isSandboxed ? qsTr("Sandboxed") : qsTr("Shared"))
+                        }
+                        return qsTr("Move to %1").arg(info.name)
+                    }
+                    textFormat: Text.PlainText
+                    color: bottomStrip.spaceDropState === "confirm" ? Theme.textSecondary : Theme.textPrimary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSmall
+                    font.weight: Theme.fontWeightMedium
+                    font.hintingPreference: Font.PreferNoHinting
+                    elide: Text.ElideRight
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+            }
+        }
+    }
+
     HoverHandler {
         id: bottomStripHover
         objectName: "bottomStripHover"
@@ -230,13 +330,17 @@ Item {
             }
         }
 
-        // Centered SpaceSwitcher (§4.3)
+        // Centered SpaceSwitcher (§4.3 & RAV-47 §3.3)
         SpaceSwitcher {
             id: spaceSwitcher
             objectName: "spaceSwitcher"
             Layout.fillWidth: true
             Layout.preferredHeight: 24
             tabManager: bottomStrip.tabManager
+            dropTargetWorkspaceId: bottomStrip.spaceDropTargetWorkspaceId
+            dropState: bottomStrip.spaceDropState
+            dropBlockedReason: bottomStrip.spaceDropBlockedReason
+            dragActive: bottomStrip.dragActive
             onEditWorkspaceRequested: function(wsId, wsName, wsIcon, wsAccent, anchor) {
                 bottomStrip.openEditWorkspacePopover(wsId, wsName, wsIcon, wsAccent, anchor)
             }

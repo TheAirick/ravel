@@ -22,6 +22,12 @@ Item {
     property real dragDisplacementY: 0.0
     property bool suppressHoverHighlight: false
     property bool forceHoverForTesting: false
+    property bool isBeingDragged: false
+    property color accentOverride: "transparent"
+
+    readonly property color effectiveAccent: (accentOverride !== undefined && accentOverride.a > 0.01)
+        ? accentOverride
+        : Theme.workspaceAccent
 
     signal toggleRequested(string groupId)
     signal viewModeToggleRequested(string groupId)
@@ -30,6 +36,9 @@ Item {
     signal contextMenuRequested(string groupId, real localX, real localY, Item anchorItem)
     signal focusedGroupChanged(string groupId)
     signal hoverStateChanged(bool hovered)
+    signal groupDragStarted(string groupId, bool isPinned, string title, color groupColor, int childCount, real globalX, real globalY)
+    signal groupDragMoved(real globalX, real globalY)
+    signal groupDragEnded(real globalX, real globalY)
 
     readonly property bool hasGroupColor: groupColor !== undefined
         && groupColor.a > 0.01
@@ -43,6 +52,7 @@ Item {
 
     height: Theme.rowH
     activeFocusOnTab: true
+    opacity: isBeingDragged ? 0.35 : 1.0
     scale: (dropTargetActive && !isExpanded) ? 1.015 : 1.0
 
     Behavior on scale {
@@ -160,9 +170,9 @@ Item {
         width: groupRow.pillWidth + 2
         height: parent.height + 2
         radius: Theme.radiusRow + 1
-        color: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.14 : 0.11)
+        color: Theme.withA(groupRow.effectiveAccent, Theme.dark ? 0.14 : 0.11)
         border.width: 1.5
-        border.color: Theme.withA(Theme.workspaceAccent, 0.85)
+        border.color: Theme.withA(groupRow.effectiveAccent, 0.85)
     }
 
     HoverHandler {
@@ -170,17 +180,75 @@ Item {
     }
 
     MouseArea {
+        id: groupHeaderMouse
+        objectName: "tabGroupMouse_" + groupRow.groupId
         anchors.fill: parent
         enabled: !groupRow.renaming
         acceptedButtons: Qt.LeftButton | Qt.RightButton
+        preventStealing: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: function(mouse) {
+        property real pressX: 0
+        property real pressY: 0
+        property bool dragging: false
+        property bool dragEligible: false
+
+        function _isOverChevron(mx, my) {
+            return chevronBox.visible
+                && mx >= chevronBox.x - 4 && mx <= chevronBox.x + chevronBox.width + 4
+                && my >= chevronBox.y - 6 && my <= chevronBox.y + chevronBox.height + 6
+        }
+
+        onPressed: function(mouse) {
+            dragging = false
+            dragEligible = (mouse.button === Qt.LeftButton) && !_isOverChevron(mouse.x, mouse.y)
+            pressX = mouse.x
+            pressY = mouse.y
+        }
+
+        onPositionChanged: function(mouse) {
+            if (!dragEligible || !(mouse.buttons & Qt.LeftButton))
+                return
+            var dist = Math.hypot(mouse.x - pressX, mouse.y - pressY)
+            if (!dragging && dist >= Qt.styleHints.startDragDistance) {
+                dragging = true
+                var gStart = groupRow.mapToGlobal(mouse.x, mouse.y)
+                groupRow.groupDragStarted(
+                    groupRow.groupId,
+                    groupRow.isPinned,
+                    groupRow.title,
+                    groupRow.groupColor,
+                    groupRow.childCount,
+                    gStart.x,
+                    gStart.y)
+            } else if (dragging) {
+                var gMove = groupRow.mapToGlobal(mouse.x, mouse.y)
+                groupRow.groupDragMoved(gMove.x, gMove.y)
+            }
+        }
+
+        onReleased: function(mouse) {
+            if (dragging) {
+                dragging = false
+                dragEligible = false
+                var gEnd = groupRow.mapToGlobal(mouse.x, mouse.y)
+                groupRow.groupDragEnded(gEnd.x, gEnd.y)
+                return
+            }
+            dragEligible = false
             groupRow.forceActiveFocus()
             groupRow.focusedGroupChanged(groupRow.groupId)
             if (mouse.button === Qt.RightButton)
                 groupRow.contextMenuRequested(groupRow.groupId, mouse.x, mouse.y, groupRow)
-            else
+            else if (mouse.button === Qt.LeftButton)
                 groupRow.toggleRequested(groupRow.groupId)
+        }
+
+        onCanceled: {
+            if (dragging) {
+                dragging = false
+                dragEligible = false
+                groupRow.groupDragEnded(-1, -1)
+            }
         }
     }
 

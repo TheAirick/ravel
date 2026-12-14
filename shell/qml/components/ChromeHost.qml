@@ -1056,6 +1056,10 @@ Item {
                         if (host.targetWindow && host.targetWindow.showBoostCreatedToast)
                             host.targetWindow.showBoostCreatedToast(domain)
                     }
+                    function onToastRequested(message, isInfo) {
+                        if (host.targetWindow && host.targetWindow.showActionToast)
+                            host.targetWindow.showActionToast(message, Boolean(isInfo))
+                    }
                 }
             }
         }

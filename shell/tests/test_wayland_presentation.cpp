@@ -954,6 +954,7 @@ void test_hover_overlay_and_qml_policy()
                  "SiteControlPopover",
                  "SiteControlRow",
                  "SoftShadow",
+                 "SpaceMoveConfirmCard",
                  "SpaceSwitcher",
                  "SplitTabRow",
                  "StackPopover",

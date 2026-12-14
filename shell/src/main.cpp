@@ -1169,6 +1169,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyReaderOption(
         QStringLiteral("verify-reader"),
         QStringLiteral("Verify RAV-45 native Reader Mode: real article extraction, XSS/script/unsafe-URL stripping, non-article fallback, Light/Dark/Sepia/Match + font/size/width persistence, per-tab scoping, exit on navigation, and zero reload on exit."));
+    const QCommandLineOption verifySpaceOrganizerOption(
+        QStringLiteral("verify-space-organizer"),
+        QStringLiteral("Verify RAV-47 Move to Space menus, Space-dot drops, folder dragging, session-jar cookie boundary isolation, and side-by-side Space Organizer column."));
     const QCommandLineOption showOnboardingOption(
         QStringLiteral("show-onboarding"),
         QStringLiteral("Open the First-Run Onboarding Wizard on launch."));
@@ -1223,6 +1226,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyTileFoldersOption);
     parser.addOption(verifyImportOption);
     parser.addOption(verifyReaderOption);
+    parser.addOption(verifySpaceOrganizerOption);
     parser.addOption(showOnboardingOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
@@ -1273,6 +1277,7 @@ int main(int argc, char* argv[])
     const bool verifyTileFolders = parser.isSet(verifyTileFoldersOption);
     const bool verifyImport = parser.isSet(verifyImportOption);
     const bool verifyReader = parser.isSet(verifyReaderOption);
+    const bool verifySpaceOrganizer = parser.isSet(verifySpaceOrganizerOption);
     const bool showOnboarding = parser.isSet(showOnboardingOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
@@ -1288,7 +1293,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader;
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -1502,7 +1507,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1544,7 +1549,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1601,7 +1606,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader
+        && !verifySettings && !verifyLifecycle && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -14706,6 +14711,359 @@ Window {
             });
         }
 
+        // End-to-end RAV-47 offscreen Space Organizer & cross-Space move gate (`--verify-space-organizer`):
+        if (verifySpaceOrganizer && !engine.rootObjects().isEmpty()) {
+            QTimer::singleShot(150, &app, [&, rootWindow = engine.rootObjects().first()]() {
+                int soFailures = 0;
+                static int soQtWarnings = 0;
+                static int soBindingLoops = 0;
+                soQtWarnings = 0;
+                soBindingLoops = 0;
+                static QtMessageHandler prevSoHandler = nullptr;
+                prevSoHandler = qInstallMessageHandler([](QtMsgType type, QMessageLogContext const& ctx, QString const& msg) {
+                    if (msg.contains(QStringLiteral("Binding loop detected")))
+                        ++soBindingLoops;
+                    if (msg.contains(QStringLiteral("Binding loop detected"))
+                        || msg.contains(QStringLiteral("TypeError"))
+                        || msg.contains(QStringLiteral("ReferenceError"))
+                        || (type == QtWarningMsg && msg.contains(QStringLiteral(".qml")))) {
+                        ++soQtWarnings;
+                    }
+                    if (prevSoHandler)
+                        prevSoHandler(type, ctx, msg);
+                });
+
+                auto reportStep = [&](QString const& name, bool ok, QString const& detail) {
+                    std::cout << "ravel-shell: verify-space-organizer [" << name.toStdString() << "] "
+                              << (ok ? "PASS" : "FAIL")
+                              << (detail.isEmpty() ? "" : (" — " + detail.toStdString())) << '\n'
+                              << std::flush;
+                    if (!ok)
+                        ++soFailures;
+                };
+                auto waitMs = [](int ms) {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < ms) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                        QThread::msleep(8);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                };
+                auto waitUntil = [&](auto&& pred, int timeoutMs) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        if (pred())
+                            return true;
+                        QThread::msleep(10);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    return pred();
+                };
+
+                auto* quickWin = qobject_cast<QQuickWindow*>(rootWindow);
+                auto* tabMgr = rootWindow->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"));
+                auto* sidebar = rootWindow->findChild<QQuickItem*>(QStringLiteral("sidebar"));
+                auto* sidebarList = rootWindow->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
+                auto* spaceSwitcher = rootWindow->findChild<QQuickItem*>(QStringLiteral("spaceSwitcher"));
+                auto* actionToast = rootWindow->findChild<QQuickItem*>(QStringLiteral("actionToastBanner"));
+                auto* confirmCard = rootWindow->findChild<QObject*>(QStringLiteral("spaceMoveConfirmCard"));
+                auto* tabContextMenu = sidebarList ? sidebarList->findChild<QObject*>(QStringLiteral("tabContextMenu")) : nullptr;
+
+                if (!quickWin || !tabMgr || !sidebar || !sidebarList || !spaceSwitcher || !actionToast || !confirmCard || !tabContextMenu) {
+                    qInstallMessageHandler(prevSoHandler);
+                    std::cerr << "ravel-shell: verify-space-organizer FAILED: missing core shell components\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                if (!verifyPeekHttpServer.start()) {
+                    qInstallMessageHandler(prevSoHandler);
+                    std::cerr << "ravel-shell: verify-space-organizer FAILED: could not start local HTTP server\n";
+                    QCoreApplication::exit(1);
+                    return;
+                }
+
+                QString const baseUrl = QStringLiteral("http://127.0.0.1:%1").arg(verifyPeekHttpServer.port());
+                config->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n"));
+                tabMgr->setSessionPathForTesting(verifySandboxSessionPath);
+                tabMgr->setAutoSaveEnabled(false);
+
+                auto dotCenterGlobal = [&](QString const& wsId) -> QPointF {
+                    QVariant itemVar;
+                    QMetaObject::invokeMethod(spaceSwitcher, "dotItemFor", Q_RETURN_ARG(QVariant, itemVar), Q_ARG(QVariant, wsId));
+                    auto* dotItem = qobject_cast<QQuickItem*>(itemVar.value<QObject*>());
+                    if (!dotItem)
+                        return QPointF(-100, -100);
+                    return dotItem->mapToGlobal(QPointF(dotItem->width() * 0.5, dotItem->height() * 0.5));
+                };
+
+                auto readCookiesViaJs = [&](int tid) -> QString {
+                    auto* v = tabMgr->webViewForTab(tid);
+                    if (!v)
+                        return {};
+                    bool done = false;
+                    QString out;
+                    v->evaluateJavaScript(QStringLiteral("document.cookie || ''"), [&](QString const& res) {
+                        out = res;
+                        done = true;
+                    });
+                    waitUntil([&]() { return done; }, 5000);
+                    return out;
+                };
+
+                auto waitTabLoadedUrl = [&](int tid, QString const& needle) -> bool {
+                    return waitUntil([&]() {
+                        auto const* e = tabMgr->tabById(tid);
+                        return e && e->isLoaded && !e->isLoading && e->url.contains(needle);
+                    }, 10000);
+                };
+
+                // Check A: With 1 Space, tab context menu has no move-space item; dots report no drop target.
+                QString const personalWs = QStringLiteral("default");
+                int const pTabA = tabMgr->createTab(QStringLiteral("https://personal-a.example.com"), true);
+                waitMs(60);
+                QMetaObject::invokeMethod(sidebarList, "openTabContextMenu",
+                    Q_ARG(QVariant, pTabA), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, 10.0), Q_ARG(QVariant, 10.0), Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(sidebarList))));
+                QCoreApplication::processEvents();
+                QVariantList const menuItems1 = tabContextMenu->property("menuItems").toList();
+                bool hasMoveInSingleSpace = false;
+                for (QVariant const& itemVar : menuItems1) {
+                    if (itemVar.toMap().value(QStringLiteral("id")).toString() == QStringLiteral("move-space"))
+                        hasMoveInSingleSpace = true;
+                }
+                QMetaObject::invokeMethod(tabContextMenu, "close");
+                QPointF const personalDotCenter = dotCenterGlobal(personalWs);
+                QVariant hitSingle;
+                QMetaObject::invokeMethod(spaceSwitcher, "hitTestDot", Q_RETURN_ARG(QVariant, hitSingle),
+                    Q_ARG(QVariant, personalDotCenter.x()), Q_ARG(QVariant, personalDotCenter.y()));
+                bool const checkA = !hasMoveInSingleSpace && hitSingle.toMap().value(QStringLiteral("workspaceId")).toString().isEmpty();
+                reportStep(QStringLiteral("A.single-space-hides-move"), checkA,
+                    QStringLiteral("hasMove=%1 hitWs='%2'")
+                        .arg(hasMoveInSingleSpace)
+                        .arg(hitSingle.toMap().value(QStringLiteral("workspaceId")).toString()));
+
+                // Check B: 3 Spaces (Personal, Work, Research=sandboxed) + Automation Space.
+                QString const workWs = tabMgr->createWorkspace(QStringLiteral("Work"), QString(), QColor(QStringLiteral("#9ECE6A")));
+                QString const researchWs = tabMgr->createWorkspace(QStringLiteral("Research"), QString(), QColor(QStringLiteral("#F7768E")));
+                config->setSpaceLoginsMode(researchWs, QStringLiteral("sandboxed"));
+                config->flushPendingWrites();
+                QString const autoWs = tabMgr->ensureAutomationSpace();
+                waitMs(80);
+                QVariantList const destsB = tabMgr->moveDestinationsFor(QStringLiteral("tab"), QString::number(pTabA));
+                bool sawWorkB = false, sawResearchSbB = false, sawPersonalOrAutoB = false;
+                for (QVariant const& dv : destsB) {
+                    QVariantMap const dm = dv.toMap();
+                    QString const wid = dm.value(QStringLiteral("workspaceId")).toString();
+                    if (wid == workWs && !dm.value(QStringLiteral("isSandboxed")).toBool())
+                        sawWorkB = true;
+                    else if (wid == researchWs && dm.value(QStringLiteral("isSandboxed")).toBool())
+                        sawResearchSbB = true;
+                    else if (wid == personalWs || wid == autoWs)
+                        sawPersonalOrAutoB = true;
+                }
+                bool const checkB = (destsB.size() == 2) && sawWorkB && sawResearchSbB && !sawPersonalOrAutoB;
+                reportStep(QStringLiteral("B.move-destinations-filter"), checkB,
+                    QStringLiteral("count=%1 work=%2 researchSb=%3 bad=%4").arg(destsB.size()).arg(sawWorkB).arg(sawResearchSbB).arg(sawPersonalOrAutoB));
+
+                // Check C: Menu move Personal->Work via requestMove; toast visible with Undo; Undo restores row index.
+                int const pTabC = tabMgr->createTab(QStringLiteral("https://personal-c.example.com"), false);
+                waitMs(40);
+                int const rowBeforeC = tabMgr->indexOfTab(pTabC);
+                QMetaObject::invokeMethod(sidebarList, "requestMove",
+                    Q_ARG(QVariant, QStringLiteral("tab")),
+                    Q_ARG(QVariant, QString::number(pTabC)),
+                    Q_ARG(QVariant, workWs),
+                    Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(sidebarList))),
+                    Q_ARG(QVariant, QVariantMap {}));
+                waitMs(60);
+                bool const movedC = tabMgr->tabById(pTabC)->workspaceId == workWs;
+                bool const toastVisibleC = actionToast->property("showing").toBool()
+                    && actionToast->property("primaryActionLabel").toString() == QStringLiteral("Undo");
+                QMetaObject::invokeMethod(actionToast, "primaryActionClicked");
+                waitMs(40);
+                bool const undoneC = tabMgr->tabById(pTabC)->workspaceId == personalWs
+                    && tabMgr->indexOfTab(pTabC) == rowBeforeC;
+                reportStep(QStringLiteral("C.menu-move-toast-undo"), movedC && toastVisibleC && undoneC,
+                    QStringLiteral("moved=%1 toast=%2 undone=%3").arg(movedC).arg(toastVisibleC).arg(undoneC));
+
+                // Check D: Dot drag onto Work dot -> accept, activeWorkspace stays Personal after 600ms hover (no spring-load), drop moves tab without switching.
+                QPointF const workDotCenter = dotCenterGlobal(workWs);
+                QMetaObject::invokeMethod(sidebar, "beginDrag",
+                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, pTabC),
+                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, QStringLiteral("Personal C")), Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                QMetaObject::invokeMethod(sidebar, "updateDragPosition",
+                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                waitMs(620);
+                bool const dotAcceptD = spaceSwitcher->property("dropTargetWorkspaceId").toString() == workWs
+                    && spaceSwitcher->property("dropState").toString() == QStringLiteral("accept")
+                    && tabMgr->activeWorkspaceId() == personalWs;
+                QMetaObject::invokeMethod(sidebar, "finishDrag",
+                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                waitMs(60);
+                bool const dotDroppedD = tabMgr->tabById(pTabC)->workspaceId == workWs
+                    && tabMgr->activeWorkspaceId() == personalWs;
+                reportStep(QStringLiteral("D.dot-drag-accept-no-springload"), dotAcceptD && dotDroppedD,
+                    QStringLiteral("accept600ms=%1 dropped=%2 activeWs='%3'").arg(dotAcceptD).arg(dotDroppedD).arg(tabMgr->activeWorkspaceId()));
+
+                // Check E: Drag over active Space's dot -> no target; dropping is a no-op.
+                int const pTabE = tabMgr->createTab(QStringLiteral("https://personal-e.example.com"), false);
+                waitMs(40);
+                QPointF const activeDotCenter = dotCenterGlobal(personalWs);
+                QMetaObject::invokeMethod(sidebar, "beginDrag",
+                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, pTabE),
+                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, QStringLiteral("Personal E")), Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, activeDotCenter.x()), Q_ARG(QVariant, activeDotCenter.y()));
+                QMetaObject::invokeMethod(sidebar, "updateDragPosition",
+                    Q_ARG(QVariant, activeDotCenter.x()), Q_ARG(QVariant, activeDotCenter.y()));
+                bool const activeNoTarget = spaceSwitcher->property("dropTargetWorkspaceId").toString().isEmpty();
+                QMetaObject::invokeMethod(sidebar, "finishDrag",
+                    Q_ARG(QVariant, activeDotCenter.x()), Q_ARG(QVariant, activeDotCenter.y()));
+                bool const stayedE = tabMgr->tabById(pTabE)->workspaceId == personalWs;
+                reportStep(QStringLiteral("E.active-dot-noop"), activeNoTarget && stayedE,
+                    QStringLiteral("noTarget=%1 stayed=%2").arg(activeNoTarget).arg(stayedE));
+
+                // Check F: Folder header drag (grid, collapsed) onto Work dot -> folder + tabs in Work, grid & collapsed preserved.
+                QString const gridFolder = tabMgr->createGroup(QStringLiteral("GridPack"), true, QColor(QStringLiteral("#7AA2F7")));
+                tabMgr->setGroupViewMode(gridFolder, QStringLiteral("grid"));
+                int const gf1 = tabMgr->createTabInGroup(gridFolder, QStringLiteral("https://gf1.example.com"), false);
+                int const gf2 = tabMgr->createTabInGroup(gridFolder, QStringLiteral("https://gf2.example.com"), false);
+                tabMgr->setGroupExpanded(gridFolder, false);
+                waitMs(60);
+                QMetaObject::invokeMethod(sidebar, "beginGroupDrag",
+                    Q_ARG(QVariant, QStringLiteral("main")), Q_ARG(QVariant, gridFolder),
+                    Q_ARG(QVariant, true), Q_ARG(QVariant, QStringLiteral("GridPack")),
+                    Q_ARG(QVariant, QColor(QStringLiteral("#7AA2F7"))), Q_ARG(QVariant, 2),
+                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                QMetaObject::invokeMethod(sidebar, "updateDragPosition",
+                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                QMetaObject::invokeMethod(sidebar, "finishDrag",
+                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                waitMs(60);
+                auto const* movedGrpF = tabMgr->groupById(gridFolder);
+                bool const checkF = movedGrpF != nullptr
+                    && movedGrpF->workspaceId == workWs
+                    && movedGrpF->viewMode == QStringLiteral("grid")
+                    && !movedGrpF->isExpanded
+                    && tabMgr->tabById(gf1)->workspaceId == workWs
+                    && tabMgr->tabById(gf2)->workspaceId == workWs;
+                reportStep(QStringLiteral("F.folder-dot-drag-preserves-grid-collapsed"), checkF,
+                    QStringLiteral("ws='%1' mode='%2' exp=%3")
+                        .arg(movedGrpF ? movedGrpF->workspaceId : QString())
+                        .arg(movedGrpF ? movedGrpF->viewMode : QString())
+                        .arg(movedGrpF ? movedGrpF->isExpanded : true));
+
+                // Check G: Sandbox boundary e2e (cookie isolation + zero auto-replay + reverse direction).
+                int const cookieTab = tabMgr->createTab(baseUrl + QStringLiteral("/set-cookie?val=shared"), true);
+                bool const setSharedOk = waitTabLoadedUrl(cookieTab, QStringLiteral("/set-cookie"));
+                tabMgr->navigateActive(baseUrl + QStringLiteral("/echo-cookie"));
+                bool const echoSharedOk = waitTabLoadedUrl(cookieTab, QStringLiteral("/echo-cookie"));
+                QString const sharedCookies = readCookiesViaJs(cookieTab);
+                bool const hadSharedCookie = setSharedOk && echoSharedOk && sharedCookies.contains(QStringLiteral("ravel42=shared"));
+
+                QPointF const researchDotCenter = dotCenterGlobal(researchWs);
+                QMetaObject::invokeMethod(sidebar, "beginDrag",
+                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, cookieTab),
+                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, QStringLiteral("Echo Cookie")), Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, researchDotCenter.x()), Q_ARG(QVariant, researchDotCenter.y()));
+                QMetaObject::invokeMethod(sidebar, "updateDragPosition",
+                    Q_ARG(QVariant, researchDotCenter.x()), Q_ARG(QVariant, researchDotCenter.y()));
+                bool const dotConfirmState = spaceSwitcher->property("dropState").toString() == QStringLiteral("confirm");
+                QMetaObject::invokeMethod(sidebar, "finishDrag",
+                    Q_ARG(QVariant, researchDotCenter.x()), Q_ARG(QVariant, researchDotCenter.y()));
+                waitMs(60);
+                bool const cardOpenedNoMut = confirmCard->property("visible").toBool()
+                    && tabMgr->tabById(cookieTab)->workspaceId == personalWs;
+
+                QMetaObject::invokeMethod(confirmCard, "confirmMove");
+                QCoreApplication::processEvents();
+                auto* cookieView = tabMgr->webViewForTab(cookieTab);
+                bool const unloadedImmediately = tabMgr->tabById(cookieTab)->workspaceId == researchWs
+                    && !tabMgr->tabById(cookieTab)->isLoaded
+                    && (!cookieView || !cookieView->hasLivePageView());
+                quint64 const navGenAfterConfirm = cookieView ? cookieView->navigationGeneration() : 0;
+                waitMs(1050);
+                cookieView = tabMgr->webViewForTab(cookieTab);
+                bool const unloadedNoReplay = unloadedImmediately
+                    && !tabMgr->tabById(cookieTab)->isLoaded
+                    && (!cookieView || (!cookieView->hasLivePageView() && cookieView->navigationGeneration() == navGenAfterConfirm));
+
+                tabMgr->openTabInSpace(cookieTab);
+                bool const wokeInResearch = waitTabLoadedUrl(cookieTab, QStringLiteral("/echo-cookie"));
+                QString const researchCookies = readCookiesViaJs(cookieTab);
+                bool const noSharedLeak = wokeInResearch && !researchCookies.contains(QStringLiteral("ravel42=shared"));
+
+                // Reverse direction: set sandbox cookie in Research -> move to Personal -> reopen -> no sandbox cookie.
+                tabMgr->navigateActive(baseUrl + QStringLiteral("/set-cookie?val=sandbox"));
+                waitTabLoadedUrl(cookieTab, QStringLiteral("val=sandbox"));
+                tabMgr->navigateActive(baseUrl + QStringLiteral("/echo-cookie"));
+                waitTabLoadedUrl(cookieTab, QStringLiteral("/echo-cookie"));
+                QString const sbSetCookies = readCookiesViaJs(cookieTab);
+                bool const hadSandboxCookie = sbSetCookies.contains(QStringLiteral("ravel42=sandbox"));
+                QVariantMap const revMove = tabMgr->moveTabToWorkspace(cookieTab, personalWs, { { QStringLiteral("confirmBoundary"), true } });
+                waitMs(60);
+                tabMgr->openTabInSpace(cookieTab);
+                bool const wokeInPersonal = waitTabLoadedUrl(cookieTab, QStringLiteral("/echo-cookie"));
+                QString const personalCookiesAfter = readCookiesViaJs(cookieTab);
+                bool const noSandboxLeak = revMove.value(QStringLiteral("ok")).toBool()
+                    && hadSandboxCookie && wokeInPersonal
+                    && !personalCookiesAfter.contains(QStringLiteral("sandbox"));
+
+                bool const checkG = hadSharedCookie && dotConfirmState && cardOpenedNoMut
+                    && unloadedNoReplay && noSharedLeak && noSandboxLeak;
+                reportStep(QStringLiteral("G.sandbox-boundary-e2e"), checkG,
+                    QStringLiteral("hadShared=%1 dotConfirm=%2 cardNoMut=%3 noReplay=%4 noSharedLeak=%5 noSandboxLeak=%6")
+                        .arg(hadSharedCookie).arg(dotConfirmState).arg(cardOpenedNoMut)
+                        .arg(unloadedNoReplay).arg(noSharedLeak).arg(noSandboxLeak));
+
+                // Check H: Assistant-active tab dropped on a dot is blocked, produces toast, does not move.
+                config->setAutomationEnabled(true);
+                int const agentTabH = tabMgr->createTab(QStringLiteral("https://agent-h.example.com"), false);
+                tabMgr->setTabAgentActive(agentTabH, true);
+                waitMs(40);
+                QMetaObject::invokeMethod(sidebar, "beginDrag",
+                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1), Q_ARG(QVariant, agentTabH),
+                    Q_ARG(QVariant, false), Q_ARG(QVariant, false), Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, QStringLiteral("Agent H")), Q_ARG(QVariant, QString()),
+                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                QMetaObject::invokeMethod(sidebar, "updateDragPosition",
+                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                bool const blockedStateH = spaceSwitcher->property("dropState").toString() == QStringLiteral("blocked");
+                QMetaObject::invokeMethod(sidebar, "finishDrag",
+                    Q_ARG(QVariant, workDotCenter.x()), Q_ARG(QVariant, workDotCenter.y()));
+                waitMs(40);
+                bool const checkH = blockedStateH
+                    && actionToast->property("showing").toBool()
+                    && tabMgr->tabById(agentTabH)->workspaceId == personalWs;
+                tabMgr->setTabAgentActive(agentTabH, false);
+                config->setAutomationEnabled(false);
+                reportStep(QStringLiteral("H.assistant-active-dot-blocked"), checkH,
+                    QStringLiteral("blocked=%1 toast=%2 ws='%3'")
+                        .arg(blockedStateH)
+                        .arg(actionToast->property("showing").toBool())
+                        .arg(tabMgr->tabById(agentTabH)->workspaceId));
+
+                qInstallMessageHandler(prevSoHandler);
+                int const totalWarnings = static_cast<int>(qmlWarnings.size()) + soQtWarnings + soBindingLoops;
+                if (soFailures > 0 || totalWarnings > 0) {
+                    std::cerr << "ravel-shell: verify-space-organizer FAILED (" << soFailures
+                              << " check(s) failed, warnings=" << totalWarnings
+                              << ", bindingLoops=" << soBindingLoops << ")\n";
+                    QCoreApplication::exit(1);
+                } else {
+                    std::cout << "ravel-shell: verify-space-organizer OK (8/8 checks passed, warnings=0)\n" << std::flush;
+                    QCoreApplication::exit(0);
+                }
+            });
+        }
+
         exitCode = app.exec();
         verifyThemeSyncTimer.stop();
         verifyPeekPollTimer.stop();
@@ -14719,7 +15077,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

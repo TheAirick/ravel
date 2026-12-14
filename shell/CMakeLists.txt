@@ -316,6 +316,7 @@ foreach(_comp
     SiteControlPopover.qml
     SiteControlRow.qml
     SoftShadow.qml
+    SpaceMoveConfirmCard.qml
     SpaceSwitcher.qml
     SplitTabRow.qml
     StackPopover.qml
@@ -607,6 +608,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SiteControlPopover.qml
         qml/components/SiteControlRow.qml
         qml/components/SoftShadow.qml
+        qml/components/SpaceMoveConfirmCard.qml
         qml/components/SpaceSwitcher.qml
         qml/components/SplitTabRow.qml
         qml/components/StackPopover.qml

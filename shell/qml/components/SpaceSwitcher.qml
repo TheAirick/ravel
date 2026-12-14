@@ -8,10 +8,85 @@ Item {
     id: switcher
 
     property var tabManager: null
+    property string dropTargetWorkspaceId: ""
+    property string dropState: "" // "" | "accept" | "confirm" | "blocked"
+    property string dropBlockedReason: ""
+    property bool dragActive: false
 
     readonly property int count: workspacesModel.count
+    readonly property bool dragTargeting: dropTargetWorkspaceId.length > 0
 
     signal editWorkspaceRequested(string workspaceId, string name, string icon, color accent, Item anchorItem)
+
+    function hitTestDot(globalX, globalY) {
+        var empty = { workspaceId: "", index: -1, isActive: false, name: "", accent: Theme.workspaceAccent, isSandboxed: false, isAutomation: false }
+        if (!switcher.tabManager || switcher.tabManager.nonAutomationWorkspaceCount() < 2)
+            return empty
+        var slop = Theme.spaceDotDropSlop
+        var best = null
+        var bestDistSq = 1e18
+        for (var i = 0; i < spaceRepeater.count; ++i) {
+            var item = spaceRepeater.itemAt(i)
+            if (!item || !item.visible)
+                continue
+            var p = item.mapFromGlobal(globalX, globalY)
+            var effW = Math.max(24, item.width + 2 * slop)
+            var effH = Math.max(32, item.height + 2 * slop)
+            var cx = item.width * 0.5
+            var cy = item.height * 0.5
+            var dx = p.x - cx
+            var dy = p.y - cy
+            if (Math.abs(dx) <= effW * 0.5 && Math.abs(dy) <= effH * 0.5) {
+                var distSq = dx * dx + dy * dy
+                if (distSq < bestDistSq) {
+                    bestDistSq = distSq
+                    best = item
+                }
+            }
+        }
+        if (!best || best.isActive)
+            return empty
+        return {
+            workspaceId: best.workspaceId,
+            index: best.index,
+            isActive: best.isActive,
+            name: best.name,
+            accent: best.accent,
+            isSandboxed: best.isSandboxed,
+            isAutomation: best.isAutomation
+        }
+    }
+
+    function dotItemFor(workspaceId) {
+        if (!workspaceId || workspaceId.length === 0)
+            return null
+        for (var i = 0; i < spaceRepeater.count; ++i) {
+            var item = spaceRepeater.itemAt(i)
+            if (item && item.workspaceId === workspaceId)
+                return item
+        }
+        return null
+    }
+
+    function dotInfoFor(workspaceId) {
+        var item = dotItemFor(workspaceId)
+        if (!item)
+            return null
+        return {
+            workspaceId: item.workspaceId,
+            name: item.name,
+            accent: item.accent,
+            isSandboxed: item.isSandboxed,
+            isAutomation: item.isAutomation,
+            item: item
+        }
+    }
+
+    function pulseAbsorb(workspaceId) {
+        var item = dotItemFor(workspaceId)
+        if (item && typeof item.triggerAbsorbPulse === "function")
+            item.triggerAbsorbPulse()
+    }
 
     implicitHeight: 24
 
@@ -37,6 +112,7 @@ Item {
             spacing: 4
 
             Repeater {
+                id: spaceRepeater
                 model: workspacesModel
 
                 delegate: Item {
@@ -52,12 +128,24 @@ Item {
                     required property int tabCount
                     required property bool agentBusy
                     required property bool needsAttention
+                    required property bool isSandboxed
+                    required property bool isAutomation
 
                     readonly property bool hasIcon: icon.length > 0
+                    readonly property bool isDropTarget: !isActive
+                        && switcher.dropTargetWorkspaceId.length > 0
+                        && switcher.dropTargetWorkspaceId === workspaceId
+                    readonly property string localDropState: isDropTarget ? switcher.dropState : ""
                     readonly property bool showAgentIndicator: RavelConfig.automationEnabled && !isActive && (agentBusy || needsAttention)
                     readonly property bool showAttention: RavelConfig.automationEnabled && !isActive && needsAttention
                     readonly property bool showBusyOnly: RavelConfig.automationEnabled && !isActive && agentBusy && !needsAttention
                     readonly property color agentColor: showAttention ? Theme.agentAttention : Theme.agentTint(accent)
+
+                    function triggerAbsorbPulse() {
+                        if (Motion.scale === 0.0)
+                            return
+                        absorbPulseAnim.restart()
+                    }
 
                     Accessible.role: Accessible.Button
                     Accessible.name: spaceBtn.name
@@ -76,27 +164,46 @@ Item {
                         }
                     }
 
-                    // Icon-space pill background (§4.3)
+                    // Icon-space pill background (§4.3 & RAV-47 §3.3)
                     Rectangle {
                         visible: spaceBtn.hasIcon
                         anchors.fill: parent
                         radius: 6
-                        color: spaceBtn.isActive
-                            ? Theme.inkA(0.10)
-                            : (spaceMouse.containsMouse ? Theme.inkA(0.06) : "transparent")
+                        color: spaceBtn.localDropState === "accept"
+                            ? Theme.withA(spaceBtn.accent, 0.18)
+                            : (spaceBtn.localDropState === "confirm"
+                                ? Theme.settingsWarningFill
+                                : (spaceBtn.isActive
+                                    ? Theme.inkA(0.10)
+                                    : (spaceMouse.containsMouse ? Theme.inkA(0.06) : "transparent")))
+                        border.width: (spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm") ? 1.5
+                            : (spaceBtn.localDropState === "blocked" ? 1 : 0)
+                        border.color: spaceBtn.localDropState === "accept"
+                            ? spaceBtn.accent
+                            : (spaceBtn.localDropState === "confirm"
+                                ? Theme.settingsWarningTone
+                                : (spaceBtn.localDropState === "blocked" ? Theme.withA(Theme.danger, 0.5) : "transparent"))
                     }
 
                     Text {
                         visible: spaceBtn.hasIcon
                         anchors.centerIn: parent
                         text: spaceBtn.icon
+                        textFormat: Text.PlainText
                         color: Theme.textPrimary
-                        opacity: spaceBtn.isActive ? 1.0 : (spaceMouse.containsMouse ? 0.75 : 0.45)
+                        opacity: spaceBtn.localDropState === "blocked"
+                            ? 0.35
+                            : (spaceBtn.isActive
+                                ? 1.0
+                                : ((spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm")
+                                    ? 1.0
+                                    : (switcher.dragActive ? 0.70 : (spaceMouse.containsMouse ? 0.75 : 0.45))))
                         font.family: Theme.fontFamily
                         font.pixelSize: 14
                         font.hintingPreference: Font.PreferNoHinting
 
                         Behavior on opacity {
+                            enabled: Motion.scale > 0.0
                             OpacityAnimator {
                                 duration: Motion.fast
                                 easing.type: Easing.BezierSpline
@@ -164,20 +271,78 @@ Item {
                         }
                     }
 
-                    // Dot-space indicator: 6px dot -> 16x6 pill in workspaceAccent (§4.3)
+                    // Dot-space drop ring (16x16 ring on accept/confirm/blocked, RAV-47 §3.3)
                     Rectangle {
+                        objectName: "spaceDropRing_" + spaceBtn.index
+                        visible: !spaceBtn.hasIcon && opacity > 0.01
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        radius: 8
+                        color: "transparent"
+                        border.width: spaceBtn.localDropState === "blocked" ? 1 : 1.5
+                        border.color: spaceBtn.localDropState === "confirm"
+                            ? Theme.settingsWarningTone
+                            : (spaceBtn.localDropState === "blocked" ? Theme.danger : spaceBtn.accent)
+                        opacity: spaceBtn.localDropState === "blocked"
+                            ? 0.5
+                            : ((spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm") ? 0.9 : 0.0)
+
+                        Behavior on opacity {
+                            enabled: Motion.scale > 0.0
+                            OpacityAnimator {
+                                duration: Motion.quick
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.easeOutCurve
+                            }
+                        }
+                    }
+
+                    // Dot-space indicator: 6px dot -> 16x6 pill in workspaceAccent (§4.3 & RAV-47 §3.3)
+                    Rectangle {
+                        id: spaceDotIndicator
                         visible: !spaceBtn.hasIcon
                         anchors.centerIn: parent
-                        width: spaceBtn.isActive ? 16 : 6
-                        height: 6
-                        radius: 3
+                        width: spaceBtn.isActive
+                            ? 16
+                            : ((spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm") ? 10 : 6)
+                        height: (spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm") ? 10 : 6
+                        radius: height * 0.5
                         color: spaceBtn.isActive
                             ? spaceBtn.accent
-                            : (spaceBtn.showAgentIndicator
-                                ? spaceBtn.agentColor
-                                : (spaceMouse.containsMouse ? Theme.inkA(0.60) : Theme.inkA(0.35)))
+                            : ((spaceBtn.localDropState === "accept" || spaceBtn.localDropState === "confirm")
+                                ? spaceBtn.accent
+                                : (spaceBtn.localDropState === "blocked"
+                                    ? Theme.inkA(0.25)
+                                    : (spaceBtn.showAgentIndicator
+                                        ? spaceBtn.agentColor
+                                        : (switcher.dragActive
+                                            ? Theme.inkA(0.55)
+                                            : (spaceMouse.containsMouse ? Theme.inkA(0.60) : Theme.inkA(0.35))))))
+
+                        SequentialAnimation {
+                            id: absorbPulseAnim
+                            ScaleAnimator {
+                                target: spaceDotIndicator
+                                from: 1.5
+                                to: 1.0
+                                duration: Motion.base
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.popCurve
+                            }
+                        }
 
                         Behavior on width {
+                            enabled: Motion.scale > 0.0
+                            NumberAnimation {
+                                duration: Motion.quick
+                                easing.type: Easing.BezierSpline
+                                easing.bezierCurve: Motion.easeOutCurve
+                            }
+                        }
+
+                        Behavior on height {
+                            enabled: Motion.scale > 0.0
                             NumberAnimation {
                                 duration: Motion.quick
                                 easing.type: Easing.BezierSpline
@@ -186,6 +351,7 @@ Item {
                         }
 
                         Behavior on color {
+                            enabled: Motion.scale > 0.0
                             ColorAnimation {
                                 duration: Motion.quick
                                 easing.type: Easing.BezierSpline

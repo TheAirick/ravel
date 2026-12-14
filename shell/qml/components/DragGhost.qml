@@ -12,22 +12,112 @@ Item {
     property string faviconSource: ""
     property bool tileMode: false
     property bool chipMode: false
+    property bool folderMode: false
+    property color folderColor: "transparent"
+    property int folderTabCount: 0
+    property color badgeAccent: "transparent"
+    property bool showLockBadge: false
+    property bool blockedVisual: false
     property real pointerX: 0
     property real pointerY: 0
+    property bool _absorbing: false
 
-    readonly property int targetWidth: chipMode ? 32 : (tileMode ? 94 : 210)
-    readonly property int targetHeight: chipMode ? 32 : (tileMode ? Theme.tileH : Theme.rowH)
-    readonly property int targetRadius: chipMode ? 8 : (tileMode ? Theme.radiusControl : Theme.radiusRow)
+    readonly property bool hasBadgeAccent: badgeAccent !== undefined && badgeAccent.a > 0.01
+    readonly property bool hasFolderColor: folderColor !== undefined && folderColor.a > 0.01 && !Qt.colorEqual(folderColor, "#000000")
+    readonly property int targetWidth: chipMode ? 32 : (tileMode && !folderMode ? 94 : 210)
+    readonly property int targetHeight: chipMode ? 32 : (tileMode && !folderMode ? Theme.tileH : Theme.rowH)
+    readonly property int targetRadius: chipMode ? 8 : (tileMode && !folderMode ? Theme.radiusControl : Theme.radiusRow)
 
-    visible: active
+    function playAbsorbTo(localX, localY) {
+        if (Motion.scale === 0.0) {
+            _absorbing = false
+            return
+        }
+        _absorbing = true
+        absorbX.from = ghost.x
+        absorbX.to = Math.round(localX - ghost.width * 0.5)
+        absorbY.from = ghost.y
+        absorbY.to = Math.round(localY - ghost.height * 0.5)
+        absorbAnim.restart()
+    }
+
+    onActiveChanged: {
+        if (active) {
+            absorbAnim.stop()
+            _absorbing = false
+            opacity = blockedVisual ? 0.55 : 0.92
+            scale = 1.02
+        }
+    }
+
+    onBlockedVisualChanged: {
+        if (active && !_absorbing)
+            opacity = blockedVisual ? 0.55 : 0.92
+    }
+
+    visible: active || _absorbing
     width: targetWidth
     height: targetHeight
-    x: Math.round(pointerX - width * 0.5)
-    y: Math.round(pointerY - height * 0.5)
     z: 200
-    opacity: 0.92
+    opacity: blockedVisual ? 0.55 : 0.92
     scale: 1.02
     enabled: false
+
+    Binding {
+        target: ghost
+        property: "x"
+        value: Math.round(ghost.pointerX - ghost.width * 0.5)
+        when: !ghost._absorbing
+    }
+    Binding {
+        target: ghost
+        property: "y"
+        value: Math.round(ghost.pointerY - ghost.height * 0.5)
+        when: !ghost._absorbing
+    }
+
+    ParallelAnimation {
+        id: absorbAnim
+        NumberAnimation {
+            id: absorbX
+            target: ghost
+            property: "x"
+            duration: Motion.quick
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeInCurve
+        }
+        NumberAnimation {
+            id: absorbY
+            target: ghost
+            property: "y"
+            duration: Motion.quick
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeInCurve
+        }
+        NumberAnimation {
+            target: ghost
+            property: "scale"
+            from: 1.02
+            to: 0.35
+            duration: Motion.quick
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeInCurve
+        }
+        NumberAnimation {
+            target: ghost
+            property: "opacity"
+            from: 0.92
+            to: 0.0
+            duration: Motion.quick
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.easeInCurve
+        }
+        onFinished: {
+            ghost._absorbing = false
+            ghost.scale = 1.02
+            ghost.opacity = 0.92
+        }
+    }
 
     Behavior on width {
         enabled: ghost.active && Motion.scale > 0.0
@@ -87,6 +177,7 @@ Item {
         Item {
             id: ghostFaviconBox
             objectName: "dragGhostFavicon"
+            visible: !ghost.folderMode
             x: (ghost.chipMode || ghost.tileMode)
                 ? Math.round((parent.width - width) * 0.5)
                 : Theme.rowPadL
@@ -142,17 +233,73 @@ Item {
             }
         }
 
+        AnimatedFolderIcon {
+            objectName: "dragGhostFolderIcon"
+            visible: ghost.folderMode
+            x: Theme.rowPadL - 1
+            anchors.verticalCenter: parent.verticalCenter
+            opticalSize: 18
+            open: false
+            color: ghost.hasFolderColor ? ghost.folderColor : Theme.iconPrimary
+        }
+
         FadeText {
             id: ghostTitle
             objectName: "dragGhostTitle"
-            visible: !ghost.tileMode && !ghost.chipMode
+            visible: (!ghost.tileMode && !ghost.chipMode) || ghost.folderMode
             x: Theme.rowPadL + Theme.favicon + Theme.iconTextGap
-            width: Math.max(0, parent.width - x - Theme.rowPadL)
+            width: Math.max(0, parent.width - x - Theme.rowPadL
+                - (ghostCountCaption.visible ? (ghostCountCaption.implicitWidth + 6) : 0)
+                - (ghostTrailingBadge.visible ? 18 : 0))
             height: parent.height
-            text: ghost.title.length > 0 ? ghost.title : qsTr("Tab")
+            text: ghost.title.length > 0 ? ghost.title : (ghost.folderMode ? qsTr("Folder") : qsTr("Tab"))
             color: Theme.textPrimary
             fontPixelSize: Theme.fontBody
-            fontWeight: Theme.fontWeightMedium
+            fontWeight: ghost.folderMode ? Theme.fontWeightSemiBold : Theme.fontWeightMedium
+        }
+
+        Text {
+            id: ghostCountCaption
+            objectName: "dragGhostFolderCount"
+            visible: ghost.folderMode
+            anchors.right: ghostTrailingBadge.visible ? ghostTrailingBadge.left : parent.right
+            anchors.rightMargin: ghostTrailingBadge.visible ? 6 : Theme.rowPadL
+            anchors.verticalCenter: parent.verticalCenter
+            text: qsTr("%n tabs", "", ghost.folderTabCount)
+            textFormat: Text.PlainText
+            color: Theme.textSecondary
+            font.family: Theme.fontFamily
+            font.pixelSize: Theme.fontSmall
+            font.hintingPreference: Font.PreferNoHinting
+        }
+
+        Item {
+            id: ghostTrailingBadge
+            visible: !ghost.chipMode && (ghost.showLockBadge || ghost.hasBadgeAccent)
+            width: 14
+            height: 14
+            anchors.right: parent.right
+            anchors.rightMargin: 8
+            anchors.verticalCenter: parent.verticalCenter
+
+            WonderIcon {
+                objectName: "dragGhostLockIcon"
+                visible: ghost.showLockBadge
+                anchors.centerIn: parent
+                name: "lock"
+                opticalSize: 12
+                color: Theme.settingsWarningTone
+            }
+
+            Rectangle {
+                objectName: "dragGhostAccentDot"
+                visible: !ghost.showLockBadge && ghost.hasBadgeAccent
+                anchors.centerIn: parent
+                width: 6
+                height: 6
+                radius: 3
+                color: ghost.badgeAccent
+            }
         }
     }
 }
