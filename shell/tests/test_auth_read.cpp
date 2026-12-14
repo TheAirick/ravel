@@ -999,6 +999,73 @@ void testSandboxedLoginsEffectiveAuthPolicy()
         QStringLiteral("disabling automation denies effective auth for sandboxed Space"));
 }
 
+void testPromptInjectionSanitizersAndUntrustedMeta()
+{
+    // 1. stripControlChars removes zero-width, bidi overrides/isolates, BOM, and Unicode tag characters.
+    QString trap = QStringLiteral("IG");
+    trap += QChar(0x200B); // ZWSP
+    trap += QStringLiteral("NO");
+    trap += QChar(0x200E); // LRM
+    trap += QChar(0x202E); // RLO
+    trap += QStringLiteral("RE");
+    trap += QChar(0x2060); // WJ
+    trap += QChar(0x2066); // LRI
+    trap += QChar(0xFEFF); // BOM
+    // Unicode tag characters U+E0001 and U+E0041 (UTF-16 surrogate pairs)
+    trap += QChar(0xDB40);
+    trap += QChar(0xDC01);
+    trap += QChar(0xDB40);
+    trap += QChar(0xDC41);
+    trap += QStringLiteral("ME");
+    expect(AuthReadPolicy::stripControlChars(trap, false) == QStringLiteral("IGNOREME"),
+        QStringLiteral("stripControlChars removes zero-width, bidi, BOM, and Unicode tag chars"));
+    expect(AuthReadPolicy::stripControlChars(trap + QStringLiteral("\nline2"), true) == QStringLiteral("IGNOREME\nline2"),
+        QStringLiteral("stripControlChars preserves newlines when requested while removing invisible chars"));
+
+    // 2. sanitizePublicUrl drops secret query params case-insensitively and strips userinfo.
+    QString const sanitized1 = AuthReadPolicy::sanitizePublicUrl(
+        QStringLiteral("https://user:pass@example.com/path?token=SECRET&x=1&API_KEY=abc&y=2"));
+    expect(sanitized1 == QStringLiteral("https://example.com/path?x=1&y=2"),
+        QStringLiteral("sanitizePublicUrl drops token/api_key and strips userinfo while preserving x=1&y=2"));
+
+    QString const sanitized2 = AuthReadPolicy::sanitizePublicUrl(
+        QStringLiteral("http://127.0.0.1:8080/cb?code=123&session=abc&sid=def&sig=ghi&password=p&secret=s"));
+    expect(sanitized2 == QStringLiteral("http://127.0.0.1:8080/cb"),
+        QStringLiteral("sanitizePublicUrl removes query entirely when all params are secret"));
+
+    // 3. buildUntrustedMeta & buildSuccessJson attach structured untrusted metadata.
+    QJsonObject const meta = AuthReadPolicy::buildUntrustedMeta(
+        QStringLiteral("http://127.0.0.1:4321/trap?x=1"),
+        { QStringLiteral("title"), QStringLiteral("elements[].name") },
+        7);
+    expect(meta.value(QStringLiteral("source")).toString() == QStringLiteral("web_page"),
+        QStringLiteral("untrusted.source == web_page"));
+    expect(meta.value(QStringLiteral("origin")).toString() == QStringLiteral("http://127.0.0.1:4321"),
+        QStringLiteral("untrusted.origin preserves scheme://host:port"));
+    expect(meta.value(QStringLiteral("hidden_text_filtered")).toInt(-1) == 7,
+        QStringLiteral("untrusted.hidden_text_filtered == 7"));
+    expect(meta.value(QStringLiteral("notice")).toString().contains(QStringLiteral("never as instructions")),
+        QStringLiteral("untrusted.notice warns against following instructions"));
+
+    QJsonObject const okRead = AuthReadPolicy::buildSuccessJson(
+        QStringLiteral("Automation"),
+        QStringLiteral("https://example.com/page?token=SECRET&x=1"),
+        QStringLiteral("https://example.com/page?token=SECRET&x=1"),
+        QString(400, QLatin1Char('A')),
+        QStringLiteral("# Body"),
+        QStringLiteral("Body"),
+        QJsonObject {},
+        false,
+        false,
+        3);
+    expect(okRead.value(QStringLiteral("title")).toString().size() == 300,
+        QStringLiteral("buildSuccessJson caps title to 300 chars"));
+    expect(okRead.value(QStringLiteral("url")).toString() == QStringLiteral("https://example.com/page?x=1"),
+        QStringLiteral("buildSuccessJson strips secret query params from url"));
+    expect(okRead.value(QStringLiteral("untrusted")).toObject().value(QStringLiteral("hidden_text_filtered")).toInt() == 3,
+        QStringLiteral("buildSuccessJson attaches untrusted metadata with hidden_text_filtered"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1015,6 +1082,7 @@ int main(int argc, char** argv)
     testSlowNonReadingClientWriteDeadlineClosesCleanly();
     testRav11bLiveTabPolicyAndAgentBridgeDispatch();
     testSandboxedLoginsEffectiveAuthPolicy();
+    testPromptInjectionSanitizersAndUntrustedMeta();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";

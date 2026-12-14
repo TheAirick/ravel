@@ -39,5 +39,6 @@ pub use protocol::{
     ProtocolVersionError, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope,
     ResponsePayload, ResponseResult, ScreenshotRequest, SleepTabRequest, SnapshotElement,
     SnapshotNode, SnapshotRequest, SpaceActionRequest, SplitRequest, SwitchSpaceRequest, TabInfo,
-    TabMode, TypeRequest, UrlValidationError, WaitRequest, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    TabMode, TypeRequest, UntrustedContent, UrlValidationError, WaitRequest, MAX_FRAME_BYTES,
+    PROTOCOL_VERSION,
 };

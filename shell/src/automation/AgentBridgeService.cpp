@@ -36,16 +36,7 @@ QString jsQuote(QString const& value)
 
 QString sanitizePublicTabUrl(QString const& rawUrl)
 {
-    if (rawUrl.isEmpty())
-        return {};
-    QUrl parsed(rawUrl, QUrl::TolerantMode);
-    if (!parsed.isValid())
-        return AuthReadPolicy::stripControlChars(rawUrl, false);
-    if (!parsed.userName().isEmpty() || !parsed.password().isEmpty()) {
-        parsed.setUserName({});
-        parsed.setPassword({});
-    }
-    return AuthReadPolicy::stripControlChars(parsed.toString(QUrl::FullyEncoded), false);
+    return AuthReadPolicy::sanitizePublicUrl(rawUrl);
 }
 
 bool parseOptionalTabId(QJsonObject const& cmdObj, bool& hasTabId, int& outTabId)
@@ -82,7 +73,7 @@ QString sharedCaptchaAndHostCheckJs()
 {
     // S2: Strict host equality check without invoking overridable window.String or String.prototype.toLowerCase.
     // location.hostname is already ASCII-lowercased by the URL parser.
-    return QStringLiteral(R"RAVEL_JS(
+    return AuthReadPolicy::sharedTextVisibilityJs() + QStringLiteral(R"RAVEL_JS(
     function hostMatchesExpected(expectedHost) {
         try {
             if (!expectedHost) return false;
@@ -235,7 +226,7 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     %4
 
     const href = '' + (location.href || '');
-    const title = ('' + (document.title || '')).replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
+    const title = ravelStripInvisible(document.title || '', false).slice(0, 300);
     if (!hostMatchesExpected(EXPECTED_HOST)) {
         return JSON.stringify({ ok: false, blocked: 'domain_mismatch' });
     }
@@ -244,20 +235,51 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
     }
 
     function clean(str, maxLen) {
-        const s = ('' + (str || '')).replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
+        const s = ravelStripInvisible(str, false);
         return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
     }
 
     function isVisible(el) {
-        if (!el || el.nodeType !== 1 || el.hidden) return false;
-        if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
-        try {
-            const st = getComputedStyle(el);
-            if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0))
-                return false;
-        } catch (_) {}
+        if (!el || el.nodeType !== 1) return false;
+        if (ravelTextVisibility(el) !== 'visible') return false;
         const rect = el.getBoundingClientRect();
-        return rect && rect.width > 0 && rect.height > 0;
+        return !!(rect && rect.width > 0 && rect.height > 0);
+    }
+
+    function labelAccessibleText(lbl, excludeEl) {
+        if (!lbl || lbl.nodeType !== 1) return '';
+        const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'HEAD']);
+        function walk(node) {
+            if (!node) return '';
+            if (node.nodeType === 3) return node.nodeValue || '';
+            if (node.nodeType !== 1) return '';
+            if (excludeEl && (node === excludeEl || node.contains(excludeEl))) return '';
+            const tag = (node.tagName || '').toUpperCase();
+            if (SKIP.has(tag)) return '';
+            if (node.hidden || (node.hasAttribute && node.hasAttribute('hidden'))) return '';
+            if (node.inert || (node.hasAttribute && node.hasAttribute('inert'))) return '';
+            if (node.getAttribute && node.getAttribute('aria-hidden') === 'true') return '';
+            if (typeof getComputedStyle === 'function') {
+                try {
+                    const st = getComputedStyle(node);
+                    if (st) {
+                        if (st.display === 'none' || st.visibility === 'hidden' || st.visibility === 'collapse') return '';
+                        const op = parseFloat(st.opacity);
+                        if (!Number.isNaN(op) && op <= 0.05) return '';
+                        const fs = parseFloat(st.fontSize);
+                        if (!Number.isNaN(fs) && fs < 2) return '';
+                        if (ravelColorAlpha(st.color) < 0.05) return '';
+                    }
+                } catch (_) {}
+            }
+            let out = '';
+            for (const ch of Array.from(node.childNodes || [])) {
+                const piece = walk(ch);
+                if (piece) out += (out && !out.endsWith(' ') && !piece.startsWith(' ') ? ' ' : '') + piece;
+            }
+            return out;
+        }
+        return clean(walk(lbl), 160);
     }
 
     function inferRole(el) {
@@ -285,37 +307,44 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
 
     function accessibleName(el) {
         const aria = clean(el.getAttribute('aria-label') || '', 160);
-        if (aria) return aria;
+        if (aria) return { name: aria, nameSource: 'aria' };
         const labelledBy = clean(el.getAttribute('aria-labelledby') || '', 120);
         if (labelledBy) {
             const parts = labelledBy.split(/\s+/).map(id => {
                 const refEl = document.getElementById(id);
-                return refEl ? clean(refEl.innerText || refEl.textContent || '', 80) : '';
+                return refEl ? labelAccessibleText(refEl, el) : '';
             }).filter(Boolean);
-            if (parts.length > 0) return parts.join(' ').slice(0, 160);
+            if (parts.length > 0) return { name: parts.join(' ').slice(0, 160), nameSource: 'aria' };
         }
         if (el.id) {
             try {
                 const lbl = document.querySelector('label[for="' + CSS.escape(el.id) + '"]');
                 if (lbl) {
-                    const lt = clean(lbl.innerText || lbl.textContent || '', 160);
-                    if (lt) return lt;
+                    const lt = labelAccessibleText(lbl, el);
+                    if (lt) return { name: lt, nameSource: 'aria' };
                 }
             } catch (_) {}
         }
+        if (typeof el.closest === 'function') {
+            const wrapLbl = el.closest('label');
+            if (wrapLbl && wrapLbl !== el) {
+                const lt = labelAccessibleText(wrapLbl, el);
+                if (lt) return { name: lt, nameSource: 'aria' };
+            }
+        }
         const ph = clean(el.getAttribute('placeholder') || '', 120);
-        if (ph) return ph;
+        if (ph) return { name: ph, nameSource: '' };
         const titleAttr = clean(el.getAttribute('title') || '', 120);
-        if (titleAttr) return titleAttr;
+        if (titleAttr) return { name: titleAttr, nameSource: '' };
         const tag = (el.tagName || '').toLowerCase();
         if (tag === 'input') {
             const t = ('' + (el.type || '')).toLowerCase();
             if (t === 'submit' || t === 'button' || t === 'reset') {
-                return clean(el.value || '', 120);
+                return { name: clean(el.value || '', 120), nameSource: '' };
             }
-            return clean(el.name || '', 120);
+            return { name: clean(el.name || '', 120), nameSource: '' };
         }
-        return clean(el.innerText || el.textContent || '', 160);
+        return { name: clean(ravelExtractVisibleText(el), 160), nameSource: '' };
     }
 
     const INTERACTIVE_SEL = [
@@ -356,11 +385,12 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         const refId = '@e' + (refCounter++);
         refsMap.set(refId, el);
         const rect = el.getBoundingClientRect();
+        const nameInfo = accessibleName(el);
         const item = {
             ref: refId,
             role: inferRole(el),
             tag,
-            name: accessibleName(el),
+            name: nameInfo.name,
             interactive,
             bbox: {
                 x: Math.round(rect.x),
@@ -369,11 +399,12 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
                 height: Math.round(rect.height)
             }
         };
+        if (nameInfo.nameSource) item.name_source = nameInfo.nameSource;
         const placeholder = clean(el.getAttribute('placeholder') || '', 120);
         if (placeholder) item.placeholder = placeholder;
         if (tag === 'a') {
             const rawHref = clean(el.getAttribute('href') || '', 512);
-            const resolved = clean(el.href || rawHref, 512);
+            const resolved = ravelSanitizeHref(el.href || rawHref).slice(0, 512);
             if (resolved && !/^javascript:/i.test(rawHref)) item.href = resolved;
         }
         if (tag === 'input' || tag === 'textarea' || tag === 'select') {
@@ -405,12 +436,15 @@ QString buildSnapshotScript(int maxElements, bool interactiveOnly, QString const
         window.__ravelAgentRefs = refsMap;
     }
 
+    ravelCountHiddenTextElements(document.body || document.documentElement);
+
     return JSON.stringify({
         ok: true,
         href,
         title,
         elements,
-        truncated
+        truncated,
+        hidden_text_filtered: __hiddenFiltered
     });
 })()
 )RAVEL_JS")
@@ -1537,6 +1571,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
     }
 
     QJsonArray tabsArr;
+    QSet<QString> distinctOrigins;
     for (TabEntry const& tab : m_tabManager->tabs()) {
         if (!tab.internalPage.isEmpty() || tab.url.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive))
             continue;
@@ -1556,12 +1591,19 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         if (!AuthReadPolicy::hostMatchesAllowlist(host, cfg->spaceAutomationAllowedDomains(tab.workspaceId, wsName)))
             continue;
 
+        QString const pubUrl = sanitizePublicTabUrl(normUrl);
+        QString const tabOrigin = AuthReadPolicy::originFromUrl(pubUrl);
+        if (!tabOrigin.isEmpty())
+            distinctOrigins.insert(tabOrigin);
+
         QJsonObject item;
         item.insert(QStringLiteral("tab_id"), tab.id);
         item.insert(QStringLiteral("space_id"), tab.workspaceId);
         item.insert(QStringLiteral("space_name"), wsName);
-        item.insert(QStringLiteral("title"), AuthReadPolicy::stripControlChars(tab.title, false));
-        item.insert(QStringLiteral("url"), sanitizePublicTabUrl(normUrl));
+        item.insert(
+            QStringLiteral("title"),
+            AuthReadPolicy::truncateChars(AuthReadPolicy::stripControlChars(tab.title, false), 300));
+        item.insert(QStringLiteral("url"), pubUrl);
         item.insert(QStringLiteral("is_active"), tab.isActive);
         bool const isVisibleToUser = (tab.workspaceId == m_tabManager->activeWorkspaceId())
             && (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id));
@@ -1574,12 +1616,21 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         tabsArr.append(item);
     }
 
+    QString tabsOrigin;
+    if (distinctOrigins.size() == 1)
+        tabsOrigin = *distinctOrigins.cbegin();
+    else if (distinctOrigins.size() > 1)
+        tabsOrigin = QStringLiteral("multiple");
+
     QJsonObject res;
     res.insert(QStringLiteral("ok"), true);
     res.insert(QStringLiteral("status"), QStringLiteral("ok"));
     if (!filterSpaceName.isEmpty())
         res.insert(QStringLiteral("space"), filterSpaceName);
     res.insert(QStringLiteral("tabs"), tabsArr);
+    res.insert(
+        QStringLiteral("untrusted"),
+        AuthReadPolicy::buildUntrustedMeta(tabsOrigin, { QStringLiteral("tabs[].title") }));
     callback(res);
 }
 
@@ -1963,15 +2014,32 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                 return;
             }
 
+            QString const pubUrl = sanitizePublicTabUrl(recheck.normalizedUrl);
+            QString const safeTitle = AuthReadPolicy::truncateChars(
+                AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
+            int const hiddenFiltered = std::max(0, obj.value(QStringLiteral("hidden_text_filtered")).toInt(0));
+
             QJsonObject res;
             res.insert(QStringLiteral("ok"), true);
             res.insert(QStringLiteral("status"), QStringLiteral("ok"));
             res.insert(QStringLiteral("tab_id"), target.tabId);
             res.insert(QStringLiteral("space"), target.spaceName);
-            res.insert(QStringLiteral("url"), recheck.normalizedUrl);
-            res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+            res.insert(QStringLiteral("url"), pubUrl);
+            res.insert(QStringLiteral("title"), safeTitle);
             res.insert(QStringLiteral("elements"), obj.value(QStringLiteral("elements")).toArray());
             res.insert(QStringLiteral("truncated"), obj.value(QStringLiteral("truncated")).toBool(false));
+            res.insert(
+                QStringLiteral("untrusted"),
+                AuthReadPolicy::buildUntrustedMeta(
+                    pubUrl,
+                    {
+                        QStringLiteral("title"),
+                        QStringLiteral("elements[].name"),
+                        QStringLiteral("elements[].value"),
+                        QStringLiteral("elements[].placeholder"),
+                        QStringLiteral("elements[].href"),
+                    },
+                    hiddenFiltered));
             safeThis->finishOpById(opId, res);
         });
     });
@@ -2026,7 +2094,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         res.insert(QStringLiteral("status"), QStringLiteral("ok"));
         res.insert(QStringLiteral("tab_id"), tgt.tabId);
         res.insert(QStringLiteral("space"), tgt.spaceName);
-        res.insert(QStringLiteral("url"), normUrl);
+        res.insert(QStringLiteral("url"), sanitizePublicTabUrl(normUrl));
         res.insert(QStringLiteral("width"), working.width());
         res.insert(QStringLiteral("height"), working.height());
         res.insert(QStringLiteral("mime"), QStringLiteral("image/png"));
@@ -2171,13 +2239,17 @@ void AgentBridgeService::handleConsole(QJsonObject const& cmdObj, CompletionCall
         if (!safeThis || !view)
             return;
         safeThis->syncConsoleCaptureForTab(target.tabId);
+        QString const pubUrl = sanitizePublicTabUrl(target.tabUrl);
         QJsonObject res;
         res.insert(QStringLiteral("ok"), true);
         res.insert(QStringLiteral("status"), QStringLiteral("ok"));
         res.insert(QStringLiteral("tab_id"), target.tabId);
         res.insert(QStringLiteral("space"), target.spaceName);
-        res.insert(QStringLiteral("url"), target.tabUrl);
+        res.insert(QStringLiteral("url"), pubUrl);
         res.insert(QStringLiteral("entries"), view->consoleMessages());
+        res.insert(
+            QStringLiteral("untrusted"),
+            AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("entries[].text") }));
         wrappedCb(res);
     });
 }
@@ -2288,15 +2360,23 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
                 return;
             }
 
+            QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
+            QString const safeTitle = AuthReadPolicy::truncateChars(
+                AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
+            QString const safeName = AuthReadPolicy::truncateChars(
+                AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("name")).toString(), false), 160);
             QJsonObject res;
             res.insert(QStringLiteral("ok"), true);
             res.insert(QStringLiteral("status"), QStringLiteral("ok"));
             res.insert(QStringLiteral("tab_id"), target.tabId);
             res.insert(QStringLiteral("space"), target.spaceName);
-            res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
-            res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+            res.insert(QStringLiteral("url"), pubUrl);
+            res.insert(QStringLiteral("title"), safeTitle);
             res.insert(QStringLiteral("tag"), obj.value(QStringLiteral("tag")).toString());
-            res.insert(QStringLiteral("name"), obj.value(QStringLiteral("name")).toString());
+            res.insert(QStringLiteral("name"), safeName);
+            res.insert(
+                QStringLiteral("untrusted"),
+                AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
             safeThis->finishOpById(opId, res);
         });
     });
@@ -2409,14 +2489,20 @@ void AgentBridgeService::handleFill(QJsonObject const& cmdObj, CompletionCallbac
                 return;
             }
 
+            QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
+            QString const safeTitle = AuthReadPolicy::truncateChars(
+                AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
             QJsonObject res;
             res.insert(QStringLiteral("ok"), true);
             res.insert(QStringLiteral("status"), QStringLiteral("ok"));
             res.insert(QStringLiteral("tab_id"), target.tabId);
             res.insert(QStringLiteral("space"), target.spaceName);
-            res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
-            res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+            res.insert(QStringLiteral("url"), pubUrl);
+            res.insert(QStringLiteral("title"), safeTitle);
             res.insert(QStringLiteral("filled"), true);
+            res.insert(
+                QStringLiteral("untrusted"),
+                AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
             safeThis->finishOpById(opId, res);
         });
     });
@@ -2518,14 +2604,20 @@ void AgentBridgeService::handleType(QJsonObject const& cmdObj, CompletionCallbac
                 return;
             }
 
+            QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
+            QString const safeTitle = AuthReadPolicy::truncateChars(
+                AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
             QJsonObject res;
             res.insert(QStringLiteral("ok"), true);
             res.insert(QStringLiteral("status"), QStringLiteral("ok"));
             res.insert(QStringLiteral("tab_id"), target.tabId);
             res.insert(QStringLiteral("space"), target.spaceName);
-            res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
-            res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+            res.insert(QStringLiteral("url"), pubUrl);
+            res.insert(QStringLiteral("title"), safeTitle);
             res.insert(QStringLiteral("typed_length"), obj.value(QStringLiteral("typed_length")).toInt(0));
+            res.insert(
+                QStringLiteral("untrusted"),
+                AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
             safeThis->finishOpById(opId, res);
         });
     });
@@ -2605,14 +2697,20 @@ void AgentBridgeService::handleKey(QJsonObject const& cmdObj, CompletionCallback
                     return;
                 }
 
+                QString const pubUrl = sanitizePublicTabUrl(safeView->url());
+                QString const safeTitle = AuthReadPolicy::truncateChars(
+                    AuthReadPolicy::stripControlChars(safeView->title(), false), 300);
                 QJsonObject res;
                 res.insert(QStringLiteral("ok"), true);
                 res.insert(QStringLiteral("status"), QStringLiteral("ok"));
                 res.insert(QStringLiteral("tab_id"), target.tabId);
                 res.insert(QStringLiteral("space"), target.spaceName);
-                res.insert(QStringLiteral("url"), sanitizePublicTabUrl(safeView->url()));
-                res.insert(QStringLiteral("title"), safeView->title());
+                res.insert(QStringLiteral("url"), pubUrl);
+                res.insert(QStringLiteral("title"), safeTitle);
                 res.insert(QStringLiteral("key"), keyName);
+                res.insert(
+                    QStringLiteral("untrusted"),
+                    AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
                 safeThis->finishOpById(opId, res);
             });
     });

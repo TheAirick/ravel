@@ -116,6 +116,7 @@ struct AuthReadService::ActiveJob {
     QString extractedText;
     QJsonObject extractedEmbedded;
     bool extractedTruncated { false };
+    int extractedHiddenFiltered { 0 };
 
     QElapsedTimer elapsedTimer;
     OwnPtr<WebView::HeadlessWebView> view;
@@ -361,44 +362,35 @@ bool AuthReadService::surfaceUrlInSpace(
 QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
 {
     QString const mdScript = qstring_from_utf8_view(kMarkdownExtractScript);
+    QString const visHelper = AuthReadPolicy::sharedTextVisibilityJs();
     QString const embeddedExpr = includeEmbedded
         ? EmbeddedMetadata::buildExtractExpression(/*includeCaptionTracks=*/true)
         : QStringLiteral("{}");
     QString script = QStringLiteral(R"RAVEL_JS(
 (() => {
     const INCLUDE_EMBEDDED = %1;
-    function stripCtrl(str, keepNl) {
-        const s = String(str || '');
-        if (keepNl) return s.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '');
-        return s.replace(/[\r\n\t]+/g, ' ').replace(/[\u0000-\u001F\u007F-\u009F]/g, '').trim();
-    }
+    %4
     function isVisibleEl(el) {
-        if (!el || el.nodeType !== 1 || el.hidden) return false;
-        if (el.getAttribute && el.getAttribute('aria-hidden') === 'true') return false;
-        if (typeof getComputedStyle === 'function') {
-            try {
-                const st = getComputedStyle(el);
-                if (st && (st.display === 'none' || st.visibility === 'hidden')) return false;
-            } catch (_) {}
-        }
-        return true;
+        return ravelTextVisibility(el) === 'visible';
     }
 
     let mdTitle = '';
     let markdown = '';
+    let plainText = '';
+    let hiddenFiltered = 0;
     try {
         const mdJson = %2;
         const parsed = JSON.parse(mdJson);
         mdTitle = String(parsed.title || '');
         markdown = String(parsed.markdown || '');
+        plainText = String(parsed.text || '');
+        hiddenFiltered = Number(parsed.hidden_text_filtered || 0) || 0;
     } catch (_) {}
 
-    const root = document.body || document.documentElement;
-    const rawVisible = root
-        ? (typeof root.innerText === 'string' ? root.innerText : String(root.textContent || ''))
-        : '';
-    let plainText = stripCtrl(rawVisible, true);
-    plainText = plainText.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    plainText = ravelStripInvisible(plainText, true)
+        .replace(/\r\n/g, '\n')
+        .replace(/\n{3,}/g, '\n\n')
+        .trim();
 
     let navStatus = 0;
     try {
@@ -459,9 +451,10 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
     return JSON.stringify({
         _kind: 'extract',
         href: String(location.href || ''),
-        title: mdTitle || stripCtrl(document.title || '', false),
+        title: mdTitle || ravelStripInvisible(document.title || '', false).slice(0, 300),
         markdown,
         text: plainText,
+        hidden_text_filtered: hiddenFiltered,
         http_status: navStatus,
         has_captcha_markers: hasCaptchaMarkers,
         has_password_wall: hasPasswordWall,
@@ -469,7 +462,7 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
     });
 })()
 )RAVEL_JS")
-                         .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript, embeddedExpr);
+                         .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript, embeddedExpr, visHelper);
     return script;
 }
 
@@ -873,7 +866,8 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
                         jobPtr->extractedText,
                         jobPtr->extractedEmbedded,
                         jobPtr->includeEmbedded,
-                        jobPtr->extractedTruncated));
+                        jobPtr->extractedTruncated,
+                        jobPtr->extractedHiddenFiltered));
                 return;
             }
             if (!jobPtr->extractRequested) {
@@ -945,7 +939,8 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
                 jobPtr->extractedText,
                 jobPtr->extractedEmbedded,
                 jobPtr->includeEmbedded,
-                jobPtr->extractedTruncated));
+                jobPtr->extractedTruncated,
+                jobPtr->extractedHiddenFiltered));
     };
 
     jobPtr->view->on_load_finish = [this, jobPtr](URL::URL const& loadedUrl) {
@@ -1224,12 +1219,16 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
         return;
     }
 
-    QString title = AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false);
-    if (title.isEmpty() && job->view)
-        title = AuthReadPolicy::stripControlChars(qstring_from_ak_string(job->view->title().to_utf8()), false);
+    QString title = AuthReadPolicy::truncateChars(
+        AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
+    if (title.isEmpty() && job->view) {
+        title = AuthReadPolicy::truncateChars(
+            AuthReadPolicy::stripControlChars(qstring_from_ak_string(job->view->title().to_utf8()), false), 300);
+    }
 
     QString markdown = AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("markdown")).toString(), true);
     QString text = AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("text")).toString(), true);
+    int const hiddenFiltered = std::max(0, obj.value(QStringLiteral("hidden_text_filtered")).toInt(0));
     int const jsHttpStatus = obj.value(QStringLiteral("http_status")).toInt(0);
     int const effectiveStatus = job->httpStatusCode > 0 ? job->httpStatusCode : jsHttpStatus;
     bool const hasCaptcha = obj.value(QStringLiteral("has_captcha_markers")).toBool(false);
@@ -1308,6 +1307,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     job->extractedText = text;
     job->extractedEmbedded = sanitizedEmbedded;
     job->extractedTruncated = truncated;
+    job->extractedHiddenFiltered = hiddenFiltered;
 
     // Optional strictly read-only, zero-click GET fetch for an allowlisted/same-origin
     // YouTube caption track URL when include_embedded == true.
@@ -1348,7 +1348,8 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
             job->extractedText,
             job->extractedEmbedded,
             job->includeEmbedded,
-            job->extractedTruncated));
+            job->extractedTruncated,
+            job->extractedHiddenFiltered));
 }
 
 void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const& trackUrl, int trackIndex, bool isSameOrigin)
@@ -1459,7 +1460,8 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
                 job->extractedText,
                 job->extractedEmbedded,
                 job->includeEmbedded,
-                job->extractedTruncated));
+                job->extractedTruncated,
+                job->extractedHiddenFiltered));
         return;
     }
 
@@ -1485,7 +1487,8 @@ void AuthReadService::startCaptionTranscriptFetch(ActiveJob* job, QString const&
                 job->extractedText,
                 job->extractedEmbedded,
                 job->includeEmbedded,
-                job->extractedTruncated));
+                job->extractedTruncated,
+                job->extractedHiddenFiltered));
     });
     job->captionTimeoutTimer->start();
 

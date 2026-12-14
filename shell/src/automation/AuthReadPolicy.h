@@ -70,6 +70,14 @@ public:
     static QString utcNowIso8601();
     static QString stripControlChars(QString const& input, bool keepNewlinesAndTabs);
     static QString truncateChars(QString const& input, int maxChars, bool* outTruncated = nullptr);
+    static QString sanitizePublicUrl(QString const& rawUrl);
+    static QString originFromUrl(QString const& rawUrl);
+    static QString sharedTextVisibilityJs();
+
+    static QJsonObject buildUntrustedMeta(
+        QString const& urlOrOrigin,
+        QStringList const& fields,
+        int hiddenTextFiltered = 0);
 
     static QJsonObject buildDeniedOrErrorJson(
         QString const& status,
@@ -95,7 +103,8 @@ public:
         QString const& text,
         QJsonObject const& embedded,
         bool includeEmbedded,
-        bool truncated = false);
+        bool truncated = false,
+        int hiddenTextFiltered = 0);
 };
 
 }

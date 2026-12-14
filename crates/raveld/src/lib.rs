@@ -1084,6 +1084,7 @@ mod tests {
                             attention_requested: None,
                             truncated: None,
                             logins: None,
+                            untrusted: None,
                         })),
                     ),
                     Command::OpenVisible(ov) => ResponseEnvelope::ok(

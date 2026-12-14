@@ -3851,7 +3851,35 @@ QJsonArray RavelWebViewItem::consoleMessages() const
             continue;
         QJsonObject obj;
         obj.insert(QStringLiteral("level"), e.level);
-        obj.insert(QStringLiteral("text"), e.text);
+        // RAV-42 §4.2: Strip control, zero-width, bidi, and Unicode tag characters; cap at 500 chars.
+        QString cleanText;
+        cleanText.reserve(std::min<qsizetype>(e.text.size(), 500));
+        qsizetype const n = e.text.size();
+        for (qsizetype i = 0; i < n && cleanText.size() < 500; ++i) {
+            QChar const ch = e.text.at(i);
+            ushort const u = ch.unicode();
+            if (u == '\n' || u == '\r' || u == '\t') {
+                cleanText.append(QLatin1Char(' '));
+                continue;
+            }
+            if (u <= 0x1F || (u >= 0x7F && u <= 0x9F)
+                || (u >= 0x200B && u <= 0x200F)
+                || (u >= 0x202A && u <= 0x202E)
+                || (u >= 0x2060 && u <= 0x2064)
+                || (u >= 0x2066 && u <= 0x2069)
+                || u == 0xFEFF) {
+                continue;
+            }
+            if (u == 0xDB40 && i + 1 < n) {
+                ushort const low = e.text.at(i + 1).unicode();
+                if (low >= 0xDC00 && low <= 0xDC7F) {
+                    ++i;
+                    continue;
+                }
+            }
+            cleanText.append(ch);
+        }
+        obj.insert(QStringLiteral("text"), cleanText.trimmed());
         obj.insert(QStringLiteral("timestamp_ms"), e.timestampMs);
         out.append(obj);
     }
