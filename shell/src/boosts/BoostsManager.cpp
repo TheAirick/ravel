@@ -1,0 +1,658 @@
+#include "boosts/BoostsManager.h"
+
+#include "config/RavelConfig.h"
+#include "config/SafeFileRead.h"
+#include "engine/RavelWebViewItem.h"
+#include "model/TabManager.h"
+
+#include <QDesktopServices>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJSEngine>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSaveFile>
+#include <QStandardPaths>
+#include <QUrl>
+
+#include <algorithm>
+#include <sys/stat.h>
+
+namespace Ravel {
+
+namespace {
+
+bool isOffscreenOrSandboxMode()
+{
+    if (QGuiApplication::platformName() == QStringLiteral("offscreen"))
+        return true;
+    return !qEnvironmentVariable("RAVEL_TEST_SANDBOX").trimmed().isEmpty();
+}
+
+}
+
+BoostsManager::BoostsManager(QObject* parent)
+    : QObject(parent)
+{
+    m_reloadDebounceTimer.setSingleShot(true);
+    m_reloadDebounceTimer.setInterval(120);
+    connect(&m_reloadDebounceTimer, &QTimer::timeout, this, [this]() {
+        reload();
+    });
+
+    auto scheduleReload = [this](QString const&) {
+        if (m_watchEnabled)
+            m_reloadDebounceTimer.start();
+    };
+    connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, scheduleReload);
+    connect(&m_watcher, &QFileSystemWatcher::fileChanged, this, scheduleReload);
+
+    connectConfigSignals();
+    loadFromDisk();
+    updateFileWatchers();
+}
+
+BoostsManager* BoostsManager::instance()
+{
+    static BoostsManager* s_instance = new BoostsManager(nullptr);
+    return s_instance;
+}
+
+BoostsManager* BoostsManager::create(QQmlEngine*, QJSEngine*)
+{
+    auto* inst = instance();
+    QJSEngine::setObjectOwnership(inst, QJSEngine::CppOwnership);
+    return inst;
+}
+
+QString BoostsManager::defaultBoostsDir()
+{
+    QString configBase = QString::fromLocal8Bit(qgetenv("XDG_CONFIG_HOME")).trimmed();
+    if (configBase.isEmpty())
+        configBase = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation);
+    if (configBase.isEmpty())
+        configBase = QDir::homePath() + QStringLiteral("/.config");
+    return QDir(configBase).filePath(QStringLiteral("ravel/boosts"));
+}
+
+bool BoostsManager::isWebBoostEligibleUrl(QString const& rawUrl, QString* outNormalizedHost)
+{
+    if (outNormalizedHost)
+        outNormalizedHost->clear();
+
+    QString const trimmed = rawUrl.trimmed();
+    if (trimmed.isEmpty())
+        return false;
+
+    QUrl const url(trimmed);
+    if (!url.isValid() || url.isRelative())
+        return false;
+
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+        return false;
+
+    QString host = url.host(QUrl::FullyEncoded).trimmed().toLower();
+    if (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+
+    bool ok = false;
+    QString const normalized = RavelConfig::normalizeBoostDomain(host, &ok);
+    if (!ok || normalized.isEmpty())
+        return false;
+
+    if (outNormalizedHost)
+        *outNormalizedHost = normalized;
+    return true;
+}
+
+QStringList BoostsManager::matchingDomainsForHost(QString const& normalizedHost)
+{
+    bool ok = false;
+    QString const clean = RavelConfig::normalizeBoostDomain(normalizedHost, &ok);
+    if (!ok || clean.isEmpty())
+        return {};
+
+    if (clean == QStringLiteral("localhost") || clean == QStringLiteral("127.0.0.1"))
+        return { clean };
+
+    QStringList const labels = clean.split(QLatin1Char('.'));
+    if (labels.size() < 2)
+        return {};
+
+    // Parent-first then specific (e.g. sub.example.com -> ["example.com", "sub.example.com"]).
+    QStringList matches;
+    for (qsizetype start = labels.size() - 2; start >= 0; --start) {
+        QString candidate;
+        for (qsizetype i = start; i < labels.size(); ++i) {
+            if (i > start)
+                candidate.append(QLatin1Char('.'));
+            candidate.append(labels.at(i));
+        }
+        bool candOk = false;
+        QString const validated = RavelConfig::normalizeBoostDomain(candidate, &candOk);
+        if (candOk && !validated.isEmpty() && !matches.contains(validated))
+            matches.append(validated);
+    }
+    return matches;
+}
+
+QString BoostsManager::parseBoostFilenameDomain(QString const& fileName, QString* outKind)
+{
+    if (outKind)
+        outKind->clear();
+
+    if (fileName.isEmpty()
+        || fileName.contains(QLatin1Char('/'))
+        || fileName.contains(QLatin1Char('\\'))
+        || fileName.contains(QStringLiteral(".."))) {
+        return {};
+    }
+
+    QString stem;
+    QString kind;
+    if (fileName.endsWith(QStringLiteral(".css"))) {
+        stem = fileName.left(fileName.size() - 4);
+        kind = QStringLiteral("css");
+    } else if (fileName.endsWith(QStringLiteral(".js"))) {
+        stem = fileName.left(fileName.size() - 3);
+        kind = QStringLiteral("js");
+    } else {
+        return {};
+    }
+
+    bool ok = false;
+    QString const normalized = RavelConfig::normalizeBoostDomain(stem, &ok);
+    // Strict lowercase stem equality (fail closed against uppercase/whitespace/weird filenames).
+    if (!ok || normalized.isEmpty() || normalized != stem)
+        return {};
+
+    if (outKind)
+        *outKind = kind;
+    return normalized;
+}
+
+QString BoostsManager::buildCssInjectionScript(QString const& cssText)
+{
+    if (cssText.isEmpty()) {
+        return QStringLiteral(
+            "(() => { try { const el = document.getElementById(\"ravel-boost-css\"); "
+            "if (el) el.remove(); } catch (_) {} })()");
+    }
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("css"), cssText);
+    QString jsonText = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
+    // Escape JS line/paragraph separators that are valid in JSON but break JS literals in older engines.
+    jsonText.replace(QChar(0x2028), QStringLiteral("\\u2028"));
+    jsonText.replace(QChar(0x2029), QStringLiteral("\\u2029"));
+
+    // Direct concatenation ONLY (never chained QString::arg on untrusted CSS!).
+    return QStringLiteral(
+               "(() => { try { const __b = ")
+        + jsonText
+        + QStringLiteral(
+            "; let __el = document.getElementById(\"ravel-boost-css\"); "
+            "if (!__el) { __el = document.createElement(\"style\"); __el.id = \"ravel-boost-css\"; "
+            "const __parent = document.head || document.documentElement; if (__parent) __parent.appendChild(__el); } "
+            "if (__el) __el.textContent = __b.css; } catch (_) {} })()");
+}
+
+QString BoostsManager::buildJsInjectionScript(QString const& jsText)
+{
+    if (jsText.isEmpty())
+        return {};
+    // Direct concatenation ONLY (never chained QString::arg on user JS!).
+    return QStringLiteral("(() => {\n") + jsText + QStringLiteral("\n})();");
+}
+
+QString BoostsManager::starterBoostTemplate(QString const& domain)
+{
+    return QStringLiteral("/* Ravel Site Boost for ")
+        + domain
+        + QStringLiteral(
+            " */\n"
+            "/* Changes save and hot-reload immediately on open tabs. */\n\n"
+            "/* Example:\n"
+            "body {\n"
+            "  font-family: system-ui, sans-serif !important;\n"
+            "}\n"
+            "*/\n");
+}
+
+RavelConfig* BoostsManager::effectiveConfig() const
+{
+    return m_configOverride ? m_configOverride.data() : RavelConfig::instance();
+}
+
+void BoostsManager::connectConfigSignals()
+{
+    if (m_configConn)
+        disconnect(m_configConn);
+
+    auto* cfg = effectiveConfig();
+    if (!cfg)
+        return;
+
+    m_lastBoostsEnabled = cfg->boostsEnabled();
+    m_lastBoostsAllowJs = cfg->boostsAllowJs();
+    m_lastDisabledDomains = cfg->boostsDisabledDomains();
+
+    m_configConn = connect(cfg, &RavelConfig::configChanged, this, [this]() {
+        auto* c = effectiveConfig();
+        if (!c)
+            return;
+        bool const changed = (m_lastBoostsEnabled != c->boostsEnabled())
+            || (m_lastBoostsAllowJs != c->boostsAllowJs())
+            || (m_lastDisabledDomains != c->boostsDisabledDomains());
+        if (!changed)
+            return;
+        m_lastBoostsEnabled = c->boostsEnabled();
+        m_lastBoostsAllowJs = c->boostsAllowJs();
+        m_lastDisabledDomains = c->boostsDisabledDomains();
+        emit boostsChanged();
+        applyCssToAllOpenViews();
+    });
+}
+
+QString BoostsManager::boostsDirPath() const
+{
+    return m_boostsDirOverride.has_value() ? *m_boostsDirOverride : defaultBoostsDir();
+}
+
+QString BoostsManager::boostsDirDisplayPath() const
+{
+    QString const path = boostsDirPath();
+    QString const home = QDir::homePath();
+    if (!home.isEmpty() && path.startsWith(home + QLatin1Char('/')))
+        return QStringLiteral("~") + path.mid(home.size());
+    return path;
+}
+
+int BoostsManager::activeBoostCount() const
+{
+    auto* cfg = effectiveConfig();
+    if (!cfg || !cfg->boostsEnabled())
+        return 0;
+    int count = 0;
+    for (auto it = m_boosts.constBegin(); it != m_boosts.constEnd(); ++it) {
+        if (!cfg->isBoostDomainDisabled(it.key()))
+            ++count;
+    }
+    return count;
+}
+
+void BoostsManager::bindTabManager(TabManager* tabManager)
+{
+    if (m_tabManager == tabManager)
+        return;
+
+    if (m_tabManager)
+        disconnect(m_tabManager, nullptr, this, nullptr);
+
+    for (auto it = m_viewLoadConnections.begin(); it != m_viewLoadConnections.end(); ++it) {
+        if (it.value())
+            disconnect(it.value());
+    }
+    m_viewLoadConnections.clear();
+    m_jsAppliedGeneration.clear();
+
+    m_tabManager = tabManager;
+    if (!m_tabManager)
+        return;
+
+    connect(m_tabManager, &TabManager::tabWebViewAttached, this, [this](int, RavelWebViewItem* view) {
+        attachViewSignals(view);
+    });
+    connect(m_tabManager, &TabManager::tabWebViewDetaching, this, [this](int tabId) {
+        if (!m_tabManager)
+            return;
+        auto* view = m_tabManager->webViewForTab(tabId);
+        if (!view)
+            return;
+        auto connIt = m_viewLoadConnections.find(view);
+        if (connIt != m_viewLoadConnections.end()) {
+            disconnect(connIt.value());
+            m_viewLoadConnections.erase(connIt);
+        }
+        m_jsAppliedGeneration.remove(view);
+    });
+
+    for (TabEntry const& tab : m_tabManager->tabs()) {
+        if (tab.webView)
+            attachViewSignals(tab.webView);
+    }
+}
+
+void BoostsManager::attachViewSignals(RavelWebViewItem* view)
+{
+    if (!view || m_viewLoadConnections.contains(view))
+        return;
+
+    QPointer<RavelWebViewItem> viewPtr(view);
+    QMetaObject::Connection conn = connect(view, &RavelWebViewItem::loadFinished, this, [this, viewPtr](QString const& loadedUrl) {
+        if (viewPtr)
+            applyBoostsOnLoadFinished(viewPtr.data(), loadedUrl);
+    });
+    m_viewLoadConnections.insert(view, conn);
+
+    connect(view, &QObject::destroyed, this, [this, view]() {
+        m_viewLoadConnections.remove(view);
+        m_jsAppliedGeneration.remove(view);
+    });
+
+    if (view->hasLivePageView() && isWebBoostEligibleUrl(view->url()))
+        applyCssToView(view);
+}
+
+QVariantList BoostsManager::discoveredDomains() const
+{
+    auto* cfg = effectiveConfig();
+    QVariantList out;
+    out.reserve(m_boosts.size());
+    for (auto it = m_boosts.constBegin(); it != m_boosts.constEnd(); ++it) {
+        QString const& domain = it.key();
+        DomainBoostFiles const& files = it.value();
+        QVariantMap item;
+        item.insert(QStringLiteral("domain"), domain);
+        item.insert(QStringLiteral("hasCss"), files.hasCss);
+        item.insert(QStringLiteral("hasJs"), files.hasJs);
+        item.insert(QStringLiteral("enabled"), cfg ? !cfg->isBoostDomainDisabled(domain) : true);
+        out.append(item);
+    }
+    return out;
+}
+
+void BoostsManager::setDomainEnabled(QString const& domain, bool enabled)
+{
+    auto* cfg = effectiveConfig();
+    if (!cfg)
+        return;
+    bool const changed = cfg->setBoostDomainDisabled(domain, !enabled);
+    if (changed) {
+        // configChanged handler also fires, but ensure deterministic immediate update.
+        m_lastDisabledDomains = cfg->boostsDisabledDomains();
+        emit boostsChanged();
+        applyCssToAllOpenViews();
+    }
+}
+
+QVariantMap BoostsManager::createStarterBoost(QString const& rawDomain)
+{
+    QVariantMap result;
+    result.insert(QStringLiteral("ok"), false);
+    result.insert(QStringLiteral("created"), false);
+
+    bool ok = false;
+    QString const domain = RavelConfig::extractBoostDomainFromUserInput(rawDomain, &ok);
+    if (!ok || domain.isEmpty()) {
+        result.insert(QStringLiteral("error"), QStringLiteral("Enter a valid domain like example.com or news.ycombinator.com."));
+        return result;
+    }
+
+    QString const dirPath = boostsDirPath();
+    QDir dir(dirPath);
+    if (!dir.exists()) {
+        if (!QDir().mkpath(dirPath)) {
+            result.insert(QStringLiteral("error"), QStringLiteral("Could not create boosts folder."));
+            return result;
+        }
+        ::chmod(QFile::encodeName(dirPath).constData(), 0700);
+    }
+
+    QString const filePath = dir.filePath(domain + QStringLiteral(".css"));
+    bool created = false;
+    if (!QFileInfo::exists(filePath)) {
+        QSaveFile sf(filePath);
+        if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            result.insert(QStringLiteral("error"), QStringLiteral("Could not create boost file."));
+            return result;
+        }
+        QByteArray const bytes = starterBoostTemplate(domain).toUtf8();
+        if (sf.write(bytes) != bytes.size() || !sf.commit()) {
+            result.insert(QStringLiteral("error"), QStringLiteral("Could not write boost file."));
+            return result;
+        }
+        ::chmod(QFile::encodeName(filePath).constData(), 0600);
+        created = true;
+    }
+
+    reload();
+
+    result.insert(QStringLiteral("ok"), true);
+    result.insert(QStringLiteral("domain"), domain);
+    result.insert(QStringLiteral("path"), filePath);
+    result.insert(QStringLiteral("created"), created);
+    result.insert(QStringLiteral("error"), QString());
+    return result;
+}
+
+bool BoostsManager::openBoostsFolder()
+{
+    QString const dirPath = boostsDirPath();
+    if (!QDir().mkpath(dirPath))
+        return false;
+    ::chmod(QFile::encodeName(dirPath).constData(), 0700);
+
+    if (m_openFolderHook)
+        return m_openFolderHook(dirPath);
+
+    if (isOffscreenOrSandboxMode())
+        return true;
+
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
+}
+
+void BoostsManager::reload()
+{
+    loadFromDisk();
+    updateFileWatchers();
+    emit boostsChanged();
+    applyCssToAllOpenViews();
+}
+
+void BoostsManager::loadFromDisk()
+{
+    m_boosts.clear();
+    m_watchedFilePaths.clear();
+
+    QString const dirPath = boostsDirPath();
+    QDir const dir(dirPath);
+    if (!dir.exists())
+        return;
+
+    QFileInfoList const entries = dir.entryInfoList(
+        QDir::Files | QDir::Readable | QDir::NoDotAndDotDot,
+        QDir::Name);
+
+    for (QFileInfo const& info : entries) {
+        QString kind;
+        QString const domain = parseBoostFilenameDomain(info.fileName(), &kind);
+        if (domain.isEmpty() || kind.isEmpty())
+            continue;
+
+        QString const absPath = info.absoluteFilePath();
+        // SafeFileRead follows normal symlinks (NixOS/dotfiles) while checking S_ISREG and 256 KiB cap.
+        ReadFileResult const read = readRegularFileUtf8(absPath, kMaxBoostFileBytes);
+        if (read.status != ReadFileStatus::Ok)
+            continue;
+
+        DomainBoostFiles& slot = m_boosts[domain];
+        if (kind == QStringLiteral("css")) {
+            slot.hasCss = true;
+            slot.cssContent = read.content;
+            slot.cssPath = absPath;
+        } else if (kind == QStringLiteral("js")) {
+            slot.hasJs = true;
+            slot.jsContent = read.content;
+            slot.jsPath = absPath;
+        }
+        m_watchedFilePaths.append(absPath);
+    }
+}
+
+void BoostsManager::updateFileWatchers()
+{
+    QStringList const existingDirs = m_watcher.directories();
+    if (!existingDirs.isEmpty())
+        m_watcher.removePaths(existingDirs);
+    QStringList const existingFiles = m_watcher.files();
+    if (!existingFiles.isEmpty())
+        m_watcher.removePaths(existingFiles);
+
+    if (!m_watchEnabled)
+        return;
+
+    QString const dirPath = boostsDirPath();
+    QFileInfo const dirInfo(dirPath);
+    if (dirInfo.exists() && dirInfo.isDir()) {
+        m_watcher.addPath(dirPath);
+    }
+
+    // Always also watch parent (~/.config/ravel) if it exists so creating/recreating boosts/ is detected.
+    QString const parentDir = QFileInfo(dirPath).absolutePath();
+    if (!parentDir.isEmpty() && QFileInfo(parentDir).isDir())
+        m_watcher.addPath(parentDir);
+
+    for (QString const& filePath : m_watchedFilePaths) {
+        if (QFileInfo::exists(filePath))
+            m_watcher.addPath(filePath);
+    }
+}
+
+QString BoostsManager::combinedCssForUrl(QString const& rawUrl) const
+{
+    auto* cfg = effectiveConfig();
+    if (!cfg || !cfg->boostsEnabled())
+        return {};
+
+    QString host;
+    if (!isWebBoostEligibleUrl(rawUrl, &host))
+        return {};
+
+    QStringList const domains = matchingDomainsForHost(host);
+    QStringList parts;
+    for (QString const& dom : domains) {
+        if (cfg->isBoostDomainDisabled(dom))
+            continue;
+        auto const it = m_boosts.constFind(dom);
+        if (it == m_boosts.constEnd() || !it->hasCss || it->cssContent.isEmpty())
+            continue;
+        parts.append(it->cssContent);
+    }
+    return parts.join(QStringLiteral("\n\n"));
+}
+
+QString BoostsManager::combinedJsForUrl(QString const& rawUrl) const
+{
+    auto* cfg = effectiveConfig();
+    if (!cfg || !cfg->boostsEnabled() || !cfg->boostsAllowJs())
+        return {};
+
+    QString host;
+    if (!isWebBoostEligibleUrl(rawUrl, &host))
+        return {};
+
+    QStringList const domains = matchingDomainsForHost(host);
+    QStringList parts;
+    for (QString const& dom : domains) {
+        if (cfg->isBoostDomainDisabled(dom))
+            continue;
+        auto const it = m_boosts.constFind(dom);
+        if (it == m_boosts.constEnd() || !it->hasJs || it->jsContent.isEmpty())
+            continue;
+        parts.append(it->jsContent);
+    }
+    return parts.join(QStringLiteral("\n;\n"));
+}
+
+void BoostsManager::applyCssToView(RavelWebViewItem* view)
+{
+    if (!view || !view->hasLivePageView())
+        return;
+
+    QString const url = view->url();
+    if (!isWebBoostEligibleUrl(url))
+        return;
+
+    QString const css = combinedCssForUrl(url);
+    view->runJavaScript(buildCssInjectionScript(css));
+}
+
+void BoostsManager::applyBoostsOnLoadFinished(RavelWebViewItem* view, QString const& loadedUrl)
+{
+    if (!view || !view->hasLivePageView())
+        return;
+
+    QString const effectiveUrl = loadedUrl.isEmpty() ? view->url() : loadedUrl;
+    if (!isWebBoostEligibleUrl(effectiveUrl))
+        return;
+
+    QString const css = combinedCssForUrl(effectiveUrl);
+    if (!css.isEmpty())
+        view->runJavaScript(buildCssInjectionScript(css));
+
+    QString const js = combinedJsForUrl(effectiveUrl);
+    if (!js.isEmpty()) {
+        quint64 const navGen = view->navigationGeneration();
+        auto const prevIt = m_jsAppliedGeneration.constFind(view);
+        if (prevIt == m_jsAppliedGeneration.constEnd() || prevIt.value() != navGen) {
+            m_jsAppliedGeneration.insert(view, navGen);
+            view->runJavaScript(buildJsInjectionScript(js));
+        }
+    }
+}
+
+void BoostsManager::applyCssToAllOpenViews()
+{
+    if (!m_tabManager)
+        return;
+
+    for (TabEntry const& tab : m_tabManager->tabs()) {
+        if (!tab.internalPage.isEmpty() || !tab.webView || !tab.webView->hasLivePageView())
+            continue;
+        if (!isWebBoostEligibleUrl(tab.webView->url()))
+            continue;
+        applyCssToView(tab.webView);
+    }
+}
+
+void BoostsManager::setBoostsDirForTesting(QString const& dirPath, bool watchDir)
+{
+    m_boostsDirOverride = dirPath;
+    m_watchEnabled = watchDir;
+    reload();
+}
+
+void BoostsManager::setConfigForTesting(RavelConfig* config)
+{
+    m_configOverride = config;
+    connectConfigSignals();
+    emit boostsChanged();
+}
+
+void BoostsManager::setOpenFolderHookForTesting(std::function<bool(QString const&)> hook)
+{
+    m_openFolderHook = std::move(hook);
+}
+
+void BoostsManager::clearTestingOverrides()
+{
+    m_boostsDirOverride.reset();
+    m_configOverride.clear();
+    m_openFolderHook = nullptr;
+    m_watchEnabled = true;
+    connectConfigSignals();
+    reload();
+}
+
+QStringList BoostsManager::watchedPathsForTesting() const
+{
+    QStringList all = m_watcher.directories();
+    all.append(m_watcher.files());
+    return all;
+}
+
+}
