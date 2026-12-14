@@ -599,6 +599,22 @@ void testEscapingAndTableDrivenSetters()
     dc.flushPendingWrites();
     expect(QString::fromUtf8(readRawFile(domPath)).contains(QStringLiteral("domains = [\"*.netflix.com\"]")),
         QStringLiteral("removeFallbackDomain persists updated array"));
+
+    // Keep setFallbackDomainEnabled strictly on normalizeFallbackDomainPattern:
+    // single-label intranet hosts and exact www.<host> subdomains must work without widening.
+    expect(dc.setFallbackDomainEnabled(QStringLiteral("intranet"), true),
+        QStringLiteral("setFallbackDomainEnabled accepts single-label intranet host"));
+    expect(dc.setFallbackDomainEnabled(QStringLiteral("www.example.net"), true),
+        QStringLiteral("setFallbackDomainEnabled accepts exact www.example.net without widening"));
+    expect(dc.fallbackDomains()
+            == QStringList { QStringLiteral("*.netflix.com"), QStringLiteral("intranet"), QStringLiteral("www.example.net") },
+        QStringLiteral("fallbackDomains preserves exact intranet and www.example.net entries"));
+    expect(dc.setFallbackDomainEnabled(QStringLiteral("intranet"), false),
+        QStringLiteral("setFallbackDomainEnabled disables single-label intranet host"));
+    expect(dc.setFallbackDomainEnabled(QStringLiteral("www.example.net"), false),
+        QStringLiteral("setFallbackDomainEnabled disables exact www.example.net"));
+    expect(dc.fallbackDomains() == QStringList { QStringLiteral("*.netflix.com") },
+        QStringLiteral("fallbackDomains restored after disabling intranet and www.example.net"));
 }
 
 void testAtomicPermissionsSymlinksFifoAndOversize()

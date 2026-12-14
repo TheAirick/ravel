@@ -638,26 +638,8 @@ bool extract_host_from_user_url_input(QString const& raw, QString& outHost)
             }
         }
         QString const authority = trimmed.left(authEnd);
-        if (authority.isEmpty())
+        if (authority.isEmpty() || authority.contains(QLatin1Char(':')))
             return false;
-
-        qsizetype const colonIdx = authority.indexOf(QLatin1Char(':'));
-        if (colonIdx >= 0) {
-            QString const hostPart = authority.left(colonIdx).toLower();
-            QString const portPart = authority.mid(colonIdx + 1);
-            if (hostPart.isEmpty() || portPart.isEmpty())
-                return false;
-            if (hostPart != QStringLiteral("localhost") && !hostPart.contains(QLatin1Char('.')))
-                return false;
-            for (QChar const ch : portPart) {
-                if (ch.unicode() < '0' || ch.unicode() > '9')
-                    return false;
-            }
-            bool portOk = false;
-            int const port = portPart.toInt(&portOk);
-            if (!portOk || port <= 0 || port > 65535)
-                return false;
-        }
         candidateUrl = QStringLiteral("https://") + trimmed;
     }
 
@@ -672,13 +654,14 @@ bool extract_host_from_user_url_input(QString const& raw, QString& outHost)
     }
     QString const rawAuthority = candidateUrl.mid(afterScheme, rawAuthEnd - afterScheme);
     if (rawAuthority.isEmpty()
+        || rawAuthority.contains(QLatin1Char(':'))
         || rawAuthority.contains(QLatin1Char('@'))
         || rawAuthority.contains(QLatin1Char('\\'))) {
         return false;
     }
 
     QUrl const url(candidateUrl, QUrl::StrictMode);
-    if (!url.isValid() || url.isRelative())
+    if (!url.isValid() || url.isRelative() || url.port() != -1)
         return false;
     if (!url.userInfo().isEmpty() || !url.userName().isEmpty() || !url.password().isEmpty())
         return false;
@@ -2721,9 +2704,7 @@ void RavelConfig::setFallbackAutoRedirect(bool enabled)
 bool RavelConfig::setFallbackDomainEnabled(QString const& domain, bool enabled)
 {
     bool ok = false;
-    QString const normalized = enabled
-        ? extractFallbackDomainFromUserInput(domain, &ok)
-        : normalizeFallbackDomainPattern(domain, &ok);
+    QString const normalized = normalizeFallbackDomainPattern(domain, &ok);
     if (!ok)
         return false;
 

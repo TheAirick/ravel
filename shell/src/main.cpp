@@ -4502,6 +4502,58 @@ Window {
                     animateColor: false
                 }
             }
+            Rectangle {
+                objectName: "vFolderStaticClosedBox"
+                width: 18
+                height: 18
+                color: "#161922"
+                WonderIcon {
+                    anchors.centerIn: parent
+                    name: "folder"
+                    opticalSize: 18
+                    color: "#FFFFFF"
+                    animateColor: false
+                }
+            }
+            Rectangle {
+                objectName: "vFolderProxyClosedBox"
+                width: 18
+                height: 18
+                color: "#161922"
+                AnimatedFolderIcon {
+                    objectName: "vFolderProxyClosedIcon"
+                    anchors.centerIn: parent
+                    opticalSize: 18
+                    open: false
+                    color: "#FFFFFF"
+                }
+            }
+            Rectangle {
+                objectName: "vFolderStaticOpenBox"
+                width: 18
+                height: 18
+                color: "#161922"
+                WonderIcon {
+                    anchors.centerIn: parent
+                    name: "folder-open"
+                    opticalSize: 18
+                    color: "#FFFFFF"
+                    animateColor: false
+                }
+            }
+            Rectangle {
+                objectName: "vFolderProxyOpenBox"
+                width: 18
+                height: 18
+                color: "#161922"
+                AnimatedFolderIcon {
+                    objectName: "vFolderProxyOpenIcon"
+                    anchors.centerIn: parent
+                    opticalSize: 18
+                    open: true
+                    color: "#FFFFFF"
+                }
+            }
         }
     }
 }
@@ -4548,6 +4600,15 @@ Window {
                     QVariant darkRes;
                     QMetaObject::invokeMethod(sheetWin, "inspectCatalog", Q_RETURN_ARG(QVariant, darkRes));
                     QVariantMap const darkMap = darkRes.toMap();
+
+                    // Force AnimatedFolderIcon proxies into live proxy poses (0.002 & 0.998) before grabbing
+                    if (auto* fClosedIcon = sheetWin->findChild<QQuickItem*>(QStringLiteral("vFolderProxyClosedIcon")))
+                        fClosedIcon->setProperty("progress", 0.002);
+                    if (auto* fOpenIcon = sheetWin->findChild<QQuickItem*>(QStringLiteral("vFolderProxyOpenIcon")))
+                        fOpenIcon->setProperty("progress", 0.998);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    QThread::msleep(20);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
 
                     QImage const darkGrab = sheetWin->grabWindow();
                     if (!sheetDir.isEmpty()) {
@@ -4624,6 +4685,84 @@ Window {
                             }
                         }
                         reportStep(QStringLiteral("1b.plus-pixel-uniformity"), pixelOk, pixelDetail);
+                    }
+
+                    // ---- Step 1c: AnimatedFolderIcon static-vs-proxy zero-snap pixel diff check ----
+                    {
+                        auto* scBox = sheetWin->findChild<QQuickItem*>(QStringLiteral("vFolderStaticClosedBox"));
+                        auto* pcBox = sheetWin->findChild<QQuickItem*>(QStringLiteral("vFolderProxyClosedBox"));
+                        auto* soBox = sheetWin->findChild<QQuickItem*>(QStringLiteral("vFolderStaticOpenBox"));
+                        auto* poBox = sheetWin->findChild<QQuickItem*>(QStringLiteral("vFolderProxyOpenBox"));
+                        bool folderDiffOk = false;
+                        QString folderDetail = QStringLiteral("probe missing or grab failed");
+                        if (scBox && pcBox && soBox && poBox && !darkGrab.isNull()) {
+                            qreal const dpr = (sheetWin->width() > 0)
+                                ? (static_cast<qreal>(darkGrab.width()) / static_cast<qreal>(sheetWin->width()))
+                                : 1.0;
+                            auto cropBox = [&](QQuickItem* item) -> QImage {
+                                QPointF const tl = item->mapToScene(QPointF(0, 0));
+                                QRect const r(
+                                    qRound(tl.x() * dpr),
+                                    qRound(tl.y() * dpr),
+                                    qRound(item->width() * dpr),
+                                    qRound(item->height() * dpr));
+                                return darkGrab.copy(r).convertToFormat(QImage::Format_ARGB32);
+                            };
+                            QImage const scImg = cropBox(scBox);
+                            QImage const pcImg = cropBox(pcBox);
+                            QImage const soImg = cropBox(soBox);
+                            QImage const poImg = cropBox(poBox);
+
+                            auto comparePair = [](QImage const& a, QImage const& b, int& outMaxDiff, double& outMeanDiff, int& outNonBgPixels) {
+                                outMaxDiff = 255;
+                                outMeanDiff = 255.0;
+                                outNonBgPixels = 0;
+                                if (a.isNull() || b.isNull() || a.size() != b.size() || a.width() <= 0 || a.height() <= 0)
+                                    return;
+                                int maxD = 0;
+                                qint64 sumD = 0;
+                                int nonBg = 0;
+                                int const w = a.width();
+                                int const h = a.height();
+                                for (int y = 0; y < h; ++y) {
+                                    for (int x = 0; x < w; ++x) {
+                                        QRgb const ca = a.pixel(x, y);
+                                        QRgb const cb = b.pixel(x, y);
+                                        int const la = (qRed(ca) * 299 + qGreen(ca) * 587 + qBlue(ca) * 114) / 1000;
+                                        int const lb = (qRed(cb) * 299 + qGreen(cb) * 587 + qBlue(cb) * 114) / 1000;
+                                        if (la > 60)
+                                            ++nonBg;
+                                        int const d = std::abs(la - lb);
+                                        maxD = std::max(maxD, d);
+                                        sumD += d;
+                                    }
+                                }
+                                outMaxDiff = maxD;
+                                outMeanDiff = static_cast<double>(sumD) / static_cast<double>(w * h);
+                                outNonBgPixels = nonBg;
+                            };
+
+                            int closedMax = 255, openMax = 255;
+                            int closedInk = 0, openInk = 0;
+                            double closedMean = 255.0, openMean = 255.0;
+                            comparePair(scImg, pcImg, closedMax, closedMean, closedInk);
+                            comparePair(soImg, poImg, openMax, openMean, openInk);
+
+                            // Both static icons must have real rendered ink, and proxy must match with
+                            // near-zero luminance difference (no extra line, doubled edge, or notch).
+                            folderDiffOk = (closedInk >= 20) && (openInk >= 20)
+                                && (closedMax <= 12) && (closedMean <= 1.0)
+                                && (openMax <= 12) && (openMean <= 1.0);
+                            folderDetail = QStringLiteral("closed[max=%1 mean=%2 ink=%3] open[max=%4 mean=%5 ink=%6] dpr=%7")
+                                               .arg(closedMax)
+                                               .arg(closedMean, 0, 'f', 2)
+                                               .arg(closedInk)
+                                               .arg(openMax)
+                                               .arg(openMean, 0, 'f', 2)
+                                               .arg(openInk)
+                                               .arg(dpr, 0, 'f', 1);
+                        }
+                        reportStep(QStringLiteral("1c.folder-proxy-zero-snap"), folderDiffOk, folderDetail);
                     }
 
                     config->setThemeMode(QStringLiteral("light"));
@@ -4887,7 +5026,7 @@ Window {
                     std::cerr << "ravel-shell: verify-icons FAILED (" << iconFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-icons OK (6/6 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-icons OK (7/7 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

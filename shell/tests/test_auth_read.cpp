@@ -95,6 +95,12 @@ void testConfigParsingSavingAndParity()
         QStringLiteral("addSpaceAutomationDomain extracts subdomain from full URL"));
     expect(cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("www.amazon.com/gp/css/order-history")),
         QStringLiteral("addSpaceAutomationDomain extracts domain from host+path and strips www."));
+    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("netflix.com:443")),
+        QStringLiteral("reject port in domain"));
+    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("https://netflix.com:8443/x")),
+        QStringLiteral("reject explicit port in URL"));
+    expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("https://netflix.com:/x")),
+        QStringLiteral("reject empty trailing port in URL"));
     expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("https://user:pass@netflix.com/foo")),
         QStringLiteral("reject userinfo in URL"));
     expect(!cfg.addSpaceAutomationDomain(QStringLiteral("automation"), QStringLiteral("user@netflix.com")),
@@ -174,8 +180,9 @@ void testConfigParsingSavingAndParity()
                  { QStringLiteral("https://www.youtube.com/@mkbhd/videos"), QStringLiteral("youtube.com") },
                  { QStringLiteral("https://music.youtube.com/watch?v=abc"), QStringLiteral("music.youtube.com") },
                  { QStringLiteral("www.amazon.com/gp/css/order-history"), QStringLiteral("amazon.com") },
-                 { QStringLiteral("http://localhost:3000/test"), QStringLiteral("localhost") },
-                 { QStringLiteral("http://127.0.0.1:8080/status"), QStringLiteral("127.0.0.1") },
+                 { QStringLiteral("http://localhost/test"), QStringLiteral("localhost") },
+                 { QStringLiteral("http://127.0.0.1/status"), QStringLiteral("127.0.0.1") },
+                 { QStringLiteral("https://en.wikipedia.org/wiki/Special:Search"), QStringLiteral("en.wikipedia.org") },
                  { QStringLiteral("https://www.example.co.uk/page"), QStringLiteral("example.co.uk") },
                  { QStringLiteral("  HTTPS://WWW.Netflix.COM/browse  "), QStringLiteral("netflix.com") },
              }) {
@@ -207,6 +214,10 @@ void testConfigParsingSavingAndParity()
                  QStringLiteral("https://netflix.com/has space"),
                  QStringLiteral("https://netflix.com/\ninjected"),
                  QStringLiteral("https://192.168.1.1/admin"),
+                 QStringLiteral("https://netflix.com:8443/x"),
+                 QStringLiteral("https://netflix.com:/x"),
+                 QStringLiteral("netflix.com:443"),
+                 QStringLiteral("http://localhost:3000/test"),
                  QStringLiteral("https://netflix.com:99999/foo"),
                  QStringLiteral("*.netflix.com"),
                  QStringLiteral("//netflix.com/path"),
