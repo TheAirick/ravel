@@ -241,7 +241,19 @@ Popup {
                         width: parent.width
                         spacing: 10
 
+                        Image {
+                            visible: wizardPopup.currentStep === 0
+                            Layout.preferredWidth: 30
+                            Layout.preferredHeight: 30
+                            source: "qrc:/qt/qml/Ravel/Shell/icons/ravel.svg"
+                            sourceSize: Qt.size(64, 64)
+                            fillMode: Image.PreserveAspectFit
+                            smooth: true
+                            mipmap: true
+                        }
+
                         Rectangle {
+                            visible: wizardPopup.currentStep > 0
                             Layout.preferredWidth: 30
                             Layout.preferredHeight: 30
                             radius: 8

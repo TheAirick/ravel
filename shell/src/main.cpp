@@ -55,6 +55,7 @@
 #include <QFileInfo>
 #include <QFont>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -838,6 +839,13 @@ int main(int argc, char* argv[])
     QGuiApplication::setOrganizationDomain(QStringLiteral("ravelbrowser.com"));
     QGuiApplication::setApplicationVersion(QStringLiteral(RAVEL_SHELL_VERSION));
     QGuiApplication::setDesktopFileName(QStringLiteral("com.ravelbrowser.ravel"));
+    {
+        QIcon appIcon;
+        appIcon.addFile(QStringLiteral(":/qt/qml/Ravel/Shell/icons/ravel-64.png"), QSize(64, 64));
+        appIcon.addFile(QStringLiteral(":/qt/qml/Ravel/Shell/icons/ravel-256.png"), QSize(256, 256));
+        appIcon.addFile(QStringLiteral(":/qt/qml/Ravel/Shell/icons/ravel.svg"));
+        QGuiApplication::setWindowIcon(appIcon);
+    }
 
     QCommandLineParser parser;
     parser.setApplicationDescription(QStringLiteral("Ravel — Composed for Linux"));

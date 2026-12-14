@@ -327,6 +327,21 @@ set_source_files_properties(qml/icons/settings-tab.svg
         QT_RESOURCE_ALIAS icons/settings-tab.svg
 )
 
+set_source_files_properties(qml/icons/ravel.svg
+    PROPERTIES
+        QT_RESOURCE_ALIAS icons/ravel.svg
+)
+
+set_source_files_properties(qml/icons/ravel-64.png
+    PROPERTIES
+        QT_RESOURCE_ALIAS icons/ravel-64.png
+)
+
+set_source_files_properties(qml/icons/ravel-256.png
+    PROPERTIES
+        QT_RESOURCE_ALIAS icons/ravel-256.png
+)
+
 set_source_files_properties(qml/icons/wonder/WonderPaths.js
     PROPERTIES
         QT_RESOURCE_ALIAS icons/wonder/WonderPaths.js
@@ -544,6 +559,9 @@ qt_add_qml_module(ravel-shell
         qml/components/ZeroChromeCommandBar.qml
     RESOURCES
         qml/icons/settings-tab.svg
+        qml/icons/ravel.svg
+        qml/icons/ravel-64.png
+        qml/icons/ravel-256.png
         qml/icons/wonder/WonderPaths.js
         qml/components/PopoutGeometry.js
         qml/components/SettingsShortcutCatalog.js
@@ -791,6 +809,9 @@ qt_add_resources(ravel-presentation-tests "ravel_presentation_icons"
     PREFIX "/qt/qml/Ravel/Shell"
     FILES
         qml/icons/settings-tab.svg
+        qml/icons/ravel.svg
+        qml/icons/ravel-64.png
+        qml/icons/ravel-256.png
 )
 
 target_include_directories(ravel-presentation-tests PRIVATE

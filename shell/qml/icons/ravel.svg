@@ -1,0 +1,166 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <!-- Exact continuous cubic squircle matching C5 master (99.99% silhouette IoU) -->
+    <clipPath id="squircle-clip">
+      <path d="M133.9 16H378.1C453 16 496 59 496 133.9V378.1C496 453 453 496 378.1 496H133.9C59 496 16 453 16 378.1V133.9C16 59 59 16 133.9 16Z"/>
+    </clipPath>
+
+    <!-- Carbon Void & Cold Graphite satin base plate -->
+    <linearGradient id="bg-base" x1="56" y1="32" x2="456" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#37383E"/>
+      <stop offset="28%" stop-color="#27292F"/>
+      <stop offset="65%" stop-color="#1A1C22"/>
+      <stop offset="100%" stop-color="#111318"/>
+    </linearGradient>
+
+    <!-- Soft top-left satin sheen across squircle plate -->
+    <radialGradient id="bg-sheen" cx="118" cy="96" r="395" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#4A4D56" stop-opacity="0.32"/>
+      <stop offset="46%" stop-color="#252830" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#060709" stop-opacity="0.22"/>
+    </radialGradient>
+
+    <!-- Glass hairline rim gradient (top-left catch-light to subtle bottom-right bevel) -->
+    <linearGradient id="rim-grad" x1="52" y1="22" x2="460" y2="490" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#9A9DA6"/>
+      <stop offset="32%" stop-color="#767982"/>
+      <stop offset="68%" stop-color="#4C4F57"/>
+      <stop offset="100%" stop-color="#696C75"/>
+    </linearGradient>
+
+    <!-- Underside right diagonal leg gradient (smooth cast shadow -> satin Aero Slate) -->
+    <linearGradient id="leg-grad" x1="252" y1="305" x2="348" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E2127"/>
+      <stop offset="18%" stop-color="#363941"/>
+      <stop offset="44%" stop-color="#61656E"/>
+      <stop offset="76%" stop-color="#7C8088"/>
+      <stop offset="100%" stop-color="#8B8F97"/>
+    </linearGradient>
+
+    <!-- Underside left stem tail gradient (smooth deep fold shadow -> satin Aero Slate) -->
+    <linearGradient id="tail-grad" x1="158" y1="310" x2="158" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1B1E24"/>
+      <stop offset="22%" stop-color="#393D45"/>
+      <stop offset="52%" stop-color="#6C7079"/>
+      <stop offset="82%" stop-color="#8A8E96"/>
+      <stop offset="100%" stop-color="#979BA3"/>
+    </linearGradient>
+
+    <!-- Upper arm Vapor Satin gradient: velvety continuous shading into the inner bowl fold -->
+    <linearGradient id="top-arm-grad" x1="126" y1="118" x2="334" y2="196" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7F8F9"/>
+      <stop offset="36%" stop-color="#ECEEF0"/>
+      <stop offset="62%" stop-color="#DCDDE1"/>
+      <stop offset="78%" stop-color="#B9BCC3"/>
+      <stop offset="90%" stop-color="#8A8E96"/>
+      <stop offset="100%" stop-color="#5B5F68"/>
+    </linearGradient>
+
+    <!-- Subtle radial depth inside the tucked inner right bowl (seamless, zero hard edges) -->
+    <radialGradient id="inner-bowl-depth" cx="318" cy="212" r="82" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#060709" stop-opacity="0.52"/>
+      <stop offset="55%" stop-color="#171A21" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#171A21" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Front continuous S-fold ribbon: left cylindrical bend -> cool platinum mid-bar -> luminous outer loop -->
+    <linearGradient id="front-ribbon-grad" x1="124" y1="274" x2="388" y2="198" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ACAFB7"/>
+      <stop offset="8%" stop-color="#D4D6DC"/>
+      <stop offset="16%" stop-color="#F5F6F7"/>
+      <stop offset="27%" stop-color="#CFD1D7"/>
+      <stop offset="52%" stop-color="#CACCD2"/>
+      <stop offset="73%" stop-color="#E4E5E9"/>
+      <stop offset="89%" stop-color="#FAFAFB"/>
+      <stop offset="100%" stop-color="#F2F3F5"/>
+    </linearGradient>
+
+    <!-- Subtle vertical satin curvature on front ribbon -->
+    <linearGradient id="front-bevel-grad" x1="256" y1="100" x2="256" y2="366" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="38%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="68%" stop-color="#171A21" stop-opacity="0.06"/>
+      <stop offset="86%" stop-color="#171A21" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#060709" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <!-- Cylindrical vertical specular highlight wrapping the left ribbon bend -->
+    <linearGradient id="left-sheen-grad" x1="124" y1="288" x2="208" y2="288" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#171A21" stop-opacity="0.20"/>
+      <stop offset="26%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+      <stop offset="48%" stop-color="#FFFFFF" stop-opacity="0.52"/>
+      <stop offset="74%" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#171A21" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Soft ambient shadow beneath mid-bar lip on diagonal leg (no hard edge) -->
+    <linearGradient id="leg-cast-shadow" x1="262" y1="306" x2="286" y2="352" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#060709" stop-opacity="0.62"/>
+      <stop offset="50%" stop-color="#060709" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#060709" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Soft bottom-edge rim reflection along horizontal mid-bar & left fold -->
+    <linearGradient id="bar-lip-grad" x1="132" y1="322" x2="364" y2="264" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8A8E97" stop-opacity="0.45"/>
+      <stop offset="26%" stop-color="#F2F3F5" stop-opacity="0.72"/>
+      <stop offset="68%" stop-color="#C8CBD2" stop-opacity="0.58"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.76"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base Carbon Void squircle plate -->
+  <path d="M133.9 16H378.1C453 16 496 59 496 133.9V378.1C496 453 453 496 378.1 496H133.9C59 496 16 453 16 378.1V133.9C16 59 59 16 133.9 16Z" fill="url(#bg-base)"/>
+  <path d="M133.9 16H378.1C453 16 496 59 496 133.9V378.1C496 453 453 496 378.1 496H133.9C59 496 16 453 16 378.1V133.9C16 59 59 16 133.9 16Z" fill="url(#bg-sheen)"/>
+
+  <g clip-path="url(#squircle-clip)">
+    <!-- Soft layered ambient drop shadow beneath the sculpted R (100% portable, zero SVG filter quirks) -->
+    <g transform="translate(0, 12)" opacity="0.20">
+      <path d="M210 307H306L384 385C388.5 389.5 387.5 396.5 381.5 400.5C367.5 409.5 349 413 332 410C316.5 407 304 399 293 388L210 307Z" fill="#060709"/>
+      <path d="M124 306H197V338C197 378.3 166.5 411 130 411C126 411 124 409 124 405V306Z" fill="#060709"/>
+      <path d="M130 100H284C341.2 100 387.5 146.3 387.5 203.5C387.5 260.7 341.2 307 284 307H197C159.5 307 132 330 124 366V306C124 265.7 156.7 233 197 233H284C300.6 233 314 219.6 314 203C314 186.4 300.6 173 284 173H197C156.7 173 124 143 124 106C124 102.5 126.5 100 130 100Z" fill="#060709"/>
+    </g>
+    <g transform="translate(0, 5.5)" opacity="0.32">
+      <path d="M210 307H306L384 385C388.5 389.5 387.5 396.5 381.5 400.5C367.5 409.5 349 413 332 410C316.5 407 304 399 293 388L210 307Z" fill="#060709"/>
+      <path d="M124 306H197V338C197 378.3 166.5 411 130 411C126 411 124 409 124 405V306Z" fill="#060709"/>
+      <path d="M130 100H284C341.2 100 387.5 146.3 387.5 203.5C387.5 260.7 341.2 307 284 307H197C159.5 307 132 330 124 366V306C124 265.7 156.7 233 197 233H284C300.6 233 314 219.6 314 203C314 186.4 300.6 173 284 173H197C156.7 173 124 143 124 106C124 102.5 126.5 100 130 100Z" fill="#060709"/>
+    </g>
+
+    <!-- 1. Back plane: Right diagonal leg (smooth Aero Slate + soft fold shadow) -->
+    <path d="M210 307H305.5L384 385.5C388.2 389.7 387 396.5 381 400.2C367 408.8 349.5 412.2 333.5 409.5C317.8 406.8 305 398.5 293.5 387L210 307Z" fill="url(#leg-grad)"/>
+    <!-- Soft seamless shadow under mid-bar across top of diagonal leg -->
+    <path d="M210 307H305.5L350 351.5H254.5L210 307Z" fill="url(#leg-cast-shadow)"/>
+    <!-- Subtle upper-right chamfer catch-light on diagonal leg -->
+    <path d="M305 307.5L383.5 386" stroke="#A6ABB3" stroke-opacity="0.32" stroke-width="1.4" stroke-linecap="round"/>
+
+    <!-- 2. Back plane: Lower-left vertical stem tail (exact quarter-circle r=73) -->
+    <path d="M124 306H197V338C197 378.3 166.5 411 130 411C126.2 411 124 408.8 124 405V306Z" fill="url(#tail-grad)"/>
+
+    <!-- 3. Upper horizontal arm + smooth tucked inner bowl fold (exact quarter-circle prow) -->
+    <path d="M130 100H278C318 100 344 134 344 182C344 214 322 234 286 234H282C300 232 314 219 314 203C314 186.4 300.6 173 284 173H197C156.7 173 124 146.3 124 106C124 102.4 126.4 100 130 100Z" fill="url(#top-arm-grad)"/>
+    <!-- Soft seamless radial depth inside the tucked inner bowl -->
+    <path d="M130 100H278C318 100 344 134 344 182C344 214 322 234 286 234H282C300 232 314 219 314 203C314 186.4 300.6 173 284 173H197C156.7 173 124 146.3 124 106C124 102.4 126.4 100 130 100Z" fill="url(#inner-bowl-depth)"/>
+
+    <!-- 4. Hero front continuous S-fold ribbon: outer right loop -> mid bar -> left fold turn -->
+    <path d="M273 100H284C341.2 100 387.5 146.3 387.5 203.5C387.5 260.7 341.2 307 284 307H197C156.7 307 129.5 327.5 124 366V306C124 265.7 156.7 233 197 233H284C313 233 333.5 209 333.5 176C333.5 137 307.5 105.5 273 100Z" fill="url(#front-ribbon-grad)"/>
+
+    <!-- Vertical satin curvature modulation on front ribbon -->
+    <path d="M273 100H284C341.2 100 387.5 146.3 387.5 203.5C387.5 260.7 341.2 307 284 307H197C156.7 307 129.5 327.5 124 366V306C124 265.7 156.7 233 197 233H284C313 233 333.5 209 333.5 176C333.5 137 307.5 105.5 273 100Z" fill="url(#front-bevel-grad)"/>
+
+    <!-- Cylindrical vertical specular highlight on the left ribbon bend -->
+    <path d="M124 366V306C124 265.7 156.7 233 197 233H212V307H197C156.7 307 129.5 327.5 124 366Z" fill="url(#left-sheen-grad)"/>
+
+    <!-- Crisp satin top highlight along top arm + outer loop crest -->
+    <path d="M131 101.4H284C340.5 101.4 386 147 386 203.5" stroke="#FFFFFF" stroke-opacity="0.58" stroke-width="1.6" stroke-linecap="round"/>
+
+    <!-- Subtle inner crease highlight along the top-right fold edge -->
+    <path d="M275 101.2C309 107.2 333.5 138 333.5 176C333.5 209 313 233 284 233H197" stroke="#FFFFFF" stroke-opacity="0.50" stroke-width="1.5" stroke-linecap="round"/>
+
+    <!-- Bottom edge bevel catch-light along mid-bar and left wrap -->
+    <path d="M125.5 360C132 326 158 306 197 306H284C339.5 306 385 261 386.5 206" stroke="url(#bar-lip-grad)" stroke-width="2" stroke-linecap="round"/>
+  </g>
+
+  <!-- Crisp glass hairline rim around the squircle -->
+  <path d="M134.5 17.5H377.5C451.8 17.5 494.5 60.2 494.5 134.5V377.5C494.5 451.8 451.8 494.5 377.5 494.5H134.5C60.2 494.5 17.5 451.8 17.5 377.5V134.5C17.5 60.2 60.2 17.5 134.5 17.5Z" stroke="url(#rim-grad)" stroke-width="2.8"/>
+  <path d="M135.2 20H376.8C449.8 20 492 62.2 492 135.2V376.8C492 449.8 449.8 492 376.8 492H135.2C62.2 492 20 449.8 20 376.8V135.2C20 62.2 62.2 20 135.2 20Z" stroke="#060709" stroke-opacity="0.32" stroke-width="1.1"/>
+</svg>

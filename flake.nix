@@ -485,6 +485,14 @@ EOF
           ravelAssets = pkgs.runCommand "ravel-desktop-assets-${ravelVersion}" { } ''
             install -Dm644 ${./packaging/com.ravelbrowser.ravel.desktop} "$out/share/applications/com.ravelbrowser.ravel.desktop"
             install -Dm644 ${./packaging/ravel.svg} "$out/share/icons/hicolor/scalable/apps/ravel.svg"
+            install -Dm644 ${./packaging/icons/hicolor/64x64/apps/ravel.png} "$out/share/icons/hicolor/64x64/apps/ravel.png"
+            install -Dm644 ${./packaging/icons/hicolor/128x128/apps/ravel.png} "$out/share/icons/hicolor/128x128/apps/ravel.png"
+            install -Dm644 ${./packaging/icons/hicolor/256x256/apps/ravel.png} "$out/share/icons/hicolor/256x256/apps/ravel.png"
+            install -Dm644 ${./packaging/icons/hicolor/512x512/apps/ravel.png} "$out/share/icons/hicolor/512x512/apps/ravel.png"
+            install -Dm644 ${./packaging/icons/variants/ravel-carbon.png} "$out/share/ravel/icons/ravel-carbon.png"
+            install -Dm644 ${./packaging/icons/variants/ravel-vapor.png} "$out/share/ravel/icons/ravel-vapor.png"
+            install -Dm644 ${./packaging/icons/variants/ravel-slate.png} "$out/share/ravel/icons/ravel-slate.png"
+            install -Dm644 ${./packaging/icons/variants/ravel-indigo.png} "$out/share/ravel/icons/ravel-indigo.png"
           '';
 
           ravel = pkgs.symlinkJoin {
