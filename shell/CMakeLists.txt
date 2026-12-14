@@ -260,6 +260,7 @@ foreach(_comp
     MicroFolderGlyph.qml
     MiniMediaPlayer.qml
     NewTabRow.qml
+    OnboardingWizard.qml
     PeekWindow.qml
     PipWindow.qml
     PopoverCard.qml
@@ -298,6 +299,7 @@ foreach(_comp
     ToastBanner.qml
     TopUtilityRow.qml
     UrlPill.qml
+    VimHintOverlay.qml
     WebCanvasFrame.qml
     WindowControls.qml
     WonderIcon.qml
@@ -365,6 +367,8 @@ qt_add_qml_module(ravel-shell
         src/actions/ContextActionParser.cpp
         src/actions/ContextActionsManager.h
         src/actions/ContextActionsManager.cpp
+        src/boosts/BoostsManager.h
+        src/boosts/BoostsManager.cpp
         src/config/BrowserDiscovery.h
         src/config/BrowserDiscovery.cpp
         src/config/ChromeResolver.h
@@ -373,6 +377,8 @@ qt_add_qml_module(ravel-shell
         src/config/ConfigTomlEditor.cpp
         src/config/FallbackLauncher.h
         src/config/FallbackLauncher.cpp
+        src/config/OnboardingManager.h
+        src/config/OnboardingManager.cpp
         src/config/RavelConfig.h
         src/config/RavelConfig.cpp
         src/config/SafeFileRead.h
@@ -435,6 +441,8 @@ qt_add_qml_module(ravel-shell
         src/palette/PaletteProvider.cpp
         src/palette/PaletteServer.h
         src/palette/PaletteServer.cpp
+        src/vim/VimHintController.h
+        src/vim/VimHintController.cpp
     QML_FILES
         qml/Theme.qml
         qml/Motion.qml
@@ -474,6 +482,7 @@ qt_add_qml_module(ravel-shell
         qml/components/MicroFolderGlyph.qml
         qml/components/MiniMediaPlayer.qml
         qml/components/NewTabRow.qml
+        qml/components/OnboardingWizard.qml
         qml/components/PeekWindow.qml
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
@@ -511,6 +520,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ToastBanner.qml
         qml/components/TopUtilityRow.qml
         qml/components/UrlPill.qml
+        qml/components/VimHintOverlay.qml
         qml/components/WebCanvasFrame.qml
         qml/components/WindowControls.qml
         qml/components/WonderIcon.qml
@@ -525,6 +535,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/automation"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/boosts"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
@@ -533,6 +544,7 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
 )
 
 target_compile_definitions(ravel-shell PRIVATE
@@ -643,6 +655,8 @@ add_executable(ravel-presentation-tests
     src/actions/ContextActionParser.cpp
     src/actions/ContextActionsManager.h
     src/actions/ContextActionsManager.cpp
+    src/boosts/BoostsManager.h
+    src/boosts/BoostsManager.cpp
     src/config/BrowserDiscovery.h
     src/config/BrowserDiscovery.cpp
     src/config/ChromeResolver.h
@@ -651,6 +665,8 @@ add_executable(ravel-presentation-tests
     src/config/ConfigTomlEditor.cpp
     src/config/FallbackLauncher.h
     src/config/FallbackLauncher.cpp
+    src/config/OnboardingManager.h
+    src/config/OnboardingManager.cpp
     src/config/RavelConfig.h
     src/config/RavelConfig.cpp
     src/config/SafeFileRead.h
@@ -684,6 +700,8 @@ add_executable(ravel-presentation-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/vim/VimHintController.h
+    src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
     src/engine/ViewportResizeCoalescer.h
@@ -744,6 +762,7 @@ set_target_properties(ravel-presentation-tests PROPERTIES
 target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/boosts"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
@@ -752,6 +771,7 @@ target_include_directories(ravel-presentation-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/media"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
 )
 
 target_compile_definitions(ravel-presentation-tests PRIVATE
@@ -858,6 +878,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/vim/VimHintController.h
+    src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
     src/engine/ViewportResizeCoalescer.h
@@ -1126,6 +1148,8 @@ add_executable(ravel-lifecycle-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/vim/VimHintController.h
+    src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
     src/engine/ViewportResizeCoalescer.h
@@ -1247,6 +1271,8 @@ add_executable(ravel-palette-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/vim/VimHintController.h
+    src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
     src/engine/ViewportResizeCoalescer.h
@@ -1371,6 +1397,7 @@ set_target_properties(ravel-actions-tests PROPERTIES
 target_include_directories(ravel-actions-tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/actions"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/boosts"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
@@ -1510,6 +1537,8 @@ add_executable(ravel-essentials-tests
     src/engine/RavelWebApplication.cpp
     src/engine/RavelWebViewItem.h
     src/engine/RavelWebViewItem.cpp
+    src/vim/VimHintController.h
+    src/vim/VimHintController.cpp
     src/engine/RoundedWebViewNode.h
     src/engine/RoundedWebViewNode.cpp
     src/engine/ViewportResizeCoalescer.h
@@ -1648,3 +1677,124 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-auth-read-tests COMMAND ravel-auth-read-tests)
+
+add_executable(ravel-boosts-vim-tests
+    tests/test_boosts_vim.cpp
+    src/boosts/BoostsManager.h
+    src/boosts/BoostsManager.cpp
+    src/config/BrowserDiscovery.h
+    src/config/BrowserDiscovery.cpp
+    src/config/ConfigTomlEditor.h
+    src/config/ConfigTomlEditor.cpp
+    src/config/FallbackLauncher.h
+    src/config/FallbackLauncher.cpp
+    src/config/OnboardingManager.h
+    src/config/OnboardingManager.cpp
+    src/config/RavelConfig.h
+    src/config/RavelConfig.cpp
+    src/config/SafeFileRead.h
+    src/config/SafeFileRead.cpp
+    src/config/TomlLite.h
+    src/credentials/CredentialBackends.h
+    src/credentials/CredentialBackends.cpp
+    src/credentials/CredentialManager.h
+    src/credentials/CredentialManager.cpp
+    src/credentials/CredentialMatcher.h
+    src/credentials/CredentialMatcher.cpp
+    src/credentials/CredentialTypes.h
+    src/credentials/SecretServiceClient.h
+    src/credentials/SecretServiceClient.cpp
+    src/engine/BackingStoreRelease.h
+    src/engine/DmaBufTextureImporter.h
+    src/engine/DmaBufTextureImporter.cpp
+    src/engine/EventLoopManagerQt.h
+    src/engine/EventLoopManagerQt.cpp
+    src/engine/FaviconPalette.h
+    src/engine/FaviconPalette.cpp
+    src/engine/GlassBridge.h
+    src/engine/GlassBridge.cpp
+    src/engine/HoverOverlayRenderer.h
+    src/engine/HoverOverlayRenderer.cpp
+    src/engine/RavelWebApplication.h
+    src/engine/RavelWebApplication.cpp
+    src/engine/RavelWebViewItem.h
+    src/engine/RavelWebViewItem.cpp
+    src/engine/RoundedWebViewNode.h
+    src/engine/RoundedWebViewNode.cpp
+    src/engine/ViewportResizeCoalescer.h
+    src/engine/WaylandGpu.h
+    src/engine/WaylandGpu.cpp
+    src/engine/WaylandPageSurface.h
+    src/engine/WaylandPageSurface.cpp
+    src/lifecycle/DiscardSnapshot.h
+    src/lifecycle/DiscardSnapshot.cpp
+    src/model/SessionStore.h
+    src/model/SessionStore.cpp
+    src/model/TabManager.h
+    src/model/TabManager.cpp
+    src/palette/LauncherDiscovery.h
+    src/palette/LauncherDiscovery.cpp
+    src/vim/VimHintController.h
+    src/vim/VimHintController.cpp
+)
+
+set_target_properties(ravel-boosts-vim-tests PROPERTIES
+    AUTOMOC ON
+)
+
+target_include_directories(ravel-boosts-vim-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/boosts"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/credentials"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/engine"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/lifecycle"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/model"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/palette"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
+)
+
+target_compile_options(ravel-boosts-vim-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-boosts-vim-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+    Qt6::Widgets
+    Qt6::Qml
+    Qt6::Quick
+    Qt6::QuickControls2
+    Ravel::Ladybird
+    ravel-shaders
+    ${RAVEL_WAYLAND_LINK_LIBS}
+    ${RAVEL_EGL_LINK_LIBS}
+)
+
+if(Qt6DBus_FOUND)
+    target_link_libraries(ravel-boosts-vim-tests PRIVATE Qt6::DBus)
+    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_QT_DBUS=1)
+endif()
+
+if(Qt6WaylandClient_FOUND)
+    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_QT_WAYLAND=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_CLIENT)
+    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_WAYLAND_CLIENT=1)
+endif()
+
+if(RAVEL_HAS_WAYLAND_DMABUF)
+    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_WAYLAND_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EGL_DMABUF)
+    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_EGL_DMABUF=1)
+endif()
+
+if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
+    target_compile_definitions(ravel-boosts-vim-tests PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
+endif()
+
+add_test(NAME ravel-boosts-vim-tests COMMAND ravel-boosts-vim-tests)

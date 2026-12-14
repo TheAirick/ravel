@@ -69,6 +69,8 @@ Item {
         items.push({ id: "archive", label: qsTr("Archive") })
         items.push({ id: "history", label: qsTr("History"), shortcut: "Ctrl+H" })
         items.push({ id: "downloads", label: qsTr("Downloads") })
+        items.push({ separator: true })
+        items.push({ id: "setup-wizard", label: qsTr("Run setup wizard") })
         return items
     }
 
@@ -296,6 +298,8 @@ Item {
                 utilityRow.historyRequested()
             } else if (actionId === "downloads") {
                 utilityRow.downloadsRequested()
+            } else if (actionId === "setup-wizard") {
+                OnboardingManager.openWizard()
             }
         }
     }

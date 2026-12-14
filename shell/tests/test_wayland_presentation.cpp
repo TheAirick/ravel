@@ -1,9 +1,12 @@
 #include "actions/ContextActionsManager.h"
+#include "boosts/BoostsManager.h"
 #include "credentials/CredentialManager.h"
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
+#include "config/OnboardingManager.h"
 #include "config/RavelConfig.h"
 #include "config/UpdateWatcher.h"
+#include "vim/VimHintController.h"
 #include "engine/BackingStoreRelease.h"
 #include "engine/DmaBufTextureImporter.h"
 #include "engine/HoverOverlayRenderer.h"
@@ -824,7 +827,12 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ContextActionsManager", Ravel::ContextActionsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "UpdateWatcher", Ravel::UpdateWatcher::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "CredentialManager", Ravel::CredentialManager::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BoostsManager", Ravel::BoostsManager::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "OnboardingManager", Ravel::OnboardingManager::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "VimHintController", Ravel::VimHintController::instance());
         QTemporaryDir cleanActionsDir;
+        QTemporaryDir cleanBoostsDir;
+        Ravel::BoostsManager::instance()->setBoostsDirForTesting(cleanBoostsDir.path(), false);
         Ravel::ContextActionsManager::instance()->setActionsDirForTesting(cleanActionsDir.path(), false);
         Ravel::ContextActionsManager::instance()->setSearchPathsForTesting({});
         Ravel::CredentialManager::instance()->setSearchPathsForTesting({});
@@ -885,6 +893,7 @@ void test_hover_overlay_and_qml_policy()
                  "MicroFolderGlyph",
                  "MiniMediaPlayer",
                  "NewTabRow",
+                 "OnboardingWizard",
                  "PeekWindow",
                  "PipWindow",
                  "PopoverCard",
@@ -922,6 +931,7 @@ void test_hover_overlay_and_qml_policy()
                  "ToastBanner",
                  "TopUtilityRow",
                  "UrlPill",
+                 "VimHintOverlay",
                  "WebCanvasFrame",
                  "WindowControls",
                  "WonderIcon",

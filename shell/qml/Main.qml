@@ -10,6 +10,7 @@ Window {
     property string initialPeekUrl: ""
     property bool sessionPersistenceEnabled: false
     property bool resetSession: false
+    property bool initialShowOnboarding: false
 
     readonly property bool isZeroChrome: RavelConfig.chromeMode === "none"
     readonly property Item popoverBackdropSource: windowContentLayer
@@ -189,6 +190,7 @@ Window {
     function openCommandPalette() {
         if (!PaletteProvider.builtinPaletteActive)
             return
+        VimHintController.dismiss()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)
@@ -208,6 +210,7 @@ Window {
     }
 
     function openHistoryPopover() {
+        VimHintController.dismiss()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)
@@ -231,6 +234,7 @@ Window {
     function openFindBar() {
         if (!tabManager || tabManager.activeInternalPage.length > 0)
             return
+        VimHintController.dismiss()
         if (root.isHtmlFullscreen) {
             tabManager.exitActiveHtmlFullscreen()
             root.exitHtmlFullscreenUi(true)
@@ -527,6 +531,10 @@ Window {
     }
 
     function hasEscapeAction() {
+        if (onboardingWizard.isOpen)
+            return true
+        if (VimHintController.active)
+            return true
         if (webCanvas.autofillPopupOpen)
             return true
         if (webCanvas.webContextMenuOpen)
@@ -550,6 +558,16 @@ Window {
     }
 
     function handleEscapeAction() {
+        if (onboardingWizard.isOpen) {
+            onboardingWizard.skipWizard()
+            tabManager.focusActiveWebView()
+            return
+        }
+        if (VimHintController.active) {
+            VimHintController.dismiss()
+            tabManager.focusActiveWebView()
+            return
+        }
         if (webCanvas.autofillPopupOpen && webCanvas.autofillPopupItem) {
             webCanvas.autofillPopupItem.closedByEscape = true
             webCanvas.autofillPopupItem.close()
@@ -736,6 +754,8 @@ Window {
         tabManager.bindToWebApplication()
         DownloadsManager.attachToWebApplication()
         HistoryStore.bindTabManager(tabManager)
+        BoostsManager.bindTabManager(tabManager)
+        VimHintController.bindTabManager(tabManager)
         TabLifecycleManager.bind(tabManager, mediaController)
         PaletteProvider.bind(tabManager, RavelConfig, TabLifecycleManager, FallbackLauncher, null, HistoryStore)
         var restored = false
@@ -761,6 +781,8 @@ Window {
         }
         if (Chrome.lastError.length > 0)
             chromeToast.showMessage(Chrome.lastError)
+        if (root.initialShowOnboarding)
+            OnboardingManager.openWizard()
     }
 
     // Global keyboard shortcuts active in ALL chrome modes ("sidebar" and "none", §6.1 & §6.3)
@@ -826,7 +848,7 @@ Window {
                 resizeThrottleActive: chromeHost && chromeHost.sidebarResizing !== undefined ? Boolean(chromeHost.sidebarResizing) : false
                 sidebarPeeking: root.sidebarPeeking
                 sidebarHasOpenOverlay: chromeHost && chromeHost.canvasHasOpenOverlay !== undefined ? Boolean(chromeHost.canvasHasOpenOverlay) : false
-                externalOverlayOpen: commandPalette.isOpen || historyPopover.isOpen
+                externalOverlayOpen: commandPalette.isOpen || historyPopover.isOpen || onboardingWizard.isOpen
                 onMoveSettingsToPeekRequested: function(tid) {
                     root.moveSettingsToPeek(tid)
                 }
@@ -1165,6 +1187,16 @@ Window {
     HistoryPopover {
         id: historyPopover
         objectName: "historyPopover"
+        parent: root.contentItem
+        tabManager: tabManager
+        backdropSourceItem: windowContentLayer
+        onClosed: tabManager.focusActiveWebView()
+    }
+
+    // 30-second skippable First-Run Onboarding Wizard (RAV-12).
+    OnboardingWizard {
+        id: onboardingWizard
+        objectName: "onboardingWizard"
         parent: root.contentItem
         tabManager: tabManager
         backdropSourceItem: windowContentLayer
