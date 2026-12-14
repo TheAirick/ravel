@@ -10,6 +10,7 @@ Item {
     property var mediaController: null
     property Item pipVideoHost: null
     property bool pipControlsVisible: false
+    property real pipCornerRadius: RavelConfig.tilingDesktop ? 0 : 12
     property bool pipTransitionExiting: false
     property int pipTransitionTabId: -1
     property real inset: Theme.canvasInset
@@ -665,9 +666,14 @@ Item {
                 // Web content Loader: inactive for internal pages and never-loaded tabs so zero WebContent processes spawn (§3.2, RAV-44 §2.5).
                 // Visually muted via opacity (never tabWebView.visible) once ReaderOverlay is settled and opaque so the bright
                 // underlying webview quad cannot leak a 1px anti-aliased fringe along curved corners while WebContent stays live.
+                // Deliberately omit explicit width/height/anchors.fill on Loader: QQuickLoaderPrivate::_q_updateSize()
+                // imperatively calls item->setWidth()/setHeight() whenever a Loader has an explicit size, which permanently
+                // breaks QML width/height bindings on tabWebView so reparenting into pipVideoHost leaves it stuck at the
+                // full main-canvas dimensions (RAV-30).
                 Loader {
                     id: webViewLoader
-                    anchors.fill: parent
+                    x: 0
+                    y: 0
                     active: Boolean(paneBody.tabSlot && paneBody.tabSlot.internalPage === "" && (paneBody.tabSlot.isLoaded || paneBody.tabSlot.everLoaded))
                     opacity: (paneBody.readerCoversWebView && !paneBody.isInPip) ? 0.0 : 1.0
                     onLoaded: paneBody.syncPipHosting()
@@ -677,8 +683,12 @@ Item {
                             objectName: (paneBody.tabSlot && paneBody.tabSlot.isActive) ? "webView" : ("webView_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1))
                             x: 0
                             y: 0
-                            width: parent ? parent.width : 0
-                            height: parent ? parent.height : 0
+                            width: (paneBody.isInPip && canvasFrame.pipVideoHost !== null)
+                                ? canvasFrame.pipVideoHost.width
+                                : paneBody.width
+                            height: (paneBody.isInPip && canvasFrame.pipVideoHost !== null)
+                                ? canvasFrame.pipVideoHost.height
+                                : paneBody.height
                             tabId: paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
                             workspaceProfileKey: paneBody.tabSlot ? paneBody.tabSlot.workspaceProfileKey : ""
                             privateSession: paneBody.tabSlot ? paneBody.tabSlot.workspaceSandboxed : false
@@ -696,7 +706,7 @@ Item {
                             viewportLocked: paneBody.reparentingPip || (canvasFrame.viewportLocked && !paneBody.isInPip)
                             resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !paneBody.isInPip
                             edgeFillColor: Theme.canvasBackdrop
-                            cornerRadius: paneBody.isInPip ? 12 : canvasFrame.cornerRadius
+                            cornerRadius: paneBody.isInPip ? canvasFrame.pipCornerRadius : canvasFrame.cornerRadius
                             vimInputBlocked: canvasFrame.sidebarPeeking
                                 || canvasFrame.sidebarHasOpenOverlay
                                 || canvasFrame.externalOverlayOpen

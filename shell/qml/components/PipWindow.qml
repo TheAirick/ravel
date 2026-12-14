@@ -24,6 +24,7 @@ Window {
     property bool mainWindowClosing: false
 
     readonly property Item videoHost: pipVideoHost
+    readonly property real effectiveCornerRadius: RavelConfig.tilingDesktop ? 0 : 12
     readonly property bool hyprlandPlacementActive: hyprlandPlacement.hyprlandActive
     readonly property bool isPlaying: mediaController !== null && mediaController.pipIsPlaying
     readonly property bool isMuted: mediaController !== null && mediaController.pipIsMuted
@@ -485,7 +486,7 @@ Window {
         id: pipFrame
         objectName: "pipWindowFrame"
         anchors.fill: parent
-        radius: 12
+        radius: pipWin.effectiveCornerRadius
         color: "#0A0B0E"
         clip: true
         antialiasing: true
@@ -532,7 +533,8 @@ Window {
         }
 
         // ---- Hover-Revealed Top Translucent Glass Bar (Back to Tab · Drag Area · Auto-PiP · Close x) ----
-        // Strictly rounded to topLeftRadius/topRightRadius = 12 so hovering NEVER paints square corners!
+        // Matches pipWin.effectiveCornerRadius (0 on tiling WMs where the compositor owns outer rounding,
+        // 12 on floating desktops) so hovering NEVER paints square corners or double-rim bleed.
         Rectangle {
             id: topScrim
             objectName: "pipTopOverlay"
@@ -540,8 +542,8 @@ Window {
             anchors.right: parent.right
             anchors.top: parent.top
             height: 52
-            topLeftRadius: 12
-            topRightRadius: 12
+            topLeftRadius: pipWin.effectiveCornerRadius
+            topRightRadius: pipWin.effectiveCornerRadius
             bottomLeftRadius: 0
             bottomRightRadius: 0
             antialiasing: true
@@ -746,7 +748,7 @@ Window {
         }
 
         // ---- Hover-Revealed Bottom Translucent Glass Bar (Scrub Bar + -15s · Play/Pause · +15s · Mute) ----
-        // Strictly rounded to bottomLeftRadius/bottomRightRadius = 12 so hovering NEVER paints square corners!
+        // Matches pipWin.effectiveCornerRadius so hovering NEVER paints square corners or double-rim bleed.
         Rectangle {
             id: bottomScrim
             objectName: "pipBottomOverlay"
@@ -756,8 +758,8 @@ Window {
             height: 76
             topLeftRadius: 0
             topRightRadius: 0
-            bottomLeftRadius: 12
-            bottomRightRadius: 12
+            bottomLeftRadius: pipWin.effectiveCornerRadius
+            bottomRightRadius: pipWin.effectiveCornerRadius
             antialiasing: true
             z: 100
             opacity: pipWin.controlsVisible ? 1.0 : 0.0
@@ -1098,11 +1100,15 @@ Window {
             }
         }
 
-        // Subtle glass framing rim drawn over the video (non-interactive)
+        // Subtle glass framing rim drawn over the video (non-interactive; omitted on tiling WMs
+        // where the compositor already owns outer window rounding & border so there is zero double-rim).
         Rectangle {
+            id: pipWindowOuterRim
+            objectName: "pipWindowOuterRim"
             anchors.fill: parent
             z: 120
-            radius: 12
+            visible: !RavelConfig.tilingDesktop
+            radius: pipWin.effectiveCornerRadius
             color: "transparent"
             border.width: 1
             border.color: Qt.rgba(1, 1, 1, 0.20)

@@ -4268,6 +4268,7 @@ void RavelWebViewItem::syncWindowConnections(QQuickWindow* win)
                 resetHiddenCursor();
                 hideWaylandPageSurface();
             } else if (m_pageView) {
+                syncViewportGeometry();
                 presentCurrentFrame(false);
             }
         });
@@ -4527,8 +4528,12 @@ QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         int const frameH = displayed->size.height() > 0 ? displayed->size.height() : dmabuf->size.height();
         int const viewPxW = std::max(1, static_cast<int>(std::lround(width() * dpr)));
         int const viewPxH = std::max(1, static_cast<int>(std::lround(height() * dpr)));
-        int const srcW = std::min({ frameW, dmabuf->size.width(), viewPxW });
-        int const srcH = std::min({ frameH, dmabuf->size.height(), viewPxH });
+        int const srcW = m_pipHosted
+            ? std::min(frameW, dmabuf->size.width())
+            : std::min({ frameW, dmabuf->size.width(), viewPxW });
+        int const srcH = m_pipHosted
+            ? std::min(frameH, dmabuf->size.height())
+            : std::min({ frameH, dmabuf->size.height(), viewPxH });
         if (srcW <= 0 || srcH <= 0) {
             hideWaylandPageSurface();
             return {};
@@ -4543,9 +4548,13 @@ QSize RavelWebViewItem::presentCurrentFrame(bool hasNewContent)
         QPoint const surfacePos(
             roundedSceneOrigin.x() + frameMargins.left(),
             roundedSceneOrigin.y() + frameMargins.top());
-        QSize const dstSize(
-            std::max(1, static_cast<int>(std::lround(srcW / dpr))),
-            std::max(1, static_cast<int>(std::lround(srcH / dpr))));
+        QSize const dstSize = m_pipHosted
+            ? QSize(
+                std::max(1, static_cast<int>(std::lround(width()))),
+                std::max(1, static_cast<int>(std::lround(height()))))
+            : QSize(
+                std::max(1, static_cast<int>(std::lround(srcW / dpr))),
+                std::max(1, static_cast<int>(std::lround(srcH / dpr))));
 
         WaylandPageSurface::Frame frame {
             .shared_image_buffer = *displayed->shared_image_buffer,
@@ -4752,9 +4761,10 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                 }
 
                 double const dpr = m_pendingQtDmaBufFrame.dpr > 0.0 ? m_pendingQtDmaBufFrame.dpr : 1.0;
-                QSizeF const contentSize(
+                QSizeF const naturalContentSize(
                     static_cast<qreal>(m_pendingQtDmaBufFrame.frame_w) / dpr,
                     static_cast<qreal>(m_pendingQtDmaBufFrame.frame_h) / dpr);
+                QSizeF const contentSize = m_pipHosted ? boundingRect().size() : naturalContentSize;
                 QRectF const uvRect = m_pipHosted
                     ? compute_pip_overscan_uv_rect(
                         m_pendingQtDmaBufFrame.frame_w,
@@ -4798,7 +4808,9 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
             rootNode->softwareBgNode->setRect(boundingRect());
             rootNode->softwareBgNode->setColor(effectiveBackgroundColor());
 
-            QRectF const targetRect(0.0, 0.0, contentSize.width(), contentSize.height());
+            QRectF const targetRect = m_pipHosted
+                ? boundingRect()
+                : QRectF(0.0, 0.0, contentSize.width(), contentSize.height());
             if (!rootNode->softwareTexNode) {
                 if (auto* texture = win->createTextureFromImage(m_frameImage, QQuickWindow::TextureIsOpaque)) {
                     rootNode->softwareTexNode = new QSGSimpleTextureNode();
@@ -4843,9 +4855,10 @@ QSGNode* RavelWebViewItem::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData
                     m_frameImage.width(),
                     m_frameImage.height())
                 : QRectF(0.0, 0.0, 1.0, 1.0);
+            QSizeF const effectiveContentSize = m_pipHosted ? boundingRect().size() : contentSize;
             rootNode->roundedNode->setPresentation(
                 boundingRect(),
-                contentSize,
+                effectiveContentSize,
                 uvRect,
                 effectiveBackgroundColor(),
                 static_cast<float>(m_cornerRadius),

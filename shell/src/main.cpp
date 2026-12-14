@@ -1332,22 +1332,64 @@ int main(int argc, char* argv[])
             "</head><body><h1>Ravel Unload Check</h1></body></html>");
         renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
     } else if (verifyMediaMpris && renderCheckUrl.isEmpty()) {
+        // Build a deterministic 320x180 (16:9) 4-quadrant poster PNG (TL=red, TR=green, BL=blue,
+        // BR=yellow) and mount it inside a realistic YouTube watch layout (nested ytd-app /
+        // watch-flexy / columns / primary / movie_player + visible right-column #secondary sidebar
+        // + explicit inline left:95px;width:1100px;height:618px on <video> + continuous setInterval
+        // style fighting) to prove PiP dynamically resizes Ladybird WebContent, fits all 4 corners
+        // with zero keyhole crop, and hides the sidebar cleanly.
+        QImage posterImg(320, 180, QImage::Format_RGB888);
+        for (int y = 0; y < posterImg.height(); ++y) {
+            for (int x = 0; x < posterImg.width(); ++x) {
+                QColor c;
+                if (y < posterImg.height() / 2)
+                    c = (x < posterImg.width() / 2) ? QColor(255, 16, 16) : QColor(16, 255, 16);
+                else
+                    c = (x < posterImg.width() / 2) ? QColor(16, 16, 255) : QColor(255, 255, 16);
+                posterImg.setPixelColor(x, y, c);
+            }
+        }
+        QByteArray posterPng;
+        {
+            QBuffer pngBuf(&posterPng);
+            pngBuf.open(QIODevice::WriteOnly);
+            posterImg.save(&pngBuf, "PNG");
+        }
         QByteArray const html = QByteArrayLiteral(
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Ravel Media Verify</title>"
             "<style>html,body{margin:0;padding:0;width:100%;height:100%;background:#111827;overflow:hidden}"
+            "#secondary{position:fixed;top:0;right:0;width:280px;height:100%;background:#f8fafc;color:#0f172a;z-index:9999;font:600 16px sans-serif;padding:12px}"
             "video{background:linear-gradient(135deg,#2563eb,#9333ea);border-radius:8px}"
             "#prime-banner{position:fixed;bottom:0;left:0;right:0;height:48px;background:#fff;color:#000;z-index:9999}</style>"
             "</head><body>"
+            "<div id=\"ytd-app\"><div id=\"watch-flexy\"><div id=\"columns\">"
+            "<div id=\"primary\">"
             "<div id=\"movie_player\" class=\"html5-video-player\" style=\"position:relative;left:240px;width:2600px;height:1351px;transform:translateX(60px)\">"
             "<div class=\"html5-video-container\" style=\"position:relative;left:180px;width:2300px;height:1294px;translate:40px 0\">"
-            "<video id=\"v\" width=\"640\" height=\"360\" style=\"position:absolute;left:520px;width:2300px;height:1294px;transform:translateX(120px)\" muted playsinline></video>"
-            "</div></div>"
-            "<div id=\"prime-banner\">Join Prime to get FREE delivery</div>"
-            "<script>"
-            "if (navigator.mediaSession && typeof MediaMetadata === 'function') {"
-            "  try { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Ravel Live Video', artist: 'Ravel Media Probe' }); } catch (_) {}"
-            "}"
-            "</script></body></html>");
+            "<video id=\"v\" width=\"640\" height=\"360\" poster=\"data:image/png;base64,")
+            + posterPng.toBase64()
+            + QByteArrayLiteral(
+                "\" style=\"position:absolute;left:95px;top:0px;width:1100px;height:618px;transform:translateX(0px)\" muted playsinline></video>"
+                "</div></div></div>"
+                "<aside id=\"secondary\">YouTube Recommended Sidebar</aside>"
+                "</div></div></div>"
+                "<div id=\"prime-banner\">Join Prime to get FREE delivery</div>"
+                "<script>"
+                "window.__ravYtFightTimer = null;"
+                "window.__ravStartYtStyleFight = () => {"
+                "  if (window.__ravYtFightTimer) return;"
+                "  window.__ravYtFightTimer = setInterval(() => {"
+                "    const v = document.getElementById('v');"
+                "    if (v) { v.style.left = '95px'; v.style.top = '0px'; v.style.width = '1100px'; v.style.height = '618px'; }"
+                "  }, 25);"
+                "};"
+                "window.__ravStopYtStyleFight = () => {"
+                "  if (window.__ravYtFightTimer) { clearInterval(window.__ravYtFightTimer); window.__ravYtFightTimer = null; }"
+                "};"
+                "if (navigator.mediaSession && typeof MediaMetadata === 'function') {"
+                "  try { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Ravel Live Video', artist: 'Ravel Media Probe' }); } catch (_) {}"
+                "}"
+                "</script></body></html>");
         renderCheckUrl = QStringLiteral("data:text/html;charset=utf-8,") + QString::fromLatin1(html.toPercentEncoding());
     }
     const QString initialUrl = renderCheck
@@ -3203,7 +3245,11 @@ int main(int argc, char* argv[])
                             int const trA = grabValid ? qAlpha(pipGrab.pixel(pw - 1, 0)) : -1;
                             int const blA = grabValid ? qAlpha(pipGrab.pixel(0, ph - 1)) : -1;
                             int const brA = grabValid ? qAlpha(pipGrab.pixel(pw - 1, ph - 1)) : -1;
-                            if (!grabValid || centerA != 255 || topBandA != 255 || tlA != 0 || trA != 0 || blA != 0 || brA != 0) {
+                            bool const isTiling = Ravel::RavelConfig::instance()->isTilingDesktop();
+                            bool const cornersOk = isTiling
+                                ? (tlA == 255 && trA == 255 && blA == 255 && brA == 255)
+                                : (tlA == 0 && trA == 0 && blA == 0 && brA == 0);
+                            if (!grabValid || centerA != 255 || topBandA != 255 || !cornersOk) {
                                 completed = true;
                                 renderTimeout.stop();
                                 std::cerr << "ravel-shell: verify-media-mpris FAILED (PipWindow hovered corner/interior alpha check failed; "
@@ -3219,10 +3265,9 @@ int main(int argc, char* argv[])
                         }
                         Q_UNUSED(pipCornerCheckRan);
 
-                        // RAV-30 regression check: simulate ultrawide YouTube theater-mode inline styles on BOTH
-                        // <video> and its .html5-video-container/.html5-video-player ancestors while PiP is active,
-                        // and verify MutationObserver + CSS keep <video> filling the full PiP viewport (left≈0, top≈0,
-                        // width≈innerWidth, height≈innerHeight), keep banners hidden, AND give pipCloseButton crisp contrast!
+                        // RAV-30 regression check: realistic YouTube-style PiP viewport resize, all-4-corners
+                        // non-crop verification, continuous setInterval style-mutation guard, #secondary sidebar
+                        // hiding, PipWindow tiling vs floating corner styling, and crisp pipCloseButton contrast!
                         {
                             auto* closeBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipCloseButton"));
                             auto* closeIcon = pipWin->findChild<QQuickItem*>(QStringLiteral("pipCloseButtonIcon"));
@@ -3242,6 +3287,54 @@ int main(int argc, char* argv[])
                                 return;
                             }
 
+                            // Verify PipWindow corner styling switches cleanly between tilingDesktop (radius 0,
+                            // no duplicate outer rim so compositor owns single crisp corner) and floating desktop
+                            // (radius 12 + outer rim + rounded webView).
+                            {
+                                auto* pipFrameItem = pipWin->findChild<QQuickItem*>(QStringLiteral("pipWindowFrame"));
+                                auto* pipTopOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipTopOverlay"));
+                                auto* pipBotOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipBottomOverlay"));
+                                auto* pipOuterRim = pipWin->findChild<QQuickItem*>(QStringLiteral("pipWindowOuterRim"));
+                                auto* cfg = Ravel::RavelConfig::instance();
+                                cfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/true);
+                                QCoreApplication::processEvents();
+                                bool const tilingCornersOk = cfg->isTilingDesktop()
+                                    && pipFrameItem && std::abs(pipFrameItem->property("radius").toReal()) < 0.1
+                                    && pipTopOv && std::abs(pipTopOv->property("topLeftRadius").toReal()) < 0.1
+                                    && std::abs(pipTopOv->property("topRightRadius").toReal()) < 0.1
+                                    && pipBotOv && std::abs(pipBotOv->property("bottomLeftRadius").toReal()) < 0.1
+                                    && std::abs(pipBotOv->property("bottomRightRadius").toReal()) < 0.1
+                                    && pipOuterRim && !pipOuterRim->isVisible()
+                                    && std::abs(webView->cornerRadius()) < 0.1;
+
+                                cfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
+                                QCoreApplication::processEvents();
+                                bool const floatingCornersOk = !cfg->isTilingDesktop()
+                                    && pipFrameItem && std::abs(pipFrameItem->property("radius").toReal() - 12.0) < 0.1
+                                    && pipTopOv && std::abs(pipTopOv->property("topLeftRadius").toReal() - 12.0) < 0.1
+                                    && std::abs(pipTopOv->property("topRightRadius").toReal() - 12.0) < 0.1
+                                    && pipBotOv && std::abs(pipBotOv->property("bottomLeftRadius").toReal() - 12.0) < 0.1
+                                    && std::abs(pipBotOv->property("bottomRightRadius").toReal() - 12.0) < 0.1
+                                    && pipOuterRim && pipOuterRim->isVisible() && std::abs(pipOuterRim->property("radius").toReal() - 12.0) < 0.1
+                                    && std::abs(webView->cornerRadius() - 12.0) < 0.1;
+
+                                cfg->refreshPlatformCapabilities();
+                                QCoreApplication::processEvents();
+                                if (!tilingCornersOk || !floatingCornersOk) {
+                                    completed = true;
+                                    renderTimeout.stop();
+                                    std::cerr << "ravel-shell: verify-media-mpris FAILED (RAV-30 PipWindow corner styling check failed; tilingOk="
+                                              << (tilingCornersOk ? "true" : "false")
+                                              << " floatingOk=" << (floatingCornersOk ? "true" : "false") << ")\n";
+                                    QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                                    return;
+                                }
+                            }
+
+                            // Start continuous YouTube-like style fighting (re-applying left:95px, width:1100px,
+                            // height:618px every 25ms) AND assert dynamic Ladybird WebContent viewport resize,
+                            // video bounding rect, hidden #secondary sidebar, and ALL 4 colored video corners
+                            // across 420x236 -> 800x450 -> 320x180!
                             webView->runJavaScript(QStringLiteral(
                                 "(() => {"
                                 "const p = document.getElementById('movie_player');"
@@ -3249,70 +3342,129 @@ int main(int argc, char* argv[])
                                 "const v = document.getElementById('v');"
                                 "if (p) { p.style.left = '240px'; p.style.width = '2600px'; p.style.height = '1351px'; p.style.transform = 'translateX(60px)'; }"
                                 "if (c) { c.style.left = '180px'; c.style.width = '2300px'; c.style.height = '1294px'; c.style.translate = '40px 0'; }"
-                                "if (v) { v.style.position = 'absolute'; v.style.left = '520px'; v.style.top = '56px'; v.style.width = '2300px'; v.style.height = '1294px'; v.style.transform = 'translateX(120px)'; }"
+                                "if (v) { v.style.position = 'absolute'; v.style.left = '95px'; v.style.top = '0px'; v.style.width = '1100px'; v.style.height = '618px'; v.style.transform = 'translateX(120px)'; }"
+                                "if (typeof window.__ravStartYtStyleFight === 'function') window.__ravStartYtStyleFight();"
                                 "})();"));
-                            bool pipStyleProbeDone = false;
-                            QString pipStyleProbeJson;
-                            QElapsedTimer mutateWait;
-                            mutateWait.start();
-                            while (mutateWait.elapsed() < 80) {
-                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                            }
-                            webView->evaluateJavaScript(
-                                QStringLiteral(
-                                    "(() => {"
-                                    "const v = document.getElementById('v');"
-                                    "const ad = document.getElementById('ad_discord_side');"
-                                    "const b = document.getElementById('prime-banner');"
-                                    "const r = v ? v.getBoundingClientRect() : {top:-1,left:-1,width:0,height:0};"
-                                    "return JSON.stringify({"
-                                    "top: r.top, left: r.left, width: r.width, height: r.height,"
-                                    "innerW: window.innerWidth, innerH: window.innerHeight,"
-                                    "bannerVis: b ? getComputedStyle(b).visibility : 'missing',"
-                                    "adVis: ad ? getComputedStyle(ad).visibility : 'missing',"
-                                    "vPicked: v ? v.getAttribute('data-ravel-pip-video') === '1' : false,"
-                                    "adPicked: ad ? ad.getAttribute('data-ravel-pip-video') === '1' : false,"
-                                    "pipActive: document.documentElement.classList.contains('__ravel_pip_active')"
-                                    "});"
-                                    "})()"),
-                                [&](QString const& res) {
-                                    pipStyleProbeJson = res;
-                                    pipStyleProbeDone = true;
-                                });
-                            QElapsedTimer probeWait;
-                            probeWait.start();
-                            while (!pipStyleProbeDone && probeWait.elapsed() < 2000) {
-                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
-                                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-                            }
-                            QJsonObject const probeObj = QJsonDocument::fromJson(pipStyleProbeJson.toUtf8()).object();
-                            double const vTop = probeObj.value(QStringLiteral("top")).toDouble(-999.0);
-                            double const vLeft = probeObj.value(QStringLiteral("left")).toDouble(-999.0);
-                            double const vW = probeObj.value(QStringLiteral("width")).toDouble(0.0);
-                            double const vH = probeObj.value(QStringLiteral("height")).toDouble(0.0);
-                            double const inW = probeObj.value(QStringLiteral("innerW")).toDouble(0.0);
-                            double const inH = probeObj.value(QStringLiteral("innerH")).toDouble(0.0);
-                            QString const bannerVis = probeObj.value(QStringLiteral("bannerVis")).toString();
-                            QString const adVis = probeObj.value(QStringLiteral("adVis")).toString();
-                            bool const vPicked = probeObj.value(QStringLiteral("vPicked")).toBool(false);
-                            bool const adPicked = probeObj.value(QStringLiteral("adPicked")).toBool(false);
-                            bool const pipCssHeld = pipStyleProbeDone
-                                && probeObj.value(QStringLiteral("pipActive")).toBool(false)
-                                && vPicked && !adPicked
-                                && inW > 100.0 && inH > 60.0
-                                && std::abs(vTop) <= 1.5 && std::abs(vLeft) <= 1.5
-                                && std::abs(vW - inW) <= 1.5 && std::abs(vH - inH) <= 1.5
-                                && bannerVis == QStringLiteral("hidden")
-                                && adVis == QStringLiteral("hidden");
-                            if (!pipCssHeld) {
+
+                            auto verifyPipTargetSize = [&](int targetW, int targetH, char const* label) -> bool {
+                                pipWin->setWidth(targetW);
+                                pipWin->setHeight(targetH);
+                                QCoreApplication::processEvents();
+                                double const pipDpr = pipWin->effectiveDevicePixelRatio() > 0.0 ? pipWin->effectiveDevicePixelRatio() : 1.0;
+                                int const expectedPxW = static_cast<int>(std::lround(targetW * pipDpr));
+                                int const expectedPxH = static_cast<int>(std::lround(targetH * pipDpr));
+
+                                QElapsedTimer waitTimer;
+                                waitTimer.start();
+                                QImage frame;
+                                QString lastProbeJson;
+                                while (waitTimer.elapsed() < 3000) {
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                    bool const itemMatched = std::abs(webView->width() - targetW) <= 1.0
+                                        && std::abs(webView->height() - targetH) <= 1.0;
+                                    frame = webView->captureDisplayedFrameImage();
+                                    bool const frameMatched = !frame.isNull()
+                                        && std::abs(frame.width() - expectedPxW) <= 2
+                                        && std::abs(frame.height() - expectedPxH) <= 2;
+                                    if (itemMatched && frameMatched && waitTimer.elapsed() >= 90) {
+                                        bool probeDone = false;
+                                        webView->evaluateJavaScript(
+                                            QStringLiteral(
+                                                "(() => {"
+                                                "const v = document.getElementById('v');"
+                                                "const ad = document.getElementById('ad_discord_side');"
+                                                "const sec = document.getElementById('secondary');"
+                                                "const b = document.getElementById('prime-banner');"
+                                                "const r = v ? v.getBoundingClientRect() : {top:-1,left:-1,width:0,height:0};"
+                                                "const vSt = v ? getComputedStyle(v) : null;"
+                                                "const secSt = sec ? getComputedStyle(sec) : null;"
+                                                "return JSON.stringify({"
+                                                "top: r.top, left: r.left, width: r.width, height: r.height,"
+                                                "innerW: window.innerWidth, innerH: window.innerHeight,"
+                                                "vZIndex: vSt ? vSt.zIndex : '',"
+                                                "secVis: secSt ? secSt.visibility : 'missing',"
+                                                "secOpacity: secSt ? secSt.opacity : 'missing',"
+                                                "bannerVis: b ? getComputedStyle(b).visibility : 'missing',"
+                                                "adVis: ad ? getComputedStyle(ad).visibility : 'missing',"
+                                                "vPicked: v ? v.getAttribute('data-ravel-pip-video') === '1' : false,"
+                                                "adPicked: ad ? ad.getAttribute('data-ravel-pip-video') === '1' : false,"
+                                                "pipActive: document.documentElement.classList.contains('__ravel_pip_active')"
+                                                "});"
+                                                "})()"),
+                                            [&](QString const& res) {
+                                                lastProbeJson = res;
+                                                probeDone = true;
+                                            });
+                                        QElapsedTimer evalWait;
+                                        evalWait.start();
+                                        while (!probeDone && evalWait.elapsed() < 1500) {
+                                            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                                        }
+                                        QJsonObject const obj = QJsonDocument::fromJson(lastProbeJson.toUtf8()).object();
+                                        double const vTop = obj.value(QStringLiteral("top")).toDouble(-999.0);
+                                        double const vLeft = obj.value(QStringLiteral("left")).toDouble(-999.0);
+                                        double const vW = obj.value(QStringLiteral("width")).toDouble(0.0);
+                                        double const vH = obj.value(QStringLiteral("height")).toDouble(0.0);
+                                        double const inW = obj.value(QStringLiteral("innerW")).toDouble(0.0);
+                                        double const inH = obj.value(QStringLiteral("innerH")).toDouble(0.0);
+                                        bool const domOk = probeDone
+                                            && obj.value(QStringLiteral("pipActive")).toBool(false)
+                                            && obj.value(QStringLiteral("vPicked")).toBool(false)
+                                            && !obj.value(QStringLiteral("adPicked")).toBool(true)
+                                            && std::abs(inW - targetW) <= 1.0 && std::abs(inH - targetH) <= 1.0
+                                            && std::abs(vTop) <= 1.0 && std::abs(vLeft) <= 1.0
+                                            && std::abs(vW - targetW) <= 1.0 && std::abs(vH - targetH) <= 1.0
+                                            && obj.value(QStringLiteral("vZIndex")).toString() == QStringLiteral("2147483647")
+                                            && obj.value(QStringLiteral("secVis")).toString() == QStringLiteral("hidden")
+                                            && obj.value(QStringLiteral("secOpacity")).toString() == QStringLiteral("0")
+                                            && obj.value(QStringLiteral("bannerVis")).toString() == QStringLiteral("hidden")
+                                            && obj.value(QStringLiteral("adVis")).toString() == QStringLiteral("hidden");
+
+                                        // Sample all 4 corners inside the 16:9 poster (TL=red, TR=green, BL=blue, BR=yellow)
+                                        // to prove ZERO keyhole cropping!
+                                        int const padX = std::max(8, frame.width() / 12);
+                                        int const padY = std::max(8, frame.height() / 12);
+                                        QColor const tl = frame.pixelColor(padX, padY);
+                                        QColor const tr = frame.pixelColor(frame.width() - 1 - padX, padY);
+                                        QColor const bl = frame.pixelColor(padX, frame.height() - 1 - padY);
+                                        QColor const br = frame.pixelColor(frame.width() - 1 - padX, frame.height() - 1 - padY);
+                                        bool const cornersOk = (tl.red() > 200 && tl.green() < 60 && tl.blue() < 60)
+                                            && (tr.green() > 200 && tr.red() < 60 && tr.blue() < 60)
+                                            && (bl.blue() > 200 && bl.red() < 60 && bl.green() < 60)
+                                            && (br.red() > 200 && br.green() > 200 && br.blue() < 60);
+                                        if (domOk && cornersOk)
+                                            return true;
+                                    }
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                                }
+
+                                int const padX = !frame.isNull() ? std::max(8, frame.width() / 12) : 0;
+                                int const padY = !frame.isNull() ? std::max(8, frame.height() / 12) : 0;
+                                QString const tlHex = !frame.isNull() ? frame.pixelColor(padX, padY).name() : QStringLiteral("null");
+                                QString const trHex = !frame.isNull() ? frame.pixelColor(frame.width() - 1 - padX, padY).name() : QStringLiteral("null");
+                                QString const blHex = !frame.isNull() ? frame.pixelColor(padX, frame.height() - 1 - padY).name() : QStringLiteral("null");
+                                QString const brHex = !frame.isNull() ? frame.pixelColor(frame.width() - 1 - padX, frame.height() - 1 - padY).name() : QStringLiteral("null");
                                 completed = true;
                                 renderTimeout.stop();
-                                std::cerr << "ravel-shell: verify-media-mpris FAILED (RAV-30 ultrawide theater PiP CSS mutation guard failed; raw="
-                                          << pipStyleProbeJson.toStdString() << ")\n";
+                                std::cerr << "ravel-shell: verify-media-mpris FAILED (RAV-30 YouTube PiP viewport/resize/4-corners check failed at "
+                                          << label << " target=" << targetW << "x" << targetH
+                                          << " item=" << webView->width() << "x" << webView->height()
+                                          << " frame=" << frame.width() << "x" << frame.height()
+                                          << " corners=[" << tlHex.toStdString() << "," << trHex.toStdString()
+                                          << "," << blHex.toStdString() << "," << brHex.toStdString() << "]"
+                                          << " raw=" << lastProbeJson.toStdString() << ")\n";
                                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                                return false;
+                            };
+
+                            if (!verifyPipTargetSize(420, 236, "initial-420x236"))
                                 return;
-                            }
+                            if (!verifyPipTargetSize(800, 450, "resized-800x450"))
+                                return;
+                            if (!verifyPipTargetSize(320, 180, "resized-320x180"))
+                                return;
+                            webView->runJavaScript(QStringLiteral("if (typeof window.__ravStopYtStyleFight === 'function') window.__ravStopYtStyleFight();"));
                         }
 
                         tabMgr->activateTab(videoTabId);
@@ -3361,6 +3513,58 @@ int main(int argc, char* argv[])
                                           << ", corner=#" << std::hex
                                           << (checkFrame.isNull() ? 0u : (checkFrame.pixel(0, 0) & 0xFFFFFFu))
                                           << std::dec << ")\n";
+                                QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
+                                return;
+                            }
+                            // Also verify live DOM restored cleanly after exiting PiP: window.innerWidth matches
+                            // the restored main canvas width, YouTube #secondary sidebar returned visible, and
+                            // <video> inline styles were restored cleanly.
+                            bool restoreDomDone = false;
+                            QString restoreDomJson;
+                            webView->evaluateJavaScript(
+                                QStringLiteral(
+                                    "(() => {"
+                                    "const v = document.getElementById('v');"
+                                    "const sec = document.getElementById('secondary');"
+                                    "const secSt = sec ? getComputedStyle(sec) : null;"
+                                    "return JSON.stringify({"
+                                    "innerW: window.innerWidth, innerH: window.innerHeight,"
+                                    "pipActive: document.documentElement.classList.contains('__ravel_pip_active'),"
+                                    "hasStyleEl: Boolean(document.getElementById('__ravel_pip_style')),"
+                                    "secVis: secSt ? secSt.visibility : 'missing',"
+                                    "secOpacity: secSt ? secSt.opacity : 'missing',"
+                                    "vLeftStyle: v ? v.style.left : '',"
+                                    "vWidthStyle: v ? v.style.width : ''"
+                                    "});"
+                                    "})()"),
+                                [&](QString const& res) {
+                                    restoreDomJson = res;
+                                    restoreDomDone = true;
+                                });
+                            QElapsedTimer restoreDomWait;
+                            restoreDomWait.start();
+                            while (!restoreDomDone && restoreDomWait.elapsed() < 1500) {
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+                                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                            }
+                            QJsonObject const rObj = QJsonDocument::fromJson(restoreDomJson.toUtf8()).object();
+                            bool const restoreDomOk = restoreDomDone
+                                && !rObj.value(QStringLiteral("pipActive")).toBool(true)
+                                && !rObj.value(QStringLiteral("hasStyleEl")).toBool(true)
+                                && std::abs(rObj.value(QStringLiteral("innerW")).toDouble(0.0) - webView->width()) <= 2.0
+                                && std::abs(rObj.value(QStringLiteral("innerH")).toDouble(0.0) - webView->height()) <= 2.0
+                                && rObj.value(QStringLiteral("secVis")).toString() == QStringLiteral("visible")
+                                && rObj.value(QStringLiteral("secOpacity")).toString() == QStringLiteral("1")
+                                && rObj.value(QStringLiteral("vLeftStyle")).toString() == QStringLiteral("95px")
+                                && rObj.value(QStringLiteral("vWidthStyle")).toString() == QStringLiteral("1100px");
+                            if (!restoreDomOk) {
+                                if (!timedOut)
+                                    return;
+                                completed = true;
+                                renderTimeout.stop();
+                                std::cerr << "ravel-shell: verify-media-mpris FAILED (post-PiP DOM/sidebar/inline-style restore failed; raw="
+                                          << restoreDomJson.toStdString()
+                                          << " webView=" << webView->width() << "x" << webView->height() << ")\n";
                                 QTimer::singleShot(0, &app, []() { QCoreApplication::exit(1); });
                                 return;
                             }

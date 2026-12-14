@@ -4463,6 +4463,7 @@ void test_hover_overlay_and_qml_policy()
                                             // Auto-PiP: switching away from playing video tab opens PipWindow and reparents live RavelWebViewItem
                                             auto* vidWebView = tabMgr->webViewForTab(vidTab);
                                             QQuickItem* origParent = vidWebView ? vidWebView->parentItem() : nullptr;
+                                            qreal const expectedPipRadius = Ravel::RavelConfig::instance()->isTilingDesktop() ? 0.0 : 12.0;
                                             tabMgr->activateTab(docTab);
                                             QCoreApplication::processEvents();
                                             check(mediaCtrl->pipActive() && mediaCtrl->pipTabId() == vidTab
@@ -4470,8 +4471,10 @@ void test_hover_overlay_and_qml_policy()
                                                     && vidWebView != nullptr
                                                     && vidWebView->parentItem() == pipVideoHost
                                                     && vidWebView->pipHosted()
-                                                    && std::abs(vidWebView->cornerRadius() - 12.0) < 0.1,
-                                                "RAV-30: switching away from playing video opens PipWindow and reparents live RavelWebViewItem into pipVideoHost");
+                                                    && std::abs(vidWebView->width() - pipWin->width()) < 0.5
+                                                    && std::abs(vidWebView->height() - pipWin->height()) < 0.5
+                                                    && std::abs(vidWebView->cornerRadius() - expectedPipRadius) < 0.1,
+                                                "RAV-30: switching away from playing video opens PipWindow, resizes live RavelWebViewItem to PipWindow, and sets desktop-aware cornerRadius");
 
                                             // RAV-30 Polish: PipWindow 75% screen-clamped generous max size (capped at 1600x900),
                                             // passive WindowPointerTracker hover controls, button clicks, and size persistence across reopen!
@@ -4488,20 +4491,53 @@ void test_hover_overlay_and_qml_policy()
                                                         && Ravel::PipGeometryStore::kMaxHeight == 900,
                                                     "RAV-30 Polish: PipWindow clamps max size cleanly to 75% of screen up to 1600x900");
 
+                                                auto* pipFrameItem = pipWin->findChild<QQuickItem*>(QStringLiteral("pipWindowFrame"));
+                                                auto* pipOuterRim = pipWin->findChild<QQuickItem*>(QStringLiteral("pipWindowOuterRim"));
                                                 auto* pipTopOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipTopOverlay"));
                                                 auto* pipBotOv = pipWin->findChild<QQuickItem*>(QStringLiteral("pipBottomOverlay"));
                                                 auto* pipPlayBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipPlayPauseButton"));
                                                 auto* pipMuteBtn = pipWin->findChild<QQuickItem*>(QStringLiteral("pipMuteButton"));
                                                 auto* pipScrub = pipWin->findChild<QQuickItem*>(QStringLiteral("pipScrubBar"));
-                                                check(pipTopOv != nullptr && pipBotOv != nullptr && pipPlayBtn != nullptr && pipMuteBtn != nullptr && pipScrub != nullptr
+                                                check(pipFrameItem != nullptr && pipOuterRim != nullptr
+                                                        && pipTopOv != nullptr && pipBotOv != nullptr && pipPlayBtn != nullptr && pipMuteBtn != nullptr && pipScrub != nullptr
                                                         && !pipWin->property("controlsVisible").toBool()
-                                                        && std::abs(pipTopOv->property("topLeftRadius").toReal() - 12.0) < 0.1
-                                                        && std::abs(pipTopOv->property("topRightRadius").toReal() - 12.0) < 0.1
+                                                        && std::abs(pipFrameItem->property("radius").toReal() - expectedPipRadius) < 0.1
+                                                        && std::abs(pipTopOv->property("topLeftRadius").toReal() - expectedPipRadius) < 0.1
+                                                        && std::abs(pipTopOv->property("topRightRadius").toReal() - expectedPipRadius) < 0.1
                                                         && std::abs(pipTopOv->property("bottomLeftRadius").toReal()) < 0.1
-                                                        && std::abs(pipBotOv->property("bottomLeftRadius").toReal() - 12.0) < 0.1
-                                                        && std::abs(pipBotOv->property("bottomRightRadius").toReal() - 12.0) < 0.1
+                                                        && std::abs(pipBotOv->property("bottomLeftRadius").toReal() - expectedPipRadius) < 0.1
+                                                        && std::abs(pipBotOv->property("bottomRightRadius").toReal() - expectedPipRadius) < 0.1
                                                         && std::abs(pipBotOv->property("topLeftRadius").toReal()) < 0.1,
-                                                    "RAV-30 Polish: PipWindow starts with hover controls hidden, rounds top/bottom scrims strictly to 12px, and exposes scrub bar + transport buttons");
+                                                    "RAV-30 Polish: PipWindow starts with hover controls hidden, applies desktop-aware corner radius to frame & scrims, and exposes scrub bar + transport buttons");
+
+                                                // RAV-30: On tiling compositors (Hyprland/Sway/Niri/i3), PipWindow fills
+                                                // edge-to-edge (radius 0, no duplicate outer rim); on floating desktops,
+                                                // PipWindow rounds frame, scrims, webView, and outer rim cleanly to 12px.
+                                                {
+                                                    auto* cfg = Ravel::RavelConfig::instance();
+                                                    cfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/true);
+                                                    QCoreApplication::processEvents();
+                                                    bool const tilingOk = cfg->isTilingDesktop()
+                                                        && std::abs(pipFrameItem->property("radius").toReal()) < 0.1
+                                                        && !pipOuterRim->isVisible()
+                                                        && std::abs(pipTopOv->property("topLeftRadius").toReal()) < 0.1
+                                                        && std::abs(pipBotOv->property("bottomRightRadius").toReal()) < 0.1
+                                                        && std::abs(vidWebView->cornerRadius()) < 0.1;
+
+                                                    cfg->setPlatformCapabilitiesForTesting(/*compositorBlurSupported=*/true, /*offscreen=*/false, /*tilingDesktop=*/false);
+                                                    QCoreApplication::processEvents();
+                                                    bool const floatingOk = !cfg->isTilingDesktop()
+                                                        && std::abs(pipFrameItem->property("radius").toReal() - 12.0) < 0.1
+                                                        && pipOuterRim->isVisible() && std::abs(pipOuterRim->property("radius").toReal() - 12.0) < 0.1
+                                                        && std::abs(pipTopOv->property("topLeftRadius").toReal() - 12.0) < 0.1
+                                                        && std::abs(pipBotOv->property("bottomRightRadius").toReal() - 12.0) < 0.1
+                                                        && std::abs(vidWebView->cornerRadius() - 12.0) < 0.1;
+
+                                                    cfg->refreshPlatformCapabilities();
+                                                    QCoreApplication::processEvents();
+                                                    check(tilingOk && floatingOk,
+                                                        "RAV-30: PipWindow uses radius 0 + no outer rim on tilingDesktop and radius 12 + outer rim on floating desktop");
+                                                }
 
                                                 // Real MouseMove over PipWindow triggers passive WindowPointerTracker -> controlsVisible == true!
                                                 QPointF const pipCenter(pipWin->width() * 0.5, pipWin->height() * 0.5);
@@ -4530,18 +4566,31 @@ void test_hover_overlay_and_qml_policy()
                                                         "RAV-30 Polish: clicking PipWindow Play/Pause button toggles playback cleanly");
                                                 }
 
-                                                // Resizing PipWindow -> close -> reopen restores exact resized size!
+                                                // Resizing PipWindow dynamically resizes the hosted RavelWebViewItem (even if the main
+                                                // window resizes in the background!), and close -> reopen restores exact resized size!
                                                 int const targetResizeW = std::min(560, expectedMaxW);
                                                 int const targetResizeH = std::min(315, expectedMaxH);
                                                 pipWin->setWidth(targetResizeW);
                                                 pipWin->setHeight(targetResizeH);
                                                 QCoreApplication::processEvents();
+                                                bool const viewTrackedResize = std::abs(vidWebView->width() - targetResizeW) < 0.5
+                                                    && std::abs(vidWebView->height() - targetResizeH) < 0.5;
+                                                int const origMainW = rootWindow->width();
+                                                rootWindow->setWidth(origMainW + 64);
+                                                QCoreApplication::processEvents();
+                                                bool const viewUnaffectedByMainResize = std::abs(vidWebView->width() - targetResizeW) < 0.5
+                                                    && std::abs(vidWebView->height() - targetResizeH) < 0.5;
+                                                rootWindow->setWidth(origMainW);
+                                                QCoreApplication::processEvents();
                                                 mediaCtrl->exitPip(false);
                                                 QCoreApplication::processEvents();
                                                 mediaCtrl->enterPip(vidTab);
                                                 QCoreApplication::processEvents();
-                                                check(pipWin->isVisible() && pipWin->width() == targetResizeW && pipWin->height() == targetResizeH,
-                                                    "RAV-30 Polish: resizing PipWindow persists and restores resized dimensions cleanly across reopen");
+                                                check(viewTrackedResize && viewUnaffectedByMainResize
+                                                        && pipWin->isVisible() && pipWin->width() == targetResizeW && pipWin->height() == targetResizeH
+                                                        && std::abs(vidWebView->width() - targetResizeW) < 0.5
+                                                        && std::abs(vidWebView->height() - targetResizeH) < 0.5,
+                                                    "RAV-30 Polish: resizing PipWindow resizes hosted RavelWebViewItem cleanly (unaffected by main-window resize) and restores dimensions across reopen");
 
                                                 // RAV-30 Native xdg_toplevel + Optional Hyprland IPC QML integration:
                                                 // (1) Offscreen runs cleanly as pure xdg_toplevel (hyprlandActive == false)
@@ -4841,14 +4890,16 @@ void test_hover_overlay_and_qml_policy()
                                                 }
                                             }
 
-                                            // Switching back to vidTab closes PipWindow and restores RavelWebViewItem to its WebCanvasFrame slot
+                                            // Switching back to vidTab closes PipWindow and restores RavelWebViewItem to its WebCanvasFrame slot & size
                                             tabMgr->activateTab(vidTab);
                                             QCoreApplication::processEvents();
                                             check(!mediaCtrl->pipActive() && !pipWin->isVisible()
                                                     && vidWebView != nullptr
                                                     && vidWebView->parentItem() == origParent
-                                                    && !vidWebView->pipHosted(),
-                                                "RAV-30: returning to video tab closes PipWindow and restores RavelWebViewItem seamlessly");
+                                                    && !vidWebView->pipHosted()
+                                                    && std::abs(vidWebView->width() - webCanvas->width()) < 0.5
+                                                    && std::abs(vidWebView->height() - webCanvas->height()) < 0.5,
+                                                "RAV-30: returning to video tab closes PipWindow and restores RavelWebViewItem parent & main-canvas dimensions seamlessly");
 
                                             // Manual PiP while viewing vidTab displays the source placeholder card with Return to tab button
                                             auto findVisualChild = [](QQuickItem* parent, QString const& name) -> QQuickItem* {

@@ -944,6 +944,7 @@ Window {
                 mediaController: mediaController
                 pipVideoHost: pipWindow.videoHost
                 pipControlsVisible: pipWindow.controlsVisible
+                pipCornerRadius: pipWindow.effectiveCornerRadius
                 pipTransitionExiting: pipWindow.pipTransitionExiting
                 pipTransitionTabId: pipWindow.transitionPipTabId
                 inset: chromeHost && chromeHost.effectiveInset !== undefined ? Number(chromeHost.effectiveInset) : root.fallbackInset

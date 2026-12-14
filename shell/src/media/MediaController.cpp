@@ -462,6 +462,7 @@ QString build_pip_css_script(bool enable)
             html.__ravel_pip_active,
             html.__ravel_pip_active body {
                 overflow: hidden !important;
+                scrollbar-width: none !important;
                 background: #000 !important;
                 margin: 0 !important;
                 padding: 0 !important;
@@ -476,6 +477,11 @@ QString build_pip_css_script(bool enable)
             }
             html.__ravel_pip_active body * {
                 visibility: hidden !important;
+            }
+            html.__ravel_pip_active body *:not([data-ravel-pip-ancestor="1"]):not([data-ravel-pip-video="1"]) {
+                visibility: hidden !important;
+                opacity: 0 !important;
+                pointer-events: none !important;
             }
             html.__ravel_pip_active [data-ravel-pip-ancestor="1"] {
                 visibility: visible !important;
@@ -536,6 +542,8 @@ QString build_pip_css_script(bool enable)
                 scale: none !important;
                 rotate: none !important;
                 object-fit: contain !important;
+                object-position: center center !important;
+                border-radius: 0 !important;
                 background: #000 !important;
                 z-index: 2147483647 !important;
             }
@@ -573,6 +581,8 @@ QString build_pip_css_script(bool enable)
             el.style.setProperty('background', '#000', 'important');
             if (isVideo) {
                 el.style.setProperty('object-fit', 'contain', 'important');
+                el.style.setProperty('object-position', 'center center', 'important');
+                el.style.setProperty('border-radius', '0', 'important');
                 el.style.setProperty('z-index', '2147483647', 'important');
             } else {
                 el.style.setProperty('filter', 'none', 'important');
