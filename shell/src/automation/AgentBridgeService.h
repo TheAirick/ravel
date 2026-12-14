@@ -1,0 +1,93 @@
+#pragma once
+
+#include "automation/AutomationServer.h"
+
+#include <QHash>
+#include <QJsonObject>
+#include <QObject>
+#include <QPointer>
+#include <QString>
+
+#include <memory>
+#include <vector>
+
+class QTimer;
+
+namespace Ravel {
+
+class RavelConfig;
+class TabLifecycleManager;
+class TabManager;
+struct TabEntry;
+
+// Interactive live-shell Agent Bridge (RAV-11b).
+// Enforces global `automation.enabled == true`, per-Space trust (`read-only` vs `full-control`),
+// `allowed_domains` (HTTPS-only remote or loopback), per-tab user Pause / Take Over, CAPTCHA
+// detection, password value redaction, and TabLifecycleManager wake/sleep integration.
+class AgentBridgeService final : public QObject, public AgentBridgeBackend {
+    Q_OBJECT
+
+public:
+    static constexpr int kDefaultAgentIdleMs = 30000;
+    static constexpr int kMaxWaitMs = 15000;
+    static constexpr int kDefaultWaitMs = 5000;
+    static constexpr int kMaxSnapshotElements = 500;
+    static constexpr int kDefaultSnapshotElements = 200;
+    static constexpr int kMaxScreenshotPngBytes = 2 * 1024 * 1024;
+
+    explicit AgentBridgeService(QObject* parent = nullptr);
+    ~AgentBridgeService() override;
+
+    void setConfig(RavelConfig* config);
+    void setTabManager(TabManager* tabManager);
+    void setLifecycleManager(TabLifecycleManager* lifecycleManager);
+    void setAgentIdleTimeoutMsForTesting(int timeoutMs);
+
+    void handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback) override;
+    void cancelAll() override;
+
+    static bool isSupportedCommand(QString const& cmdType);
+
+private:
+    struct PendingOp;
+
+    struct ResolvedTarget {
+        bool ok { false };
+        int tabId { -1 };
+        QString spaceId;
+        QString spaceName;
+        QString tabUrl;
+        QJsonObject errorJson;
+    };
+
+    RavelConfig* effectiveConfig() const;
+    bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName) const;
+    ResolvedTarget resolveTargetTab(QJsonObject const& cmdObj, bool requireFullControl, bool requireWebUrl) const;
+    void markTabAgentDriven(int tabId);
+    void clearTabAgentTimer(int tabId);
+    void clearAllAgentTimers();
+
+    void handleTabs(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleSnapshot(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleScreenshot(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleConsole(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleClick(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleFill(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleType(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleKey(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleWait(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleSplit(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleSwitchSpace(QJsonObject const& cmdObj, CompletionCallback callback);
+    void handleSleepTab(QJsonObject const& cmdObj, CompletionCallback callback);
+
+    void finishOp(PendingOp* op, QJsonObject const& result);
+
+    QPointer<RavelConfig> m_config;
+    QPointer<TabManager> m_tabManager;
+    QPointer<TabLifecycleManager> m_lifecycleManager;
+    QHash<int, QTimer*> m_agentIdleTimers;
+    int m_agentIdleTimeoutMs { kDefaultAgentIdleMs };
+    std::vector<std::unique_ptr<PendingOp>> m_pendingOps;
+};
+
+}

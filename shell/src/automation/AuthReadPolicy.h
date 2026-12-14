@@ -34,6 +34,16 @@ public:
     static bool isTrustedFederatedSsoUrl(QString const& rawUrl);
     static bool isLoginOrSsoUrl(QString const& rawUrl);
     static bool isMutatingCommand(QString const& commandType);
+    static bool isAllowedAutomationKey(QString const& keyName);
+
+    static PolicyDecision evaluateLiveTabPolicy(
+        RavelConfig const* config,
+        bool spaceFound,
+        QString const& spaceId,
+        QString const& spaceName,
+        QString const& currentTabUrl,
+        bool requireFullControl,
+        bool tabPausedOrTakenOver = false);
 
     static PageAttentionKind classifyPageAttention(
         QString const& finalUrl,

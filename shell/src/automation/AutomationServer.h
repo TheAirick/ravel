@@ -38,6 +38,15 @@ public:
     virtual void cancelAll() = 0;
 };
 
+class AgentBridgeBackend {
+public:
+    using CompletionCallback = std::function<void(QJsonObject const& result)>;
+    virtual ~AgentBridgeBackend() = default;
+
+    virtual void handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback) = 0;
+    virtual void cancelAll() = 0;
+};
+
 // Local Unix domain socket server (`$XDG_RUNTIME_DIR/ravel/automation.sock`) for live-shell
 // opt-in signed-in background reads and visible reconnect tabs (RAV-37).
 // Strictly mirrors PaletteServer/ShellHandoff security hardening:
@@ -65,6 +74,7 @@ public:
 
     void setConfig(RavelConfig* config);
     void setAuthReadService(AuthReadBackend* service);
+    void setAgentBridgeService(AgentBridgeBackend* service);
 
     // Dynamically binds/unbinds `socketPath` as RavelConfig::automationEnabled changes.
     // Never binds when automationEnabled() == false.
@@ -114,6 +124,7 @@ private:
 
     QPointer<RavelConfig> m_config;
     AuthReadBackend* m_authReadService { nullptr };
+    AgentBridgeBackend* m_agentBridgeService { nullptr };
     QMetaObject::Connection m_configConn;
     QString m_dynamicSocketPath;
     bool m_dynamicBound { false };

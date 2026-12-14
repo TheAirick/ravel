@@ -321,6 +321,8 @@ set_source_files_properties(qml/icons/wonder/WonderPaths.js
 
 qt_add_executable(ravel-shell
     src/main.cpp
+    src/automation/AgentBridgeService.h
+    src/automation/AgentBridgeService.cpp
     src/automation/AuthReadPolicy.h
     src/automation/AuthReadPolicy.cpp
     src/automation/AuthReadService.h

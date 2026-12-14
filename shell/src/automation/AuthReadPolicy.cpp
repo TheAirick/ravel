@@ -224,6 +224,11 @@ bool AuthReadPolicy::isMutatingCommand(QString const& commandType)
         QStringLiteral("click"),
         QStringLiteral("fill"),
         QStringLiteral("type"),
+        QStringLiteral("key"),
+        QStringLiteral("wait"),
+        QStringLiteral("split"),
+        QStringLiteral("switch_space"),
+        QStringLiteral("sleep_tab"),
         QStringLiteral("eval"),
         QStringLiteral("submit"),
         QStringLiteral("press"),
@@ -242,6 +247,89 @@ bool AuthReadPolicy::isMutatingCommand(QString const& commandType)
         QStringLiteral("mouse"),
     };
     return kMutating.contains(commandType.trimmed().toLower());
+}
+
+bool AuthReadPolicy::isAllowedAutomationKey(QString const& keyName)
+{
+    static const QSet<QString> kKeys = {
+        QStringLiteral("Enter"),
+        QStringLiteral("Tab"),
+        QStringLiteral("Escape"),
+        QStringLiteral("Backspace"),
+        QStringLiteral("ArrowUp"),
+        QStringLiteral("ArrowDown"),
+        QStringLiteral("ArrowLeft"),
+        QStringLiteral("ArrowRight"),
+        QStringLiteral("Space"),
+    };
+    return kKeys.contains(keyName);
+}
+
+PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
+    RavelConfig const* config,
+    bool spaceFound,
+    QString const& spaceId,
+    QString const& spaceName,
+    QString const& currentTabUrl,
+    bool requireFullControl,
+    bool tabPausedOrTakenOver)
+{
+    PolicyDecision dec;
+    if (!config || !config->automationEnabled()) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("automation_disabled");
+        dec.message = QStringLiteral("Local automation is disabled (automation.enabled = false).");
+        return dec;
+    }
+
+    if (!spaceFound) {
+        dec.status = QStringLiteral("error");
+        dec.reason = QStringLiteral("space_not_found");
+        dec.message = QStringLiteral("The requested Space was not found.");
+        return dec;
+    }
+
+    dec.trust = config->spaceAutomationTrust(spaceId, spaceName);
+    if (dec.trust == QStringLiteral("off")) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("space_trust_off");
+        dec.message = QStringLiteral("Automation access is turned off for this Space.");
+        return dec;
+    }
+
+    if (requireFullControl && dec.trust != QStringLiteral("full-control")) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("read_only_violation");
+        dec.message = QStringLiteral("Interactive commands require Full Control trust on this Space.");
+        return dec;
+    }
+
+    if (requireFullControl && tabPausedOrTakenOver) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("paused_by_user");
+        dec.message = QStringLiteral("Assistant control is paused or taken over by the user on this tab.");
+        return dec;
+    }
+
+    if (!currentTabUrl.isEmpty()) {
+        if (!validateAuthHttpUrl(currentTabUrl, dec.normalizedUrl, dec.host)) {
+            dec.status = QStringLiteral("denied");
+            dec.reason = QStringLiteral("domain_not_allowed");
+            dec.message = QStringLiteral("Live tab automation requires a valid https:// URL (or http:// for localhost/127.0.0.1) without userinfo.");
+            return dec;
+        }
+        dec.allowedDomains = config->spaceAutomationAllowedDomains(spaceId, spaceName);
+        if (dec.allowedDomains.isEmpty() || !hostMatchesAllowlist(dec.host, dec.allowedDomains)) {
+            dec.status = QStringLiteral("denied");
+            dec.reason = QStringLiteral("domain_not_allowed");
+            dec.message = QStringLiteral("Host '%1' is not in this Space's allowed_domains list.").arg(dec.host);
+            return dec;
+        }
+    }
+
+    dec.allowed = true;
+    dec.status = QStringLiteral("ok");
+    return dec;
 }
 
 PageAttentionKind AuthReadPolicy::classifyPageAttention(

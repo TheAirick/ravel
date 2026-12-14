@@ -273,6 +273,11 @@ void AutomationServer::setAuthReadService(AuthReadBackend* service)
     m_authReadService = service;
 }
 
+void AutomationServer::setAgentBridgeService(AgentBridgeBackend* service)
+{
+    m_agentBridgeService = service;
+}
+
 void AutomationServer::bindDynamicConfig(QString const& socketPath, RavelConfig* config)
 {
     if (m_configConn)
@@ -404,10 +409,12 @@ void AutomationServer::stop()
 {
     m_stopping = true;
 
-    // S5: Cancel in-flight reads first so AuthReadService::cancelAll() notifies
+    // S5: Cancel in-flight reads & agent commands first so backends notify
     // waiting clients with a clean structured shell_not_running response.
     if (m_authReadService)
         m_authReadService->cancelAll();
+    if (m_agentBridgeService)
+        m_agentBridgeService->cancelAll();
 
     // Send a best-effort non-blocking shell_not_running response to any remaining
     // in-flight waiting clients before closing sockets.
@@ -629,6 +636,64 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
                   url);
         res.insert(QStringLiteral("type"), QStringLiteral("opened_visible"));
         writeResponseAndDestroy(client, encodeOkEnvelope(reqId, res));
+        return;
+    }
+
+    auto isAgentBridgeCmd = [](QString const& t) {
+        QString const l = t.trimmed().toLower();
+        return l == QStringLiteral("tabs")
+            || l == QStringLiteral("snapshot")
+            || l == QStringLiteral("screenshot")
+            || l == QStringLiteral("console")
+            || l == QStringLiteral("click")
+            || l == QStringLiteral("fill")
+            || l == QStringLiteral("type")
+            || l == QStringLiteral("key")
+            || l == QStringLiteral("wait")
+            || l == QStringLiteral("split")
+            || l == QStringLiteral("switch_space")
+            || l == QStringLiteral("sleep_tab");
+    };
+
+    if (cmdType.compare(QStringLiteral("eval"), Qt::CaseInsensitive) == 0) {
+        QString const space = cmdObj.value(QStringLiteral("space")).toString();
+        PolicyDecision const dec = AuthReadPolicy::evaluateSpaceMutationPolicy(
+            cfg, true, space, space, QStringLiteral("eval"));
+        QJsonObject res = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            dec.allowed ? QStringLiteral("unsupported_action") : dec.reason,
+            dec.allowed ? QStringLiteral("Arbitrary JavaScript evaluation is not supported.") : dec.message,
+            space);
+        res.insert(QStringLiteral("type"), QStringLiteral("agent"));
+        writeResponseAndDestroy(client, encodeOkEnvelope(reqId, res));
+        return;
+    }
+
+    if (m_agentBridgeService && isAgentBridgeCmd(cmdType)) {
+        client->inFlight = true;
+        client->reqId = reqId;
+        if (client->notifier)
+            client->notifier->setEnabled(false);
+        if (client->timeoutTimer) {
+            int const requestedTimeout = cmdObj.value(QStringLiteral("timeout_ms")).toInt(
+                cmdObj.value(QStringLiteral("ms")).toInt(15000));
+            int const opTimeout = std::clamp(
+                requestedTimeout + 3000,
+                5000,
+                kMaxOperationTimeoutMs);
+            client->timeoutTimer->start(opTimeout);
+        }
+
+        quint64 const targetClientId = client->clientId;
+        QPointer<AutomationServer> safeThis(this);
+        m_agentBridgeService->handleCommand(cmdType, cmdObj, [safeThis, targetClientId, reqId](QJsonObject const& result) {
+            if (!safeThis)
+                return;
+            QJsonObject payload = result;
+            if (!payload.contains(QStringLiteral("type")))
+                payload.insert(QStringLiteral("type"), QStringLiteral("agent"));
+            safeThis->respondToClientId(targetClientId, encodeOkEnvelope(reqId, payload));
+        });
         return;
     }
 

@@ -1,4 +1,5 @@
 #include "actions/ContextActionsManager.h"
+#include "automation/AgentBridgeService.h"
 #include "automation/AuthReadPolicy.h"
 #include "automation/AuthReadService.h"
 #include "automation/AutomationServer.h"
@@ -1359,12 +1360,18 @@ int main(int argc, char* argv[])
 
         Ravel::AuthReadService authReadService;
         authReadService.setConfig(config);
-        if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager")))
+        Ravel::AgentBridgeService agentBridgeService;
+        agentBridgeService.setConfig(config);
+        agentBridgeService.setLifecycleManager(Ravel::TabLifecycleManager::instance());
+        if (auto* tabMgr = engine.rootObjects().first()->findChild<Ravel::TabManager*>(QStringLiteral("tabManager"))) {
             authReadService.setTabManager(tabMgr);
+            agentBridgeService.setTabManager(tabMgr);
+        }
 
         Ravel::AutomationServer automationServer;
         automationServer.setConfig(config);
         automationServer.setAuthReadService(&authReadService);
+        automationServer.setAgentBridgeService(&agentBridgeService);
         if (!smokeTest && !activeAutomationSocketPath.isEmpty()) {
             automationServer.bindDynamicConfig(activeAutomationSocketPath, config);
             QObject::connect(&app, &QCoreApplication::aboutToQuit, &automationServer, &Ravel::AutomationServer::stop);

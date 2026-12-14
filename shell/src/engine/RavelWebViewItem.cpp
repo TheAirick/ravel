@@ -28,6 +28,7 @@
 #include <LibWebCommon/Page/ViewportIsFullscreen.h>
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
+#include <LibWebCommon/WebView/ConsoleOutput.h>
 #include <LibWebView/ContextMenuRequest.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/ViewImplementation.h>
@@ -45,6 +46,7 @@
 #include <QInputDevice>
 #include <QInputMethodEvent>
 #include <QJSEngine>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
@@ -879,7 +881,10 @@ void RavelWebViewItem::unloadPageView()
         m_pageView->on_web_content_crashed = nullptr;
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
+        m_pageView->on_console_message = nullptr;
         cancelPendingPasteConfirmation(false);
+        m_consoleCaptureActive = false;
+        m_consoleEntries.clear();
         if (m_htmlFullscreen) {
             m_htmlFullscreen = false;
             if (m_pageView->has_traversable()) {
@@ -1175,7 +1180,10 @@ void RavelWebViewItem::shutdown()
         m_pageView->on_web_content_crashed = nullptr;
         m_pageView->on_request_paste_confirmation = nullptr;
         m_pageView->on_cancel_paste_confirmation = nullptr;
+        m_pageView->on_console_message = nullptr;
         cancelPendingPasteConfirmation(false);
+        m_consoleCaptureActive = false;
+        m_consoleEntries.clear();
         if (m_htmlFullscreen) {
             m_htmlFullscreen = false;
             if (m_pageView->has_traversable()) {
@@ -1895,6 +1903,62 @@ void RavelWebViewItem::ensurePageView()
         if (safeThis)
             safeThis->dispatchNextJsEvaluation();
     };
+
+    m_pageView->on_console_message = [safeThis](WebView::ConsoleOutput output) {
+        if (!safeThis)
+            return;
+        ConsoleEntry entry;
+        entry.timestampMs = static_cast<qint64>(output.timestamp.milliseconds_since_epoch());
+        output.output.visit(
+            [&entry](WebView::ConsoleLog const& log) {
+                switch (log.level) {
+                case WebView::ConsoleLogLevel::Error:
+                case WebView::ConsoleLogLevel::Assert:
+                    entry.level = QStringLiteral("error");
+                    break;
+                case WebView::ConsoleLogLevel::Warn:
+                    entry.level = QStringLiteral("warn");
+                    break;
+                case WebView::ConsoleLogLevel::Info:
+                    entry.level = QStringLiteral("info");
+                    break;
+                case WebView::ConsoleLogLevel::Debug:
+                    entry.level = QStringLiteral("debug");
+                    break;
+                default:
+                    entry.level = QStringLiteral("log");
+                    break;
+                }
+                QStringList parts;
+                for (auto const& arg : log.arguments) {
+                    if (arg.is_string())
+                        parts.append(qstring_from_ak_string(arg.as_string()));
+                    else
+                        parts.append(qstring_from_ak_string(arg.serialized()));
+                }
+                entry.text = parts.join(QLatin1Char(' '));
+            },
+            [&entry](WebView::ConsoleError const& err) {
+                entry.level = QStringLiteral("error");
+                QString const name = qstring_from_ak_string(err.name);
+                QString const msg = qstring_from_ak_string(err.message);
+                entry.text = name.isEmpty() ? msg : (name + QStringLiteral(": ") + msg);
+            },
+            [&entry](WebView::ConsoleTrace const& trace) {
+                entry.level = QStringLiteral("trace");
+                entry.text = qstring_from_ak_string(trace.label);
+            },
+            [](WebView::ConsoleGroupEnd const&) {});
+        if (entry.level.isEmpty())
+            return;
+        if (entry.text.size() > 2048)
+            entry.text = entry.text.left(2048);
+        if (safeThis->m_consoleEntries.size() >= kMaxConsoleEntries)
+            safeThis->m_consoleEntries.pop_front();
+        safeThis->m_consoleEntries.push_back(std::move(entry));
+    };
+    if (auto* cfg = RavelConfig::instance(); cfg && cfg->automationEnabled())
+        enableConsoleCapture();
 
     m_pageView->on_web_content_process_change_for_cross_site_navigation = [safeThis]() {
         if (!safeThis)
@@ -3298,6 +3362,32 @@ void RavelWebViewItem::cancelPendingJsEvaluations()
     }
 }
 
+void RavelWebViewItem::enableConsoleCapture()
+{
+    if (!m_pageView || m_consoleCaptureActive)
+        return;
+    m_pageView->start_sending_console_output(true, true);
+    m_consoleCaptureActive = true;
+}
+
+QJsonArray RavelWebViewItem::consoleMessages() const
+{
+    QJsonArray out;
+    for (auto const& e : m_consoleEntries) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("level"), e.level);
+        obj.insert(QStringLiteral("text"), e.text);
+        obj.insert(QStringLiteral("timestamp_ms"), e.timestampMs);
+        out.append(obj);
+    }
+    return out;
+}
+
+void RavelWebViewItem::clearConsoleMessages()
+{
+    m_consoleEntries.clear();
+}
+
 void RavelWebViewItem::updateWebContentPid()
 {
     qint64 nextPid = 0;
@@ -4669,6 +4759,45 @@ void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
     m_pageView->enqueue_input_event(build_web_key_event(*event, Web::KeyEvent::Type::KeyUp));
 
     event->accept();
+}
+
+bool RavelWebViewItem::dispatchAutomationKey(QString const& keyName)
+{
+    if (!m_pageView)
+        return false;
+
+    Qt::Key qtKey = Qt::Key_unknown;
+    QString text;
+    if (keyName == QStringLiteral("Enter")) {
+        qtKey = Qt::Key_Return;
+        text = QStringLiteral("\r");
+    } else if (keyName == QStringLiteral("Tab")) {
+        qtKey = Qt::Key_Tab;
+        text = QStringLiteral("\t");
+    } else if (keyName == QStringLiteral("Escape")) {
+        qtKey = Qt::Key_Escape;
+    } else if (keyName == QStringLiteral("Backspace")) {
+        qtKey = Qt::Key_Backspace;
+    } else if (keyName == QStringLiteral("ArrowUp")) {
+        qtKey = Qt::Key_Up;
+    } else if (keyName == QStringLiteral("ArrowDown")) {
+        qtKey = Qt::Key_Down;
+    } else if (keyName == QStringLiteral("ArrowLeft")) {
+        qtKey = Qt::Key_Left;
+    } else if (keyName == QStringLiteral("ArrowRight")) {
+        qtKey = Qt::Key_Right;
+    } else if (keyName == QStringLiteral("Space")) {
+        qtKey = Qt::Key_Space;
+        text = QStringLiteral(" ");
+    } else {
+        return false;
+    }
+
+    QKeyEvent pressEvt(QEvent::KeyPress, qtKey, Qt::NoModifier, text);
+    QKeyEvent releaseEvt(QEvent::KeyRelease, qtKey, Qt::NoModifier, text);
+    m_pageView->enqueue_input_event(build_web_key_event(pressEvt, Web::KeyEvent::Type::KeyDown));
+    m_pageView->enqueue_input_event(build_web_key_event(releaseEvt, Web::KeyEvent::Type::KeyUp));
+    return true;
 }
 
 void RavelWebViewItem::inputMethodEvent(QInputMethodEvent* event)

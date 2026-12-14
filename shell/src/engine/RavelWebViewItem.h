@@ -25,6 +25,7 @@ struct FileFilter;
 #include <QElapsedTimer>
 #include <QImage>
 #include <QJSValue>
+#include <QJsonArray>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
@@ -232,6 +233,10 @@ public:
     Q_INVOKABLE void syncViewportToSize(qreal logicalWidth, qreal logicalHeight);
     Q_INVOKABLE void runJavaScript(QString const& script);
     void evaluateJavaScript(QString const& script, std::function<void(QString const&)> callback);
+    void enableConsoleCapture();
+    QJsonArray consoleMessages() const;
+    void clearConsoleMessages();
+    bool dispatchAutomationKey(QString const& keyName);
     void applyColorScheme(bool dark);
     void syncSystemFocus();
 
@@ -368,6 +373,13 @@ private:
         QString script;
         std::function<void(QString const&)> callback;
     };
+
+    struct ConsoleEntry {
+        QString level;
+        QString text;
+        qint64 timestampMs { 0 };
+    };
+    static constexpr size_t kMaxConsoleEntries = 100;
 
     struct PendingBackingStoreRelease {
         u64 page_id { 0 };
@@ -508,6 +520,8 @@ private:
     std::optional<QStringList> m_filePickerOverrideForTesting;
     Function<void(bool)> m_pendingPasteConfirmationCallback;
     bool m_pasteConfirmationPending { false };
+    std::deque<ConsoleEntry> m_consoleEntries;
+    bool m_consoleCaptureActive { false };
 };
 
 }
