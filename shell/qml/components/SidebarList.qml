@@ -1248,6 +1248,25 @@ Item {
             }
 
             DelegateChoice {
+                roleValue: "tileGrid"
+                FolderTileGrid {
+                    id: tileGridDelegate
+                    objectName: "folderTileGrid_" + groupId
+                    required property int index
+                    required rowKey
+                    required groupId
+                    required depth
+                    required isPinned
+                    required isPeek
+                    required groupColor
+                    required viewMode
+                    required tileCount
+
+                    width: listView.width
+                }
+            }
+
+            DelegateChoice {
                 roleValue: "divider"
                 SectionDivider {
                     objectName: "sectionDivider"

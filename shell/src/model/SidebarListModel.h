@@ -54,6 +54,10 @@ struct SidebarRow {
     // Today Tab Auto-Archive warning roles (§4.4)
     qreal archiveSoonFraction { 0.0 };
     int archiveMinutesRemaining { -1 };
+    // RAV-43 Tile Grid Folder roles
+    QString viewMode { QStringLiteral("list") };
+    int tileCount { 0 };
+    QVector<int> tileTabIds;
 
     bool operator==(SidebarRow const& other) const = default;
 };
@@ -68,6 +72,10 @@ class SidebarListModel : public QAbstractListModel {
     Q_PROPERTY(Ravel::TabManager* tabManager READ tabManager WRITE setTabManager NOTIFY tabManagerChanged)
     Q_PROPERTY(Ravel::RavelConfig* config READ config WRITE setConfig NOTIFY configChanged)
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
+    Q_PROPERTY(QString scopeGroupId READ scopeGroupId WRITE setScopeGroupId NOTIFY scopeChanged)
+    Q_PROPERTY(bool scopePeekOnly READ scopePeekOnly WRITE setScopePeekOnly NOTIFY scopeChanged)
+    Q_PROPERTY(int tileLineCount READ tileLineCount NOTIFY tileLayoutChanged)
+    Q_PROPERTY(int tileGridCount READ tileGridCount NOTIFY tileLayoutChanged)
 
 public:
     enum Roles {
@@ -105,6 +113,8 @@ public:
         AgentActiveRole,
         AgentPausedRole,
         AgentTakenOverRole,
+        ViewModeRole,
+        TileCountRole,
     };
     Q_ENUM(Roles)
 
@@ -121,6 +131,15 @@ public:
     RavelConfig* config() const { return m_config.data(); }
     void setConfig(RavelConfig* cfg);
 
+    QString scopeGroupId() const { return m_scopeGroupId; }
+    void setScopeGroupId(QString const& groupId);
+
+    bool scopePeekOnly() const { return m_scopePeekOnly; }
+    void setScopePeekOnly(bool peekOnly);
+
+    int tileLineCount() const { return m_tileLineCount; }
+    int tileGridCount() const { return m_tileGridCount; }
+
     void setArchiveClockOverrideForTesting(qint64 nowMs);
 
     Q_INVOKABLE int rowIndexForTab(int tabId) const;
@@ -134,11 +153,14 @@ signals:
     void tabManagerChanged();
     void configChanged();
     void countChanged();
+    void scopeChanged();
+    void tileLayoutChanged();
 
 private:
     QVector<SidebarRow> buildRows() const;
     void rebuildRows();
     void applyDiff(QVector<SidebarRow> const& nextRows);
+    void updateTileLayoutMetrics();
     static QList<int> changedRolesBetween(SidebarRow const& a, SidebarRow const& b);
 
     QPointer<TabManager> m_tabManager;
@@ -148,6 +170,10 @@ private:
     QMetaObject::Connection m_archiveNoticeConn;
     QMetaObject::Connection m_configConn;
     qint64 m_archiveClockOverrideMs { -1 };
+    QString m_scopeGroupId;
+    bool m_scopePeekOnly { false };
+    int m_tileLineCount { 0 };
+    int m_tileGridCount { 0 };
     QVector<SidebarRow> m_rows;
 };
 

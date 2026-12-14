@@ -631,6 +631,16 @@ collapsed_group_shows = "active-and-loaded"
     manager.togglePinnedCollapsed();
     check(resets == 0 && inserts > 0 && !manager.pinnedCollapsed() && model.rowAt(0)->tabId == pSolo,
         "uncollapsing Pinned restores Pinned section incrementally");
+
+    // RAV-43 §2.5: single-item reorder in main list emits rowsMoved with 0 modelReset.
+    int moves = 0;
+    QObject::connect(&model, &QAbstractItemModel::rowsMoved, &model,
+        [&](QModelIndex const&, int, int, QModelIndex const&, int) { ++moves; });
+    resets = 0;
+    manager.reorderTabRelative(today2, today1, /*insertAfter=*/false);
+    check(moves == 1 && resets == 0
+            && model.rowIndexForTab(today2) < model.rowIndexForTab(today1),
+        "RAV-43: single-item reorder in SidebarListModel emits rowsMoved with zero modelReset");
 }
 
 void test_url_host_helpers()
@@ -4251,6 +4261,211 @@ void test_rav43_folder_view_mode()
     Q_UNUSED(t3);
 }
 
+void test_rav43_sidebar_tile_rows()
+{
+    using namespace Ravel;
+
+    RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral(R"TOML(
+[sidebar]
+new_tab_position = "bottom"
+[tabs]
+collapsed_group_shows = "active"
+)TOML"));
+
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    SidebarListModel model;
+    model.setConfig(&cfg);
+    model.setTabManager(&mgr);
+
+    int resets = 0;
+    int inserts = 0;
+    int removes = 0;
+    int dataChanges = 0;
+    QObject::connect(&model, &QAbstractItemModel::modelReset, &model, [&]() { ++resets; });
+    QObject::connect(&model, &QAbstractItemModel::rowsInserted, &model, [&](QModelIndex const&, int, int) { ++inserts; });
+    QObject::connect(&model, &QAbstractItemModel::rowsRemoved, &model, [&](QModelIndex const&, int, int) { ++removes; });
+    QObject::connect(&model, &QAbstractItemModel::dataChanged, &model,
+        [&](QModelIndex const&, QModelIndex const&, QList<int> const&) { ++dataChanges; });
+
+    // 1. Expanded grid folder with 4 tabs -> group header (viewMode=="grid") + 1 tileGrid row (tileCount==4), no tab rows.
+    QString const gBank = mgr.createGroup(QStringLiteral("Banking"), /*isPinned=*/true, QColor(QStringLiteral("#9ECE6A")));
+    int const b1 = mgr.createTabInGroup(gBank, QStringLiteral("https://bank1.example"), true);
+    int const b2 = mgr.createTabInGroup(gBank, QStringLiteral("https://bank2.example"), false);
+    int const b3 = mgr.createTabInGroup(gBank, QStringLiteral("https://bank3.example"), false);
+    int const b4 = mgr.createTabInGroup(gBank, QStringLiteral("https://bank4.example"), false);
+    mgr.setTabLoaded(b3, false);
+    mgr.setTabLoaded(b4, false);
+
+    resets = 0;
+    inserts = 0;
+    removes = 0;
+    check(mgr.setGroupViewMode(gBank, QStringLiteral("grid")), "RAV-43: switched Banking folder to grid");
+    check(resets == 0 && removes > 0 && inserts > 0,
+        "RAV-43: list->grid toggle uses rowsRemoved + rowsInserted with zero modelReset");
+
+    int const gIdx = model.rowIndexForGroup(gBank);
+    check(gIdx >= 0
+            && model.rowAt(gIdx)->viewMode == QStringLiteral("grid")
+            && model.data(model.index(gIdx, 0), SidebarListModel::ViewModeRole).toString() == QStringLiteral("grid"),
+        "RAV-43: group header row exposes viewMode=='grid'");
+    check(gIdx + 1 < model.rowCount()
+            && model.rowAt(gIdx + 1)->kind == QStringLiteral("tileGrid")
+            && model.rowAt(gIdx + 1)->rowKey == QStringLiteral("tiles:%1").arg(gBank)
+            && model.rowAt(gIdx + 1)->depth == 1
+            && model.rowAt(gIdx + 1)->tileCount == 4
+            && !model.rowAt(gIdx + 1)->isPeek
+            && model.rowAt(gIdx + 1)->isActive,
+        "RAV-43: expanded grid folder emits single tileGrid row with rowKey='tiles:<gid>', depth=1, tileCount=4");
+    bool hasMemberTabRow = false;
+    for (int i = 0; i < model.rowCount(); ++i) {
+        if (model.rowAt(i)->kind == QStringLiteral("tab") && model.rowAt(i)->groupId == gBank)
+            hasMemberTabRow = true;
+    }
+    check(!hasMemberTabRow, "RAV-43: expanded grid folder emits no individual tab rows for direct members");
+    check(model.rowIndexForTab(b1) == gIdx + 1 && model.rowIndexForTab(b4) == gIdx + 1,
+        "RAV-43: rowIndexForTab locates grid member tabs at the tileGrid row index");
+    check(model.tileGridCount() == 1 && model.tileLineCount() == 2,
+        "RAV-43: tileGridCount==1 and tileLineCount==ceil(4/3)==2");
+
+    // 2. Pinned stack of 2 + 1 tab in a grid folder -> tileCount==2; 2-pane split counts as 1.
+    QString const gStackSplit = mgr.createGroup(QStringLiteral("StackSplit"), /*isPinned=*/true);
+    int const s1 = mgr.createTabInGroup(gStackSplit, QStringLiteral("https://s1.example"), false);
+    int const s2 = mgr.createTabInGroup(gStackSplit, QStringLiteral("https://s2.example"), false);
+    int const s3 = mgr.createTabInGroup(gStackSplit, QStringLiteral("https://s3.example"), false);
+    mgr.stackTabs(s1, s2);
+    mgr.setGroupViewMode(gStackSplit, QStringLiteral("grid"));
+    int ssIdx = model.rowIndexForGroup(gStackSplit);
+    check(ssIdx >= 0 && ssIdx + 1 < model.rowCount()
+            && model.rowAt(ssIdx + 1)->kind == QStringLiteral("tileGrid")
+            && model.rowAt(ssIdx + 1)->tileCount == 2
+            && model.rowIndexForTab(s1) == ssIdx + 1
+            && model.rowIndexForTab(s2) == ssIdx + 1
+            && model.rowIndexForTab(s3) == ssIdx + 1,
+        "RAV-43: Pinned stack of 2 + 1 tab counts as tileCount==2 and indexes all member tabs");
+
+    int const sp1 = mgr.createTabInGroup(gStackSplit, QStringLiteral("https://sp1.example"), false);
+    int const sp2 = mgr.createTabInGroup(gStackSplit, QStringLiteral("https://sp2.example"), false);
+    mgr.splitTabs(sp1, sp2);
+    ssIdx = model.rowIndexForGroup(gStackSplit);
+    check(model.rowAt(ssIdx + 1)->tileCount == 3
+            && model.rowIndexForTab(sp1) == ssIdx + 1
+            && model.rowIndexForTab(sp2) == ssIdx + 1,
+        "RAV-43: 2-pane split in grid folder counts as 1 tile (tileCount==3) and indexes both panes");
+    // tileLineCount: Banking (4 -> 2 lines) + StackSplit (3 -> 1 line) = 3 lines
+    check(model.tileGridCount() == 2 && model.tileLineCount() == 3,
+        "RAV-43: tileLineCount sums ceil(tileCount/3) across multiple grid folders");
+
+    // 3. Empty grid folder emits no tileGrid row; grid folder with subfolder emits grid BEFORE sub-header;
+    //    grid subfolder emits its own tileGrid at depth 2.
+    QString const gEmpty = mgr.createGroup(QStringLiteral("EmptyGrid"), /*isPinned=*/true);
+    mgr.setGroupViewMode(gEmpty, QStringLiteral("grid"));
+    int const emptyIdx = model.rowIndexForGroup(gEmpty);
+    bool emptyHasGrid = (emptyIdx >= 0 && emptyIdx + 1 < model.rowCount()
+        && model.rowAt(emptyIdx + 1)->kind == QStringLiteral("tileGrid")
+        && model.rowAt(emptyIdx + 1)->groupId == gEmpty);
+    check(!emptyHasGrid, "RAV-43: empty grid folder emits no tileGrid row");
+
+    QString const gSub = mgr.createGroup(QStringLiteral("Cards"), /*isPinned=*/true, QColor(), gBank);
+    int const subT1 = mgr.createTabInGroup(gSub, QStringLiteral("https://card1.example"), false);
+    mgr.setGroupViewMode(gSub, QStringLiteral("grid"));
+    int const bankIdx2 = model.rowIndexForGroup(gBank);
+    int const subIdx = model.rowIndexForGroup(gSub);
+    check(bankIdx2 >= 0 && subIdx == bankIdx2 + 2
+            && model.rowAt(bankIdx2 + 1)->kind == QStringLiteral("tileGrid")
+            && model.rowAt(bankIdx2 + 1)->groupId == gBank
+            && model.rowAt(subIdx)->kind == QStringLiteral("group")
+            && model.rowAt(subIdx)->depth == 1
+            && subIdx + 1 < model.rowCount()
+            && model.rowAt(subIdx + 1)->kind == QStringLiteral("tileGrid")
+            && model.rowAt(subIdx + 1)->groupId == gSub
+            && model.rowAt(subIdx + 1)->depth == 2
+            && model.rowIndexForTab(subT1) == subIdx + 1,
+        "RAV-43: parent tileGrid comes before subfolder header, and grid subfolder emits tileGrid at depth 2");
+
+    // 4. Collapsed modes ("active", "active-and-loaded", "none") & incremental dataChanged (0 modelReset).
+    mgr.activateTab(b1);
+    resets = 0;
+    dataChanges = 0;
+    mgr.setGroupExpanded(gBank, false);
+    int bankCollapsedIdx = model.rowIndexForGroup(gBank);
+    check(resets == 0 && dataChanges > 0
+            && bankCollapsedIdx + 1 < model.rowCount()
+            && model.rowAt(bankCollapsedIdx + 1)->kind == QStringLiteral("tileGrid")
+            && model.rowAt(bankCollapsedIdx + 1)->rowKey == QStringLiteral("tiles:%1").arg(gBank)
+            && model.rowAt(bankCollapsedIdx + 1)->isPeek
+            && model.rowAt(bankCollapsedIdx + 1)->tileCount == 1
+            && model.rowIndexForTab(b1) == bankCollapsedIdx + 1
+            && model.rowIndexForTab(b2) == -1,
+        "RAV-43: collapsed grid ('active') keeps same tiles:<gid> row as isPeek with only active tab and 0 modelReset");
+
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active-and-loaded\"\n"));
+    bankCollapsedIdx = model.rowIndexForGroup(gBank);
+    // b1 (active, loaded), b2 (loaded), subT1 (loaded in subfolder) qualify; b3 & b4 are unloaded.
+    check(model.rowAt(bankCollapsedIdx + 1)->kind == QStringLiteral("tileGrid")
+            && model.rowAt(bankCollapsedIdx + 1)->isPeek
+            && model.rowAt(bankCollapsedIdx + 1)->tileCount == 3
+            && model.rowIndexForTab(b1) == bankCollapsedIdx + 1
+            && model.rowIndexForTab(b2) == bankCollapsedIdx + 1
+            && model.rowIndexForTab(subT1) == bankCollapsedIdx + 1
+            && model.rowIndexForTab(b3) == -1,
+        "RAV-43: collapsed grid ('active-and-loaded') includes active + loaded direct and subfolder tabs");
+
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"none\"\n"));
+    bankCollapsedIdx = model.rowIndexForGroup(gBank);
+    bool hasPeekGridUnderNone = (bankCollapsedIdx + 1 < model.rowCount()
+        && model.rowAt(bankCollapsedIdx + 1)->kind == QStringLiteral("tileGrid")
+        && model.rowAt(bankCollapsedIdx + 1)->groupId == gBank);
+    check(!hasPeekGridUnderNone && model.rowIndexForTab(b1) == -1,
+        "RAV-43: collapsed grid ('none') emits no tileGrid row");
+
+    // Re-expand under "active" mode: stays incremental with 0 modelReset.
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active\"\n"));
+    resets = 0;
+    dataChanges = 0;
+    mgr.setGroupExpanded(gBank, true);
+    check(resets == 0 && dataChanges > 0
+            && model.rowAt(model.rowIndexForGroup(gBank) + 1)->tileCount == 4
+            && !model.rowAt(model.rowIndexForGroup(gBank) + 1)->isPeek,
+        "RAV-43: expanding grid folder updates tiles:<gid> via dataChanged with zero modelReset");
+
+    // 5. Folder-scoped SidebarListModel (depth=0, no divider/newTab/group/tileGrid, peek filter, rowsMoved).
+    SidebarListModel scoped;
+    scoped.setConfig(&cfg);
+    scoped.setTabManager(&mgr);
+    scoped.setScopeGroupId(gBank);
+    check(scoped.rowCount() == 4, "RAV-43: scoped SidebarListModel lists exact 4 direct members");
+    bool scopedClean = true;
+    for (int i = 0; i < scoped.rowCount(); ++i) {
+        auto const* r = scoped.rowAt(i);
+        if (!r || (r->kind != QStringLiteral("tab") && r->kind != QStringLiteral("split")) || r->depth != 0)
+            scopedClean = false;
+    }
+    check(scopedClean, "RAV-43: scoped model emits only tab/split rows at depth=0 (no divider/newTab/group/tileGrid)");
+
+    scoped.setScopePeekOnly(true);
+    check(scoped.rowCount() == 1 && scoped.rowAt(0)->tabId == b1 && scoped.rowAt(0)->isPeek,
+        "RAV-43: scoped model with scopePeekOnly=true applies collapsed_group_shows='active'");
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\ncollapsed_group_shows = \"active-and-loaded\"\n"));
+    check(scoped.rowCount() == 3,
+        "RAV-43: scoped model with scopePeekOnly=true includes loaded subfolder members under 'active-and-loaded'");
+    scoped.setScopePeekOnly(false);
+    check(scoped.rowCount() == 4, "RAV-43: clearing scopePeekOnly returns direct members");
+
+    int scopedMoves = 0;
+    int scopedResets = 0;
+    QObject::connect(&scoped, &QAbstractItemModel::rowsMoved, &scoped,
+        [&](QModelIndex const&, int, int, QModelIndex const&, int) { ++scopedMoves; });
+    QObject::connect(&scoped, &QAbstractItemModel::modelReset, &scoped, [&]() { ++scopedResets; });
+    mgr.reorderTabRelative(b1, b4, /*insertAfter=*/true);
+    check(scopedMoves == 1 && scopedResets == 0
+            && scoped.rowAt(0)->tabId == b2
+            && scoped.rowAt(3)->tabId == b1,
+        "RAV-43: reorderTabRelative inside scoped folder emits rowsMoved==1 and modelReset==0");
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -4283,6 +4498,7 @@ int main(int argc, char* argv[])
     test_rav33_internal_settings_tab_plumbing();
     test_rav42_background_agent_tabs_and_guards();
     test_rav43_folder_view_mode();
+    test_rav43_sidebar_tile_rows();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

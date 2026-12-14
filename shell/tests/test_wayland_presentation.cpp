@@ -885,6 +885,7 @@ void test_hover_overlay_and_qml_policy()
                  "EssentialsGrid",
                  "FadeText",
                  "FindBar",
+                 "FolderTileGrid",
                  "FrostedBackdrop",
                  "HexColorField",
                  "HistoryPopover",

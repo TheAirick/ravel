@@ -99,6 +99,10 @@ QVariant SidebarListModel::data(QModelIndex const& index, int role) const
         return row.agentPaused;
     case AgentTakenOverRole:
         return row.agentTakenOver;
+    case ViewModeRole:
+        return row.viewMode;
+    case TileCountRole:
+        return row.tileCount;
     default:
         return {};
     }
@@ -141,6 +145,8 @@ QHash<int, QByteArray> SidebarListModel::roleNames() const
         { AgentActiveRole, QByteArrayLiteral("agentActive") },
         { AgentPausedRole, QByteArrayLiteral("agentPaused") },
         { AgentTakenOverRole, QByteArrayLiteral("agentTakenOver") },
+        { ViewModeRole, QByteArrayLiteral("viewMode") },
+        { TileCountRole, QByteArrayLiteral("tileCount") },
     };
 }
 
@@ -208,6 +214,24 @@ void SidebarListModel::setConfig(RavelConfig* cfg)
     rebuildRows();
 }
 
+void SidebarListModel::setScopeGroupId(QString const& groupId)
+{
+    if (m_scopeGroupId == groupId)
+        return;
+    m_scopeGroupId = groupId;
+    emit scopeChanged();
+    rebuildRows();
+}
+
+void SidebarListModel::setScopePeekOnly(bool peekOnly)
+{
+    if (m_scopePeekOnly == peekOnly)
+        return;
+    m_scopePeekOnly = peekOnly;
+    emit scopeChanged();
+    rebuildRows();
+}
+
 void SidebarListModel::setArchiveClockOverrideForTesting(qint64 nowMs)
 {
     m_archiveClockOverrideMs = nowMs;
@@ -220,6 +244,11 @@ int SidebarListModel::rowIndexForTab(int tabId) const
         return -1;
     for (int i = 0; i < m_rows.size(); ++i) {
         SidebarRow const& row = m_rows.at(i);
+        if (row.kind == QStringLiteral("tileGrid")) {
+            if (row.tileTabIds.contains(tabId))
+                return i;
+            continue;
+        }
         if (row.kind == QStringLiteral("split")) {
             if (m_tabManager) {
                 if (auto const* sg = m_tabManager->splitGroupById(row.splitGroupId)) {
@@ -542,6 +571,92 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         rows.append(makeTabRow(tab, depth, isPeek));
     };
 
+    // RAV-43: Folder-scoped projection used by FolderTileGrid delegates.
+    // Emits ONLY that folder's member tab/stack/split rows at depth=0 (never divider/newTab/group/tileGrid).
+    if (!m_scopeGroupId.isEmpty()) {
+        auto const* grp = groupMap.value(m_scopeGroupId, nullptr);
+        if (!grp)
+            return rows;
+        if (!m_scopePeekOnly) {
+            for (auto const* tab : tabsByGroup.value(grp->id))
+                appendTabOrStack(*tab, 0, /*isPeek=*/false, emittedStacks);
+        } else {
+            for (auto const* tab : tabsByGroup.value(grp->id)) {
+                if (passesCollapsedVisibility(*tab))
+                    appendTabOrStack(*tab, 0, /*isPeek=*/true, emittedStacks);
+            }
+            if (grp->parentGroupId.isEmpty()) {
+                for (auto const* sub : childGroupsByParent.value(grp->id)) {
+                    for (auto const* tab : tabsByGroup.value(sub->id)) {
+                        if (passesCollapsedVisibility(*tab))
+                            appendTabOrStack(*tab, 0, /*isPeek=*/true, emittedStacks);
+                    }
+                }
+            }
+        }
+        return rows;
+    }
+
+    auto emitTileGridRow = [&](TabGroupEntry const& grp, int tileDepth, bool isPeek, QVector<TabEntry const*> const& candidates) {
+        int tileCount = 0;
+        QVector<int> tileTabIds;
+        bool anyActive = false;
+
+        for (auto const* tab : candidates) {
+            if (isPeek && !passesCollapsedVisibility(*tab))
+                continue;
+            if (!tab->splitGroupId.isEmpty()) {
+                if (auto const* sg = m_tabManager->splitGroupById(tab->splitGroupId); sg && sg->paneTabIds.size() >= 2) {
+                    if (emittedSplits.contains(sg->id))
+                        continue;
+                    emittedSplits.insert(sg->id);
+                    ++tileCount;
+                    for (int paneId : sg->paneTabIds) {
+                        tileTabIds.append(paneId);
+                        if (auto const* p = m_tabManager->tabById(paneId); p && p->isActive)
+                            anyActive = true;
+                    }
+                    continue;
+                }
+            }
+            if (tab->isPinned && !tab->stackId.isEmpty()) {
+                if (auto const* st = m_tabManager->stackById(tab->stackId); st && !st->isEssential) {
+                    if (emittedStacks.contains(st->id))
+                        continue;
+                    emittedStacks.insert(st->id);
+                    ++tileCount;
+                    for (int memberId : st->memberTabIds) {
+                        tileTabIds.append(memberId);
+                        if (auto const* m = m_tabManager->tabById(memberId); m && m->isActive)
+                            anyActive = true;
+                    }
+                    continue;
+                }
+            }
+            ++tileCount;
+            tileTabIds.append(tab->id);
+            if (tab->isActive)
+                anyActive = true;
+        }
+
+        if (tileCount <= 0)
+            return;
+
+        SidebarRow gridRow;
+        gridRow.kind = QStringLiteral("tileGrid");
+        gridRow.rowKey = QStringLiteral("tiles:%1").arg(grp.id);
+        gridRow.groupId = grp.id;
+        gridRow.depth = tileDepth;
+        gridRow.isPinned = grp.isPinned;
+        gridRow.isPeek = isPeek;
+        gridRow.isActive = anyActive;
+        gridRow.groupColor = grp.color;
+        gridRow.viewMode = grp.viewMode;
+        gridRow.tileCount = tileCount;
+        gridRow.tileTabIds = tileTabIds;
+        rows.append(gridRow);
+    };
+
     auto computeGroupStats = [&](TabGroupEntry const& grp, int& outCount, bool& outActive) {
         outCount = 0;
         outActive = false;
@@ -578,11 +693,18 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         gRow.groupColor = grp.color;
         gRow.childCount = childCount;
         gRow.activeInGroup = activeInGroup;
+        gRow.viewMode = grp.viewMode;
         rows.append(gRow);
 
+        bool const isGrid = (grp.viewMode == QLatin1String("grid"));
+
         if (grp.isExpanded) {
-            for (auto const* tab : tabsByGroup.value(grp.id))
-                appendTabOrStack(*tab, depth + 1, /*isPeek=*/false, emittedStacks);
+            if (isGrid) {
+                emitTileGridRow(grp, depth + 1, /*isPeek=*/false, tabsByGroup.value(grp.id));
+            } else {
+                for (auto const* tab : tabsByGroup.value(grp.id))
+                    appendTabOrStack(*tab, depth + 1, /*isPeek=*/false, emittedStacks);
+            }
 
             if (depth == 0) {
                 for (auto const* sub : childGroupsByParent.value(grp.id)) {
@@ -601,29 +723,48 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
                     subRow.groupColor = sub->color;
                     subRow.childCount = subCount;
                     subRow.activeInGroup = subActive;
+                    subRow.viewMode = sub->viewMode;
                     rows.append(subRow);
 
+                    bool const subIsGrid = (sub->viewMode == QLatin1String("grid"));
                     if (sub->isExpanded) {
-                        for (auto const* tab : tabsByGroup.value(sub->id))
-                            appendTabOrStack(*tab, depth + 2, /*isPeek=*/false, emittedStacks);
+                        if (subIsGrid) {
+                            emitTileGridRow(*sub, depth + 2, /*isPeek=*/false, tabsByGroup.value(sub->id));
+                        } else {
+                            for (auto const* tab : tabsByGroup.value(sub->id))
+                                appendTabOrStack(*tab, depth + 2, /*isPeek=*/false, emittedStacks);
+                        }
                     } else {
-                        for (auto const* tab : tabsByGroup.value(sub->id)) {
-                            if (passesCollapsedVisibility(*tab))
-                                appendTabOrStack(*tab, depth + 2, /*isPeek=*/true, emittedStacks);
+                        if (subIsGrid) {
+                            emitTileGridRow(*sub, depth + 2, /*isPeek=*/true, tabsByGroup.value(sub->id));
+                        } else {
+                            for (auto const* tab : tabsByGroup.value(sub->id)) {
+                                if (passesCollapsedVisibility(*tab))
+                                    appendTabOrStack(*tab, depth + 2, /*isPeek=*/true, emittedStacks);
+                            }
                         }
                     }
                 }
             }
         } else {
-            for (auto const* tab : tabsByGroup.value(grp.id)) {
-                if (passesCollapsedVisibility(*tab))
-                    appendTabOrStack(*tab, depth + 1, /*isPeek=*/true, emittedStacks);
-            }
-            if (depth == 0) {
-                for (auto const* sub : childGroupsByParent.value(grp.id)) {
-                    for (auto const* tab : tabsByGroup.value(sub->id)) {
-                        if (passesCollapsedVisibility(*tab))
-                            appendTabOrStack(*tab, depth + 1, /*isPeek=*/true, emittedStacks);
+            if (isGrid) {
+                QVector<TabEntry const*> peekCandidates = tabsByGroup.value(grp.id);
+                if (depth == 0) {
+                    for (auto const* sub : childGroupsByParent.value(grp.id))
+                        peekCandidates.append(tabsByGroup.value(sub->id));
+                }
+                emitTileGridRow(grp, depth + 1, /*isPeek=*/true, peekCandidates);
+            } else {
+                for (auto const* tab : tabsByGroup.value(grp.id)) {
+                    if (passesCollapsedVisibility(*tab))
+                        appendTabOrStack(*tab, depth + 1, /*isPeek=*/true, emittedStacks);
+                }
+                if (depth == 0) {
+                    for (auto const* sub : childGroupsByParent.value(grp.id)) {
+                        for (auto const* tab : tabsByGroup.value(sub->id)) {
+                            if (passesCollapsedVisibility(*tab))
+                                appendTabOrStack(*tab, depth + 1, /*isPeek=*/true, emittedStacks);
+                        }
                     }
                 }
             }
@@ -767,7 +908,28 @@ QList<int> SidebarListModel::changedRolesBetween(SidebarRow const& a, SidebarRow
         roles.append(AgentPausedRole);
     if (a.agentTakenOver != b.agentTakenOver)
         roles.append(AgentTakenOverRole);
+    if (a.viewMode != b.viewMode)
+        roles.append(ViewModeRole);
+    if (a.tileCount != b.tileCount || a.tileTabIds != b.tileTabIds)
+        roles.append(TileCountRole);
     return roles;
+}
+
+void SidebarListModel::updateTileLayoutMetrics()
+{
+    int lines = 0;
+    int grids = 0;
+    for (auto const& row : m_rows) {
+        if (row.kind == QLatin1String("tileGrid") && row.tileCount > 0) {
+            ++grids;
+            lines += (row.tileCount + 2) / 3;
+        }
+    }
+    if (lines != m_tileLineCount || grids != m_tileGridCount) {
+        m_tileLineCount = lines;
+        m_tileGridCount = grids;
+        emit tileLayoutChanged();
+    }
 }
 
 void SidebarListModel::rebuildRows()
@@ -799,6 +961,7 @@ void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows)
                     emit dataChanged(idx, idx, roles);
                 }
             }
+            updateTileLayoutMetrics();
             return;
         }
     }
@@ -822,11 +985,76 @@ void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows)
     }
 
     if (!orderPreserved) {
+        // RAV-43 §2.5: Detect single-item reorder (equal key sets) and emit beginMoveRows
+        // so Repeater/ListView delegates stay alive and glide smoothly without resetting.
+        if (oldCount == newCount && oldCount >= 2) {
+            bool equalKeySets = true;
+            for (int i = 0; i < oldCount; ++i) {
+                if (!nextIndexByKey.contains(m_rows.at(i).rowKey)) {
+                    equalKeySets = false;
+                    break;
+                }
+            }
+            if (equalKeySets) {
+                int l = 0;
+                while (l < oldCount && m_rows.at(l).rowKey == nextRows.at(l).rowKey)
+                    ++l;
+                int r = oldCount - 1;
+                while (r > l && m_rows.at(r).rowKey == nextRows.at(r).rowKey)
+                    --r;
+
+                int moveFrom = -1;
+                int moveTo = -1;
+                if (l < r) {
+                    bool movedRight = (m_rows.at(l).rowKey == nextRows.at(r).rowKey);
+                    for (int k = l; movedRight && k < r; ++k) {
+                        if (m_rows.at(k + 1).rowKey != nextRows.at(k).rowKey)
+                            movedRight = false;
+                    }
+                    if (movedRight) {
+                        moveFrom = l;
+                        moveTo = r;
+                    } else {
+                        bool movedLeft = (m_rows.at(r).rowKey == nextRows.at(l).rowKey);
+                        for (int k = l; movedLeft && k < r; ++k) {
+                            if (m_rows.at(k).rowKey != nextRows.at(k + 1).rowKey)
+                                movedLeft = false;
+                        }
+                        if (movedLeft) {
+                            moveFrom = r;
+                            moveTo = l;
+                        }
+                    }
+                }
+
+                if (moveFrom >= 0 && moveTo >= 0 && moveFrom != moveTo) {
+                    int const destRow = (moveTo > moveFrom) ? (moveTo + 1) : moveTo;
+                    beginMoveRows(QModelIndex(), moveFrom, moveFrom, QModelIndex(), destRow);
+                    m_rows.move(moveFrom, moveTo);
+                    endMoveRows();
+
+                    for (int i = 0; i < newCount; ++i) {
+                        if (m_rows.at(i) == nextRows.at(i))
+                            continue;
+                        QList<int> const roles = changedRolesBetween(m_rows.at(i), nextRows.at(i));
+                        m_rows[i] = nextRows.at(i);
+                        if (!roles.isEmpty()) {
+                            QModelIndex const idx = index(i, 0);
+                            emit dataChanged(idx, idx, roles);
+                        }
+                    }
+                    updateTileLayoutMetrics();
+                    return;
+                }
+            }
+        }
+
         beginResetModel();
         m_rows = nextRows;
         endResetModel();
         if (oldCount != newCount)
             emit countChanged();
+        updateTileLayoutMetrics();
         return;
     }
 
@@ -879,6 +1107,7 @@ void SidebarListModel::applyDiff(QVector<SidebarRow> const& nextRows)
 
     if (oldCount != newCount)
         emit countChanged();
+    updateTileLayoutMetrics();
 }
 
 }
