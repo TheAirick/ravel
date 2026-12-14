@@ -13580,9 +13580,14 @@ Window {
                     QStringLiteral("off=%1 zeroReload=%2 scrollY=%3 probe=%4 webFocus=%5")
                         .arg(exitedOff).arg(zeroReloadOk).arg(postScrollY).arg(postProbe).arg(webFocusedAfterExit));
 
-                // Step 11: Re-enter with Ctrl+Alt+R, then JS location.href='/reader-article-2' -> readerExited("navigation")
+                // Step 11: Re-enter with Ctrl+Alt+R, then JS location.href='/reader-article-2' -> readerExited("navigation") + refocus webview
                 sendKey(Qt::Key_R, Qt::ControlModifier | Qt::AltModifier);
                 bool const reEnteredViaKey = waitUntil([&]() { return tabMgr->activeReaderOn(); }, 2500);
+                waitMs(60);
+                auto* tab1OverlayForNav = findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab1));
+                if (tab1OverlayForNav)
+                    tab1OverlayForNav->forceActiveFocus();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                 lastExitCause.clear();
                 if (tab1View)
                     tab1View->runJavaScript(QStringLiteral("window.location.href = '/reader-article-2';"));
@@ -13591,9 +13596,11 @@ Window {
                         && lastExitCause == QStringLiteral("navigation")
                         && tab1View && tab1View->url() == article2Url && !tab1View->isLoading();
                 }, 8000);
+                bool const navRefocusedWeb = (quickWin->activeFocusItem() == tab1View);
                 reportStep(QStringLiteral("11.shortcut-and-navigation-exit"),
-                    reEnteredViaKey && navExited,
-                    QStringLiteral("reEntered=%1 navExited=%2 cause='%3'").arg(reEnteredViaKey).arg(navExited).arg(lastExitCause));
+                    reEnteredViaKey && navExited && navRefocusedWeb,
+                    QStringLiteral("reEntered=%1 navExited=%2 cause='%3' webFocus=%4")
+                        .arg(reEnteredViaKey).arg(navExited).arg(lastExitCause).arg(navRefocusedWeb));
 
                 // Step 12: Fragment keeps reader on; history.pushState exits
                 tabMgr->toggleReaderMode(tab1);
@@ -13702,15 +13709,121 @@ Window {
                         .arg(palOn.value(QStringLiteral("message")).toString()).arg(palEntered)
                         .arg(palOff.value(QStringLiteral("message")).toString()).arg(palExited));
 
-                // Step 17: Warnings & sandbox hygiene
+                // Step 17: Wheel-at-bounds isolation (wheel UP at top & DOWN at bottom must NOT scroll live page underneath)
+                tabMgr->activateTab(tab2);
+                waitMs(60);
+                auto* tab2View = tabMgr->webViewForTab(tab2);
+                evalJsSync(tab2View, QStringLiteral(
+                    "(() => { document.body.style.minHeight = '4000px'; window.scrollTo(0, 600); return String(Math.round(window.scrollY)); })()"));
+                waitMs(80);
+                int const wheelBaseScrollY = evalJsSync(tab2View, QStringLiteral("String(Math.round(window.scrollY))")).toInt();
+                tabMgr->enterReaderMode(tab2);
+                bool const wheelReaderOn = waitUntil([&]() {
+                    auto* ov = findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2));
+                    return tabMgr->activeReaderOn() && ov && ov->opacity() >= 0.99;
+                }, 3000);
+                auto* tab2Overlay = findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2));
+                auto* tab2List = findVisual(tab2Overlay, QStringLiteral("readerListView_%1").arg(tab2));
+                auto sendWheelCenter = [&](QQuickItem* target, int angleY) {
+                    if (!target)
+                        return;
+                    QPointF const pt = target->mapToScene(QPointF(target->width() * 0.5, target->height() * 0.5));
+                    QPointF const gpt = quickWin->mapToGlobal(pt);
+                    QWheelEvent we(pt, gpt, QPoint(0, 0), QPoint(0, angleY),
+                        Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+                    QCoreApplication::sendEvent(quickWin, &we);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                };
+                if (tab2List) {
+                    double const origY = tab2List->property("originY").toDouble();
+                    tab2List->setProperty("contentY", origY);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    for (int i = 0; i < 5; ++i)
+                        sendWheelCenter(tab2Overlay, 240);
+                    double const contentH = tab2List->property("contentHeight").toDouble();
+                    double const listH = tab2List->height();
+                    double const maxY = std::max(origY, origY + contentH - listH);
+                    tab2List->setProperty("contentY", maxY);
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    for (int i = 0; i < 5; ++i)
+                        sendWheelCenter(tab2Overlay, -240);
+                }
+                waitMs(120);
+                int const wheelDuringScrollY = evalJsSync(tab2View, QStringLiteral("String(Math.round(window.scrollY))")).toInt();
+                tabMgr->exitReaderMode(tab2);
+                bool const wheelExited = waitUntil([&]() {
+                    return !tabMgr->activeReaderOn()
+                        && findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2)) == nullptr;
+                }, 1500);
+                waitMs(60);
+                int const wheelAfterScrollY = evalJsSync(tab2View, QStringLiteral("String(Math.round(window.scrollY))")).toInt();
+                bool const step17WheelOk = wheelReaderOn && wheelExited
+                    && wheelBaseScrollY >= 580 && wheelBaseScrollY <= 620
+                    && wheelDuringScrollY == wheelBaseScrollY
+                    && wheelAfterScrollY == wheelBaseScrollY;
+                reportStep(QStringLiteral("17.wheel-at-bounds-isolation"), step17WheelOk,
+                    QStringLiteral("on=%1 base=%2 during=%3 after=%4 exited=%5")
+                        .arg(wheelReaderOn).arg(wheelBaseScrollY).arg(wheelDuringScrollY).arg(wheelAfterScrollY).arg(wheelExited));
+
+                // Step 18: Rapid exit + re-enter during 140ms fade-out (0ms and 60ms) never leaves invisible/stale overlay
+                config->setMotionMode(QStringLiteral("full"));
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                tabMgr->enterReaderMode(tab2);
+                bool const rapidStartOn = waitUntil([&]() {
+                    auto* ov = findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2));
+                    return tabMgr->activeReaderOn() && ov && ov->opacity() >= 0.99;
+                }, 3000);
+                // 18a: Immediate (0ms) exit -> re-enter
+                tabMgr->exitReaderMode(tab2);
+                tabMgr->enterReaderMode(tab2);
+                bool const rapid0On = waitUntil([&]() { return tabMgr->activeReaderOn(); }, 3000);
+                waitMs(260);
+                auto* ov0 = findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2));
+                auto* list0 = findVisual(ov0, QStringLiteral("readerListView_%1").arg(tab2));
+                bool const rapid0Ok = rapid0On && ov0 != nullptr
+                    && ov0->opacity() >= 0.99
+                    && !ov0->property("_exiting").toBool()
+                    && tabMgr->readerArticleModel(tab2) != nullptr
+                    && ov0->property("articleModel").value<QObject*>() == tabMgr->readerArticleModel(tab2)
+                    && list0 != nullptr && list0->property("count").toInt() > 0;
+                // 18b: Mid-fade (60ms) exit -> re-enter, verify healthy 700ms later
+                tabMgr->exitReaderMode(tab2);
+                waitMs(60);
+                auto* ovMid = findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2));
+                bool const midWasExiting = (ovMid != nullptr && ovMid->property("_exiting").toBool());
+                tabMgr->enterReaderMode(tab2);
+                bool const rapid60On = waitUntil([&]() { return tabMgr->activeReaderOn(); }, 3000);
+                waitMs(700);
+                auto* ov60 = findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2));
+                auto* list60 = findVisual(ov60, QStringLiteral("readerListView_%1").arg(tab2));
+                double const op60 = ov60 ? ov60->opacity() : -1.0;
+                int const cnt60 = list60 ? list60->property("count").toInt() : -1;
+                bool const rapid60Ok = rapid60On && ov60 != nullptr
+                    && op60 >= 0.99
+                    && !ov60->property("_exiting").toBool()
+                    && tabMgr->readerArticleModel(tab2) != nullptr
+                    && ov60->property("articleModel").value<QObject*>() == tabMgr->readerArticleModel(tab2)
+                    && list60 != nullptr && cnt60 > 0;
+                tabMgr->exitReaderMode(tab2);
+                waitUntil([&]() {
+                    return !tabMgr->activeReaderOn()
+                        && findVisual(quickWin->contentItem(), QStringLiteral("readerOverlay_%1").arg(tab2)) == nullptr;
+                }, 1500);
+                reportStep(QStringLiteral("18.rapid-reentry-fade-race"),
+                    rapidStartOn && rapid0Ok && midWasExiting && rapid60Ok,
+                    QStringLiteral("start=%1 r0=%2 midExit=%3 r60=%4 op60=%5 cnt60=%6")
+                        .arg(rapidStartOn).arg(rapid0Ok).arg(midWasExiting).arg(rapid60Ok)
+                        .arg(op60).arg(cnt60));
+
+                // Step 19: Warnings & sandbox hygiene
                 int const totalWarnings = static_cast<int>(qmlWarnings.size() + readerQtWarnings.size());
                 if (!readerQtWarnings.isEmpty()) {
                     for (QString const& w : readerQtWarnings)
                         std::cerr << "verify-reader tracked warning: " << w.toStdString() << '\n';
                 }
-                bool const step17Ok = (totalWarnings == 0)
+                bool const step19Ok = (totalWarnings == 0)
                     && config->configFilePath().startsWith(verifyConfigSandboxDir->path());
-                reportStep(QStringLiteral("17.warnings-and-hygiene"), step17Ok,
+                reportStep(QStringLiteral("19.warnings-and-hygiene"), step19Ok,
                     QStringLiteral("qmlWarnings=%1 qtWarnings=%2 cfg='%3'")
                         .arg(qmlWarnings.size()).arg(readerQtWarnings.size()).arg(config->configFilePath()));
 
@@ -13723,7 +13836,7 @@ Window {
                     std::cerr << "ravel-shell: verify-reader FAILED (" << readerFailures << " check(s) failed, warnings=" << totalWarnings << ")\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-reader OK (17/17 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-reader OK (19/19 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

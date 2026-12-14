@@ -4780,14 +4780,16 @@ void test_rav45_reader_mode_state_machine()
     check(tm.activeReaderState() == QStringLiteral("off") && tm.readerArticleModel(tabA) == nullptr,
         "RAV-45: late callback after cancel is silently dropped");
 
-    // 7. navGen change drops stale extraction result
+    // 7. navGen change drops stale extraction result and resets loading cleanly to off
+    lastUnavailableReason.clear();
     check(tm.toggleReaderMode(tabA) && pending.size() == 1, "RAV-45: loading started for navGen race");
     tm.bumpTabNavigationGenerationForTesting(tabA);
     auto staleNavReq = pending.takeFirst();
     staleNavReq.cb(validArticleJson);
-    check(tm.activeReaderState() == QStringLiteral("loading"),
-        "RAV-45: mismatched navGen drops result without turning reader on");
-    tm.toggleReaderMode(tabA); // cancel loading back to off
+    check(tm.activeReaderState() == QStringLiteral("off")
+            && tm.readerArticleModel(tabA) == nullptr
+            && lastUnavailableReason.isEmpty(),
+        "RAV-45: mismatched navGen drops result and resets loading cleanly back to off");
 
     // 8. not-article emits readerUnavailable and sets activeReaderUnavailableHere
     lastUnavailableReason.clear();

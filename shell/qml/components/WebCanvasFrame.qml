@@ -553,6 +553,14 @@ Item {
                 onReaderOnChanged: {
                     if (readerOn) {
                         readerOverlayActive = true
+                        if (readerLoader.item && readerLoader.item.cancelExitAndShow) {
+                            var freshModel = (canvasFrame.tabManager && paneBody.tabSlot)
+                                ? canvasFrame.tabManager.readerArticleModel(paneBody.tabSlot.tabId)
+                                : null
+                            readerLoader.item.cancelExitAndShow(freshModel)
+                            if (paneBody.tabSlot && paneBody.tabSlot.isActive)
+                                readerLoader.item.forceActiveFocus()
+                        }
                     } else if (readerLoader.item && readerLoader.item.startExitAnimation) {
                         readerLoader.item.startExitAnimation()
                     } else {

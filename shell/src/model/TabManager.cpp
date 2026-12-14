@@ -25,6 +25,8 @@
 #include <QJsonObject>
 #include <QJsonValue>
 #include <QMetaObject>
+#include <QQuickItem>
+#include <QQuickWindow>
 #include <QSet>
 #include <QTimer>
 #include <QUrl>
@@ -6147,12 +6149,31 @@ bool TabManager::enterReaderMode(int tabId)
             QString rawJson, quint64 cbNavGen, QString cbUrl) {
             if (!safeSelf)
                 return;
-            if (cbNavGen != navGenSnapshot || stripUrlFragment(cbUrl) != urlNoFragSnapshot)
+            if (cbNavGen != navGenSnapshot || stripUrlFragment(cbUrl) != urlNoFragSnapshot) {
+                safeSelf->resetStaleReaderLoading(tabId, requestSeq);
                 return;
+            }
             safeSelf->handleReaderExtractionResult(
                 tabId, requestSeq, navGenSnapshot, urlSnapshot, urlNoFragSnapshot, originSnapshot, viewSnapshot, rawJson);
         });
     return true;
+}
+
+void TabManager::resetStaleReaderLoading(int tabId, quint64 requestSeq)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    TabEntry& entry = m_tabs[row];
+    if (entry.readerState != QStringLiteral("loading") || entry.readerRequestSeq != requestSeq)
+        return;
+    entry.readerState = QStringLiteral("off");
+    entry.readerUrlNoFragment.clear();
+    entry.readerNavGen = 0;
+    entry.readerView = nullptr;
+    emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
 }
 
 void TabManager::handleReaderExtractionResult(
@@ -6171,20 +6192,23 @@ void TabManager::handleReaderExtractionResult(
     TabEntry& entry = m_tabs[row];
     if (entry.readerState != QStringLiteral("loading") || entry.readerRequestSeq != requestSeq)
         return;
-    if (entry.webView.data() != viewSnapshot)
+    if (entry.webView.data() != viewSnapshot) {
+        resetStaleReaderLoading(tabId, requestSeq);
         return;
+    }
     quint64 const currentNavGen = entry.webView
         ? entry.webView->navigationGeneration()
         : m_testNavGenOverrides.value(tabId, 0);
-    if (currentNavGen != navGenSnapshot)
+    if (currentNavGen != navGenSnapshot) {
+        resetStaleReaderLoading(tabId, requestSeq);
         return;
-    if (urlOrigin(entry.url) != originSnapshot || stripUrlFragment(entry.url) != urlNoFragmentSnapshot)
+    }
+    if (urlOrigin(entry.url) != originSnapshot || stripUrlFragment(entry.url) != urlNoFragmentSnapshot) {
+        resetStaleReaderLoading(tabId, requestSeq);
         return;
+    }
     if (!isReaderAvailableForTab(entry)) {
-        entry.readerState = QStringLiteral("off");
-        emitRowDataChanged(row, { ReaderStateRole, ReaderOnRole });
-        if (m_activeTabId == tabId)
-            emit activeTabStateChanged();
+        resetStaleReaderLoading(tabId, requestSeq);
         return;
     }
 
@@ -6243,6 +6267,17 @@ void TabManager::exitReaderMode(int tabId, QString const& cause)
         return;
 
     bool const wasOn = (entry.readerState == QStringLiteral("on"));
+    bool focusWasInReader = false;
+    if (wasOn && m_activeTabId == tabId && entry.webView && entry.webView->window()) {
+        QString const overlayName = QStringLiteral("readerOverlay_%1").arg(tabId);
+        for (QQuickItem* cur = entry.webView->window()->activeFocusItem(); cur != nullptr; cur = cur->parentItem()) {
+            if (cur->objectName() == overlayName) {
+                focusWasInReader = true;
+                break;
+            }
+        }
+    }
+
     ++entry.readerRequestSeq;
     entry.readerState = QStringLiteral("off");
     if (entry.readerModel) {
@@ -6259,7 +6294,7 @@ void TabManager::exitReaderMode(int tabId, QString const& cause)
         emit activeTabStateChanged();
     emit readerExited(tabId, cause);
 
-    if (wasOn && m_activeTabId == tabId && cause == QStringLiteral("user"))
+    if (wasOn && m_activeTabId == tabId && entry.isLoaded && (cause == QStringLiteral("user") || focusWasInReader))
         focusActiveWebView();
 }
 

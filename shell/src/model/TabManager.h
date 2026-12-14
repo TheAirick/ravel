@@ -682,6 +682,7 @@ private:
     static QString urlOrigin(QString const& rawUrl);
     bool isReaderAvailableForTab(TabEntry const& tab, QString* unavailableCodeOut = nullptr) const;
     void clearReaderModelSilent(TabEntry& entry);
+    void resetStaleReaderLoading(int tabId, quint64 requestSeq);
     void handleReaderExtractionResult(
         int tabId,
         quint64 requestSeq,

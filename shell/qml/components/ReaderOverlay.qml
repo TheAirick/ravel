@@ -68,12 +68,31 @@ FocusScope {
     function startExitAnimation(): void {
         if (overlay._exiting)
             return
+        enterAnim.stop()
         overlay._exiting = true
         if (Motion.reducedMotion || Motion.scale <= 0) {
             overlay.exitFinished()
             return
         }
         exitAnim.start()
+    }
+
+    function cancelExitAndShow(freshModel): void {
+        overlay._exiting = false
+        exitAnim.stop()
+        enterAnim.stop()
+        scrollAnim.stop()
+        overlay.hoveredLinkUrl = ""
+        overlay._modCtrlOrShift = false
+        overlay._toolbarVisible = true
+        overlay._lastContentY = 0
+        overlay._scrollAccum = 0
+        if (freshModel !== undefined)
+            overlay.articleModel = freshModel
+        if (articleList)
+            articleList.contentY = articleList.originY
+        contentWrap.y = 0
+        overlay.opacity = 1.0
     }
 
     function resolveLinkAt(linksList, rawIndexStr): string {
@@ -155,6 +174,20 @@ FocusScope {
         }
     }
 
+    onActiveFocusChanged: {
+        if (!activeFocus)
+            overlay._modCtrlOrShift = false
+    }
+
+    Connections {
+        target: overlay.Window ? overlay.Window.window : null
+        ignoreUnknownSignals: true
+        function onActiveChanged() {
+            if (!target || !target.active)
+                overlay._modCtrlOrShift = false
+        }
+    }
+
     Connections {
         target: RavelConfig
         function onConfigChanged() {
@@ -192,7 +225,10 @@ FocusScope {
         duration: Motion.quick
         easing.type: Easing.BezierSpline
         easing.bezierCurve: Motion.easeInCurve
-        onStopped: overlay.exitFinished()
+        onStopped: {
+            if (overlay._exiting)
+                overlay.exitFinished()
+        }
     }
 
     NumberAnimation {
@@ -275,6 +311,9 @@ FocusScope {
             anchors.fill: parent
             hoverEnabled: true
             acceptedButtons: Qt.AllButtons
+            onWheel: function(wheel) {
+                wheel.accepted = true
+            }
             onPressed: function(mouse) {
                 overlay.activatePaneIfNeeded()
                 overlay.forceActiveFocus()
