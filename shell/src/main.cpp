@@ -451,6 +451,8 @@ private:
                     "<input id=\"cc-cvv\" type=\"text\" autocomplete=\"cc-csc\" value=\"739\">"
                     "<input id=\"f5\" type=\"password\" value=\"ToggledPwSecret77\">"
                     "<input id=\"show-pass\" name=\"user_passcode\" type=\"text\" value=\"ShownPasscode88\">"
+                    "<select id=\"cc-exp-m\" autocomplete=\"cc-exp-month\"><option value=\"EXP-SECRET-11\" selected>11</option></select>"
+                    "<label>Account Password <input type=\"text\" value=\"LabelOnlySecret55\"></label>"
                     "<button id=\"toggle-show-pw\" type=\"button\">Show Password</button>"
                     "<script>"
                     "document.getElementById('toggle-show-pw').addEventListener('click', function() {"
@@ -7625,12 +7627,15 @@ Window {
                     && !sensRaw.contains("4111222233334444")
                     && !sensRaw.contains("739")
                     && !sensRaw.contains("ToggledPwSecret77")
-                    && !sensRaw.contains("ShownPasscode88");
+                    && !sensRaw.contains("ShownPasscode88")
+                    && !sensRaw.contains("EXP-SECRET-11")
+                    && !sensRaw.contains("LabelOnlySecret55");
                 int redactedInputCount = 0;
                 bool anySensitiveHasLength = false;
                 for (QJsonValue const& v : sensSnap2.value(QStringLiteral("elements")).toArray()) {
                     QJsonObject const el = v.toObject();
-                    if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("input")) {
+                    QString const tag = el.value(QStringLiteral("tag")).toString();
+                    if (tag == QStringLiteral("input") || tag == QStringLiteral("select")) {
                         if (el.value(QStringLiteral("redacted")).toBool(false)
                             && el.value(QStringLiteral("value")).toString() == QStringLiteral("[redacted]")) {
                             ++redactedInputCount;
@@ -7649,7 +7654,7 @@ Window {
                     && toggleClick.value(QStringLiteral("ok")).toBool(false)
                     && sensSnap2.value(QStringLiteral("ok")).toBool(false)
                     && m3NoSecretLeak
-                    && redactedInputCount == 6
+                    && redactedInputCount == 8
                     && !anySensitiveHasLength
                     && sensFillDenied.value(QStringLiteral("reason")).toString() == QStringLiteral("sensitive_field_blocked");
 
@@ -7715,20 +7720,69 @@ Window {
                     { QStringLiteral("type"), QStringLiteral("fill") },
                     { QStringLiteral("tab_id"), fullTabId },
                     { QStringLiteral("selector"), QStringLiteral("#username") },
-                    { QStringLiteral("value"), QStringLiteral("ReAllowed") },
+                    { QStringLiteral("value"), QStringLiteral("a%2Fb") },
                 });
+                QJsonObject const pctClick1 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#submit-btn") },
+                });
+                QJsonObject const pctWait1 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("wait") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("text"), QStringLiteral("saved:a%2Fb") },
+                    { QStringLiteral("timeout_ms"), 2000 },
+                });
+                QJsonObject const pctFill2 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("fill") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#username") },
+                    { QStringLiteral("value"), QStringLiteral("x%1y") },
+                });
+                QJsonObject const pctClick2 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("click") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("selector"), QStringLiteral("#submit-btn") },
+                });
+                QJsonObject const pctWait2 = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("wait") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                    { QStringLiteral("text"), QStringLiteral("saved:x%1y") },
+                    { QStringLiteral("timeout_ms"), 2000 },
+                });
+                QJsonObject const pctSnap = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("snapshot") },
+                    { QStringLiteral("tab_id"), fullTabId },
+                });
+                bool pctVerbatimSnap = false;
+                for (QJsonValue const& v : pctSnap.value(QStringLiteral("elements")).toArray()) {
+                    QJsonObject const el = v.toObject();
+                    if (el.value(QStringLiteral("tag")).toString() == QStringLiteral("input")
+                        && el.value(QStringLiteral("input_type")).toString() == QStringLiteral("text")
+                        && el.value(QStringLiteral("value")).toString() == QStringLiteral("x%1y")) {
+                        pctVerbatimSnap = true;
+                    }
+                }
+                bool const pctRoundTripOk = afterClearFill.value(QStringLiteral("ok")).toBool(false)
+                    && pctClick1.value(QStringLiteral("ok")).toBool(false)
+                    && pctWait1.value(QStringLiteral("ok")).toBool(false)
+                    && pctFill2.value(QStringLiteral("ok")).toBool(false)
+                    && pctClick2.value(QStringLiteral("ok")).toBool(false)
+                    && pctWait2.value(QStringLiteral("ok")).toBool(false)
+                    && pctVerbatimSnap;
                 bool const m1S3Ok = s3ImmediateCancel
                     && doneW3
                     && waitCancelled3.value(QStringLiteral("reason")).toString() == QStringLiteral("shell_not_running")
                     && agentBridgeService.pendingOpCount() == 0
-                    && afterClearFill.value(QStringLiteral("ok")).toBool(false);
+                    && pctRoundTripOk;
 
                 bool const check6RegOk = s1Ok && m4Ok && m2Ok && m3Ok && s2Ok && splitNitOk && m1S3Ok;
                 reportStep(
                     QStringLiteral("6.security-hardening-regressions"),
                     check6RegOk,
-                    QStringLiteral("M1_S3=%1 M2=%2 M3=%3(redacted=%4) M4=%5 S1=%6 S2=%7 splitNit=%8")
+                    QStringLiteral("M1_S3=%1 pctVerbatim=%2 M2=%3 M3=%4(redacted=%5) M4=%6 S1=%7 S2=%8 splitNit=%9")
                         .arg(m1S3Ok ? "true" : "false")
+                        .arg(pctRoundTripOk ? "true" : "false")
                         .arg(m2Ok ? "true" : "false")
                         .arg(m3Ok ? "true" : "false")
                         .arg(redactedInputCount)

@@ -3393,11 +3393,14 @@ void RavelWebViewItem::dispatchNextJsEvaluation()
     QString trimmed = next.script.trimmed();
     while (trimmed.endsWith(QLatin1Char(';')))
         trimmed.chop(1);
-    QString const wrapped = QStringLiteral(
-        "(() => { try { const __rv = (%1); return \"\\u001eRAVEL_EVAL:%2:\" + (typeof __rv === \"string\" ? __rv : \"\"); } "
-        "catch (_) { return \"\\u001eRAVEL_EVAL:%2:\"; } })()")
-                                .arg(trimmed)
-                                .arg(reqId);
+    QString const reqIdStr = QString::number(reqId);
+    QString const wrapped = QStringLiteral("(() => { try { const __rv = (")
+        + trimmed
+        + QStringLiteral("); return \"\\u001eRAVEL_EVAL:")
+        + reqIdStr
+        + QStringLiteral(":\" + (typeof __rv === \"string\" ? __rv : \"\"); } catch (_) { return \"\\u001eRAVEL_EVAL:")
+        + reqIdStr
+        + QStringLiteral(":\"; } })()");
     auto const utf8 = ak_byte_string_from_qstring(wrapped);
     auto akScript = AK::String::from_utf8(utf8.view());
     if (akScript.is_error()) {

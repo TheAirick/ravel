@@ -131,7 +131,7 @@ QString sharedCaptchaAndHostCheckJs()
     function isSensitiveInput(el) {
         if (!el || el.nodeType !== 1) return false;
         const tag = (el.tagName || '').toLowerCase();
-        if (tag !== 'input' && tag !== 'textarea') return false;
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') return false;
         if (!window.__ravelSensitiveInputs) {
             try {
                 Object.defineProperty(window, '__ravelSensitiveInputs', {
@@ -163,7 +163,8 @@ QString sharedCaptchaAndHostCheckJs()
             const tokens = ac.split(/\s+/);
             const sensitiveAc = [
                 'current-password', 'new-password', 'one-time-code',
-                'cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year', 'cc-name'
+                'cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year',
+                'cc-name', 'cc-given-name', 'cc-additional-name', 'cc-family-name', 'cc-type'
             ];
             for (const t of tokens) {
                 if (sensitiveAc.indexOf(t) !== -1) {
@@ -174,14 +175,47 @@ QString sharedCaptchaAndHostCheckJs()
             }
         }
 
+        const labelTexts = [];
+        const extractLabelText = (lbl) => {
+            if (!lbl) return;
+            let txt = '';
+            const walker = document.createTreeWalker(lbl, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+                const parentTag = node.parentElement ? (node.parentElement.tagName || '').toLowerCase() : '';
+                if (parentTag === 'option' || parentTag === 'select' || parentTag === 'script' || parentTag === 'style')
+                    continue;
+                txt += ' ' + (node.nodeValue || '');
+            }
+            if (txt.trim()) labelTexts.push(txt.trim());
+        };
+        try {
+            if (el.labels && el.labels.length) {
+                for (let i = 0; i < el.labels.length; ++i)
+                    extractLabelText(el.labels[i]);
+            }
+            if (typeof el.closest === 'function') {
+                const wrapLbl = el.closest('label');
+                if (wrapLbl) extractLabelText(wrapLbl);
+            }
+            const labelledBy = ('' + (el.getAttribute('aria-labelledby') || '')).trim();
+            if (labelledBy) {
+                for (const lid of labelledBy.split(/\s+/)) {
+                    const refEl = document.getElementById(lid);
+                    if (refEl) extractLabelText(refEl);
+                }
+            }
+        } catch (_) {}
+
         const hints = [
             el.getAttribute('name') || '',
             el.getAttribute('id') || '',
             el.getAttribute('aria-label') || '',
             el.getAttribute('placeholder') || '',
-            el.getAttribute('data-testid') || ''
+            el.getAttribute('data-testid') || '',
+            labelTexts.join(' ')
         ].join(' ').toLowerCase();
-        if (/(?:pass(?:word|code|phrase)?|\bpwd\b|one[-_\s]?time[-_\s]?code|\botp\b|totp|\b2fa\b|\bmfa\b|\bcvv\b|\bcvc\b|\bcsc\b|security[-_\s]?code|card[-_\s]?num(?:ber)?|cc[-_\s]?(?:num|exp|csc|cvc|cvv)|credit[-_\s]?card|expir(?:y|ation)|\bssn\b|social[-_\s]?security|\bpin\b|secret|api[-_\s]?key|access[-_\s]?token|auth[-_\s]?token)/i.test(hints)) {
+        if (/(?:pass(?:word|code|phrase)?|\bpwd\b|one[-_\s]?time(?:[-_\s]?code)?|\botp\b|totp|\b2fa\b|\bmfa\b|\bcvv\b|\bcvc\b|\bcsc\b|security[-_\s]?code|card[-_\s]?num(?:ber)?|cc[-_\s]?(?:num|exp|csc|cvc|cvv)|credit[-_\s]?card|expir(?:y|ation)|\bssn\b|social[-_\s]?security|\bpin\b|secret|api[-_\s]?key|access[-_\s]?token|auth[-_\s]?token)/i.test(hints)) {
             if (seenSensitive && typeof seenSensitive.add === 'function')
                 seenSensitive.add(el);
             return true;
