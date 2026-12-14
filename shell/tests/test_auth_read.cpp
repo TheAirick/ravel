@@ -800,6 +800,125 @@ void testSlowNonReadingClientWriteDeadlineClosesCleanly()
     server.stop();
 }
 
+void testRav11bLiveTabPolicyAndAgentBridgeDispatch()
+{
+    RavelConfig cfg(false);
+    expect(cfg.loadFromTomlStrings(QStringLiteral(
+        "[automation]\n"
+        "enabled = true\n"
+        "[automation.spaces.ro]\n"
+        "trust = \"read-only\"\n"
+        "allowed_domains = [\"example.com\"]\n"
+        "[automation.spaces.full]\n"
+        "trust = \"full-control\"\n"
+        "allowed_domains = [\"example.com\"]\n"
+        "[automation.spaces.offspace]\n"
+        "trust = \"off\"\n"
+        "allowed_domains = [\"example.com\"]\n")),
+        QStringLiteral("load rav11b policy config"));
+
+    // Allow-listed keys only
+    for (QString const& okKey : QStringList {
+             QStringLiteral("Enter"), QStringLiteral("Tab"), QStringLiteral("Escape"),
+             QStringLiteral("Backspace"), QStringLiteral("ArrowUp"), QStringLiteral("ArrowDown"),
+             QStringLiteral("ArrowLeft"), QStringLiteral("ArrowRight"), QStringLiteral("Space") }) {
+        expect(AuthReadPolicy::isAllowedAutomationKey(okKey),
+            QStringLiteral("allow-listed key '%1' accepted").arg(okKey));
+    }
+    for (QString const& badKey : QStringList { QStringLiteral("Alt+F4"), QStringLiteral("Ctrl+W"), QStringLiteral("F12"), QStringLiteral("") }) {
+        expect(!AuthReadPolicy::isAllowedAutomationKey(badKey),
+            QStringLiteral("disallowed key '%1' rejected").arg(badKey));
+    }
+
+    // New mutating commands recognized
+    for (QString const& mut : QStringList { QStringLiteral("key"), QStringLiteral("wait"), QStringLiteral("split"), QStringLiteral("switch_space"), QStringLiteral("sleep_tab") }) {
+        expect(AuthReadPolicy::isMutatingCommand(mut),
+            QStringLiteral("mutating command '%1' recognized").arg(mut));
+    }
+
+    // Live tab policy matrix
+    PolicyDecision offDec = AuthReadPolicy::evaluateLiveTabPolicy(&cfg, true, QStringLiteral("offspace"), QStringLiteral("Off"), QStringLiteral("https://example.com/"), false);
+    expect(!offDec.allowed && offDec.reason == QStringLiteral("space_trust_off"), QStringLiteral("off space denied with space_trust_off"));
+
+    PolicyDecision roRead = AuthReadPolicy::evaluateLiveTabPolicy(&cfg, true, QStringLiteral("ro"), QStringLiteral("RO"), QStringLiteral("https://example.com/"), false);
+    expect(roRead.allowed, QStringLiteral("read-only allows read/inspect on allowlisted host"));
+
+    PolicyDecision roMut = AuthReadPolicy::evaluateLiveTabPolicy(&cfg, true, QStringLiteral("ro"), QStringLiteral("RO"), QStringLiteral("https://example.com/"), true);
+    expect(!roMut.allowed && roMut.reason == QStringLiteral("read_only_violation"), QStringLiteral("read-only rejects mutation with read_only_violation"));
+
+    PolicyDecision fullPaused = AuthReadPolicy::evaluateLiveTabPolicy(&cfg, true, QStringLiteral("full"), QStringLiteral("Full"), QStringLiteral("https://example.com/"), true, true);
+    expect(!fullPaused.allowed && fullPaused.reason == QStringLiteral("paused_by_user"), QStringLiteral("paused full-control tab denied with paused_by_user"));
+
+    PolicyDecision settingsBlocked = AuthReadPolicy::evaluateLiveTabPolicy(&cfg, true, QStringLiteral("full"), QStringLiteral("Full"), QStringLiteral("ravel://settings"), false);
+    expect(!settingsBlocked.allowed && settingsBlocked.reason == QStringLiteral("domain_not_allowed"), QStringLiteral("ravel://settings blocked with domain_not_allowed"));
+
+    PolicyDecision fileBlocked = AuthReadPolicy::evaluateLiveTabPolicy(&cfg, true, QStringLiteral("full"), QStringLiteral("Full"), QStringLiteral("file:///etc/passwd"), false);
+    expect(!fileBlocked.allowed && fileBlocked.reason == QStringLiteral("domain_not_allowed"), QStringLiteral("file:// blocked with domain_not_allowed"));
+
+    PolicyDecision fullOk = AuthReadPolicy::evaluateLiveTabPolicy(&cfg, true, QStringLiteral("full"), QStringLiteral("Full"), QStringLiteral("https://app.example.com/home"), true, false);
+    expect(fullOk.allowed, QStringLiteral("full-control allowlisted https host allowed"));
+
+    // AutomationServer routes interactive commands to AgentBridgeBackend and ALWAYS denies `eval` even on full-control!
+    class StubAgentBackend final : public Ravel::AgentBridgeBackend {
+    public:
+        QString lastCmd;
+        void handleCommand(QString const& cmdType, QJsonObject const&, CompletionCallback callback) override
+        {
+            lastCmd = cmdType;
+            QJsonObject ok;
+            ok.insert(QStringLiteral("ok"), true);
+            ok.insert(QStringLiteral("status"), QStringLiteral("ok"));
+            ok.insert(QStringLiteral("echo"), cmdType);
+            callback(ok);
+        }
+        void cancelAll() override { }
+    };
+
+    QTemporaryDir tmp(QStringLiteral("/tmp/rav-ab-XXXXXX"));
+    expect(tmp.isValid(), QStringLiteral("temp dir valid for agent bridge dispatch test"));
+    QString const sockPath = tmp.filePath(QStringLiteral("rt/ravel/automation.sock"));
+
+    StubAgentBackend stub;
+    AutomationServer server;
+    server.setConfig(&cfg);
+    server.setAgentBridgeService(&stub);
+    expect(server.startListening(sockPath), QStringLiteral("server listening for agent bridge test"));
+
+    auto sendReq = [&](QByteArray const& jsonLine) -> QJsonObject {
+        std::atomic<bool> done { false };
+        QByteArray respBytes;
+        QString err;
+        std::thread t([&]() {
+            AutomationServer::sendRawRequest(sockPath, jsonLine, respBytes, &err, 3000);
+            done.store(true, std::memory_order_release);
+        });
+        QElapsedTimer et;
+        et.start();
+        while (!done.load(std::memory_order_acquire) && et.elapsed() < 3500) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            ::usleep(5000);
+        }
+        t.join();
+        return QJsonDocument::fromJson(respBytes).object()
+            .value(QStringLiteral("result")).toObject()
+            .value(QStringLiteral("payload")).toObject();
+    };
+
+    QJsonObject const clickPayload = sendReq(R"({"version":1,"id":1,"command":{"type":"click","space":"full","ref":"@e1"}})");
+    expect(clickPayload.value(QStringLiteral("ok")).toBool(false)
+            && clickPayload.value(QStringLiteral("type")).toString() == QStringLiteral("agent")
+            && stub.lastCmd == QStringLiteral("click"),
+        QStringLiteral("AutomationServer routes click to AgentBridgeBackend with type=agent"));
+
+    QJsonObject const evalPayload = sendReq(R"JSON({"version":1,"id":2,"command":{"type":"eval","space":"full","script":"alert(1)"}})JSON");
+    expect(!evalPayload.value(QStringLiteral("ok")).toBool(true)
+            && evalPayload.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+            && evalPayload.value(QStringLiteral("reason")).toString() == QStringLiteral("unsupported_action"),
+        QStringLiteral("AutomationServer strictly blocks arbitrary eval even on full-control Space"));
+
+    server.stop();
+}
+
 }
 
 int main(int argc, char** argv)
@@ -814,6 +933,7 @@ int main(int argc, char** argv)
     testZeroSocketWhenDisabledAndDynamicBinding();
     testInFlightCancelReturnsShellNotRunningAndSpaceMigration();
     testSlowNonReadingClientWriteDeadlineClosesCleanly();
+    testRav11bLiveTabPolicyAndAgentBridgeDispatch();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";
