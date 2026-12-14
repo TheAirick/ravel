@@ -420,14 +420,15 @@ Item {
     }
 
     readonly property var splitPanes: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPanes : []
+    readonly property var splitPaneIds: canvasFrame.tabManager ? canvasFrame.tabManager.activeSplitPaneIds : []
     readonly property bool isHtmlFullscreen: canvasFrame.tabManager ? Boolean(canvasFrame.tabManager.activeHtmlFullscreen) : false
-    readonly property int visiblePaneCount: (!isHtmlFullscreen && splitPanes && splitPanes.length >= 2) ? splitPanes.length : 1
+    readonly property int visiblePaneCount: (!isHtmlFullscreen && splitPaneIds && splitPaneIds.length >= 2) ? splitPaneIds.length : 1
     readonly property bool isSplitView: visiblePaneCount >= 2
     readonly property int paneGap: Theme.canvasInset
 
     function paneLayoutForIndex(paneIdx, totalW) {
         var count = canvasFrame.visiblePaneCount
-        if (count <= 1 || !canvasFrame.splitPanes || paneIdx < 0 || paneIdx >= count)
+        if (count <= 1 || !canvasFrame.splitPanes || canvasFrame.splitPanes.length < count || paneIdx < 0 || paneIdx >= count)
             return { x: 0, width: Math.max(2, totalW) }
 
         var gap = canvasFrame.paneGap
@@ -447,9 +448,9 @@ Item {
     function paneIndexForTab(tid) {
         if (canvasFrame.isHtmlFullscreen || !canvasFrame.isSplitView)
             return (canvasFrame.tabManager && canvasFrame.tabManager.activeTabId === tid) ? 0 : -1
-        var panes = canvasFrame.splitPanes
-        for (var i = 0; i < panes.length; ++i) {
-            if (Number(panes[i].tabId) === tid)
+        var ids = canvasFrame.splitPaneIds
+        for (var i = 0; i < ids.length; ++i) {
+            if (Number(ids[i]) === tid)
                 return i
         }
         return -1
@@ -540,8 +541,8 @@ Item {
                 required property bool agentLive
                 required property bool workspaceSandboxed
                 required property string workspaceProfileKey
+                required property int paneIndex
 
-                readonly property int paneIndex: canvasFrame.paneIndexForTab(tabSlot.tabId)
                 readonly property bool paneVisible: paneIndex >= 0
                 readonly property bool showAgentChrome: RavelConfig.automationEnabled
                     && tabSlot.paneVisible

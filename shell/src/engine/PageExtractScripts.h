@@ -101,15 +101,54 @@ namespace Ravel {
         const ov = ('' + (st.overflow || '')).toLowerCase();
         const ovX = ('' + (st.overflowX || '')).toLowerCase();
         const ovY = ('' + (st.overflowY || '')).toLowerCase();
-        const clipsOverflow = ov === 'hidden' || ov === 'clip'
-            || ((ovX === 'hidden' || ovX === 'clip') && (ovY === 'hidden' || ovY === 'clip'));
-        if (clipsOverflow && typeof el.getBoundingClientRect === 'function') {
+        const clipsX = ov === 'hidden' || ov === 'clip' || ovX === 'hidden' || ovX === 'clip';
+        const clipsY = ov === 'hidden' || ov === 'clip' || ovY === 'hidden' || ovY === 'clip';
+        if ((clipsX || clipsY) && typeof el.getBoundingClientRect === 'function') {
             const cr = el.getBoundingClientRect();
-            if (cr && cr.width <= 1 && cr.height <= 1) {
+            if (cr && ((clipsX && cr.width <= 1) || (clipsY && cr.height <= 1))) {
                 return true;
             }
         }
         return false;
+    }
+
+    function ravelHasZeroTransform(el, st) {
+        if (!el || !st || el === document.body || el === document.documentElement) return false;
+        const tr = ('' + (st.transform || '')).trim().toLowerCase();
+        if (!tr || tr === 'none') return false;
+        if (typeof el.getBoundingClientRect === 'function') {
+            const cr = el.getBoundingClientRect();
+            if (cr && (cr.width <= 0.5 || cr.height <= 0.5)) return true;
+        }
+        const m2 = /^matrix\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),/.exec(tr);
+        if (m2) {
+            const a = parseFloat(m2[1]);
+            const b = parseFloat(m2[2]);
+            const c = parseFloat(m2[3]);
+            const d = parseFloat(m2[4]);
+            if (!Number.isNaN(a) && !Number.isNaN(b) && !Number.isNaN(c) && !Number.isNaN(d)) {
+                if (Math.abs(a * d - b * c) <= 1e-6) return true;
+            }
+        }
+        return false;
+    }
+
+    function ravelFilterOpacity(st) {
+        if (!st) return 1.0;
+        const filt = ('' + (st.filter || (st.getPropertyValue ? st.getPropertyValue('filter') : '') || '')).toLowerCase();
+        if (!filt || filt === 'none') return 1.0;
+        const matches = filt.match(/opacity\(\s*([^)]+)\s*\)/g);
+        if (!matches) return 1.0;
+        let prod = 1.0;
+        for (const m of matches) {
+            const inner = m.slice(8, -1).trim();
+            let v = parseFloat(inner);
+            if (!Number.isNaN(v)) {
+                if (inner.endsWith('%')) v /= 100;
+                prod *= v;
+            }
+        }
+        return prod;
     }
 
     function ravelElementInkHidden(el) {
@@ -120,7 +159,12 @@ namespace Ravel {
             if (!st) return false;
             const fs = parseFloat(st.fontSize);
             if (!Number.isNaN(fs) && fs < 2) return true;
-            if (ravelColorAlpha(st.color) < 0.05) return true;
+            const bgClip = ('' + (st.backgroundClip || (st.getPropertyValue ? st.getPropertyValue('background-clip') : '') || '')).toLowerCase();
+            const wkBgClip = ('' + (st.webkitBackgroundClip || (st.getPropertyValue ? st.getPropertyValue('-webkit-background-clip') : '') || '')).toLowerCase();
+            const bgImg = ('' + (st.backgroundImage || (st.getPropertyValue ? st.getPropertyValue('background-image') : '') || '')).toLowerCase().trim();
+            const isGradientText = (bgClip.indexOf('text') !== -1 || wkBgClip.indexOf('text') !== -1)
+                && bgImg.length > 0 && bgImg !== 'none';
+            if (!isGradientText && ravelColorAlpha(st.color) < 0.05) return true;
         } catch (_) {}
         return false;
     }
@@ -173,7 +217,11 @@ namespace Ravel {
                                 return __ravelMarkHidden(cur);
                             }
                         }
-                        if (ravelIsClippedOrTiny(cur, st)) {
+                        opacityProduct *= ravelFilterOpacity(st);
+                        if (opacityProduct <= 0.05) {
+                            return __ravelMarkHidden(cur);
+                        }
+                        if (ravelIsClippedOrTiny(cur, st) || ravelHasZeroTransform(cur, st)) {
                             return __ravelMarkHidden(cur);
                         }
                         const ti = parseFloat(st.textIndent);

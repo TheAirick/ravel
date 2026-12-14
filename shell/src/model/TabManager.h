@@ -171,13 +171,14 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(int activeHoveredTabId READ activeHoveredTabId NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activePresentationMode READ activePresentationMode NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeFaviconSource READ activeFaviconSource NOTIFY activeTabStateChanged)
-    Q_PROPERTY(bool activeHtmlFullscreen READ activeHtmlFullscreen NOTIFY activeTabStateChanged)
+    Q_PROPERTY(bool activeHtmlFullscreen READ activeHtmlFullscreen NOTIFY activeHtmlFullscreenChanged)
     Q_PROPERTY(double activeZoomLevel READ activeZoomLevel NOTIFY activeTabStateChanged)
     Q_PROPERTY(int activeFindMatchIndex READ activeFindMatchIndex NOTIFY activeTabStateChanged)
     Q_PROPERTY(int activeFindMatchCount READ activeFindMatchCount NOTIFY activeTabStateChanged)
     Q_PROPERTY(QString activeSplitGroupId READ activeSplitGroupId NOTIFY activeTabStateChanged)
     Q_PROPERTY(bool activeTabIsSplit READ activeTabIsSplit NOTIFY activeTabStateChanged)
     Q_PROPERTY(QVariantList activeSplitPanes READ activeSplitPanes NOTIFY activeSplitPanesChanged)
+    Q_PROPERTY(QVariantList activeSplitPaneIds READ activeSplitPaneIds NOTIFY activeSplitPaneIdsChanged)
     Q_PROPERTY(Ravel::RavelWebViewItem* activeWebView READ activeWebView NOTIFY activeTabChanged)
     Q_PROPERTY(bool pinnedCollapsed READ pinnedCollapsed WRITE setPinnedCollapsed NOTIFY pinnedCollapsedChanged)
     Q_PROPERTY(int pinnedCount READ pinnedCount NOTIFY structureChanged)
@@ -239,6 +240,7 @@ public:
         AgentOpenedRole,
         AgentLiveRole,
         WorkspaceSandboxedRole,
+        PaneIndexRole,
     };
     Q_ENUM(Roles)
 
@@ -270,6 +272,8 @@ public:
     QString activeSplitGroupId() const;
     bool activeTabIsSplit() const;
     QVariantList activeSplitPanes() const;
+    QVariantList activeSplitPaneIds() const;
+    int paneIndexForTab(int tabId) const;
     RavelWebViewItem* activeWebView() const;
 
     bool pinnedCollapsed() const { return m_pinnedCollapsed; }
@@ -538,7 +542,9 @@ signals:
     void countChanged();
     void activeTabChanged();
     void activeTabStateChanged();
+    void activeHtmlFullscreenChanged();
     void activeSplitPanesChanged();
+    void activeSplitPaneIdsChanged();
     void splitRatiosChanged();
     void pinnedCollapsedChanged();
     void structureChanged();
@@ -644,6 +650,12 @@ private:
         int index { -1 };
     };
 
+    void refreshActiveLayoutSignals();
+    QVariantList m_cachedActiveSplitPaneIds;
+    bool m_cachedActiveHtmlFullscreen { false };
+    QHash<int, int> m_cachedPaneIndices;
+    bool m_refreshingLayoutSignals { false };
+    bool m_layoutRefreshPending { false };
     QVector<TabEntry> m_tabs;
     QVector<TabGroupEntry> m_groups;
     QVector<TabStackEntry> m_stacks;

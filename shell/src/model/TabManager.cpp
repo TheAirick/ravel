@@ -132,6 +132,9 @@ TabManager::TabManager(QObject* parent)
     connect(this, &TabManager::activeTabChanged, this, &TabManager::activeSplitPanesChanged);
     connect(this, &TabManager::activeTabStateChanged, this, &TabManager::activeSplitPanesChanged);
     connect(this, &TabManager::splitRatiosChanged, this, &TabManager::activeSplitPanesChanged);
+    connect(this, &TabManager::structureChanged, this, &TabManager::refreshActiveLayoutSignals);
+    connect(this, &TabManager::activeTabChanged, this, &TabManager::refreshActiveLayoutSignals);
+    connect(this, &TabManager::activeTabStateChanged, this, &TabManager::refreshActiveLayoutSignals);
     connect(this, &TabManager::pinnedCollapsedChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::activeWorkspaceChanged, this, &TabManager::scheduleSessionSave);
     connect(this, &TabManager::workspacesChanged, this, &TabManager::scheduleSessionSave);
@@ -297,6 +300,8 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.agentLive;
     case WorkspaceSandboxedRole:
         return !tab.isEssential && isWorkspaceSandboxed(tab.workspaceId);
+    case PaneIndexRole:
+        return paneIndexForTab(tab.id);
     default:
         return {};
     }
@@ -337,6 +342,7 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { AgentOpenedRole, QByteArrayLiteral("agentOpened") },
         { AgentLiveRole, QByteArrayLiteral("agentLive") },
         { WorkspaceSandboxedRole, QByteArrayLiteral("workspaceSandboxed") },
+        { PaneIndexRole, QByteArrayLiteral("paneIndex") },
     };
 }
 
@@ -750,6 +756,80 @@ QVariantList TabManager::activeSplitPanes() const
 
     out.append(makePaneMap(*active, 1.0, 0.0, 0, 1, 0));
     return out;
+}
+
+QVariantList TabManager::activeSplitPaneIds() const
+{
+    QVariantList ids;
+    auto const* active = tabById(m_activeTabId);
+    if (!active)
+        return ids;
+    if (!active->splitGroupId.isEmpty()) {
+        if (auto const* sg = splitGroupById(active->splitGroupId); sg && sg->paneTabIds.size() >= 2) {
+            for (int tid : sg->paneTabIds) {
+                if (auto const* pane = tabById(tid); pane && pane->isLoaded)
+                    ids.append(tid);
+            }
+            if (!ids.isEmpty())
+                return ids;
+        }
+    }
+    ids.append(active->id);
+    return ids;
+}
+
+int TabManager::paneIndexForTab(int tabId) const
+{
+    if (tabId < 0)
+        return -1;
+    if (activeHtmlFullscreen())
+        return (m_activeTabId == tabId) ? 0 : -1;
+    QVariantList const ids = activeSplitPaneIds();
+    if (ids.size() < 2)
+        return (m_activeTabId == tabId) ? 0 : -1;
+    for (int i = 0; i < ids.size(); ++i) {
+        if (ids.at(i).toInt() == tabId)
+            return i;
+    }
+    return -1;
+}
+
+void TabManager::refreshActiveLayoutSignals()
+{
+    if (m_refreshingLayoutSignals) {
+        m_layoutRefreshPending = true;
+        return;
+    }
+    m_refreshingLayoutSignals = true;
+    do {
+        m_layoutRefreshPending = false;
+        QVariantList const nextIds = activeSplitPaneIds();
+        if (nextIds != m_cachedActiveSplitPaneIds) {
+            m_cachedActiveSplitPaneIds = nextIds;
+            emit activeSplitPaneIdsChanged();
+        }
+        bool const nextFs = activeHtmlFullscreen();
+        if (nextFs != m_cachedActiveHtmlFullscreen) {
+            m_cachedActiveHtmlFullscreen = nextFs;
+            emit activeHtmlFullscreenChanged();
+        }
+        QHash<int, int> nextPaneMap;
+        nextPaneMap.reserve(m_tabs.size());
+        QVector<int> changedRows;
+        for (int i = 0; i < m_tabs.size(); ++i) {
+            int const tid = m_tabs.at(i).id;
+            int const nextPane = paneIndexForTab(tid);
+            nextPaneMap.insert(tid, nextPane);
+            if (m_cachedPaneIndices.value(tid, -2) != nextPane)
+                changedRows.append(i);
+        }
+        m_cachedPaneIndices = std::move(nextPaneMap);
+        for (int row : changedRows) {
+            if (row >= 0 && row < m_tabs.size())
+                emitRowDataChanged(row, { PaneIndexRole });
+        }
+    } while (m_layoutRefreshPending);
+    m_refreshingLayoutSignals = false;
 }
 
 RavelWebViewItem* TabManager::activeWebView() const

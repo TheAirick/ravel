@@ -752,6 +752,7 @@ struct AgentBridgeService::PendingOp {
     QString text;
     int maxWaitMs { 0 };
     bool pollInFlight { false };
+    bool restoreAgentLiveOnFinish { false };
     bool finished { false };
     QElapsedTimer elapsed;
     QTimer* timer { nullptr };
@@ -1088,7 +1089,22 @@ void AgentBridgeService::finishOpById(quint64 opId, QJsonObject const& result)
         owned->timer = nullptr;
     }
     int const tabId = owned->tabId;
+    bool const shouldRestoreLive = owned->restoreAgentLiveOnFinish;
     syncTabBusyState(tabId);
+    if (shouldRestoreLive && tabId >= 0 && !m_agentLiveOrder.contains(tabId)) {
+        bool otherNeedsLive = false;
+        for (auto const& op : m_pendingOps) {
+            if (op && !op->finished && op->tabId == tabId && op->restoreAgentLiveOnFinish) {
+                otherNeedsLive = true;
+                break;
+            }
+        }
+        if (!otherNeedsLive && m_tabManager) {
+            m_tabManager->setTabAgentLive(tabId, false);
+            if (auto* v = m_tabManager->webViewForTab(tabId))
+                v->setAgentLive(false);
+        }
+    }
     CompletionCallback cb = std::move(owned->callback);
     if (cb)
         cb(result);
@@ -1533,6 +1549,11 @@ void AgentBridgeService::cancelAll()
             op->timer->deleteLater();
             op->timer = nullptr;
         }
+        if (op->restoreAgentLiveOnFinish && op->tabId >= 0 && !m_agentLiveOrder.contains(op->tabId) && m_tabManager) {
+            m_tabManager->setTabAgentLive(op->tabId, false);
+            if (auto* v = m_tabManager->webViewForTab(op->tabId))
+                v->setAgentLive(false);
+        }
         if (op->callback) {
             auto cb = std::move(op->callback);
             cb(AuthReadPolicy::buildDeniedOrErrorJson(
@@ -1882,15 +1903,18 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
         return;
     }
 
-    // RAV-42 §3.2: Check user's active tab refusal and Space trust (full-control required).
+    // RAV-42 §3.2 & S3: Refuse closing the user's active tab OR any visible split pane in the
+    // user's active Space, enforce Space trust, and honor user Pause / Take Over (S3).
     bool const isUserActiveTab = (tab->isActive || m_tabManager->activeTabId() == tab->id)
         && tab->workspaceId == m_tabManager->activeWorkspaceId();
+    bool const isUserVisibleSplitPane = (tab->workspaceId == m_tabManager->activeWorkspaceId())
+        && m_tabManager->isTabInActiveSplit(tab->id);
     QString const trust = cfg->spaceAutomationTrust(spaceId, spaceName);
-    if (isUserActiveTab) {
+    if (isUserActiveTab || isUserVisibleSplitPane) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("user_active_tab"),
-            QStringLiteral("Cannot close the user's currently active tab."),
+            QStringLiteral("Cannot close a tab currently visible in the user's active Space."),
             spaceName));
         return;
     }
@@ -1908,6 +1932,17 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
             QStringLiteral("read_only_violation"),
             QStringLiteral("Closing tabs requires Full Control trust on this Space."),
             spaceName));
+        return;
+    }
+    if (tab->agentPaused || tab->agentTakenOver) {
+        QJsonObject err = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("paused_by_user"),
+            QStringLiteral("Assistant control is paused or taken over by the user on this tab."),
+            spaceName);
+        if (tab->agentTakenOver)
+            err.insert(QStringLiteral("taken_over"), true);
+        callback(err);
         return;
     }
 
@@ -2154,7 +2189,9 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
 
         // RAV-42 §1.3.5–1.3.6: Hidden background tab with no displayed frame yet.
         // Force Visible visibility state (never active_view/focus), wait <= 1500 ms for a
-        // rendered backing store, and fall back to Ladybird's take_screenshot(Visible).
+        // rendered backing store, and fall back to Ladybird's async document screenshot.
+        // Restore agentLive to false on completion if this tab is not tracked in m_agentLiveOrder.
+        bool const restoreAfterShot = !safeThis->m_agentLiveOrder.contains(target.tabId);
         if (safeThis->m_tabManager)
             safeThis->m_tabManager->setTabAgentLive(target.tabId, true);
         view->setAgentLive(true);
@@ -2166,6 +2203,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         op->spaceId = target.spaceId;
         op->spaceName = target.spaceName;
         op->expectedHost = target.expectedHost;
+        op->restoreAgentLiveOnFinish = restoreAfterShot;
         op->callback = std::move(wrappedCb);
         QTimer* timer = new QTimer(safeThis);
         timer->setSingleShot(true);
@@ -2809,14 +2847,20 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                         recheck.status, recheck.reason, recheck.message, target.spaceName));
                     return;
                 }
+                QString const pubUrl = sanitizePublicTabUrl(recheck.normalizedUrl);
+                QString const safeTitle = AuthReadPolicy::truncateChars(
+                    AuthReadPolicy::stripControlChars(tab->title, false), 300);
                 QJsonObject res;
                 res.insert(QStringLiteral("ok"), true);
                 res.insert(QStringLiteral("status"), QStringLiteral("ok"));
                 res.insert(QStringLiteral("tab_id"), target.tabId);
                 res.insert(QStringLiteral("space"), target.spaceName);
-                res.insert(QStringLiteral("url"), recheck.normalizedUrl);
-                res.insert(QStringLiteral("title"), tab->title);
+                res.insert(QStringLiteral("url"), pubUrl);
+                res.insert(QStringLiteral("title"), safeTitle);
                 res.insert(QStringLiteral("waited_ms"), static_cast<qint64>(curOp->elapsed.elapsed()));
+                res.insert(
+                    QStringLiteral("untrusted"),
+                    AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
                 safeThis->finishOpById(opId, res);
             });
             timer->start(ms);
@@ -2898,14 +2942,20 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     return;
                 }
                 if (obj.value(QStringLiteral("ok")).toBool(false) && obj.value(QStringLiteral("matched")).toBool(false)) {
+                    QString const pubUrl = sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString());
+                    QString const safeTitle = AuthReadPolicy::truncateChars(
+                        AuthReadPolicy::stripControlChars(obj.value(QStringLiteral("title")).toString(), false), 300);
                     QJsonObject res;
                     res.insert(QStringLiteral("ok"), true);
                     res.insert(QStringLiteral("status"), QStringLiteral("ok"));
                     res.insert(QStringLiteral("tab_id"), target.tabId);
                     res.insert(QStringLiteral("space"), target.spaceName);
-                    res.insert(QStringLiteral("url"), sanitizePublicTabUrl(obj.value(QStringLiteral("href")).toString()));
-                    res.insert(QStringLiteral("title"), obj.value(QStringLiteral("title")).toString());
+                    res.insert(QStringLiteral("url"), pubUrl);
+                    res.insert(QStringLiteral("title"), safeTitle);
                     res.insert(QStringLiteral("waited_ms"), static_cast<qint64>(opNow->elapsed.elapsed()));
+                    res.insert(
+                        QStringLiteral("untrusted"),
+                        AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
                     safeThis->finishOpById(opId, res);
                     return;
                 }
@@ -2930,6 +2980,16 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         return;
     }
 
+    bool hasTabId = false;
+    int reqTabId = -1;
+    if (!parseOptionalTabId(cmdObj, hasTabId, reqTabId)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"), QStringLiteral("invalid_request"), QStringLiteral("Invalid tab_id parameter.")));
+        return;
+    }
+
+    // RAV-42 §1.4 G7: Implicit split MUST default to the Automation Space (never the user's active Space).
+    // When an explicit tab_id is given with no space, resolve the tab's Space and enforce full-control on it.
     QString const spaceQuery = cmdObj.value(QStringLiteral("space")).toString().trimmed();
     QString spaceId;
     QString spaceName;
@@ -2939,9 +2999,25 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
                 QStringLiteral("error"), QStringLiteral("space_not_found"), QStringLiteral("The requested Space was not found."), spaceQuery));
             return;
         }
+    } else if (hasTabId) {
+        auto const* tab = m_tabManager->tabById(reqTabId);
+        if (!tab) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("No open tab with id %1.").arg(reqTabId)));
+            return;
+        }
+        spaceId = tab->workspaceId;
+        auto const* ws = m_tabManager->workspaceById(spaceId);
+        spaceName = ws ? ws->name : spaceId;
     } else {
-        spaceId = m_tabManager->activeWorkspaceId();
-        spaceName = m_tabManager->activeWorkspaceName();
+        if (!resolveSpace(QStringLiteral("automation"), spaceId, spaceName)) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"),
+                QStringLiteral("space_not_found"),
+                QStringLiteral("Create the Automation Space in Settings -> Automation."),
+                QStringLiteral("Automation")));
+            return;
+        }
     }
 
     QString const rawUrl = cmdObj.value(QStringLiteral("url")).toString().trimmed();
@@ -2952,21 +3028,17 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         return;
     }
 
-    bool hasTabId = false;
-    int reqTabId = -1;
-    if (!parseOptionalTabId(cmdObj, hasTabId, reqTabId)) {
-        callback(AuthReadPolicy::buildDeniedOrErrorJson(
-            QStringLiteral("error"), QStringLiteral("invalid_request"), QStringLiteral("Invalid tab_id parameter."), spaceName));
-        return;
-    }
-
-    // Quick Nit: Validate source tab completely BEFORE calling switchWorkspace!
     int sourceTabId = -1;
     if (hasTabId) {
         auto const* tab = m_tabManager->tabById(reqTabId);
         if (!tab || tab->workspaceId != spaceId) {
             callback(AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("Target tab not found in requested Space."), spaceName));
+            return;
+        }
+        if (tab->isEssential) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"), QStringLiteral("essential_tab"), QStringLiteral("Essentials tabs cannot be split by automation."), spaceName));
             return;
         }
         if (tab->agentPaused || tab->agentTakenOver) {
@@ -2979,19 +3051,18 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         }
         sourceTabId = tab->id;
     } else {
-        if (auto const* active = m_tabManager->tabById(m_tabManager->activeTabId());
-            active && active->workspaceId == spaceId) {
-            sourceTabId = active->id;
-        } else if (auto const* ws = m_tabManager->workspaceById(spaceId);
-            ws && ws->lastActiveTabId >= 0) {
+        // Prefer an agent-opened tab or the Space's last active non-essential tab; never pick paused/taken-over tabs.
+        if (auto const* ws = m_tabManager->workspaceById(spaceId); ws && ws->lastActiveTabId >= 0) {
             if (auto const* last = m_tabManager->tabById(ws->lastActiveTabId);
-                last && last->workspaceId == spaceId) {
+                last && last->workspaceId == spaceId && !last->isEssential && last->internalPage.isEmpty()
+                && !last->agentPaused && !last->agentTakenOver) {
                 sourceTabId = last->id;
             }
         }
         if (sourceTabId < 0) {
             for (TabEntry const& t : m_tabManager->tabs()) {
-                if (t.workspaceId == spaceId && t.internalPage.isEmpty()) {
+                if (t.workspaceId == spaceId && !t.isEssential && t.internalPage.isEmpty()
+                    && !t.agentPaused && !t.agentTakenOver) {
                     sourceTabId = t.id;
                     break;
                 }
@@ -3005,18 +3076,15 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         return;
     }
 
-    // RAV-42 §1.4 G1: Never switch the user's active Space when splitting in a background Space.
-    bool const isCurrentSpace = (spaceId == m_tabManager->activeWorkspaceId());
-    int const newTabId = m_tabManager->createSplitWithNewTab(sourceTabId, dec.normalizedUrl, /*activate=*/isCurrentSpace);
+    // RAV-42 §1.4 G1 & §7: NEVER switch the user's active Space or activate/steal focus when splitting.
+    int const newTabId = m_tabManager->createSplitWithNewTab(sourceTabId, dec.normalizedUrl, /*activate=*/false);
     if (newTabId < 0) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"), QStringLiteral("split_failed"), QStringLiteral("Could not open Split View pane (pane limit may be reached)."), spaceName));
         return;
     }
-    if (!isCurrentSpace) {
-        m_tabManager->setTabAgentOpened(newTabId, true);
-        m_tabManager->setTabMuted(newTabId, true);
-    }
+    m_tabManager->setTabAgentOpened(newTabId, true);
+    m_tabManager->setTabMuted(newTabId, true);
 
     markTabAgentDriven(newTabId);
     auto const* created = m_tabManager->tabById(newTabId);
@@ -3027,7 +3095,7 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
     res.insert(QStringLiteral("space_id"), spaceId);
     res.insert(QStringLiteral("tab_id"), newTabId);
     res.insert(QStringLiteral("split_group_id"), created ? created->splitGroupId : QString());
-    res.insert(QStringLiteral("url"), dec.normalizedUrl);
+    res.insert(QStringLiteral("url"), sanitizePublicTabUrl(dec.normalizedUrl));
     callback(res);
 }
 

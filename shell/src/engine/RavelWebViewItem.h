@@ -519,6 +519,7 @@ private:
     bool m_agentFrameDirty { false };
     bool m_privateSession { false };
     std::deque<std::function<void(QImage)>> m_pendingScreenshots;
+    quint64 m_activeScreenshotRequestId { 0 };
     qint64 m_webContentPid { 0 };
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };

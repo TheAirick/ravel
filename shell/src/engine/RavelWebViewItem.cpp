@@ -36,6 +36,7 @@
 #include <LibWebView/ContextMenuRequest.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/ViewImplementation.h>
+#include <LibWebView/WebContentPage.h>
 
 #include <QApplication>
 #include <QBuffer>
@@ -559,6 +560,30 @@ public:
         return {};
     }
 
+    Compositing::ScreenshotRequestId request_document_screenshot(std::function<void(QImage)> callback)
+    {
+        if (!has_traversable() || !WebView::Application::is_initialized()) {
+            if (callback)
+                callback({});
+            return {};
+        }
+        auto& p = page();
+        double const dpr = m_device_pixel_ratio > 0.0 ? m_device_pixel_ratio : 1.0;
+        auto const request_id = WebView::Application::the().request_screenshot(
+            p,
+            [cb = std::move(callback), dpr](Optional<Gfx::ShareableBitmap> screenshot) mutable {
+                QImage img;
+                if (screenshot.has_value()) {
+                    if (auto const* bmp = screenshot->bitmap(); bmp && bmp->width() > 0 && bmp->height() > 0)
+                        img = snapshot_from_bitmap(*bmp, bmp->size(), dpr).image;
+                }
+                if (cb)
+                    cb(img);
+            });
+        p.async_take_document_screenshot(request_id, /*from_the_viewport=*/true);
+        return request_id;
+    }
+
     void clear_readback_cache()
     {
         m_cached_readback_buffer = nullptr;
@@ -640,19 +665,6 @@ private:
     void did_request_context_menu(WebView::ContextMenuRequest request) override
     {
         m_owner.handleContextMenuRequest(request);
-    }
-
-    void did_receive_screenshot(Badge<WebView::ViewImplementation>, Gfx::ShareableBitmap const& screenshot) override
-    {
-        if (m_owner.m_pendingScreenshots.empty()) {
-            WebView::ViewImplementation::did_receive_screenshot(Badge<RavelPageView> {}, screenshot);
-            return;
-        }
-        QImage img;
-        if (auto const* bmp = screenshot.bitmap(); bmp && bmp->width() > 0 && bmp->height() > 0) {
-            img = snapshot_from_bitmap(*bmp, bmp->size(), m_device_pixel_ratio).image;
-        }
-        m_owner.handleScreenshotBitmap(img);
     }
 
     Web::Clipboard::SystemClipboardItem clipboard_item() const override
@@ -1157,8 +1169,13 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
             m_pointerHovered = false;
             m_hasLastHoverPosition = false;
             resetHiddenCursor();
-            if (m_htmlFullscreen)
-                exitHtmlFullscreen();
+            if (m_htmlFullscreen) {
+                QPointer<RavelWebViewItem> safeSelf(this);
+                QTimer::singleShot(0, this, [safeSelf]() {
+                    if (safeSelf && !safeSelf->isVisible() && safeSelf->m_htmlFullscreen)
+                        safeSelf->exitHtmlFullscreen();
+                });
+            }
             // Immediately unmap both page and hover-overlay Wayland subsurfaces so inactive
             // background tabs never paint over the active tab.
             hideWaylandPageSurface();
@@ -1378,8 +1395,17 @@ void RavelWebViewItem::captureScreenshotAsync(std::function<void(QImage)> callba
     }
     bool const shouldTrigger = m_pendingScreenshots.empty();
     m_pendingScreenshots.push_back(std::move(callback));
-    if (shouldTrigger)
-        (void)m_pageView->take_screenshot(WebView::ViewImplementation::ScreenshotType::Visible);
+    if (shouldTrigger) {
+        QPointer<RavelWebViewItem> safeThis(this);
+        auto const reqId = m_pageView->request_document_screenshot(
+            [safeThis](QImage img) {
+                if (!safeThis)
+                    return;
+                safeThis->m_activeScreenshotRequestId = 0;
+                safeThis->handleScreenshotBitmap(img);
+            });
+        m_activeScreenshotRequestId = reqId.value();
+    }
 }
 
 void RavelWebViewItem::handleScreenshotBitmap(QImage const& image)
@@ -1394,6 +1420,11 @@ void RavelWebViewItem::handleScreenshotBitmap(QImage const& image)
 
 void RavelWebViewItem::cancelPendingScreenshots()
 {
+    if (m_activeScreenshotRequestId != 0 && WebView::Application::is_initialized()) {
+        WebView::Application::the().cancel_screenshot(
+            Compositing::ScreenshotRequestId { m_activeScreenshotRequestId });
+        m_activeScreenshotRequestId = 0;
+    }
     auto pending = std::move(m_pendingScreenshots);
     m_pendingScreenshots.clear();
     for (auto& cb : pending) {
