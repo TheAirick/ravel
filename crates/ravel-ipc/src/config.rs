@@ -712,13 +712,15 @@ impl RavelConfig {
         match policy {
             Some(space_cfg) => {
                 let trust = space_cfg.trust.unwrap_or(self.automation.default_trust);
+                let logins = space_cfg.logins.unwrap_or_default();
                 EffectiveSpaceAutomation {
                     trust,
                     allow_agent_auth: self.automation.enabled
                         && trust != AutomationTrust::Off
-                        && space_cfg.allow_agent_auth,
+                        && (logins == AutomationLogins::Sandboxed || space_cfg.allow_agent_auth),
                     configured_allow_agent_auth: space_cfg.allow_agent_auth,
                     allowed_domains: space_cfg.allowed_domains.clone(),
+                    logins,
                     has_explicit_policy: true,
                 }
             }
@@ -727,6 +729,7 @@ impl RavelConfig {
                 allow_agent_auth: false,
                 configured_allow_agent_auth: false,
                 allowed_domains: Vec::new(),
+                logins: AutomationLogins::Shared,
                 has_explicit_policy: false,
             },
         }
@@ -1340,6 +1343,8 @@ pub struct SpaceAutomationConfig {
     pub allow_agent_auth: bool,
     #[serde(default)]
     pub allowed_domains: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logins: Option<AutomationLogins>,
 }
 
 /// Resolved effective automation policy for a Space after applying global defaults and kill switch.
@@ -1349,7 +1354,27 @@ pub struct EffectiveSpaceAutomation {
     pub allow_agent_auth: bool,
     pub configured_allow_agent_auth: bool,
     pub allowed_domains: Vec<String>,
+    pub logins: AutomationLogins,
     pub has_explicit_policy: bool,
+}
+
+/// Per-Space login/cookie isolation mode (`[automation.spaces.<id>] logins`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutomationLogins {
+    #[default]
+    Shared,
+    Sandboxed,
+}
+
+impl AutomationLogins {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Shared => "shared",
+            Self::Sandboxed => "sandboxed",
+        }
+    }
 }
 
 /// Per-workspace automation trust tier.
@@ -2556,5 +2581,100 @@ mod tests {
                 "must reject {label} strictly"
             );
         }
+    }
+
+    #[test]
+    fn space_automation_logins_parsing_roundtrip_and_effective_auth() {
+        let parsed = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = true
+            default_trust = "off"
+
+            [automation.spaces.automation]
+            trust = "full-control"
+            allow_agent_auth = false
+            allowed_domains = ["github.com"]
+            logins = "sandboxed"
+
+            [automation.spaces.work]
+            trust = "read-only"
+            allow_agent_auth = false
+            allowed_domains = ["example.com"]
+            logins = "shared"
+
+            [automation.spaces.personal]
+            trust = "off"
+            logins = "sandboxed"
+            "#,
+        )
+        .expect("valid logins modes must parse");
+
+        let auto_eff = parsed.effective_space_automation("automation");
+        assert_eq!(auto_eff.logins, AutomationLogins::Sandboxed);
+        assert_eq!(auto_eff.logins.as_str(), "sandboxed");
+        assert!(
+            auto_eff.allow_agent_auth,
+            "sandboxed Space allows reads without allow_agent_auth when enabled and trust != off"
+        );
+
+        let work_eff = parsed.effective_space_automation("work");
+        assert_eq!(work_eff.logins, AutomationLogins::Shared);
+        assert_eq!(work_eff.logins.as_str(), "shared");
+        assert!(!work_eff.allow_agent_auth);
+
+        let personal_eff = parsed.effective_space_automation("personal");
+        assert_eq!(personal_eff.logins, AutomationLogins::Sandboxed);
+        assert!(
+            !personal_eff.allow_agent_auth,
+            "trust = off stays denied even when logins = sandboxed"
+        );
+
+        let unknown_eff = parsed.effective_space_automation("unknown");
+        assert_eq!(unknown_eff.logins, AutomationLogins::Shared);
+        assert!(!unknown_eff.allow_agent_auth);
+
+        // Round-trip via TOML serialization
+        let serialized = toml::to_string(&parsed).expect("serialize config");
+        let reparsed = RavelConfig::from_toml_str(&serialized).expect("reparse serialized config");
+        assert_eq!(reparsed.automation.spaces, parsed.automation.spaces);
+
+        // Kill switch off keeps logins=sandboxed but denies effective auth
+        let disabled = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = false
+
+            [automation.spaces.automation]
+            trust = "full-control"
+            logins = "sandboxed"
+            "#,
+        )
+        .expect("disabled config with sandboxed logins must parse");
+        let dis_eff = disabled.effective_space_automation("automation");
+        assert_eq!(dis_eff.logins, AutomationLogins::Sandboxed);
+        assert!(!dis_eff.allow_agent_auth);
+
+        // Strict rejection of invalid logins value and unknown fields
+        assert!(
+            RavelConfig::from_toml_str(
+                r#"
+                [automation.spaces.automation]
+                logins = "private"
+                "#
+            )
+            .is_err(),
+            "must reject logins = private"
+        );
+        assert!(
+            RavelConfig::from_toml_str(
+                r#"
+                [automation.spaces.automation]
+                login_mode = "sandboxed"
+                "#
+            )
+            .is_err(),
+            "deny_unknown_fields must reject typos"
+        );
     }
 }

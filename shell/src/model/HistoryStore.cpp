@@ -593,24 +593,27 @@ void HistoryStore::attachToWebView(int tabId, RavelWebViewItem* view)
     QPointer<RavelWebViewItem> safeView(view);
 
     conns.append(connect(view, &RavelWebViewItem::loadFinished, this, [this, tabId, safeView](QString const& loadedUrl) {
-        if (!safeView)
+        if (!safeView || safeView->privateSession())
             return;
         QString wsId;
         if (m_tabManager) {
-            if (auto const* tab = m_tabManager->tabById(tabId))
+            if (auto const* tab = m_tabManager->tabById(tabId)) {
                 wsId = tab->workspaceId;
+                if (!tab->isEssential && m_tabManager->isWorkspaceSandboxed(wsId))
+                    return;
+            }
         }
         recordVisit(loadedUrl, safeView->title(), safeView->faviconSource(), wsId);
     }));
 
     conns.append(connect(view, &RavelWebViewItem::titleChanged, this, [this, safeView]() {
-        if (!safeView)
+        if (!safeView || safeView->privateSession())
             return;
         updateMetadataForUrl(safeView->url(), safeView->title(), QString());
     }));
 
     conns.append(connect(view, &RavelWebViewItem::faviconSourceChanged, this, [this, safeView]() {
-        if (!safeView)
+        if (!safeView || safeView->privateSession())
             return;
         updateMetadataForUrl(safeView->url(), QString(), safeView->faviconSource());
     }));

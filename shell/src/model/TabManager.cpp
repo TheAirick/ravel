@@ -159,12 +159,31 @@ void TabManager::connectConfigSignals()
         m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this]() {
             if (auto* curCfg = effectiveConfig(); !curCfg || !curCfg->automationEnabled())
                 clearAllAgentStates();
+            // Emit WorkspaceSandboxedRole updates for any Space whose logins mode changed
+            // so declarative privateSession bindings recreate views in the new jar (RAV-42 §2.2).
+            QSet<QString> changedSpaces;
+            for (auto const& ws : m_workspaces) {
+                bool const nowSandboxed = isWorkspaceSandboxed(ws.id);
+                bool const prevSandboxed = m_lastWorkspaceSandboxed.value(ws.id, false);
+                m_lastWorkspaceSandboxed.insert(ws.id, nowSandboxed);
+                if (prevSandboxed != nowSandboxed)
+                    changedSpaces.insert(ws.id);
+            }
+            if (!changedSpaces.isEmpty()) {
+                for (int i = 0; i < m_tabs.size(); ++i) {
+                    if (!m_tabs.at(i).isEssential && changedSpaces.contains(m_tabs.at(i).workspaceId))
+                        emitRowDataChanged(i, { WorkspaceSandboxedRole });
+                }
+            }
             if (auto const* ws = workspaceById(m_currentWorkspaceId);
                 !ws || !ws->accent.isValid() || ws->accent.alpha() == 0) {
                 emit activeWorkspaceChanged();
             }
             emit workspacesChanged();
         });
+        m_lastWorkspaceSandboxed.clear();
+        for (auto const& ws : m_workspaces)
+            m_lastWorkspaceSandboxed.insert(ws.id, isWorkspaceSandboxed(ws.id));
         m_configSidebarWidthConn = QObject::connect(cfg, &RavelConfig::sidebarWidthChanged, this, &TabManager::scheduleSessionSave);
         m_configSidebarCollapsedConn = QObject::connect(cfg, &RavelConfig::sidebarCollapsedChanged, this, &TabManager::scheduleSessionSave);
     }
@@ -177,6 +196,7 @@ TabManager::~TabManager()
     m_archiveNoticeTimer.stop();
     m_tidyNoticeTimer.stop();
     if (m_boundToWebApp) {
+        CredentialManager::instance()->setIsTabSandboxedCallback({});
         RavelWebViewItem::setNewWebViewCallback({});
         if (WebView::Application::is_initialized())
             RavelWebApplication::the().set_open_url_in_new_tab_handler({});
@@ -271,6 +291,8 @@ QVariant TabManager::data(QModelIndex const& index, int role) const
         return tab.agentActive;
     case AgentPausedRole:
         return tab.agentPaused;
+    case WorkspaceSandboxedRole:
+        return !tab.isEssential && isWorkspaceSandboxed(tab.workspaceId);
     default:
         return {};
     }
@@ -308,6 +330,7 @@ QHash<int, QByteArray> TabManager::roleNames() const
         { LifecycleStateRole, QByteArrayLiteral("lifecycleState") },
         { AgentActiveRole, QByteArrayLiteral("agentActive") },
         { AgentPausedRole, QByteArrayLiteral("agentPaused") },
+        { WorkspaceSandboxedRole, QByteArrayLiteral("workspaceSandboxed") },
     };
 }
 
@@ -754,6 +777,48 @@ QString TabManager::profileKeyForWorkspace(QString const& workspaceId) const
     if (auto const* ws = workspaceById(workspaceId); ws && !ws->profileKey.isEmpty())
         return ws->profileKey;
     return QStringLiteral("space-default");
+}
+
+bool TabManager::isWorkspaceSandboxed(QString const& workspaceId) const
+{
+    auto* cfg = effectiveConfig();
+    if (!cfg || workspaceId.isEmpty())
+        return false;
+    QString wsName;
+    if (auto const* ws = workspaceById(workspaceId))
+        wsName = ws->name;
+    return cfg->spaceLoginsMode(workspaceId, wsName) == QStringLiteral("sandboxed");
+}
+
+bool TabManager::isTabInSandboxedSpace(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    if (!tab || tab->isEssential)
+        return false;
+    return isWorkspaceSandboxed(tab->workspaceId);
+}
+
+bool TabManager::hasAnySandboxedSpace() const
+{
+    for (auto const& ws : m_workspaces) {
+        if (isWorkspaceSandboxed(ws.id))
+            return true;
+    }
+    return false;
+}
+
+void TabManager::clearSandbox()
+{
+    if (WebView::Application::is_initialized())
+        RavelWebApplication::the().reset_private_browsing_session();
+    for (auto const& tab : m_tabs) {
+        if (tab.isEssential || !tab.internalPage.isEmpty())
+            continue;
+        if (!isWorkspaceSandboxed(tab.workspaceId))
+            continue;
+        if (tab.webView && tab.webView->hasLivePageView())
+            tab.webView->recreatePageView();
+    }
 }
 
 void TabManager::setPinnedCollapsed(bool collapsed)
@@ -2002,7 +2067,7 @@ void TabManager::setTabPinned(int tabId, bool pinned)
         m_tabs[row].workspaceId = m_currentWorkspaceId;
         m_tabs[row].isPinned = pinned;
         m_tabs[row].groupId.clear();
-        emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, WorkspaceIdRole, WorkspaceProfileKeyRole, GroupIdRole, StackIdRole });
+        emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole, GroupIdRole, StackIdRole });
         emit workspacesChanged();
         emit structureChanged();
         return;
@@ -2071,7 +2136,7 @@ void TabManager::setTabGroup(int tabId, QString const& groupId)
     m_tabs[row].groupId = groupId;
     m_tabs[row].isPinned = nextPinned;
     m_tabs[row].workspaceId = nextWorkspace;
-    emitRowDataChanged(row, { GroupIdRole, IsPinnedRole, IsEssentialRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+    emitRowDataChanged(row, { GroupIdRole, IsPinnedRole, IsEssentialRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
     emit workspacesChanged();
     emit structureChanged();
 }
@@ -2603,7 +2668,7 @@ void TabManager::setTabEssential(int tabId, bool essential)
         m_tabs[row].workspaceId = m_currentWorkspaceId;
     }
 
-    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
     if (affectedActiveSplit || activeSplitGroupId() != activeSplitBefore)
         emit activeTabStateChanged();
     emit workspacesChanged();
@@ -3041,7 +3106,7 @@ bool TabManager::moveTabToPinned(int tabId, int targetIndex)
         if (auto const* grp = groupById(m_tabs[row].groupId); grp && !grp->isPinned)
             m_tabs[row].groupId.clear();
     }
-    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
 
     if (targetIndex >= 0 && targetIndex < m_tabs.size()) {
         row = findIndexById(tabId);
@@ -3083,7 +3148,7 @@ bool TabManager::moveTabToToday(int tabId, int targetIndex)
         if (auto const* grp = groupById(m_tabs[row].groupId); grp && grp->isPinned)
             m_tabs[row].groupId.clear();
     }
-    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+    emitRowDataChanged(row, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
 
     if (targetIndex >= 0 && targetIndex < m_tabs.size()) {
         if (row != targetIndex) {
@@ -3228,7 +3293,7 @@ bool TabManager::reorderTabRelative(int draggedTabId, int targetTabId, bool inse
     m_tabs[fromRow].isPinned = targetCopy.isPinned;
     m_tabs[fromRow].groupId = targetCopy.groupId;
     m_tabs[fromRow].workspaceId = targetCopy.workspaceId;
-    emitRowDataChanged(fromRow, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+    emitRowDataChanged(fromRow, { IsEssentialRole, IsPinnedRole, GroupIdRole, StackIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
 
     // If target belongs to a split group, anchor before its first pane or after its last pane.
     if (!targetCopy.splitGroupId.isEmpty()) {
@@ -3308,7 +3373,7 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
     m_tabs[draggedRow].workspaceId = targetWorkspace;
     m_tabs[draggedRow].isPinned = targetPinned;
     m_tabs[draggedRow].groupId = targetGroupId;
-    emitRowDataChanged(draggedRow, { WorkspaceIdRole, WorkspaceProfileKeyRole, IsPinnedRole, GroupIdRole });
+    emitRowDataChanged(draggedRow, { WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole, IsPinnedRole, GroupIdRole });
 
     QString resultSplitId;
     if (!existingTargetSplitId.isEmpty()) {
@@ -3674,7 +3739,7 @@ bool TabManager::setSplitGroupFolder(QString const& splitGroupId, QString const&
         m_tabs[row].groupId = groupId;
         m_tabs[row].isPinned = nextPinned;
         m_tabs[row].workspaceId = nextWorkspace;
-        emitRowDataChanged(row, { GroupIdRole, IsPinnedRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+        emitRowDataChanged(row, { GroupIdRole, IsPinnedRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
     }
 
     emit workspacesChanged();
@@ -3707,7 +3772,7 @@ bool TabManager::reorderSplitGroupRelative(QString const& draggedSplitGroupId, i
             m_tabs[row].isPinned = targetCopy.isPinned;
             m_tabs[row].groupId = targetCopy.groupId;
             m_tabs[row].workspaceId = targetCopy.workspaceId;
-            emitRowDataChanged(row, { IsPinnedRole, GroupIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole });
+            emitRowDataChanged(row, { IsPinnedRole, GroupIdRole, WorkspaceIdRole, WorkspaceProfileKeyRole, WorkspaceSandboxedRole });
         }
     }
 
@@ -5449,9 +5514,12 @@ void TabManager::bindToWebApplication()
     // Gentle 5-minute periodic Today auto-archive sweep in live browser sessions (§4.4).
     m_autoArchiveTimer.start();
 
-    // Wire native CredentialManager fill callback directly in C++ so secrets never enter QML
-    // and navigation-race origin checks + explicit fieldKind flow end-to-end (RAV-9).
+    // Wire native CredentialManager fill & sandbox callbacks directly in C++ so secrets never enter QML
+    // and navigation-race origin checks + explicit fieldKind flow end-to-end (RAV-9, RAV-42 §2.1).
     QPointer<TabManager> selfForCreds(this);
+    CredentialManager::instance()->setIsTabSandboxedCallback([selfForCreds](int tabId) -> bool {
+        return selfForCreds && selfForCreds->isTabInSandboxedSpace(tabId);
+    });
     CredentialManager::instance()->setFillTabCallback(
         [selfForCreds](
             int tabId,
@@ -5469,9 +5537,12 @@ void TabManager::bindToWebApplication()
 
     RavelWebViewItem::setNewWebViewCallback(
         [this](int sourceTabId, bool activate, WebView::CanonicalTraversable& traversable) -> String {
-            RavelWebViewItem::setPendingParentTraversable(&traversable);
+            std::optional<bool> parentIsPrivate;
+            if (auto const* sourceTab = tabById(sourceTabId); sourceTab && sourceTab->webView)
+                parentIsPrivate = sourceTab->webView->isPageViewPrivate();
+            RavelWebViewItem::setPendingParentTraversable(&traversable, parentIsPrivate);
             int const newTabId = openUrlFromSource(QString(), activate, sourceTabId, /*skipStartPage=*/true);
-            RavelWebViewItem::setPendingParentTraversable(nullptr);
+            RavelWebViewItem::setPendingParentTraversable(nullptr, std::nullopt);
             auto const* entry = tabById(newTabId);
             if (entry && entry->webView)
                 return entry->webView->pageViewHandle();
@@ -5521,6 +5592,10 @@ CredentialManager::FillOutcome TabManager::fillAutofillCredential(
     if (!entry || !entry->isLoaded || !entry->internalPage.isEmpty()) {
         detailOut = QStringLiteral("Tab is no longer active for autofill.");
         return CredentialManager::FillOutcome::Failed;
+    }
+    if (!entry->isEssential && isWorkspaceSandboxed(entry->workspaceId)) {
+        detailOut = QStringLiteral("Saved logins are off in Sandboxed Spaces.");
+        return CredentialManager::FillOutcome::AbortedOriginMismatch;
     }
     if (m_activeTabId != tabId) {
         detailOut = QStringLiteral("Switched away from tab before autofill completed.");

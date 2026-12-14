@@ -456,11 +456,12 @@ public:
         Core::AnonymousBuffer theme,
         Gfx::IntSize initial_viewport,
         double initial_dpr,
+        WebView::IsPrivate is_private,
         bool prefer_cpu_memory,
         Web::HTML::VisibilityState initial_visibility,
         Optional<WebView::CanonicalTraversable&> parent_traversable)
     {
-        auto view = adopt_own(*new RavelPageView(owner, move(theme), initial_viewport, initial_dpr));
+        auto view = adopt_own(*new RavelPageView(owner, move(theme), initial_viewport, initial_dpr, is_private));
         TRY(view->initialize_tab(initial_visibility, parent_traversable));
         view->set_presents_from_cpu_memory(prefer_cpu_memory);
         view->set_window_size(initial_viewport);
@@ -606,8 +607,13 @@ private:
         };
     }
 
-    explicit RavelPageView(RavelWebViewItem& owner, Core::AnonymousBuffer theme, Gfx::IntSize initial_viewport, double initial_dpr)
-        : WebView::ViewImplementation(WebView::IsPrivate::No)
+    explicit RavelPageView(
+        RavelWebViewItem& owner,
+        Core::AnonymousBuffer theme,
+        Gfx::IntSize initial_viewport,
+        double initial_dpr,
+        WebView::IsPrivate is_private)
+        : WebView::ViewImplementation(is_private)
         , m_owner(owner)
         , m_theme(move(theme))
         , m_viewport_size(initial_viewport)
@@ -705,6 +711,7 @@ private:
 namespace {
 
 WebView::CanonicalTraversable* s_pendingParentTraversable = nullptr;
+std::optional<bool> s_pendingParentIsPrivate;
 Function<String(int, bool, WebView::CanonicalTraversable&)> s_newWebViewCallback;
 
 QString encode_favicon_data_url(Gfx::Bitmap const& bitmap)
@@ -750,9 +757,12 @@ QString encode_favicon_data_url(Gfx::Bitmap const& bitmap)
 
 }
 
-void RavelWebViewItem::setPendingParentTraversable(WebView::CanonicalTraversable* traversable)
+void RavelWebViewItem::setPendingParentTraversable(
+    WebView::CanonicalTraversable* traversable,
+    std::optional<bool> parentIsPrivate)
 {
     s_pendingParentTraversable = traversable;
+    s_pendingParentIsPrivate = traversable ? parentIsPrivate : std::nullopt;
 }
 
 void RavelWebViewItem::setNewWebViewCallback(Function<String(int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback)
@@ -826,6 +836,32 @@ void RavelWebViewItem::setPipHosted(bool hosted)
         }
     }
     update();
+}
+
+void RavelWebViewItem::setPrivateSession(bool isPrivate)
+{
+    if (m_privateSession == isPrivate)
+        return;
+    m_privateSession = isPrivate;
+    emit privateSessionChanged();
+    if (m_pageView)
+        recreatePageView();
+}
+
+bool RavelWebViewItem::isPageViewPrivate() const
+{
+    if (m_pageView)
+        return m_pageView->is_private() == WebView::IsPrivate::Yes;
+    return m_privateSession;
+}
+
+void RavelWebViewItem::recreatePageView()
+{
+    if (!m_pageView)
+        return;
+    unloadPageView();
+    if (!m_deferredLoad)
+        ensurePageView();
 }
 
 void RavelWebViewItem::unloadPageView()
@@ -1742,8 +1778,20 @@ void RavelWebViewItem::ensurePageView()
 
     Optional<WebView::CanonicalTraversable&> parentTraversable;
     if (s_pendingParentTraversable) {
+        if (s_pendingParentIsPrivate.has_value() && *s_pendingParentIsPrivate != m_privateSession) {
+            // RAV-42 §2.1 rule 3: fail closed if popup opener privacy disagrees with target Space.
+            s_pendingParentTraversable = nullptr;
+            s_pendingParentIsPrivate.reset();
+            QPointer<RavelWebViewItem> safeThis(this);
+            QTimer::singleShot(0, this, [safeThis]() {
+                if (safeThis)
+                    emit safeThis->closeRequested();
+            });
+            return;
+        }
         parentTraversable = *s_pendingParentTraversable;
         s_pendingParentTraversable = nullptr;
+        s_pendingParentIsPrivate.reset();
     }
 
     auto page_view_or_error = RavelPageView::try_create(
@@ -1751,6 +1799,7 @@ void RavelWebViewItem::ensurePageView()
         theme_or_error.release_value(),
         Gfx::IntSize(init_w, init_h),
         dpr,
+        m_privateSession ? WebView::IsPrivate::Yes : WebView::IsPrivate::No,
         preferCpuMemory,
         isVisible() ? Web::HTML::VisibilityState::Visible : Web::HTML::VisibilityState::Hidden,
         parentTraversable);
@@ -2512,7 +2561,7 @@ void RavelWebViewItem::scheduleAutofillFocusProbe()
     auto* cfg = RavelConfig::instance();
     if (!cfg || !cfg->credentialsEnabled() || !cfg->credentialsInlinePopup())
         return;
-    if (!CredentialMatcher::isOriginEligible(m_url))
+    if (m_privateSession || !CredentialMatcher::isOriginEligible(m_url))
         return;
     m_autofillFocusProbeTimer.start();
 }
@@ -2557,7 +2606,7 @@ void RavelWebViewItem::probeAutofillField(
     fallback.insert(QStringLiteral("hasOtpField"), false);
     fallback.insert(QStringLiteral("manualTrigger"), manualTrigger);
 
-    if (!m_pageView || m_showingStartPage || !parsedOrigin.eligible) {
+    if (!m_pageView || m_showingStartPage || m_privateSession || !parsedOrigin.eligible) {
         callback(fallback);
         return;
     }
@@ -2971,7 +3020,7 @@ bool RavelWebViewItem::fillCredentials(
     bool totpOnly,
     QString const& targetFieldKind)
 {
-    if (!m_pageView || m_showingStartPage)
+    if (!m_pageView || m_showingStartPage || m_privateSession)
         return false;
     ParsedAutofillOrigin const canonicalExpected = CredentialMatcher::parseEligibleOrigin(expectedOrigin);
     if (!canonicalExpected.eligible || !CredentialMatcher::originsMatchExactly(m_url, canonicalExpected.origin))

@@ -162,8 +162,15 @@ Item {
             return
         if (!RavelConfig.credentialsEnabled)
             return
-        var eligible = Boolean(ctx.eligible)
         var manual = Boolean(ctx.manualTrigger)
+        if (webView.privateSession) {
+            if (manual)
+                canvasFrame.webContextToastRequested(qsTr("Saved logins are off in Sandboxed Spaces."), false)
+            else if (autofillPopup.visible && _activeAutofillView === webView)
+                autofillPopup.closeInternally()
+            return
+        }
+        var eligible = Boolean(ctx.eligible)
         var origin = String(ctx.origin || "")
         if (!eligible || origin.length === 0) {
             if (manual) {
@@ -192,6 +199,10 @@ Item {
         var view = canvasFrame.tabManager ? canvasFrame.tabManager.activeWebView : null
         if (!view) {
             canvasFrame.webContextToastRequested(qsTr("Open a web page to autofill logins."), false)
+            return false
+        }
+        if (view.privateSession) {
+            canvasFrame.webContextToastRequested(qsTr("Saved logins are off in Sandboxed Spaces."), false)
             return false
         }
         if (!CredentialManager.isOriginEligible(String(view.url || ""))) {
@@ -525,6 +536,7 @@ Item {
                 required property bool isLoaded
                 required property bool agentActive
                 required property bool agentPaused
+                required property bool workspaceSandboxed
                 required property string workspaceProfileKey
 
                 readonly property int paneIndex: canvasFrame.paneIndexForTab(tabSlot.tabId)
@@ -631,6 +643,7 @@ Item {
                             height: parent ? parent.height : 0
                             tabId: tabSlot.tabId
                             workspaceProfileKey: tabSlot.workspaceProfileKey
+                            privateSession: tabSlot.workspaceSandboxed
                             initialUrl: tabSlot.initialUrl
                             skipInitialStartPage: tabSlot.skipStartPage
                             deferredLoad: !tabSlot.isLoaded

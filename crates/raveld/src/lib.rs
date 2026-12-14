@@ -1081,6 +1081,7 @@ mod tests {
                             },
                             surfaced: None,
                             truncated: None,
+                            logins: None,
                         })),
                     ),
                     Command::OpenVisible(ov) => ResponseEnvelope::ok(

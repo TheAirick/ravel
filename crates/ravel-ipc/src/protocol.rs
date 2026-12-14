@@ -453,6 +453,8 @@ pub struct AuthReadResponse {
     pub surfaced: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub truncated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logins: Option<String>,
 }
 
 impl AuthReadResponse {
@@ -478,6 +480,7 @@ impl AuthReadResponse {
             embedded: None,
             surfaced: None,
             truncated: None,
+            logins: None,
         }
     }
 
@@ -503,6 +506,7 @@ impl AuthReadResponse {
             embedded: None,
             surfaced: None,
             truncated: None,
+            logins: None,
         }
     }
 }
@@ -625,6 +629,8 @@ pub struct AgentResponse {
     pub png_base64: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logins: Option<String>,
 }
 
 impl AgentResponse {

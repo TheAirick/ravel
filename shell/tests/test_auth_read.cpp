@@ -943,6 +943,62 @@ void testRav11bLiveTabPolicyAndAgentBridgeDispatch()
     server.stop();
 }
 
+void testSandboxedLoginsEffectiveAuthPolicy()
+{
+    RavelConfig cfg(false);
+    expect(cfg.loadFromTomlStrings(QStringLiteral(
+               "[automation]\n"
+               "enabled = true\n"
+               "default_trust = \"off\"\n"
+               "\n"
+               "[automation.spaces.sandbox_ro]\n"
+               "trust = \"read-only\"\n"
+               "allow_agent_auth = false\n"
+               "logins = \"sandboxed\"\n"
+               "allowed_domains = [\"example.com\"]\n"
+               "\n"
+               "[automation.spaces.sandbox_off]\n"
+               "trust = \"off\"\n"
+               "logins = \"sandboxed\"\n"
+               "allowed_domains = [\"example.com\"]\n"
+               "\n"
+               "[automation.spaces.shared_no_auth]\n"
+               "trust = \"read-only\"\n"
+               "allow_agent_auth = false\n"
+               "logins = \"shared\"\n"
+               "allowed_domains = [\"example.com\"]\n")),
+        QStringLiteral("load sandboxed logins policy fixture"));
+
+    expect(cfg.spaceAutomationEffectiveAuthAllowed(QStringLiteral("sandbox_ro")),
+        QStringLiteral("sandboxed read-only Space allows reads even with allow_agent_auth=false"));
+    expect(!cfg.spaceAutomationEffectiveAuthAllowed(QStringLiteral("sandbox_off")),
+        QStringLiteral("sandboxed trust=off Space still denies effective auth"));
+    expect(!cfg.spaceAutomationEffectiveAuthAllowed(QStringLiteral("shared_no_auth")),
+        QStringLiteral("shared Space with allow_agent_auth=false denies effective auth"));
+
+    PolicyDecision const roAllowed = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("sandbox_ro"), QStringLiteral("Sandbox"), QStringLiteral("https://example.com/page"));
+    expect(roAllowed.allowed && roAllowed.status == QStringLiteral("ok"),
+        QStringLiteral("evaluateSpaceReadPolicy allows sandboxed read-only Space on allowlisted domain"));
+
+    PolicyDecision const offDenied = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("sandbox_off"), QStringLiteral("Off"), QStringLiteral("https://example.com/page"));
+    expect(!offDenied.allowed && offDenied.reason == QStringLiteral("auth_not_allowed"),
+        QStringLiteral("evaluateSpaceReadPolicy denies sandboxed trust=off Space"));
+
+    PolicyDecision const sharedDenied = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("shared_no_auth"), QStringLiteral("Shared"), QStringLiteral("https://example.com/page"));
+    expect(!sharedDenied.allowed && sharedDenied.reason == QStringLiteral("auth_not_allowed"),
+        QStringLiteral("evaluateSpaceReadPolicy denies shared Space without allow_agent_auth"));
+
+    // Fail-closed: disabling automation still preserves sandboxed mode while denying reads.
+    cfg.setAutomationEnabled(false);
+    expect(cfg.spaceLoginsMode(QStringLiteral("sandbox_ro")) == QStringLiteral("sandboxed"),
+        QStringLiteral("disabling automation never changes logins mode from sandboxed to shared"));
+    expect(!cfg.spaceAutomationEffectiveAuthAllowed(QStringLiteral("sandbox_ro")),
+        QStringLiteral("disabling automation denies effective auth for sandboxed Space"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -958,6 +1014,7 @@ int main(int argc, char** argv)
     testInFlightCancelReturnsShellNotRunningAndSpaceMigration();
     testSlowNonReadingClientWriteDeadlineClosesCleanly();
     testRav11bLiveTabPolicyAndAgentBridgeDispatch();
+    testSandboxedLoginsEffectiveAuthPolicy();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";

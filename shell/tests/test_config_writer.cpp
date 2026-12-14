@@ -1000,6 +1000,57 @@ void testTabHoverCardsConfig()
     expect(cfg.tabHoverCards(), QStringLiteral("resetCategory(tabs) restores tabs.hover_cards to true"));
 }
 
+void testSpaceLoginsConfig()
+{
+    RavelConfig defCfg(false);
+    expect(defCfg.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared"),
+        QStringLiteral("spaceLoginsMode defaults to shared"));
+
+    RavelConfig badCfg(false);
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nlogins = \"private\"\n")),
+        QStringLiteral("invalid logins value fails whole config strictly"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nlogin_mode = \"sandboxed\"\n")),
+        QStringLiteral("unknown field in automation.spaces fails strictly"));
+
+    QTemporaryDir tmp;
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+
+    cfg.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("full-control"));
+    cfg.setSpaceLoginsMode(QStringLiteral("automation"), QStringLiteral("sandboxed"));
+    cfg.flushPendingWrites();
+
+    expect(cfg.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed"),
+        QStringLiteral("setSpaceLoginsMode updates in-memory state"));
+
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    expect(reloaded.lastConfigValid(), QStringLiteral("persisted logins config reloads validly"));
+    expect(reloaded.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("sandboxed"),
+        QStringLiteral("logins = sandboxed round-trips from disk"));
+
+    expect(cfg.migrateSpaceAutomationPolicy(QStringLiteral("automation"), QStringLiteral("agent_space")),
+        QStringLiteral("migrateSpaceAutomationPolicy preserves logins"));
+    cfg.flushPendingWrites();
+    expect(cfg.spaceLoginsMode(QStringLiteral("agent_space")) == QStringLiteral("sandboxed"),
+        QStringLiteral("migrated Space retains logins = sandboxed"));
+    expect(cfg.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared"),
+        QStringLiteral("old Space key reverts to default shared after migration"));
+
+    cfg.resetKey(QStringLiteral("automation.spaces.agent_space"), QStringLiteral("logins"));
+    expect(cfg.spaceLoginsMode(QStringLiteral("agent_space")) == QStringLiteral("shared"),
+        QStringLiteral("resetKey resets logins to shared"));
+
+    cfg.setSpaceLoginsMode(QStringLiteral("agent_space"), QStringLiteral("sandboxed"));
+    cfg.resetCategory(QStringLiteral("automation"));
+    cfg.flushPendingWrites();
+    expect(cfg.spaceLoginsMode(QStringLiteral("agent_space")) == QStringLiteral("shared"),
+        QStringLiteral("resetCategory(automation) clears logins back to shared"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1016,6 +1067,7 @@ int main(int argc, char** argv)
     testPersistenceDefaultOffAndThemeFilePrecedence();
     testSearchConfigAndAddressResolution();
     testTabHoverCardsConfig();
+    testSpaceLoginsConfig();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

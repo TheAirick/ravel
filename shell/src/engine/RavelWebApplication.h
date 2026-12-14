@@ -69,6 +69,7 @@ private:
     {
         return m_process_coordination == ProcessCoordination::Enabled;
     }
+    bool supports_private_browsing_windows() const override { return true; }
 
     Optional<Gfx::GpuDeviceIdentity> platform_presentation_gpu_device() const override;
     Vector<u64> platform_presentation_drm_format_modifiers() const override;

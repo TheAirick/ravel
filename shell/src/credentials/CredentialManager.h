@@ -92,6 +92,7 @@ public:
         bool totpOnly = false,
         QString const& fieldKind = QString());
 
+    Q_INVOKABLE bool isTabEligibleForAutofill(int tabId, QString const& url) const;
     Q_INVOKABLE static bool isOriginEligible(QString const& url);
     Q_INVOKABLE static QString eligibleOriginForUrl(QString const& url);
     Q_INVOKABLE static QString displayHostForUrl(QString const& url);
@@ -99,6 +100,7 @@ public:
 
     // Wired by TabManager so secrets flow strictly in C++ and never enter QML.
     void setFillTabCallback(FillTabCallback callback);
+    void setIsTabSandboxedCallback(std::function<bool(int tabId)> callback);
 
     // Test & --verify-autofill isolation hooks (never touch real vaults or keyrings).
     void setTestProviderForTesting(std::shared_ptr<CredentialBackendInterface> provider);
@@ -167,6 +169,7 @@ private:
     quint64 m_indexGen { 0 };
 
     FillTabCallback m_fillTabCallback;
+    std::function<bool(int tabId)> m_isTabSandboxedCallback;
     std::shared_ptr<CredentialBackendInterface> m_testProvider;
     std::shared_ptr<SecretServiceClient> m_secretServiceClientOverride;
     std::optional<QStringList> m_searchPathsOverride;

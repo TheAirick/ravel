@@ -82,6 +82,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(bool skipInitialStartPage READ skipInitialStartPage WRITE setSkipInitialStartPage NOTIFY skipInitialStartPageChanged)
     Q_PROPERTY(bool deferredLoad READ deferredLoad WRITE setDeferredLoad NOTIFY deferredLoadChanged)
     Q_PROPERTY(bool pipHosted READ pipHosted WRITE setPipHosted NOTIFY pipHostedChanged)
+    Q_PROPERTY(bool privateSession READ privateSession WRITE setPrivateSession NOTIFY privateSessionChanged)
     Q_PROPERTY(qint64 webContentPid READ webContentPid NOTIFY webContentPidChanged)
     Q_PROPERTY(double zoomLevel READ zoomLevel WRITE setZoomLevel NOTIFY zoomLevelChanged)
     Q_PROPERTY(int findMatchIndex READ findMatchIndex NOTIFY findInPageChanged)
@@ -145,11 +146,9 @@ public:
     bool pointerHoveredForTesting() const { return m_pointerHovered; }
     int tabId() const { return m_tabId; }
     void setTabId(int tabId);
-    // Per-Space storage/cookie partition key forwarded from TabManager's WorkspaceEntry.
-    // Upstream Ladybird (pin 518646bc) currently binds WebView::Application to a single
-    // process-level Profile / m_default_session (ViewImplementation only accepts IsPrivate),
-    // so this property cleanly threads the Space partition key through the shell boundary
-    // ready for upstream multi-session support without forking LibWebView.
+    // Per-Space label forwarded from TabManager's WorkspaceEntry.
+    // Not an isolation boundary; see RAV-42 §0.1.
+    // Actual cookie/storage isolation uses privateSession (WebView::IsPrivate::Yes/No).
     QString workspaceProfileKey() const { return m_workspaceProfileKey; }
     void setWorkspaceProfileKey(QString const& key);
     bool skipInitialStartPage() const { return m_skipInitialStartPage; }
@@ -158,6 +157,10 @@ public:
     void setDeferredLoad(bool deferred);
     bool pipHosted() const { return m_pipHosted; }
     void setPipHosted(bool hosted);
+    bool privateSession() const { return m_privateSession; }
+    void setPrivateSession(bool isPrivate);
+    bool isPageViewPrivate() const;
+    Q_INVOKABLE void recreatePageView();
     qint64 webContentPid() const { return m_webContentPid; }
     bool hasLivePageView() const { return m_pageView != nullptr; }
     Q_INVOKABLE void unloadPageView();
@@ -165,7 +168,9 @@ public:
     void applyDiscardSnapshot(DiscardSnapshot const& snapshot);
     WebView::ViewImplementation const* pageViewPtr() const;
     String pageViewHandle() const;
-    static void setPendingParentTraversable(WebView::CanonicalTraversable* traversable);
+    static void setPendingParentTraversable(
+        WebView::CanonicalTraversable* traversable,
+        std::optional<bool> parentIsPrivate = std::nullopt);
     static void setNewWebViewCallback(Function<String(int sourceTabId, bool activate, WebView::CanonicalTraversable&)> callback);
     QImage const& lastFrameImage() const { return m_frameImage; }
     // Diagnostic-only frame capture (zero-copy presentation never copies frames during normal painting;
@@ -304,6 +309,7 @@ signals:
     void skipInitialStartPageChanged();
     void deferredLoadChanged();
     void pipHostedChanged();
+    void privateSessionChanged();
     void webContentPidChanged();
     void zoomLevelChanged();
     void zoomChangedByUser(double zoomLevel);
@@ -498,6 +504,7 @@ private:
     bool m_skipInitialStartPage { false };
     bool m_deferredLoad { false };
     bool m_pipHosted { false };
+    bool m_privateSession { false };
     qint64 m_webContentPid { 0 };
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };

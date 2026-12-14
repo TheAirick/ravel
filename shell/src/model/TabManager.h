@@ -233,6 +233,7 @@ public:
         LifecycleStateRole,
         AgentActiveRole,
         AgentPausedRole,
+        WorkspaceSandboxedRole,
     };
     Q_ENUM(Roles)
 
@@ -277,7 +278,11 @@ public:
     QString activeWorkspaceId() const { return m_currentWorkspaceId; }
     QString activeWorkspaceName() const;
     QColor activeWorkspaceAccent() const;
-    int workspaceCount() const { return static_cast<int>(m_workspaces.size()); }
+    Q_INVOKABLE bool isWorkspaceSandboxed(QString const& workspaceId) const;
+    Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
+    Q_INVOKABLE bool hasAnySandboxedSpace() const;
+    Q_INVOKABLE void clearSandbox();
+    Q_INVOKABLE int workspaceCount() const { return static_cast<int>(m_workspaces.size()); }
     int activeWorkspaceIndex() const;
     int lastArchivedCount() const { return static_cast<int>(m_lastArchivedIds.size()); }
     QString lastArchiveReason() const { return m_lastArchiveReason; }
@@ -654,6 +659,7 @@ private:
     QString m_sessionPathOverride;
     bool m_autoSaveEnabled { false };
     bool m_restoringSession { false };
+    QHash<QString, bool> m_lastWorkspaceSandboxed;
     std::function<void(int tabId)> m_beforeTabWakeCallback;
 };
 

@@ -444,6 +444,12 @@ bool RavelConfig::isValidAutomationTrust(QString const& trust)
         || trust == QStringLiteral("full-control");
 }
 
+bool RavelConfig::isValidLoginsMode(QString const& mode)
+{
+    return mode == QStringLiteral("shared")
+        || mode == QStringLiteral("sandboxed");
+}
+
 QString RavelConfig::normalizeSpaceAutomationKey(QString const& raw, bool* ok)
 {
     auto fail = [&]() -> QString {
@@ -2978,6 +2984,14 @@ bool RavelConfig::spaceAutomationAllowAuth(QString const& spaceKey, QString cons
     return policy.has_value() ? policy->allowAgentAuth : false;
 }
 
+QString RavelConfig::spaceLoginsMode(QString const& spaceKey, QString const& spaceName) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    if (policy.has_value() && policy->logins.has_value() && isValidLoginsMode(*policy->logins))
+        return *policy->logins;
+    return QStringLiteral("shared");
+}
+
 QStringList RavelConfig::spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName) const
 {
     auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
@@ -3042,6 +3056,8 @@ bool RavelConfig::spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, Q
     QString const trust = spaceAutomationTrust(spaceKey, spaceName);
     if (trust == QStringLiteral("off"))
         return false;
+    if (spaceLoginsMode(spaceKey, spaceName) == QStringLiteral("sandboxed"))
+        return true;
     return spaceAutomationAllowAuth(spaceKey, spaceName);
 }
 
@@ -3081,6 +3097,25 @@ void RavelConfig::setSpaceAutomationAllowAuth(QString const& spaceKey, bool allo
         QStringLiteral("allow_agent_auth"),
         ConfigTomlValue::fromLiteral(allow ? QStringLiteral("true") : QStringLiteral("false")),
         [cleanKey, allow](ConfigState& s) { s.automationSpaces[cleanKey].allowAgentAuth = allow; });
+}
+
+void RavelConfig::setSpaceLoginsMode(QString const& spaceKey, QString const& mode)
+{
+    bool ok = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &ok);
+    if (!ok || !isValidLoginsMode(mode))
+        return;
+
+    auto const existing = m_state.automationSpaces.value(cleanKey);
+    if (existing.logins.has_value() && *existing.logins == mode)
+        return;
+
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    commitSetting(
+        section,
+        QStringLiteral("logins"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
+        [cleanKey, mode](ConfigState& s) { s.automationSpaces[cleanKey].logins = mode; });
 }
 
 bool RavelConfig::addSpaceAutomationDomain(QString const& spaceKey, QString const& domain)
@@ -3190,6 +3225,7 @@ bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
         { section, QStringLiteral("trust") },
         { section, QStringLiteral("allow_agent_auth") },
         { section, QStringLiteral("allowed_domains") },
+        { section, QStringLiteral("logins") },
     };
     m_savedResetTimer.stop();
     for (auto const& pair : keys) {
@@ -3235,12 +3271,15 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
     targetMap.insert({ fromSec, QStringLiteral("trust") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("allow_agent_auth") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::remove());
+    targetMap.insert({ fromSec, QStringLiteral("logins") }, ConfigTomlValue::remove());
     if (policy.trust.has_value())
         targetMap.insert({ toSec, QStringLiteral("trust") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.trust)));
     if (policy.allowAgentAuth)
         targetMap.insert({ toSec, QStringLiteral("allow_agent_auth") }, ConfigTomlValue::fromLiteral(QStringLiteral("true")));
     if (!policy.allowedDomains.isEmpty())
         targetMap.insert({ toSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::fromStringArray(policy.allowedDomains));
+    if (policy.logins.has_value())
+        targetMap.insert({ toSec, QStringLiteral("logins") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.logins)));
 
     m_savedResetTimer.stop();
     if (!m_persistenceEnabled) {
@@ -3561,6 +3600,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.automationSpaces[spaceKey].allowedDomains.clear();
             return true;
         }
+        if (key == QStringLiteral("logins")) {
+            s.automationSpaces[spaceKey].logins.reset();
+            return true;
+        }
         return false;
     }
     return false;
@@ -3693,6 +3736,7 @@ void RavelConfig::resetCategory(QString const& category)
             keys.append({ sec, QStringLiteral("trust") });
             keys.append({ sec, QStringLiteral("allow_agent_auth") });
             keys.append({ sec, QStringLiteral("allowed_domains") });
+            keys.append({ sec, QStringLiteral("logins") });
         }
     } else {
         return;
@@ -4447,6 +4491,12 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         }
                         policy.allowedDomains = normalized;
                     }
+                } else if (key == QStringLiteral("logins")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidLoginsMode(v))
+                        fail(QStringLiteral("invalid automation.spaces.%1.logins '%2'").arg(cleanSpaceKey, unquote_toml_string(rawValue)));
+                    else
+                        policy.logins = v;
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [%2]").arg(key, section));
                 }

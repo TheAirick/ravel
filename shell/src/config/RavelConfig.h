@@ -164,6 +164,7 @@ public:
     static QString extractBoostDomainFromUserInput(QString const& raw, bool* ok = nullptr);
     static QString normalizeVimHintChars(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
+    static bool isValidLoginsMode(QString const& mode);
     static bool isValidSearchEngine(QString const& engine);
     static bool isValidSearchCustomUrl(QString const& url, QString* outError = nullptr);
     static QString searchEngineDisplayNameFor(QString const& engine);
@@ -174,6 +175,7 @@ public:
         std::optional<QString> trust; // "off" | "read-only" | "full-control"
         bool allowAgentAuth { false };
         QStringList allowedDomains;
+        std::optional<QString> logins; // "shared" | "sandboxed"
 
         bool operator==(SpaceAutomationPolicy const& other) const = default;
     };
@@ -380,12 +382,14 @@ public:
     Q_INVOKABLE QString normalizeAutomationDomain(QString const& raw) const;
     Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE bool spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName = QString()) const;
+    Q_INVOKABLE QString spaceLoginsMode(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QStringList spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QString spaceAutomationMatchingDomain(QString const& spaceKey, QString const& rawUrl, QString const& spaceName = QString()) const;
     static bool hostMatchesAutomationPattern(QString const& host, QString const& rawPattern);
     Q_INVOKABLE bool spaceAutomationEffectiveAuthAllowed(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE void setSpaceAutomationTrust(QString const& spaceKey, QString const& trust);
     Q_INVOKABLE void setSpaceAutomationAllowAuth(QString const& spaceKey, bool allow);
+    Q_INVOKABLE void setSpaceLoginsMode(QString const& spaceKey, QString const& mode);
     Q_INVOKABLE bool addSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
     Q_INVOKABLE bool removeSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
     Q_INVOKABLE void setSpaceAutomationAllowedDomains(QString const& spaceKey, QStringList const& domains);

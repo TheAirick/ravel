@@ -381,7 +381,8 @@ PolicyDecision AuthReadPolicy::evaluateSpaceReadPolicy(
     }
 
     dec.trust = config->spaceAutomationTrust(spaceId, spaceName);
-    bool const allowAuth = config->spaceAutomationAllowAuth(spaceId, spaceName);
+    bool const sandboxed = config->spaceLoginsMode(spaceId, spaceName) == QStringLiteral("sandboxed");
+    bool const allowAuth = sandboxed || config->spaceAutomationAllowAuth(spaceId, spaceName);
     if (dec.trust == QStringLiteral("off") || !allowAuth) {
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("auth_not_allowed");

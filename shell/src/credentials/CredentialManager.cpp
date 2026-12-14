@@ -125,6 +125,18 @@ void CredentialManager::setFillTabCallback(FillTabCallback callback)
     m_fillTabCallback = std::move(callback);
 }
 
+void CredentialManager::setIsTabSandboxedCallback(std::function<bool(int tabId)> callback)
+{
+    m_isTabSandboxedCallback = std::move(callback);
+}
+
+bool CredentialManager::isTabEligibleForAutofill(int tabId, QString const& url) const
+{
+    if (m_isTabSandboxedCallback && tabId >= 0 && m_isTabSandboxedCallback(tabId))
+        return false;
+    return isOriginEligible(url);
+}
+
 void CredentialManager::setTestProviderForTesting(std::shared_ptr<CredentialBackendInterface> provider)
 {
     m_testProvider = std::move(provider);
@@ -612,6 +624,11 @@ void CredentialManager::queryForOrigin(QString const& url, int tabId)
         return;
     }
 
+    if (m_isTabSandboxedCallback && tabId >= 0 && m_isTabSandboxedCallback(tabId)) {
+        emit originQueryReady(tabId, QString(), {}, QStringLiteral("Saved logins are off in Sandboxed Spaces."));
+        return;
+    }
+
     ParsedAutofillOrigin const parsed = CredentialMatcher::parseEligibleOrigin(url);
     if (!parsed.eligible) {
         emit originQueryReady(tabId, QString(), {}, QStringLiteral("Autofill is only available on HTTPS pages."));
@@ -657,6 +674,11 @@ void CredentialManager::fillCredential(
     auto* cfg = RavelConfig::instance();
     if (cfg && !cfg->credentialsEnabled()) {
         emit autofillFailed(tabId, QStringLiteral("Password autofill is turned off."));
+        return;
+    }
+
+    if (m_isTabSandboxedCallback && tabId >= 0 && m_isTabSandboxedCallback(tabId)) {
+        emit autofillAborted(tabId, QStringLiteral("Saved logins are off in Sandboxed Spaces."));
         return;
     }
 

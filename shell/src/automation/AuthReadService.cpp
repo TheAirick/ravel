@@ -81,6 +81,7 @@ struct AuthReadService::ActiveJob {
     QString spaceId;
     QString spaceName;
     QString profileKey;
+    QString loginsMode { QStringLiteral("shared") };
     QString requestedUrl;
     QString finalUrl;
     QStringList allowedDomains;
@@ -609,15 +610,17 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     }
 
     // Create a short-lived offscreen HeadlessWebView bound to the live RavelWebApplication
-    // BrowsingSession (IsPrivate::No). Note: upstream Ladybird currently shares one cookie and
-    // storage jar across non-private Spaces, so this reuses your live signed-in Ravel sessions
-    // without spawning a temporary profile, mapping any window, or stealing focus, while Ravel
-    // strictly enforces per-Space trust, allow_agent_auth, and allowed_domains policies.
+    // BrowsingSession (IsPrivate::No for shared Spaces, IsPrivate::Yes for sandboxed Spaces).
+    // Note: pinned Ladybird exposes two sessions at a time (shared default jar + one temporary
+    // private jar shared by all Sandboxed Spaces until their views close or Ravel quits).
+    // Ravel strictly enforces per-Space trust, logins, allow_agent_auth, and allowed_domains policies.
     ensureDownloadGuardInstalled();
+    QString const loginsMode = cfg->spaceLoginsMode(spaceId, spaceName);
+    bool const sandboxed = (loginsMode == QStringLiteral("sandboxed"));
     auto viewOrError = WebView::HeadlessWebView::try_create(
         themeOrError.release_value(),
         { 1280, 720 },
-        WebView::IsPrivate::No);
+        sandboxed ? WebView::IsPrivate::Yes : WebView::IsPrivate::No);
     if (viewOrError.is_error()) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
@@ -632,6 +635,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     job->spaceId = spaceId;
     job->spaceName = spaceName;
     job->profileKey = profileKey;
+    job->loginsMode = loginsMode;
     job->requestedUrl = decision.normalizedUrl;
     job->finalUrl = decision.normalizedUrl;
     job->allowedDomains = decision.allowedDomains;
@@ -1552,6 +1556,7 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
         viewToDestroy = move(job->view);
     }
 
+    QString const loginsMode = job->loginsMode;
     CompletionCallback cb = std::move(job->callback);
 
     auto it = std::find_if(m_jobs.begin(), m_jobs.end(), [job](std::unique_ptr<ActiveJob> const& ptr) {
@@ -1576,8 +1581,12 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
         });
     }
 
-    if (cb)
-        cb(result);
+    if (cb) {
+        QJsonObject finalResult = result;
+        if (!loginsMode.isEmpty() && !finalResult.contains(QStringLiteral("logins")))
+            finalResult.insert(QStringLiteral("logins"), loginsMode);
+        cb(finalResult);
+    }
 }
 
 QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QString const& rawUrl)
