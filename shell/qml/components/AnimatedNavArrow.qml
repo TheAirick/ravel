@@ -7,7 +7,7 @@ Item {
 
     property string direction: "back"      // "back" | "forward"
     property string variant: "chevron"     // "chevron" | "arrow"
-    property int opticalSize: 20
+    property int opticalSize: 18
     property color color: Theme.iconPrimary
     property bool hovered: false
     property bool pressed: false

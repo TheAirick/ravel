@@ -5475,8 +5475,8 @@ void test_hover_overlay_and_qml_policy()
                         qreal const offBarX = sidebarIcon->property("barX").toReal();
                         qreal const offRestBarX = sidebarIcon->property("restBarX").toReal();
                         bool const offBarValid = qFuzzyCompare(offBarX, offRestBarX)
-                            && (qFuzzyCompare(offBarX, 4.0) || qFuzzyCompare(offBarX, 7.0)
-                                || qFuzzyCompare(offBarX, 12.0) || qFuzzyCompare(offBarX, 15.0));
+                            && (qFuzzyCompare(offBarX, 5.5) || qFuzzyCompare(offBarX, 9.0)
+                                || qFuzzyCompare(offBarX, 15.0) || qFuzzyCompare(offBarX, 18.5));
                         bool const offOk = !folderIcon->property("animating").toBool()
                             && !sidebarIcon->property("animating").toBool()
                             && !reloadIcon->property("animating").toBool()
@@ -5535,8 +5535,8 @@ void test_hover_overlay_and_qml_policy()
                         qreal const fullBarX = sidebarIcon->property("barX").toReal();
                         qreal const fullRestBarX = sidebarIcon->property("restBarX").toReal();
                         bool const fullBarValid = qFuzzyCompare(fullBarX, fullRestBarX)
-                            && (qFuzzyCompare(fullBarX, 4.0) || qFuzzyCompare(fullBarX, 7.0)
-                                || qFuzzyCompare(fullBarX, 12.0) || qFuzzyCompare(fullBarX, 15.0));
+                            && (qFuzzyCompare(fullBarX, 5.5) || qFuzzyCompare(fullBarX, 9.0)
+                                || qFuzzyCompare(fullBarX, 15.0) || qFuzzyCompare(fullBarX, 18.5));
                         check(fullCompleted
                                 && (qFuzzyIsNull(fullFolderProg) || qFuzzyCompare(fullFolderProg + 1.0, 2.0))
                                 && fullBarValid
@@ -5897,15 +5897,15 @@ void test_hover_overlay_and_qml_policy()
                     check(!hasIconWarning && warnings.isEmpty(),
                         "RAV-34 #7: zero QML warnings across WonderIcon, Animated*, Shape, PathSvg, and Animators");
 
-                    // Check 8: settings-tab.svg parses as Wonder settings hex nut with fill #8A8A8F
+                    // Check 8: settings-tab.svg parses as stroked Lucide settings gear with stroke #8A8A8F
                     {
                         QFile f(QStringLiteral(RAVEL_SHELL_SOURCE_DIR "/qml/icons/settings-tab.svg"));
                         bool const opened = f.open(QIODevice::ReadOnly);
                         QString const svgText = opened ? QString::fromUtf8(f.readAll()) : QString();
                         check(opened
-                                && svgText.contains(QStringLiteral("fill=\"#8A8A8F\""))
-                                && svgText.contains(QStringLiteral("M12.5 6.34961")),
-                            "RAV-34 #8: settings-tab.svg regenerated as Wonder settings hex nut with #8A8A8F fill");
+                                && svgText.contains(QStringLiteral("stroke=\"#8A8A8F\""))
+                                && svgText.contains(QStringLiteral("M12.22 2")),
+                            "RAV-34 #8: settings-tab.svg regenerated as stroked Lucide settings gear with #8A8A8F stroke");
                     }
                 }
 

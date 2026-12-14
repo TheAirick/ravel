@@ -6,7 +6,7 @@ Item {
     id: root
 
     property bool muted: false
-    property int opticalSize: 20
+    property int opticalSize: 18
     property color color: Theme.iconPrimary
     property color mutedColor: color
     property color crossColor: color
@@ -52,7 +52,7 @@ Item {
         opacity: root.muted ? 0.0 : 1.0
         transform: Scale {
             id: wavesScale
-            origin.x: root.opticalSize * 0.68
+            origin.x: root.opticalSize * (17.0 / 24.0)
             origin.y: root.opticalSize * 0.5
             xScale: root.muted ? 0.6 : 1.0
             yScale: xScale
@@ -94,7 +94,7 @@ Item {
         opacity: root.muted ? 1.0 : 0.0
         transform: Scale {
             id: crossScale
-            origin.x: root.opticalSize * 0.735
+            origin.x: root.opticalSize * (19.0 / 24.0)
             origin.y: root.opticalSize * 0.5
             xScale: root.muted ? 1.0 : 0.6
             yScale: xScale

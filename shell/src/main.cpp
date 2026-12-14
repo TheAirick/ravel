@@ -4397,7 +4397,7 @@ Window {
         spacing: 12
 
         Text {
-            text: "Ravel Wonder Icons (" + (Theme.dark ? "Dark" : "Light") + " — " + sheetWin.glyphCount + " glyphs @ 16px & 20px)"
+            text: "Ravel Lucide Icons (" + (Theme.dark ? "Dark" : "Light") + " — " + sheetWin.glyphCount + " glyphs @ 16px, 18px & 20px)"
             color: Theme.textPrimary
             font.family: Theme.fontFamily
             font.pixelSize: 13
@@ -4488,6 +4488,20 @@ Window {
             AnimatedDropArrow { id: animDrop; objectName: "vDrop" }
             AnimatedSoundIcon { id: animSound; objectName: "vSound" }
             MicroFolderGlyph { objectName: "vMicroFolder" }
+            Rectangle {
+                id: plusProbe
+                objectName: "vPlusProbe"
+                width: 20
+                height: 20
+                color: "#161922"
+                WonderIcon {
+                    anchors.centerIn: parent
+                    name: "plus"
+                    opticalSize: 20
+                    color: "#FFFFFF"
+                    animateColor: false
+                }
+            }
         }
     }
 }
@@ -4535,10 +4549,81 @@ Window {
                     QMetaObject::invokeMethod(sheetWin, "inspectCatalog", Q_RETURN_ARG(QVariant, darkRes));
                     QVariantMap const darkMap = darkRes.toMap();
 
+                    QImage const darkGrab = sheetWin->grabWindow();
                     if (!sheetDir.isEmpty()) {
                         QDir().mkpath(sheetDir);
-                        QImage const darkImg = sheetWin->grabWindow();
-                        darkImg.save(QDir(sheetDir).filePath(QStringLiteral("icons-dark") + dprSuffix));
+                        darkGrab.save(QDir(sheetDir).filePath(QStringLiteral("icons-dark") + dprSuffix));
+                    }
+
+                    // ---- Step 1b: 1x pixel uniformity verification on Lucide `plus` (M5 12H19 M12 5V19) ----
+                    {
+                        auto* probeItem = sheetWin->findChild<QQuickItem*>(QStringLiteral("vPlusProbe"));
+                        bool pixelOk = false;
+                        QString pixelDetail = QStringLiteral("probe missing or grab failed");
+                        if (probeItem && !darkGrab.isNull()) {
+                            qreal const dpr = (sheetWin->width() > 0)
+                                ? (static_cast<qreal>(darkGrab.width()) / static_cast<qreal>(sheetWin->width()))
+                                : 1.0;
+                            QPointF const topLeft = probeItem->mapToScene(QPointF(0, 0));
+                            QRect const cropRect(
+                                qRound(topLeft.x() * dpr),
+                                qRound(topLeft.y() * dpr),
+                                qRound(probeItem->width() * dpr),
+                                qRound(probeItem->height() * dpr));
+                            QImage const probeImg = darkGrab.copy(cropRect).convertToFormat(QImage::Format_ARGB32);
+                            if (!sheetDir.isEmpty() && !probeImg.isNull())
+                                probeImg.save(QDir(sheetDir).filePath(QStringLiteral("plus-probe") + dprSuffix));
+
+                            auto lumAt = [&](int lx, int ly) -> int {
+                                int const px = std::clamp(qRound(lx * dpr), 0, probeImg.width() - 1);
+                                int const py = std::clamp(qRound(ly * dpr), 0, probeImg.height() - 1);
+                                QRgb const c = probeImg.pixel(px, py);
+                                return (qRed(c) * 299 + qGreen(c) * 587 + qBlue(c) * 114) / 1000;
+                            };
+                            auto maxLumInBox = [&](int x0, int y0, int x1, int y1) -> int {
+                                int best = 0;
+                                for (int y = y0; y <= y1; ++y) {
+                                    for (int x = x0; x <= x1; ++x)
+                                        best = std::max(best, lumAt(x, y));
+                                }
+                                return best;
+                            };
+
+                            if (probeImg.width() >= 20 && probeImg.height() >= 20) {
+                                // At 20x20 logical px, Lucide plus M5 12H19 M12 5V19 maps to:
+                                // center (10, 10), shafts x/y in [4.17..15.83].
+                                int const bgLum = lumAt(1, 1);
+                                int const centerLum = maxLumInBox(9, 9, 10, 10);
+                                int const hLeftLum = maxLumInBox(6, 9, 7, 10);
+                                int const hRightLum = maxLumInBox(12, 9, 13, 10);
+                                int const vTopLum = maxLumInBox(9, 6, 10, 7);
+                                int const vBotLum = maxLumInBox(9, 12, 10, 13);
+                                int const minShaft = std::min({ hLeftLum, hRightLum, vTopLum, vBotLum });
+                                int const tipsMax = std::max({
+                                    maxLumInBox(4, 9, 5, 10),
+                                    maxLumInBox(14, 9, 15, 10),
+                                    maxLumInBox(9, 4, 10, 5),
+                                    maxLumInBox(9, 14, 10, 15),
+                                });
+
+                                // Center & mid-shafts must be solid bright white and never dimmer than tips
+                                pixelOk = (bgLum < 45)
+                                    && (centerLum >= 200)
+                                    && (minShaft >= 200)
+                                    && (centerLum >= tipsMax - 12)
+                                    && (minShaft >= tipsMax - 12);
+                                pixelDetail = QStringLiteral("bg=%1 center=%2 shafts=[%3,%4,%5,%6] tipsMax=%7 dpr=%8")
+                                                  .arg(bgLum)
+                                                  .arg(centerLum)
+                                                  .arg(hLeftLum)
+                                                  .arg(hRightLum)
+                                                  .arg(vTopLum)
+                                                  .arg(vBotLum)
+                                                  .arg(tipsMax)
+                                                  .arg(dpr, 0, 'f', 1);
+                            }
+                        }
+                        reportStep(QStringLiteral("1b.plus-pixel-uniformity"), pixelOk, pixelDetail);
                     }
 
                     config->setThemeMode(QStringLiteral("light"));
@@ -4642,9 +4727,9 @@ Window {
                         }, 2500);
 
                         fullOk = settled
-                            && vSidebar->property("opticalSize").toInt() == 20
+                            && vSidebar->property("opticalSize").toInt() == 18
                             && qFuzzyCompare(vFolder->property("progress").toReal() + 1.0, 2.0)
-                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 4.0)
+                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 5.5)
                             && qFuzzyIsNull(vReload->property("angle").toReal())
                             && qFuzzyIsNull(vNavBack->property("offsetX").toReal())
                             && qFuzzyIsNull(vGear->property("angle").toReal())
@@ -4710,7 +4795,7 @@ Window {
                             && !vDrop->property("animating").toBool()
                             && !vSound->property("animating").toBool()
                             && qFuzzyIsNull(vFolder->property("progress").toReal())
-                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 12.0)
+                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 15.0)
                             && !vReload->property("spinning").toBool()
                             && vReload->property("showingStop").toBool()
                             && qFuzzyIsNull(vReload->property("angle").toReal())
@@ -4802,7 +4887,7 @@ Window {
                     std::cerr << "ravel-shell: verify-icons FAILED (" << iconFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-icons OK (5/5 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-icons OK (6/6 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

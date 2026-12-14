@@ -36,12 +36,12 @@ Rectangle {
         onClicked: newTabRow.newTabRequested()
     }
 
-    // 20px Wonder "+" glyph centered on the 16px favicon column (§2.9, RAV-34 §4.1)
+    // 18px Lucide "+" glyph centered on the 16px favicon column (§2.9, RAV-34 §4.1)
     WonderIcon {
-        x: Theme.rowPadL - 2
+        x: Theme.rowPadL - 1
         anchors.verticalCenter: parent.verticalCenter
         name: "plus"
-        opticalSize: 20
+        opticalSize: 18
         color: newTabRow.rowHovered ? Theme.iconPrimary : Theme.iconSecondary
     }
 

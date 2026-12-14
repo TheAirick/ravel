@@ -6,7 +6,7 @@ Item {
     id: root
 
     property bool copied: false
-    property int opticalSize: 20
+    property int opticalSize: 18
     property color color: Theme.iconPrimary
     property color copiedColor: Theme.workspaceAccent
     property bool hovered: false

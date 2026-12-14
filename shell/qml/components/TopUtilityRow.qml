@@ -138,7 +138,7 @@ Item {
                     id: appMenuBtnIcon
                     objectName: "appMenuButtonIcon"
                     name: "more"
-                    opticalSize: 20
+                    opticalSize: 18
                     color: appMenuBtn.resolvedIconColor
                 }
             }

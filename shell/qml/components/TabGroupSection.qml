@@ -181,13 +181,13 @@ Item {
         }
     }
 
-    // 20x20 monochrome Wonder folder with hinged lid animation, centered on the 16px favicon column (RAV-34 §6.1)
+    // 18x18 monochrome Lucide folder with hinged lid animation, centered on the 16px favicon column (RAV-34 §6.1)
     AnimatedFolderIcon {
         id: folderIcon
         objectName: "groupFolderIcon_" + groupRow.groupId
-        x: groupRow.iconX - 2
+        x: groupRow.iconX - 1
         anchors.verticalCenter: parent.verticalCenter
-        opticalSize: 20
+        opticalSize: 18
         open: groupRow.isExpanded
         color: groupRow.iconColor
     }

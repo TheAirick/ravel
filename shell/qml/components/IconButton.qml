@@ -6,7 +6,7 @@ Item {
 
     property string iconName: ""
     property string secondaryIconName: ""
-    property int iconOpticalSize: 20
+    property int iconOpticalSize: 18
     property bool showSecondary: false
     property string tooltipText: ""
     property int buttonRadius: Theme.radiusButton

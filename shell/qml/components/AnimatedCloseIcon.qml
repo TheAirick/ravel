@@ -2,12 +2,12 @@ import QtQuick
 import Ravel.Shell
 
 // Close ("×") <-> Unload ("–") rotation morph icon (RAV-34 §6.10).
-// Swaps back to static Wonder close/minus glyphs at rest so translucent ink never double-blends.
+// Swaps back to static Lucide close/minus glyphs at rest so translucent ink never double-blends.
 Item {
     id: root
 
     property string mode: "close"      // "close" | "minus"
-    property int opticalSize: 20
+    property int opticalSize: 18
     property color color: Theme.iconPrimary
     property bool hovered: false
     property bool pressed: false
@@ -73,15 +73,23 @@ Item {
         color: root.color
     }
 
+    // 24x24 Lucide proxy matching close (M18 6L6 18, len=16.97) <-> minus (M5 12H19, len=14)
     Item {
-        anchors.fill: parent
+        x: 0
+        y: 0
+        width: 24
+        height: 24
         visible: root._showProxy
+        transform: Scale {
+            xScale: root.width / 24.0
+            yScale: root.height / 24.0
+        }
 
         Rectangle {
             anchors.centerIn: parent
-            width: Math.round(root.opticalSize * 9 / 16)
-            height: 1.35
-            radius: 0.675
+            width: 16.97 - 2.97 * root.progress + 1.9
+            height: 1.9
+            radius: 0.95
             antialiasing: true
             color: root.color
             rotation: 45 * (1.0 - root.progress)
@@ -89,9 +97,9 @@ Item {
 
         Rectangle {
             anchors.centerIn: parent
-            width: Math.round(root.opticalSize * 9 / 16)
-            height: 1.35
-            radius: 0.675
+            width: 16.97 - 2.97 * root.progress + 1.9
+            height: 1.9
+            radius: 0.95
             antialiasing: true
             color: root.color
             rotation: -45 * (1.0 - root.progress)

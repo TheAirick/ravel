@@ -6,7 +6,7 @@ import Ravel.Shell
 Item {
     id: root
 
-    property int opticalSize: 20
+    property int opticalSize: 18
     property color color: Theme.iconPrimary
     property bool loading: false
     property bool hovered: false

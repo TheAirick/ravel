@@ -360,7 +360,7 @@ Item {
                     id: updateReadyIcon
                     objectName: "updateReadyIcon"
                     name: "sparkle"
-                    opticalSize: 20
+                    opticalSize: 18
                     color: Theme.workspaceAccent
                     Layout.alignment: Qt.AlignVCenter
                 }

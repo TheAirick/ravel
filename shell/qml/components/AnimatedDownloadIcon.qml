@@ -6,7 +6,7 @@ import Ravel.Shell
 Item {
     id: root
 
-    property int opticalSize: 20
+    property int opticalSize: 18
     property color color: Theme.iconSecondary
     property bool hovered: false
     property bool pressed: false
@@ -69,7 +69,7 @@ Item {
         transform: Scale {
             id: trayScale
             origin.x: root.opticalSize / 2
-            origin.y: Math.round(root.opticalSize * 13 / 16)
+            origin.y: Math.round(root.opticalSize * 21 / 24)
             xScale: 1.0
             yScale: 1.0
         }

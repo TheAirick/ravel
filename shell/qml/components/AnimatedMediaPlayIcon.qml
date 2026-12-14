@@ -3,8 +3,8 @@ import QtQuick.Shapes
 import Ravel.Shell
 
 // Solid Play <-> Pause morphing icon (RAV-34 §6.8).
-// Uses a single WindingFill live proxy during morph and swaps to rounded-corner
-// play-solid / pause-solid Wonder gap glyphs at rest.
+// Uses a single WindingFill live proxy in 24x24 Lucide coordinates during morph and swaps to
+// rounded-corner play-solid / pause-solid glyphs at rest.
 Item {
     id: root
 
@@ -30,24 +30,23 @@ Item {
     }
 
     function _morphPath(t) {
-        var s = root.opticalSize / 16.0
-        var l0x = _lerp(4.5, 4.0, t) * s
-        var l0y = _lerp(3.0, 3.0, t) * s
-        var l1x = _lerp(8.5, 7.0, t) * s
-        var l1y = _lerp(5.5, 3.0, t) * s
-        var l2x = _lerp(8.5, 7.0, t) * s
-        var l2y = _lerp(10.5, 13.0, t) * s
-        var l3x = _lerp(4.5, 4.0, t) * s
-        var l3y = _lerp(13.0, 13.0, t) * s
+        var l0x = _lerp(6.0, 6.0, t)
+        var l0y = _lerp(4.0, 4.0, t)
+        var l1x = _lerp(12.75, 10.5, t)
+        var l1y = _lerp(8.0, 4.0, t)
+        var l2x = _lerp(12.75, 10.5, t)
+        var l2y = _lerp(16.0, 20.0, t)
+        var l3x = _lerp(6.0, 6.0, t)
+        var l3y = _lerp(20.0, 20.0, t)
 
-        var r0x = _lerp(8.5, 9.0, t) * s
-        var r0y = _lerp(5.5, 3.0, t) * s
-        var r1x = _lerp(12.5, 12.0, t) * s
-        var r1y = _lerp(8.0, 3.0, t) * s
-        var r2x = _lerp(12.5, 12.0, t) * s
-        var r2y = _lerp(8.0, 13.0, t) * s
-        var r3x = _lerp(8.5, 9.0, t) * s
-        var r3y = _lerp(10.5, 13.0, t) * s
+        var r0x = _lerp(12.75, 13.5, t)
+        var r0y = _lerp(8.0, 4.0, t)
+        var r1x = _lerp(19.5, 18.0, t)
+        var r1y = _lerp(12.0, 4.0, t)
+        var r2x = _lerp(19.5, 18.0, t)
+        var r2y = _lerp(12.0, 20.0, t)
+        var r3x = _lerp(12.75, 13.5, t)
+        var r3y = _lerp(16.0, 20.0, t)
 
         return "M" + l0x.toFixed(3) + " " + l0y.toFixed(3)
             + "L" + l1x.toFixed(3) + " " + l1y.toFixed(3)
@@ -128,9 +127,16 @@ Item {
 
         // Single WindingFill ShapePath proxy during morph (zero seam double-alpha)
         Shape {
-            anchors.fill: parent
+            x: 0
+            y: 0
+            width: 24
+            height: 24
             visible: root._showProxy
             preferredRendererType: Shape.CurveRenderer
+            transform: Scale {
+                xScale: root.width / 24.0
+                yScale: root.height / 24.0
+            }
 
             ShapePath {
                 fillRule: ShapePath.WindingFill
