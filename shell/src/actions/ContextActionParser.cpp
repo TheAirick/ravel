@@ -912,7 +912,13 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
     int const cap = std::max(512, maxBytes);
 
     QString safePageUrl;
-    (void)isSafeHttpUrl(payload.url, safePageUrl);
+    if (!isSafeHttpUrl(payload.url, safePageUrl)) {
+        // Allow legitimate http(s) page URLs with unencoded query characters (e.g. { } | ^)
+        // by percent-encoding through EmbeddedMetadata::sanitizeHttpUrl before strict validation.
+        QString const encodedPageUrl = EmbeddedMetadata::sanitizeHttpUrl(payload.url);
+        if (!encodedPageUrl.isEmpty())
+            (void)isSafeHttpUrl(encodedPageUrl, safePageUrl);
+    }
     QString safeLinkUrl;
     (void)isSafeHttpUrl(payload.linkUrl, safeLinkUrl);
     QString safeImageUrl;
@@ -929,8 +935,8 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
         65536);
     QString pageMd = sanitizeMultilineText(payload.pageMarkdown, 200000);
 
-    bool const allowEmbedded = !isBlockedInternalPageUrl(payload.url)
-        && !safePageUrl.isEmpty()
+    bool const allowEmbedded = !safePageUrl.isEmpty()
+        && !isBlockedInternalPageUrl(safePageUrl)
         && !payload.embedded.isEmpty();
     QJsonObject embeddedObj = allowEmbedded
         ? EmbeddedMetadata::sanitize(
@@ -981,14 +987,18 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
         encoded = serialize();
     };
 
+    // Progressive truncation order:
+    // 1. Shrink `page_markdown` first so user selections and compact `embedded` survive intact.
+    // 2. On tight caps (e.g. 16 KiB Unix sockets), bound/shrink `embedded` to fit alongside the
+    //    intact user selection BEFORE ever touching `selection_markdown` or `selection_text`.
+    // 3. Only shrink `selection_markdown` / `selection_text` if the payload still exceeds cap
+    //    after `embedded` has been minimized or dropped.
     shrinkField(pageMd);
-    shrinkField(selMd);
-    shrinkField(selText);
 
     if (encoded.size() > cap && !embeddedObj.isEmpty()) {
         embeddedObj = QJsonObject {};
-        QByteArray const baseEncoded = serialize();
-        int const remainingForEmbedded = cap - static_cast<int>(baseEncoded.size()) - 12; // ,"embedded":
+        QByteArray const baseWithSelection = serialize();
+        int const remainingForEmbedded = cap - static_cast<int>(baseWithSelection.size()) - 12; // ,"embedded":
         if (remainingForEmbedded >= 64) {
             embeddedObj = EmbeddedMetadata::sanitize(
                 payload.embedded,
@@ -998,12 +1008,15 @@ QByteArray ContextActionParser::buildJsonPayload(ContextActionPayload const& pay
             encoded = serialize();
             if (encoded.size() > cap) {
                 embeddedObj = QJsonObject {};
-                encoded = baseEncoded;
+                encoded = baseWithSelection;
             }
         } else {
-            encoded = baseEncoded;
+            encoded = baseWithSelection;
         }
     }
+
+    shrinkField(selMd);
+    shrinkField(selText);
 
     if (encoded.size() > cap)
         return {};

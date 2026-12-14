@@ -123,6 +123,7 @@ bool isMetaUrlKey(QString const& lowerKey)
 bool isJsonLdUrlKey(QString const& key)
 {
     static QSet<QString> const kKeys = {
+        QStringLiteral("@id"),
         QStringLiteral("url"),
         QStringLiteral("image"),
         QStringLiteral("logo"),
@@ -204,9 +205,7 @@ QJsonValue sanitizeJsonLdValue(
             return safe.isEmpty() ? QJsonValue::Undefined : QJsonValue(safe);
         }
         QString const clean = sanitizeSingleLine(rawStr, limits.maxString);
-        if (clean.isEmpty() || hasDangerousSchemePrefix(clean))
-            return QJsonValue::Undefined;
-        return QJsonValue(clean);
+        return clean.isEmpty() ? QJsonValue::Undefined : QJsonValue(clean);
     }
 
     if (val.isArray()) {
@@ -390,6 +389,7 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
     ]);
 
     const LD_URL_KEYS = new Set([
+        '@id',
         'url',
         'image',
         'logo',
@@ -418,8 +418,7 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
                 return u || undefined;
             }
             const s = stripCtrl(val);
-            if (!s || hasDangerousScheme(s)) return undefined;
-            return s.slice(0, MAX_STRING);
+            return s ? s.slice(0, MAX_STRING) : undefined;
         }
         if (Array.isArray(val)) {
             if (depth >= MAX_DEPTH) return undefined;
@@ -462,7 +461,9 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
     const embedded = {};
 
     try {
-        const proto = String(location.protocol || '').toLowerCase();
+        const proto = (typeof location === 'object' && location && typeof location.protocol === 'string')
+            ? location.protocol.toLowerCase()
+            : '';
         if (proto !== 'http:' && proto !== 'https:') return embedded;
     } catch (_) {
         return embedded;
@@ -495,8 +496,7 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
             if (OG_URL_KEYS.has(prop)) {
                 val = safeHttpUrl(rawContent);
             } else {
-                const s = stripCtrl(rawContent);
-                val = hasDangerousScheme(s) ? '' : s.slice(0, MAX_STRING);
+                val = stripCtrl(rawContent).slice(0, MAX_STRING);
             }
             if (val) {
                 og[prop] = val;
@@ -516,8 +516,7 @@ inline constexpr char kExtractFunctionTemplate[] = R"RAVEL_JS(
             if (META_URL_KEYS.has(name)) {
                 val = safeHttpUrl(rawContent);
             } else {
-                const s = stripCtrl(rawContent);
-                val = hasDangerousScheme(s) ? '' : s.slice(0, MAX_STRING);
+                val = stripCtrl(rawContent).slice(0, MAX_STRING);
             }
             if (val) meta[name] = val;
         }
@@ -587,7 +586,7 @@ bool EmbeddedMetadata::isHttpPageUrl(QString const& rawUrl)
     if (hasDangerousSchemePrefix(trimmed))
         return false;
 
-    QUrl const parsed(trimmed, QUrl::StrictMode);
+    QUrl const parsed(trimmed, QUrl::TolerantMode);
     if (!parsed.isValid() || parsed.isRelative())
         return false;
 
@@ -607,14 +606,14 @@ QString EmbeddedMetadata::sanitizeHttpUrl(QString const& rawUrl, QString const& 
     if (hasDangerousSchemePrefix(trimmed))
         return {};
 
-    QUrl parsed(trimmed, QUrl::StrictMode);
+    QUrl parsed(trimmed, QUrl::TolerantMode);
     if (!parsed.isValid())
         return {};
 
     if (parsed.isRelative()) {
         if (!isHttpPageUrl(basePageUrl))
             return {};
-        QUrl const base(basePageUrl.trimmed(), QUrl::StrictMode);
+        QUrl const base(basePageUrl.trimmed(), QUrl::TolerantMode);
         parsed = base.resolved(parsed);
         if (!parsed.isValid() || parsed.isRelative())
             return {};
@@ -690,9 +689,7 @@ QJsonObject EmbeddedMetadata::sanitize(
             if (isOgUrlKey(prop)) {
                 val = sanitizeHttpUrl(it.value().toString(), pageUrl);
             } else {
-                QString const s = sanitizeSingleLine(it.value().toString(), kMaxStringChars);
-                if (!hasDangerousSchemePrefix(s))
-                    val = s;
+                val = sanitizeSingleLine(it.value().toString(), kMaxStringChars);
             }
             if (!val.isEmpty()) {
                 cleanOg.insert(prop, val);
@@ -717,9 +714,7 @@ QJsonObject EmbeddedMetadata::sanitize(
             if (isMetaUrlKey(name)) {
                 val = sanitizeHttpUrl(it.value().toString(), pageUrl);
             } else {
-                QString const s = sanitizeSingleLine(it.value().toString(), kMaxStringChars);
-                if (!hasDangerousSchemePrefix(s))
-                    val = s;
+                val = sanitizeSingleLine(it.value().toString(), kMaxStringChars);
             }
             if (!val.isEmpty())
                 cleanMeta.insert(name, val);

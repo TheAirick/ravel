@@ -3262,11 +3262,36 @@ void RavelWebViewItem::extractReadabilityPayload(
     int const cssX = cssPt.x();
     int const cssY = cssPt.y();
 
+    auto computeWebOrigin = [](QString const& rawUrl) -> QString {
+        QUrl const u(rawUrl.trimmed(), QUrl::TolerantMode);
+        if (!u.isValid() || u.isRelative())
+            return {};
+        QString const scheme = u.scheme().toLower();
+        if (scheme != QStringLiteral("http") && scheme != QStringLiteral("https"))
+            return {};
+        QString const host = u.host(QUrl::FullyEncoded).trimmed().toLower();
+        if (host.isEmpty())
+            return {};
+        int const port = u.port(-1);
+        bool const isDefaultPort = (port == -1)
+            || (scheme == QStringLiteral("http") && port == 80)
+            || (scheme == QStringLiteral("https") && port == 443);
+        if (isDefaultPort)
+            return scheme + QStringLiteral("://") + host;
+        return scheme + QStringLiteral("://") + host + QLatin1Char(':') + QString::number(port);
+    };
+
     QString const pageUrlSnapshot = m_url;
-    bool const shouldExtractEmbedded = includeEmbedded && EmbeddedMetadata::isHttpPageUrl(pageUrlSnapshot);
+    quint64 const navGenSnapshot = m_navigationGeneration;
+    QString const expectedOrigin = computeWebOrigin(pageUrlSnapshot);
+    bool const shouldExtractEmbedded = includeEmbedded
+        && EmbeddedMetadata::isHttpPageUrl(pageUrlSnapshot)
+        && !expectedOrigin.isEmpty();
     QString const embeddedExpr = shouldExtractEmbedded
         ? EmbeddedMetadata::buildExtractExpression(/*includeCaptionTracks=*/false)
         : QStringLiteral("null");
+    QString const expectedOriginJson = QString::fromUtf8(
+        QJsonDocument(QJsonArray { expectedOrigin }).toJson(QJsonDocument::Compact));
 
     QString const script = QStringLiteral(
         "(() => {"
@@ -3333,16 +3358,22 @@ void RavelWebViewItem::extractReadabilityPayload(
         "      const anchor = hit && hit.closest ? hit.closest('a[href]') : null;"
         "      if (anchor) linkText = String(anchor.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 240);"
         "    }"
+        "    const EXPECTED_ORIGIN = (%4)[0];"
         "    let embedded = null;"
-        "    try { embedded = %3; } catch (_) { embedded = null; }"
-        "    return JSON.stringify({ href: String(location.href || ''), selection_text: selText, selection_markdown: selMd, page_markdown: pageMd, link_text: linkText, embedded });"
+        "    try {"
+        "      if (typeof location === 'object' && location && location.origin === EXPECTED_ORIGIN) {"
+        "        embedded = %3;"
+        "      }"
+        "    } catch (_) { embedded = null; }"
+        "    return JSON.stringify({ selection_text: selText, selection_markdown: selMd, page_markdown: pageMd, link_text: linkText, embedded });"
         "  } catch (_) {"
-        "    return JSON.stringify({ href: '', selection_text: '', selection_markdown: '', page_markdown: '', link_text: '', embedded: null });"
+        "    return JSON.stringify({ selection_text: '', selection_markdown: '', page_markdown: '', link_text: '', embedded: null });"
         "  }"
         "})()")
-                               .arg(QString::number(cssX), QString::number(cssY), embeddedExpr);
+                               .arg(QString::number(cssX), QString::number(cssY), embeddedExpr, expectedOriginJson);
 
-    evaluateJavaScript(script, [completed, settle, fallback, shouldExtractEmbedded, pageUrlSnapshot](QString const& rawResult) {
+    QPointer<RavelWebViewItem> safeSelf(this);
+    evaluateJavaScript(script, [safeSelf, completed, settle, fallback, shouldExtractEmbedded, pageUrlSnapshot, navGenSnapshot, expectedOrigin, computeWebOrigin](QString const& rawResult) {
         if (*completed)
             return;
 
@@ -3364,18 +3395,18 @@ void RavelWebViewItem::extractReadabilityPayload(
             out.insert(QStringLiteral("page_markdown"), pageMd);
             if (!linkText.isEmpty())
                 out.insert(QStringLiteral("link_text"), linkText);
-            if (shouldExtractEmbedded && obj.value(QStringLiteral("embedded")).isObject()) {
-                QString const jsHref = obj.value(QStringLiteral("href")).toString().trimmed();
-                QString const effectiveUrl = jsHref.isEmpty() ? pageUrlSnapshot : jsHref;
-                if (EmbeddedMetadata::isHttpPageUrl(effectiveUrl)) {
-                    QJsonObject const cleanEmbedded = EmbeddedMetadata::sanitize(
-                        obj.value(QStringLiteral("embedded")).toObject(),
-                        effectiveUrl,
-                        EmbeddedMetadata::kMaxEmbeddedBytes,
-                        /*allowCaptionTracks=*/false);
-                    if (!cleanEmbedded.isEmpty())
-                        out.insert(QStringLiteral("embedded"), cleanEmbedded.toVariantMap());
-                }
+            if (shouldExtractEmbedded
+                && safeSelf
+                && safeSelf->m_navigationGeneration == navGenSnapshot
+                && computeWebOrigin(safeSelf->m_url) == expectedOrigin
+                && obj.value(QStringLiteral("embedded")).isObject()) {
+                QJsonObject const cleanEmbedded = EmbeddedMetadata::sanitize(
+                    obj.value(QStringLiteral("embedded")).toObject(),
+                    pageUrlSnapshot,
+                    EmbeddedMetadata::kMaxEmbeddedBytes,
+                    /*allowCaptionTracks=*/false);
+                if (!cleanEmbedded.isEmpty())
+                    out.insert(QStringLiteral("embedded"), cleanEmbedded.toVariantMap());
             }
         }
         settle(out);

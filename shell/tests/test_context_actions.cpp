@@ -986,21 +986,118 @@ void testEmbeddedMetadataSanitizationAndTruncation()
     expect(bigObj.value(QStringLiteral("page_markdown")).toString().size() < 260 * 1024,
         QStringLiteral("page_markdown shrank to fit within 256 KiB cap"));
 
-    // 5. Last-resort embedded shrinking on small 16 KiB Unix socket cap when embedded itself > 16 KiB
+    // 5. M1 regression: 16 KiB Unix socket cap with 500-char user selection + ~32 KiB embedded JSON-LD/OG:
+    // page_markdown shrinks first, then embedded shrinks/bounds BEFORE selection_text/selection_markdown are ever touched!
+    QString const userSelText = QStringLiteral("User highlighted quote: ") + QString(476, QLatin1Char('S'));
+    QString const userSelMd = QStringLiteral("**User highlighted quote:** ") + QString(472, QLatin1Char('M'));
     ContextActionPayload sockHugeEmb;
     sockHugeEmb.url = pageUrl;
     sockHugeEmb.title = QStringLiteral("Socket Huge Embedded");
+    sockHugeEmb.selectionText = userSelText;
+    sockHugeEmb.selectionMarkdown = userSelMd;
     sockHugeEmb.pageMarkdown = QString(20 * 1024, QLatin1Char('P'));
     sockHugeEmb.embedded = hugeRaw;
     QByteArray const sockBytes = ContextActionParser::buildJsonPayload(sockHugeEmb, ContextActionParser::kMaxSocketJsonBytes - 1);
     expect(!sockBytes.isEmpty() && sockBytes.size() <= ContextActionParser::kMaxSocketJsonBytes - 1,
-        QStringLiteral("oversized embedded shrinks gracefully for 16 KiB Unix socket cap"));
+        QStringLiteral("M1: oversized embedded + 500-char selection fits strictly <= 16 KiB socket cap"));
     QJsonObject const sockObj = QJsonDocument::fromJson(sockBytes).object();
     expect(sockObj.value(QStringLiteral("page_markdown")).toString().isEmpty(),
-        QStringLiteral("page_markdown shrunk before embedded on 16 KiB socket cap"));
+        QStringLiteral("M1: page_markdown shrunk first on 16 KiB socket cap"));
+    expect(sockObj.value(QStringLiteral("selection_text")).toString() == userSelText,
+        QStringLiteral("M1: 500-char selection_text survives 100% intact before embedded shrinks"));
+    expect(sockObj.value(QStringLiteral("selection_markdown")).toString() == userSelMd,
+        QStringLiteral("M1: 500-char selection_markdown survives 100% intact before embedded shrinks"));
     expect(sockObj.value(QStringLiteral("embedded")).toObject().value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:title")).toString()
             == QStringLiteral("Ultra Monitor"),
-        QStringLiteral("compact open_graph survives last-resort socket embedded bounding"));
+        QStringLiteral("M1: compact open_graph still survives alongside intact selection on 16 KiB socket cap"));
+
+    // 6. S1 regression: legitimate page URL with unencoded { } | ^ in query string preserves embedded metadata
+    QString const tolerantUrl = QStringLiteral("https://example.com/search?q={a|b}^c");
+    QJsonObject const tolerantRaw {
+        { QStringLiteral("canonical"), QStringLiteral("/search-results") },
+        { QStringLiteral("open_graph"), QJsonObject {
+            { QStringLiteral("og:title"), QStringLiteral("Query Results") },
+            { QStringLiteral("og:image"), QStringLiteral("/thumb.png") },
+        } },
+        { QStringLiteral("json_ld"), QJsonArray {
+            QJsonObject {
+                { QStringLiteral("@type"), QStringLiteral("SearchResultsPage") },
+                { QStringLiteral("name"), QStringLiteral("Results for {a|b}^c") },
+            },
+        } },
+    };
+    expect(EmbeddedMetadata::isHttpPageUrl(tolerantUrl),
+        QStringLiteral("S1: isHttpPageUrl accepts { } | ^ in query string"));
+    QJsonObject const tolerantSanitized = EmbeddedMetadata::sanitize(tolerantRaw, tolerantUrl);
+    expect(tolerantSanitized.value(QStringLiteral("canonical")).toString() == QStringLiteral("https://example.com/search-results")
+            && tolerantSanitized.value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:image")).toString()
+                == QStringLiteral("https://example.com/thumb.png")
+            && !tolerantSanitized.value(QStringLiteral("json_ld")).toArray().isEmpty(),
+        QStringLiteral("S1: EmbeddedMetadata::sanitize preserves embedded on URL with { } | ^ query"));
+    ContextActionPayload tolerantPayload;
+    tolerantPayload.url = tolerantUrl;
+    tolerantPayload.title = QStringLiteral("Search");
+    tolerantPayload.embedded = tolerantRaw;
+    QJsonObject const tolerantBuilt = QJsonDocument::fromJson(ContextActionParser::buildJsonPayload(tolerantPayload)).object();
+    expect(tolerantBuilt.value(QStringLiteral("embedded")).toObject().value(QStringLiteral("open_graph")).toObject().value(QStringLiteral("og:title")).toString()
+            == QStringLiteral("Query Results"),
+        QStringLiteral("S1: buildJsonPayload preserves embedded on URL with { } | ^ query"));
+
+    // 7. S2 regression: plain-text strings starting with "About:", "Data:", "File:" survive in OG/meta/JSON-LD,
+    // while unsafe schemes in URL-typed fields (og:image, JSON-LD url, JSON-LD @id) are still stripped!
+    QJsonObject const plainTextPrefixRaw {
+        { QStringLiteral("open_graph"), QJsonObject {
+            { QStringLiteral("og:title"), QStringLiteral("About: Our Company") },
+            { QStringLiteral("og:description"), QStringLiteral("Data: Summary of Q4 Results") },
+            { QStringLiteral("og:image"), QStringLiteral("javascript:alert(1)") },
+        } },
+        { QStringLiteral("meta"), QJsonObject {
+            { QStringLiteral("description"), QStringLiteral("File: Annual Report") },
+            { QStringLiteral("twitter:title"), QStringLiteral("About: Our Company") },
+            { QStringLiteral("twitter:image"), QStringLiteral("file:///etc/passwd") },
+        } },
+        { QStringLiteral("json_ld"), QJsonArray {
+            QJsonObject {
+                { QStringLiteral("@type"), QStringLiteral("Organization") },
+                { QStringLiteral("@id"), QStringLiteral("javascript:evil()") },
+                { QStringLiteral("name"), QStringLiteral("About: Our Company") },
+                { QStringLiteral("description"), QStringLiteral("Data: Summary") },
+                { QStringLiteral("url"), QStringLiteral("javascript:alert(1)") },
+            },
+            QJsonObject {
+                { QStringLiteral("@type"), QStringLiteral("Article") },
+                { QStringLiteral("@id"), QStringLiteral("#article-1") },
+                { QStringLiteral("headline"), QStringLiteral("Data: Summary") },
+            },
+        } },
+    };
+    QJsonObject const s2Clean = EmbeddedMetadata::sanitize(plainTextPrefixRaw, pageUrl);
+    QJsonObject const s2Og = s2Clean.value(QStringLiteral("open_graph")).toObject();
+    QJsonObject const s2Meta = s2Clean.value(QStringLiteral("meta")).toObject();
+    QJsonArray const s2Ld = s2Clean.value(QStringLiteral("json_ld")).toArray();
+    expect(s2Og.value(QStringLiteral("og:title")).toString() == QStringLiteral("About: Our Company"),
+        QStringLiteral("S2: og:title 'About: Our Company' survives"));
+    expect(s2Og.value(QStringLiteral("og:description")).toString() == QStringLiteral("Data: Summary of Q4 Results"),
+        QStringLiteral("S2: og:description 'Data: Summary of Q4 Results' survives"));
+    expect(!s2Og.contains(QStringLiteral("og:image")),
+        QStringLiteral("S2: javascript: og:image is still stripped"));
+    expect(s2Meta.value(QStringLiteral("description")).toString() == QStringLiteral("File: Annual Report")
+            && s2Meta.value(QStringLiteral("twitter:title")).toString() == QStringLiteral("About: Our Company")
+            && !s2Meta.contains(QStringLiteral("twitter:image")),
+        QStringLiteral("S2: plain-text meta prefixes survive while file:// twitter:image is stripped"));
+    expect(s2Ld.size() == 2, QStringLiteral("S2: both JSON-LD items preserved"));
+    if (s2Ld.size() == 2) {
+        QJsonObject const org = s2Ld.at(0).toObject();
+        expect(org.value(QStringLiteral("name")).toString() == QStringLiteral("About: Our Company")
+                && org.value(QStringLiteral("description")).toString() == QStringLiteral("Data: Summary")
+                && !org.contains(QStringLiteral("url"))
+                && !org.contains(QStringLiteral("@id")),
+            QStringLiteral("S2: JSON-LD plain text survives while javascript: url and @id are stripped"));
+        QJsonObject const art = s2Ld.at(1).toObject();
+        expect(art.value(QStringLiteral("@id")).toString() == pageUrl + QStringLiteral("#article-1")
+                && art.value(QStringLiteral("headline")).toString() == QStringLiteral("Data: Summary"),
+            QStringLiteral("S2: valid relative JSON-LD @id resolves cleanly while plain text survives"));
+    }
 }
 
 }
