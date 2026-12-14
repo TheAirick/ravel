@@ -167,6 +167,33 @@ QtObject {
 
     readonly property int canvasInset: RavelConfig.windowInset
     readonly property int canvasRadius: RavelConfig.windowRadius
+
+    // ---- RAV-40 pop-out cards nested inside the web canvas ----
+    // Concentric corner radius math: an outer arc of radius R (canvasRadius) and an inner arc of
+    // radius r, offset by gap g on both axes, are separated along the 45-degree diagonal by:
+    //   d = sqrt(2) * (g + (r - R) * (1 - 1 / sqrt(2)))
+    // When r = R - g, d = g (true concentric); r > R - g is slightly roomier; r < R - g pinches.
+    // Clamping r = min(popoutRadiusMax, max(radiusControl, R - g)) guarantees d >= g without
+    // turning very round windows into pill cards.
+    readonly property int popoutGap: sidebarPadX                    // 6 / 8 / 10: same rhythm as sidebar padding
+    readonly property int popoutPad: pick(8, 10, 12)                // Site Controls inner padding
+    readonly property int hoverCardPad: pick(6, 8, 10)              // Tab hover card inner padding
+    readonly property int popoutRadiusMax: 18
+    readonly property int popoutRadius: Math.min(popoutRadiusMax,
+        Math.max(radiusControl, canvasRadius - popoutGap))
+    readonly property int popoutTileRadius: Math.max(radiusRow, popoutRadius - popoutPad)
+    readonly property int hoverTileRadius: Math.max(radiusRow, popoutRadius - hoverCardPad)
+    readonly property int siteControlsW: pick(272, 288, 304)
+    readonly property int tabHoverCardW: pick(244, 260, 276)
+    readonly property int popoutTileH: tileH                        // 34 / 40 / 46: same height as Essentials tiles
+    readonly property int hoverTileH: pick(40, 44, 48)
+    readonly property int popoutRowH: pick(40, 44, 48)
+    readonly property int popoutSectionGap: pick(10, 12, 14)
+    readonly property color popoutTileFill: inkA(dark ? 0.065 : 0.045)
+    readonly property color popoutTileFillHover: inkA(dark ? 0.105 : 0.08)
+    readonly property color popoutTileStroke: inkA(dark ? 0.09 : 0.095)
+    readonly property color popoutDivider: inkA(0.06)
+
     readonly property int fadeW: 24
     readonly property int loadingLineH: 2
     readonly property int loadingLineInset: 10

@@ -270,6 +270,7 @@ foreach(_comp
     PeekWindow.qml
     PipWindow.qml
     PopoverCard.qml
+    PopoutGeometry.js
     SectionDivider.qml
     SettingsAppearance.qml
     SettingsAutomation.qml
@@ -536,6 +537,7 @@ qt_add_qml_module(ravel-shell
     RESOURCES
         qml/icons/settings-tab.svg
         qml/icons/wonder/WonderPaths.js
+        qml/components/PopoutGeometry.js
         qml/components/SettingsShortcutCatalog.js
 )
 

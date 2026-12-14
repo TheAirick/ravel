@@ -41,11 +41,24 @@ QtObject {
     readonly property int loadingFinish: ms(120)
     readonly property int loadingFade: ms(240)
 
-    // Interaction dwell / dismiss timers (not motion-scaled, §1.5, RAV-29)
+    // Interaction dwell / dismiss timers (not motion-scaled, §1.5, RAV-29, RAV-40)
     readonly property int peekOpenDelay: 55
     readonly property int peekCloseDelay: 250
     readonly property int dwellDelay: 220
     readonly property int folderExpandDwellDelay: 450
+    readonly property int pillRevealCollapseDelay: 120
+    readonly property int tabHoverOpenDelay: 420
+    readonly property int tabHoverGraceDelay: 180
+    readonly property int tabHoverBridgeMaxDelay: 450
+    readonly property int tabHoverWarmWindow: 320
+
+    // RAV-40 pop-out cards & URL pill reveal durations (motion-scaled)
+    readonly property int popoutIn: ms(180)
+    readonly property int popoutOut: ms(120)
+    readonly property int pillRevealStagger: ms(28)
+    readonly property int pillRevealOut: ms(120)
+    readonly property int tileConfirm: ms(160)
+    readonly property int tabHoverGlide: hoverGlideMs
 
     // Easing curves (§5.1, Ardia EmilEaseOut)
     readonly property var emilEaseOut: [0.22, 1.0, 0.36, 1.0, 1.0, 1.0]
