@@ -166,7 +166,7 @@ Item {
 
         WonderIcon {
             name: "search"
-            opticalSize: 16
+            opticalSize: 20
             color: Theme.iconSecondary
             Layout.alignment: Qt.AlignVCenter
         }

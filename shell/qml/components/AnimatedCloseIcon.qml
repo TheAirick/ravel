@@ -7,7 +7,7 @@ Item {
     id: root
 
     property string mode: "close"      // "close" | "minus"
-    property int opticalSize: 16
+    property int opticalSize: 20
     property color color: Theme.iconPrimary
     property bool hovered: false
     property bool pressed: false
@@ -79,9 +79,9 @@ Item {
 
         Rectangle {
             anchors.centerIn: parent
-            width: 9
-            height: 1
-            radius: 0.5
+            width: Math.round(root.opticalSize * 9 / 16)
+            height: 1.35
+            radius: 0.675
             antialiasing: true
             color: root.color
             rotation: 45 * (1.0 - root.progress)
@@ -89,9 +89,9 @@ Item {
 
         Rectangle {
             anchors.centerIn: parent
-            width: 9
-            height: 1
-            radius: 0.5
+            width: Math.round(root.opticalSize * 9 / 16)
+            height: 1.35
+            radius: 0.675
             antialiasing: true
             color: root.color
             rotation: -45 * (1.0 - root.progress)

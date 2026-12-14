@@ -8,9 +8,10 @@ Item {
     id: icon
 
     property string name: ""
-    property int opticalSize: 16                 // 16 | 20
+    property int opticalSize: 20                 // 16 | 20
     property string part: ""                     // optional single part (animated composites)
     property color color: Theme.iconPrimary
+    property real weightStroke: 0.35             // visual weight reinforcement & CurveRenderer inner-corner pinhole seal
     property bool animateColor: true
 
     readonly property var entry: WonderPaths.lookup(name, opticalSize, part)
@@ -42,21 +43,27 @@ Item {
         ShapePath {
             fillRule: ShapePath.WindingFill
             fillColor: icon.color
-            strokeWidth: -1
+            strokeColor: icon.color
+            strokeWidth: (icon.valid && icon.entry.fillNZ !== WonderPaths.EMPTY && icon.weightStroke > 0) ? icon.weightStroke : -1
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
             PathSvg { path: icon.valid ? icon.entry.fillNZ : WonderPaths.EMPTY }
         }
 
         ShapePath {
             fillRule: ShapePath.OddEvenFill
             fillColor: icon.color
-            strokeWidth: -1
+            strokeColor: icon.color
+            strokeWidth: (icon.valid && icon.entry.fillEO !== WonderPaths.EMPTY && icon.weightStroke > 0) ? icon.weightStroke : -1
+            capStyle: ShapePath.RoundCap
+            joinStyle: ShapePath.RoundJoin
             PathSvg { path: icon.valid ? icon.entry.fillEO : WonderPaths.EMPTY }
         }
 
         ShapePath {
             fillColor: "transparent"
             strokeColor: icon.color
-            strokeWidth: (icon.valid && icon.entry.stroke !== WonderPaths.EMPTY) ? 1 : -1
+            strokeWidth: (icon.valid && icon.entry.stroke !== WonderPaths.EMPTY) ? (1 + Math.max(0, icon.weightStroke)) : -1
             capStyle: ShapePath.RoundCap
             joinStyle: ShapePath.RoundJoin
             PathSvg { path: icon.valid ? icon.entry.stroke : WonderPaths.EMPTY }

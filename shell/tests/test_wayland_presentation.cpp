@@ -5473,8 +5473,10 @@ void test_hover_overlay_and_qml_policy()
 
                         qreal const offFolderProg = folderIcon->property("progress").toReal();
                         qreal const offBarX = sidebarIcon->property("barX").toReal();
-                        bool const offBarValid = qFuzzyCompare(offBarX, 3.0) || qFuzzyCompare(offBarX, 5.0)
-                            || qFuzzyCompare(offBarX, 10.0) || qFuzzyCompare(offBarX, 12.0);
+                        qreal const offRestBarX = sidebarIcon->property("restBarX").toReal();
+                        bool const offBarValid = qFuzzyCompare(offBarX, offRestBarX)
+                            && (qFuzzyCompare(offBarX, 4.0) || qFuzzyCompare(offBarX, 7.0)
+                                || qFuzzyCompare(offBarX, 12.0) || qFuzzyCompare(offBarX, 15.0));
                         bool const offOk = !folderIcon->property("animating").toBool()
                             && !sidebarIcon->property("animating").toBool()
                             && !reloadIcon->property("animating").toBool()
@@ -5531,8 +5533,10 @@ void test_hover_overlay_and_qml_policy()
 
                         qreal const fullFolderProg = folderIcon->property("progress").toReal();
                         qreal const fullBarX = sidebarIcon->property("barX").toReal();
-                        bool const fullBarValid = qFuzzyCompare(fullBarX, 3.0) || qFuzzyCompare(fullBarX, 5.0)
-                            || qFuzzyCompare(fullBarX, 10.0) || qFuzzyCompare(fullBarX, 12.0);
+                        qreal const fullRestBarX = sidebarIcon->property("restBarX").toReal();
+                        bool const fullBarValid = qFuzzyCompare(fullBarX, fullRestBarX)
+                            && (qFuzzyCompare(fullBarX, 4.0) || qFuzzyCompare(fullBarX, 7.0)
+                                || qFuzzyCompare(fullBarX, 12.0) || qFuzzyCompare(fullBarX, 15.0));
                         check(fullCompleted
                                 && (qFuzzyIsNull(fullFolderProg) || qFuzzyCompare(fullFolderProg + 1.0, 2.0))
                                 && fullBarValid

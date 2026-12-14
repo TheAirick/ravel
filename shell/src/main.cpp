@@ -4642,8 +4642,9 @@ Window {
                         }, 2500);
 
                         fullOk = settled
+                            && vSidebar->property("opticalSize").toInt() == 20
                             && qFuzzyCompare(vFolder->property("progress").toReal() + 1.0, 2.0)
-                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 3.0)
+                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 4.0)
                             && qFuzzyIsNull(vReload->property("angle").toReal())
                             && qFuzzyIsNull(vNavBack->property("offsetX").toReal())
                             && qFuzzyIsNull(vGear->property("angle").toReal())
@@ -4709,7 +4710,7 @@ Window {
                             && !vDrop->property("animating").toBool()
                             && !vSound->property("animating").toBool()
                             && qFuzzyIsNull(vFolder->property("progress").toReal())
-                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 10.0)
+                            && qFuzzyCompare(vSidebar->property("barX").toReal(), 12.0)
                             && !vReload->property("spinning").toBool()
                             && vReload->property("showingStop").toBool()
                             && qFuzzyIsNull(vReload->property("angle").toReal())

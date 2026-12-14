@@ -16,6 +16,7 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
+        iconOpticalSize: 16
         iconName: "minus"
         activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: Theme.iconPrimary
@@ -32,6 +33,7 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
+        iconOpticalSize: 16
         iconName: "close"
         activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: "#FFFFFF"
@@ -47,6 +49,7 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
+        iconOpticalSize: 16
         iconName: "window-maximize"
         activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: Theme.iconPrimary
@@ -67,6 +70,7 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
+        iconOpticalSize: 16
         iconName: "minus"
         activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: Theme.iconPrimary
@@ -83,6 +87,7 @@ Row {
         width: Theme.windowControlSize
         height: Theme.windowControlSize
         buttonRadius: Theme.windowControlSize / 2
+        iconOpticalSize: 16
         iconName: "close"
         activeGlyphColor: Theme.iconSecondary
         hoverGlyphColor: "#FFFFFF"

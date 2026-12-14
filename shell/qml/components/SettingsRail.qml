@@ -29,11 +29,11 @@ Item {
     implicitWidth: layoutMode === "wide" ? 208 : (layoutMode === "medium" ? 56 : 0)
     implicitHeight: isHorizontal ? 36 : 0
 
-    // Wonder category glyph (16x16, 1px Wonder optical grid)
+    // Wonder category glyph (20x20 in wide/medium rail, 16x16 in compact narrow pills)
     component CategoryGlyph: WonderIcon {
         id: glyph
         property string kind: "appearance"
-        opticalSize: 16
+        opticalSize: railRoot.isHorizontal ? 16 : 20
         name: kind === "appearance" ? "theme-system"
             : (kind === "tabs" ? "collapsed-tabs"
             : (kind === "media" ? "app-window-play"

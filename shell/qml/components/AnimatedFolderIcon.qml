@@ -6,11 +6,13 @@ import Ravel.Shell
 Item {
     id: root
 
-    property int opticalSize: 16
+    property int opticalSize: 20
     property bool open: false
     property color color: Theme.iconPrimary
     property bool hovered: false
     property bool pressed: false
+
+    readonly property real s: opticalSize / 16.0
 
     property bool _ready: false
     property real progress: 0.0
@@ -95,8 +97,8 @@ Item {
 
         transform: Scale {
             id: lidScale
-            origin.x: 8
-            origin.y: 12
+            origin.x: 8 * root.s
+            origin.y: 12 * root.s
             xScale: 1.0
             yScale: 1.0
         }
@@ -105,65 +107,65 @@ Item {
             anchors.fill: parent
             preferredRendererType: Shape.CurveRenderer
 
-            // Back body + tab (trimmed by 0.5px at both T-junctions with FlatCap so translucent ink never overlaps)
+            // Back body + tab (trimmed at both T-junctions with FlatCap so translucent ink never overlaps)
             ShapePath {
                 fillColor: "transparent"
                 strokeColor: root.color
-                strokeWidth: 1
+                strokeWidth: 1.35
                 capStyle: ShapePath.FlatCap
                 joinStyle: ShapePath.RoundJoin
 
-                startX: 12.5
-                startY: (7.5 + 1.0 * root.progress) - 0.5
+                startX: 12.5 * root.s
+                startY: ((7.5 + 1.0 * root.progress) - 0.5) * root.s
 
-                PathLine { x: 12.5; y: 6.6 }
-                PathQuad { controlX: 12.5; controlY: 5.0; x: 10.9; y: 5.0 }
-                PathLine { x: 8.6; y: 5.0 }
-                PathLine { x: 7.85; y: 4.25 }
-                PathQuad { controlX: 7.5; controlY: 4.0; x: 6.3; y: 4.0 }
-                PathLine { x: 5.1; y: 4.0 }
-                PathQuad { controlX: 3.5; controlY: 4.0; x: 3.5; y: 5.6 }
-                PathLine { x: 3.5; y: 11.5 }
+                PathLine { x: 12.5 * root.s; y: 6.6 * root.s }
+                PathQuad { controlX: 12.5 * root.s; controlY: 5.0 * root.s; x: 10.9 * root.s; y: 5.0 * root.s }
+                PathLine { x: 8.6 * root.s; y: 5.0 * root.s }
+                PathLine { x: 7.85 * root.s; y: 4.25 * root.s }
+                PathQuad { controlX: 7.5 * root.s; controlY: 4.0 * root.s; x: 6.3 * root.s; y: 4.0 * root.s }
+                PathLine { x: 5.1 * root.s; y: 4.0 * root.s }
+                PathQuad { controlX: 3.5 * root.s; controlY: 4.0 * root.s; x: 3.5 * root.s; y: 5.6 * root.s }
+                PathLine { x: 3.5 * root.s; y: 11.5 * root.s }
             }
 
-            // Front flap (tilts open as progress 0 -> 1; max x = 13.75 + 0.5 = 14.25 < 16)
+            // Front flap (tilts open as progress 0 -> 1)
             ShapePath {
                 fillColor: "transparent"
                 strokeColor: root.color
-                strokeWidth: 1
+                strokeWidth: 1.35
                 capStyle: ShapePath.RoundCap
                 joinStyle: ShapePath.RoundJoin
 
-                startX: 3.5 + 1.5 * root.progress
-                startY: 7.5 + 1.0 * root.progress
+                startX: (3.5 + 1.5 * root.progress) * root.s
+                startY: (7.5 + 1.0 * root.progress) * root.s
 
                 PathLine {
-                    x: 12.5 + 1.25 * root.progress
-                    y: 7.5 + 1.0 * root.progress
+                    x: (12.5 + 1.25 * root.progress) * root.s
+                    y: (7.5 + 1.0 * root.progress) * root.s
                 }
                 PathLine {
-                    x: 12.5 + 0.35 * root.progress
-                    y: 10.6
+                    x: (12.5 + 0.35 * root.progress) * root.s
+                    y: 10.6 * root.s
                 }
                 PathQuad {
-                    controlX: 12.5
-                    controlY: 12.0
-                    x: 10.9
-                    y: 12.0
+                    controlX: 12.5 * root.s
+                    controlY: 12.0 * root.s
+                    x: 10.9 * root.s
+                    y: 12.0 * root.s
                 }
                 PathLine {
-                    x: 5.1
-                    y: 12.0
+                    x: 5.1 * root.s
+                    y: 12.0 * root.s
                 }
                 PathQuad {
-                    controlX: 3.5
-                    controlY: 12.0
-                    x: 3.5 + 0.42 * root.progress
-                    y: 10.6
+                    controlX: 3.5 * root.s
+                    controlY: 12.0 * root.s
+                    x: (3.5 + 0.42 * root.progress) * root.s
+                    y: 10.6 * root.s
                 }
                 PathLine {
-                    x: 3.5 + 1.5 * root.progress
-                    y: 7.5 + 1.0 * root.progress
+                    x: (3.5 + 1.5 * root.progress) * root.s
+                    y: (7.5 + 1.0 * root.progress) * root.s
                 }
             }
         }

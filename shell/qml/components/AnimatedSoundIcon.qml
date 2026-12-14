@@ -6,7 +6,7 @@ Item {
     id: root
 
     property bool muted: false
-    property int opticalSize: 16
+    property int opticalSize: 20
     property color color: Theme.iconPrimary
     property color mutedColor: color
     property color crossColor: color
