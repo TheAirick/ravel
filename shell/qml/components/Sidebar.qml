@@ -170,6 +170,7 @@ Item {
         property bool isPinned: false
         property bool isStack: false
         property bool isSplit: false
+        property bool fromTile: false
         property string title: ""
         property string faviconSource: ""
         property real lastGlobalX: 0
@@ -187,6 +188,8 @@ Item {
         property int dragFolderInsertIndex: -1
         property int dragFolderAnchorTabId: -1
         property bool dragFolderInsertAfter: false
+        property string gridReorderRowKey: ""
+        property string gridReorderEdge: ""
         property int essentialReorderSlot: -1
         property string essentialReorderZone: ""
 
@@ -200,6 +203,7 @@ Item {
             isPinned = false
             isStack = false
             isSplit = false
+            fromTile = false
             title = ""
             faviconSource = ""
             essentialReorderSlot = -1
@@ -219,6 +223,8 @@ Item {
             dragFolderInsertIndex = -1
             dragFolderAnchorTabId = -1
             dragFolderInsertAfter = false
+            gridReorderRowKey = ""
+            gridReorderEdge = ""
             essentialReorderSlot = -1
             essentialReorderZone = ""
             stackDwellTimer.stop()
@@ -243,12 +249,17 @@ Item {
         onTriggered: {
             if (dragState.active && dragState.dwellKind === "folder"
                 && dragState.dwellTargetGroupId.length > 0 && sidebar.tabManager) {
-                sidebar.tabManager.setGroupExpanded(dragState.dwellTargetGroupId, true)
-                var grpIdx = sidebarList.hitTestLocal(
-                    sidebarList.mapFromGlobal(dragState.lastGlobalX, dragState.lastGlobalY).x,
-                    sidebarList.mapFromGlobal(dragState.lastGlobalX, dragState.lastGlobalY).y).index
-                if (grpIdx >= 0)
-                    dragState.dragFolderInsertIndex = grpIdx + 1
+                var targetGid = dragState.dwellTargetGroupId
+                sidebar.tabManager.setGroupExpanded(targetGid, true)
+                if (sidebar.tabManager.groupViewMode(targetGid) === "grid") {
+                    sidebar.updateDragPosition(dragState.lastGlobalX, dragState.lastGlobalY)
+                } else {
+                    var grpIdx = sidebarList.hitTestLocal(
+                        sidebarList.mapFromGlobal(dragState.lastGlobalX, dragState.lastGlobalY).x,
+                        sidebarList.mapFromGlobal(dragState.lastGlobalX, dragState.lastGlobalY).y).index
+                    if (grpIdx >= 0)
+                        dragState.dragFolderInsertIndex = grpIdx + 1
+                }
             }
         }
     }
@@ -265,6 +276,14 @@ Item {
     }
 
     function beginDrag(sourceKind, slotIdx, tabId, isPinned, isStack, stackId, title, fav, gx, gy) {
+        beginDragInternal(sourceKind, slotIdx, tabId, isPinned, isStack, stackId, title, fav, gx, gy, false)
+    }
+
+    function beginTileDrag(tabId, isPinned, isStack, stackId, title, fav, gx, gy) {
+        beginDragInternal("row", -1, tabId, isPinned, isStack, stackId, title, fav, gx, gy, true)
+    }
+
+    function beginDragInternal(sourceKind, slotIdx, tabId, isPinned, isStack, stackId, title, fav, gx, gy, fromTile) {
         dragState.reset()
         dragState.active = true
         dragState.sourceKind = sourceKind
@@ -273,12 +292,21 @@ Item {
         dragState.isPinned = isPinned
         dragState.isStack = isStack
         dragState.stackId = stackId
+        dragState.fromTile = Boolean(fromTile)
         dragState.title = title
         dragState.faviconSource = fav
         updateDragPosition(gx, gy)
     }
 
     function beginSplitDrag(splitGroupId, leadTabId, isPinned, title, fav, gx, gy) {
+        beginSplitDragInternal(splitGroupId, leadTabId, isPinned, title, fav, gx, gy, false)
+    }
+
+    function beginSplitTileDrag(splitGroupId, leadTabId, isPinned, title, fav, gx, gy) {
+        beginSplitDragInternal(splitGroupId, leadTabId, isPinned, title, fav, gx, gy, true)
+    }
+
+    function beginSplitDragInternal(splitGroupId, leadTabId, isPinned, title, fav, gx, gy, fromTile) {
         dragState.reset()
         dragState.active = true
         dragState.sourceKind = "row"
@@ -288,6 +316,7 @@ Item {
         dragState.isStack = false
         dragState.stackId = ""
         dragState.isSplit = true
+        dragState.fromTile = Boolean(fromTile)
         dragState.splitGroupId = splitGroupId ? String(splitGroupId) : ""
         dragState.title = title
         dragState.faviconSource = fav
@@ -401,6 +430,8 @@ Item {
             }
             dragState.dragTargetFolderId = enclosingFolderId
             dragState.dragFolderInsertIndex = -1
+            dragState.gridReorderRowKey = ""
+            dragState.gridReorderEdge = ""
             return
         }
 
@@ -431,6 +462,8 @@ Item {
                 }
                 dragState.dragTargetFolderId = enclosingFolderId
                 dragState.dragFolderInsertIndex = -1
+                dragState.gridReorderRowKey = ""
+                dragState.gridReorderEdge = ""
                 return
             }
         }
@@ -450,6 +483,8 @@ Item {
             dragState.dragFolderInsertIndex = folderHit.insertRowIdx
             dragState.dragFolderAnchorTabId = folderHit.anchorTabId
             dragState.dragFolderInsertAfter = folderHit.insertAfter
+            dragState.gridReorderRowKey = folderHit.gridEdgeRowKey ? String(folderHit.gridEdgeRowKey) : ""
+            dragState.gridReorderEdge = folderHit.gridEdge ? String(folderHit.gridEdge) : ""
             return
         }
 
@@ -801,6 +836,9 @@ Item {
                 splitDropInsertLeft: dragState.dwellInsertLeft
                 dragTargetFolderId: dragState.active ? dragState.dragTargetFolderId : ""
                 dragFolderInsertIndex: dragState.active ? dragState.dragFolderInsertIndex : -1
+                gridReorderRowKey: dragState.active ? dragState.gridReorderRowKey : ""
+                gridReorderEdge: dragState.active ? dragState.gridReorderEdge : ""
+                openStackId: (stackPopover.visible && !stackPopover.dragOutActive) ? stackPopover.stackId : ""
 
                 Behavior on x {
                     enabled: !sidebar.swipeActive
@@ -817,6 +855,7 @@ Item {
                 onOpenStackPopoverRequested: function(sid, sname, anchorItem) {
                     stackPopover.toggleOrOpenForStack(sid, sname, anchorItem, false)
                 }
+                onCloseStackPopoverRequested: stackPopover.close()
                 onOpenArchiveDrawerRequested: sidebar.openArchiveDrawer()
                 onMoveSettingsToPeekRequested: function(tid) {
                     sidebar.moveSettingsToPeekRequested(tid)
@@ -824,8 +863,14 @@ Item {
                 onRowDragStarted: function(tid, pinned, stacked, sid, ttl, fav, gx, gy) {
                     sidebar.beginDrag("row", -1, tid, pinned, stacked, sid, ttl, fav, gx, gy)
                 }
+                onTileDragStarted: function(tid, pinned, stacked, sid, ttl, fav, gx, gy) {
+                    sidebar.beginTileDrag(tid, pinned, stacked, sid, ttl, fav, gx, gy)
+                }
                 onSplitRowDragStarted: function(sgId, leadId, pinned, ttl, fav, gx, gy) {
                     sidebar.beginSplitDrag(sgId, leadId, pinned, ttl, fav, gx, gy)
+                }
+                onSplitTileDragStarted: function(sgId, leadId, pinned, ttl, fav, gx, gy) {
+                    sidebar.beginSplitTileDrag(sgId, leadId, pinned, ttl, fav, gx, gy)
                 }
                 onRowDragMoved: function(gx, gy) {
                     sidebar.updateDragPosition(gx, gy)
@@ -929,7 +974,7 @@ Item {
         active: dragState.active
         title: dragState.title
         faviconSource: dragState.faviconSource
-        tileMode: dragState.sourceKind === "essential"
+        tileMode: dragState.sourceKind === "essential" || dragState.fromTile
         chipMode: dragState.active && dragState.dwellReady && dragState.dwellKind === "splitTab"
     }
 

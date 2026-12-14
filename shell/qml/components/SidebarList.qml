@@ -438,6 +438,8 @@ Item {
         var headerDepth = Number(listModel.data(startModelIdx, SidebarListModel.DepthRole))
         var headerRowKey = String(listModel.data(startModelIdx, SidebarListModel.RowKeyRole) || "")
         var headerPinned = Boolean(listModel.data(startModelIdx, SidebarListModel.IsPinnedRole))
+        var viewMode = String(listModel.data(startModelIdx, SidebarListModel.ViewModeRole) || "list")
+        var isGrid = (viewMode === "grid")
         var endIdx = startIdx
         for (var i = startIdx + 1; i < listModel.count; ++i) {
             var d = Number(listModel.data(listModel.index(i, 0), SidebarListModel.DepthRole))
@@ -455,13 +457,17 @@ Item {
             : ((endIdx + 1) * (Theme.rowH + Theme.rowGap) - Theme.rowGap)
 
         var captureTop = headerTop + headerHeight * 0.24
-        var captureBottom = undisplacedBottom + (isActiveDropTarget ? (Theme.rowH + Theme.rowGap + 8) : 6)
+        var captureBottom = isGrid
+            ? (undisplacedBottom + 6)
+            : (undisplacedBottom + (isActiveDropTarget ? (Theme.rowH + Theme.rowGap + 8) : 6))
 
         return {
             valid: true,
             groupId: gid,
             headerRowKey: headerRowKey,
             isPinned: headerPinned,
+            viewMode: viewMode,
+            isGrid: isGrid,
             startIdx: startIdx,
             endIdx: endIdx,
             headerTop: headerTop,
@@ -513,6 +519,58 @@ Item {
         if (!matchedSpan)
             return { valid: false }
 
+        // RAV-43 §4.5: Tile Grid folders never open a list displacement slot (insertRowIdx == -1);
+        // they resolve anchorTabId + gridEdgeRowKey/gridEdge directly from the FolderTileGrid delegate.
+        if (matchedSpan.isGrid) {
+            var gridAnchorTabId = -1
+            var gridInsertAfter = false
+            var gridEdgeRowKey = ""
+            var gridEdge = ""
+            var gridItem = rowItemForTileGrid(matchedSpan.groupId)
+            if (gridItem && gridItem.count > 0) {
+                if (contentY < matchedSpan.headerTop + matchedSpan.headerHeight) {
+                    var firstTile = gridItem.tileInfoAt(0)
+                    if (firstTile) {
+                        gridAnchorTabId = firstTile.tabId
+                        gridInsertAfter = false
+                        gridEdgeRowKey = firstTile.rowKey
+                        gridEdge = "left"
+                    }
+                } else {
+                    var gp = sidebarList.mapToItem(gridItem, localX, localY)
+                    var tHit = gridItem.hitTestTile(gp.x, gp.y)
+                    if (tHit.slotIndex >= 0) {
+                        gridAnchorTabId = tHit.tabId
+                        gridInsertAfter = (tHit.zone === "right") || (tHit.zone === "center" && tHit.relX >= 0.5)
+                        gridEdgeRowKey = tHit.rowKey
+                        gridEdge = gridInsertAfter ? "right" : "left"
+                    } else {
+                        var lastTile = gridItem.tileInfoAt(gridItem.count - 1)
+                        if (lastTile) {
+                            gridAnchorTabId = lastTile.tabId
+                            gridInsertAfter = true
+                            gridEdgeRowKey = lastTile.rowKey
+                            gridEdge = "right"
+                        }
+                    }
+                }
+            }
+
+            return {
+                valid: true,
+                groupId: matchedSpan.groupId,
+                headerRowKey: matchedSpan.headerRowKey,
+                isPinned: matchedSpan.isPinned,
+                startIdx: matchedSpan.startIdx,
+                endIdx: matchedSpan.endIdx,
+                insertRowIdx: -1,
+                anchorTabId: gridAnchorTabId,
+                insertAfter: gridInsertAfter,
+                gridEdgeRowKey: gridEdgeRowKey,
+                gridEdge: gridEdge
+            }
+        }
+
         // Compute monotonic insertion slot against undisplaced child midpoints
         var insertRowIdx = matchedSpan.startIdx + 1
         var anchorTabId = -1
@@ -550,7 +608,9 @@ Item {
             endIdx: matchedSpan.endIdx,
             insertRowIdx: insertRowIdx,
             anchorTabId: anchorTabId,
-            insertAfter: insertAfter
+            insertAfter: insertAfter,
+            gridEdgeRowKey: "",
+            gridEdge: ""
         }
     }
 
@@ -614,16 +674,44 @@ Item {
         var zone = "center"
         var relX = 0.5
         var relY = 0.5
+        var inTileGrid = false
+        var gridGroupId = ""
+        var gridSlot = -1
+        var gridEmpty = false
         var item = listView.itemAtIndex(idx)
-        if (item && item.height > 1) {
-            relY = Math.max(0.0, Math.min(1.0, (contentY - item.y) / item.height))
-            if (relY < 0.30)
-                zone = "top"
-            else if (relY > 0.70)
-                zone = "bottom"
+        if (kind === "tileGrid" && item && typeof item.hitTestTile === "function") {
+            inTileGrid = true
+            gridGroupId = gid
+            var ptInGrid = sidebarList.mapToItem(item, localX, localY)
+            var tileHit = item.hitTestTile(ptInGrid.x, ptInGrid.y)
+            gridSlot = tileHit.slotIndex
+            gridEmpty = (tileHit.slotIndex < 0)
+            if (tileHit.slotIndex >= 0) {
+                kind = tileHit.kind
+                tid = tileHit.tabId
+                rowKey = tileHit.rowKey
+                pinned = tileHit.isPinned
+                stacked = tileHit.isStack
+                sid = tileHit.stackId
+                sgId = tileHit.splitGroupId
+                sPaneCount = tileHit.splitPaneCount
+                relX = tileHit.relX
+                relY = tileHit.relY
+                zone = tileHit.zone
+            } else {
+                zone = "empty"
+            }
+        } else {
+            if (item && item.height > 1) {
+                relY = Math.max(0.0, Math.min(1.0, (contentY - item.y) / item.height))
+                if (relY < 0.30)
+                    zone = "top"
+                else if (relY > 0.70)
+                    zone = "bottom"
+            }
+            if (item && item.width > 1)
+                relX = Math.max(0.0, Math.min(1.0, (localX - item.x) / item.width))
         }
-        if (item && item.width > 1)
-            relX = Math.max(0.0, Math.min(1.0, (localX - item.x) / item.width))
 
         return {
             kind: kind,
@@ -641,7 +729,11 @@ Item {
             relX: relX,
             relY: relY,
             zone: zone,
-            aboveDivider: dividerIdx >= 0 ? (idx < dividerIdx) : pinned
+            aboveDivider: dividerIdx >= 0 ? (idx < dividerIdx) : pinned,
+            inTileGrid: inTileGrid,
+            gridGroupId: gridGroupId,
+            gridSlot: gridSlot,
+            gridEmpty: gridEmpty
         }
     }
 

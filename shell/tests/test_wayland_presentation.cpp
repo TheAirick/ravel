@@ -8279,6 +8279,18 @@ void test_hover_overlay_and_qml_policy()
                     }
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
                 };
+                auto waitUntilRav43 = [](auto&& pred, int timeoutMs) -> bool {
+                    QElapsedTimer t;
+                    t.start();
+                    while (t.elapsed() < timeoutMs) {
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                        if (pred())
+                            return true;
+                        QThread::msleep(8);
+                    }
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                    return pred();
+                };
 
                 auto* curSidebarList = root->findChild<QQuickItem*>(QStringLiteral("sidebarList"));
                 auto* curTabList = curSidebarList ? curSidebarList->findChild<QQuickItem*>(QStringLiteral("tabList")) : nullptr;
@@ -8332,9 +8344,16 @@ void test_hover_overlay_and_qml_policy()
                         QCoreApplication::processEvents();
                     }
 
-                    // Toggle to Tile Grid and wait through Motion.folderGridMorph + 50ms
+                    // Toggle to Tile Grid and wait through Motion.folderGridMorph
                     QMetaObject::invokeMethod(curSidebarList, "toggleGroupViewMode", Q_ARG(QVariant, bankGid));
-                    waitMsRav43(260);
+                    waitUntilRav43([&]() {
+                        QVariant v;
+                        QMetaObject::invokeMethod(curSidebarList, "rowItemForTileGrid",
+                            Q_RETURN_ARG(QVariant, v), Q_ARG(QVariant, bankGid));
+                        auto* g = qobject_cast<QQuickItem*>(v.value<QObject*>());
+                        return g != nullptr && !g->property("_morphing").toBool()
+                            && std::abs(g->height() - g->property("targetHeight").toReal()) < 0.5;
+                    }, 700);
                     QMetaObject::invokeMethod(curTabList, "forceLayout");
                     QCoreApplication::processEvents();
 
@@ -8529,6 +8548,198 @@ void test_hover_overlay_and_qml_policy()
                                 && returnedTabRow != nullptr
                                 && returnedTabRow->findChild<QQuickItem*>(QStringLiteral("tabRowMouse_%1").arg(bt0)) != nullptr,
                             "RAV-43: clicking header view toggle returns folder to List View without changing isExpanded");
+                    }
+
+                    // 11–15. Hover card alignment, sideways retarget guard, DnD reorder (move diff) & drop into grid folder
+                    {
+                        ravelCfg->loadFromTomlStrings(QStringLiteral("[motion]\nmode = \"full\"\n[tabs]\ncollapsed_group_shows = \"active\"\n"));
+                        QCoreApplication::processEvents();
+                        QMetaObject::invokeMethod(curSidebarList, "toggleGroupViewMode", Q_ARG(QVariant, bankGid));
+                        waitUntilRav43([&]() {
+                            auto* g = getGridItem(bankGid);
+                            return g != nullptr && !g->property("_morphing").toBool()
+                                && std::abs(g->height() - g->property("targetHeight").toReal()) < 0.5;
+                        }, 700);
+                        QMetaObject::invokeMethod(curTabList, "forceLayout");
+                        QCoreApplication::processEvents();
+
+                        auto* quickWin = qobject_cast<QQuickWindow*>(root);
+                        auto* curSidebar = root->findChild<QQuickItem*>(QStringLiteral("sidebar"));
+                        auto* tabHoverCard = root->findChild<QObject*>(QStringLiteral("tabHoverPopover"));
+                        auto* dropGap = curSidebarList->findChild<QQuickItem*>(QStringLiteral("folderDropGapIndicator"));
+                        auto* lm = qobject_cast<Ravel::SidebarListModel*>(
+                            curSidebarList->findChild<QObject*>(QStringLiteral("sidebarListModel")));
+
+                        auto* tile0 = getTabItem(bt0);
+                        auto* tile1 = getTabItem(bt1);
+                        auto* tile2 = getTabItem(bt2);
+                        auto* tile3 = getTabItem(bt3);
+                        int const gridRowIdx = lm ? lm->rowIndexForTab(bt0) : -1;
+
+                        // 11. Hover card alignment on tile0 (<= 1.0 px vertical, tucked against sidebar edge + popoutGap)
+                        if (quickWin && curSidebar && tabHoverCard && tile0 && tile1 && tile2 && tile3 && gridRowIdx >= 0) {
+                            QPointF const t0Scene = tile0->mapToScene(QPointF(tile0->width() * 0.5, tile0->height() * 0.5));
+                            {
+                                QMouseEvent ev0(QEvent::MouseMove, t0Scene, t0Scene, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(quickWin, &ev0);
+                            }
+                            tile0->setProperty("forceHoverForTesting", true);
+                            QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                Q_ARG(QVariant, gridRowIdx),
+                                Q_ARG(QVariant, true));
+                            waitUntilRav43([&]() {
+                                return tabHoverCard->property("visible").toBool()
+                                    && tabHoverCard->property("tabId").toInt() == bt0;
+                            }, 800);
+
+                            qreal const cardCenterY = tabHoverCard->property("titleCenterYInOverlay").toDouble();
+                            qreal const cardX = tabHoverCard->property("x").toDouble();
+                            qreal const sidebarRightEdge = curSidebar->mapToScene(QPointF(curSidebar->width(), 0)).x();
+                            check(tabHoverCard->property("visible").toBool()
+                                    && tabHoverCard->property("tabId").toInt() == bt0
+                                    && qAbs(cardCenterY - t0Scene.y()) <= 1.0
+                                    && qAbs(cardX - (sidebarRightEdge + 8.0)) <= 1.5,
+                                "RAV-43 #11: hover card on tile aligns vertically (<=1px) and sits at sidebar edge + popoutGap");
+
+                            // 12. Same-line sibling sideways guard (holds tile0 for <110ms while moving toward card, retargets after 140ms; line-2 glides y)
+                            QPointF const t1Scene = tile1->mapToScene(QPointF(tile1->width() * 0.5, tile1->height() * 0.5));
+                            {
+                                QMouseEvent ev1(QEvent::MouseMove, t1Scene, t1Scene, Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                                QCoreApplication::sendEvent(quickWin, &ev1);
+                            }
+                            tile0->setProperty("forceHoverForTesting", false);
+                            QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile0))),
+                                Q_ARG(QVariant, gridRowIdx),
+                                Q_ARG(QVariant, false));
+                            tile1->setProperty("forceHoverForTesting", true);
+                            QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile1))),
+                                Q_ARG(QVariant, gridRowIdx),
+                                Q_ARG(QVariant, true));
+                            waitMsRav43(40);
+                            bool const heldAt50ms = (tabHoverCard->property("tabId").toInt() == bt0);
+                            bool const retargetedAfter140ms = waitUntilRav43([&]() {
+                                return tabHoverCard->property("tabId").toInt() == bt1;
+                            }, 400);
+
+                            // Hover tile on line 2 (tile3): card glides y to line 2
+                            qreal const yLine1 = tabHoverCard->property("y").toDouble();
+                            tile1->setProperty("forceHoverForTesting", false);
+                            QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile1))),
+                                Q_ARG(QVariant, gridRowIdx),
+                                Q_ARG(QVariant, false));
+                            tile3->setProperty("forceHoverForTesting", true);
+                            QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile3))),
+                                Q_ARG(QVariant, gridRowIdx),
+                                Q_ARG(QVariant, true));
+                            qreal const t3CenterY = tile3->mapToScene(QPointF(0, tile3->height() * 0.5)).y();
+                            waitUntilRav43([&]() {
+                                return tabHoverCard->property("tabId").toInt() == bt3
+                                    && qAbs(tabHoverCard->property("titleCenterYInOverlay").toDouble() - t3CenterY) <= 1.5;
+                            }, 500);
+                            qreal const yLine2 = tabHoverCard->property("y").toDouble();
+                            qreal const cardCenterYLine2 = tabHoverCard->property("titleCenterYInOverlay").toDouble();
+                            check(heldAt50ms && retargetedAfter140ms
+                                    && tabHoverCard->property("tabId").toInt() == bt3
+                                    && yLine2 > yLine1 + 20.0
+                                    && qAbs(cardCenterYLine2 - t3CenterY) <= 1.5,
+                                "RAV-43 #12: sideways retarget guard holds tile0 during transit (<110ms), retargets after dwell, and glides y across lines");
+
+                            tile3->setProperty("forceHoverForTesting", false);
+                            QMetaObject::invokeMethod(curSidebarList, "setTileHovered",
+                                Q_ARG(QVariant, QVariant::fromValue(static_cast<QObject*>(tile3))),
+                                Q_ARG(QVariant, gridRowIdx),
+                                Q_ARG(QVariant, false));
+                            QMetaObject::invokeMethod(tabHoverCard, "dismiss", Q_ARG(bool, true));
+                            QCoreApplication::processEvents();
+
+                            // 13. DnD reorder inside grid: right 25% of tile2 sets gridReorderRowKey="tab:<bt2>", edge="right",
+                            //     folderDropGapIndicator.opacity == 0, and preserves tile1 & tile2 delegate objects (move diff!)
+                            QPointer<QQuickItem> keepTile1(tile1);
+                            QPointer<QQuickItem> keepTile2(tile2);
+                            QPointF const dragStartG = tile0->mapToGlobal(QPointF(tile0->width() * 0.5, tile0->height() * 0.5));
+                            QPointF const overTile2RightG = tile2->mapToGlobal(QPointF(tile2->width() * 0.88, tile2->height() * 0.5));
+                            QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1),
+                                Q_ARG(QVariant, bt0), Q_ARG(QVariant, true), Q_ARG(QVariant, false),
+                                Q_ARG(QVariant, QString()), Q_ARG(QVariant, QStringLiteral("Bank")),
+                                Q_ARG(QVariant, QString()), Q_ARG(QVariant, dragStartG.x()), Q_ARG(QVariant, dragStartG.y()));
+                            QMetaObject::invokeMethod(curSidebar, "updateDragPosition",
+                                Q_ARG(QVariant, overTile2RightG.x()), Q_ARG(QVariant, overTile2RightG.y()));
+                            QCoreApplication::processEvents();
+                            QString const rKey = curSidebarList->property("gridReorderRowKey").toString();
+                            QString const rEdge = curSidebarList->property("gridReorderEdge").toString();
+                            bool const noListGap = dropGap && dropGap->opacity() < 0.01;
+                            QMetaObject::invokeMethod(curSidebar, "finishDrag",
+                                Q_ARG(QVariant, overTile2RightG.x()), Q_ARG(QVariant, overTile2RightG.y()));
+                            waitMsRav43(180);
+                            auto* afterTile1 = getTabItem(bt1);
+                            auto* afterTile2 = getTabItem(bt2);
+                            check(rKey == QStringLiteral("tab:%1").arg(bt2)
+                                    && rEdge == QStringLiteral("right")
+                                    && noListGap
+                                    && tabMgr->indexOfTab(bt0) > tabMgr->indexOfTab(bt2)
+                                    && !keepTile1.isNull() && afterTile1 == keepTile1.data()
+                                    && !keepTile2.isNull() && afterTile2 == keepTile2.data(),
+                                "RAV-43 #13: DnD reorder inside grid shows right edge bar, suppresses list drop gap, updates order, and keeps tile delegates alive via move diff");
+
+                            // 14. DnD Today tab onto expanded grid folder header body -> joins at slot 0;
+                            //     DnD onto collapsed grid folder header (>=24%) + 450ms dwell -> auto-expands!
+                            int const todayTab = tabMgr->createTab(QStringLiteral("https://today-drop.example"), false);
+                            int const todayTab2 = tabMgr->createTab(QStringLiteral("https://today-dwell.example"), false);
+                            QCoreApplication::processEvents();
+                            QMetaObject::invokeMethod(curTabList, "forceLayout");
+                            QCoreApplication::processEvents();
+                            auto* grpHeader = getGroupItem(bankGid);
+                            if (grpHeader) {
+                                QPointF const hdrBodyG = grpHeader->mapToGlobal(QPointF(grpHeader->width() * 0.5, grpHeader->height() * 0.65));
+                                QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1),
+                                    Q_ARG(QVariant, todayTab), Q_ARG(QVariant, false), Q_ARG(QVariant, false),
+                                    Q_ARG(QVariant, QString()), Q_ARG(QVariant, QStringLiteral("TodayDrop")),
+                                    Q_ARG(QVariant, QString()), Q_ARG(QVariant, hdrBodyG.x()), Q_ARG(QVariant, hdrBodyG.y()));
+                                QMetaObject::invokeMethod(curSidebar, "finishDrag",
+                                    Q_ARG(QVariant, hdrBodyG.x()), Q_ARG(QVariant, hdrBodyG.y()));
+                                waitMsRav43(80);
+                                auto* gridAfterDrop = getGridItem(bankGid);
+                                QVariant firstIdVar;
+                                if (gridAfterDrop)
+                                    QMetaObject::invokeMethod(gridAfterDrop, "firstTabId", Q_RETURN_ARG(QVariant, firstIdVar));
+                                check(tabMgr->tabById(todayTab)->groupId == bankGid
+                                        && firstIdVar.toInt() == todayTab,
+                                    "RAV-43 #14a: dropping Today tab on expanded grid folder header inserts at slot 0");
+
+                                // Collapsed grid folder dwell auto-expand (450ms)
+                                tabMgr->setGroupExpanded(bankGid, false);
+                                QCoreApplication::processEvents();
+                                QMetaObject::invokeMethod(curTabList, "forceLayout");
+                                QCoreApplication::processEvents();
+                                grpHeader = getGroupItem(bankGid);
+                                QPointF const collapsedHdrG = grpHeader->mapToGlobal(QPointF(grpHeader->width() * 0.5, grpHeader->height() * 0.65));
+                                QMetaObject::invokeMethod(curSidebar, "beginDrag",
+                                    Q_ARG(QVariant, QStringLiteral("row")), Q_ARG(QVariant, -1),
+                                    Q_ARG(QVariant, todayTab2), Q_ARG(QVariant, false), Q_ARG(QVariant, false),
+                                    Q_ARG(QVariant, QString()), Q_ARG(QVariant, QStringLiteral("TodayDwell")),
+                                    Q_ARG(QVariant, QString()), Q_ARG(QVariant, collapsedHdrG.x()), Q_ARG(QVariant, collapsedHdrG.y()));
+                                bool const autoExpanded = waitUntilRav43([&]() {
+                                    return tabMgr->groupById(bankGid) && tabMgr->groupById(bankGid)->isExpanded;
+                                }, 900);
+                                QMetaObject::invokeMethod(curSidebar, "cancelActiveDrag");
+                                QCoreApplication::processEvents();
+                                check(autoExpanded,
+                                    "RAV-43 #14b: dragging onto collapsed grid folder header body auto-expands after 450ms dwell");
+                            }
+                        }
+
+                        // 15. Toggle back to list cleanly
+                        QMetaObject::invokeMethod(curSidebarList, "toggleGroupViewMode", Q_ARG(QVariant, bankGid));
+                        waitMsRav43(100);
+                        check(tabMgr->groupViewMode(bankGid) == QStringLiteral("list"),
+                            "RAV-43 #15: final toggle returns folder cleanly to List View");
                     }
 
                     // 11. Verify Lucide `list` icon dot-cap rendering at 16px (1x and 2x) under Shape.CurveRenderer (§6)

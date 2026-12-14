@@ -30,6 +30,7 @@ Popup {
     property string stateName: "idle"
     property var targetRowItem: null
     property var _pendingRowItem: null
+    property var _pendingRetarget: null
     property bool _warmActive: false
     property bool _glideEnabled: false
     property bool _skipExitTransition: false
@@ -38,6 +39,7 @@ Popup {
     property real _leaveY: -1
     property real _lastSampleX: -1
     property real _lastSampleY: -1
+    property real _lastMoveDx: 0
     property string _openWorkspaceId: ""
 
     // Bound tab metadata
@@ -236,6 +238,11 @@ Popup {
 
         hoverCard._glideEnabled = false
         hoverCard._skipExitTransition = false
+        hoverCard._lastMoveDx = 0
+        if (hoverCard.pointerTracker && Number(hoverCard.pointerTracker.pointerX) >= 0) {
+            hoverCard._lastSampleX = Number(hoverCard.pointerTracker.pointerX)
+            hoverCard._lastSampleY = Number(hoverCard.pointerTracker.pointerY)
+        }
         hoverCard.bindFromRow(rowItem)
         const rect = hoverCard.computeRectForRow(rowItem, targetParent)
         hoverCard.x = rect.x
@@ -263,6 +270,29 @@ Popup {
         confirmCloseTimer.stop()
 
         if (hoverCard.visible && hoverCard.stateName !== "idle") {
+            // RAV-43 §4.3: Sideways tile retarget guard — when moving across same-line tiles toward
+            // the hover card, hold retargeting for tabHoverTileRetargetDelay (110ms) so the user can
+            // reach the card's action tiles without accidental swaps.
+            const sameLine = rowItem.tileLineKey !== undefined
+                && hoverCard.targetRowItem
+                && hoverCard.targetRowItem.tileLineKey === rowItem.tileLineKey
+                && rowItem !== hoverCard.targetRowItem
+            let dx = hoverCard._lastMoveDx
+            if (hoverCard.pointerTracker && hoverCard._lastSampleX >= 0) {
+                const liveDelta = Number(hoverCard.pointerTracker.pointerX) - hoverCard._lastSampleX
+                if (Math.abs(liveDelta) >= 0.5)
+                    dx = liveDelta
+            }
+            const movingTowardCard = hoverCard.pointerTracker
+                && (hoverCard.side === "right" ? (-dx >= 1.0) : (dx >= 1.0))
+            if (sameLine && movingTowardCard) {
+                hoverCard._pendingRetarget = rowItem
+                retargetTimer.restart()
+                return
+            }
+
+            retargetTimer.stop()
+            hoverCard._pendingRetarget = null
             // Instant retarget while already open: glide y only, never close/reopen (§4.3)
             hoverCard.stateName = "open"
             hoverCard._pendingRowItem = null
@@ -285,6 +315,10 @@ Popup {
     }
 
     function leaveRow(rowItem: var): void {
+        if (rowItem && rowItem === hoverCard._pendingRetarget) {
+            retargetTimer.stop()
+            hoverCard._pendingRetarget = null
+        }
         if (hoverCard.stateName === "arming") {
             if (!rowItem || rowItem === hoverCard._pendingRowItem) {
                 openTimer.stop()
@@ -325,8 +359,13 @@ Popup {
     }
 
     function handlePointerSample(px: real, py: real): void {
-        if (hoverCard.stateName !== "grace" || !hoverCard.visible)
+        if (hoverCard.stateName !== "grace" || !hoverCard.visible) {
+            if (hoverCard._lastSampleX >= 0 && Math.abs(px - hoverCard._lastSampleX) >= 0.5)
+                hoverCard._lastMoveDx = px - hoverCard._lastSampleX
+            hoverCard._lastSampleX = px
+            hoverCard._lastSampleY = py
             return
+        }
 
         // Pointer arrived inside the card bounds: cancel grace and keep open.
         if (px >= hoverCard.x && px <= hoverCard.x + hoverCard.width
@@ -355,16 +394,21 @@ Popup {
         if (inTri && movedToward)
             graceTimer.restart()
 
+        if (hoverCard._lastSampleX >= 0 && Math.abs(px - hoverCard._lastSampleX) >= 0.5)
+            hoverCard._lastMoveDx = px - hoverCard._lastSampleX
         hoverCard._lastSampleX = px
         hoverCard._lastSampleY = py
     }
 
     function dismiss(immediate: bool): void {
         openTimer.stop()
+        retargetTimer.stop()
         graceTimer.stop()
         bridgeMaxTimer.stop()
         confirmCloseTimer.stop()
         hoverCard._pendingRowItem = null
+        hoverCard._pendingRetarget = null
+        hoverCard._lastMoveDx = 0
         hoverCard._pointerInsideCard = false
         hoverCard.stateName = "idle"
         if (immediate) {
@@ -425,6 +469,21 @@ Popup {
     }
 
     Timer {
+        id: retargetTimer
+        interval: Motion.tabHoverTileRetargetDelay
+        repeat: false
+        onTriggered: {
+            const r = hoverCard._pendingRetarget
+            hoverCard._pendingRetarget = null
+            if (r && r.isHovered && hoverCard.visible && !hoverCard.suppressed) {
+                hoverCard.stateName = "open"
+                hoverCard.bindFromRow(r)
+                hoverCard.updatePlacement()
+            }
+        }
+    }
+
+    Timer {
         id: graceTimer
         interval: Motion.tabHoverGraceDelay
         repeat: false
@@ -470,7 +529,7 @@ Popup {
     }
 
     Connections {
-        target: (hoverCard.stateName === "grace" && hoverCard.pointerTracker) ? hoverCard.pointerTracker : null
+        target: ((hoverCard.visible || hoverCard.stateName !== "idle") && hoverCard.pointerTracker) ? hoverCard.pointerTracker : null
         ignoreUnknownSignals: true
         function onPointerMoved(px, py) {
             hoverCard.handlePointerSample(px, py)
