@@ -4793,6 +4793,38 @@ bool TabManager::setGroupExpanded(QString const& groupId, bool expanded)
     return true;
 }
 
+bool TabManager::setGroupViewMode(QString const& groupId, QString const& mode)
+{
+    bool valid = false;
+    QString const normalized = normalizeGroupViewMode(mode, &valid);
+    if (!valid)
+        return false;
+    auto* grp = mutableGroupById(groupId);
+    if (!grp)
+        return false;
+    if (grp->viewMode == normalized)
+        return true;
+    grp->viewMode = normalized;
+    emit structureChanged();
+    return true;
+}
+
+bool TabManager::toggleGroupViewMode(QString const& groupId)
+{
+    auto const* grp = groupById(groupId);
+    if (!grp)
+        return false;
+    return setGroupViewMode(
+        groupId,
+        grp->viewMode == QLatin1String("grid") ? QStringLiteral("list") : QStringLiteral("grid"));
+}
+
+QString TabManager::groupViewMode(QString const& groupId) const
+{
+    auto const* grp = groupById(groupId);
+    return grp ? grp->viewMode : QString();
+}
+
 bool TabManager::setGroupPinned(QString const& groupId, bool pinned)
 {
     auto* grp = mutableGroupById(groupId);
@@ -4967,6 +4999,7 @@ QVariantList TabManager::groupsForPicker() const
         item.insert(QStringLiteral("color"), (g.color.isValid() && g.color.alpha() > 0) ? g.color : QColor(0, 0, 0, 0));
         item.insert(QStringLiteral("isPinned"), g.isPinned);
         item.insert(QStringLiteral("parentGroupId"), g.parentGroupId);
+        item.insert(QStringLiteral("viewMode"), g.viewMode);
         result.append(item);
     }
     return result;
@@ -6184,6 +6217,7 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(QStringLiteral("isExpanded"), grp.isExpanded);
         obj.insert(QStringLiteral("parentGroupId"), grp.parentGroupId);
         obj.insert(QStringLiteral("workspaceId"), grp.workspaceId);
+        obj.insert(QStringLiteral("viewMode"), grp.viewMode);
         groupsArr.append(obj);
     }
     root.insert(QStringLiteral("groups"), groupsArr);
@@ -6362,6 +6396,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         grp.parentGroupId = obj.value(QStringLiteral("parentGroupId")).toString().trimmed();
         QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
         grp.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
+        grp.viewMode = normalizeGroupViewMode(obj.value(QStringLiteral("viewMode")).toString());
         nextGroups.append(grp);
     }
     for (auto& grp : nextGroups) {

@@ -4086,6 +4086,171 @@ void test_rav42_background_agent_tabs_and_guards()
     check(foundTakenOver, "RAV-42: taken-over tab persists in session.json");
 }
 
+void test_rav43_folder_view_mode()
+{
+    using namespace Ravel;
+
+    RavelConfig cfg(false);
+    TabManager mgr;
+    mgr.setConfigForTesting(&cfg);
+
+    int const t1 = mgr.createTab(QStringLiteral("https://bank.example/a"), true);
+    int const t2 = mgr.createTab(QStringLiteral("https://github.com/ravel/one"), false);
+    int const t3 = mgr.createTab(QStringLiteral("https://github.com/ravel/two"), false);
+
+    // 1. Every folder creation path defaults to "list".
+    QString const gCreated = mgr.createGroup(QStringLiteral("Banking"), true, QColor(QStringLiteral("#9ECE6A")));
+    QString const gSub = mgr.createGroup(QStringLiteral("Cards"), true, QColor(), gCreated);
+    QString const gFromTab = mgr.addTabToNewGroup(t1, QStringLiteral("Added"));
+    int const tidiedCount = mgr.tidyTodayTabs();
+    QString gTidy;
+    for (auto const& g : mgr.groups()) {
+        if (g.id != gCreated && g.id != gSub && g.id != gFromTab) {
+            gTidy = g.id;
+            break;
+        }
+    }
+    check(!gCreated.isEmpty() && mgr.groupViewMode(gCreated) == QStringLiteral("list")
+            && !gSub.isEmpty() && mgr.groupViewMode(gSub) == QStringLiteral("list")
+            && !gFromTab.isEmpty() && mgr.groupViewMode(gFromTab) == QStringLiteral("list")
+            && tidiedCount >= 2 && !gTidy.isEmpty() && mgr.groupViewMode(gTidy) == QStringLiteral("list"),
+        "RAV-43: createGroup, subfolder, addTabToNewGroup and tidyTodayTabs all default to viewMode=='list'");
+
+    // 2. setGroupViewMode emits structureChanged once on change and 0 times on no-op.
+    int structureHits = 0;
+    QObject::connect(&mgr, &TabManager::structureChanged, &mgr, [&]() { ++structureHits; });
+
+    check(mgr.setGroupViewMode(gCreated, QStringLiteral("grid"))
+            && mgr.groupById(gCreated) != nullptr
+            && mgr.groupById(gCreated)->viewMode == QStringLiteral("grid")
+            && structureHits == 1,
+        "RAV-43: setGroupViewMode('grid') updates entry and emits structureChanged once");
+
+    structureHits = 0;
+    check(mgr.setGroupViewMode(gCreated, QStringLiteral("grid")) && structureHits == 0,
+        "RAV-43: setting the same viewMode is a no-op with 0 structureChanged emissions");
+
+    // 3. Invalid values & unknown ids rejected cleanly; normalizer accepts whitespace/case.
+    structureHits = 0;
+    check(!mgr.setGroupViewMode(gCreated, QStringLiteral("tiles"))
+            && !mgr.setGroupViewMode(gCreated, QString())
+            && !mgr.setGroupViewMode(QStringLiteral("group-does-not-exist"), QStringLiteral("grid"))
+            && mgr.groupViewMode(gCreated) == QStringLiteral("grid")
+            && structureHits == 0,
+        "RAV-43: invalid viewMode values and unknown group IDs return false and leave state unchanged");
+
+    check(mgr.setGroupViewMode(gFromTab, QStringLiteral(" GRID "))
+            && mgr.groupViewMode(gFromTab) == QStringLiteral("grid"),
+        "RAV-43: normalizeGroupViewMode accepts trimmed/case-insensitive ' GRID '");
+
+    // 4. toggleGroupViewMode and groupViewMode(unknown)
+    check(mgr.toggleGroupViewMode(gFromTab) && mgr.groupViewMode(gFromTab) == QStringLiteral("list")
+            && mgr.toggleGroupViewMode(gFromTab) && mgr.groupViewMode(gFromTab) == QStringLiteral("grid")
+            && !mgr.toggleGroupViewMode(QStringLiteral("group-unknown"))
+            && mgr.groupViewMode(QStringLiteral("group-unknown")).isEmpty(),
+        "RAV-43: toggleGroupViewMode flips grid<->list and handles unknown group IDs cleanly");
+
+    // 5. groupsForPicker includes viewMode.
+    bool sawCreatedGrid = false;
+    bool sawSubList = false;
+    for (auto const& v : mgr.groupsForPicker()) {
+        QVariantMap const m = v.toMap();
+        if (m.value(QStringLiteral("groupId")).toString() == gCreated)
+            sawCreatedGrid = (m.value(QStringLiteral("viewMode")).toString() == QStringLiteral("grid"));
+        if (m.value(QStringLiteral("groupId")).toString() == gSub)
+            sawSubList = (m.value(QStringLiteral("viewMode")).toString() == QStringLiteral("list"));
+    }
+    check(sawCreatedGrid && sawSubList,
+        "RAV-43: groupsForPicker entries expose per-folder viewMode");
+
+    // 6. Pinning, renaming, recoloring preserve viewMode; subfolders do not inherit parent's grid mode.
+    QString const gSub2 = mgr.createGroup(QStringLiteral("Savings"), true, QColor(), gCreated);
+    check(mgr.groupViewMode(gSub2) == QStringLiteral("list"),
+        "RAV-43: newly created subfolder inside grid parent starts in 'list' mode");
+    mgr.renameGroup(gCreated, QStringLiteral("Banking Renamed"));
+    mgr.setGroupColor(gCreated, QColor(QStringLiteral("#7AA2F7")));
+    mgr.setGroupPinned(gCreated, false);
+    mgr.setGroupPinned(gCreated, true);
+    check(mgr.groupViewMode(gCreated) == QStringLiteral("grid"),
+        "RAV-43: renameGroup, setGroupColor and setGroupPinned preserve viewMode");
+
+    // 7. JSON round-trip and schema version == 1.
+    QJsonObject const saved = mgr.serializeSessionToJson();
+    check(saved.value(QStringLiteral("version")).toInt(-1) == SessionStore::kSchemaVersion
+            && SessionStore::kSchemaVersion == 1,
+        "RAV-43: SessionStore schema version remains 1");
+    QJsonArray const savedGroups = saved.value(QStringLiteral("groups")).toArray();
+    QString jsonCreatedMode;
+    QString jsonSubMode;
+    for (auto const& gv : savedGroups) {
+        QJsonObject const go = gv.toObject();
+        if (go.value(QStringLiteral("id")).toString() == gCreated)
+            jsonCreatedMode = go.value(QStringLiteral("viewMode")).toString();
+        if (go.value(QStringLiteral("id")).toString() == gSub)
+            jsonSubMode = go.value(QStringLiteral("viewMode")).toString();
+    }
+    check(jsonCreatedMode == QStringLiteral("grid") && jsonSubMode == QStringLiteral("list"),
+        "RAV-43: serializeSessionToJson writes per-folder viewMode");
+
+    TabManager restored;
+    restored.setConfigForTesting(&cfg);
+    check(restored.restoreSessionFromJson(saved, false)
+            && restored.groupViewMode(gCreated) == QStringLiteral("grid")
+            && restored.groupViewMode(gSub) == QStringLiteral("list"),
+        "RAV-43: restoreSessionFromJson round-trips grid and list folder viewModes");
+
+    // 8. Legacy v1 sessions (missing key) and corrupt viewMode values fall back to "list".
+    QJsonObject legacyRoot = saved;
+    QJsonArray legacyGroups;
+    int idx = 0;
+    for (auto const& gv : savedGroups) {
+        QJsonObject go = gv.toObject();
+        if (idx == 0)
+            go.remove(QStringLiteral("viewMode"));
+        else if (idx == 1)
+            go.insert(QStringLiteral("viewMode"), QStringLiteral("mosaic"));
+        else if (idx == 2)
+            go.insert(QStringLiteral("viewMode"), 7);
+        legacyGroups.append(go);
+        ++idx;
+    }
+    legacyRoot.insert(QStringLiteral("groups"), legacyGroups);
+
+    TabManager legacyRestored;
+    legacyRestored.setConfigForTesting(&cfg);
+    check(legacyRestored.restoreSessionFromJson(legacyRoot, false)
+            && legacyRestored.groups().size() >= 3
+            && legacyRestored.groups().at(0).viewMode == QStringLiteral("list")
+            && legacyRestored.groups().at(1).viewMode == QStringLiteral("list")
+            && legacyRestored.groups().at(2).viewMode == QStringLiteral("list"),
+        "RAV-43: missing, unknown string, and non-string viewMode values restore cleanly as 'list'");
+
+    // 9. Autosave debounce + saveSessionNow persistence on disk.
+    QTemporaryDir tempDir;
+    QString const sessionFile = tempDir.filePath(QStringLiteral("rav43/session.json"));
+    mgr.setSessionPathForTesting(sessionFile);
+    mgr.setAutoSaveEnabled(true);
+    check(mgr.setGroupViewMode(gSub, QStringLiteral("grid")),
+        "RAV-43: toggling subfolder to grid triggers autosave debounce");
+    QElapsedTimer waitSave;
+    waitSave.start();
+    while (!QFileInfo::exists(sessionFile) && waitSave.elapsed() < 1200) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        QThread::msleep(15);
+    }
+    check(QFileInfo::exists(sessionFile),
+        "RAV-43: autosave debounce writes session.json after setGroupViewMode");
+    check(mgr.saveSessionNow(), "RAV-43: saveSessionNow succeeds");
+    QFile f(sessionFile);
+    QByteArray raw;
+    if (f.open(QIODevice::ReadOnly))
+        raw = f.readAll();
+    check(raw.contains("\"viewMode\": \"grid\"") || raw.contains("\"viewMode\":\"grid\""),
+        "RAV-43: persisted session.json contains viewMode=='grid'");
+    Q_UNUSED(t2);
+    Q_UNUSED(t3);
+}
+
 }
 
 int main(int argc, char* argv[])
@@ -4117,6 +4282,7 @@ int main(int argc, char* argv[])
     test_rav6_config_hot_reload_theme_bridge_and_fallback();
     test_rav33_internal_settings_tab_plumbing();
     test_rav42_background_agent_tabs_and_guards();
+    test_rav43_folder_view_mode();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

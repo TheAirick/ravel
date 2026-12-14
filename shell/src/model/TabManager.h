@@ -66,7 +66,18 @@ struct TabGroupEntry {
     bool isExpanded { true };
     QString parentGroupId;
     QString workspaceId { QStringLiteral("default") };
+    QString viewMode { QStringLiteral("list") }; // RAV-43: "list" | "grid"
 };
+
+// RAV-43: strict normalizer shared by the invokable and session restore.
+inline QString normalizeGroupViewMode(QString const& raw, bool* okOut = nullptr)
+{
+    QString const v = raw.trimmed().toLower();
+    bool const ok = (v == QLatin1String("list") || v == QLatin1String("grid"));
+    if (okOut)
+        *okOut = ok;
+    return v == QLatin1String("grid") ? QStringLiteral("grid") : QStringLiteral("list");
+}
 
 struct SplitGroupEntry {
     QString id;
@@ -473,6 +484,9 @@ public:
     Q_INVOKABLE bool setGroupColor(QString const& groupId, QColor const& color);
     Q_INVOKABLE bool toggleGroupExpanded(QString const& groupId);
     Q_INVOKABLE bool setGroupExpanded(QString const& groupId, bool expanded);
+    Q_INVOKABLE bool setGroupViewMode(QString const& groupId, QString const& mode);
+    Q_INVOKABLE bool toggleGroupViewMode(QString const& groupId);
+    Q_INVOKABLE QString groupViewMode(QString const& groupId) const;
     Q_INVOKABLE bool setGroupPinned(QString const& groupId, bool pinned);
     Q_INVOKABLE bool closeGroup(QString const& groupId);
     Q_INVOKABLE QString addTabToNewGroup(int tabId, QString const& name = QString());
