@@ -334,6 +334,8 @@ qt_add_executable(ravel-shell
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/FaviconPalette.h
@@ -688,6 +690,8 @@ add_executable(ravel-presentation-tests
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/FaviconPalette.h
@@ -872,6 +876,8 @@ add_executable(ravel-tabmodel-tests
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/FaviconPalette.h
@@ -1014,6 +1020,8 @@ add_executable(ravel-config-writer-tests
     src/config/TomlLite.h
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
 )
@@ -1075,6 +1083,8 @@ add_executable(ravel-browser-discovery-tests
     src/config/TomlLite.h
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
 )
@@ -1142,6 +1152,8 @@ add_executable(ravel-lifecycle-tests
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/FaviconPalette.h
@@ -1265,6 +1277,8 @@ add_executable(ravel-palette-tests
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/FaviconPalette.h
@@ -1390,6 +1404,8 @@ add_executable(ravel-actions-tests
     src/config/TomlLite.h
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
     src/palette/LauncherDiscovery.h
@@ -1458,6 +1474,8 @@ add_executable(ravel-credentials-tests
     src/credentials/SecretServiceClient.cpp
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
 )
@@ -1531,6 +1549,8 @@ add_executable(ravel-essentials-tests
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/FaviconPalette.h
@@ -1641,6 +1661,8 @@ add_executable(ravel-auth-read-tests
     src/config/TomlLite.h
     src/engine/GlassBridge.h
     src/engine/GlassBridge.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/WaylandGpu.h
     src/engine/WaylandGpu.cpp
 )
@@ -1713,6 +1735,8 @@ add_executable(ravel-boosts-vim-tests
     src/engine/BackingStoreRelease.h
     src/engine/DmaBufTextureImporter.h
     src/engine/DmaBufTextureImporter.cpp
+    src/engine/EmbeddedMetadata.h
+    src/engine/EmbeddedMetadata.cpp
     src/engine/EventLoopManagerQt.h
     src/engine/EventLoopManagerQt.cpp
     src/engine/FaviconPalette.h

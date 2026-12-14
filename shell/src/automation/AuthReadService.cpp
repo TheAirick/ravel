@@ -2,6 +2,7 @@
 
 #include "automation/AuthReadPolicy.h"
 #include "config/RavelConfig.h"
+#include "engine/EmbeddedMetadata.h"
 #include "engine/PageExtractScripts.h"
 #include "engine/RavelWebApplication.h"
 #include "engine/StringUtils.h"
@@ -344,6 +345,9 @@ bool AuthReadService::surfaceUrlInSpace(QString const& spaceId, QString const& u
 QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
 {
     QString const mdScript = qstring_from_utf8_view(kMarkdownExtractScript);
+    QString const embeddedExpr = includeEmbedded
+        ? EmbeddedMetadata::buildExtractExpression(/*includeCaptionTracks=*/true)
+        : QStringLiteral("{}");
     QString script = QStringLiteral(R"RAVEL_JS(
 (() => {
     const INCLUDE_EMBEDDED = %1;
@@ -427,75 +431,12 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
         }
     } catch (_) {}
 
-    const embedded = {};
+    let embedded = {};
     if (INCLUDE_EMBEDDED) {
         try {
-            const tracks = window.ytInitialPlayerResponse
-                && window.ytInitialPlayerResponse.captions
-                && window.ytInitialPlayerResponse.captions.playerCaptionsTracklistRenderer
-                && window.ytInitialPlayerResponse.captions.playerCaptionsTracklistRenderer.captionTracks;
-            if (Array.isArray(tracks) && tracks.length > 0) {
-                const outTracks = [];
-                for (const t of tracks.slice(0, 24)) {
-                    if (!t || typeof t !== 'object') continue;
-                    let name = '';
-                    if (t.name) {
-                        if (typeof t.name.simpleText === 'string') name = t.name.simpleText;
-                        else if (Array.isArray(t.name.runs)) name = t.name.runs.map(r => r && r.text ? r.text : '').join('');
-                        else if (typeof t.name === 'string') name = t.name;
-                    }
-                    outTracks.push({
-                        language_code: stripCtrl(t.languageCode || '', false),
-                        name: stripCtrl(name, false),
-                        base_url: stripCtrl(t.baseUrl || '', false),
-                        kind: stripCtrl(t.kind || '', false),
-                        is_translatable: Boolean(t.isTranslatable),
-                    });
-                }
-                if (outTracks.length > 0) embedded.caption_tracks = outTracks;
-            }
-        } catch (_) {}
-
-        try {
-            const ldNodes = Array.from(document.querySelectorAll('script[type="application/ld+json"]')).slice(0, 8);
-            const ldItems = [];
-            let ldBudget = 65536;
-            for (const node of ldNodes) {
-                const raw = (node.textContent || '').trim();
-                if (!raw || raw.length > ldBudget) continue;
-                try {
-                    ldItems.push(JSON.parse(raw));
-                    ldBudget -= raw.length;
-                } catch (_) {}
-            }
-            if (ldItems.length > 0) embedded.json_ld = ldItems;
-        } catch (_) {}
-
-        try {
-            const og = {};
-            let ogCount = 0;
-            for (const m of Array.from(document.querySelectorAll('meta[property^="og:"]'))) {
-                if (ogCount >= 32) break;
-                const prop = stripCtrl(m.getAttribute('property') || '', false);
-                const content = stripCtrl(m.getAttribute('content') || '', false);
-                if (prop && content) {
-                    og[prop] = content.slice(0, 1024);
-                    ogCount++;
-                }
-            }
-            if (ogCount > 0) embedded.open_graph = og;
-        } catch (_) {}
-
-        try {
-            const meta = {};
-            const keepMeta = new Set(['description', 'author', 'keywords', 'twitter:title', 'twitter:description']);
-            for (const m of Array.from(document.querySelectorAll('meta[name]'))) {
-                const name = stripCtrl(m.getAttribute('name') || '', false).toLowerCase();
-                if (!keepMeta.has(name)) continue;
-                const content = stripCtrl(m.getAttribute('content') || '', false);
-                if (content) meta[name] = content.slice(0, 1024);
-            }
-            if (Object.keys(meta).length > 0) embedded.meta = meta;
+            const res = %3;
+            if (res && typeof res === 'object' && !Array.isArray(res))
+                embedded = res;
         } catch (_) {}
     }
 
@@ -512,7 +453,7 @@ QString AuthReadService::buildAuthReadExtractScript(bool includeEmbedded)
     });
 })()
 )RAVEL_JS")
-                         .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript);
+                         .arg(includeEmbedded ? QStringLiteral("true") : QStringLiteral("false"), mdScript, embeddedExpr);
     return script;
 }
 
@@ -1310,7 +1251,14 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     // If on_load_finish fired early on a near-empty or loading SPA shell (e.g. React mounting
     // <div id="app"></div>), allow up to ~2.5 s of bounded hydration polling before extracting.
     qsizetype const visibleLen = text.trimmed().size();
-    bool const hasEmbedded = job->includeEmbedded && !obj.value(QStringLiteral("embedded")).toObject().isEmpty();
+    QJsonObject const sanitizedEmbedded = job->includeEmbedded
+        ? EmbeddedMetadata::sanitize(
+            obj.value(QStringLiteral("embedded")).toObject(),
+            job->finalUrl,
+            EmbeddedMetadata::kMaxEmbeddedBytes,
+            /*allowCaptionTracks=*/true)
+        : QJsonObject {};
+    bool const hasEmbedded = job->includeEmbedded && !sanitizedEmbedded.isEmpty();
     bool const isEmptyOrLoadingShell = (visibleLen < kNearEmptyShellChars)
         || (visibleLen < kSubstantialTextChars && looksLikeLoadingShell(text));
     if (!job->isFinalExtract && !job->hydrationWaited && !hasEmbedded && isEmptyOrLoadingShell) {
@@ -1339,7 +1287,7 @@ void AuthReadService::handleInitialExtractionResult(ActiveJob* job, QString cons
     job->extractedTitle = title;
     job->extractedMarkdown = markdown;
     job->extractedText = text;
-    job->extractedEmbedded = obj.value(QStringLiteral("embedded")).toObject();
+    job->extractedEmbedded = sanitizedEmbedded;
     job->extractedTruncated = truncated;
 
     // Optional strictly read-only, zero-click GET fetch for an allowlisted/same-origin
