@@ -634,6 +634,14 @@ EOF
         }
       );
 
+      homeModules = {
+        ravel = import ./packaging/nix/home-manager-module.nix self;
+        default = self.homeModules.ravel;
+      };
+      # Same modules under the name older Home-Manager docs use.
+      # `nix flake check` prints one "unknown flake output 'homeManagerModules'" warning for it.
+      homeManagerModules = self.homeModules;
+
       checks = forAllSystems (
         { system, pkgs }:
         let
@@ -656,6 +664,12 @@ EOF
             mkdir -p "$out"
             echo "${ladybirdPin.rev}" > "$out/rev"
           '';
+
+          # Evaluates programs.ravel against minimal Home-Manager option stubs (no extra flake input).
+          home-manager-module = import ./packaging/nix/home-manager-module-check.nix {
+            inherit pkgs;
+            module = self.homeModules.ravel;
+          };
         }
       );
     };
