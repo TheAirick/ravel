@@ -12,6 +12,34 @@ Column {
     property Item clampContainer: null
     property var tabManager: null
     property bool copiedCommandFeedback: false
+    property string vimHintCharsError: ""
+    property var groups: ShortcutCatalog.shortcutGroups(RavelConfig)
+
+    function refreshShortcutGroups() {
+        shortcutsRoot.groups = ShortcutCatalog.shortcutGroups(RavelConfig)
+    }
+
+    function applyVimHintChars(rawValue) {
+        var trimmed = String(rawValue || "").trim()
+        if (RavelConfig.setVimHintChars(trimmed)) {
+            shortcutsRoot.vimHintCharsError = ""
+            if (vimHintCharsInput.text !== RavelConfig.vimHintChars)
+                vimHintCharsInput.text = RavelConfig.vimHintChars
+        } else {
+            shortcutsRoot.vimHintCharsError = qsTr("Use at least 4 unique letters (a\u2013z).")
+        }
+    }
+
+    Connections {
+        target: RavelConfig
+        function onConfigChanged() {
+            shortcutsRoot.refreshShortcutGroups()
+            if (!vimHintCharsInput.activeFocus && vimHintCharsInput.text !== RavelConfig.vimHintChars) {
+                vimHintCharsInput.text = RavelConfig.vimHintChars
+                shortcutsRoot.vimHintCharsError = ""
+            }
+        }
+    }
 
     readonly property var detectedLaunchers: PaletteProvider.detectedLaunchers || []
     readonly property string topDetectedName: String(PaletteProvider.topDetectedLauncherName || "")
@@ -99,18 +127,6 @@ Column {
         return list
     }
 
-    readonly property var groups: {
-        // Explicit dependencies so live custom shortcuts, peekEnabled, and palette state stay reactive.
-        var _k1 = RavelConfig.toggleSidebarKey
-        var _k2 = RavelConfig.workspacePrevKey
-        var _k3 = RavelConfig.workspaceNextKey
-        var _k4 = RavelConfig.paletteShortcut
-        var _pb = RavelConfig.builtinPaletteActive
-        var _p = RavelConfig.peekEnabled
-        var _c = RavelConfig.credentialsEnabled
-        return ShortcutCatalog.shortcutGroups(RavelConfig)
-    }
-
     Timer {
         id: copiedCmdTimer
         interval: 1500
@@ -118,7 +134,10 @@ Column {
         onTriggered: shortcutsRoot.copiedCommandFeedback = false
     }
 
-    Component.onCompleted: PaletteProvider.refreshLaunchers()
+    Component.onCompleted: {
+        PaletteProvider.refreshLaunchers()
+        shortcutsRoot.refreshShortcutGroups()
+    }
 
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupGap
@@ -487,6 +506,81 @@ Column {
                         cursorShape: Qt.PointingHandCursor
                         onClicked: ContextActionsManager.openActionsFolder()
                     }
+                }
+            }
+        }
+    }
+
+    // ---- Vim Link Hints (RAV-12) ----
+    SettingsCard {
+        objectName: "settingsCard_vim"
+        groupTitle: qsTr("Vim Link Hints")
+
+        SettingsRow {
+            objectName: "settingsRow_vim_enabled"
+            title: qsTr("Enable Vim Link Hints")
+            subtitle: qsTr("Press f to follow a link or button, Shift+F to open a link in a background tab, and Esc to cancel.")
+            stacked: shortcutsRoot.stacked
+            showDivider: false
+            clickableRow: true
+            rowEnabled: shortcutsRoot.controlsEnabled
+            onRowClicked: RavelConfig.setVimEnabled(!RavelConfig.vimEnabled)
+
+            SettingsToggle {
+                objectName: "settingsControl_vim_enabled"
+                enabled: shortcutsRoot.controlsEnabled
+                currentValue: RavelConfig.vimEnabled
+                onActivated: function(val) {
+                    RavelConfig.setVimEnabled(Boolean(val))
+                }
+            }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_vim_hint_chars"
+            title: qsTr("Hint Characters")
+            subtitle: qsTr("Letters used to label visible links (at least 4 unique letters).")
+            caption: shortcutsRoot.vimHintCharsError
+            captionActionLabel: (shortcutsRoot.vimHintCharsError.length > 0 || RavelConfig.vimHintChars !== "asdfghjkl")
+                ? qsTr("Reset default")
+                : ""
+            onCaptionActionClicked: {
+                shortcutsRoot.vimHintCharsError = ""
+                RavelConfig.resetKey("vim", "hint_chars")
+                vimHintCharsInput.text = RavelConfig.vimHintChars
+            }
+            stacked: shortcutsRoot.stacked
+            showDivider: true
+            rowEnabled: shortcutsRoot.controlsEnabled && RavelConfig.vimEnabled
+
+            Rectangle {
+                width: shortcutsRoot.stacked ? Math.min(parent.width, 220) : 168
+                height: 30
+                radius: 6
+                color: Theme.fillMuted
+                border.width: 1
+                border.color: shortcutsRoot.vimHintCharsError.length > 0
+                    ? Theme.danger
+                    : (vimHintCharsInput.activeFocus ? Theme.focusRing : Theme.stroke)
+
+                TextInput {
+                    id: vimHintCharsInput
+                    objectName: "settingsControl_vim_hint_chars"
+                    anchors.fill: parent
+                    anchors.leftMargin: 8
+                    anchors.rightMargin: 8
+                    verticalAlignment: TextInput.AlignVCenter
+                    text: RavelConfig.vimHintChars
+                    color: Theme.textPrimary
+                    selectionColor: Theme.workspaceAccent
+                    selectedTextColor: Theme.accentText
+                    font.family: "monospace"
+                    font.pixelSize: Theme.fontSmall + 1
+                    font.hintingPreference: Font.PreferNoHinting
+                    clip: true
+                    enabled: shortcutsRoot.controlsEnabled && RavelConfig.vimEnabled
+                    onEditingFinished: shortcutsRoot.applyVimHintChars(text)
+                    onAccepted: shortcutsRoot.applyVimHintChars(text)
                 }
             }
         }

@@ -1,0 +1,464 @@
+#include "vim/VimHintController.h"
+
+#include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
+#include "model/TabManager.h"
+
+#include <QJSEngine>
+#include <QJsonObject>
+#include <QRectF>
+
+#include <algorithm>
+#include <cmath>
+
+namespace Ravel {
+
+VimHintController::VimHintController(QObject* parent)
+    : QObject(parent)
+{
+    connectConfigSignals();
+}
+
+VimHintController* VimHintController::instance()
+{
+    static VimHintController* s_instance = new VimHintController(nullptr);
+    return s_instance;
+}
+
+VimHintController* VimHintController::create(QQmlEngine*, QJSEngine*)
+{
+    auto* inst = instance();
+    QJSEngine::setObjectOwnership(inst, QJSEngine::CppOwnership);
+    return inst;
+}
+
+QStringList VimHintController::generateHintLabels(int count, QString const& hintChars)
+{
+    if (count <= 0)
+        return {};
+
+    QString const alphabet = RavelConfig::normalizeVimHintChars(hintChars);
+    int const base = static_cast<int>(alphabet.size());
+    if (base < 4)
+        return {};
+
+    // Minimum fixed length L such that base^L >= count.
+    // Fixed-length codes over a unique alphabet are strictly prefix-free, unique, and deterministic.
+    int labelLen = 1;
+    qint64 capacity = base;
+    while (capacity < count && labelLen < 6) {
+        capacity *= base;
+        ++labelLen;
+    }
+
+    int const cappedCount = static_cast<int>(std::min<qint64>(count, capacity));
+    QStringList labels;
+    labels.reserve(cappedCount);
+
+    for (int i = 0; i < cappedCount; ++i) {
+        QString label(labelLen, QLatin1Char('a'));
+        int n = i;
+        for (int pos = labelLen - 1; pos >= 0; --pos) {
+            label[pos] = alphabet.at(n % base);
+            n /= base;
+        }
+        labels.append(label);
+    }
+    return labels;
+}
+
+QString VimHintController::buildCollectHintsScript(quint64 generation)
+{
+    QString const genStr = QString::number(generation);
+    return QStringLiteral(
+               "(() => {"
+               "  try {"
+               "    let active = document.activeElement;"
+               "    while (active && active.shadowRoot && active.shadowRoot.activeElement) {"
+               "      active = active.shadowRoot.activeElement;"
+               "    }"
+               "    const isEditable = (el) => {"
+               "      if (!el || el === document.body || el === document.documentElement) return false;"
+               "      if (el.isContentEditable) return true;"
+               "      const tag = (el.tagName || '').toUpperCase();"
+               "      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;"
+               "      if (el.getAttribute) {"
+               "        const ce = el.getAttribute('contenteditable');"
+               "        if (ce !== null && String(ce).toLowerCase() !== 'false') return true;"
+               "        const role = String(el.getAttribute('role') || '').toLowerCase();"
+               "        if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;"
+               "      }"
+               "      return false;"
+               "    };"
+               "    if (isEditable(active)) {"
+               "      return JSON.stringify({ editable: true, targets: [] });"
+               "    }"
+               "    const sel = 'a[href], button, [role=\"button\"], [role=\"link\"], input:not([type=\"hidden\"]), select, textarea, summary, [tabindex]:not([tabindex=\"-1\"])';"
+               "    const nodes = document.querySelectorAll(sel);"
+               "    const vw = window.innerWidth || document.documentElement.clientWidth || 0;"
+               "    const vh = window.innerHeight || document.documentElement.clientHeight || 0;"
+               "    const elements = [];"
+               "    const targets = [];"
+               "    const seen = new Set();"
+               "    for (let i = 0; i < nodes.length && targets.length < 250; ++i) {"
+               "      const el = nodes[i];"
+               "      if (!el || seen.has(el)) continue;"
+               "      seen.add(el);"
+               "      if (el.disabled || (el.getAttribute && el.getAttribute('aria-disabled') === 'true')) continue;"
+               "      const st = window.getComputedStyle ? window.getComputedStyle(el) : null;"
+               "      if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity) === 0)) continue;"
+               "      const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;"
+               "      if (!r || r.width < 2 || r.height < 2) continue;"
+               "      if (r.bottom <= 0 || r.right <= 0 || r.top >= vh || r.left >= vw) continue;"
+               "      const idx = elements.length;"
+               "      elements.push(el);"
+               "      const tag = (el.tagName || '').toUpperCase();"
+               "      let href = '';"
+               "      if (tag === 'A' && el.hasAttribute('href')) {"
+               "        const rawHref = String(el.getAttribute('href') || '').trim();"
+               "        href = rawHref.toLowerCase().startsWith('javascript:') ? rawHref : String(el.href || rawHref);"
+               "      }"
+               "      targets.push({"
+               "        idx: idx,"
+               "        x: Math.max(0, Math.round(r.left * 10) / 10),"
+               "        y: Math.max(0, Math.round(r.top * 10) / 10),"
+               "        w: Math.round(r.width * 10) / 10,"
+               "        h: Math.round(r.height * 10) / 10,"
+               "        href: href,"
+               "        isEditable: isEditable(el)"
+               "      });"
+               "    }"
+               "    window.__ravelVimHints = { gen: ")
+        + genStr
+        + QStringLiteral(
+            ", elements: elements };"
+            "    return JSON.stringify({ editable: false, gen: ")
+        + genStr
+        + QStringLiteral(
+            ", targets: targets });"
+            "  } catch (_) {"
+            "    return JSON.stringify({ editable: false, targets: [] });"
+            "  }"
+            "})()");
+}
+
+QString VimHintController::buildActivateHintScript(quint64 generation, int index)
+{
+    QString const genStr = QString::number(generation);
+    QString const idxStr = QString::number(index);
+    return QStringLiteral(
+               "(() => {"
+               "  try {"
+               "    const state = window.__ravelVimHints;"
+               "    delete window.__ravelVimHints;"
+               "    if (!state || state.gen !== ")
+        + genStr
+        + QStringLiteral(" || !Array.isArray(state.elements)) return;"
+                         "    const el = state.elements[")
+        + idxStr
+        + QStringLiteral(
+            "];"
+            "    if (!el) return;"
+            "    const tag = (el.tagName || '').toUpperCase();"
+            "    const inputType = tag === 'INPUT' ? String(el.type || 'text').toLowerCase() : '';"
+            "    const focusOnlyInput = tag === 'INPUT' && !['button','submit','reset','checkbox','radio','file','image'].includes(inputType);"
+            "    const focusOnly = focusOnlyInput || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);"
+            "    if (focusOnly) {"
+            "      if (typeof el.focus === 'function') el.focus();"
+            "    } else {"
+            "      if (typeof el.focus === 'function') { try { el.focus({ preventScroll: true }); } catch (_) { el.focus(); } }"
+            "      if (typeof el.click === 'function') el.click();"
+            "    }"
+            "  } catch (_) {}"
+            "})()");
+}
+
+QString VimHintController::buildClearHintsScript()
+{
+    return QStringLiteral("(() => { try { delete window.__ravelVimHints; } catch (_) {} })()");
+}
+
+RavelConfig* VimHintController::effectiveConfig() const
+{
+    return m_configOverride ? m_configOverride.data() : RavelConfig::instance();
+}
+
+void VimHintController::connectConfigSignals()
+{
+    if (m_configConn)
+        disconnect(m_configConn);
+    auto* cfg = effectiveConfig();
+    if (!cfg)
+        return;
+    m_configConn = connect(cfg, &RavelConfig::configChanged, this, [this]() {
+        auto* c = effectiveConfig();
+        if (m_active && c && !c->vimEnabled())
+            dismiss();
+    });
+}
+
+void VimHintController::bindTabManager(TabManager* tabManager)
+{
+    if (m_tabManager == tabManager)
+        return;
+    if (m_tabManager)
+        disconnect(m_tabManager, nullptr, this, nullptr);
+    m_tabManager = tabManager;
+    if (!m_tabManager)
+        return;
+    connect(m_tabManager, &TabManager::activeTabChanged, this, &VimHintController::dismiss);
+    connect(m_tabManager, &TabManager::activeWorkspaceChanged, this, &VimHintController::dismiss);
+}
+
+bool VimHintController::isActiveForView(RavelWebViewItem const* view) const
+{
+    return m_active && view != nullptr && m_targetView.data() == view;
+}
+
+QVariantList VimHintController::visibleHints() const
+{
+    QVariantList out;
+    if (!m_active)
+        return out;
+
+    out.reserve(m_targets.size());
+    for (HintTarget const& t : m_targets) {
+        if (!m_typedPrefix.isEmpty() && !t.label.startsWith(m_typedPrefix))
+            continue;
+        QVariantMap item;
+        item.insert(QStringLiteral("label"), t.label);
+        item.insert(QStringLiteral("matchedLen"), static_cast<int>(m_typedPrefix.size()));
+        item.insert(QStringLiteral("x"), t.x);
+        item.insert(QStringLiteral("y"), t.y);
+        item.insert(QStringLiteral("width"), t.width);
+        item.insert(QStringLiteral("height"), t.height);
+        item.insert(QStringLiteral("href"), t.href);
+        item.insert(QStringLiteral("isEditable"), t.isEditable);
+        out.append(item);
+    }
+    return out;
+}
+
+void VimHintController::startHintsForView(
+    RavelWebViewItem* view,
+    bool backgroundMode,
+    QJsonArray const& rawTargets,
+    quint64 probeGeneration)
+{
+    dismiss();
+    if (!view || rawTargets.isEmpty())
+        return;
+
+    auto* cfg = effectiveConfig();
+    if (!cfg || !cfg->vimEnabled())
+        return;
+
+    QString const alphabet = RavelConfig::normalizeVimHintChars(cfg->vimHintChars());
+    QStringList const labels = generateHintLabels(static_cast<int>(rawTargets.size()), alphabet);
+    if (labels.isEmpty())
+        return;
+
+    double const zoom = view->zoomLevel();
+    qreal const itemW = view->width();
+    qreal const itemH = view->height();
+
+    QVector<HintTarget> parsed;
+    parsed.reserve(labels.size());
+    int const limit = std::min(static_cast<int>(rawTargets.size()), static_cast<int>(labels.size()));
+    for (int i = 0; i < limit; ++i) {
+        QJsonObject const obj = rawTargets.at(i).toObject();
+        int const domIdx = obj.value(QStringLiteral("idx")).toInt(-1);
+        if (domIdx < 0)
+            continue;
+        QRectF const cssRect(
+            obj.value(QStringLiteral("x")).toDouble(0.0),
+            obj.value(QStringLiteral("y")).toDouble(0.0),
+            obj.value(QStringLiteral("w")).toDouble(0.0),
+            obj.value(QStringLiteral("h")).toDouble(0.0));
+        QRectF const logicalRect = (itemW > 1.0 && itemH > 1.0)
+            ? RavelWebViewItem::mapCssRectToLogicalItem(cssRect, zoom, itemW, itemH)
+            : cssRect;
+
+        HintTarget t;
+        t.domIndex = domIdx;
+        t.label = labels.at(parsed.size());
+        t.x = logicalRect.x();
+        t.y = logicalRect.y();
+        t.width = logicalRect.width();
+        t.height = logicalRect.height();
+        t.href = obj.value(QStringLiteral("href")).toString().trimmed();
+        t.isEditable = obj.value(QStringLiteral("isEditable")).toBool(false);
+        parsed.append(std::move(t));
+    }
+
+    if (parsed.isEmpty())
+        return;
+
+    m_active = true;
+    m_backgroundMode = backgroundMode;
+    m_targetTabId = view->tabId();
+    m_probeGeneration = probeGeneration;
+    m_activeAlphabet = alphabet;
+    m_typedPrefix.clear();
+    m_targets = std::move(parsed);
+    m_targetView = view;
+
+    m_viewNavConn = connect(view, &RavelWebViewItem::navigationStarted, this, &VimHintController::dismiss);
+    m_viewDestroyConn = connect(view, &QObject::destroyed, this, &VimHintController::dismiss);
+
+    emit hintsChanged();
+}
+
+void VimHintController::dismiss()
+{
+    if (m_viewNavConn) {
+        disconnect(m_viewNavConn);
+        m_viewNavConn = {};
+    }
+    if (m_viewDestroyConn) {
+        disconnect(m_viewDestroyConn);
+        m_viewDestroyConn = {};
+    }
+
+    if (m_targetView && m_targetView->hasLivePageView())
+        m_targetView->runJavaScript(buildClearHintsScript());
+
+    bool const wasActive = m_active;
+    m_active = false;
+    m_backgroundMode = false;
+    m_targetTabId = -1;
+    m_probeGeneration = 0;
+    m_activeAlphabet.clear();
+    m_typedPrefix.clear();
+    m_targets.clear();
+    m_targetView.clear();
+
+    if (wasActive)
+        emit hintsChanged();
+}
+
+bool VimHintController::handleKeyWhileActive(int qtKey, Qt::KeyboardModifiers modifiers, QString const& text)
+{
+    if (!m_active)
+        return false;
+
+    if (qtKey == Qt::Key_Escape) {
+        dismiss();
+        return true;
+    }
+
+    // Let Ctrl/Alt/Meta browser shortcuts pass through while dismissing hints.
+    if (modifiers & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) {
+        dismiss();
+        return false;
+    }
+
+    if (qtKey == Qt::Key_Backspace) {
+        if (m_typedPrefix.isEmpty()) {
+            dismiss();
+        } else {
+            m_typedPrefix.chop(1);
+            emit hintsChanged();
+        }
+        return true;
+    }
+
+    // Ignore bare modifier presses (Shift, CapsLock, etc.).
+    if (qtKey == Qt::Key_Shift || qtKey == Qt::Key_Control || qtKey == Qt::Key_Alt
+        || qtKey == Qt::Key_Meta || qtKey == Qt::Key_CapsLock) {
+        return true;
+    }
+
+    QString const lowered = text.toLower();
+    if (lowered.size() == 1 && m_activeAlphabet.contains(lowered.at(0))) {
+        QString const nextPrefix = m_typedPrefix + lowered;
+        int matchCount = 0;
+        HintTarget exactTarget;
+        bool hasExact = false;
+
+        for (HintTarget const& t : m_targets) {
+            if (t.label == nextPrefix) {
+                exactTarget = t;
+                hasExact = true;
+                ++matchCount;
+            } else if (t.label.startsWith(nextPrefix)) {
+                ++matchCount;
+            }
+        }
+
+        if (hasExact) {
+            activateTarget(exactTarget);
+            return true;
+        }
+        if (matchCount > 0) {
+            m_typedPrefix = nextPrefix;
+            emit hintsChanged();
+            return true;
+        }
+
+        // Typed letter matched no remaining hint: cleanly cancel hint mode.
+        dismiss();
+        return true;
+    }
+
+    // Any other key cancels hint mode without leaking junk text into the page.
+    dismiss();
+    return true;
+}
+
+void VimHintController::activateTarget(HintTarget const& target)
+{
+    QPointer<RavelWebViewItem> view = m_targetView;
+    bool const bgMode = m_backgroundMode;
+    int const sourceTabId = m_targetTabId;
+    quint64 const gen = m_probeGeneration;
+
+    // Clear state before invoking navigation/click to avoid re-entrant stale hints.
+    if (m_viewNavConn) {
+        disconnect(m_viewNavConn);
+        m_viewNavConn = {};
+    }
+    if (m_viewDestroyConn) {
+        disconnect(m_viewDestroyConn);
+        m_viewDestroyConn = {};
+    }
+    m_active = false;
+    m_backgroundMode = false;
+    m_targetTabId = -1;
+    m_probeGeneration = 0;
+    m_activeAlphabet.clear();
+    m_typedPrefix.clear();
+    m_targets.clear();
+    m_targetView.clear();
+    emit hintsChanged();
+
+    if (bgMode) {
+        if (view && view->hasLivePageView())
+            view->runJavaScript(buildClearHintsScript());
+
+        if (m_tabManager && !target.href.isEmpty() && TabManager::isWebNavigableUrl(target.href)) {
+            m_tabManager->openUrlFromSource(target.href, /*activate=*/false, sourceTabId, /*skipStartPage=*/false);
+        } else if (!target.href.isEmpty()) {
+            emit hintRejectedToast(QStringLiteral("Only web links (http/https) can be opened in a background tab."));
+        }
+        return;
+    }
+
+    if (view && view->hasLivePageView())
+        view->runJavaScript(buildActivateHintScript(gen, target.domIndex));
+}
+
+void VimHintController::setConfigForTesting(RavelConfig* config)
+{
+    m_configOverride = config;
+    connectConfigSignals();
+}
+
+void VimHintController::clearTestingOverrides()
+{
+    m_configOverride.clear();
+    connectConfigSignals();
+    dismiss();
+}
+
+}

@@ -591,6 +591,13 @@ Item {
                             resizeThrottleActive: (canvasFrame.resizeThrottleActive || canvasFrame.splitResizing) && !tabSlot.isInPip
                             edgeFillColor: Theme.canvasBackdrop
                             cornerRadius: tabSlot.isInPip ? 12 : canvasFrame.cornerRadius
+                            vimInputBlocked: canvasFrame.sidebarPeeking
+                                || canvasFrame.sidebarHasOpenOverlay
+                                || canvasFrame.externalOverlayOpen
+                                || canvasFrame.webContextMenuOpen
+                                || canvasFrame.autofillPopupOpen
+                                || canvasFrame.findBarOpen
+                                || canvasFrame.pasteConfirmBarVisible
                             overlayCovered: (tabSlot.isInPip
                                     ? canvasFrame.pipControlsVisible
                                     : (canvasFrame.sidebarPeeking
@@ -600,6 +607,7 @@ Item {
                                         || canvasFrame.autofillPopupOpen
                                         || canvasFrame.findBarOpen
                                         || canvasFrame.pasteConfirmBarVisible
+                                        || VimHintController.active
                                         || canvasFrame.isSplitView
                                         || tabSlot.showAgentChrome))
                                 && tabWebView.usesWaylandSubsurface
@@ -1342,6 +1350,25 @@ Item {
             }
             var host = CredentialManager.displayHostForUrl(String(ctx.url || origin))
             autofillPopup.openForField(view, rect, origin, host, entries, String(ctx.fieldKind || "username"), String(statusMessage || ""))
+        }
+    }
+
+    // Built-in Vim link hints overlay anchored to the active web pane (RAV-12).
+    VimHintOverlay {
+        id: vimHintOverlay
+        objectName: "vimHintOverlay"
+        z: 25
+        tabManager: canvasFrame.tabManager
+        x: canvasFrame.activePaneX()
+        y: 0
+        width: canvasFrame.activePaneWidth()
+        height: viewStack.height
+    }
+
+    Connections {
+        target: VimHintController
+        function onHintRejectedToast(message) {
+            canvasFrame.webContextToastRequested(String(message || ""), false)
         }
     }
 

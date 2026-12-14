@@ -88,6 +88,7 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(int findMatchCount READ findMatchCount NOTIFY findInPageChanged)
     Q_PROPERTY(QString findQuery READ findQuery NOTIFY findInPageChanged)
     Q_PROPERTY(bool pasteConfirmationPending READ pasteConfirmationPending NOTIFY pasteConfirmationChanged)
+    Q_PROPERTY(bool vimInputBlocked READ vimInputBlocked WRITE setVimInputBlocked NOTIFY vimInputBlockedChanged)
 
 public:
     explicit RavelWebViewItem(QQuickItem* parent = nullptr);
@@ -110,6 +111,8 @@ public:
     u64 waylandOverlayCommitCount() const;
     bool overlayCovered() const { return m_overlayCovered; }
     void setOverlayCovered(bool covered);
+    bool vimInputBlocked() const { return m_vimInputBlocked; }
+    void setVimInputBlocked(bool blocked);
     bool viewportLocked() const { return m_viewportLocked; }
     void setViewportLocked(bool locked);
     bool resizeThrottleActive() const { return m_resizeThrottleActive; }
@@ -308,6 +311,7 @@ signals:
     void contextMenuRequested(QVariantMap context);
     void autofillFieldDetected(QVariantMap context);
     void pasteConfirmationChanged();
+    void vimInputBlockedChanged();
 
 protected:
     void componentComplete() override;
@@ -370,6 +374,16 @@ private:
     void resetFindState();
     void setZoomLevelInternal(double zoom, bool notifyUser);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
+    void replayBufferedVimKeys();
+    void cancelPendingVimProbe(bool replayKeys);
+
+    struct BufferedVimKey {
+        bool isPress { true };
+        int key { 0 };
+        Qt::KeyboardModifiers modifiers { Qt::NoModifier };
+        QString text;
+        bool autoRepeat { false };
+    };
 
     struct PendingJsEvaluation {
         quint64 requestId { 0 };
@@ -534,6 +548,12 @@ private:
     bool m_consoleCaptureAllowed { false };
     QString m_lastConsoleOrigin;
     std::function<bool(QString const& url)> m_consoleOriginValidator;
+    bool m_vimInputBlocked { false };
+    bool m_vimProbeInFlight { false };
+    quint64 m_vimProbeGeneration { 0 };
+    QTimer m_vimProbeTimeoutTimer;
+    std::deque<BufferedVimKey> m_vimBufferedKeys;
+    QSet<int> m_swallowNextVimKeyUps;
 };
 
 }

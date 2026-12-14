@@ -9,6 +9,8 @@
 #include "config/FallbackLauncher.h"
 #include "config/RavelConfig.h"
 #include "credentials/CredentialMatcher.h"
+#include "model/TabManager.h"
+#include "vim/VimHintController.h"
 #include "credentials/CredentialTypes.h"
 
 #include <AK/ByteString.h>
@@ -1062,6 +1064,13 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
         dispatchNextJsEvaluation();
     });
 
+    m_vimProbeTimeoutTimer.setSingleShot(true);
+    m_vimProbeTimeoutTimer.setInterval(200);
+    QObject::connect(&m_vimProbeTimeoutTimer, &QTimer::timeout, this, [this]() {
+        if (m_vimProbeInFlight)
+            cancelPendingVimProbe(/*replayKeys=*/true);
+    });
+
     QObject::connect(this, &QQuickItem::activeFocusChanged, this, [this](bool) {
         syncSystemFocus();
     });
@@ -1121,6 +1130,9 @@ RavelWebViewItem::~RavelWebViewItem()
 void RavelWebViewItem::shutdown()
 {
     closeActiveFileDialog();
+    cancelPendingVimProbe(/*replayKeys=*/false);
+    if (VimHintController::instance()->isActiveForView(this))
+        VimHintController::instance()->dismiss();
     cancelPendingJsEvaluations();
     m_resizeWatchdogTimer.stop();
     m_dragResizeThrottleTimer.stop();
@@ -1784,6 +1796,9 @@ void RavelWebViewItem::ensurePageView()
 
     m_pageView->on_load_start = [this]() {
         m_autofillFocusProbeTimer.stop();
+        cancelPendingVimProbe(/*replayKeys=*/false);
+        if (VimHintController::instance()->isActiveForView(this))
+            VimHintController::instance()->dismiss();
         cancelPendingJsEvaluations();
         m_consoleEntries.clear();
         ++m_navigationGeneration;
@@ -4824,10 +4839,80 @@ Web::KeyEvent build_web_key_event(QKeyEvent const& event, Web::KeyEvent::Type ty
 
 }
 
+void RavelWebViewItem::setVimInputBlocked(bool blocked)
+{
+    if (m_vimInputBlocked == blocked)
+        return;
+    m_vimInputBlocked = blocked;
+    if (blocked) {
+        cancelPendingVimProbe(/*replayKeys=*/false);
+        if (VimHintController::instance()->isActiveForView(this))
+            VimHintController::instance()->dismiss();
+    }
+    emit vimInputBlockedChanged();
+}
+
+void RavelWebViewItem::replayBufferedVimKeys()
+{
+    if (!m_pageView) {
+        m_vimBufferedKeys.clear();
+        return;
+    }
+    auto pending = std::move(m_vimBufferedKeys);
+    m_vimBufferedKeys.clear();
+    for (BufferedVimKey const& k : pending) {
+        QKeyEvent synthetic(
+            k.isPress ? QEvent::KeyPress : QEvent::KeyRelease,
+            k.key,
+            k.modifiers,
+            k.text,
+            k.autoRepeat);
+        m_pageView->enqueue_input_event(build_web_key_event(
+            synthetic,
+            k.isPress ? Web::KeyEvent::Type::KeyDown : Web::KeyEvent::Type::KeyUp));
+    }
+}
+
+void RavelWebViewItem::cancelPendingVimProbe(bool replayKeys)
+{
+    m_vimProbeTimeoutTimer.stop();
+    if (!m_vimProbeInFlight) {
+        m_vimBufferedKeys.clear();
+        return;
+    }
+    m_vimProbeInFlight = false;
+    ++m_vimProbeGeneration;
+    if (replayKeys)
+        replayBufferedVimKeys();
+    else
+        m_vimBufferedKeys.clear();
+}
+
 void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
 {
     if (!m_pageView) {
         event->ignore();
+        return;
+    }
+
+    auto* vimCtrl = VimHintController::instance();
+    if (vimCtrl && vimCtrl->isActiveForView(this)) {
+        if (vimCtrl->handleKeyWhileActive(event->key(), event->modifiers(), event->text())) {
+            m_swallowNextVimKeyUps.insert(event->key());
+            event->accept();
+            return;
+        }
+    }
+
+    if (m_vimProbeInFlight) {
+        m_vimBufferedKeys.push_back(BufferedVimKey {
+            .isPress = true,
+            .key = event->key(),
+            .modifiers = event->modifiers(),
+            .text = event->text(),
+            .autoRepeat = event->isAutoRepeat(),
+        });
+        event->accept();
         return;
     }
 
@@ -4845,6 +4930,54 @@ void RavelWebViewItem::keyPressEvent(QKeyEvent* event)
         }
     }
 
+    bool const isVimLowerF = (event->key() == Qt::Key_F && event->modifiers() == Qt::NoModifier);
+    bool const isVimUpperF = (event->key() == Qt::Key_F && event->modifiers() == Qt::ShiftModifier);
+    if ((isVimLowerF || isVimUpperF)
+        && !event->isAutoRepeat()
+        && !m_vimInputBlocked
+        && RavelConfig::instance()->vimEnabled()
+        && !m_url.isEmpty()
+        && !TabManager::isInternalUrl(m_url)) {
+        m_vimBufferedKeys.push_back(BufferedVimKey {
+            .isPress = true,
+            .key = event->key(),
+            .modifiers = event->modifiers(),
+            .text = event->text(),
+            .autoRepeat = false,
+        });
+        m_vimProbeInFlight = true;
+        quint64 const probeGen = ++m_vimProbeGeneration;
+        bool const bgMode = isVimUpperF;
+        m_vimProbeTimeoutTimer.start();
+
+        QPointer<RavelWebViewItem> self(this);
+        evaluateJavaScript(
+            VimHintController::buildCollectHintsScript(probeGen),
+            [self, probeGen, bgMode](QString const& rawJson) {
+                if (!self || !self->m_vimProbeInFlight || self->m_vimProbeGeneration != probeGen)
+                    return;
+                self->m_vimProbeTimeoutTimer.stop();
+                self->m_vimProbeInFlight = false;
+
+                QJsonParseError parseErr {};
+                QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &parseErr);
+                if (parseErr.error == QJsonParseError::NoError && doc.isObject()) {
+                    QJsonObject const obj = doc.object();
+                    bool const editable = obj.value(QStringLiteral("editable")).toBool(true);
+                    QJsonArray const targets = obj.value(QStringLiteral("targets")).toArray();
+                    if (!editable && !targets.isEmpty() && !self->m_vimInputBlocked && RavelConfig::instance()->vimEnabled()) {
+                        self->m_vimBufferedKeys.clear();
+                        self->m_swallowNextVimKeyUps.insert(Qt::Key_F);
+                        VimHintController::instance()->startHintsForView(self.data(), bgMode, targets, probeGen);
+                        return;
+                    }
+                }
+                self->replayBufferedVimKeys();
+            });
+        event->accept();
+        return;
+    }
+
     m_pageView->enqueue_input_event(build_web_key_event(*event, Web::KeyEvent::Type::KeyDown));
 
     if (event->key() == Qt::Key_Tab || event->key() == Qt::Key_Backtab)
@@ -4857,6 +4990,23 @@ void RavelWebViewItem::keyReleaseEvent(QKeyEvent* event)
 {
     if (event->key() == Qt::Key_Escape && m_swallowNextEscapeKeyUp) {
         m_swallowNextEscapeKeyUp = false;
+        event->accept();
+        return;
+    }
+
+    if (m_swallowNextVimKeyUps.remove(event->key())) {
+        event->accept();
+        return;
+    }
+
+    if (m_vimProbeInFlight) {
+        m_vimBufferedKeys.push_back(BufferedVimKey {
+            .isPress = false,
+            .key = event->key(),
+            .modifiers = event->modifiers(),
+            .text = event->text(),
+            .autoRepeat = event->isAutoRepeat(),
+        });
         event->accept();
         return;
     }

@@ -11,6 +11,7 @@ function shortcutGroups(config) {
     var paletteBuiltinOn = config ? Boolean(config.builtinPaletteActive) : true
     var peekOn = config ? Boolean(config.peekEnabled) : true
     var credentialsOn = config ? Boolean(config.credentialsEnabled) : true
+    var vimOn = config ? Boolean(config.vimEnabled) : true
 
     return [
         {
@@ -22,6 +23,18 @@ function shortcutGroups(config) {
                     covered: [paletteKey, "RavelConfig.paletteShortcut"],
                     custom: true,
                     off: !paletteBuiltinOn
+                },
+                {
+                    label: "Open link hints",
+                    sequences: ["f"],
+                    covered: ["f"],
+                    off: !vimOn
+                },
+                {
+                    label: "Open link hints in background tab",
+                    sequences: ["Shift+F"],
+                    covered: ["Shift+F"],
+                    off: !vimOn
                 },
                 {
                     label: "Focus address bar",
