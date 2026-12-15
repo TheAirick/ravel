@@ -24,6 +24,9 @@ scripts/bench/speedometer.sh gate
 # waiting up to 2 hours for the machine to be idle.
 scripts/bench/speedometer.sh run --browser ravel,ladybird --iterations 10 --wait-idle 7200
 
+# The same, with Helium (Chromium) as the mainstream-engine reference.
+scripts/bench/speedometer.sh run --browser ravel,ladybird,helium --iterations 10 --wait-idle 7200
+
 # Compare any two or more results files (the first one is the baseline).
 scripts/bench/speedometer.sh compare ~/.local/share/ravel/bench/A.json ~/.local/share/ravel/bench/B.json
 ```
@@ -31,13 +34,14 @@ scripts/bench/speedometer.sh compare ~/.local/share/ravel/bench/A.json ~/.local/
 The Ravel build that gets measured is the **Nix release build of the current checkout**
 (`nix eval .#ravel.outPath`). If it isn't in the local store yet, the harness stops and tells
 you to build it (`nix build .#ravel`, or build it on a remote builder and `nix copy` it here).
-`--ravel-bin PATH` measures any other `ravel-shell`.
+`--ravel-bin PATH` measures any other `ravel-shell`. `--ladybird-bin`, `--helium-bin`,
+`--firefox-bin` and `--chromium-bin` do the same for the other browsers.
 
 ### Options
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--browser` | (required) | `ravel`, `ladybird`, `firefox`, `chromium`, or several comma-separated. Several browsers alternate run by run (A B, B A, A B, …) and each gets its own results file. |
+| `--browser` | (required) | `ravel`, `ladybird`, `helium`, `firefox`, `chromium`, or several comma-separated. Several browsers alternate run by run (A B C, C B A, A B C, …) and each gets its own results file. |
 | `--iterations` | 10 | fresh-browser runs per browser |
 | `--cpus` | `4-7,12-15` | the CPUs the browser may use (four physical cores and their SMT siblings on an 8-core part) |
 | `--out` | `~/.local/share/ravel/bench/<date>-<browser>-<commit>.json` | results file, or a directory for the default names |
@@ -75,7 +79,8 @@ writes down the rest so that you can judge a comparison.
 - Each run starts a new browser process with its own temporary `HOME`, `XDG_*` directories and
   `XDG_RUNTIME_DIR`, and deletes them afterwards (`--keep-sandbox` keeps them).
 - Ravel runs with `RAVEL_NO_SESSION=1`, so it restores no session and doesn't touch
-  `~/.config/ravel`. Plain Ladybird gets a throwaway `--profile-path`.
+  `~/.config/ravel`. Plain Ladybird gets a throwaway `--profile-path`, Helium and Chromium a
+  throwaway `--user-data-dir`. Nobody's own browser profile is read or written.
 - Only `PATH`, `LANG`/`LC_*`, `TZ`, `XDG_DATA_DIRS` and `LIBVA_DRIVERS_PATH` are passed in from
   your environment. No D-Bus session, no `DISPLAY`, and no `WAYLAND_DISPLAY` other than the
   harness's own headless compositor.
@@ -177,17 +182,59 @@ Two details make it run correctly. Neither changes Ladybird's code:
    - The harness seeds the throwaway profile with `{"firstRunComplete": true}`. `--test-mode`
      would also skip the welcome tab, but it forces CPU painting, so the harness doesn't use it.
 
+## Helium (the Chromium reference)
+
+`--browser helium` runs [Helium](https://helium.computer), a Chromium-based browser, as the
+reference for "how fast is a mainstream engine on this machine". It uses `helium` from `PATH`
+(on NixOS, `/run/current-system/sw/bin/helium`) or `--helium-bin`. The harness never installs
+it, and never opens the Helium profile you browse with (`~/.config/net.imput.helium`).
+
+It runs under exactly the same conditions as Ravel and Ladybird: the same loopback-only network
+namespace, the same CPUs, the same headless weston at the same size, a fresh process and a
+throwaway profile every run. The flags:
+
+- `--user-data-dir=<sandbox>/helium-profile`, `--no-first-run`, `--no-default-browser-check`;
+- `--disable-sync`, `--disable-background-networking`, `--disable-component-update`,
+  `--password-store=basic` (there is no network or keyring in the sandbox anyway);
+- `--ozone-platform=wayland` and `--window-size` (the kiosk shell makes it fullscreen);
+- `--disable-extensions`.
+
+Two details make it a clean run, like Ladybird's welcome tab above:
+
+1. **Onboarding.** A new Helium profile opens Helium's own onboarding page, which
+   `--no-first-run` doesn't cover. The harness seeds the throwaway profile's `Preferences` with
+   `helium.completed_onboarding = true`.
+2. **Bundled uBlock Origin.** Helium ships uBlock Origin as a *component* extension, so
+   `--disable-extensions` (and `--disable-component-extensions-with-background-pages`) don't
+   stop it. It would inspect every request and inject content scripts into the benchmark's
+   frames. The harness seeds the profile with uBlock "turned off by the user" (the same state as
+   switching it off in `chrome://extensions`).
+
+After every run the harness reads the profile back and records, in `runs[].extensions`, each
+registered extension, whether it was enabled, and whether it left storage behind (an extension
+that ran does). If uBlock ran anyway, the run is discarded as a failure. The only other
+extensions are Chromium's PDF viewer and Helium's `extstore-fixups`, which only touches the
+Chrome Web Store.
+
+Helium's other defaults stay as shipped. That includes its fingerprinting "noise" (canvas,
+audio, `hardwareConcurrency`), which is part of the browser people actually run.
+
+**GPU.** Before the first timed run, the harness starts Helium once more, in a separate
+throwaway profile, on a tiny probe page that asks WebGL which renderer it got. The answer is
+stored in `settings.graphics` (for example `ANGLE (NVIDIA …, OpenGL ES 3.2)`). If it says
+SwiftShader or llvmpipe, Helium was rendering on the CPU and the comparison isn't fair.
+
 ## Firefox and Chromium
 
-`--browser firefox` and `--browser chromium` work as reference points when those browsers are
-already installed. The harness looks for `firefox`, or for `chromium`, `chromium-browser` or
-`google-chrome(-stable)`, on `PATH`, or uses `--firefox-bin` / `--chromium-bin`. It never
-installs anything.
+`--browser firefox` and `--browser chromium` work as further reference points when those
+browsers are already installed. The harness looks for `firefox`, or for `chromium`,
+`chromium-browser` or `google-chrome(-stable)`, on `PATH`, or uses `--firefox-bin` /
+`--chromium-bin`. It never installs anything.
 
 Each gets a throwaway profile:
 - Firefox: `--no-remote --new-instance --profile`, plus a `user.js` that turns off first-run
   pages and telemetry.
-- Chromium: `--user-data-dir`, `--no-first-run`, `--ozone-platform=wayland`.
+- Chromium: the same flags as Helium, without the Helium-only profile seeding.
 
 Both also run in the loopback-only network namespace.
 
@@ -231,9 +278,15 @@ Rules of thumb:
 - **Check the file before trusting it.** Look at `environment.gate_skipped`,
   `runs[].disturbed_by`, `runs[].peak_load_during` and `failures`. A run that something
   disturbed is a reason to repeat it, not to explain it away.
+- **Check that the page was in front.** `runs[].page.visibilityState` should be `visible`.
+  `hasFocus` is `false` in headless weston for every browser (it has no keyboard), which doesn't
+  throttle anything.
 - **Ravel vs Ladybird is the shell's overhead.** The same engine and pin run under different
   UIs. Ravel's page viewport is narrower, because the sidebar takes part of the 1280 px.
   Speedometer runs its workloads in a fixed 800×600 frame, so this doesn't change the work done.
+- **Ladybird vs Helium is the engine gap.** Different engines, same machine and conditions. It
+  says where LibWeb/LibJS are furthest behind a mainstream engine, not anything about Ravel's
+  shell.
 - **Only compare like with like:** same machine, display, window and CPUs.
 
 ## Smoke check

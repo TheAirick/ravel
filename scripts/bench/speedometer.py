@@ -72,7 +72,13 @@ BUSY_COMM_RE = re.compile(
 # that merely mentions a benchmark from counting as one.
 OTHER_BENCH_RE = re.compile(r"^(speedometer|jetstream|motionmark|browserbench)[\w.-]*$", re.I)
 
-BROWSERS = ("ravel", "ladybird", "firefox", "chromium")
+BROWSERS = ("ravel", "ladybird", "helium", "firefox", "chromium")
+# Chromium-based browsers: same launch flags, a throwaway --user-data-dir each run.
+CHROMIUM_KINDS = ("helium", "chromium")
+# Helium bundles uBlock Origin as a component extension under this id.
+HELIUM_UBLOCK_ID = "blockjmkbacgjkknlgpkjjiijinjdanf"
+# Chromium's DISABLE_USER_ACTION: "turned off by the user", as if switched off in chrome://extensions.
+DISABLE_USER_ACTION = 1
 
 
 # --------------------------------------------------------------------------------------
@@ -586,10 +592,18 @@ def resolve_browser(args, b: str) -> dict:
         if not found:
             raise SystemExit("Chromium/Chrome is not installed; this harness never installs browsers")
         exe = Path(found)
+    elif b == "helium":
+        found = args.helium_bin or shutil.which("helium")
+        if not found:
+            raise SystemExit("Helium is not installed; this harness never installs browsers (or pass --helium-bin)")
+        exe = Path(found)
+        real = exe.resolve()
+        store = next((str(p) for p in [real, *real.parents] if p.parent == Path("/nix/store")), None)
+        info["store_path"] = store
     else:
         raise SystemExit(f"unknown browser {b}")
     info["binary"] = str(exe)
-    if b in ("firefox", "chromium"):
+    if b in ("firefox", "chromium", "helium"):
         info["version"] = run_text([str(exe), "--version"], timeout=30)
     return info
 
@@ -714,17 +728,36 @@ def browser_command(kind: str, exe: str, url: str, sandbox: Path, display: str, 
         if display == "offscreen":
             cmd += ["--headless", f"--window-size={w},{h}"]
         return cmd + [url], env
-    if kind == "chromium":
+    if kind in CHROMIUM_KINDS:
+        prof = sandbox / f"{kind}-profile"
         cmd = [
             exe,
-            f"--user-data-dir={sandbox / 'chromium-profile'}",
+            f"--user-data-dir={prof}",
             "--no-first-run",
             "--no-default-browser-check",
             "--disable-sync",
             "--disable-background-networking",
             "--disable-component-update",
+            "--password-store=basic",
             f"--window-size={w},{h}",
         ]
+        if kind == "helium":
+            # Helium shows its own onboarding page on first start (--no-first-run doesn't cover it)
+            # and bundles uBlock Origin as a component extension, which --disable-extensions and
+            # --disable-component-extensions-with-background-pages don't stop. Seed the throwaway
+            # profile with "onboarding done" and uBlock "turned off by the user", so the page runs
+            # with no extension, like in the other browsers. run_extensions() checks the outcome.
+            (prof / "Default").mkdir(parents=True, exist_ok=True)
+            (prof / "Default" / "Preferences").write_text(
+                json.dumps(
+                    {
+                        "helium": {"completed_onboarding": True},
+                        "extensions": {"settings": {HELIUM_UBLOCK_ID: {"disable_reasons": [DISABLE_USER_ACTION]}}},
+                    }
+                )
+                + "\n"
+            )
+            cmd += ["--disable-extensions"]
         cmd += ["--headless=new"] if display == "offscreen" else ["--ozone-platform=wayland"]
         return cmd + [url], env
     raise ValueError(kind)
@@ -743,7 +776,8 @@ REPORTER_JS = """
 const post = (kind, payload) => fetch("/__ravel_bench/" + kind, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
 const client = globalThis.benchmarkClient;
-const page = () => ({ innerWidth, innerHeight, devicePixelRatio, userAgent: navigator.userAgent, search: location.search });
+const page = () => ({ innerWidth, innerHeight, devicePixelRatio, userAgent: navigator.userAgent, search: location.search,
+    visibilityState: document.visibilityState, hasFocus: document.hasFocus() });
 if (!client) {
     post("error", { message: "benchmarkClient missing", page: page() });
 } else {
@@ -757,6 +791,21 @@ if (!client) {
     };
 }
 addEventListener("error", (e) => post("error", { message: String(e.message) + " @ " + e.filename + ":" + e.lineno, page: page() }));
+</script>
+"""
+
+# Served at /__ravel_bench/gpu-probe for Chromium-based browsers, in a separate throwaway
+# profile before the timed run: which GPU (or software renderer) WebGL gets in this display.
+GPU_PROBE_HTML = """<!doctype html><meta charset="utf-8"><title>gpu probe</title><script>
+let info = {};
+try {
+    const gl = document.createElement("canvas").getContext("webgl");
+    const ext = gl && gl.getExtension("WEBGL_debug_renderer_info");
+    info = gl ? { vendor: gl.getParameter(ext ? ext.UNMASKED_VENDOR_WEBGL : gl.VENDOR),
+                  renderer: gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) }
+              : { error: "no WebGL context" };
+} catch (e) { info = { error: String(e) }; }
+fetch("/__ravel_bench/probe", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(info) });
 </script>
 """
 
@@ -783,6 +832,8 @@ class BenchServer(http.server.ThreadingHTTPServer):
         self.not_found: list[str] = []
         self.first_request_at: float | None = None
         self.recent: list[str] = []
+        self.probe: dict | None = None
+        self.probe_done = threading.Event()
         super().__init__(("127.0.0.1", 0), BenchHandler)
 
 
@@ -802,6 +853,14 @@ class BenchHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):  # noqa: N802
         srv = self.server
+        if self.path == "/__ravel_bench/gpu-probe":
+            body = GPU_PROBE_HTML.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         srv.requests += 1
         if srv.first_request_at is None:
             srv.first_request_at = time.monotonic()
@@ -832,7 +891,10 @@ class BenchHandler(http.server.SimpleHTTPRequestHandler):
             payload = json.loads(raw or b"{}")
         except ValueError:
             payload = {"message": "unparseable payload"}
-        if kind == "result" and srv.result is None:
+        if kind == "probe":
+            srv.probe = payload
+            srv.probe_done.set()
+        elif kind == "result" and srv.result is None:
             srv.result = payload
             srv.done.set()
         elif kind == "error" and srv.error is None:
@@ -898,6 +960,58 @@ def probe_ravel_graphics(drop: list[str], spec: dict, env: dict) -> dict:
         if m:
             info[key] = m.group(1).strip()
     return info
+
+
+def probe_chromium_graphics(drop: list[str], spec: dict, env: dict, server: BenchServer, port: int, sandbox: Path) -> dict:
+    """Ask a Chromium-based browser which WebGL renderer it gets here (own profile, untimed)."""
+    probe_dir = sandbox / "gpu-probe"
+    probe_dir.mkdir()
+    cmd, extra_env = browser_command(
+        spec["browser"], spec["binary"], f"http://127.0.0.1:{port}/__ravel_bench/gpu-probe", probe_dir,
+        spec["display"], tuple(spec["window"]),
+    )
+    proc = None
+    try:
+        with open(probe_dir / "browser.log", "wb") as logf:
+            proc = subprocess.Popen(
+                drop + cmd, env={**env, **extra_env}, stdin=subprocess.DEVNULL, stdout=logf,
+                stderr=subprocess.STDOUT, start_new_session=True, cwd=sandbox / "home",
+            )
+            if not server.probe_done.wait(45):
+                return {"error": "no answer from the GPU probe page within 45 s"}
+    except OSError as exc:
+        return {"error": str(exc)}
+    finally:
+        kill_group(proc)
+        shutil.rmtree(probe_dir, ignore_errors=True)
+    info = dict(server.probe or {})
+    renderer = str(info.get("renderer") or "")
+    if renderer:
+        software = re.search(r"SwiftShader|llvmpipe|softpipe|Software", renderer, re.I)
+        info["presentation"] = "software (CPU) rendering" if software else "GPU (ANGLE/EGL)"
+    return info
+
+
+def run_extensions(kind: str, sandbox: Path) -> list[dict] | None:
+    """The extensions a Chromium-based browser registered in the run's profile, and whether they ran."""
+    prof = sandbox / f"{kind}-profile" / "Default"
+    try:
+        prefs = json.loads((prof / "Preferences").read_text())
+    except (OSError, ValueError):
+        return None
+    out = []
+    for ext_id, st in sorted(((prefs.get("extensions") or {}).get("settings") or {}).items()):
+        out.append(
+            {
+                "id": ext_id,
+                "name": (st.get("manifest") or {}).get("name"),
+                "location": {5: "component", 10: "external component"}.get(st.get("location"), st.get("location")),
+                "enabled": not st.get("disable_reasons"),
+                # An extension that ran leaves storage behind; a disabled one doesn't.
+                "left_storage": (prof / "Local Extension Settings" / ext_id).exists(),
+            }
+        )
+    return out
 
 
 def inner_main(spec_path: str) -> int:
@@ -972,6 +1086,8 @@ def inner_main(spec_path: str) -> int:
 
         if spec["browser"] == "ravel" and spec.get("probe_graphics"):
             out["graphics"] = probe_ravel_graphics(drop, spec, env)
+        if spec["browser"] in CHROMIUM_KINDS and spec.get("probe_graphics") and display.startswith("weston"):
+            out["graphics"] = probe_chromium_graphics(drop, spec, env, server, port, sandbox)
         cmd, extra_env = browser_command(spec["browser"], spec["binary"], url, sandbox, display, (w, h))
         for var, val in spec.get("launch_env", {}).items():
             # Wrapper prefixes go in front of what the sandbox already has (e.g. XDG_DATA_DIRS).
@@ -1030,6 +1146,14 @@ def inner_main(spec_path: str) -> int:
     finally:
         kill_group(browser)
         kill_group(weston)
+        if spec["browser"] in CHROMIUM_KINDS:
+            # Read after the browser has shut down and written its Preferences.
+            out["extensions"] = run_extensions(spec["browser"], sandbox)
+            if spec["browser"] == "helium" and any(
+                e["id"] == HELIUM_UBLOCK_ID and (e["enabled"] or e["left_storage"]) for e in out["extensions"] or []
+            ):
+                out["ok"] = False
+                out["error"] = "Helium's bundled uBlock Origin ran during the benchmark; result discarded"
         result_path.write_text(json.dumps(out))
     return 0
 
@@ -1480,7 +1604,7 @@ def main(argv: list[str]) -> int:
 
     r = sub.add_parser("run", help="benchmark one browser")
     r.add_argument("--browser", required=True,
-                   help="ravel, ladybird, firefox or chromium; several comma-separated (e.g. ravel,ladybird) "
+                   help="ravel, ladybird, helium, firefox or chromium; several comma-separated (e.g. ravel,ladybird) "
                         "alternate run by run and write one results file each")
     r.add_argument("--iterations", type=int, default=10, help="fresh-browser runs (default 10)")
     r.add_argument("--inner-iterations", type=int, default=1,
@@ -1509,6 +1633,7 @@ def main(argv: list[str]) -> int:
     r.add_argument("--ladybird-bin", help=f"ladybird to run (default: {LADYBIRD_GC_ROOT}/bin/ladybird)")
     r.add_argument("--firefox-bin")
     r.add_argument("--chromium-bin")
+    r.add_argument("--helium-bin", help="helium to run (default: helium on PATH)")
     r.add_argument("--weston", help="weston binary (default: cached or from PATH)")
     add_gate_args(r)
     r.set_defaults(func=cmd_run)

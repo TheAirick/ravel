@@ -28,3 +28,7 @@ compile_commands.json
 # Local caches & temporary files
 /.cache/
 *.log
+
+# Python
+__pycache__/
+*.pyc
