@@ -1,0 +1,82 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 02 · Rows and tiles press on a spring</title>
+<link rel="stylesheet" href="lib/frame.css">
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const F = RF.build({
+  essentials: DEMO.essentials,
+  list: [
+    { key: "f1", kind: "folder", title: "Linux Stack" },
+    { key: "div", kind: "divider" },
+    { key: "t1", title: "Composed for Linux", fav: D.ravel },
+    { key: "t2", title: "Ladybird Release Notes", fav: D.ladybird },
+    { key: "t3", title: "Wayland Protocols", fav: D.wayland },
+    { key: "t4", title: "Linux cgroup v2", fav: D.cgroup },
+    { key: "nt", kind: "newtab" },
+  ],
+});
+const ORDER = ["f1", "div", "t1", "t2", "t3", "t4", "nt"];
+const PAGE = { t1: "ravel", t2: "ladybird", t3: "wayland", t4: "cgroup", e1: "nix" };
+const ROW_DOWN = 0.985;  // Motion.pressScaleRow (Arc 0.992, Ardia controls 0.97)
+const TILE_DOWN = 0.97;  // Motion.pressScaleControl (existing)
+// Presses: [down, up, target]. A plain press switches on the press, as Arc does.
+const PRESSES = [[600, 820, "t3"], [1500, 1640, "e1"], [2350, 2560, "t2"]];
+const SPEC = {
+  num: "02", title: "Rows and tiles press on a spring", period: 3400,
+  lines: [
+    "<b>Down:</b> scale 1 → 0.985 rows / 0.97 tiles, spring 0.12 s, ζ 1.0",
+    "<b>Up:</b> spring 0.28 s, ζ 0.55 (a 0.2 % swing past 1)",
+    "<b>Switches on press</b> · <b>Today:</b> rows have no press at all",
+  ],
+  reduced: "no scale; the pressed fill still shows",
+};
+// Scale of an element pressed at `down`, released at `up`.
+function pressScale(t, down, up, low) {
+  if (t < down) return 1;
+  if (RM.reduced) return 1;
+  const held = low + (1 - low) * (1 - RM.sp(t, down, RM.springs.press));
+  if (t < up) return held;
+  const at = low + (1 - low) * (1 - RM.springs.press((up - down) / 1000));
+  return at + (1 - at) * RM.sp(t, up, RM.springs.release);
+}
+let lastPage = null;
+RF.run(F, SPEC, (t) => {
+  const tops = RF.tops(F, ORDER);
+  let active = "t1", t0 = -1e9, prev = "t1";
+  for (const [down, , k] of PRESSES) if (t >= down) { prev = active; active = k; t0 = down; }
+  for (const k of ORDER) {
+    let s = 1;
+    for (const [down, up, target] of PRESSES) if (target === k && t >= down && t < down + 900) s = pressScale(t, down, up, ROW_DOWN);
+    RF.place(F, k, tops[k], { s });
+    if (F.items[k].querySelector(".title")) F.items[k].querySelector(".title").style.color = k === active ? "var(--tActive)" : "var(--tRow)";
+  }
+  // Pill: glides (item 01) and presses with its row.
+  const rowActive = active.startsWith("t");
+  const prevRow = prev.startsWith("t") ? prev : null;
+  const u = RM.reduced ? 1 : RM.p(t, t0, 165, RM.ease.emil);
+  let pillY, pillO = 1;
+  if (rowActive && prevRow) pillY = RM.lerp(tops[prevRow], tops[active], u);
+  else if (rowActive) { pillY = tops[active]; pillO = RM.reduced ? 1 : RM.p(t, t0, 120, RM.ease.emil); }
+  else { pillY = tops[prevRow || "t1"]; pillO = 1 - (RM.reduced ? 1 : RM.p(t, t0, 120, RM.ease.emil)); }
+  let ps = 1;
+  for (const [down, up, target] of PRESSES) if (target === active && t >= down && t < down + 900) ps = pressScale(t, down, up, ROW_DOWN);
+  RF.placePill(F, pillY, 34, pillO, ` scale(${ps})`);
+  // Essential tile e1 (first tile).
+  let ts = 1;
+  const [d1, u1] = PRESSES[1];
+  if (t >= d1 && t < d1 + 900) ts = pressScale(t, d1, u1, TILE_DOWN);
+  F.tiles[0].style.transform = `scale(${ts})`;
+  const tileOn = active === "e1";
+  F.tiles[0].style.background = tileOn ? "rgba(122,162,247,0.22)" : (t >= d1 && t < u1 ? "rgba(255,255,255,0.07)" : "");
+  F.tiles[0].style.boxShadow = tileOn ? "inset 0 0 0 1.5px rgba(122,162,247,0.75)" : "";
+  if (PAGE[active] !== lastPage) { F.setPage(PAGE[active]); lastPage = PAGE[active]; }
+  const tileX = 8 + 46, tileY = 8 + 78 + 22;
+  const keys = [[0, LIST_X + 220, LIST_Y + tops.t1 + 18], [PRESSES[0][0] - 40, LIST_X + 170, LIST_Y + tops.t3 + 16],
+    [PRESSES[1][0] - 40, tileX, tileY], [PRESSES[2][0] - 40, LIST_X + 140, LIST_Y + tops.t2 + 16]];
+  const pt = RF.pointerAt(F, t, keys, 380);
+  for (const k of ORDER) { const top = LIST_Y + tops[k]; RF.hover(F, k, pt.y >= top && pt.y < top + 34 && k !== active && pt.x < 300 ? 1 : 0); }
+  const last = PRESSES.filter(([d]) => t >= d).pop();
+  RF.click(F, t, last ? last[0] : -1e9, pt.x, pt.y);
+});
+</script></body></html>

@@ -1,0 +1,89 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 04 · Spaces slide like pages</title>
+<link rel="stylesheet" href="lib/frame.css">
+<style>.list { overflow: visible; } .lists { position: absolute; left: 0; top: 124px; width: 292px; height: 610px; overflow: hidden; margin-left: -8px; padding-left: 8px; width: 308px; }</style>
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const SPACES = [
+  { accent: "#7aa2f7", page: "ravel", host: "ravelbrowser.com", path: "/docs/architecture", list: [
+    { key: "a1", kind: "folder", title: "Linux Stack" }, { key: "a2", kind: "folder", title: "Reading" }, { key: "ad", kind: "divider" },
+    { key: "a3", title: "Composed for Linux", fav: D.ravel }, { key: "a4", title: "Ravel Documentation", fav: D.docs },
+    { key: "a5", title: "Ladybird Release Notes", fav: D.ladybird }, { key: "an", kind: "newtab" }], active: "a3" },
+  { accent: "#9ece6a", page: "nix", host: "nixos.org", path: "/manual/flakes", list: [
+    { key: "b1", kind: "folder", title: "Infra" }, { key: "bd", kind: "divider" },
+    { key: "b2", title: "NixOS Manual · Flakes", fav: D.nix }, { key: "b3", title: "GitHub · ravel pull requests", fav: D.gh },
+    { key: "b4", title: "Linux cgroup v2", fav: D.cgroup }, { key: "b5", title: "Hacker News", fav: D.hn }, { key: "bn", kind: "newtab" }], active: "b2" },
+  { accent: "#bb9af7", page: "wayland", host: "wayland.app", path: "/protocols", list: [
+    { key: "c1", kind: "folder", title: "Media" }, { key: "cd", kind: "divider" },
+    { key: "c2", title: "Wayland Protocols", fav: D.wayland }, { key: "c3", title: "Lo-fi beats to compile to", fav: D.yt },
+    { key: "c4", title: "MDN · View Transitions", fav: D.mdn }, { key: "cn", kind: "newtab" }], active: "c2" },
+];
+const F = RF.build({ essentials: DEMO.essentials, list: [], spaces: 3, activeSpace: 0 });
+// One list per Space, side by side on a strip (only the ones in view are drawn).
+F.list.remove();
+const host = document.createElement("div"); host.className = "lists"; F.sb.appendChild(host);
+const L = SPACES.map((s) => {
+  const list = document.createElement("div"); list.className = "list"; list.style.top = "0"; list.style.left = "8px"; host.appendChild(list);
+  const pill = document.createElement("div"); pill.className = "pill"; list.appendChild(pill);
+  const G = { items: {}, list, pill };
+  s.list.forEach((it) => RF.addItem(list, G.items, it));
+  const order = s.list.map((i) => i.key);
+  const tops = RF.layout(G, order);
+  pill.style.transform = `translateY(${tops[s.active]}px)`;
+  return G;
+});
+const SPACING = 292 + 24;            // a sidebar's width and Wren's 24 px gap
+const TRAVEL = 0.475;                // Motion.spaceSlideTravel: a chosen Space comes a shorter way
+const PICKS = [[650, 1], [1700, 2], [2750, 0]];
+const SPEC = {
+  num: "04", title: "Spaces slide like pages", period: 3900,
+  lines: [
+    "<b>What moves:</b> Space lists on a strip; Essentials hold still",
+    "<b>Pick:</b> critically damped spring 0.23 s (≈310 ms), travel 47.5 %, fade by distance",
+    "<b>Tint + dot:</b> follow the strip · <b>Today:</b> the list swaps at once",
+  ],
+  reduced: "120 ms cross-fade, no slide",
+};
+function hexMix(a, b, u) {
+  const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16)), pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
+  return `rgb(${pa.map((v, i) => Math.round(RM.lerp(v, pb[i], u))).join(",")})`;
+}
+let lastPage = null;
+RF.run(F, SPEC, (t) => {
+  let from = 0, to = 0, t0 = -1e9;
+  for (const [pt, s] of PICKS) if (t >= pt) { from = to; to = s; t0 = pt; }
+  const u = RM.reduced ? RM.p(t, t0, 120) : RM.sp(t, t0, RM.springs.space);
+  const dir = to > from ? 1 : -1;
+  L.forEach((G, i) => {
+    let x = 9999, o = 0;
+    if (from === to) { if (i === to) { x = 0; o = 1; } }
+    else if (RM.reduced) { if (i === from) { x = 0; o = 1 - u; } if (i === to) { x = 0; o = u; } }
+    else {
+      const travel = SPACING * TRAVEL;
+      if (i === from) { x = -dir * travel * u; o = 1 - Math.min(1, u * 1.15); }
+      if (i === to) { x = dir * travel * (1 - u); o = Math.min(1, u * 1.15); }
+    }
+    G.list.style.transform = `translateX(${x}px)`;
+    G.list.style.opacity = o;
+    G.list.style.display = o <= 0.001 ? "none" : "";
+  });
+  const acc = from === to ? SPACES[to].accent : hexMix(SPACES[from].accent, SPACES[to].accent, Math.min(1, u));
+  F.tint.style.background = acc;
+  // Dot: 6 px dot <-> 16 × 6 pill (existing 140 ms morph), coloured by the Space.
+  const du = RM.reduced ? 1 : RM.p(t, t0, 140, RM.ease.emil);
+  F.dotEls.forEach((d, i) => {
+    const w = i === to ? RM.lerp(i === from ? 16 : 6, 16, du) : (i === from ? RM.lerp(16, 6, du) : 6);
+    d.style.width = w + "px";
+    d.style.background = i === to ? SPACES[to].accent : (i === from && du < 1 ? acc : "rgba(255,255,255,0.32)");
+    d.classList.remove("on");
+  });
+  const s = SPACES[u > 0.5 ? to : from];
+  if (s.page !== lastPage) { F.setPage(s.page); F.url.querySelector(".host").textContent = s.host; F.url.querySelector(".path").textContent = s.path; lastPage = s.page; }
+  const dotX = (i) => 8 + 146 - 19 + i * 14 + (i > 0 ? 10 : 0);
+  const keys = [[0, 560, 420]].concat(PICKS.map(([pt, i]) => [pt - 40, dotX(i), 8 + 784 - 18]));
+  const p = RF.pointerAt(F, t, keys, 420);
+  const last = PICKS.filter(([pt]) => t >= pt).pop();
+  RF.click(F, t, last ? last[0] : -1e9, p.x, p.y);
+});
+</script></body></html>

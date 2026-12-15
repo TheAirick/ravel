@@ -1,0 +1,75 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>RAV-53 09 · Loading you can feel</title>
+<link rel="stylesheet" href="lib/frame.css">
+<style>
+.ld { position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; border-radius: 1px; }
+.ld .seg { position: absolute; top: 0; height: 2px; border-radius: 1px; background: rgba(122,162,247,0.85); }
+.ld .head { position: absolute; top: -5px; width: 26px; height: 12px; margin-left: -20px; border-radius: 6px; background: radial-gradient(closest-side, rgba(160,190,255,0.75), rgba(122,162,247,0) 100%); }
+.zoom { position: absolute; left: 60px; top: 300px; width: 292px; height: 34px; transform: scale(2.6); transform-origin: 0 0; z-index: 30; }
+.zoomlabel { position: absolute; left: 60px; top: 270px; z-index: 30; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; color: var(--t3); }
+.zoombox { position: absolute; left: 36px; top: 256px; width: 808px; height: 150px; border-radius: 14px; z-index: 29; background: rgba(17,19,24,0.92); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.08); }
+</style>
+<script src="lib/motion.js"></script><script src="lib/demo.js"></script><script src="lib/frame.js"></script>
+</head><body><script>
+const D = DEMO.favs;
+const F = RF.build({
+  essentials: DEMO.essentials, host: "ladybird.org", path: "/news",
+  list: [{ key: "f1", kind: "folder", title: "Linux Stack" }, { key: "div", kind: "divider" },
+    { key: "t1", title: "Ladybird Release Notes", fav: D.ladybird }, { key: "t2", title: "Composed for Linux", fav: D.ravel }, { key: "nt", kind: "newtab" }],
+});
+RF.layout(F, ["f1", "div", "t1", "t2", "nt"]); RF.placePill(F, RF.tops(F, ["f1", "div", "t1"]).t1, 34);
+F.setPage("ladybird");
+// A loading line inside the URL pill, plus the same pill magnified in the canvas.
+function makeLine(parent) { const l = document.createElement("div"); l.className = "ld"; l.innerHTML = '<div class="seg"></div><div class="head"></div>'; parent.appendChild(l); return l; }
+const lines = [makeLine(F.url)];
+const zb = document.createElement("div"); zb.className = "zoombox"; F.canvas.appendChild(zb);
+const zl = document.createElement("div"); zl.className = "zoomlabel"; zl.textContent = "URL PILL · 2.6× ZOOM"; F.canvas.appendChild(zl);
+const zoom = F.url.cloneNode(true); zoom.className = "url zoom"; zoom.style.left = "60px"; zoom.style.top = "300px"; F.canvas.appendChild(zoom);
+zoom.querySelector(".ld").remove(); lines.push(makeLine(zoom));
+const T = { press: 300, commit: 1150, p1: 1450, p2: 1850, done: 2350 };
+const PULSE = 1600;   // Motion.loadPulsePeriod (Arc's waiting pill: 1.6 s)
+const SPEC = {
+  num: "09", title: "Loading you can feel", period: 3400,
+  lines: [
+    "<b>Waiting</b> (no reply yet): 28 px centre segment breathes 0.25 ↔ 0.8, 1.6 s",
+    "<b>Loading:</b> line grows from the left to real progress, 250 ms emil, glowing head",
+    "<b>Done:</b> fills in 120 ms, then shrinks to its centre and fades, 240 ms",
+  ],
+  reduced: "no breathing or glow; the line steps to progress and fades",
+};
+const W = 272;
+RF.run(F, SPEC, (t) => {
+  let left = 0, right = 0, o = 0, head = 0;
+  if (t >= T.press && t < T.commit) {
+    // Waiting: a small segment in the middle, breathing.
+    left = W / 2 - 14; right = W / 2 + 14;
+    const ph = ((t - T.press) % PULSE) / PULSE;
+    o = RM.reduced ? 0.6 : RM.lerp(0.25, 0.8, 0.5 - 0.5 * Math.cos(2 * Math.PI * ph)) * RM.p(t, T.press, 150);
+  } else if (t >= T.commit && t < T.done + 400) {
+    const steps = [[T.commit, 0.35], [T.p1, 0.6], [T.p2, 0.86], [T.done, 1]];
+    let prog = 0, prev = 0;
+    for (const [at, v] of steps) if (t >= at) { const u = RM.reduced ? 1 : RM.p(t, at, at === T.done ? 120 : 250, RM.ease.emil); prog = RM.lerp(prev, v, u); prev = v; }
+    // The waiting segment hands over: its left edge runs to 0 as the line grows.
+    const hand = RM.reduced ? 1 : RM.p(t, T.commit, 180, RM.ease.emil);
+    left = RM.lerp(W / 2 - 14, 0, hand); right = Math.max(left + 2, prog * W, RM.lerp(W / 2 + 14, 0, hand));
+    o = 0.85; head = RM.reduced || t >= T.done ? 0 : 1;
+    if (t >= T.done + 120) {
+      const u = RM.reduced ? RM.p(t, T.done + 120, 240) : RM.p(t, T.done + 120, 240, RM.ease.emil);
+      const c = W / 2;
+      if (!RM.reduced) { left = RM.lerp(0, c, u); right = RM.lerp(W, c, u); }
+      o = 0.85 * (1 - u);
+    }
+  }
+  for (const l of lines) {
+    const seg = l.querySelector(".seg"), hd = l.querySelector(".head");
+    seg.style.left = left + "px"; seg.style.width = Math.max(0, right - left) + "px"; seg.style.opacity = o > 0 ? 1 : 0; l.style.opacity = o / 0.85;
+    hd.style.left = right + "px"; hd.style.opacity = head * (o / 0.85);
+  }
+  // Reload ↔ Stop glyph (existing AnimatedReloadIcon spins; Arc swaps to × only after 0.5 s).
+  F.bReload.innerHTML = RF.icon(t >= T.press + 500 && t < T.done ? "x" : "reload");
+  // Page paints at commit; stays dim until then.
+  F.page.style.opacity = t >= T.press && t < T.commit ? 0.35 : 1;
+  const p = RF.pointerAt(F, t, [[0, 700, 330], [T.press - 30, 8 + 262 + 14, 8 + 16]], 380);
+  RF.click(F, t, t >= T.press - 30 ? T.press - 30 : -1e9, p.x, p.y);
+});
+</script></body></html>
