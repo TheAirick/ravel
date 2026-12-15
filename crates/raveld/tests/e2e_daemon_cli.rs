@@ -60,6 +60,18 @@ fn ravel_bin() -> PathBuf {
     candidate
 }
 
+/// RAV-49: local test servers are private addresses, which the egress filter refuses.
+/// Debug builds of raveld honor this hook for exactly the listed socket addresses.
+const TEST_ALLOW: &str = raveld::egress::TEST_ALLOW_ENV;
+
+fn local_addr_of(url: &str) -> String {
+    url.trim_start_matches("http://")
+        .split('/')
+        .next()
+        .expect("authority")
+        .to_owned()
+}
+
 fn locate_real_shell_bin() -> Option<PathBuf> {
     if let Some(env_bin) = std::env::var_os("RAVEL_SHELL_BIN") {
         let p = PathBuf::from(env_bin);
@@ -239,7 +251,9 @@ fn timeout_kills_stuck_shell_process_group_cleanly() {
     let req = ravel_ipc::RequestEnvelope::new(
         1,
         ravel_ipc::Command::Read(ravel_ipc::ReadRequest {
-            url: Some("https://example.com".to_owned()),
+            // A public IPv4 literal passes the RAV-49 public-web guard without DNS (the
+            // mock shell never fetches it), so this test also works offline.
+            url: Some("http://93.184.215.14/".to_owned()),
             ..Default::default()
         }),
     );
@@ -373,7 +387,14 @@ fn sigterm_mid_request_terminates_inflight_shell_and_ladybird_helpers() {
 
     let helpers_before = count_running_ladybird_helpers();
     let shells_before = count_running_ravel_shells();
+    if !cfg!(debug_assertions) {
+        eprintln!(
+            "skipping mid-request SIGTERM orphan test: needs the debug-only {TEST_ALLOW} hook"
+        );
+        return;
+    }
     let (slow_url, request_accepted, stop_http, http_thread) = start_hanging_http_server();
+    let slow_addr = local_addr_of(&slow_url);
 
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime_dir = dir.path().join("runtime");
@@ -385,6 +406,7 @@ fn sigterm_mid_request_terminates_inflight_shell_and_ladybird_helpers() {
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("RAVEL_SHELL_BIN", &shell_bin)
         .env("QT_QPA_PLATFORM", "offscreen")
+        .env(TEST_ALLOW, &slow_addr)
         .arg("--config")
         .arg(&config_path)
         .arg("--engine-timeout-secs")
@@ -482,7 +504,12 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         "</body></html>"
     )
     .to_owned();
+    if !cfg!(debug_assertions) {
+        eprintln!("skipping real Ladybird E2E test: needs the debug-only {TEST_ALLOW} hook");
+        return;
+    }
     let (http_url, stop_http, http_thread) = start_local_http_server(html);
+    let http_addr = local_addr_of(&http_url);
 
     let dir = tempfile::tempdir().expect("tempdir");
     let runtime_dir = dir.path().join("runtime");
@@ -498,6 +525,7 @@ fn real_ladybird_e2e_daemon_and_cli_with_sigterm_cleanup() {
         .env("XDG_RUNTIME_DIR", &runtime_dir)
         .env("RAVEL_SHELL_BIN", &shell_bin)
         .env("QT_QPA_PLATFORM", "offscreen")
+        .env(TEST_ALLOW, &http_addr)
         .arg("--config")
         .arg(&config_path)
         .stdout(Stdio::piped())

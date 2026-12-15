@@ -45,6 +45,7 @@ pub use protocol::{
     PROTOCOL_VERSION,
 };
 pub use public_web::{
-    check_public_web_url, is_public_ip, is_public_ipv4, is_public_ipv6, resolve_public_web_url,
-    PublicWebError, PublicWebTarget,
+    check_public_web_url, check_resolved_addresses, is_public_ip, is_public_ipv4, is_public_ipv6,
+    resolve_public_web_url, resolve_public_web_url_with, system_resolve, PublicWebError,
+    PublicWebTarget,
 };

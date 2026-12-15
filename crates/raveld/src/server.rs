@@ -1005,6 +1005,23 @@ impl DaemonState {
                 Err((code, msg)) => return ResponseEnvelope::error(id, code, msg),
             };
 
+        // RAV-49: an anonymous read (no Space) is a signed-out public-web read. Only public
+        // http(s) sites; localhost, private/internal addresses (by name, literal or DNS
+        // answer), file:, data: and ravel: are refused before the engine starts. The engine's
+        // per-request network filter then enforces the same rule for every redirect hop,
+        // subresource, fetch and WebSocket.
+        if let Err(err) = self.engine.egress_policy().vet_url(&target_url) {
+            return ResponseEnvelope::error(
+                id,
+                ErrorCode::DomainNotAllowed,
+                format!(
+                    "{}: {} ({ANONYMOUS_READ_RULE})",
+                    err.reason(),
+                    err.message()
+                ),
+            );
+        }
+
         let extracted = match req.format {
             ReadFormat::Markdown => self
                 .engine
@@ -1820,12 +1837,19 @@ impl DaemonState {
     }
 }
 
+/// Agent-facing rule for anonymous (no Space) reads.
+const ANONYMOUS_READ_RULE: &str = "reads without a Space only reach public websites, signed-out; localhost, private/internal network addresses, redirects or page requests to them, and file:, data: and ravel: URLs are always blocked";
+
 fn engine_error_response(id: u64, err: EngineError) -> ResponseEnvelope {
-    let code = match err {
-        EngineError::Timeout(_) => ErrorCode::Timeout,
-        _ => ErrorCode::EngineError,
-    };
-    ResponseEnvelope::error(id, code, err.to_string())
+    match err {
+        EngineError::Timeout(_) => ResponseEnvelope::error(id, ErrorCode::Timeout, err.to_string()),
+        EngineError::Blocked { reason, message } => ResponseEnvelope::error(
+            id,
+            ErrorCode::DomainNotAllowed,
+            format!("{reason}: {message} (the page or a redirect left the public web; {ANONYMOUS_READ_RULE})"),
+        ),
+        _ => ResponseEnvelope::error(id, ErrorCode::EngineError, err.to_string()),
+    }
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> (String, bool) {

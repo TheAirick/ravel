@@ -1,3 +1,4 @@
+pub mod egress;
 pub mod engine;
 pub mod server;
 
@@ -254,6 +255,98 @@ mod tests {
                 "visible spawn not used in FakeEngine".to_owned(),
             ))
         }
+
+        /// Offline resolver stub: every name is public except `loopback.example.com`
+        /// (a 127.0.0.1.nip.io-style name that resolves to loopback).
+        fn egress_policy(&self) -> crate::egress::EgressPolicy {
+            crate::egress::EgressPolicy::with_resolver(Arc::new(|host: &str, _port: u16| {
+                Ok(vec![if host == "loopback.example.com" {
+                    "127.0.0.1".parse().expect("ip")
+                } else {
+                    "93.184.216.34".parse().expect("ip")
+                }])
+            }))
+        }
+    }
+
+    /// RAV-49 fix 3: an anonymous (no Space) read through raveld gets the same public-web
+    /// guard as Space public reads: private, local, file:, data: and DNS-to-loopback targets
+    /// are refused before the engine starts, with the rule in the message.
+    #[test]
+    fn anonymous_read_refuses_private_targets_before_the_engine_runs() {
+        struct MustNotRun;
+        impl EngineBridge for MustNotRun {
+            fn headless_check(&self, url: &str) -> Result<HeadlessCheckOutput, EngineError> {
+                panic!("engine must not run for {url}");
+            }
+            fn headless_read(&self, url: &str) -> Result<HeadlessReadOutput, EngineError> {
+                panic!("engine must not run for {url}");
+            }
+            fn headless_snapshot(&self, url: &str) -> Result<HeadlessSnapshotOutput, EngineError> {
+                panic!("engine must not run for {url}");
+            }
+            fn spawn_visible(&self, url: &str) -> Result<VisibleProcess, EngineError> {
+                panic!("engine must not run for {url}");
+            }
+            fn egress_policy(&self) -> crate::egress::EgressPolicy {
+                FakeEngine.egress_policy()
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket_path = dir.path().join("ravel").join("socket");
+        let server = DaemonServer::bind(
+            socket_path.clone(),
+            RavelConfig::default(),
+            Arc::new(MustNotRun),
+            false,
+        )
+        .expect("bind server");
+        let shutdown = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("server run"));
+
+        for (i, url) in [
+            "http://127.0.0.1/",
+            "http://127.0.0.1:11434/api/tags",
+            "http://localhost:3000/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://2130706433/",
+            "https://loopback.example.com/",
+            "file:///etc/passwd",
+            "data:text/html,<img src=http://127.0.0.1/>",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let resp = send_ipc(
+                &socket_path,
+                &RequestEnvelope::new(
+                    100 + i as u64,
+                    Command::Read(ReadRequest {
+                        url: Some(url.to_owned()),
+                        ..Default::default()
+                    }),
+                ),
+            );
+            match resp.result {
+                ResponseResult::Error { code, message } => {
+                    assert_eq!(
+                        code,
+                        ravel_ipc::ErrorCode::DomainNotAllowed,
+                        "{url}: {message}"
+                    );
+                    assert!(
+                        message.contains("always blocked"),
+                        "{url}: message must state the rule: {message}"
+                    );
+                }
+                other => panic!("{url} must be refused, got {other:?}"),
+            }
+        }
+
+        shutdown.trigger();
+        handle.join().expect("server thread");
     }
 
     fn send_ipc(socket: &std::path::Path, req: &RequestEnvelope) -> ResponseEnvelope {

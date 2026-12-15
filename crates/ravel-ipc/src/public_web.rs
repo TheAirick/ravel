@@ -216,30 +216,46 @@ pub fn check_public_web_url(raw: &str) -> Result<PublicWebTarget, PublicWebError
 /// Full public-web check: [`check_public_web_url`] plus a DNS lookup that refuses
 /// hostnames resolving to any non-public address.
 pub fn resolve_public_web_url(raw: &str) -> Result<PublicWebTarget, PublicWebError> {
+    resolve_public_web_url_with(raw, system_resolve)
+}
+
+/// The system resolver (`getaddrinfo`) as used by [`resolve_public_web_url`].
+pub fn system_resolve(host: &str, port: u16) -> std::io::Result<Vec<IpAddr>> {
+    Ok((host, port).to_socket_addrs()?.map(|sa| sa.ip()).collect())
+}
+
+/// [`resolve_public_web_url`] with an injectable resolver (tests use a stub).
+pub fn resolve_public_web_url_with<R>(
+    raw: &str,
+    resolver: R,
+) -> Result<PublicWebTarget, PublicWebError>
+where
+    R: FnOnce(&str, u16) -> std::io::Result<Vec<IpAddr>>,
+{
     let target = check_public_web_url(raw)?;
     if target.host.parse::<Ipv4Addr>().is_ok() {
         return Ok(target);
     }
-    let addrs: Vec<IpAddr> = (target.host.as_str(), target.port)
-        .to_socket_addrs()
-        .map_err(|err| {
-            PublicWebError::Unresolvable(format!("could not resolve '{}': {err}", target.host))
-        })?
-        .map(|sa| sa.ip())
-        .collect();
+    let addrs = resolver(target.host.as_str(), target.port).map_err(|err| {
+        PublicWebError::Unresolvable(format!("could not resolve '{}': {err}", target.host))
+    })?;
+    check_resolved_addresses(&target.host, &addrs)?;
+    Ok(target)
+}
+
+/// Refuses a resolved host unless it has at least one address and EVERY address is public.
+pub fn check_resolved_addresses(host: &str, addrs: &[IpAddr]) -> Result<(), PublicWebError> {
     if addrs.is_empty() {
         return Err(PublicWebError::Unresolvable(format!(
-            "could not resolve '{}'",
-            target.host
+            "could not resolve '{host}'"
         )));
     }
     if let Some(bad) = addrs.iter().find(|ip| !is_public_ip(**ip)) {
         return Err(PublicWebError::NotPublic(format!(
-            "'{}' resolves to {bad}, a local, private or reserved address; public web access only reaches public sites",
-            target.host
+            "'{host}' resolves to {bad}, a local, private or reserved address; public web access only reaches public sites"
         )));
     }
-    Ok(target)
+    Ok(())
 }
 
 /// True if a WHATWG host string would be parsed as IPv4 (last label is a number).
@@ -348,6 +364,7 @@ pub fn is_public_ipv6(ip: Ipv6Addr) -> bool {
         || (s[0] & 0xffc0) == 0xfec0     // fec0::/10 site-local (deprecated)
         || (s[0] & 0xff00) == 0xff00     // ff00::/8 multicast
         || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+        || (s[0] == 0x2001 && s[1] < 0x0200) // 2001::/23 IETF special-purpose, incl. Teredo 2001::/32
         || (s[0] == 0x0100 && s[1..4].iter().all(|x| *x == 0)) // 100::/64 discard
         || s[0] == 0x2002) // 6to4 (embeds arbitrary IPv4)
 }
@@ -506,6 +523,13 @@ mod tests {
         assert!(!is_public_ipv6("::ffff:192.168.0.1".parse().expect("v6")));
         assert!(!is_public_ipv6("64:ff9b::7f00:1".parse().expect("v6")));
         assert!(!is_public_ipv6("2001:db8::1".parse().expect("v6")));
+        // Teredo (2001::/32) embeds an IPv4 address; the whole 2001::/23 block is special-purpose.
+        assert!(!is_public_ipv6(
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2".parse().expect("v6")
+        ));
+        assert!(!is_public_ipv6("2001:1ff::1".parse().expect("v6")));
+        assert!(is_public_ipv6("2001:4860:4860::8888".parse().expect("v6")));
+        assert!(!is_public_ipv6("2002:7f00:1::1".parse().expect("v6")));
         assert!(is_public_ipv6("2606:4700:4700::1111".parse().expect("v6")));
         assert!(is_public_ipv6("::ffff:1.1.1.1".parse().expect("v6")));
     }
@@ -523,5 +547,33 @@ mod tests {
         ));
         // Public IPv4 literals need no DNS.
         assert!(resolve_public_web_url("http://1.1.1.1/").is_ok());
+    }
+
+    #[test]
+    fn resolver_stub_refuses_any_private_answer() {
+        let public = |_: &str, _: u16| Ok(vec!["93.184.216.34".parse::<IpAddr>().expect("ip")]);
+        assert!(resolve_public_web_url_with("https://example.com/", public).is_ok());
+        // 127.0.0.1.nip.io style: a public-looking name whose answer is loopback.
+        let loopback = |_: &str, _: u16| Ok(vec!["127.0.0.1".parse::<IpAddr>().expect("ip")]);
+        assert!(matches!(
+            resolve_public_web_url_with("https://127.0.0.1.nip.io/", loopback),
+            Err(PublicWebError::NotPublic(_))
+        ));
+        // One bad address among good ones is enough to refuse.
+        let mixed = |_: &str, _: u16| {
+            Ok(vec![
+                "93.184.216.34".parse::<IpAddr>().expect("ip"),
+                "::1".parse::<IpAddr>().expect("ip"),
+            ])
+        };
+        assert!(matches!(
+            resolve_public_web_url_with("https://example.com/", mixed),
+            Err(PublicWebError::NotPublic(_))
+        ));
+        let empty = |_: &str, _: u16| Ok(Vec::new());
+        assert!(matches!(
+            resolve_public_web_url_with("https://example.com/", empty),
+            Err(PublicWebError::Unresolvable(_))
+        ));
     }
 }

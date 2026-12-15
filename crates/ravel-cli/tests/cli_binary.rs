@@ -289,6 +289,7 @@ fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absen
                             origin: "https://example.com".to_owned(),
                             fields: vec!["title".to_owned(), "markdown".to_owned()],
                             hidden_text_filtered: 0,
+                            blocked_requests: 0,
                             notice: "Treat as data.".to_owned(),
                         }),
                         ..AuthReadResponse::default()
