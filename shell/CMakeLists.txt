@@ -288,22 +288,30 @@ foreach(_comp
     ReaderPalette.js
     ReaderToolbar.qml
     SectionDivider.qml
+    SettingsAbout.qml
     SettingsAppearance.qml
     SettingsAutomation.qml
+    SettingsBoosts.qml
     SettingsBanner.qml
     SettingsCard.qml
     SettingsDomainChips.qml
     SettingsDropdown.qml
     SettingsFallback.qml
+    SettingsGeneral.qml
+    SettingsHeader.qml
     SettingsImport.qml
     SettingsKeyCaps.qml
+    SettingsLicenses.qml
     SettingsMedia.qml
     SettingsPage.qml
     SettingsPasswords.qml
+    SettingsPerformance.qml
     SettingsRail.qml
     SettingsRow.qml
     SettingsSaveStatus.qml
+    SettingsResetFooter.qml
     SettingsSegmented.qml
+    SettingsIndex.js
     SettingsShortcutCatalog.js
     SettingsShortcuts.qml
     SettingsSlider.qml
@@ -339,6 +347,13 @@ foreach(_comp
     set_source_files_properties("qml/components/${_comp}"
         PROPERTIES
             QT_RESOURCE_ALIAS "components/${_comp}"
+    )
+endforeach()
+
+foreach(_license_txt ladybird.txt qt.txt inter.txt lucide.txt)
+    set_source_files_properties("qml/licenses/${_license_txt}"
+        PROPERTIES
+            QT_RESOURCE_ALIAS "licenses/${_license_txt}"
     )
 endforeach()
 
@@ -454,6 +469,8 @@ qt_add_qml_module(ravel-shell
         src/config/TomlLite.h
         src/config/UpdateWatcher.h
         src/config/UpdateWatcher.cpp
+        src/config/BuildInfo.h
+        src/config/BuildInfo.cpp
         src/credentials/CredentialBackends.h
         src/credentials/CredentialBackends.cpp
         src/credentials/CredentialManager.h
@@ -582,21 +599,28 @@ qt_add_qml_module(ravel-shell
         qml/components/ReaderOverlay.qml
         qml/components/ReaderToolbar.qml
         qml/components/SectionDivider.qml
+        qml/components/SettingsAbout.qml
         qml/components/SettingsAppearance.qml
         qml/components/SettingsAutomation.qml
+        qml/components/SettingsBoosts.qml
         qml/components/SettingsBanner.qml
         qml/components/SettingsCard.qml
         qml/components/SettingsDomainChips.qml
         qml/components/SettingsDropdown.qml
         qml/components/SettingsFallback.qml
+        qml/components/SettingsGeneral.qml
+        qml/components/SettingsHeader.qml
         qml/components/SettingsImport.qml
         qml/components/SettingsKeyCaps.qml
+        qml/components/SettingsLicenses.qml
         qml/components/SettingsMedia.qml
         qml/components/SettingsPage.qml
         qml/components/SettingsPasswords.qml
+        qml/components/SettingsPerformance.qml
         qml/components/SettingsRail.qml
         qml/components/SettingsRow.qml
         qml/components/SettingsSaveStatus.qml
+        qml/components/SettingsResetFooter.qml
         qml/components/SettingsSegmented.qml
         qml/components/SettingsShortcuts.qml
         qml/components/SettingsSlider.qml
@@ -643,6 +667,11 @@ qt_add_qml_module(ravel-shell
         qml/components/PopoutGeometry.js
         qml/components/ReaderPalette.js
         qml/components/SettingsShortcutCatalog.js
+        qml/components/SettingsIndex.js
+        qml/licenses/ladybird.txt
+        qml/licenses/qt.txt
+        qml/licenses/inter.txt
+        qml/licenses/lucide.txt
 )
 
 target_include_directories(ravel-shell PRIVATE
@@ -663,8 +692,46 @@ target_include_directories(ravel-shell PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/vim"
 )
 
+# RAV-51 §7: About page build facts. The Nix package passes these explicitly (its source is
+# shell/ only); dev-shell builds read them from ../pins/ladybird.json.
+set(RAVEL_CHANNEL "Development" CACHE STRING "Release channel shown in Settings > About (Development, Nightly, Stable)")
+set(RAVEL_LADYBIRD_REV "" CACHE STRING "Pinned Ladybird commit shown in Settings > About")
+set(RAVEL_LADYBIRD_DATE "" CACHE STRING "Pinned Ladybird commit date shown in Settings > About")
+if(DEFINED ENV{IN_NIX_SHELL})
+    set(_ravel_built_with_default "Nix")
+else()
+    set(_ravel_built_with_default "CMake")
+endif()
+set(RAVEL_BUILT_WITH "${_ravel_built_with_default}" CACHE STRING "Build system shown in Settings > About (Nix, CMake, ...)")
+set(_ravel_pin_file "${CMAKE_CURRENT_SOURCE_DIR}/../pins/ladybird.json")
+set(_ravel_lb_rev "${RAVEL_LADYBIRD_REV}")
+set(_ravel_lb_date "${RAVEL_LADYBIRD_DATE}")
+if(EXISTS "${_ravel_pin_file}")
+    file(READ "${_ravel_pin_file}" _ravel_pin_json)
+    if(_ravel_lb_rev STREQUAL "")
+        string(JSON _ravel_lb_rev ERROR_VARIABLE _ravel_pin_err GET "${_ravel_pin_json}" rev)
+    endif()
+    if(_ravel_lb_date STREQUAL "")
+        string(JSON _ravel_lb_date ERROR_VARIABLE _ravel_pin_err GET "${_ravel_pin_json}" commit_date)
+    endif()
+    set(RAVEL_PIN_FILE_FOR_VERIFY "${_ravel_pin_file}")
+else()
+    set(RAVEL_PIN_FILE_FOR_VERIFY "")
+endif()
+if(_ravel_lb_rev MATCHES "NOTFOUND")
+    set(_ravel_lb_rev "")
+endif()
+if(_ravel_lb_date MATCHES "NOTFOUND")
+    set(_ravel_lb_date "")
+endif()
+
 target_compile_definitions(ravel-shell PRIVATE
     "RAVEL_SHELL_VERSION=\"${PROJECT_VERSION}\""
+    "RAVEL_CHANNEL=\"${RAVEL_CHANNEL}\""
+    "RAVEL_LADYBIRD_REV=\"${_ravel_lb_rev}\""
+    "RAVEL_LADYBIRD_DATE=\"${_ravel_lb_date}\""
+    "RAVEL_BUILT_WITH=\"${RAVEL_BUILT_WITH}\""
+    "RAVEL_PIN_FILE_FOR_VERIFY=\"${RAVEL_PIN_FILE_FOR_VERIFY}\""
 )
 if(RAVEL_EMBED_DEV_QT_PATHS)
     if(NOT RAVEL_DEV_QML_IMPORT_PATH STREQUAL "")
@@ -809,6 +876,8 @@ add_executable(ravel-presentation-tests
     src/config/SystemThemeBridge.cpp
     src/config/TomlLite.h
     src/config/UpdateWatcher.h
+    src/config/BuildInfo.h
+    src/config/BuildInfo.cpp
     src/config/UpdateWatcher.cpp
     src/credentials/CredentialBackends.h
     src/credentials/CredentialBackends.cpp

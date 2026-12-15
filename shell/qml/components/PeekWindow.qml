@@ -32,7 +32,9 @@ Window {
     readonly property var activeWebView: webViewLoader.item
     readonly property string currentUrl: {
         if (isSettingsMode)
-            return internalSection.length > 0 ? ("ravel://settings#" + internalSection) : "ravel://settings"
+            return (peekWin.tabManager && peekWin.tabManager.settingsUrlForRoute)
+                ? peekWin.tabManager.settingsUrlForRoute(internalSection)
+                : (internalSection.length > 0 ? ("ravel://settings/" + internalSection) : "ravel://settings")
         if (activeWebView && activeWebView.url && activeWebView.url.length > 0)
             return activeWebView.url
         return targetUrl
@@ -96,15 +98,17 @@ Window {
         var s = raw.trim().toLowerCase()
         var hashIdx = s.indexOf("#")
         var base = (hashIdx >= 0 ? s.slice(0, hashIdx) : s).replace(/\/+$/, "")
-        return base === "ravel://settings"
+        return base === "ravel://settings" || base.indexOf("ravel://settings/") === 0
             || base === "about:settings"
             || base === "about:preferences"
             || base === "chrome://settings"
     }
 
     function sectionForSettingsUrl(raw) {
-        if (peekWin.tabManager && peekWin.tabManager.internalSectionForUrl)
-            return peekWin.tabManager.internalSectionForUrl(raw)
+        if (peekWin.tabManager && peekWin.tabManager.internalSectionForUrl) {
+            var anchor = peekWin.tabManager.internalAnchorForUrl(raw)
+            return peekWin.tabManager.internalSectionForUrl(raw) + (anchor.length > 0 ? "#" + anchor : "")
+        }
         var hashIdx = raw ? raw.indexOf("#") : -1
         return hashIdx >= 0 ? raw.slice(hashIdx + 1).trim().toLowerCase() : ""
     }
@@ -1159,7 +1163,7 @@ Window {
                         objectName: "peekSettingsPage"
                         tabManager: peekWin.tabManager
                         tabId: -1
-                        section: peekWin.internalSection.length > 0 ? peekWin.internalSection : "appearance"
+                        section: peekWin.internalSection.length > 0 ? peekWin.internalSection : "general"
                         hostMode: "peek"
                         paneActive: true
                         cornerRadius: Theme.canvasRadius

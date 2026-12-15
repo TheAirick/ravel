@@ -6,6 +6,7 @@
 #include "boosts/BoostsManager.h"
 #include "config/AppIconManager.h"
 #include "config/AppIconOverride.h"
+#include "config/BuildInfo.h"
 #include "config/BrowserDiscovery.h"
 #include "config/ChromeResolver.h"
 #include "config/FallbackLauncher.h"
@@ -37,6 +38,7 @@
 #include "model/HistoryStore.h"
 #include "model/PeekGeometryStore.h"
 #include "model/SessionStore.h"
+#include "model/SettingsRoutes.h"
 #include "model/SidebarListModel.h"
 #include "model/SitePrefsStore.h"
 #include "model/TabManager.h"
@@ -4482,17 +4484,17 @@ int main(int argc, char* argv[])
                             QStringLiteral("hover"), QStringLiteral("stack_popover_trigger = \"hover\""), QStringLiteral("\"click\""), QStringLiteral("click") },
                         { QStringLiteral("tabs"), QStringLiteral("settingsControl_tabs_collapsed_group_shows"), QStringLiteral("tabs"), QStringLiteral("collapsed_group_shows"),
                             QStringLiteral("none"), QStringLiteral("collapsed_group_shows = \"none\""), QStringLiteral("\"active-and-loaded\""), QStringLiteral("active-and-loaded") },
-                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_lifecycle_enabled"), QStringLiteral("lifecycle"), QStringLiteral("enabled"),
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_enabled"), QStringLiteral("lifecycle"), QStringLiteral("enabled"),
                             false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
-                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_lifecycle_freeze_after"), QStringLiteral("lifecycle"), QStringLiteral("freeze_after"),
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_freeze_after"), QStringLiteral("lifecycle"), QStringLiteral("freeze_after"),
                             QStringLiteral("5m"), QStringLiteral("freeze_after = \"5m\""), QStringLiteral("\"1m\""), QStringLiteral("1m") },
-                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_lifecycle_discard_after"), QStringLiteral("lifecycle"), QStringLiteral("discard_after"),
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_discard_after"), QStringLiteral("lifecycle"), QStringLiteral("discard_after"),
                             QStringLiteral("1h"), QStringLiteral("discard_after = \"1h\""), QStringLiteral("\"15m\""), QStringLiteral("15m") },
-                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_lifecycle_psi_discard"), QStringLiteral("lifecycle"), QStringLiteral("psi_discard"),
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_psi_discard"), QStringLiteral("lifecycle"), QStringLiteral("psi_discard"),
                             false, QStringLiteral("psi_discard = false"), QStringLiteral("true"), true },
-                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_lifecycle_exempt_pinned"), QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned"),
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_exempt_pinned"), QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned"),
                             false, QStringLiteral("exempt_pinned = false"), QStringLiteral("true"), true },
-                        { QStringLiteral("tabs"), QStringLiteral("settingsControl_lifecycle_exempt_audio"), QStringLiteral("lifecycle"), QStringLiteral("exempt_audio"),
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_exempt_audio"), QStringLiteral("lifecycle"), QStringLiteral("exempt_audio"),
                             false, QStringLiteral("exempt_audio = false"), QStringLiteral("true"), true },
                         { QStringLiteral("media"), QStringLiteral("settingsControl_media_auto_pip"), QStringLiteral("media"), QStringLiteral("auto_pip"),
                             false, QStringLiteral("auto_pip = false"), QStringLiteral("true"), true },
@@ -4500,9 +4502,9 @@ int main(int argc, char* argv[])
                             false, QStringLiteral("mini_player = false"), QStringLiteral("true"), true },
                         { QStringLiteral("media"), QStringLiteral("settingsControl_media_mpris"), QStringLiteral("media"), QStringLiteral("mpris"),
                             false, QStringLiteral("mpris = false"), QStringLiteral("true"), true },
-                        { QStringLiteral("media"), QStringLiteral("settingsControl_peek_enabled"), QStringLiteral("peek"), QStringLiteral("enabled"),
+                        { QStringLiteral("general"), QStringLiteral("settingsControl_peek_enabled"), QStringLiteral("peek"), QStringLiteral("enabled"),
                             false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
-                        { QStringLiteral("media"), QStringLiteral("settingsControl_peek_open_external_links_in_peek"), QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek"),
+                        { QStringLiteral("general"), QStringLiteral("settingsControl_peek_open_external_links_in_peek"), QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek"),
                             false, QStringLiteral("open_external_links_in_peek = false"), QStringLiteral("true"), true },
                         { QStringLiteral("passwords"), QStringLiteral("settingsControl_credentials_provider"), QStringLiteral("credentials"), QStringLiteral("provider"),
                             QStringLiteral("1password"), QStringLiteral("provider = \"1password\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
@@ -4516,11 +4518,11 @@ int main(int argc, char* argv[])
                             QStringLiteral("helium"), QStringLiteral("browser = \"helium\""), QStringLiteral("\"auto\""), QStringLiteral("auto") },
                         { QStringLiteral("fallback"), QStringLiteral("settingsControl_fallback_auto_redirect"), QStringLiteral("fallback"), QStringLiteral("auto_redirect"),
                             false, QStringLiteral("auto_redirect = false"), QStringLiteral("true"), true },
-                        { QStringLiteral("shortcuts"), QStringLiteral("settingsControl_palette_provider"), QStringLiteral("palette"), QStringLiteral("provider"),
+                        { QStringLiteral("general"), QStringLiteral("settingsControl_palette_provider"), QStringLiteral("palette"), QStringLiteral("provider"),
                             QStringLiteral("runic"), QStringLiteral("provider = \"runic\""), QStringLiteral("\"builtin\""), QStringLiteral("builtin") },
-                        { QStringLiteral("shortcuts"), QStringLiteral("settingsControl_palette_disable_builtin_when_external"), QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external"),
+                        { QStringLiteral("general"), QStringLiteral("settingsControl_palette_disable_builtin_when_external"), QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external"),
                             false, QStringLiteral("disable_builtin_when_external = false"), QStringLiteral("true"), true },
-                        { QStringLiteral("shortcuts"), QStringLiteral("settingsControl_palette_enabled"), QStringLiteral("palette"), QStringLiteral("enabled"),
+                        { QStringLiteral("general"), QStringLiteral("settingsControl_palette_enabled"), QStringLiteral("palette"), QStringLiteral("enabled"),
                             false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
                     };
 
@@ -4602,7 +4604,7 @@ int main(int argc, char* argv[])
                     bool const savedDark = darkPageImg.save(QStringLiteral("/tmp/ravel-verify-settings-dark.png"));
 
                     auto* cardSurfDark = findQuickItem(settingsPage, QStringLiteral("settingsCardSurface"));
-                    auto* titleItemDark = findQuickItem(settingsPage, QStringLiteral("settingsCategoryTitle"));
+                    auto* titleItemDark = findQuickItem(settingsPage, QStringLiteral("settingsHeaderTitle"));
                     QColor const darkCardColor = cardSurfDark ? cardSurfDark->property("color").value<QColor>() : QColor();
                     QColor const darkTitleColor = titleItemDark ? titleItemDark->property("color").value<QColor>() : QColor();
                     QColor const darkBgPixel = darkPageImg.pixelColor(darkPageImg.width() / 2, 12);
@@ -4685,15 +4687,7 @@ int main(int argc, char* argv[])
 
                     // ---- Step 5: Narrow mode (460 px & 280 px floor) -> all 7 pills visible/unclipped + no overflow + Automation 280px (RAV-33) ----
                     qreal const origW = settingsPage->width();
-                    QStringList const allSectionIds {
-                        QStringLiteral("appearance"),
-                        QStringLiteral("tabs"),
-                        QStringLiteral("media"),
-                        QStringLiteral("passwords"),
-                        QStringLiteral("fallback"),
-                        QStringLiteral("automation"),
-                        QStringLiteral("shortcuts"),
-                    };
+                    QStringList const allSectionIds = Ravel::TabManager::settingsPageSlugs();
                     auto verifyAllPillsVisibleUnclipped = [&](qreal testWidth) -> bool {
                         settingsPage->setWidth(testWidth);
                         pumpMs(80);
@@ -4724,7 +4718,7 @@ int main(int argc, char* argv[])
 
                     // Navigate to Automation category at 280px narrow floor, verify 0 overflow,
                     // Dedicated Automation Space toggle visibility/reactivity, and idempotent ensureAutomationSpace!
-                    settingsPage->setProperty("activeCategory", QStringLiteral("automation"));
+                    QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("automation")));
                     config->setAutomationEnabled(true);
                     pumpMs(80);
                     bool const noOverflowAuto280 = checkNoRowOverflow(settingsPage);
@@ -4746,7 +4740,7 @@ int main(int argc, char* argv[])
                     bool const shownWhenSpaceOn = findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_automation")) != nullptr;
                     tabMgr->deleteWorkspace(autoId1);
                     config->resetCategory(QStringLiteral("automation"));
-                    settingsPage->setProperty("activeCategory", QStringLiteral("appearance"));
+                    QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
                     settingsPage->setWidth(origW);
                     pumpMs(40);
                     bool const autoSettingsOk = noOverflowAuto280 && autoToggleShown && idempotentAuto
@@ -4800,7 +4794,7 @@ int main(int argc, char* argv[])
                     bool const promotedOk = (promotedIdVar.toInt() == settingsId)
                         && !peekWin->isVisible()
                         && tabMgr->activeTabId() == settingsId
-                        && tabMgr->activeUrl() == QStringLiteral("ravel://settings#fallback");
+                        && tabMgr->activeUrl() == QStringLiteral("ravel://settings/fallback");
                     reportStep(QStringLiteral("6.mini-ravel-peek"), peekStateOk && promotedOk);
                 }
 
@@ -5096,7 +5090,7 @@ int main(int argc, char* argv[])
                             && defaultPublicWebRow && defaultPublicWebToggle;
                     }, 800);
 
-                    bool const urlIsAuto = tabMgr->activeUrl() == QStringLiteral("ravel://settings#automation");
+                    bool const urlIsAuto = tabMgr->activeUrl() == QStringLiteral("ravel://settings/automation");
                     bool const headerOk = perSpaceTitle
                         && perSpaceTitle->property("text").toString() == QStringLiteral("Per-Space Controls")
                         && perSpaceTitle->property("textFormat").toInt() == static_cast<int>(Qt::PlainText);
@@ -5166,7 +5160,7 @@ int main(int argc, char* argv[])
                     QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("tabs")));
                     pumpMs(40);
                     bool const leftAutoCleanly = settingsPage->property("activeCategory").toString() == QStringLiteral("tabs")
-                        && tabMgr->activeUrl() == QStringLiteral("ravel://settings#tabs");
+                        && tabMgr->activeUrl() == QStringLiteral("ravel://settings/tabs");
 
                     // Switching back to automation preserves Per-Space Controls cleanly.
                     QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("automation")));
@@ -5316,12 +5310,17 @@ int main(int argc, char* argv[])
                         pumpMs(100);
                         settingsPage = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(tabMgr->activeTabId()));
                     } else {
+                        QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("general")));
+                        pumpMs(60);
+                    }
+                    // RAV-51: Import is a General sub-page, reached from General's "Your Data" card.
+                    auto* importRailItem = settingsPage
+                        ? findQuickItem(settingsPage, QStringLiteral("settingsRow_import"))
+                        : nullptr;
+                    if (settingsPage) {
                         QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("import")));
                         pumpMs(100);
                     }
-                    auto* importRailItem = settingsPage
-                        ? findQuickItem(settingsPage, QStringLiteral("settingsRailItem_import"))
-                        : nullptr;
                     auto* importCategory = settingsPage
                         ? findQuickItem(settingsPage, QStringLiteral("settingsCategory_import"))
                         : nullptr;
@@ -5561,11 +5560,449 @@ int main(int argc, char* argv[])
                             .arg(qmlWarnings.size()));
                 }
 
+                // ---- Step 18: RAV-51 grouped rail, header, history, deep links, About, tint ----
+                if (tabMgr) {
+                    QSize const step18OrigSize = rootWindow->size();
+                    rootWindow->resize(1600, 1000);
+                    config->setChromeMode(QStringLiteral("sidebar"));
+                    config->setThemeMode(QStringLiteral("dark"));
+                    config->setMotionMode(QStringLiteral("full"));
+                    config->setPeekEnabled(true);
+                    config->setDesktopOpenSuppressedForTesting(true);
+                    config->flushPendingWrites();
+                    pumpMs(80);
+
+                    QStringList step18Fail;
+                    auto fail18 = [&](QString const& why) { step18Fail.append(why); };
+                    auto pageForTab = [&](int tabId) -> QQuickItem* {
+                        QQuickItem* page = nullptr;
+                        pumpUntil([&]() {
+                            page = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(tabId));
+                            return page != nullptr && page->isVisible();
+                        }, 800);
+                        return page;
+                    };
+                    auto textOf = [&](QQuickItem* root, QString const& name) -> QString {
+                        auto* it = findQuickItem(root, name);
+                        return it ? it->property("text").toString() : QStringLiteral("<missing %1>").arg(name);
+                    };
+                    auto sceneY = [](QQuickItem* it) -> qreal { return it ? it->mapToScene(QPointF(0, 0)).y() : -1.0; };
+                    QStringList const slugs = Ravel::TabManager::settingsPageSlugs();
+
+                    // (a) Fresh tab: General, Back disabled, rail groups/order, footer opens config.toml.
+                    int const freshTab = tabMgr->createTab(QStringLiteral("ravel://settings"), true);
+                    QQuickItem* page = pageForTab(freshTab);
+                    pumpMs(60);
+                    if (!page) {
+                        fail18(QStringLiteral("fresh settings tab has no page"));
+                    } else {
+                        if (tabMgr->activeUrl() != QStringLiteral("ravel://settings/general"))
+                            fail18(QStringLiteral("bare ravel://settings -> %1").arg(tabMgr->activeUrl()));
+                        if (page->property("activeCategory").toString() != QStringLiteral("general"))
+                            fail18(QStringLiteral("bare ravel://settings page=%1").arg(page->property("activeCategory").toString()));
+                        auto* hdrBack = findQuickItem(page, QStringLiteral("settingsHeaderBack"));
+                        auto* sideBack = findQuickItem(rootWindow->contentItem(), QStringLiteral("backButton"));
+                        if (!hdrBack || hdrBack->property("active").toBool() || tabMgr->settingsCanGoBack(freshTab))
+                            fail18(QStringLiteral("Back enabled on a fresh Settings tab"));
+                        if (sideBack && sideBack->property("enabled").toBool())
+                            fail18(QStringLiteral("sidebar Back enabled on a fresh Settings tab"));
+
+                        qreal lastY = -1.0;
+                        for (QString const& slug : slugs) {
+                            auto* item = findQuickItem(page, QStringLiteral("settingsRailItem_") + slug);
+                            if (!item || !item->isVisible()) {
+                                fail18(QStringLiteral("rail item %1 missing").arg(slug));
+                                continue;
+                            }
+                            qreal const y = sceneY(item);
+                            if (y <= lastY)
+                                fail18(QStringLiteral("rail item %1 out of order").arg(slug));
+                            lastY = y;
+                            QString const label = textOf(page, QStringLiteral("settingsRailLabel_") + slug);
+                            if (label != Ravel::settings_page_title(slug))
+                                fail18(QStringLiteral("rail label %1='%2'").arg(slug, label));
+                        }
+                        struct GroupExpect { QString id; QString title; QString before; QString after; };
+                        QVector<GroupExpect> const groupsExpected {
+                            { QStringLiteral("browsing"), QStringLiteral("Browsing"), QStringLiteral("performance"), QStringLiteral("passwords") },
+                            { QStringLiteral("advanced"), QStringLiteral("Advanced"), QStringLiteral("fallback"), QStringLiteral("shortcuts") },
+                            { QStringLiteral("ravel"), QStringLiteral("Ravel"), QStringLiteral("automation"), QStringLiteral("about") },
+                        };
+                        for (auto const& g : groupsExpected) {
+                            auto* group = findQuickItem(page, QStringLiteral("settingsRailGroup_") + g.id);
+                            auto* title = findQuickItem(page, QStringLiteral("settingsRailGroupTitle_") + g.id);
+                            if (!group || !title || !title->isVisible() || title->property("text").toString() != g.title) {
+                                fail18(QStringLiteral("rail group %1 missing").arg(g.id));
+                                continue;
+                            }
+                            qreal const ty = sceneY(title);
+                            if (!(ty > sceneY(findQuickItem(page, QStringLiteral("settingsRailItem_") + g.before))
+                                    && ty < sceneY(findQuickItem(page, QStringLiteral("settingsRailItem_") + g.after))))
+                                fail18(QStringLiteral("rail group %1 not between %2 and %3").arg(g.id, g.before, g.after));
+                        }
+                        auto* footer = findQuickItem(page, QStringLiteral("settingsRailFooter"));
+                        int const opensBefore = config->desktopOpenRequestCountForTesting();
+                        if (footer && footer->isVisible()) {
+                            QPointF const pt = footer->mapToScene(QPointF(footer->width() * 0.5, footer->height() * 0.5));
+                            QMouseEvent press(QEvent::MouseButtonPress, pt, pt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            QMouseEvent release(QEvent::MouseButtonRelease, pt, pt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(rootWindow, &press);
+                            QCoreApplication::sendEvent(rootWindow, &release);
+                            pumpMs(30);
+                        }
+                        if (!footer || config->desktopOpenRequestCountForTesting() != opensBefore + 1
+                            || !config->lastDesktopOpenTargetForTesting().endsWith(QStringLiteral("config.toml")))
+                            fail18(QStringLiteral("rail footer did not open config.toml (target '%1')").arg(config->lastDesktopOpenTargetForTesting()));
+                    }
+
+                    // (b) History: General -> Appearance (scrolled) -> Tabs; Back x2; Forward; new pick drops forward.
+                    if (page) {
+                        auto* flick = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
+                        auto* hdrBack = findQuickItem(page, QStringLiteral("settingsHeaderBack"));
+                        auto* hdrFwd = findQuickItem(page, QStringLiteral("settingsHeaderForward"));
+                        auto* sideBack = findQuickItem(rootWindow->contentItem(), QStringLiteral("backButton"));
+                        auto* sideFwd = findQuickItem(rootWindow->contentItem(), QStringLiteral("forwardButton"));
+                        auto mirrorOk = [&]() -> bool {
+                            bool const hb = hdrBack && hdrBack->property("active").toBool();
+                            bool const hf = hdrFwd && hdrFwd->property("active").toBool();
+                            bool ok = hb == tabMgr->settingsCanGoBack(freshTab) && hf == tabMgr->settingsCanGoForward(freshTab);
+                            if (sideBack)
+                                ok = ok && sideBack->property("enabled").toBool() == hb;
+                            if (sideFwd)
+                                ok = ok && sideFwd->property("enabled").toBool() == hf;
+                            return ok;
+                        };
+                        auto settle = [&](QString const& slug) {
+                            pumpUntil([&]() { return page->property("activeCategory").toString() == slug; }, 600);
+                            pumpMs(60);
+                        };
+                        QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
+                        settle(QStringLiteral("appearance"));
+                        qreal const maxY = flick ? flick->property("contentHeight").toReal() - flick->height() : 0.0;
+                        qreal const wantY = std::max<qreal>(0.0, std::min<qreal>(180.0, maxY));
+                        if (flick)
+                            flick->setProperty("contentY", wantY);
+                        pumpMs(30);
+                        QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("tabs")));
+                        settle(QStringLiteral("tabs"));
+                        bool const lenOk = tabMgr->settingsHistoryLength(freshTab) == 3;
+                        bool const mirror1 = mirrorOk();
+                        tabMgr->goBack(); // the sidebar / Alt+Left path
+                        settle(QStringLiteral("appearance"));
+                        bool const back1 = page->property("activeCategory").toString() == QStringLiteral("appearance");
+                        pumpMs(40);
+                        qreal const restoredY = flick ? flick->property("contentY").toReal() : -1.0;
+                        qreal const savedY = tabMgr->settingsViewState(freshTab).value(QStringLiteral("scrollY")).toReal();
+                        qreal const maxYBack = flick ? flick->property("contentHeight").toReal() - flick->height() : -1.0;
+                        bool const scrollRestored = std::abs(restoredY - wantY) < 2.0;
+                        QString const backTip = page->property("historyBackTitle").toString();
+                        tabMgr->settingsBack(freshTab);
+                        settle(QStringLiteral("general"));
+                        bool const atGeneral = page->property("activeCategory").toString() == QStringLiteral("general")
+                            && !tabMgr->settingsCanGoBack(freshTab) && mirrorOk();
+                        tabMgr->settingsForward(freshTab);
+                        settle(QStringLiteral("appearance"));
+                        bool const fwdOk = page->property("activeCategory").toString() == QStringLiteral("appearance")
+                            && tabMgr->settingsCanGoForward(freshTab) && mirrorOk();
+                        QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("media")));
+                        settle(QStringLiteral("media"));
+                        bool const forwardDropped = !tabMgr->settingsCanGoForward(freshTab)
+                            && tabMgr->settingsHistoryLength(freshTab) == 3 && mirrorOk();
+                        // Re-picking the current page never pushes.
+                        QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("media")));
+                        pumpMs(30);
+                        bool const noRepush = tabMgr->settingsHistoryLength(freshTab) == 3;
+                        // Mouse back button (offscreen window, synthetic event to our own QQuickWindow).
+                        QPointF const mid = page->mapToScene(QPointF(page->width() * 0.6, page->height() * 0.5));
+                        QMouseEvent bpress(QEvent::MouseButtonPress, mid, mid, Qt::BackButton, Qt::BackButton, Qt::NoModifier);
+                        QMouseEvent brelease(QEvent::MouseButtonRelease, mid, mid, Qt::BackButton, Qt::NoButton, Qt::NoModifier);
+                        QCoreApplication::sendEvent(rootWindow, &bpress);
+                        QCoreApplication::sendEvent(rootWindow, &brelease);
+                        settle(QStringLiteral("appearance"));
+                        bool const mouseBack = page->property("activeCategory").toString() == QStringLiteral("appearance");
+                        if (!(lenOk && mirror1 && back1 && scrollRestored && backTip == QStringLiteral("General") && atGeneral && fwdOk
+                                && forwardDropped && noRepush && mouseBack)) {
+                            fail18(QStringLiteral("history len=%1 mirror=%2 back=%3 scroll=%4(%5/%6) tip='%7' general=%8 fwd=%9 dropped=%10 norepush=%11 mouse=%12")
+                                       .arg(lenOk).arg(mirror1).arg(back1).arg(scrollRestored).arg(QStringLiteral("%1 saved=%2 max=%3").arg(restoredY).arg(savedY).arg(maxYBack)).arg(wantY)
+                                       .arg(backTip).arg(atGeneral).arg(fwdOk).arg(forwardDropped).arg(noRepush).arg(mouseBack));
+                        }
+                    }
+
+                    // (c) Selected glyph tint, neutral tile (Q1), animated under full motion, instant under reduced.
+                    if (page) {
+                        QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("tabs")));
+                        pumpMs(400);
+                        auto colorOf = [&](QString const& name, char const* prop) -> QColor {
+                            auto* it = findQuickItem(page, name);
+                            return it ? it->property(prop).value<QColor>() : QColor();
+                        };
+                        QColor const selGlyph = colorOf(QStringLiteral("settingsRailGlyph_tabs"), "color");
+                        QColor const idleGlyph = colorOf(QStringLiteral("settingsRailGlyph_general"), "color");
+                        QColor const idleGlyph2 = colorOf(QStringLiteral("settingsRailGlyph_about"), "color");
+                        QColor const selTile = colorOf(QStringLiteral("settingsRailTile_tabs"), "color");
+                        QColor const idleTile = colorOf(QStringLiteral("settingsRailTile_general"), "color");
+                        auto* selTileItem = findQuickItem(page, QStringLiteral("settingsRailTile_tabs"));
+                        auto* idleTileItem = findQuickItem(page, QStringLiteral("settingsRailTile_general"));
+                        QColor const selRim = selTileItem ? selTileItem->property("border").value<QObject*>()->property("color").value<QColor>() : QColor();
+                        QColor const idleRim = idleTileItem ? idleTileItem->property("border").value<QObject*>()->property("color").value<QColor>() : QColor();
+                        QColor const tabsHue(QStringLiteral("#7AA2F7"));
+                        auto near = [](QColor const& a, QColor const& b) {
+                            return std::abs(a.red() - b.red()) <= 3 && std::abs(a.green() - b.green()) <= 3 && std::abs(a.blue() - b.blue()) <= 3;
+                        };
+                        bool const tintOk = near(selGlyph, tabsHue) && selGlyph.alphaF() > 0.98;
+                        bool const idleOk = idleGlyph == idleGlyph2 && !near(idleGlyph, tabsHue);
+                        bool const tileNeutral = selTile == idleTile && selRim == idleRim && selTile.isValid();
+
+                        // Full motion: right after the switch the glyph is still mid cross-fade.
+                        QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("appearance")));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                        QColor const midFade = colorOf(QStringLiteral("settingsRailGlyph_appearance"), "color");
+                        bool const animated = !near(midFade, QColor(QStringLiteral("#BB9AF7")));
+                        pumpMs(400);
+                        bool const appearanceTint = near(colorOf(QStringLiteral("settingsRailGlyph_appearance"), "color"), QColor(QStringLiteral("#BB9AF7")))
+                            && colorOf(QStringLiteral("settingsRailGlyph_tabs"), "color") == idleGlyph;
+                        // Reduced motion: instant.
+                        config->setMotionMode(QStringLiteral("reduced"));
+                        config->flushPendingWrites();
+                        pumpMs(40);
+                        QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("passwords")));
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+                        bool const instant = near(colorOf(QStringLiteral("settingsRailGlyph_passwords"), "color"), QColor(QStringLiteral("#E0AF68")));
+                        config->setMotionMode(QStringLiteral("full"));
+                        config->flushPendingWrites();
+                        pumpMs(40);
+                        if (!(tintOk && idleOk && tileNeutral && animated && appearanceTint && instant)) {
+                            fail18(QStringLiteral("tint sel=%1 idle=%2 neutralTile=%3 animated=%4 switch=%5 reducedInstant=%6 (glyph %7 tile %8/%9)")
+                                       .arg(tintOk).arg(idleOk).arg(tileNeutral).arg(animated).arg(appearanceTint).arg(instant)
+                                       .arg(selGlyph.name(QColor::HexArgb), selTile.name(QColor::HexArgb), idleTile.name(QColor::HexArgb)));
+                        }
+                    }
+
+                    // (d) Every page by openSettings() and by URL: rail selection + header title.
+                    for (QString const& slug : slugs) {
+                        tabMgr->activateTab(freshTab);
+                        tabMgr->openSettings(slug);
+                        QQuickItem* p = pageForTab(tabMgr->activeTabId());
+                        pumpMs(30);
+                        QString const expectTitle = Ravel::settings_page_title(slug);
+                        if (!p || tabMgr->activeUrl() != QStringLiteral("ravel://settings/") + slug
+                            || p->property("activeCategory").toString() != slug
+                            || textOf(p, QStringLiteral("settingsHeaderTitle")) != expectTitle) {
+                            fail18(QStringLiteral("openSettings(%1) -> url=%2 title='%3'").arg(slug, tabMgr->activeUrl(), p ? textOf(p, QStringLiteral("settingsHeaderTitle")) : QString()));
+                        }
+                        auto* pill = p ? findQuickItem(p, QStringLiteral("settingsRailSelectionPill")) : nullptr;
+                        auto* item = p ? findQuickItem(p, QStringLiteral("settingsRailItem_") + slug) : nullptr;
+                        if (pill && item) {
+                            pumpUntil([&]() { return std::abs(sceneY(pill) - sceneY(item)) < 1.0; }, 600);
+                            if (std::abs(sceneY(pill) - sceneY(item)) >= 1.0)
+                                fail18(QStringLiteral("selection pill not on %1").arg(slug));
+                        }
+                        int const urlTab = tabMgr->createTab(QStringLiteral("ravel://settings/") + slug, true);
+                        QQuickItem* up = pageForTab(urlTab);
+                        if (!up || up->property("activeCategory").toString() != slug
+                            || textOf(up, QStringLiteral("settingsHeaderTitle")) != expectTitle)
+                            fail18(QStringLiteral("ravel://settings/%1 opened '%2'").arg(slug, up ? up->property("activeCategory").toString() : QString()));
+                        tabMgr->closeTab(urlTab);
+                        pumpMs(20);
+                    }
+
+                    // (e) Legacy #section links (all 9), sub-pages, anchors, unsafe paths.
+                    struct LegacyCase { QString in; QString url; QString page; QString title; };
+                    QVector<LegacyCase> const legacy {
+                        { QStringLiteral("ravel://settings#appearance"), QStringLiteral("ravel://settings/appearance"), QStringLiteral("appearance"), QStringLiteral("Appearance") },
+                        { QStringLiteral("ravel://settings#tabs"), QStringLiteral("ravel://settings/tabs"), QStringLiteral("tabs"), QStringLiteral("Tabs") },
+                        { QStringLiteral("ravel://settings#import"), QStringLiteral("ravel://settings/general/import"), QStringLiteral("general"), QStringLiteral("Import") },
+                        { QStringLiteral("ravel://settings#media"), QStringLiteral("ravel://settings/media"), QStringLiteral("media"), QStringLiteral("Media") },
+                        { QStringLiteral("ravel://settings#passwords"), QStringLiteral("ravel://settings/passwords"), QStringLiteral("passwords"), QStringLiteral("Passwords & Autofill") },
+                        { QStringLiteral("ravel://settings#fallback"), QStringLiteral("ravel://settings/fallback"), QStringLiteral("fallback"), QStringLiteral("Fallback Browser") },
+                        { QStringLiteral("ravel://settings#automation"), QStringLiteral("ravel://settings/automation"), QStringLiteral("automation"), QStringLiteral("Automation") },
+                        { QStringLiteral("ravel://settings#shortcuts"), QStringLiteral("ravel://settings/shortcuts"), QStringLiteral("shortcuts"), QStringLiteral("Shortcuts") },
+                        { QStringLiteral("ravel://settings#search"), QStringLiteral("ravel://settings/general#search-engine"), QStringLiteral("general"), QStringLiteral("General") },
+                        { QStringLiteral("ravel://settings/about/licenses"), QStringLiteral("ravel://settings/about/licenses"), QStringLiteral("about"), QStringLiteral("Open-source licenses") },
+                        { QStringLiteral("about:preferences/tabs"), QStringLiteral("ravel://settings/tabs"), QStringLiteral("tabs"), QStringLiteral("Tabs") },
+                        { QStringLiteral("ravel://settings/evil"), QStringLiteral("ravel://settings/general"), QStringLiteral("general"), QStringLiteral("General") },
+                        { QStringLiteral("ravel://settings/../general"), QStringLiteral("ravel://settings/general"), QStringLiteral("general"), QStringLiteral("General") },
+                        { QStringLiteral("ravel://settings/appearance#nope-not-a-row"), QStringLiteral("ravel://settings/appearance#nope-not-a-row"), QStringLiteral("appearance"), QStringLiteral("Appearance") },
+                    };
+                    int const warningsBeforeLinks = qmlWarnings.size();
+                    for (auto const& lc : legacy) {
+                        int const t = tabMgr->createTab(lc.in, true);
+                        QQuickItem* p = pageForTab(t);
+                        pumpMs(40);
+                        QString const url = tabMgr->activeUrl();
+                        QString const title = p ? textOf(p, QStringLiteral("settingsHeaderTitle")) : QString();
+                        if (url != lc.url || !p || p->property("activeCategory").toString() != lc.page || title != lc.title)
+                            fail18(QStringLiteral("%1 -> %2 page=%3 title='%4'").arg(lc.in, url, p ? p->property("activeCategory").toString() : QString(), title));
+                        if (p && lc.in.contains(QStringLiteral("nope-not-a-row"))) {
+                            auto* f = findQuickItem(p, QStringLiteral("settingsContentFlickable"));
+                            if (!f || f->property("contentY").toReal() > 0.5)
+                                fail18(QStringLiteral("unknown anchor scrolled the page"));
+                        }
+                        tabMgr->closeTab(t);
+                        pumpMs(20);
+                    }
+                    if (qmlWarnings.size() != warningsBeforeLinks)
+                    {
+                        QStringList w;
+                        for (qsizetype i = warningsBeforeLinks; i < qmlWarnings.size(); ++i)
+                            w.append(qmlWarnings.at(i).toString());
+                        fail18(QStringLiteral("deep links produced QML warnings: %1").arg(w.join(QStringLiteral(" | "))));
+                    }
+                    if (!Ravel::TabManager::internalPageForUrl(QStringLiteral("ravel://settings@evil.com/general")).isEmpty()
+                        || !Ravel::TabManager::internalPageForUrl(QStringLiteral("ravel://settings/general@evil.com")).isEmpty()
+                        || !Ravel::TabManager::internalPageForUrl(QStringLiteral("ravel://settingsx/general")).isEmpty())
+                        fail18(QStringLiteral("userinfo / look-alike settings URL accepted"));
+
+                    // (f) A pre-RAV-51 session file restores to the right page.
+                    {
+                        tabMgr->activateTab(freshTab);
+                        tabMgr->settingsNavigate(freshTab, QStringLiteral("fallback"));
+                        pumpMs(40);
+                        QString const legacySessionPath = verifySandboxSessionPath + QStringLiteral(".rav51-legacy");
+                        tabMgr->setSessionPathForTesting(legacySessionPath);
+                        tabMgr->saveSessionNow();
+                        QString sessionText = readTempFile(legacySessionPath);
+                        bool const hadUrl = sessionText.contains(QStringLiteral("ravel://settings/fallback"));
+                        sessionText.replace(QStringLiteral("ravel://settings/fallback"), QStringLiteral("ravel://settings#import"));
+                        writeTempFile(legacySessionPath, sessionText.toUtf8());
+                        Ravel::TabManager restored;
+                        restored.setConfigForTesting(config);
+                        restored.setSessionPathForTesting(legacySessionPath);
+                        bool const loaded = restored.loadSession(/*deferAllTabs=*/true);
+                        bool foundImport = false;
+                        for (auto const& t : restored.tabs()) {
+                            if (t.internalPage == QStringLiteral("settings") && t.url == QStringLiteral("ravel://settings/general/import"))
+                                foundImport = true;
+                        }
+                        tabMgr->setSessionPathForTesting(verifySandboxSessionPath);
+                        if (!(hadUrl && loaded && foundImport))
+                            fail18(QStringLiteral("legacy session restore hadUrl=%1 loaded=%2 import=%3").arg(hadUrl).arg(loaded).arg(foundImport));
+                    }
+
+                    // (g) About: version, engine rev from pins/ladybird.json, channel, update state from UpdateWatcher.
+                    {
+                        tabMgr->activateTab(freshTab);
+                        tabMgr->settingsNavigate(freshTab, QStringLiteral("about"));
+                        QQuickItem* p = pageForTab(freshTab);
+                        pumpMs(60);
+                        QString pinRev;
+                        QFile pinFile(QStringLiteral(RAVEL_PIN_FILE_FOR_VERIFY));
+                        if (pinFile.open(QIODevice::ReadOnly))
+                            pinRev = QJsonDocument::fromJson(pinFile.readAll()).object().value(QStringLiteral("rev")).toString();
+                        QString const engineValue = p ? textOf(p, QStringLiteral("settingsRow_about_engine_value")) : QString();
+                        QString const channelValue = p ? textOf(p, QStringLiteral("settingsRow_about_channel_value")) : QString();
+                        bool const versionOk = p && textOf(p, QStringLiteral("settingsAboutVersion")) == QStringLiteral("Version ") + QStringLiteral(RAVEL_SHELL_VERSION);
+                        bool const engineOk = pinRev.size() >= 7
+                            ? (engineValue.contains(pinRev.left(7)) && Ravel::BuildInfo::engineRev() == pinRev.left(7))
+                            : !Ravel::BuildInfo::engineRev().isEmpty();
+                        bool const channelOk = !channelValue.isEmpty() && channelValue == Ravel::BuildInfo::channel();
+                        auto* updRow = p ? findQuickItem(p, QStringLiteral("settingsRow_about_update")) : nullptr;
+                        auto* restartBtn = p ? findQuickItem(p, QStringLiteral("settingsAboutRestartButton")) : nullptr;
+                        bool const upToDate = updRow && updRow->property("updateState").toString() == QStringLiteral("current")
+                            && updRow->property("title").toString() == QStringLiteral("You’re up to date")
+                            && updRow->property("subtitle").toString().contains(Ravel::BuildInfo::channel())
+                            && restartBtn && !restartBtn->isVisible();
+                        auto* watcher = Ravel::UpdateWatcher::instance();
+                        watcher->triggerUpdateAvailableForTesting(true, QStringLiteral("Ravel 9.9.9 is installed"));
+                        pumpMs(60);
+                        auto* sidebarRestart = findQuickItem(rootWindow->contentItem(), QStringLiteral("updateRestartButton"));
+                        bool const readyShown = updRow && updRow->property("updateState").toString() == QStringLiteral("ready")
+                            && updRow->property("title").toString() == QStringLiteral("Ravel 9.9.9 is installed")
+                            && restartBtn && restartBtn->isVisible()
+                            && (!sidebarRestart || sidebarRestart->isVisible());
+                        watcher->triggerUpdateAvailableForTesting(false);
+                        pumpMs(40);
+                        bool const backToCurrent = updRow && updRow->property("updateState").toString() == QStringLiteral("current");
+                        watcher->resetForTesting();
+                        if (!(versionOk && engineOk && channelOk && upToDate && readyShown && backToCurrent)) {
+                            fail18(QStringLiteral("about version=%1 engine=%2('%3' pin %4) channel=%5('%6') upToDate=%7 ready=%8 back=%9")
+                                       .arg(versionOk).arg(engineOk).arg(engineValue, pinRev.left(7)).arg(channelOk).arg(channelValue)
+                                       .arg(upToDate).arg(readyShown).arg(backToCurrent));
+                        }
+                    }
+
+                    // (h) Every pre-RAV-51 row still exists on its new page.
+                    {
+                        struct Moved { QString page; QStringList rows; };
+                        QVector<Moved> const moved {
+                            { QStringLiteral("general"), { QStringLiteral("search_engine"), QStringLiteral("search_custom_url"), QStringLiteral("palette_provider"),
+                                QStringLiteral("palette_enabled"), QStringLiteral("palette_disable_builtin_when_external"), QStringLiteral("palette_helper"),
+                                QStringLiteral("peek_enabled"), QStringLiteral("peek_open_external_links_in_peek") } },
+                            { QStringLiteral("appearance"), { QStringLiteral("theme_mode"), QStringLiteral("theme_accent"), QStringLiteral("appearance_app_icon_desktop"),
+                                QStringLiteral("window_glass"), QStringLiteral("theme_glass_opacity"), QStringLiteral("theme_glass_tint"), QStringLiteral("chrome_mode"),
+                                QStringLiteral("sidebar_side"), QStringLiteral("sidebar_density"), QStringLiteral("window_inset"), QStringLiteral("window_radius"),
+                                QStringLiteral("window_controls"), QStringLiteral("motion_mode") } },
+                            { QStringLiteral("tabs"), { QStringLiteral("tabs_essential_glow"), QStringLiteral("tabs_close_button_behavior"), QStringLiteral("tabs_show_close_on_active"),
+                                QStringLiteral("tabs_hover_cards"), QStringLiteral("tabs_link_open_position"), QStringLiteral("tabs_inherit_folder"),
+                                QStringLiteral("sidebar_new_tab_position"), QStringLiteral("tabs_archive_after"), QStringLiteral("sidebar_stack_popover_trigger"),
+                                QStringLiteral("tabs_collapsed_group_shows") } },
+                            { QStringLiteral("performance"), { QStringLiteral("lifecycle_enabled"), QStringLiteral("lifecycle_freeze_after"), QStringLiteral("lifecycle_discard_after"),
+                                QStringLiteral("lifecycle_psi_discard"), QStringLiteral("lifecycle_exempt_pinned"), QStringLiteral("lifecycle_exempt_audio") } },
+                            { QStringLiteral("passwords"), { QStringLiteral("credentials_enabled"), QStringLiteral("credentials_provider"), QStringLiteral("credentials_status"),
+                                QStringLiteral("credentials_inline_popup"), QStringLiteral("credentials_fill_totp"), QStringLiteral("credentials_privacyNote") } },
+                            { QStringLiteral("boosts"), { QStringLiteral("boosts_enabled"), QStringLiteral("boosts_allow_js"), QStringLiteral("boosts_manage") } },
+                            { QStringLiteral("media"), { QStringLiteral("media_auto_pip"), QStringLiteral("media_mini_player"), QStringLiteral("media_mpris") } },
+                            { QStringLiteral("fallback"), { QStringLiteral("fallback_browser"), QStringLiteral("fallback_auto_redirect"), QStringLiteral("fallback_domains") } },
+                            { QStringLiteral("shortcuts"), { QStringLiteral("actions_enabled"), QStringLiteral("actions_folder"), QStringLiteral("vim_enabled"), QStringLiteral("vim_hint_chars") } },
+                            { QStringLiteral("automation"), { QStringLiteral("automation_enabled"), QStringLiteral("automation_space_enabled") } },
+                        };
+                        bool const actionsWas = config->actionsEnabled();
+                        bool const vimWas = config->vimEnabled();
+                        config->setAutomationEnabled(true);
+                        config->setActionsEnabled(true);
+                        config->setVimEnabled(true);
+                        config->flushPendingWrites();
+                        tabMgr->activateTab(freshTab);
+                        QStringList missing;
+                        int found = 0;
+                        for (auto const& m : moved) {
+                            tabMgr->settingsNavigate(freshTab, m.page);
+                            QQuickItem* p = pageForTab(freshTab);
+                            pumpMs(40);
+                            QQuickItem* cat = p ? findQuickItem(p, QStringLiteral("settingsCategory_") + m.page) : nullptr;
+                            for (QString const& row : m.rows) {
+                                auto* it = cat ? findQuickItem(cat, QStringLiteral("settingsRow_") + row) : nullptr;
+                                if (it)
+                                    ++found;
+                                else
+                                    missing.append(m.page + QLatin1Char('/') + row);
+                            }
+                        }
+                        config->resetCategory(QStringLiteral("automation"));
+                        config->setActionsEnabled(actionsWas);
+                        config->setVimEnabled(vimWas);
+                        config->flushPendingWrites();
+                        if (!missing.isEmpty())
+                            fail18(QStringLiteral("rows lost in the move: %1").arg(missing.join(QStringLiteral(", "))));
+                        else
+                            std::cout << "  step18: " << found << " pre-RAV-51 rows found on their new pages\n";
+                    }
+
+                    // (i) Optional review screenshots (RAVEL_SETTINGS_SHOT_DIR), 1600 x 1000, dark.
+                    QString const shotDir = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");
+                    if (!shotDir.isEmpty()) {
+                        QDir().mkpath(shotDir);
+                        tabMgr->activateTab(freshTab);
+                        for (QString const& slug : slugs) {
+                            tabMgr->settingsNavigate(freshTab, slug);
+                            pumpMs(450);
+                            QImage const img = rootWindow->grabWindow();
+                            img.save(QDir(shotDir).filePath(QStringLiteral("settings-%1.png").arg(slug)));
+                        }
+                    }
+
+                    tabMgr->closeTab(freshTab);
+                    config->setDesktopOpenSuppressedForTesting(false);
+                    rootWindow->resize(step18OrigSize);
+                    pumpMs(60);
+                    reportStep(QStringLiteral("18.rav51-rail-history-links"), step18Fail.isEmpty(), step18Fail.join(QStringLiteral("; ")));
+                }
+
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (17/17 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (18/18 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

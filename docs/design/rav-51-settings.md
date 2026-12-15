@@ -1,7 +1,8 @@
 # RAV-51 design: Settings page redesign (grouped rail, search, inset cards)
 
 **NullBee:** RAV-51, under RAV-33 "Visual Settings Page (`ravel://settings`)".
-**Branch:** `rav-51-settings-design`. **Status:** design only; no product code changes.
+**Branch:** `rav-51-settings-design`. **Status:** approved by Erik (answers in §10, decided
+2026-12-15); built on `rav-51-settings-build`.
 **Layout reference:** Wren's new Settings window (MPL-2.0). We borrow the layout ideas only: grouped
 rail, search, icon tiles, back/forward next to the title, inset cards, and the About page. No code or
 assets are copied.
@@ -20,7 +21,7 @@ canvas, no window buttons):
 | 3 | [`rav-51/search.png`](rav-51/search.png) | Search for "close": live results, then the jump-to-setting highlight |
 | 4 | [`rav-51/about.png`](rav-51/about.png) | About page with the C5 Carbon icon |
 | 5 | [`rav-51/performance.png`](rav-51/performance.png) | RAV-48 Performance page in the new layout |
-| 6 | [`rav-51/icon-tiles.png`](rav-51/icon-tiles.png) | Icon tile option A (monochrome) and B (tint) side by side |
+| 6 | [`rav-51/icon-tiles.png`](rav-51/icon-tiles.png) | Icon tiles as decided by Erik (Q1): neutral tiles, selected glyph in its page colour |
 | 7 | [`rav-51/row-types.png`](rav-51/row-types.png) | Every card row type at default density |
 
 Each PNG has its `.html` source next to it.
@@ -234,7 +235,19 @@ varies.
 | Footer | Padding 8 12 12. Button 30 tall, radius 15, fill `ink α0.05`, 1 px inset `ink α0.08`, text **"Open config.toml"** 12/500 `textSecondary`, then a 12 px `arrow-up-right` in `textTertiary`, 5 px gap, centred. Hover fill `ink α0.08`. Click runs the existing `RavelConfig.openConfigFile()`. While a search has no results, the footer gets the accent look (`accent α0.12` fill, `accent α0.35` rim, `textPrimary`), because `config.toml` is where unlisted options live (Wren does the same with its "More Settings" button). |
 | Keyboard | Tab enters the rail at the selected item. ↑/↓ move **and select** (same as Wren and most native settings), Home/End, Enter is a no-op. `Ctrl+F` or `/` anywhere in the Settings tab focuses search. |
 
-### 2.1 Icon tiles: two options
+### 2.1 Icon tiles
+
+**Decision (Erik, Q1, 2026-12-15): his own mix of A and B.** Every unselected page uses the
+monochrome tile and glyph from option A. The **selected** page's **glyph only** takes that page's hue
+from option B's table ("the focused one gets a pop of colour"). The square tile itself stays the
+neutral monochrome tile: **no tinted fill and no tinted rim**, selected or not. The glyph colour
+cross-fades with the existing `Motion.quick` (140 ms, `emilEaseOut`); under reduced motion it changes
+instantly. In light mode the hue is darkened (`Qt.darker(hue, 1.45)`) so it keeps contrast on the
+light tile. Tokens: `settingsTileFill`/`settingsTileRim`/`settingsTileGlyph` (all pages),
+`settingsTileHues` + `settingsTileSelGlyph(slug)` (selected glyph). Mockup 6 shows the result on the
+right. The two original options are kept below for the record.
+
+#### Original options
 
 Both options use 22 px tiles (pick 20, 22, 24), radius 6, glyph 14 (pick 13, 14, 15), Lucide at
 stroke 2. Mockup 6 shows them side by side.
@@ -604,6 +617,14 @@ Top to bottom, in the 680 column, 18 px between blocks:
 No update checker, no telemetry, no account. "Check for updates" is deliberately absent: Ravel is
 updated by the package manager (Q6).
 
+**Update state (Q6 as changed by Bird, built in RAV-51):** between the hero and the build facts, one
+card row `settingsRow_about_update` driven by the same local signal as the sidebar's
+"Update ready — Restart Ravel" pill (`UpdateWatcher.updateAvailable`, which watches the installed
+binary; no network). When an update is installed it shows `UpdateWatcher.updateSummary` and the same
+**Restart Ravel** action (`UpdateWatcher.restartToUpdate()`); otherwise it reads **You're up to
+date** with "*Channel* channel · Updates come from your package manager." JetBrains Mono is not
+listed under licenses because Ravel does not ship it (it uses the system `monospace` font).
+
 ---
 
 ## 8. Widths: wide, medium, narrow (and Mini Ravel)
@@ -738,6 +759,19 @@ gets an independent review.
 ---
 
 ## 10. Open questions for Erik
+
+### Erik's answers (2026-12-15)
+
+| Q | Answer |
+|---|---|
+| Q1 | **Own variant:** monochrome tiles everywhere; only the selected page's glyph gets its option-B hue; tile fill and rim stay neutral; ~140 ms cross-fade (§2.1). |
+| Q2 | A: Mini Ravel and Command Palette move into General. |
+| Q3 | A: intro line only on Performance, Automation, Rules, Fallback. |
+| Q4 | A: search dims non-matching pages and shows counts; nothing moves. |
+| Q5 | A: Reader typography stays in the Reader Aa menu; search explains where. |
+| Q6 | **Changed (Bird):** no network update check. About reuses the local installed-update signal behind the sidebar's "Update ready — Restart Ravel" pill (`UpdateWatcher.updateAvailable`) and shows the same Restart action; otherwise "You're up to date" with the release channel. |
+| Q7 | A: group named "Advanced". |
+| Q8 | A: bare `ravel://settings` opens General. |
 
 **Q1. Icon tiles: monochrome or tinted?**
 A: Monochrome tiles; only the page you're on lights up in your accent colour. **(Recommended)**

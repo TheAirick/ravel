@@ -811,9 +811,12 @@ Item {
                             objectName: "settingsPage_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
                             tabManager: canvasFrame.tabManager
                             tabId: paneBody.tabSlot ? paneBody.tabSlot.tabId : -1
+                            // Route path plus the #setting anchor (RAV-51 deep links).
                             section: (canvasFrame.tabManager && paneBody.tabSlot)
-                                ? canvasFrame.tabManager.internalSectionForUrl(paneBody.tabSlot.url)
-                                : "appearance"
+                                ? (canvasFrame.tabManager.internalSectionForUrl(paneBody.tabSlot.url)
+                                    + (canvasFrame.tabManager.internalAnchorForUrl(paneBody.tabSlot.url).length > 0
+                                        ? "#" + canvasFrame.tabManager.internalAnchorForUrl(paneBody.tabSlot.url) : ""))
+                                : "general"
                             hostMode: "tab"
                             paneActive: paneBody.tabSlot ? paneBody.tabSlot.isActive : false
                             cornerRadius: canvasFrame.cornerRadius

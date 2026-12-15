@@ -7,6 +7,7 @@
 #include "config/OnboardingManager.h"
 #include "importer/BrowserImportService.h"
 #include "config/RavelConfig.h"
+#include "config/BuildInfo.h"
 #include "config/UpdateWatcher.h"
 #include "vim/VimHintController.h"
 #include "engine/BackingStoreRelease.h"
@@ -831,6 +832,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "HistoryStore", Ravel::HistoryStore::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ContextActionsManager", Ravel::ContextActionsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "UpdateWatcher", Ravel::UpdateWatcher::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BuildInfo", Ravel::BuildInfo::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "CredentialManager", Ravel::CredentialManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BoostsManager", Ravel::BoostsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "OnboardingManager", Ravel::OnboardingManager::instance());
@@ -927,19 +929,26 @@ void test_hover_overlay_and_qml_policy()
                  "ReaderOverlay",
                  "ReaderToolbar",
                  "SectionDivider",
+                 "SettingsAbout",
                  "SettingsAppearance",
                  "SettingsAutomation",
                  "SettingsBanner",
+                 "SettingsBoosts",
                  "SettingsCard",
                  "SettingsDomainChips",
                  "SettingsDropdown",
                  "SettingsFallback",
+                 "SettingsGeneral",
+                 "SettingsHeader",
                  "SettingsImport",
                  "SettingsKeyCaps",
+                 "SettingsLicenses",
                  "SettingsMedia",
                  "SettingsPage",
                  "SettingsPasswords",
+                 "SettingsPerformance",
                  "SettingsRail",
+                 "SettingsResetFooter",
                  "SettingsRow",
                  "SettingsSaveStatus",
                  "SettingsSegmented",
@@ -6690,7 +6699,7 @@ void test_hover_overlay_and_qml_policy()
                     "    SettingsPage {\n"
                     "        objectName: 'rav39SearchSettingsPage'\n"
                     "        anchors.fill: parent\n"
-                    "        section: 'tabs'\n"
+                    "        section: 'general'\n"
                     "        hostMode: 'tab'\n"
                     "    }\n"
                     "}\n",
@@ -6701,14 +6710,28 @@ void test_hover_overlay_and_qml_policy()
                 QQuickItem* searchDropdown = nullptr;
                 QQuickItem* customUrlRow = nullptr;
                 QQuickItem* customUrlInput = nullptr;
+                // RAV-51: pages live in Repeater-made Loaders, which QObject::findChild can't see; walk the item tree.
+                auto findVisualItem = [&](QString const& name) -> QQuickItem* {
+                    if (!searchSettingsWin)
+                        return nullptr;
+                    QVector<QQuickItem*> stack { searchSettingsWin->contentItem() };
+                    while (!stack.isEmpty()) {
+                        QQuickItem* cur = stack.takeLast();
+                        if (cur->objectName() == name)
+                            return cur;
+                        for (QQuickItem* ch : cur->childItems())
+                            stack.append(ch);
+                    }
+                    return nullptr;
+                };
                 check(searchSettingsWin != nullptr
                         && wait_until([&]() {
-                            searchDropdown = searchSettingsWin->findChild<QQuickItem*>(QStringLiteral("settingsControl_search_engine"));
-                            customUrlRow = searchSettingsWin->findChild<QQuickItem*>(QStringLiteral("settingsRow_search_custom_url"));
-                            customUrlInput = searchSettingsWin->findChild<QQuickItem*>(QStringLiteral("settingsControl_search_custom_url"));
+                            searchDropdown = findVisualItem(QStringLiteral("settingsControl_search_engine"));
+                            customUrlRow = findVisualItem(QStringLiteral("settingsRow_search_custom_url"));
+                            customUrlInput = findVisualItem(QStringLiteral("settingsControl_search_custom_url"));
                             return searchDropdown != nullptr && customUrlRow != nullptr && customUrlInput != nullptr;
                         }),
-                    "RAV-39: Settings Search card controls mount cleanly in SettingsPage #tabs");
+                    "RAV-39: Settings Search card controls mount cleanly in SettingsPage /general (moved from #tabs in RAV-51)");
 
                 if (searchDropdown && customUrlRow && customUrlInput) {
                     QMetaObject::invokeMethod(searchDropdown, "activate", Q_ARG(QVariant, QStringLiteral("kagi")));

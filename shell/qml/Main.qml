@@ -136,7 +136,7 @@ Window {
                 if (peekWindow.visible && peekWindow.internalPage === "settings" && sec.length === 0) {
                     peekWindow.dismissPeek()
                 } else {
-                    var targetUrl = sec.length > 0 ? ("ravel://settings#" + sec) : "ravel://settings"
+                    var targetUrl = tabManager.settingsUrlForRoute(sec)
                     root.openPeekWindow(targetUrl, false)
                 }
                 return
@@ -161,7 +161,7 @@ Window {
             root.exitHtmlFullscreenUi(true)
         }
         if (root.isZeroChrome && RavelConfig.peekEnabled) {
-            var targetUrl = sec.length > 0 ? ("ravel://settings#" + sec) : "ravel://settings"
+            var targetUrl = tabManager.settingsUrlForRoute(sec)
             root.openPeekWindow(targetUrl, false)
             return
         }
@@ -192,7 +192,7 @@ Window {
             sec = tabManager.internalSectionForUrl(tabUrl)
         }
         tabManager.closeTab(tabId)
-        var targetUrl = sec.length > 0 ? ("ravel://settings#" + sec) : "ravel://settings"
+        var targetUrl = tabManager.settingsUrlForRoute(sec)
         root.openPeekWindow(targetUrl, false)
     }
 

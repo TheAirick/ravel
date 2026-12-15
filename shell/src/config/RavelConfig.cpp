@@ -950,6 +950,13 @@ QString RavelConfig::configFileDisplayPath() const
     return m_configPath;
 }
 
+QString RavelConfig::configDirDisplayPath() const
+{
+    QString const file = configFileDisplayPath();
+    qsizetype const slash = file.lastIndexOf(QLatin1Char('/'));
+    return slash > 0 ? file.left(slash) : file;
+}
+
 QString RavelConfig::themeFilePath() const
 {
     return m_resolvedThemeFilePath;
@@ -1598,7 +1605,27 @@ bool RavelConfig::openConfigFile()
         m_appliedDigests[m_configPath] = sha256_bytes(headerBytes);
         updateFileWatchers();
     }
+    if (m_desktopOpenSuppressed) {
+        ++m_desktopOpenRequests;
+        m_lastDesktopOpenTarget = m_configPath;
+        return true;
+    }
     return QDesktopServices::openUrl(QUrl::fromLocalFile(m_configPath));
+}
+
+bool RavelConfig::openConfigFolder()
+{
+    if (m_configPath.isEmpty())
+        return false;
+    QString const dirPath = QFileInfo(m_configPath).absolutePath();
+    if (!QDir(dirPath).exists())
+        return false;
+    if (m_desktopOpenSuppressed) {
+        ++m_desktopOpenRequests;
+        m_lastDesktopOpenTarget = dirPath;
+        return true;
+    }
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(dirPath));
 }
 
 bool RavelConfig::openThemeFile()
@@ -3939,6 +3966,44 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("palette"), QStringLiteral("enabled") },
             { QStringLiteral("palette"), QStringLiteral("provider") },
             { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
+            { QStringLiteral("palette"), QStringLiteral("shortcut") },
+            { QStringLiteral("actions"), QStringLiteral("enabled") },
+            { QStringLiteral("actions"), QStringLiteral("disabled") },
+            { QStringLiteral("vim"), QStringLiteral("enabled") },
+            { QStringLiteral("vim"), QStringLiteral("hint_chars") },
+        };
+    } else if (category == QStringLiteral("page:general")) {
+        // RAV-51 General page: Search, Command Palette and Mini Ravel cards.
+        keys = {
+            { QStringLiteral("search"), QStringLiteral("engine") },
+            { QStringLiteral("search"), QStringLiteral("custom_url") },
+            { QStringLiteral("palette"), QStringLiteral("enabled") },
+            { QStringLiteral("palette"), QStringLiteral("provider") },
+            { QStringLiteral("palette"), QStringLiteral("disable_builtin_when_external") },
+            { QStringLiteral("peek"), QStringLiteral("enabled") },
+            { QStringLiteral("peek"), QStringLiteral("open_external_links_in_peek") },
+        };
+    } else if (category == QStringLiteral("page:tabs")) {
+        keys = {
+            { QStringLiteral("tabs"), QStringLiteral("essential_glow") },
+            { QStringLiteral("tabs"), QStringLiteral("close_button_behavior") },
+            { QStringLiteral("tabs"), QStringLiteral("show_close_on_active") },
+            { QStringLiteral("tabs"), QStringLiteral("link_open_position") },
+            { QStringLiteral("tabs"), QStringLiteral("inherit_folder") },
+            { QStringLiteral("tabs"), QStringLiteral("hover_cards") },
+            { QStringLiteral("sidebar"), QStringLiteral("new_tab_position") },
+            { QStringLiteral("tabs"), QStringLiteral("archive_after") },
+            { QStringLiteral("sidebar"), QStringLiteral("stack_popover_trigger") },
+            { QStringLiteral("tabs"), QStringLiteral("collapsed_group_shows") },
+        };
+    } else if (category == QStringLiteral("page:media")) {
+        keys = {
+            { QStringLiteral("media"), QStringLiteral("auto_pip") },
+            { QStringLiteral("media"), QStringLiteral("mini_player") },
+            { QStringLiteral("media"), QStringLiteral("mpris") },
+        };
+    } else if (category == QStringLiteral("page:shortcuts")) {
+        keys = {
             { QStringLiteral("palette"), QStringLiteral("shortcut") },
             { QStringLiteral("actions"), QStringLiteral("enabled") },
             { QStringLiteral("actions"), QStringLiteral("disabled") },

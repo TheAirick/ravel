@@ -185,6 +185,7 @@ void testOriginAndTransportBoundaries()
              QStringLiteral("about:blank"),
              QStringLiteral("ravel://settings"),
              QStringLiteral("ravel://settings#passwords"),
+             QStringLiteral("ravel://settings/passwords#credentials-provider"),
              QStringLiteral("ftp://example.com/"),
              QStringLiteral("https://evil.com@github.com/login"),
              QStringLiteral(""),

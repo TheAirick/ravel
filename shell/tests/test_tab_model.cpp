@@ -3825,6 +3825,54 @@ void test_rav33_internal_settings_tab_plumbing()
             && TabManager::internalPageForUrl(QStringLiteral("chrome://settings")) == QStringLiteral("settings"),
         "RAV-33: internalPageForUrl and internalSectionForUrl accept ravel://settings and aliases");
 
+    // RAV-51: /page[/sub]#setting routes, legacy #section rewrite, unsafe paths fall back to General.
+    check(TabManager::internalPageForUrl(QStringLiteral("ravel://settings/appearance#theme-mode")) == QStringLiteral("settings")
+            && TabManager::internalSectionForUrl(QStringLiteral("ravel://settings/appearance#theme-mode")) == QStringLiteral("appearance")
+            && TabManager::internalAnchorForUrl(QStringLiteral("ravel://settings/appearance#theme-mode")) == QStringLiteral("theme-mode")
+            && TabManager::internalSectionForUrl(QStringLiteral("ravel://settings#import")) == QStringLiteral("general/import")
+            && TabManager::normalizeInternalUrl(QStringLiteral("ravel://settings#search")) == QStringLiteral("ravel://settings/general#search-engine")
+            && TabManager::normalizeInternalUrl(QStringLiteral("ravel://settings")) == QStringLiteral("ravel://settings/general")
+            && TabManager::normalizeInternalUrl(QStringLiteral("ravel://settings/evil")) == QStringLiteral("ravel://settings/general")
+            && TabManager::normalizeInternalUrl(QStringLiteral("ravel://settings/../general")) == QStringLiteral("ravel://settings/general")
+            && TabManager::internalPageForUrl(QStringLiteral("ravel://settings@evil.com/general")).isEmpty()
+            && TabManager::settingsUrlForRoute(QStringLiteral("about/licenses")) == QStringLiteral("ravel://settings/about/licenses"),
+        "RAV-51: settings routes, legacy rewrite and unsafe-path fallback");
+
+    {
+        RavelConfig histCfg(false);
+        TabManager histTm;
+        histTm.setConfigForTesting(&histCfg);
+        int const hs = histTm.openSettings(QStringLiteral("general"));
+        int aboutToMove = 0;
+        QObject::connect(&histTm, &TabManager::settingsHistoryAboutToMove, [&](int id) {
+            if (id == hs)
+                ++aboutToMove;
+        });
+        bool const freshNoBack = !histTm.settingsCanGoBack(hs) && !histTm.activeCanGoBack();
+        histTm.settingsNavigate(hs, QStringLiteral("appearance"));
+        histTm.settingsSaveViewState(hs, 240.0, QString());
+        histTm.settingsNavigate(hs, QStringLiteral("tabs"));
+        bool const repick = !histTm.settingsNavigate(hs, QStringLiteral("tabs"));
+        bool const len3 = histTm.settingsHistoryLength(hs) == 3 && histTm.activeCanGoBack();
+        histTm.goBack();
+        bool const backToAppearance = histTm.activeUrl() == QStringLiteral("ravel://settings/appearance")
+            && histTm.settingsViewState(hs).value(QStringLiteral("scrollY")).toReal() == 240.0
+            && histTm.activeCanGoForward();
+        histTm.settingsBack(hs);
+        bool const atGeneral = histTm.activeUrl() == QStringLiteral("ravel://settings/general") && !histTm.settingsCanGoBack(hs);
+        bool const noUnderflow = !histTm.settingsBack(hs);
+        histTm.goForward();
+        bool const fwd = histTm.activeUrl() == QStringLiteral("ravel://settings/appearance");
+        histTm.openSettings(QStringLiteral("media"));
+        bool const dropped = !histTm.settingsCanGoForward(hs) && histTm.settingsHistoryLength(hs) == 3
+            && histTm.activeUrl() == QStringLiteral("ravel://settings/media");
+        for (int i = 0; i < 80; ++i)
+            histTm.settingsNavigate(hs, (i % 2) ? QStringLiteral("tabs") : QStringLiteral("about"));
+        bool const capped = histTm.settingsHistoryLength(hs) == 50;
+        check(freshNoBack && repick && len3 && backToAppearance && atGeneral && noUnderflow && fwd && dropped && capped && aboutToMove >= 6,
+            "RAV-51: per-tab Settings history (push, back with scroll, forward, drop forward, cap 50)");
+    }
+
     check(TabManager::internalPageForUrl(QStringLiteral("ravel://nope")).isEmpty()
             && TabManager::isInternalUrl(QStringLiteral("ravel://nope")),
         "RAV-33: unknown ravel://nope is recognized as internal but has empty page");
@@ -3848,7 +3896,7 @@ void test_rav33_internal_settings_tab_plumbing()
     int const s1 = tabMgr.openSettings(QStringLiteral("tabs"));
     check(s1 >= 0 && tabMgr.activeTabId() == s1
             && tabMgr.activeInternalPage() == QStringLiteral("settings")
-            && tabMgr.activeUrl() == QStringLiteral("ravel://settings#tabs")
+            && tabMgr.activeUrl() == QStringLiteral("ravel://settings/tabs")
             && tabMgr.tabById(s1)->title == QStringLiteral("Settings")
             && tabMgr.tabById(s1)->faviconSource == QStringLiteral("qrc:/qt/qml/Ravel/Shell/icons/settings-tab.svg")
             && tabMgr.tabById(s1)->isLoaded,
@@ -3856,7 +3904,7 @@ void test_rav33_internal_settings_tab_plumbing()
 
     // Calling openSettings again in the same Space reuses s1 and updates section
     int const s1Again = tabMgr.openSettings(QStringLiteral("media"));
-    check(s1Again == s1 && tabMgr.activeUrl() == QStringLiteral("ravel://settings#media"),
+    check(s1Again == s1 && tabMgr.activeUrl() == QStringLiteral("ravel://settings/media"),
         "RAV-33: openSettings reuses existing Settings tab in same Space");
 
     // toggleSettings returns to MRU tab (web2), keeping Settings tab open
@@ -3877,7 +3925,7 @@ void test_rav33_internal_settings_tab_plumbing()
     QString const ws3 = tabMgr.createWorkspace(QStringLiteral("Personal"));
     tabMgr.switchWorkspace(ws3);
     int const s3 = tabMgr.openSettings(QStringLiteral("fallback"));
-    check(s3 == s1 && tabMgr.activeUrl() == QStringLiteral("ravel://settings#fallback"),
+    check(s3 == s1 && tabMgr.activeUrl() == QStringLiteral("ravel://settings/fallback"),
         "RAV-33: openSettings reuses an Essential Settings tab globally");
 
     // 4. navigateActive behaviors
@@ -3887,7 +3935,7 @@ void test_rav33_internal_settings_tab_plumbing()
     navTm.navigateActive(QStringLiteral("ravel://settings#appearance"));
     check(navTm.rowCount() == 1 && navTm.activeTabId() == emptyTab
             && navTm.activeInternalPage() == QStringLiteral("settings")
-            && navTm.activeUrl() == QStringLiteral("ravel://settings#appearance"),
+            && navTm.activeUrl() == QStringLiteral("ravel://settings/appearance"),
         "RAV-33: navigateActive('ravel://settings') converts empty New Tab in place");
 
     // Navigate away from Settings to a web URL -> clears internalPage, sets initialUrl
@@ -3938,7 +3986,7 @@ void test_rav33_internal_settings_tab_plumbing()
     TabEntry const* restoredSettings = restored.tabById(settingsId);
     check(restoredSettings != nullptr
             && restoredSettings->internalPage == QStringLiteral("settings")
-            && restoredSettings->url == QStringLiteral("ravel://settings#tabs")
+            && restoredSettings->url == QStringLiteral("ravel://settings/tabs")
             && restoredSettings->title == QStringLiteral("Settings")
             && restoredSettings->isLoaded,
         "RAV-33: session round-trip preserves ravel://settings#tabs, title, and isLoaded even under deferAllTabs");
@@ -3962,23 +4010,23 @@ void test_rav33_internal_settings_tab_plumbing()
     //    - ensureAutomationSpace sets empty icon ("") and configures RavelConfig defaults BEFORE workspacesChanged().
     //    - restoreSessionFromJson auto-heals legacy automation workspace icon "sparkle" back to "".
     check(TabManager::internalSectionForUrl(QStringLiteral("ravel://settings#automation")) == QStringLiteral("automation")
-            && TabManager::normalizeInternalUrl(QStringLiteral("ravel://settings#automation")) == QStringLiteral("ravel://settings#automation"),
+            && TabManager::normalizeInternalUrl(QStringLiteral("ravel://settings#automation")) == QStringLiteral("ravel://settings/automation"),
         "RAV-37: ravel://settings#automation round-trips cleanly");
 
     RavelConfig autoCfg(false);
     TabManager autoTm;
     autoTm.setConfigForTesting(&autoCfg);
     int const autoSettingsId = autoTm.openSettings(QStringLiteral("appearance"));
-    check(autoTm.activeUrl() == QStringLiteral("ravel://settings#appearance"),
+    check(autoTm.activeUrl() == QStringLiteral("ravel://settings/appearance"),
         "RAV-37: openSettings('appearance') starts at #appearance");
     autoTm.setInternalPageSection(autoSettingsId, QStringLiteral("automation"));
-    check(autoTm.activeUrl() == QStringLiteral("ravel://settings#automation"),
+    check(autoTm.activeUrl() == QStringLiteral("ravel://settings/automation"),
         "RAV-37: setInternalPageSection('automation') keeps #automation fragment");
     autoTm.setInternalPageSection(autoSettingsId, QStringLiteral("tabs"));
-    check(autoTm.activeUrl() == QStringLiteral("ravel://settings#tabs"),
+    check(autoTm.activeUrl() == QStringLiteral("ravel://settings/tabs"),
         "RAV-37: navigating appearance -> automation -> tabs stays on #tabs without snapping back");
     int const openAutoReused = autoTm.openSettings(QStringLiteral("automation"));
-    check(openAutoReused == autoSettingsId && autoTm.activeUrl() == QStringLiteral("ravel://settings#automation"),
+    check(openAutoReused == autoSettingsId && autoTm.activeUrl() == QStringLiteral("ravel://settings/automation"),
         "RAV-37: openSettings('automation') navigates to #automation cleanly");
 
     bool defaultsReadyOnSignal = false;

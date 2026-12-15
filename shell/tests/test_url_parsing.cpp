@@ -89,7 +89,11 @@ int main()
     expect_parts(QStringLiteral("https://[::1]:8080/x"),
         QStringLiteral("::1"), QStringLiteral("/x"), QStringLiteral("web"), true, true);
     expect_parts(QStringLiteral("ravel://settings#tabs"),
-        QStringLiteral("Settings"), QString(), QStringLiteral("internal"), true, true);
+        QStringLiteral("Settings"), QStringLiteral(" / Tabs"), QStringLiteral("internal"), true, true);
+    expect_parts(QStringLiteral("ravel://settings/appearance#theme-glass-opacity"),
+        QStringLiteral("Settings"), QStringLiteral(" / Appearance"), QStringLiteral("internal"), true, true);
+    expect_parts(QStringLiteral("ravel://settings"),
+        QStringLiteral("Settings"), QStringLiteral(" / General"), QStringLiteral("internal"), true, true);
     expect_parts(QStringLiteral("about:blank"),
         QString(), QString(), QStringLiteral("blank"), true, false);
     expect_parts(QString(),
@@ -116,14 +120,67 @@ int main()
         QStringLiteral("evil.com"), QStringLiteral("/@bank.com/login"), QStringLiteral("insecure"), false, true);
 
     // Security Should-Fix (b): ravel:// allow-list & userinfo spoofing rejection
-    expect_parts(QStringLiteral("ravel://settings"),
-        QStringLiteral("Settings"), QString(), QStringLiteral("internal"), true, true);
+    expect_parts(QStringLiteral("ravel://settings/../general"),
+        QStringLiteral("Settings"), QStringLiteral(" / General"), QStringLiteral("internal"), true, true);
     expect_parts(QStringLiteral("ravel://bank.com"),
         QStringLiteral("ravel://"), QString(), QStringLiteral("unknown"), false, false);
     expect_parts(QStringLiteral("ravel://settings@evil.com"),
         QStringLiteral("ravel://"), QString(), QStringLiteral("unknown"), false, false);
     expect_parts(QStringLiteral("ravel://settings@evil.com#tabs"),
         QStringLiteral("ravel://"), QString(), QStringLiteral("unknown"), false, false);
+    expect_parts(QStringLiteral("ravel://settings@evil.com/general"),
+        QStringLiteral("ravel://"), QString(), QStringLiteral("unknown"), false, false);
+    expect_parts(QStringLiteral("ravel://settings/general@evil.com"),
+        QStringLiteral("ravel://"), QString(), QStringLiteral("unknown"), false, false);
+    expect_parts(QStringLiteral("ravel://settingsx/general"),
+        QStringLiteral("ravel://"), QString(), QStringLiteral("unknown"), false, false);
+
+    // RAV-51 §3.3: settings routes, legacy #section rewrite and safety.
+    auto expect_route = [](QString const& input, QString const& expectedUrl) {
+        QString const actual = Ravel::settings_url_for_route(Ravel::parse_settings_route(input));
+        if (actual != expectedUrl) {
+            std::cerr << "FAIL: settings route(\"" << input.toStdString() << "\") == \"" << actual.toStdString()
+                      << "\", expected \"" << expectedUrl.toStdString() << "\"\n";
+            ++failures;
+            return;
+        }
+        std::cout << "PASS: settings route(\"" << input.toStdString() << "\") -> \"" << actual.toStdString() << "\"\n";
+    };
+    expect_route(QStringLiteral("ravel://settings"), QStringLiteral("ravel://settings/general"));
+    expect_route(QStringLiteral("ravel://settings/"), QStringLiteral("ravel://settings/general"));
+    expect_route(QStringLiteral("ravel://settings#appearance"), QStringLiteral("ravel://settings/appearance"));
+    expect_route(QStringLiteral("ravel://settings#tabs"), QStringLiteral("ravel://settings/tabs"));
+    expect_route(QStringLiteral("ravel://settings#import"), QStringLiteral("ravel://settings/general/import"));
+    expect_route(QStringLiteral("ravel://settings#media"), QStringLiteral("ravel://settings/media"));
+    expect_route(QStringLiteral("ravel://settings#passwords"), QStringLiteral("ravel://settings/passwords"));
+    expect_route(QStringLiteral("ravel://settings#fallback"), QStringLiteral("ravel://settings/fallback"));
+    expect_route(QStringLiteral("ravel://settings#automation"), QStringLiteral("ravel://settings/automation"));
+    expect_route(QStringLiteral("ravel://settings#shortcuts"), QStringLiteral("ravel://settings/shortcuts"));
+    expect_route(QStringLiteral("ravel://settings#search"), QStringLiteral("ravel://settings/general#search-engine"));
+    expect_route(QStringLiteral("ravel://settings/appearance#theme-glass-opacity"),
+        QStringLiteral("ravel://settings/appearance#theme-glass-opacity"));
+    expect_route(QStringLiteral("RAVEL://Settings/About/Licenses"), QStringLiteral("ravel://settings/about/licenses"));
+    expect_route(QStringLiteral("ravel://settings/general/import"), QStringLiteral("ravel://settings/general/import"));
+    expect_route(QStringLiteral("ravel://settings/tabs/import"), QStringLiteral("ravel://settings/tabs"));
+    expect_route(QStringLiteral("ravel://settings/evil"), QStringLiteral("ravel://settings/general"));
+    expect_route(QStringLiteral("ravel://settings/../general"), QStringLiteral("ravel://settings/general"));
+    expect_route(QStringLiteral("ravel://settings/appearance#Bad_Anchor!"), QStringLiteral("ravel://settings/appearance"));
+    expect_route(QStringLiteral("about:preferences/tabs"), QStringLiteral("ravel://settings/tabs"));
+    expect_route(QStringLiteral("chrome://settings/automation#automation-enabled"),
+        QStringLiteral("ravel://settings/automation#automation-enabled"));
+    expect_route(QStringLiteral("import"), QStringLiteral("ravel://settings/general/import"));
+    expect_route(QStringLiteral("search"), QStringLiteral("ravel://settings/general#search-engine"));
+    expect_route(QStringLiteral("appearance#theme-mode"), QStringLiteral("ravel://settings/appearance#theme-mode"));
+    expect_route(QString(), QStringLiteral("ravel://settings/general"));
+    if (Ravel::internal_page_for_url(QStringLiteral("ravel://settings/appearance")) != QStringLiteral("settings")
+        || Ravel::internal_page_for_url(QStringLiteral("about:settings/tabs")) != QStringLiteral("settings")
+        || !Ravel::internal_page_for_url(QStringLiteral("ravel://settings/x?y")).isEmpty()
+        || !Ravel::internal_page_for_url(QStringLiteral("ravel://settings@evil.com/general")).isEmpty()) {
+        std::cerr << "FAIL: internal_page_for_url settings path allow-list\n";
+        ++failures;
+    } else {
+        std::cout << "PASS: internal_page_for_url settings path allow-list\n";
+    }
 
     if (Ravel::display_host_for_url(QStringLiteral("https://xn--80ak6aa92e.com/")) != QStringLiteral("xn--80ak6aa92e.com")
         || Ravel::display_host_for_url(QStringLiteral("https://evil.com\\@bank.com/")) != QStringLiteral("evil.com")

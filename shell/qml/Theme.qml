@@ -89,8 +89,8 @@ QtObject {
     readonly property color settingsCardStroke: canvasRim
     readonly property color settingsRowDivider: inkA(0.06)
     readonly property color settingsRowHover: dark ? Qt.rgba(1, 1, 1, 0.025) : Qt.rgba(0, 0, 0, 0.02)
-    readonly property color settingsRailSelFill: dark ? withA(workspaceAccent, 0.16) : withA(workspaceAccent, 0.12)
-    readonly property color settingsRailHover: fillRowHover
+    readonly property color settingsRailSelFill: inkA(0.10)            // RAV-51: neutral pill (was accent α0.16/0.12)
+    readonly property color settingsRailHover: inkA(0.06)
     readonly property color settingsInfoFill: withA(workspaceAccent, 0.08)
     readonly property color settingsInfoStroke: withA(workspaceAccent, 0.25)
     readonly property color settingsWarningTone: "#E0AF68"
@@ -115,6 +115,41 @@ QtObject {
     readonly property int settingsToggleH: pick(20, 20, 22)
     readonly property int settingsSwatchSize: pick(20, 22, 24)
     readonly property int settingsDropdownH: pick(28, 30, 32)
+
+    // ---- RAV-51 Settings rail, header and search ----
+    readonly property int settingsRailW: pick(200, 216, 232)
+    readonly property int settingsRailIconW: 52
+    readonly property int settingsRailPad: 12
+    readonly property int settingsRailItemGap: 2
+    readonly property int settingsRailGroupGap: 14
+    readonly property int settingsRailHeadH: 22
+    readonly property int settingsTile: pick(20, 22, 24)
+    readonly property int settingsTileRadius: 6
+    readonly property int settingsTileGlyphSize: pick(13, 14, 15)
+    readonly property int settingsSearchH: 30
+    readonly property int settingsHeaderH: 52
+    readonly property int settingsTitleSize: pick(14, 15, 16)
+    readonly property int settingsContentMaxW: 680
+    readonly property color settingsTileFill: inkA(0.08)
+    readonly property color settingsTileRim: inkA(0.07)
+    readonly property color settingsTileGlyph: inkA(0.74)
+    readonly property color settingsSearchFill: inkA(0.07)
+    readonly property color settingsEdge: inkA(0.08)
+    readonly property color settingsHitFill: withA(workspaceAccent, 0.16)
+    readonly property color settingsHitRim: withA(workspaceAccent, 0.50)
+    readonly property color settingsMatchFill: withA(workspaceAccent, 0.26)
+    // Erik's Q1 answer: every tile stays the neutral monochrome tile (option A); only the
+    // selected page's glyph takes its category hue from option B. Light mode darkens the
+    // hue so the glyph keeps contrast on the light tile.
+    readonly property var settingsTileHues: ({
+        "general": "#A0A8B8", "appearance": "#BB9AF7", "tabs": "#7AA2F7", "performance": "#9ECE6A",
+        "passwords": "#E0AF68", "boosts": "#F7768E", "media": "#FF9E64", "fallback": "#7DCFFF",
+        "shortcuts": "#A0A8B8", "automation": "#73DACA", "rules": "#E0AF68", "about": "#A0A8B8"
+    })
+    function settingsTileSelGlyph(slug) {
+        var hue = settingsTileHues[slug] || "#A0A8B8"
+        return dark ? Qt.color(hue) : Qt.darker(hue, 1.45)
+    }
 
     // ---- typography (§0.2 & §2.12) ----
     readonly property string fontFamily: RavelConfig.fontFamily

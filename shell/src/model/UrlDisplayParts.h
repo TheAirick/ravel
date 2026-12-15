@@ -4,6 +4,8 @@
 #include <QUrl>
 #include <QVariantMap>
 
+#include "SettingsRoutes.h"
+
 namespace Ravel {
 
 inline QString internal_page_for_url(QString const& url)
@@ -21,12 +23,19 @@ inline QString internal_page_for_url(QString const& url)
     if (base.contains(QLatin1Char('@')))
         return {};
 
-    // Explicit allow-list of built-in internal Ravel pages.
-    if (base == QStringLiteral("ravel://settings")
-        || base == QStringLiteral("about:settings")
-        || base == QStringLiteral("about:preferences")
-        || base == QStringLiteral("chrome://settings")) {
-        return QStringLiteral("settings");
+    // Explicit allow-list of built-in internal Ravel pages. RAV-51: Settings also takes a
+    // `/<page>[/<sub-page>]` path; unknown paths are normalized to General by SettingsRoutes.h.
+    for (QLatin1StringView const prefix : {
+             QLatin1StringView("ravel://settings"),
+             QLatin1StringView("about:settings"),
+             QLatin1StringView("about:preferences"),
+             QLatin1StringView("chrome://settings") }) {
+        if (base == prefix)
+            return QStringLiteral("settings");
+        if (base.startsWith(prefix) && base.size() > prefix.size() && base.at(prefix.size()) == QLatin1Char('/')
+            && !base.contains(QLatin1Char('?')) && !base.contains(QLatin1Char('\\'))) {
+            return QStringLiteral("settings");
+        }
     }
     return {};
 }
@@ -131,7 +140,10 @@ inline QVariantMap url_display_parts(QString const& rawUrl)
     if (!internal_page_for_url(trimmed).isEmpty()) {
         QString const host = display_host_for_url(trimmed);
         out.insert(QStringLiteral("host"), host);
-        out.insert(QStringLiteral("path"), QString());
+        // RAV-51: the pill reads "Settings / Appearance", never the raw URL.
+        SettingsRoute const route = parse_settings_route(trimmed);
+        QString const pageTitle = settings_page_title(route.page);
+        out.insert(QStringLiteral("path"), pageTitle.isEmpty() ? QString() : (QStringLiteral(" / ") + pageTitle));
         out.insert(QStringLiteral("kind"), QStringLiteral("internal"));
         out.insert(QStringLiteral("secure"), true);
         out.insert(QStringLiteral("showMore"), !host.isEmpty());
