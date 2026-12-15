@@ -1,0 +1,974 @@
+#include "lifecycle/SmartResumeVerify.h"
+
+#include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
+#include "lifecycle/DiscardBlockers.h"
+#include "lifecycle/DiscardBridge.h"
+#include "lifecycle/DiscardSnapshot.h"
+#include "lifecycle/TabLifecycleManager.h"
+#include "model/TabManager.h"
+
+#include <QCoreApplication>
+#include <QDateTime>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+#include <QProcess>
+#include <QQmlApplicationEngine>
+#include <QQuickWindow>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
+#include <QUrl>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <cmath>
+#include <functional>
+#include <iostream>
+
+namespace Ravel {
+
+namespace {
+
+// ---------------------------------------------------------------------------------------------
+// Fixture pages
+// ---------------------------------------------------------------------------------------------
+
+constexpr char kResumeStartPage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Smart Resume Start</title></head>"
+    "<body><h1>Start</h1><p>The page before the fixture, for the back list.</p></body></html>";
+
+// The Step 3 fixture: a 100 s video, a textarea, a select, a password field, 6000 px tall.
+constexpr char kResumePage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Smart Resume Fixture</title>"
+    "<style>html,body{margin:0;padding:0;background:#111318;color:#e5e7eb;font:500 16px sans-serif}"
+    "main{padding:16px}textarea,select,input{display:block;margin:8px 0}.tall{height:6000px}</style></head>"
+    "<body><main><h1>Smart Resume</h1>"
+    "<video id=\"v\" src=\"/resume-video.webm\" preload=\"auto\" muted playsinline width=\"320\" height=\"180\"></video>"
+    "<form id=\"f\" onsubmit=\"return false\">"
+    "<textarea id=\"note\" name=\"note\" rows=\"3\" cols=\"40\"></textarea>"
+    "<select id=\"pick\" name=\"pick\"><option value=\"a\">A</option><option value=\"b\">B</option><option value=\"c\">C</option></select>"
+    "<input id=\"pw\" name=\"password\" type=\"password\" autocomplete=\"current-password\">"
+    "</form><div class=\"tall\"></div></main></body></html>";
+
+constexpr char kResumePlainPage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Smart Resume Plain</title></head>"
+    "<body style=\"background:#0f172a;color:#e2e8f0\"><h1>Plain</h1></body></html>";
+
+constexpr char kResumePostFormPage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Smart Resume Order</title></head>"
+    "<body><form id=\"f\" method=\"post\" action=\"/resume-post-result\">"
+    "<input name=\"order\" value=\"42\"><button>Order</button></form></body></html>";
+
+constexpr char kResumePostResultPage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Order Received</title></head>"
+    "<body><h1>Order 42 received</h1></body></html>";
+
+// A drop zone that puts what the user drops into a file input (the common pattern).
+constexpr char kResumeDropPage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Smart Resume Upload</title></head>"
+    "<body><div id=\"zone\" style=\"width:320px;height:120px;border:2px dashed #888\">Drop files here</div>"
+    "<form><input id=\"drop\" name=\"drop\" type=\"file\" multiple></form>"
+    "<script>"
+    "const zone = document.getElementById('zone');"
+    "zone.addEventListener('dragover', (e) => e.preventDefault());"
+    "zone.addEventListener('drop', (e) => { e.preventDefault(); document.getElementById('drop').files = e.dataTransfer.files; });"
+    "</script></body></html>";
+
+QByteArray httpResponse(QByteArray const& status, QByteArray const& contentType, QByteArray const& body, QByteArray const& extraHeaders = {})
+{
+    return QByteArrayLiteral("HTTP/1.1 ") + status + QByteArrayLiteral("\r\nContent-Type: ") + contentType
+        + QByteArrayLiteral("\r\nCache-Control: no-store\r\nConnection: close\r\n") + extraHeaders
+        + QByteArrayLiteral("Content-Length: ") + QByteArray::number(static_cast<qulonglong>(body.size()))
+        + QByteArrayLiteral("\r\n\r\n") + body;
+}
+
+void sendAll(int fd, QByteArray const& data)
+{
+    qsizetype off = 0;
+    while (off < data.size()) {
+        ssize_t const n = ::send(fd, data.constData() + off, static_cast<size_t>(data.size() - off), MSG_NOSIGNAL);
+        if (n <= 0)
+            return;
+        off += n;
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Harness
+// ---------------------------------------------------------------------------------------------
+
+struct Harness {
+    int failures { 0 };
+    QString prefix;
+
+    void step(QString const& name, bool ok, QString const& detail = QString())
+    {
+        QString const line = QStringLiteral("%1%2 %3%4")
+                                 .arg(prefix, ok ? QStringLiteral("PASS") : QStringLiteral("FAIL"), name,
+                                     detail.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(detail));
+        if (ok) {
+            std::cout << line.toStdString() << "\n" << std::flush;
+        } else {
+            ++failures;
+            std::cerr << line.toStdString() << "\n" << std::flush;
+        }
+    }
+
+    static bool pumpUntil(std::function<bool()> const& pred, int timeoutMs)
+    {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < timeoutMs) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+            if (pred())
+                return true;
+            QThread::msleep(5);
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+        return pred();
+    }
+
+    static void pumpMs(int ms)
+    {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < ms) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+            QThread::msleep(5);
+        }
+    }
+
+    static QString evalJs(RavelWebViewItem* view, QString const& script, int timeoutMs = 3000)
+    {
+        if (!view)
+            return {};
+        auto done = std::make_shared<bool>(false);
+        auto out = std::make_shared<QString>();
+        view->evaluateJavaScript(script, [done, out](QString const& res) {
+            *out = res;
+            *done = true;
+        });
+        pumpUntil([&]() { return *done; }, timeoutMs);
+        return *out;
+    }
+
+    static QJsonObject evalJson(RavelWebViewItem* view, QString const& script, int timeoutMs = 3000)
+    {
+        return QJsonDocument::fromJson(evalJs(view, script, timeoutMs).toUtf8()).object();
+    }
+};
+
+struct Env {
+    QObject* root { nullptr };
+    TabManager* tabs { nullptr };
+    TabLifecycleManager* lifecycle { nullptr };
+};
+
+Env findEnv(QQmlApplicationEngine& engine)
+{
+    Env env;
+    if (engine.rootObjects().isEmpty())
+        return env;
+    env.root = engine.rootObjects().first();
+    env.tabs = env.root->findChild<TabManager*>(QStringLiteral("tabManager"));
+    env.lifecycle = TabLifecycleManager::instance();
+    return env;
+}
+
+RavelWebViewItem* waitForPage(TabManager* tabs, int tabId, QString const& urlPart, int timeoutMs)
+{
+    RavelWebViewItem* view = nullptr;
+    Harness::pumpUntil([&]() {
+        view = tabs->webViewForTab(tabId);
+        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(urlPart);
+    }, timeoutMs);
+    return (view && view->webContentPid() > 1 && view->url().contains(urlPart)) ? view : nullptr;
+}
+
+// The state the fixture checks read back (and that the restore must bring back).
+QString const kReadStateJs = QStringLiteral(
+    "(() => { const v = document.getElementById('v');"
+    " return JSON.stringify({"
+    "  t: v ? v.currentTime : -1, paused: v ? v.paused : null, rs: v ? v.readyState : -1, dur: v ? v.duration : -1,"
+    "  y: Math.round(window.scrollY || 0),"
+    "  note: (document.getElementById('note') || {}).value || '',"
+    "  pick: (document.getElementById('pick') || {}).value || '',"
+    "  pw: (document.getElementById('pw') || {}).value || '',"
+    "  ss: sessionStorage.getItem('ravel-resume'),"
+    "  hs: history.state && history.state.ravel ? history.state.ravel : null,"
+    "  hl: history.length }); })()");
+
+QString describe(QJsonObject const& o)
+{
+    return QString::fromUtf8(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
+bool fixtureVideoReady(RavelWebViewItem* view, int timeoutMs)
+{
+    return Harness::pumpUntil([&]() {
+        QJsonObject const s = Harness::evalJson(view, kReadStateJs, 1000);
+        return s.value(QStringLiteral("rs")).toInt(-1) >= 1 && s.value(QStringLiteral("dur")).toDouble(0) > 90.0;
+    }, timeoutMs);
+}
+
+// Puts the fixture where the checks expect it: video at 83 s, scrolled 2400 px, text and choice.
+bool setFixtureState(RavelWebViewItem* view, QString const& note, QString const& pick, bool withSecrets)
+{
+    view->runJavaScript(QStringLiteral(
+        "(() => { const v = document.getElementById('v'); v.pause(); v.currentTime = 83;"
+        " window.scrollTo(0, 2400);"
+        " document.getElementById('note').value = %1;"
+        " document.getElementById('pick').value = %2;"
+        " %3 })()")
+            .arg(QString::fromUtf8(QJsonDocument(QJsonArray { note }).toJson(QJsonDocument::Compact)).mid(1).chopped(1),
+                QString::fromUtf8(QJsonDocument(QJsonArray { pick }).toJson(QJsonDocument::Compact)).mid(1).chopped(1),
+                withSecrets
+                    ? QStringLiteral("document.getElementById('pw').value = 'hunter2-secret';"
+                                     " sessionStorage.setItem('ravel-resume', 'kept-42');"
+                                     " history.replaceState({ ravel: 'state-7' }, '');")
+                    : QString()));
+    return Harness::pumpUntil([&]() {
+        QJsonObject const s = Harness::evalJson(view, kReadStateJs, 1000);
+        return std::abs(s.value(QStringLiteral("t")).toDouble(-1) - 83.0) < 0.3
+            && std::abs(s.value(QStringLiteral("y")).toInt(-1) - 2400) <= 2;
+    }, 6000);
+}
+
+bool restoredLike(QJsonObject const& s, QString const& note, QString const& pick)
+{
+    return std::abs(s.value(QStringLiteral("t")).toDouble(-1) - 83.0) < 0.6
+        && std::abs(s.value(QStringLiteral("y")).toInt(-1) - 2400) <= 3
+        && s.value(QStringLiteral("note")).toString() == note
+        && s.value(QStringLiteral("pick")).toString() == pick;
+}
+
+// After `view` emits loadFinished, polls the page until `done` holds; returns ms after the load
+// finished (-1 on timeout) and the last state read.
+qint64 msUntilRestored(RavelWebViewItem* view, std::function<void()> const& wake, std::function<bool(QJsonObject const&)> const& done,
+    QJsonObject& last, int loadTimeoutMs = 15000, int restoreTimeoutMs = 3000)
+{
+    QElapsedTimer sinceLoad;
+    bool loaded = false;
+    auto conn = QObject::connect(view, &RavelWebViewItem::loadFinished, view, [&](QString const&) {
+        if (!loaded) {
+            loaded = true;
+            sinceLoad.start();
+        }
+    });
+    wake();
+    Harness::pumpUntil([&]() { return loaded; }, loadTimeoutMs);
+    QObject::disconnect(conn);
+    if (!loaded)
+        return -1;
+    while (sinceLoad.elapsed() < restoreTimeoutMs) {
+        last = Harness::evalJson(view, kReadStateJs, 1000);
+        if (done(last))
+            return sinceLoad.elapsed();
+        Harness::pumpMs(20);
+    }
+    return -1;
+}
+
+void hideAndAgeTab(TabManager* tabs, int tabId, QString const& unloadAfter)
+{
+    tabs->setTabSleepLevel(tabId, QStringLiteral("unload"), unloadAfter);
+    tabs->setTabLastActivatedMsForTesting(tabId, QDateTime::currentMSecsSinceEpoch() - 3LL * 60LL * 1000LL);
+}
+
+bool waitDiscardSettled(TabLifecycleManager* lifecycle, TabManager* tabs, int tabId, int timeoutMs)
+{
+    // The request starts at once; give it the time upstream allows pages to save (1 s) plus capture.
+    Harness::pumpMs(100);
+    return Harness::pumpUntil([&]() {
+        return !lifecycle->isDiscardInFlight(tabId) || tabs->isTabUnloaded(tabId);
+    }, timeoutMs);
+}
+
+QString yesNo(bool b)
+{
+    return b ? QStringLiteral("yes") : QStringLiteral("no");
+}
+
+QString blockerNames(quint32 b)
+{
+    return DiscardBlocker::names(b).join(QLatin1Char(','));
+}
+
+}
+
+// ---------------------------------------------------------------------------------------------
+// ResumeFixtureServer
+// ---------------------------------------------------------------------------------------------
+
+ResumeFixtureServer::ResumeFixtureServer()
+{
+    QFile video(QStringLiteral(":/ravel/verify/resume-fixture.webm"));
+    if (video.open(QIODevice::ReadOnly))
+        m_video = video.readAll();
+}
+
+ResumeFixtureServer::~ResumeFixtureServer()
+{
+    stop();
+}
+
+bool ResumeFixtureServer::start(uint32_t bindHostOrder)
+{
+    stop();
+    if (m_video.isEmpty())
+        return false;
+    int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return false;
+    int opt = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    sockaddr_in addr {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(bindHostOrder);
+    addr.sin_port = 0;
+    socklen_t len = sizeof(addr);
+    if (::bind(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) != 0
+        || ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0
+        || ::listen(fd, 16) != 0) {
+        ::close(fd);
+        return false;
+    }
+    m_host = bindHostOrder;
+    m_listenFd = fd;
+    m_port = ntohs(addr.sin_port);
+    m_stop.store(false);
+    m_thread = std::thread([this]() { runLoop(); });
+    return true;
+}
+
+void ResumeFixtureServer::stop()
+{
+    m_stop.store(true);
+    if (m_thread.joinable())
+        m_thread.join();
+    if (m_listenFd >= 0) {
+        ::close(m_listenFd);
+        m_listenFd = -1;
+    }
+    m_port = 0;
+}
+
+QString ResumeFixtureServer::baseUrl() const
+{
+    in_addr a {};
+    a.s_addr = htonl(m_host);
+    char buf[INET_ADDRSTRLEN] = {};
+    ::inet_ntop(AF_INET, &a, buf, sizeof(buf));
+    return QStringLiteral("http://%1:%2").arg(QString::fromLatin1(buf)).arg(m_port);
+}
+
+void ResumeFixtureServer::runLoop()
+{
+    while (!m_stop.load()) {
+        pollfd pfd {};
+        pfd.fd = m_listenFd;
+        pfd.events = POLLIN;
+        if (::poll(&pfd, 1, 50) <= 0)
+            continue;
+        int const client = ::accept(m_listenFd, nullptr, nullptr);
+        if (client < 0)
+            continue;
+        handleClient(client);
+        ::close(client);
+    }
+}
+
+void ResumeFixtureServer::handleClient(int fd)
+{
+    // Read the head, then a body of Content-Length bytes (POST).
+    QByteArray req;
+    QElapsedTimer t;
+    t.start();
+    qsizetype headEnd = -1;
+    qsizetype contentLength = 0;
+    while (t.elapsed() < 3000) {
+        pollfd pfd {};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        if (::poll(&pfd, 1, 100) <= 0) {
+            if (headEnd >= 0)
+                break;
+            continue;
+        }
+        char buf[8192];
+        ssize_t const n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0)
+            break;
+        req.append(buf, n);
+        if (headEnd < 0 && (headEnd = req.indexOf("\r\n\r\n")) >= 0) {
+            for (QByteArray const& line : req.left(headEnd).split('\n')) {
+                if (line.toLower().startsWith("content-length:"))
+                    contentLength = line.mid(15).trimmed().toLongLong();
+            }
+        }
+        if (headEnd >= 0 && req.size() >= headEnd + 4 + contentLength)
+            break;
+    }
+    if (headEnd < 0)
+        return;
+
+    QList<QByteArray> const lines = req.left(headEnd).split('\n');
+    QList<QByteArray> const requestLine = lines.value(0).trimmed().split(' ');
+    QByteArray const method = requestLine.value(0);
+    QByteArray path = requestLine.value(1);
+    if (qsizetype const q = path.indexOf('?'); q >= 0)
+        path = path.left(q);
+    QByteArray range;
+    for (QByteArray const& line : lines) {
+        if (line.toLower().startsWith("range:"))
+            range = line.mid(6).trimmed();
+    }
+
+    QByteArray const html = QByteArrayLiteral("text/html; charset=utf-8");
+    QByteArray resp;
+    if (method == "POST" && path == "/resume-post-result") {
+        m_posts.fetch_add(1);
+        resp = httpResponse("200 OK", html, kResumePostResultPage);
+    } else if (path == "/resume-start") {
+        resp = httpResponse("200 OK", html, kResumeStartPage);
+    } else if (path == "/resume-page") {
+        resp = httpResponse("200 OK", html, kResumePage);
+    } else if (path == "/resume-plain") {
+        resp = httpResponse("200 OK", html, kResumePlainPage);
+    } else if (path == "/resume-post-form") {
+        resp = httpResponse("200 OK", html, kResumePostFormPage);
+    } else if (path == "/resume-drop") {
+        resp = httpResponse("200 OK", html, kResumeDropPage);
+    } else if (path == "/resume-video.webm") {
+        qsizetype const total = m_video.size();
+        qsizetype from = 0;
+        qsizetype to = total - 1;
+        bool partial = false;
+        if (range.startsWith("bytes=")) {
+            QList<QByteArray> const parts = range.mid(6).split('-');
+            bool okFrom = false;
+            qsizetype const f = parts.value(0).toLongLong(&okFrom);
+            if (okFrom && f >= 0 && f < total) {
+                from = f;
+                bool okTo = false;
+                qsizetype const e = parts.value(1).toLongLong(&okTo);
+                if (okTo && e >= from)
+                    to = std::min(e, total - 1);
+                partial = true;
+            }
+        }
+        QByteArray const body = m_video.mid(from, to - from + 1);
+        QByteArray const extra = QByteArrayLiteral("Accept-Ranges: bytes\r\n")
+            + (partial ? QByteArrayLiteral("Content-Range: bytes ") + QByteArray::number(static_cast<qlonglong>(from)) + '-'
+                    + QByteArray::number(static_cast<qlonglong>(to)) + '/' + QByteArray::number(static_cast<qlonglong>(total)) + "\r\n"
+                       : QByteArray());
+        resp = httpResponse(partial ? "206 Partial Content" : "200 OK", "video/webm", body, extra);
+    } else {
+        resp = httpResponse("404 Not Found", "text/plain", "not found");
+    }
+    sendAll(fd, resp);
+}
+
+// ---------------------------------------------------------------------------------------------
+// --verify-resume
+// ---------------------------------------------------------------------------------------------
+
+void runSmartResumeVerify(QQmlApplicationEngine& engine, QString const& baseA, QString const& baseB, QString const& baseC)
+{
+    Harness h;
+    Env const env = findEnv(engine);
+    auto* config = RavelConfig::instance();
+    if (!env.tabs || !env.lifecycle || !config) {
+        h.step(QStringLiteral("bootstrap"), false, QStringLiteral("no tab manager or lifecycle engine"));
+        QCoreApplication::exit(1);
+        return;
+    }
+    TabManager* tabs = env.tabs;
+    TabLifecycleManager* lifecycle = env.lifecycle;
+    // Only Ravel's own requests may unload: no PSI, and no stray sweep during the checks.
+    config->setLifecyclePsiDiscard(false);
+    config->flushPendingWrites();
+
+    // ---- 1. The fixture, after one earlier page (so there is a back list to restore) ----
+    int const tabA = tabs->activeTabId();
+    RavelWebViewItem* viewA = waitForPage(tabs, tabA, QStringLiteral("/resume-start"), 15000);
+    if (viewA)
+        viewA->loadUrl(baseA + QStringLiteral("/resume-page"));
+    viewA = viewA ? waitForPage(tabs, tabA, QStringLiteral("/resume-page"), 15000) : nullptr;
+    bool const videoReady = viewA && fixtureVideoReady(viewA, 15000);
+    h.step(QStringLiteral("1.fixture-loaded"), viewA && videoReady,
+        viewA ? describe(Harness::evalJson(viewA, kReadStateJs)) : QStringLiteral("page did not load"));
+    if (!viewA || !videoReady) {
+        QCoreApplication::exit(1);
+        return;
+    }
+
+    bool const stateSet = setFixtureState(viewA, QStringLiteral("smart resume draft"), QStringLiteral("c"), /*withSecrets=*/true);
+    QJsonObject const before = Harness::evalJson(viewA, kReadStateJs);
+    h.step(QStringLiteral("2.fixture-state-set"), stateSet && before.value(QStringLiteral("ss")).toString() == QStringLiteral("kept-42"),
+        describe(before));
+    pid_t const pidA = static_cast<pid_t>(viewA->webContentPid());
+
+    // ---- 3. Hide it behind a tab of another site, then let the sleep sweep unload it ----
+    int const tabB = tabs->createTab(baseB + QStringLiteral("/resume-plain"), true, -1, true);
+    RavelWebViewItem* viewB = waitForPage(tabs, tabB, QStringLiteral("/resume-plain"), 15000);
+    h.step(QStringLiteral("3.hidden-behind-another-site"), viewB != nullptr && tabs->activeTabId() == tabB);
+
+    hideAndAgeTab(tabs, tabA, QStringLiteral("1m"));
+    lifecycle->runLifecycleSweepNow();
+    bool const unloaded = Harness::pumpUntil([&]() {
+        return tabs->isTabUnloaded(tabA) && tabs->tabLifecycleState(tabA) == QStringLiteral("discarded") && viewA->webContentPid() == 0;
+    }, 8000);
+    bool const rendererGone = unloaded && Harness::pumpUntil([&]() {
+        return !QFileInfo::exists(QStringLiteral("/proc/%1").arg(static_cast<qint64>(pidA)));
+    }, 5000);
+    h.step(QStringLiteral("4.automatic-unload"), unloaded && rendererGone,
+        QStringLiteral("blockers=%1 renderer %2 %3").arg(blockerNames(lifecycle->lastDiscardBlockers(tabA))).arg(pidA).arg(rendererGone ? QStringLiteral("exited") : QStringLiteral("still running")));
+
+    // ---- 5. What was saved ----
+    {
+        auto const* entry = tabs->tabById(tabA);
+        bool media83 = false;
+        bool noteSaved = false;
+        bool pickSaved = false;
+        bool passwordSaved = false;
+        bool keptStorage = false;
+        bool keptHistory = false;
+        double scrollY = -1;
+        if (entry && entry->discardSnapshot.has_value()) {
+            auto const& snap = *entry->discardSnapshot;
+            scrollY = snap.scrollY;
+            for (auto const& m : snap.media)
+                media83 = media83 || (m.tag == QStringLiteral("video") && std::abs(m.currentTime - 83.0) < 0.3);
+            for (auto const& f : snap.fields) {
+                noteSaved = noteSaved || (f.id == QStringLiteral("note") && f.value == QStringLiteral("smart resume draft"));
+                pickSaved = pickSaved || (f.id == QStringLiteral("pick") && f.value == QStringLiteral("c"));
+                passwordSaved = passwordSaved || f.type == QStringLiteral("password") || f.id == QStringLiteral("pw")
+                    || f.value.contains(QStringLiteral("hunter2"));
+            }
+            keptStorage = keptStateHasStorage(snap.kept.get());
+            keptHistory = keptStateHasHistory(snap.kept.get());
+        }
+        h.step(QStringLiteral("5a.snapshot-has-video-scroll-text-choice"), media83 && std::abs(scrollY - 2400.0) <= 2 && noteSaved && pickSaved,
+            QStringLiteral("video83=%1 scrollY=%2 note=%3 pick=%4").arg(yesNo(media83)).arg(scrollY).arg(yesNo(noteSaved)).arg(yesNo(pickSaved)));
+        h.step(QStringLiteral("5b.password-never-in-snapshot"), !passwordSaved);
+        h.step(QStringLiteral("5c.upstream-kept-sessionstorage-and-history"), keptStorage && keptHistory,
+            QStringLiteral("storage=%1 history=%2").arg(yesNo(keptStorage)).arg(yesNo(keptHistory)));
+    }
+
+    // ---- 6. Back: all four within 1 s of the page loading, paused, sessionStorage kept ----
+    {
+        QJsonObject last;
+        qint64 const ms = msUntilRestored(viewA, [&]() { tabs->activateTab(tabA); },
+            [](QJsonObject const& s) { return restoredLike(s, QStringLiteral("smart resume draft"), QStringLiteral("c")); }, last);
+        h.step(QStringLiteral("6a.back-within-1s-of-load"), ms >= 0 && ms <= 1000,
+            QStringLiteral("%1 ms after load: %2").arg(ms).arg(describe(last)));
+        h.step(QStringLiteral("6b.video-paused"), last.value(QStringLiteral("paused")).toBool(false));
+        h.step(QStringLiteral("6c.password-not-restored"), last.value(QStringLiteral("pw")).toString().isEmpty());
+        h.step(QStringLiteral("6d.sessionstorage-survives"), last.value(QStringLiteral("ss")).toString() == QStringLiteral("kept-42"),
+            QStringLiteral("ss=%1").arg(last.value(QStringLiteral("ss")).toString()));
+        h.step(QStringLiteral("6e.history-and-state-restored"),
+            viewA->lastLoadRestoredKeptState() && viewA->canGoBack() && last.value(QStringLiteral("hs")).toString() == QStringLiteral("state-7"),
+            QStringLiteral("fromKept=%1 canGoBack=%2 history.state=%3 length=%4")
+                .arg(yesNo(viewA->lastLoadRestoredKeptState()))
+                .arg(yesNo(viewA->canGoBack()))
+                .arg(last.value(QStringLiteral("hs")).toString())
+                .arg(last.value(QStringLiteral("hl")).toInt()));
+        // A page that starts playing on its own within the guard is paused again.
+        viewA->runJavaScript(QStringLiteral("document.getElementById('v').play();"));
+        Harness::pumpMs(400);
+        QJsonObject const afterPlay = Harness::evalJson(viewA, kReadStateJs);
+        h.step(QStringLiteral("6f.no-autoplay-after-restore"), afterPlay.value(QStringLiteral("paused")).toBool(false),
+            describe(afterPlay));
+    }
+
+    // ---- 7. A POST result is never unloaded automatically ----
+    {
+        int const tabC = tabs->createTab(baseA + QStringLiteral("/resume-post-form"), true, -1, true);
+        RavelWebViewItem* viewC = waitForPage(tabs, tabC, QStringLiteral("/resume-post-form"), 15000);
+        if (viewC)
+            viewC->runJavaScript(QStringLiteral("document.getElementById('f').submit();"));
+        viewC = viewC ? waitForPage(tabs, tabC, QStringLiteral("/resume-post-result"), 15000) : nullptr;
+        tabs->activateTab(tabB);
+        Harness::pumpMs(100);
+        hideAndAgeTab(tabs, tabC, QStringLiteral("1m"));
+        lifecycle->runLifecycleSweepNow();
+        waitDiscardSettled(lifecycle, tabs, tabC, 4000);
+        Harness::pumpMs(300);
+        quint32 const b = lifecycle->lastDiscardBlockers(tabC);
+        h.step(QStringLiteral("7.post-result-never-auto-unloaded"),
+            viewC && !tabs->isTabUnloaded(tabC) && (b & DiscardBlocker::PostResult),
+            QStringLiteral("loaded=%1 blockers=%2").arg(!tabs->isTabUnloaded(tabC)).arg(blockerNames(b)));
+        tabs->closeTab(tabC);
+    }
+
+    // ---- 8. Files waiting to be uploaded (dropped into the page) block an automatic unload ----
+    {
+        int const tabD = tabs->createTab(baseC + QStringLiteral("/resume-drop"), true, -1, true);
+        RavelWebViewItem* viewD = waitForPage(tabs, tabD, QStringLiteral("/resume-drop"), 15000);
+        QString const count = viewD ? Harness::evalJs(viewD, QStringLiteral(
+                                          "(() => { const dt = new DataTransfer();"
+                                          " dt.items.add(new File(['ravel'], 'dropped.txt', { type: 'text/plain' }));"
+                                          " let how = 'drop';"
+                                          " try { document.getElementById('zone').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); } catch (e) { how = 'no-dragevent'; }"
+                                          " const input = document.getElementById('drop');"
+                                          " if (input.files.length === 0) { input.files = dt.files; how = how + '+set'; }"
+                                          " return input.files.length + ':' + how; })()"))
+                                    : QString();
+        tabs->activateTab(tabB);
+        Harness::pumpMs(100);
+        hideAndAgeTab(tabs, tabD, QStringLiteral("1m"));
+        lifecycle->runLifecycleSweepNow();
+        waitDiscardSettled(lifecycle, tabs, tabD, 5000);
+        Harness::pumpMs(300);
+        quint32 const b = lifecycle->lastDiscardBlockers(tabD);
+        bool const frozenOrNoFreezer = !lifecycle->freezeAvailable() || tabs->tabLifecycleState(tabD) == QStringLiteral("frozen");
+        h.step(QStringLiteral("8a.dropped-files-block-auto-unload"),
+            viewD && count.startsWith(QStringLiteral("1:")) && !viewD->hasSelectedFiles() && !tabs->isTabUnloaded(tabD)
+                && (b & DiscardBlocker::FileSelected) && frozenOrNoFreezer,
+            QStringLiteral("files=%1 loaded=%2 state=%3 blockers=%4 retryIn=%5s")
+                .arg(count)
+                .arg(yesNo(!tabs->isTabUnloaded(tabD)))
+                .arg(tabs->tabLifecycleState(tabD), blockerNames(b))
+                .arg((lifecycle->discardRetryAfterMs(tabD) - QDateTime::currentMSecsSinceEpoch()) / 1000));
+        // The declined tab isn't thawed and asked again at every sweep.
+        lifecycle->runLifecycleSweepNow();
+        Harness::pumpMs(200);
+        h.step(QStringLiteral("8b.declined-unload-waits"), !lifecycle->isDiscardInFlight(tabD) && !tabs->isTabUnloaded(tabD));
+        // The user's own "Unload tab" still works.
+        lifecycle->discardTabNow(tabD);
+        bool const manual = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tabD); }, 6000);
+        h.step(QStringLiteral("8c.manual-unload-still-works"), manual);
+        tabs->closeTab(tabD);
+    }
+
+    // ---- 9. If upstream keeps nothing, the tab stays loaded and frozen ----
+    {
+        int const tabE = tabs->createTab(baseC + QStringLiteral("/resume-plain"), true, -1, true);
+        RavelWebViewItem* viewE = waitForPage(tabs, tabE, QStringLiteral("/resume-plain"), 15000);
+        tabs->activateTab(tabB);
+        Harness::pumpMs(100);
+        if (viewE)
+            viewE->setRefuseNextKeepStateForTesting(true);
+        int const keptBefore = DiscardBridge::keptStateCountForTesting();
+        hideAndAgeTab(tabs, tabE, QStringLiteral("1m"));
+        lifecycle->runLifecycleSweepNow();
+        waitDiscardSettled(lifecycle, tabs, tabE, 5000);
+        Harness::pumpMs(300);
+        quint32 const b = lifecycle->lastDiscardBlockers(tabE);
+        bool const frozenOrNoFreezer = !lifecycle->freezeAvailable() || tabs->tabLifecycleState(tabE) == QStringLiteral("frozen");
+        h.step(QStringLiteral("9.keep-state-refused-stays-loaded-and-frozen"),
+            viewE && !tabs->isTabUnloaded(tabE) && viewE->webContentPid() > 1 && (b & DiscardBlocker::StateNotKept) && frozenOrNoFreezer
+                && DiscardBridge::keptStateCountForTesting() == keptBefore,
+            QStringLiteral("loaded=%1 state=%2 freezer=%3 blockers=%4")
+                .arg(yesNo(!tabs->isTabUnloaded(tabE)))
+                .arg(tabs->tabLifecycleState(tabE), lifecycle->freezeBackend(), blockerNames(b)));
+        lifecycle->thawTabNow(tabE);
+        tabs->closeTab(tabE);
+    }
+
+    // ---- 10. Closing an unloaded tab forgets what upstream kept for it ----
+    {
+        tabs->activateTab(tabA);
+        RavelWebViewItem* view = waitForPage(tabs, tabA, QStringLiteral("/resume-page"), 15000);
+        tabs->activateTab(tabB);
+        hideAndAgeTab(tabs, tabA, QStringLiteral("1m"));
+        lifecycle->runLifecycleSweepNow();
+        bool const again = view && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tabA); }, 8000);
+        int const keptWhileUnloaded = DiscardBridge::keptStateCountForTesting();
+        tabs->closeTab(tabA);
+        bool const forgotten = Harness::pumpUntil([&]() { return DiscardBridge::keptStateCountForTesting() < keptWhileUnloaded; }, 3000);
+        h.step(QStringLiteral("10.closing-an-unloaded-tab-forgets-its-state"), again && keptWhileUnloaded > 0 && forgotten,
+            QStringLiteral("kept %1 -> %2").arg(keptWhileUnloaded).arg(DiscardBridge::keptStateCountForTesting()));
+    }
+
+    // ---- 11. Restart: video and scroll survive a shell restart, form text doesn't ----
+    {
+        QTemporaryDir sandbox(QDir::tempPath() + QStringLiteral("/rav-resume-restart-XXXXXX"));
+        bool ok = sandbox.isValid();
+        QString const dir = sandbox.path();
+        for (QString const& sub : { QStringLiteral("config/ravel"), QStringLiteral("state"), QStringLiteral("data"), QStringLiteral("cache"), QStringLiteral("run"), QStringLiteral("home") })
+            ok = ok && QDir().mkpath(QDir(dir).filePath(sub));
+        QFile::setPermissions(QDir(dir).filePath(QStringLiteral("run")), QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner);
+        if (QFile cfg(QDir(dir).filePath(QStringLiteral("config/ravel/config.toml"))); ok && cfg.open(QIODevice::WriteOnly))
+            cfg.write("# --verify-resume restart sandbox\n[lifecycle]\nenabled = true\npsi_discard = false\n");
+
+        QProcessEnvironment penv = QProcessEnvironment::systemEnvironment();
+        penv.remove(QStringLiteral("RAVEL_NO_SESSION"));
+        penv.remove(QStringLiteral("RAVEL_TEST_SANDBOX"));
+        penv.insert(QStringLiteral("RAVEL_VERIFY_RESUME_SANDBOX"), dir);
+        penv.insert(QStringLiteral("XDG_CONFIG_HOME"), QDir(dir).filePath(QStringLiteral("config")));
+        penv.insert(QStringLiteral("XDG_STATE_HOME"), QDir(dir).filePath(QStringLiteral("state")));
+        penv.insert(QStringLiteral("XDG_DATA_HOME"), QDir(dir).filePath(QStringLiteral("data")));
+        penv.insert(QStringLiteral("XDG_CACHE_HOME"), QDir(dir).filePath(QStringLiteral("cache")));
+        penv.insert(QStringLiteral("XDG_RUNTIME_DIR"), QDir(dir).filePath(QStringLiteral("run")));
+        penv.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("offscreen"));
+        penv.insert(QStringLiteral("HOME"), QDir(dir).filePath(QStringLiteral("home")));
+        penv.insert(QStringLiteral("RAVEL_DOWNLOADS_DIR"), QDir(dir).filePath(QStringLiteral("home")));
+
+        auto runChild = [&](QString const& phase, QStringList extraArgs) -> int {
+            QProcess child;
+            child.setProcessEnvironment(penv);
+            child.setProcessChannelMode(QProcess::MergedChannels);
+            QStringList args { QStringLiteral("--verify-resume-restart=%1").arg(phase), QStringLiteral("--verify-resume-fixture=%1").arg(baseA) };
+            args += extraArgs;
+            // RAVEL_VERIFY_RESUME_CHILD_WRAPPER (e.g. "gdb -batch -ex run -ex bt --args") runs each
+            // child under a debugger when this check needs looking into.
+            QStringList wrapper = qEnvironmentVariable("RAVEL_VERIFY_RESUME_CHILD_WRAPPER").split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (wrapper.isEmpty()) {
+                child.start(QCoreApplication::applicationFilePath(), args);
+            } else {
+                QString const program = wrapper.takeFirst();
+                child.start(program, wrapper + QStringList { QCoreApplication::applicationFilePath() } + args);
+            }
+            if (!child.waitForStarted(10000))
+                return -2;
+            QByteArray output;
+            Harness::pumpUntil([&]() {
+                output += child.readAll();
+                return child.state() == QProcess::NotRunning;
+            }, 120000);
+            if (child.state() != QProcess::NotRunning) {
+                child.kill();
+                child.waitForFinished(5000);
+                std::cerr << "  [" << phase.toStdString() << "] timed out\n";
+            }
+            output += child.readAll();
+            for (QByteArray const& line : output.split('\n')) {
+                if (line.contains("PASS") || line.contains("FAIL") || line.contains("restart-"))
+                    std::cout << "  [" << phase.toStdString() << "] " << line.toStdString() << "\n";
+            }
+            std::cout << std::flush;
+            // The child's verdict is its last "DONE failures=N" line, not its exit status: the shell's
+            // engine reaps its own child processes, so QProcess can't always see how one ended.
+            int rc = -1;
+            QByteArray const doneMarker = QByteArrayLiteral("restart-") + phase.toUtf8() + QByteArrayLiteral(": DONE failures=");
+            if (qsizetype const at = output.lastIndexOf(doneMarker); at >= 0) {
+                bool okNum = false;
+                int const n = output.mid(at + doneMarker.size()).split('\n').value(0).trimmed().toInt(&okNum);
+                if (okNum)
+                    rc = n;
+            }
+            if (rc != 0) {
+                QList<QByteArray> const lines = output.split('\n');
+                std::cerr << "  [" << phase.toStdString() << "] result " << rc << " (exit status "
+                          << (child.exitStatus() == QProcess::CrashExit ? "crash" : "normal") << ", code " << child.exitCode()
+                          << "), last output:\n";
+                for (qsizetype i = std::max<qsizetype>(0, lines.size() - 60); i < lines.size(); ++i)
+                    std::cerr << "  [" << phase.toStdString() << "] | " << lines.at(i).toStdString() << "\n";
+            }
+            return rc;
+        };
+
+        int const saveRc = ok ? runChild(QStringLiteral("save"), { baseA + QStringLiteral("/resume-page") }) : -3;
+        QByteArray sessionBytes;
+        if (QFile sf(QDir(dir).filePath(QStringLiteral("state/ravel/session.json"))); sf.open(QIODevice::ReadOnly))
+            sessionBytes = sf.readAll();
+        bool const onDisk = sessionBytes.contains("\"resume\"") && sessionBytes.contains("\"time\": 83") && !sessionBytes.contains("restart draft text");
+        h.step(QStringLiteral("11a.restart-session-json-has-position-not-text"), saveRc == 0 && onDisk,
+            QStringLiteral("save rc=%1 resume=%2 time83=%3 formText=%4")
+                .arg(saveRc)
+                .arg(yesNo(sessionBytes.contains("\"resume\"")))
+                .arg(yesNo(sessionBytes.contains("\"time\": 83")))
+                .arg(yesNo(sessionBytes.contains("restart draft text"))));
+        int const loadRc = saveRc == 0 ? runChild(QStringLiteral("load"), {}) : -3;
+        h.step(QStringLiteral("11b.restart-video-and-scroll-back-form-text-not"), loadRc == 0, QStringLiteral("load rc=%1").arg(loadRc));
+    }
+
+    if (h.failures == 0)
+        std::cout << "--verify-resume: all smart resume checks passed\n" << std::flush;
+    else
+        std::cerr << "--verify-resume: " << h.failures << " check(s) failed\n" << std::flush;
+    QCoreApplication::exit(h.failures == 0 ? 0 : 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// --verify-resume-restart=save|load
+// ---------------------------------------------------------------------------------------------
+
+bool smartResumeRestartSandboxOk(QString* why)
+{
+    QString const sandbox = qEnvironmentVariable("RAVEL_VERIFY_RESUME_SANDBOX").trimmed();
+    QFileInfo const info(sandbox);
+    if (sandbox.isEmpty() || !info.isDir() || !info.isAbsolute()) {
+        if (why)
+            *why = QStringLiteral("RAVEL_VERIFY_RESUME_SANDBOX is not a directory; this mode only runs as a child of --verify-resume");
+        return false;
+    }
+    QString const root = info.canonicalFilePath() + QLatin1Char('/');
+    for (char const* var : { "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR", "HOME" }) {
+        QString const value = QFileInfo(qEnvironmentVariable(var)).canonicalFilePath();
+        if (value.isEmpty() || !(value + QLatin1Char('/')).startsWith(root)) {
+            if (why)
+                *why = QStringLiteral("%1 is not inside RAVEL_VERIFY_RESUME_SANDBOX").arg(QString::fromLatin1(var));
+            return false;
+        }
+    }
+    return true;
+}
+
+void runSmartResumeRestartPhase(QQmlApplicationEngine& engine, QString const& phase, QString const& fixtureBase)
+{
+    Harness h;
+    h.prefix = QStringLiteral("restart-%1: ").arg(phase);
+    Env const env = findEnv(engine);
+    if (!env.tabs || !env.lifecycle) {
+        h.step(QStringLiteral("bootstrap"), false);
+        QCoreApplication::exit(1);
+        return;
+    }
+    TabManager* tabs = env.tabs;
+    QString const pageUrl = fixtureBase + QStringLiteral("/resume-page");
+
+    if (phase == QStringLiteral("save")) {
+        int const tab = tabs->activeTabId();
+        RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-page"), 20000);
+        bool const ready = view && fixtureVideoReady(view, 15000)
+            && setFixtureState(view, QStringLiteral("restart draft text"), QStringLiteral("b"), /*withSecrets=*/false);
+        h.step(QStringLiteral("fixture-ready"), ready, view ? describe(Harness::evalJson(view, kReadStateJs)) : QString());
+        int const other = tabs->createTab(fixtureBase + QStringLiteral("/resume-plain"), true, -1, true);
+        waitForPage(tabs, other, QStringLiteral("/resume-plain"), 15000);
+        // "Unload tab" from the menu: the same upstream flow and snapshot.
+        env.lifecycle->discardTabNow(tab);
+        bool const unloaded = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 8000);
+        bool const saved = unloaded && tabs->saveSessionNow();
+        h.step(QStringLiteral("unloaded-and-saved"), unloaded && saved);
+    } else {
+        // The shell restored its session at start-up, as it always does.
+        int tab = -1;
+        bool const found = Harness::pumpUntil([&]() {
+            for (auto const& t : tabs->tabs()) {
+                if (t.url == pageUrl)
+                    tab = t.id;
+            }
+            return tab >= 0;
+        }, 10000);
+        auto const* entry = found ? tabs->tabById(tab) : nullptr;
+        bool const hasResume = entry && !entry->isLoaded && entry->discardSnapshot.has_value() && entry->discardSnapshot->fromDisk
+            && entry->discardSnapshot->fields.isEmpty();
+        h.step(QStringLiteral("session-restored-with-resume-point"), hasResume,
+            QStringLiteral("found=%1 loaded=%2").arg(yesNo(found)).arg(yesNo(entry ? entry->isLoaded : false)));
+        // A restored tab has no page (often no view) until it's woken: wake it, then time from the
+        // moment its page has loaded.
+        tabs->activateTab(tab);
+        RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-page"), 20000);
+        QJsonObject last;
+        qint64 ms = -1;
+        if (view) {
+            QElapsedTimer sinceLoad;
+            sinceLoad.start();
+            while (sinceLoad.elapsed() < 5000) {
+                last = Harness::evalJson(view, kReadStateJs, 1000);
+                if (std::abs(last.value(QStringLiteral("t")).toDouble(-1) - 83.0) < 0.6
+                    && std::abs(last.value(QStringLiteral("y")).toInt(-1) - 2400) <= 3) {
+                    ms = sinceLoad.elapsed();
+                    break;
+                }
+                Harness::pumpMs(20);
+            }
+            if (ms < 0)
+                last = Harness::evalJson(view, kReadStateJs, 1000);
+        }
+        h.step(QStringLiteral("video-and-scroll-back-after-restart"), ms >= 0 && last.value(QStringLiteral("paused")).toBool(false),
+            QStringLiteral("%1 ms after load: %2").arg(ms).arg(describe(last)));
+        h.step(QStringLiteral("form-text-not-back-after-restart"),
+            ms >= 0 && last.value(QStringLiteral("note")).toString().isEmpty() && last.value(QStringLiteral("pick")).toString() == QStringLiteral("a"),
+            QStringLiteral("note='%1' pick=%2").arg(last.value(QStringLiteral("note")).toString(), last.value(QStringLiteral("pick")).toString()));
+    }
+    std::cout << "restart-" << phase.toStdString() << ": DONE failures=" << h.failures << "\n" << std::flush;
+    QCoreApplication::exit(h.failures == 0 ? 0 : 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// --verify-resume-live=<url>
+// ---------------------------------------------------------------------------------------------
+
+void runSmartResumeLive(QQmlApplicationEngine& engine, QString const& url, double seconds)
+{
+    Harness h;
+    h.prefix = QStringLiteral("live: ");
+    Env const env = findEnv(engine);
+    if (!env.tabs || !env.lifecycle) {
+        h.step(QStringLiteral("bootstrap"), false);
+        QCoreApplication::exit(1);
+        return;
+    }
+    TabManager* tabs = env.tabs;
+    int const tab = tabs->activeTabId();
+    QString const host = QUrl(url).host();
+    RavelWebViewItem* view = waitForPage(tabs, tab, host, 45000);
+    QString const mediaJs = QStringLiteral(
+        "(() => { const v = document.querySelector('video');"
+        " return JSON.stringify(v ? { t: v.currentTime, paused: v.paused, rs: v.readyState, dur: v.duration, url: location.href } : { none: true, url: location.href }); })()");
+    bool const ready = view && Harness::pumpUntil([&]() {
+        QJsonObject const s = Harness::evalJson(view, mediaJs, 1500);
+        return s.value(QStringLiteral("rs")).toInt(-1) >= 1 && s.value(QStringLiteral("dur")).toDouble(0) > seconds;
+    }, 60000);
+    h.step(QStringLiteral("page-and-video-ready"), ready, view ? describe(Harness::evalJson(view, mediaJs)) : QStringLiteral("no page"));
+    if (!ready) {
+        QCoreApplication::exit(1);
+        return;
+    }
+    view->runJavaScript(QStringLiteral("(() => { const v = document.querySelector('video'); v.pause(); v.currentTime = %1; })()").arg(seconds));
+    bool const seeked = Harness::pumpUntil([&]() {
+        return std::abs(Harness::evalJson(view, mediaJs, 1500).value(QStringLiteral("t")).toDouble(-1) - seconds) < 1.5;
+    }, 20000);
+    h.step(QStringLiteral("seeked"), seeked, describe(Harness::evalJson(view, mediaJs)));
+
+    // What the unload will capture, and how long the page takes to answer.
+    {
+        QElapsedTimer t;
+        t.start();
+        QString const raw = Harness::evalJs(view, DiscardSnapshot::buildCaptureScript(), 10000);
+        DiscardSnapshot const probe = DiscardSnapshot::fromCapturedJson(raw, view->url());
+        h.step(QStringLiteral("capture-probe"), probe.valid && probe.primaryMediaSeconds() > seconds - 2.0,
+            QStringLiteral("%1 ms, %2 media, primary=%3s, %4 bytes")
+                .arg(t.elapsed())
+                .arg(probe.media.size())
+                .arg(probe.primaryMediaSeconds())
+                .arg(raw.size()));
+    }
+
+    int const other = tabs->createTab(QStringLiteral("about:blank"), true, -1, true);
+    Q_UNUSED(other);
+    Harness::pumpMs(500);
+    quint32 const blockersBeforeUnload = view->discardBlockers(DiscardReason::UserRequest);
+    env.lifecycle->discardTabNow(tab);
+    bool const unloaded = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 10000);
+    auto const* entry = tabs->tabById(tab);
+    QString const resumeUrl = entry && entry->discardSnapshot ? entry->discardSnapshot->resumeUrl() : QString();
+    h.step(QStringLiteral("unloaded"), unloaded,
+        QStringLiteral("primary=%1s resumeUrl=%2 kept=%3 upstreamBlockers=%4")
+            .arg(entry && entry->discardSnapshot ? entry->discardSnapshot->primaryMediaSeconds() : -1)
+            .arg(resumeUrl)
+            .arg(yesNo(entry && entry->discardSnapshot && entry->discardSnapshot->kept))
+            .arg(blockerNames(blockersBeforeUnload)));
+
+    QJsonObject last;
+    QElapsedTimer sinceWake;
+    sinceWake.start();
+    tabs->activateTab(tab);
+    bool const back = Harness::pumpUntil([&]() {
+        last = Harness::evalJson(view, mediaJs, 1500);
+        return std::abs(last.value(QStringLiteral("t")).toDouble(-1) - seconds) < 2.0 && last.value(QStringLiteral("rs")).toInt(-1) >= 1;
+    }, 60000);
+    Harness::pumpMs(1500);
+    last = Harness::evalJson(view, mediaJs, 1500);
+    h.step(QStringLiteral("back-at-position-and-paused"),
+        back && std::abs(last.value(QStringLiteral("t")).toDouble(-1) - seconds) < 2.5 && last.value(QStringLiteral("paused")).toBool(false),
+        QStringLiteral("%1 ms after wake: %2").arg(sinceWake.elapsed()).arg(describe(last)));
+    QCoreApplication::exit(h.failures == 0 ? 0 : 1);
+}
+
+}

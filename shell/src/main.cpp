@@ -29,6 +29,7 @@
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
+#include "lifecycle/SmartResumeVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
@@ -1184,6 +1185,26 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyLifecycleOption(
         QStringLiteral("verify-lifecycle"),
         QStringLiteral("Verify two-stage Linux kernel cgroup v2 tab freezing (0.0% CPU, <50ms thaw), exemptions, and Stage-2 PSI 0-RAM discard with safe in-memory snapshot restore."));
+    const QCommandLineOption verifyResumeOption(
+        QStringLiteral("verify-resume"),
+        QStringLiteral("Verify RAV-48 smart resume: an unloaded tab comes back with its video position (paused), scroll, form text and choices and sessionStorage; passwords never kept; POST pages and dropped files block automatic unload; video and scroll survive a sandboxed restart, form text doesn't."));
+    const QCommandLineOption verifyResumeRestartOption(
+        QStringLiteral("verify-resume-restart"),
+        QStringLiteral("Internal: one child shell (save|load) of the --verify-resume restart check. Refuses to run outside RAVEL_VERIFY_RESUME_SANDBOX."),
+        QStringLiteral("phase"));
+    const QCommandLineOption verifyResumeFixtureOption(
+        QStringLiteral("verify-resume-fixture"),
+        QStringLiteral("Internal: the fixture site base URL for --verify-resume-restart."),
+        QStringLiteral("url"));
+    const QCommandLineOption verifyResumeLiveOption(
+        QStringLiteral("verify-resume-live"),
+        QStringLiteral("Smart resume on a real video page (needs network): seek, unload, come back, check the position. Use with --verify-resume-seconds."),
+        QStringLiteral("url"));
+    const QCommandLineOption verifyResumeSecondsOption(
+        QStringLiteral("verify-resume-seconds"),
+        QStringLiteral("Video position in seconds for --verify-resume-live (default 761, i.e. 12:41)."),
+        QStringLiteral("seconds"),
+        QStringLiteral("761"));
     const QCommandLineOption verifyPaletteOption(
         QStringLiteral("verify-palette"),
         QStringLiteral("Verify built-in Ctrl+K CommandPalette, external launcher auto-disable, sub-10ms isolated palette.sock IPC, and live ravel palette CLI E2E."));
@@ -1268,6 +1289,11 @@ int main(int argc, char* argv[])
     parser.addOption(verifyThemeSyncOption);
     parser.addOption(verifySettingsOption);
     parser.addOption(verifyLifecycleOption);
+    parser.addOption(verifyResumeOption);
+    parser.addOption(verifyResumeRestartOption);
+    parser.addOption(verifyResumeFixtureOption);
+    parser.addOption(verifyResumeLiveOption);
+    parser.addOption(verifyResumeSecondsOption);
     parser.addOption(verifyPaletteOption);
     parser.addOption(verifyIconsOption);
     parser.addOption(verifyContextActionsOption);
@@ -1319,6 +1345,26 @@ int main(int argc, char* argv[])
     const bool verifyThemeSync = parser.isSet(verifyThemeSyncOption);
     const bool verifySettings = parser.isSet(verifySettingsOption);
     const bool verifyLifecycle = parser.isSet(verifyLifecycleOption);
+    const bool verifyResume = parser.isSet(verifyResumeOption);
+    const QString verifyResumeRestartPhase = parser.value(verifyResumeRestartOption).trimmed();
+    const QString verifyResumeFixtureBase = parser.value(verifyResumeFixtureOption).trimmed();
+    const QString verifyResumeLiveUrl = parser.value(verifyResumeLiveOption).trimmed();
+    const bool verifyResumeLive = !verifyResumeLiveUrl.isEmpty();
+    const double verifyResumeSeconds = parser.value(verifyResumeSecondsOption).toDouble();
+    // The restart children run with session persistence on (that is what they test), so they
+    // refuse to start unless every XDG directory is inside their throwaway sandbox.
+    if (!verifyResumeRestartPhase.isEmpty()) {
+        QString why;
+        if ((verifyResumeRestartPhase != QStringLiteral("save") && verifyResumeRestartPhase != QStringLiteral("load"))
+            || verifyResumeFixtureBase.isEmpty()) {
+            std::cerr << "ravel-shell: --verify-resume-restart needs save|load and --verify-resume-fixture\n";
+            return 2;
+        }
+        if (!Ravel::smartResumeRestartSandboxOk(&why)) {
+            std::cerr << "ravel-shell: refusing --verify-resume-restart: " << why.toStdString() << "\n";
+            return 2;
+        }
+    }
     const bool verifyPalette = parser.isSet(verifyPaletteOption);
     const bool verifyIcons = parser.isSet(verifyIconsOption);
     const bool verifyContextActions = parser.isSet(verifyContextActionsOption);
@@ -1347,7 +1393,7 @@ int main(int argc, char* argv[])
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
-        || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions
+        || verifySettings || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
         || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -1562,7 +1608,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1604,7 +1650,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1661,7 +1707,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -1906,6 +1952,17 @@ int main(int argc, char* argv[])
             config->setInheritFolder(true);
         }
 
+        // RAV-48 step 3: three fixture sites (own renderers each) for --verify-resume.
+        Ravel::ResumeFixtureServer resumeServerA;
+        Ravel::ResumeFixtureServer resumeServerB;
+        Ravel::ResumeFixtureServer resumeServerC;
+        if (verifyResume) {
+            if (!resumeServerA.start(0x7f000001u) || !resumeServerB.start(0x7f000002u) || !resumeServerC.start(0x7f000003u)) {
+                std::cerr << "ravel-shell: verify-resume fixture servers failed to start (is the fixture video built in?)\n";
+                return 1;
+            }
+        }
+
         QVariantMap initialProps;
         if (startInPeekMode) {
             initialProps.insert(QStringLiteral("startInPeekMode"), true);
@@ -1916,6 +1973,10 @@ int main(int argc, char* argv[])
             initialProps.insert(QStringLiteral("initialUrl"), themeSyncUrl);
         } else if (verifyLifecycle) {
             initialProps.insert(QStringLiteral("initialUrl"), lifecycleSpinUrl);
+        } else if (verifyResume) {
+            initialProps.insert(QStringLiteral("initialUrl"), resumeServerA.baseUrl() + QStringLiteral("/resume-start"));
+        } else if (verifyResumeLive) {
+            initialProps.insert(QStringLiteral("initialUrl"), verifyResumeLiveUrl);
         } else if (!initialUrl.isEmpty()) {
             initialProps.insert(QStringLiteral("initialUrl"), initialUrl);
         }
@@ -7431,6 +7492,20 @@ int main(int argc, char* argv[])
                               << std::flush;
                     QCoreApplication::exit(0);
                 }
+            });
+        }
+
+        if (verifyResume) {
+            QTimer::singleShot(0, &app, [&]() {
+                Ravel::runSmartResumeVerify(engine, resumeServerA.baseUrl(), resumeServerB.baseUrl(), resumeServerC.baseUrl());
+            });
+        } else if (!verifyResumeRestartPhase.isEmpty()) {
+            QTimer::singleShot(0, &app, [&]() {
+                Ravel::runSmartResumeRestartPhase(engine, verifyResumeRestartPhase, verifyResumeFixtureBase);
+            });
+        } else if (verifyResumeLive) {
+            QTimer::singleShot(0, &app, [&]() {
+                Ravel::runSmartResumeLive(engine, verifyResumeLiveUrl, verifyResumeSeconds > 1.0 ? verifyResumeSeconds : 761.0);
             });
         }
 
