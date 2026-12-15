@@ -1,7 +1,8 @@
 # RAV-54 design: sleep a whole Space, and let the Automation Space fully sleep
 
 NullBee: RAV-54, a step of RAV-48 "Sleep levels, smart resume & tab memory meter". Date: 2026-12-15.
-Status: **design, ready for Erik's review.** No shell or crate code changes in this branch.
+Status: **design, decided.** Erik answered all five questions in §11 on 2026-12-15 (D1–D5 (a), D2 adjustable
+with 1 hour as the default). No shell or crate code changes in this branch.
 
 Erik's ask (2026-12-15): *"Get the sleep performance dialed in as much as we can. The less resources the
 better, especially with our automation workspace plans. Maybe we allow the automation space to fully
@@ -49,10 +50,13 @@ The measurement scripts and raw results are in [`rav-54/measure/`](rav-54/measur
    would otherwise sign the assistant out.
 4. **Design for people:** every Space gets a **sleep level** ("Tabs in this Space"), one step below
    folders in the precedence chain. A **Sleep Space now** / **Wake Space** pair sits on a new small
-   right-click menu on the Space dots. A sleeping Space's dot is **dimmed, nothing more**. A
-   **"Spaces you're not in"** option unloads idle tabs there sooner. All of it is also in Settings →
-   Performance.
-5. **Five decisions for Erik** are in §11. Each has a recommendation, and the design assumes it.
+   right-click menu on the Space dots (**decided: D4 (a)**). A sleeping Space's dot is **dimmed, nothing more**. A
+   **"Spaces you're not in"** option unloads idle tabs there sooner (adjustable, default 1 hour; also a
+   config key and a rules-file key). All of it is also in Settings → Performance. **Essentials belong to
+   no Space**, so a Space level never touches them.
+5. **Erik decided all five questions** (§11): D1 (a), D2 adjustable with a 1 hour default, D3 (a),
+   D4 (a), D5 (a). **The Sandboxed-login fix (§10, Step A) ships first**, on its own, because the logout it
+   prevents can happen today.
 
 ---
 
@@ -172,8 +176,18 @@ later, as in run 2) and GPU growth from rendering the agent-live views (+13 MB, 
 
 Right-click a Space dot → **Sleep** → *Tabs in this Space*: **Use default**, **Always awake**,
 **Doze**, **Freeze**, **Unload after …** (the RAV-48 submenu, unchanged). The level applies to every
-tab in that Space that doesn't get a level from somewhere more specific. Essentials belong to no
-Space, so a Space level never touches them.
+tab in that Space that doesn't get a level from somewhere more specific.
+
+**What a Space level never overrides** (decided with D5):
+
+- **Essentials.** They belong to no Space, so a Space level never touches them, in any Space. They
+  follow their own level: the Essentials default (Settings → Performance → Defaults → Essentials,
+  `[lifecycle.essentials]`), the "Sleep: all Essentials" group menu, or a per-tile **Sleep** menu
+  (RAV-48 §2.4). The Space's sleep submenu says so: **"Essentials keep their own setting"**.
+- **A tab's own level and a folder's level** inside the Space. Both sit above the Space in the chain
+  below, so "Work: Freeze" plus a "Chat" folder set to Doze keeps the Chat folder dozing, and a tab set
+  to Always awake stays awake.
+- **Rules** (`rules.toml`), including `space = "Work"` rules.
 
 **Precedence, updated** (first one that is set wins):
 
@@ -188,7 +202,7 @@ Space, so a Space level never touches them.
 A Space level sits below folders, because a folder is the more specific thing you set. It sits above
 notifications, by the same rule RAV-48 used for folders (Erik's Q2 answer: anything you set yourself
 wins). So "Work: Freeze" also freezes a Gmail tab in Work. If you want Gmail to keep notifying, set
-Doze on that tab or in a rule. (Decision D5.)
+Doze on that tab, its folder, or in a rule, or make Gmail an Essential. (**Decided: D5 (a).**)
 
 Source labels in menus and the Performance table: "Freeze · Work Space". For the Automation Space
 the label is "Unload after 2m · Automation".
@@ -201,7 +215,7 @@ the label is "Unload after 2m · Automation".
 |---|---|
 | Unload after … | Unloads now (smart resume saves your spot first, RAV-48 §5) |
 | Freeze | Freezes now and compresses at once |
-| Doze | **Freezes** now and compresses. Messages pause until the Space wakes. (Decision D1.) |
+| Doze | **Freezes** now and compresses. Messages pause until the Space wakes. (**Decided: D1 (a).**) |
 | Always awake | Nothing. You chose it. |
 | Kept awake (playing sound, call, camera/mic, Picture-in-Picture, Peek, downloading, an assistant working) | Nothing for now. As soon as the reason ends, the tab follows the sleep (after a 15 s grace). |
 
@@ -216,10 +230,20 @@ the label is "Unload after 2m · Automation".
 
 ### 3.3 Spaces you're not in
 
-One setting in Settings → Performance: **Spaces you're not in → Unload after [Never / 30 min / 1 hour
-/ 2 hours / 4 hours]**, default **1 hour** (Decision D2). Once you have been out of a Space that long,
-its **Unload after** tabs unload, even if their own timer is longer (a pinned tab's 2 h, say). Freeze,
-Doze and Always-awake tabs are not touched, and it never puts the Space to sleep or dims its dot.
+**Decided (D2): adjustable, default 1 hour.** It can be set in three places, from broadest to most
+specific:
+
+| Where | What | Default |
+|---|---|---|
+| Settings → Performance → Spaces | **Spaces you're not in → Unload after [Never / 30 minutes / 1 hour / 2 hours / 4 hours]** | 1 hour |
+| `config.toml` | `[lifecycle] away_spaces_unload_after = "1h"` (`"never"` or 1m–7d, so any time, not only the dropdown's) | `"1h"` |
+| `rules.toml` | the `away_unload_after` action key (§6), per Space, site, folder or kind, e.g. 4 hours for Work, 15 minutes for Shopping | — |
+
+A matching rule beats `config.toml`, as for every other rule action. Once you have been out of a Space
+that long, its **Unload after** tabs unload, even if their own timer is longer (a pinned tab's 2 h, say).
+Essentials (they are in no Space), Freeze, Doze and Always-awake tabs are not touched, and it never
+puts the Space to sleep or dims its dot. When the dropdown shows a value that `config.toml` doesn't
+offer (say `"45m"`), it reads "Unload after 45 minutes (from config.toml)", like other RAV-51 rows.
 
 Why not "Spaces I'm not in **freeze** after N minutes": with RAV-48 every hidden Freeze or Unload tab
 is already frozen 2 minutes after it's hidden, so a Space freeze timer would change almost nothing. The
@@ -228,7 +252,7 @@ memory is in the unload step.
 ### 3.4 The Automation Space
 
 The Automation Space has its own level, set in Settings → Performance (it's a system Space with no
-editor): **"When an assistant is done: Stay frozen 2 minutes, then unload"** (Decision D3). In
+editor): **"When an assistant is done: Stay frozen 2 minutes, then unload"** (**Decided: D3 (a).**) In
 lifecycle terms it is the Space level `Unload after 2m`, with two changes for agent tabs:
 
 1. **No 2-minute grace.** When the assistant's 30 s idle timer ends (the existing
@@ -328,8 +352,9 @@ forward-compatible parser):
 
 ```toml
 [lifecycle]
-away_spaces_unload_after = "1h"   # "never" or 1m–7d. Spaces you're not in: "Unload after" tabs unload
-                                  # once you've been away this long (D2).
+away_spaces_unload_after = "1h"   # default "1h"; "never" or 1m–7d. Spaces you're not in: "Unload after"
+                                  # tabs unload once you've been away this long (D2). Rules can override
+                                  # it per Space with away_unload_after (§6).
 
 [lifecycle.automation]            # the Automation Space's level (D3)
 keep_frozen_for = "2m"            # "0" = unload as soon as the assistant is done,
@@ -371,6 +396,29 @@ space = "Work"
 sleep = "freeze"
 ```
 
+**One new action key**, so the "Spaces you're not in" time (D2) can differ per Space, site or folder:
+
+| Key | Status | Value | What it does |
+|---|---|---|---|
+| `away_unload_after` | **now** (with RAV-54) | duration 1m–7d, or `"never"` | For matching tabs whose level is **Unload after**: once you've been out of the tab's Space this long, it unloads, even if its own timer is longer. Overrides `[lifecycle] away_spaces_unload_after` for those tabs. On tabs whose level isn't Unload after (Essentials, Freeze, Doze, Always awake) it does nothing; if the same rule sets such a `sleep`, Ravel warns: `line 12: away_unload_after only affects "unload" tabs; this rule sets sleep = "freeze".` |
+
+```toml
+# Work tabs stay loaded through a long meeting in another Space.
+[[rule]]
+name = "Work waits longer"
+space = "Work"
+away_unload_after = "4h"
+
+# Shopping goes quickly once I leave.
+[[rule]]
+name = "Shopping leaves quickly"
+space = "Shopping"
+away_unload_after = "15m"
+```
+
+It follows the usual order rule (first matching rule that sets the key wins) and lives in the same
+`[[rule]]` tables, so `space`, `host`, `folder`, `kind` and `opened_by` all work as match keys.
+
 **One new match key**, so assistants' tabs can be handled in any Space, not only the Automation Space:
 
 | Key | Value | Matches |
@@ -389,7 +437,9 @@ unload_after = "5m"
 `unload_after` in a rule matching `opened_by = "assistant"` counts from "assistant done", like
 `keep_frozen_for`. Both parsers (`shell/src/rules/RulesFile`, `crates/ravel-ipc/src/rules.rs`) add the
 key with shared fixtures. An unknown value skips the rule, with the usual §4.6 message:
-`line 4: opened_by = "robot" isn't valid. Use assistant or you. Rule "…" skipped.` A Space-level
+`line 4: opened_by = "robot" isn't valid. Use assistant or you. Rule "…" skipped.` The new action key
+uses the existing duration messages (`line 9: away_unload_after = "3x" isn't a time. Use 1m–7d or
+"never".`, action skipped, rule kept). A Space-level
 `[[space]]` table is **not** added: rules stay about tabs, and Space state is a UI and session thing.
 
 ---
@@ -401,8 +451,8 @@ Space is at most dimmed.
 
 ### 7.1 Space dot right-click menu (mockup 1)
 
-Right-clicking a Space dot opens a `PopoverCard` menu (same component, motion and row types as the
-RAV-48 menus) instead of the editor:
+**Decided: D4 (a).** Right-clicking a Space dot opens a `PopoverCard` menu (same component, motion and
+row types as the RAV-48 menus) instead of the editor:
 
 ```
  ● Work                                ← header 22: 8 px accent dot + name 11/600; "· Asleep since 14:02" when asleep
@@ -413,7 +463,9 @@ RAV-48 menus) instead of the editor:
 ```
 
 - The submenu is the Step 4 sleep submenu with `header: "Tabs in this Space"`, "Use default" with the
-  detail "Each tab's own level", and the caption "Folders and tabs with their own level keep it".
+  detail "Each tab's own level", and two caption rows: **"Essentials keep their own setting"** and
+  "Folders and tabs with their own level keep it" (D5: a Space level never touches Essentials, and a
+  tab or folder level inside the Space beats it).
 - **Sleep Space now** detail: the number of hidden tabs it will act on. Disabled with the detail
   "Nothing to sleep" when that is 0. When some tabs are kept awake, a caption row is added:
   "1 tab kept awake: playing sound".
@@ -447,7 +499,9 @@ RAV-48 menus) instead of the editor:
 Two new cards between **Defaults** and **Tabs**, in the RAV-51 style (12/600 group labels, `SettingsRow`,
 26-tall dropdowns, ghost buttons):
 
-**Spaces**, one row per Space except the Automation Space, in Space order:
+**Spaces**, one row per Space except the Automation Space, in Space order. The group label row carries
+the hint **"Essentials keep their own setting"** on the right (11/400 `textTertiary`), because the
+Essentials default sits one card up:
 
 | Row | Subtitle (12/400 `textSecondary`) | Controls |
 |---|---|---|
@@ -494,7 +548,9 @@ One quiet line under the Automation Space card's title, the same text as the Per
 |---|---|
 | Space menu header (asleep) | "Shopping · Asleep since 14:02" |
 | Space menu | "Edit Space…", "Sleep", "Sleep Space now", "Wake Space", "Nothing to sleep", "1 tab kept awake: playing sound" |
-| Sleep submenu header / caption | "Tabs in this Space" / "Folders and tabs with their own level keep it" |
+| Sleep submenu header / captions | "Tabs in this Space" / "Essentials keep their own setting" / "Folders and tabs with their own level keep it" |
+| Performance → Spaces label hint | "Essentials keep their own setting" |
+| Performance → Spaces you're not in, from config.toml | "Unload after 45 minutes (from config.toml)" |
 | Source label | "Freeze · Work Space", "Unload after 2m · Automation" |
 | Dot tooltips | "Work · Right-click for options", "Shopping · Asleep · Right-click to wake", "Automation · Asleep · 0 MB", "Automation · Working", "Automation · Frozen · unloads in 2 min" |
 | Hover meter for a tab in an asleep Space (RAV-48 §2.5 right text) | "Space is asleep" |
@@ -562,10 +618,44 @@ resume), switching into an asleep Space (time to first frame). 20 runs each, p50
 
 ## 10. Implementation steps (for a builder)
 
-One feature branch per step (`rav-54-<slug>`), each reviewed independently (AGENTS.md §3). They start
-after `rav-48-sleep-ui` (Step 4) and `rav-48-rules-file` (Step 5) are merged.
+One feature branch per step (`rav-54-<slug>`), each reviewed independently (AGENTS.md §3), merged in
+this order:
 
-### Step A: Space level and the asleep state (engine)
+| Order | Step | Branch | Can start | Merges after |
+|---|---|---|---|---|
+| 1 | **A. Sandboxed logins survive full unload** | `rav-54-private-session-keeper` | now | — (ships first, alone) |
+| 2 | B. Space level and asleep state (engine) | `rav-54-space-level` | after `rav-48-sleep-ui` (RAV-48 Step 4) is merged | A |
+| 3 | C. Automation fast path, wake-before-command | `rav-54-automation-zero` | with B | A, B |
+| 4 | D. UI | `rav-54-space-sleep-ui` | with B | B |
+| 5 | E. Rules keys and measurement script | `rav-54-rules-keys` | after `rav-48-rules-file` (RAV-48 Step 5) is merged | B |
+
+**Step A ships first.** It is a fix for a logout that can already happen, it is small and it touches
+none of the other steps' files, so it isn't held back by them. Nothing that makes Ravel unload more
+Sandboxed tabs (Steps B and C) merges before it.
+
+### Step A: Sandboxed logins survive full unload (ships first)
+
+**Ships first, on its own branch (`rav-54-private-session-keeper`), before any other RAV-54 step.**
+It fixes a logout that can happen **today**: with a Sandboxed Space, closing or unloading the last
+Sandboxed tab while no read is running destroys the private cookie jar (§4.4). It doesn't depend on
+the RAV-48 Step 4/5 branches or on anything else here, so it can start now. Steps B–E don't merge
+until it is on `main`.
+
+**Files:** new `shell/src/engine/PrivateSessionKeeper.{h,cpp}` (holds
+`RefPtr<WebView::BrowsingSession>` from `WebView::Application::session_for_new_view(IsPrivate::Yes)`
+while any Space has `logins = "sandboxed"` and automation is on, or a Sandboxed tab exists; releases
+otherwise); wiring in `main.cpp` or `TabManager` on `workspacesChanged` and `configChanged`.
+
+**Done when:**
+- Self-test (offscreen, loopback fixture that sets a cookie): sign in by fixture in a Sandboxed Space
+  tab, unload every Sandboxed tab, run `read --auth` → the cookie is still sent.
+- With no Sandboxed Space, no private session exists (it is released and upstream destroys it).
+- The self-test is added to AGENTS.md §4 and is a merge gate for Steps B and C (nothing that unloads
+  more Sandboxed tabs, Sleep Space now or the Automation fast path, merges without it).
+- Uses only public LibWebView API (`scripts/verify-ladybird-pin.sh` unaffected; no `LibWeb`/`LibJS`
+  changes).
+
+### Step B: Space level and the asleep state (engine)
 
 **Files:** `shell/src/lifecycle/SleepPolicy.{h,cpp}` (add `SleepSource::Space` between `Folder` and
 `Notifications`, `SleepFacts::space` and `spaceName`; resolver and `sourceToString` "space");
@@ -581,17 +671,24 @@ test table.
 
 **Done when:**
 - Resolver table: every precedence row with a Space level set and unset; Essentials ignore Space
-  levels; the source label is "Work Space".
+  levels (an Essential with no level of its own follows the Essentials default in every Space); a tab
+  level and a folder level inside the Space beat the Space level; the Space level beats the
+  notification-site doze (D5 (a)); the source label is "Work Space".
 - Simulated clock: Sleep Space now unloads Unload tabs, freezes and compresses Freeze and Doze tabs,
   skips Always-awake and kept-awake tabs, and sleeps a kept-awake tab 15 s after its reason ends.
 - Wake Space thaws Doze tabs only; no reloads (counted).
 - Entering an asleep Space wakes it; the current Space can't be slept (`sleepSpace` returns false).
-- `away_spaces_unload_after = "1h"`: an Unload-after-2h tab in a Space left 1 h ago unloads; a Freeze
-  tab doesn't.
+- `away_spaces_unload_after`: default `"1h"` when the key is missing; with `"1h"`, an Unload-after-2h
+  tab in a Space left 1 h ago unloads, and a Freeze tab, a Doze tab and an Essential don't; `"never"`
+  turns it off; `"45m"` works though the dropdown doesn't offer it. A matching `away_unload_after`
+  rule beats the config value (the resolver takes it from `RuleEffect` once Step E lands; until then
+  the field is plumbed and unset).
 - `session.json` round-trips `asleep`; an older build loads the file (fixture).
 - All AGENTS.md §4 checks pass.
 
-### Step B: Automation Space fast path and wake-before-command
+### Step C: Automation Space fast path and wake-before-command
+
+Requires Step A on `main`.
 
 **Files:** `shell/src/automation/AgentBridgeService.{h,cpp}` (`ensureAwakeForAgent(tabId, budget)`
 used by every live-tab handler; `woke` and `wake_ms` in responses; a "done" signal to lifecycle when
@@ -604,8 +701,8 @@ envelopes); `crates/ravel-cli` (`sleep-space`, `wake-space`, `--json` fields, `r
 the MCP tool list; `crates/raveld` (forward the new commands if it proxies live-shell commands).
 
 **Done when:**
-- Fake clock: after the last command plus 30 s, agent tabs are frozen; after `keep_frozen_for` more,
-  unloaded; `"0"` unloads at once; `"never"` never unloads.
+- Fake clock: after the last command plus 30 s, agent tabs are frozen; after `keep_frozen_for` more
+  (default `"2m"`, D3 (a)), unloaded; `"0"` unloads at once; `"never"` never unloads.
 - Every live-tab command on an unloaded tab succeeds and returns `"woke": "reloaded"`; on a frozen tab,
   `"thawed"`; a command arriving during a discard waits, then succeeds (unit test with a fake view).
 - `sleep-space` refuses the active Space and non-Full-Control Spaces with the right reasons.
@@ -614,20 +711,6 @@ the MCP tool list; `crates/raveld` (forward the new commands if it proxies live-
 - New headless self-test `--verify-space-sleep` (offscreen, local fixtures, no network): open 3 agent
   tabs, wait past the timers with a test-shortened clock, assert unloaded, send `read --tab`, assert
   success and `woke`. Added to AGENTS.md §4.
-
-### Step C: Sandboxed logins survive full unload
-
-**Files:** new `shell/src/engine/PrivateSessionKeeper.{h,cpp}` (holds
-`RefPtr<WebView::BrowsingSession>` from `WebView::Application::session_for_new_view(IsPrivate::Yes)`
-while any Space has `logins = "sandboxed"` and automation is on, or a Sandboxed tab exists; releases
-otherwise); wiring in `main.cpp` or `TabManager` on `workspacesChanged` and `configChanged`.
-
-**Done when:**
-- Self-test (offscreen, loopback fixture that sets a cookie): sign in by fixture in a Sandboxed Space
-  tab, unload every Sandboxed tab, run `read --auth` → the cookie is still sent.
-- With no Sandboxed Space, no private session exists (it is released and upstream destroys it).
-- Uses only public LibWebView API (`scripts/verify-ladybird-pin.sh` unaffected; no `LibWeb`/`LibJS`
-  changes).
 
 ### Step D: UI (Space menu, dots, Performance cards, Automation line)
 
@@ -641,66 +724,55 @@ asleep" and "Messages paused…" meter text), `Theme.qml` (`spaceDotAsleep: inkA
 
 **Done when:**
 - `--verify-sleep-ui` covers: the Space menu rows and checks for an awake Space, an asleep Space, the
-  current Space (no Sleep Space now) and the Automation Space; dot opacity per state; Performance rows
+  current Space (no Sleep Space now) and the Automation Space; the "Tabs in this Space" submenu shows
+  "Essentials keep their own setting" and the Performance Spaces label shows the same hint; the
+  "Spaces you're not in" dropdown shows 1 hour on a fresh profile and the "(from config.toml)" text for
+  a value it doesn't offer; dot opacity per state; Performance rows
   match `spaceSleepSummary`.
 - Nothing is sampled while neither the menu, the tooltip nor the Performance page is visible.
 - Rendering budget: opening the Space menu stays under 2 ms of GUI-thread work per frame (RAV-4 §5.3).
 - Screenshots match mockups 1–3 (manual review).
 
-### Step E: rules key and measurement script
+### Step E: rules keys and measurement script
 
 **Files:** `shell/src/rules/RulesFile.{h,cpp}`, `crates/ravel-ipc/src/rules.rs`,
-`tests/fixtures/rules/opened-by*.toml` and `.expected.json`; `TabManager` saves `openedBy`;
+`tests/fixtures/rules/opened-by*.toml`, `away-unload-after*.toml` and their `.expected.json`
+(`RuleEffect` gains `awayUnloadAfterMs`, with `"never"` as its own value); `TabManager` saves
+`openedBy`; the Step B resolver reads `awayUnloadAfterMs`;
 `docs/rules.md`; `scripts/bench/space_sleep.py` and a section in `docs/benchmarking.md`.
 
 **Done when:**
-- Both parsers match on the new fixtures, warnings included; `ravel rules test <url> --opened-by
+- Both parsers match on the new fixtures, warnings included (bad duration; `away_unload_after` with
+  `sleep = "freeze"`, `"doze"` or `"awake"` in the same rule);
+- `ravel rules test <url> --space Work` shows the `away_unload_after` that applies and which rule set
+  it; with no rule it shows `away_spaces_unload_after` "from config.toml" or "default"; `ravel rules test <url> --opened-by
   assistant` names the winning rule.
 - `space_sleep.py` reproduces §2's run 2 and 3 numbers (±20% timing) on `main`, and the A targets on
   the RAV-54 build.
 
 ---
 
-## 11. Decisions for Erik
+## 11. Decisions (answered by Erik, 2026-12-15)
 
-The design assumes each recommendation.
+All five are decided; the design above follows them.
 
-**D1. What does "Sleep Space now" do to its tabs?**
-- (a) **Recommended:** everything hidden goes to its deepest state now, and **Doze tabs freeze too**
-  (their messages pause until you go back or wake the Space). Always-awake tabs are left alone. The
-  Space stays asleep until you return.
-- (b) Each tab's own level, deepest state (Doze keeps running), like the folder's "Sleep 6 tabs now".
-  Gentler, but "sleep this Space" then leaves Slack or Discord running.
-- (c) Unload everything: 0 MB, and every tab reloads when you come back.
+| | Question | Decision |
+|---|---|---|
+| D1 | What does "Sleep Space now" do to its tabs? | **(a)** Everything hidden goes to its deepest state now, and **Doze tabs freeze too**: their messages pause until you go back or wake the Space. Always-awake tabs are left alone. The Space stays asleep until you return. (§3.2) |
+| D2 | What happens to Spaces you're not in? | **Adjustable, default 1 hour.** After that long away, their "Unload after" tabs unload; Essentials, Freeze, Doze and Always-awake tabs are untouched and the dot doesn't change. Set in Settings → Performance (Never / 30 min / 1 h / 2 h / 4 h), in `config.toml` (`[lifecycle] away_spaces_unload_after`, any 1m–7d or `"never"`) and per Space, site or folder in `rules.toml` (`away_unload_after`, new). (§3.3, §5, §6) |
+| D3 | The Automation Space after an assistant is done | **(a)** Freeze at once, **stay frozen 2 minutes**, then unload (`[lifecycle.automation] keep_frozen_for = "2m"`). (§3.4, §4.2) |
+| D4 | Right-clicking a Space dot | **(a)** A small menu: Edit Space…, Sleep ›, Sleep Space now / Wake Space. (§7.1) |
+| D5 | Where a Space's level sits | **(a)** Below folders, above "sites that send notifications doze" and the kind defaults, so the Space setting wins over the notification doze. (§3.1) |
 
-**D2. What happens to Spaces you're not in?**
-- (a) **Recommended:** after **1 hour** away, their "Unload after" tabs unload (sooner than their own
-  2 h for pinned). Freeze and Doze tabs are untouched; the dot doesn't change.
-- (b) Never. RAV-48 timers only.
-- (c) After N away, the whole Space goes to sleep as in D1. This also pauses Doze tabs, so messages
-  stop.
-- (d) Same as (a) with a different default (30 min or 2 h).
+**Erik's follow-up on D5: can I still override this for Essentials?** Yes, and nothing extra is
+needed. Essentials belong to no Space, so a Space level never touches them in any Space. They follow
+their own level: the Essentials default (Settings → Performance → Defaults → Essentials), the
+"Sleep: all Essentials" group menu, or a per-tile **Sleep** menu. The UI says so where it matters:
+the Space's "Tabs in this Space" submenu and the Performance → Spaces card both show **"Essentials keep
+their own setting"**. Inside a Space, a tab's own level or its folder's level still beats the Space
+level, so "Work: Freeze" with Gmail set to Doze keeps Gmail dozing.
 
-**D3. The Automation Space after an assistant is done:**
-- (a) **Recommended:** freeze at once, **stay frozen 2 minutes**, then unload. Follow-ups within
-  2 min are instant; after that, 0 MB.
-- (b) Unload right away: 0 MB sooner, but every follow-up after a 30 s pause reloads its page
-  (about 0.7–3 s).
-- (c) Stay frozen 10 minutes, then unload.
-- (d) Stay frozen and never unload: instant forever, tens of MB per site kept.
-
-**D4. Right-clicking a Space dot:**
-- (a) **Recommended:** a small menu (Edit Space…, Sleep ›, Sleep Space now / Wake Space). Editing
-  takes one more click.
-- (b) Keep opening the editor, and add a Sleep row and a Sleep Space button inside it.
-- (c) No dot UI: Space sleep only in Settings → Performance and the CLI.
-
-**D5. Where does a Space's level sit in the precedence chain?**
-- (a) **Recommended:** below folders, above "sites that send notifications doze" and the kind defaults.
-  "Work: Freeze" freezes Gmail in Work too, because anything you set yourself wins (your Q2 rule).
-- (b) Below notifications: notification sites keep dozing in a Freeze Space, and only Essentials,
-  Pinned and Today defaults are overridden.
-- (c) Above folders: the Space level beats folder levels inside it.
+**Also from Erik:** Step A (the Sandboxed-login fix, `PrivateSessionKeeper`) ships first (§10).
 
 ---
 
@@ -708,13 +780,13 @@ The design assumes each recommendation.
 
 | Risk | Mitigation |
 |---|---|
-| **Signed-out Sandboxed reads** if every Sandboxed view closes (upstream `WeakPtr`). Real today, not only after this design. | Step C ships **before or with** Step B, never after. Its self-test is a merge gate. |
+| **Signed-out Sandboxed reads** if every Sandboxed view closes (upstream `WeakPtr`). Real today, not only after this design. | Step A ships **first**, on its own branch, before Steps B and C (decided by Erik, §10). Its self-test is a merge gate. |
 | Upstream changes `session_for_new_view` or private-session lifetime on a pin bump. | Kept in one file (`PrivateSessionKeeper`); the self-test catches it; it's public API. |
 | A command on an unloaded tab exceeds an agent's own timeout (slow site). | `wake_ms` is reported; the 10 s wake budget is separate from the command timeout; the D3 default keeps follow-ups warm for 2 min. |
-| Users don't notice that Sleep Space paused Discord (D1a). | Tooltip and meter say "Messages paused while Work sleeps"; entering the Space wakes it; option (b) is one decision away. |
+| Users don't notice that Sleep Space paused Discord (D1 (a)). | Tooltip and meter say "Messages paused while Work sleeps"; entering the Space wakes it; a tab or folder set to Doze is paused too, so the copy names the Space, not the tab. |
 | A dimmed dot is too subtle, or too similar to "inactive". | α0.16 versus 0.35 is the same step RAV-48 uses for unloaded tabs (α0.55 versus 1). The tooltip always says "Asleep". Erik reviews mockup 2. |
 | Changing right-click to a menu breaks muscle memory (D4). | "Edit Space…" is the first item and opens the same editor. |
 | Downloads interrupted by freezing or unloading. | "Downloading" kept-awake reason until verified (§9). |
-| Timing numbers in §2 are noisy (machine under load, loopback pages). | Memory numbers are stable. Timings are re-measured by `space_sleep.py` on a quiet machine (`--wait-idle`, RAV-52 gate) before Step B's Done-when is checked. |
+| Timing numbers in §2 are noisy (machine under load, loopback pages). | Memory numbers are stable. Timings are re-measured by `space_sleep.py` on a quiet machine (`--wait-idle`, RAV-52 gate) before Step C's Done-when is checked. |
 | Frozen-state numbers weren't measured here (no freezer in bwrap). | Scenario B runs in a NixOS VM with a user systemd, never on Erik's session. |
 | `asleep` state and away timers interact with PSI or the rules reload in unexpected ways. | One state machine in `TabLifecycleManager`; simulated-clock tests cover the combinations in §9. |

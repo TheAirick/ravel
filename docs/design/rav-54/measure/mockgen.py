@@ -104,7 +104,8 @@ sub_work = f"""<div class="menu" style="left:330px;top:332px;width:292px">
 {levels_rows('freeze', None)}
 <div class="chips"><span class="chip">15m</span><span class="chip">30m</span><span class="chip">1h</span><span class="chip">2h</span><span class="chip">4h</span><span class="chip">&hellip;</span></div>
 <div class="msep"><i></i></div>
-<div class="mcap">Folders and tabs with their own level keep it</div>
+<div class="mcap">Essentials keep their own setting</div>
+<div class="mcap" style="padding-top:0">Folders and tabs with their own level keep it</div>
 </div>"""
 
 menu_shop = f"""<div class="menu" style="left:660px;top:150px;width:236px">
@@ -187,7 +188,7 @@ def sdot(c, dim=False):
 
 
 spaces_card = (
-    '<div class="grp"><div class="glabel">Spaces<span class="gr"></span></div><div class="card">'
+    '<div class="grp"><div class="glabel">Spaces<span class="gr"><span style="font-size:11px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--t3,rgba(160,168,192,.6))">Essentials keep their own setting</span></span></div><div class="card">'
     + row(sdot("#7AA2F7") + "Personal", "You are here &middot; 9 tabs &middot; 412 MB", pop("Use defaults"))
     + row(sdot("#9ECE6A") + "Work", "11 tabs &middot; 38 MB &middot; frozen", pop("Freeze") + act("Sleep"))
     + row(sdot("#E0AF68", True) + "Shopping", "Asleep since 14:02 &middot; 6 tabs &middot; 0 MB", pop("Unload after 30 minutes") + act("Wake"))
