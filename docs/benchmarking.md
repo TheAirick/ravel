@@ -279,8 +279,8 @@ Rules of thumb:
   `runs[].disturbed_by`, `runs[].peak_load_during` and `failures`. A run that something
   disturbed is a reason to repeat it, not to explain it away.
 - **Check that the page was in front.** `runs[].page.visibilityState` should be `visible`.
-  `hasFocus` is `false` in headless weston for every browser (it has no keyboard), which doesn't
-  throttle anything.
+  `hasFocus` may be `false`, because headless weston has no keyboard (Ravel and Helium report
+  `false`, Ladybird `true`). A visible page that lacks focus isn't throttled.
 - **Ravel vs Ladybird is the shell's overhead.** The same engine and pin run under different
   UIs. Ravel's page viewport is narrower, because the sidebar takes part of the 1280 px.
   Speedometer runs its workloads in a fixed 800×600 frame, so this doesn't change the work done.
@@ -307,7 +307,9 @@ scripts/bench/speedometer.sh run --browser ravel,ladybird --iterations 5 --suite
 
 ## First baseline (2026-12-15)
 
-The reference point for later performance work. Ravel release build of `607f62b`
+Superseded as the reference point by the three-way baseline below; kept for history.
+
+Ravel release build of `607f62b`
 (`/nix/store/mhm6rxkb…-ravel-0.1.0`; the measuring commit `01f4670` only adds this harness), and
 plain Ladybird at the same pin (`518646bc`, `/nix/store/li4zvml0…-ladybird-wrapped-0-unstable-2026-12-12`).
 
@@ -342,3 +344,68 @@ scripts/bench/speedometer.sh run --browser ravel,ladybird --iterations 10 --wait
 ```
 
 Files: `~/.local/share/ravel/bench/20261215-100033-{ravel,ladybird}-01f4670.json`.
+
+## Three-way baseline with Helium (2026-12-15)
+
+The current reference point. It uses the same Ravel release build of `607f62b`
+(`/nix/store/mhm6rxkb…-ravel-0.1.0`), plain Ladybird at the same pin
+(`/nix/store/li4zvml0…-ladybird-wrapped-0-unstable-2026-12-12`), and Helium 0.19.2.1
+(Chromium 155.0.8059.39, `/nix/store/j9s0lrkd…-helium-0.19.2.1`). The harness was at
+`6c2dbe4`.
+
+Conditions: the same machine, CPUs, display and window as the first baseline. Specifically:
+- The gate passed after 3.2 minutes of waiting (load 1.68).
+- There were 10 runs per browser, in A B C, C B A order.
+- No run failed and no run was disturbed. The highest load during a run was 2.15.
+- WebGL in Helium reported `ANGLE (NVIDIA … RTX 4070 SUPER, OpenGL ES 3.2)`, so it rendered on
+  the GPU.
+- uBlock Origin was off in every Helium run.
+
+| | Score (mean ± 95% CI) | sd |
+| --- | --- | --- |
+| Ravel | **13.57 ± 0.20** (13.37–13.77) | 0.28 |
+| Ladybird | **13.49 ± 0.23** (13.26–13.72) | 0.32 |
+| Helium | **30.36 ± 0.25** (30.11–30.61) | 0.35 |
+
+What it shows:
+- **Ravel vs Ladybird:** still no measurable shell overhead (Ravel +0.6%, p = 0.57). Two suites
+  differ, both in Ravel's favour and both small:
+  - NewsSite-Nuxt: 142.6 vs 147.3 ms, p < 0.001;
+  - TodoMVC-jQuery: 182.3 vs 187.2 ms, p = 0.017.
+
+  The TodoMVC-React-Redux gap from the first baseline didn't come back (93.7 vs 89.4 ms,
+  p = 0.34), so it was most likely noise.
+- **Ladybird vs Helium (the engine gap):** Helium scores 2.25× as high (+125%, p < 0.001). Every
+  suite is faster in Helium, but the gap isn't even:
+  - **Widest (about 2.6–2.8× slower in Ladybird):** TodoMVC-Angular-Complex-DOM,
+    TodoMVC-JavaScript-ES5, NewsSite-Nuxt, NewsSite-Next, TodoMVC-Vue,
+    TodoMVC-WebComponents and Perf-Dashboard.
+  - **Narrowest:** Editor-TipTap (1.4×), Editor-CodeMirror and Charts-chartjs (1.7×), and
+    TodoMVC-jQuery (1.9×).
+- **Biggest single steps, in milliseconds lost:**
+  - Adding 100 to-do items: ES5 +57 ms, Angular +43 ms, ES6-Webpack +32 ms, React-Redux
+    +30 ms.
+  - The news-site page navigations: NewsSite-Next "World" +48 ms, "US" +35 ms; Nuxt "World",
+    "Politics" and "US" about +30 ms each.
+  - jQuery "complete all items": +47 ms.
+  - Zooming the React Stockcharts SVG: +45 ms.
+- **Biggest ratios:** "delete all items" in the TodoMVC apps is 3–4.4× slower (WebComponents
+  4.4×, ES5 3.6×, Angular 3.3×, Vue 3.1×). Perf-Dashboard's Render and SelectingRange are
+  2.8–2.9× slower.
+- **Synchronous vs asynchronous time:** summed over all steps, Ladybird spends 2.2× as long as
+  Helium in the synchronous part of each step (the script and DOM work), and 2.5× as long in the
+  asynchronous part (style, layout and paint up to the next frame). Rendering after the script
+  is slightly further behind than the script itself.
+
+The viewports differ (Ravel 972×800 next to its sidebar, Ladybird 1280×724 under its toolbar,
+Helium 1280×800). Speedometer runs its workloads in a fixed 800×600 frame, so this doesn't
+change the work done.
+
+Command:
+
+```sh
+scripts/bench/speedometer.sh run --browser ravel,ladybird,helium --iterations 10 --wait-idle 7200
+scripts/bench/speedometer.sh compare ~/.local/share/ravel/bench/20261215-101349-{ladybird,helium}-6c2dbe4.json --all
+```
+
+Files: `~/.local/share/ravel/bench/20261215-101349-{ravel,ladybird,helium}-6c2dbe4.json`.
