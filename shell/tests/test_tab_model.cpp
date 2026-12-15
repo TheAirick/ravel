@@ -3444,7 +3444,6 @@ auto_redirect = false
         "RAV-6: parsed values and lowercase domain normalization match Rust ravel-ipc");
 
     QStringList const badConfigs = {
-        QStringLiteral("[Theme]\nmode = \"dark\"\n"),
         QStringLiteral("[theme]\nmode = \"Dark\"\n"),
         QStringLiteral("[theme]\naccent = \"System\"\n"),
         QStringLiteral("[theme]\naccent = \"#fff\"\n"),
@@ -3466,6 +3465,9 @@ auto_redirect = false
     }
     // RAV-6: unknown keys and sections are skipped with a warning, never applied, and never
     // knock the rest of the config back to defaults (parity with Rust from_toml_str_compat).
+    check(cfg.loadFromTomlStrings(QStringLiteral("[Theme]\nmode = \"dark\"\n")) && cfg.themeMode() != QStringLiteral("dark")
+            && cfg.configWarnings() == QStringList { QStringLiteral("[Theme]") },
+        "RAV-6: RavelConfig ignores (never applies) uppercase section [Theme] with a warning");
     check(cfg.loadFromTomlStrings(QStringLiteral("[theme]\nunknown = true\n"))
             && cfg.configWarnings() == QStringList { QStringLiteral("theme.unknown") },
         "RAV-6: RavelConfig ignores unknown [theme] key with a warning");
