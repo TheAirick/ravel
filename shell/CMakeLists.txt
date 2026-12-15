@@ -503,6 +503,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/DiscardBlockers.h
         src/lifecycle/DiscardSnapshot.h
         src/lifecycle/DiscardSnapshot.cpp
+        src/lifecycle/DiscardBridge.h
+        src/lifecycle/DiscardBridge.cpp
         src/lifecycle/SleepPolicy.h
         src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h
@@ -941,6 +943,8 @@ add_executable(ravel-presentation-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
@@ -1162,6 +1166,8 @@ add_executable(ravel-tabmodel-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
@@ -1447,6 +1453,8 @@ add_executable(ravel-lifecycle-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
@@ -1587,6 +1595,8 @@ add_executable(ravel-palette-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
@@ -1872,6 +1882,8 @@ add_executable(ravel-essentials-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/model/DownloadsManager.h
@@ -2075,6 +2087,8 @@ add_executable(ravel-boosts-vim-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/model/SessionStore.h

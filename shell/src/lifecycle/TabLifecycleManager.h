@@ -2,6 +2,7 @@
 
 #include "lifecycle/CgroupFreezer.h"
 #include "lifecycle/DiscardBlockers.h"
+#include "lifecycle/DiscardSnapshot.h"
 #include "lifecycle/PsiMemoryMonitor.h"
 #include "lifecycle/SleepPolicy.h"
 
@@ -77,6 +78,12 @@ public:
     // upstream reports no event when a visible page gains a frame (or a Peek page is put) in a
     // process a frozen tab also uses.
     static constexpr int kVisibleGuardPollMs = 1000;
+    // Smart resume (step 3): an automatic unload that was declined (upstream kept nothing, files
+    // were waiting to be uploaded, a blocker appeared) isn't tried again for this long, so a
+    // frozen tab isn't thawed every sweep only to be refrozen.
+    static constexpr qint64 kDiscardDeclinedRetryMs = 5LL * 60LL * 1000LL;
+    // An unload request that never finished (its view went away) is forgotten after this long.
+    static constexpr qint64 kDiscardInFlightStaleMs = 15LL * 1000LL;
 
     struct SleepRuntime {
         qint64 frozenSinceMs { 0 };
@@ -146,6 +153,9 @@ public:
     bool discardingEndsAProcessForTab(int tabId) const;
     // Last relevant blockers that kept an automatic unload from happening (0 = none).
     quint32 lastDiscardBlockers(int tabId) const { return m_lastDiscardBlockers.value(tabId, 0); }
+    // When the last declined automatic unload of a tab may be tried again (0 = no back-off).
+    qint64 discardRetryAfterMs(int tabId) const { return m_discardRetryAfterMs.value(tabId, 0); }
+    bool isDiscardInFlight(int tabId) const { return m_discardInFlightTabs.contains(tabId); }
     void setDiscardSignalsForTesting(
         std::function<quint32(int tabId, DiscardReason reason)> blockers,
         std::function<bool(int tabId)> endsAProcess);
@@ -207,6 +217,10 @@ private:
     bool compressFrozen(int tabId, qint64 now, bool force = false);
     void enforceLevelsNow();
     void discardTabAsync(int tabId, DiscardReason reason);
+    void finishDiscard(int tabId, DiscardReason reason, bool upstreamReady, DiscardSnapshot snapshot);
+    // A declined automatic unload: the tab stays loaded, is frozen again if its level says so,
+    // and isn't tried again for kDiscardDeclinedRetryMs.
+    void declineDiscard(int tabId, DiscardReason reason, quint32 why);
     void recomputeStats();
     void disconnectAllBindings();
 
@@ -224,6 +238,8 @@ private:
     PsiMemoryMonitor m_psiMonitor;
     QTimer m_sweepTimer;
     QSet<int> m_discardInFlightTabs;
+    QHash<int, qint64> m_discardInFlightSinceMs;
+    QHash<int, qint64> m_discardRetryAfterMs;
 
     int m_frozenTabCount { 0 };
     int m_dozingTabCount { 0 };

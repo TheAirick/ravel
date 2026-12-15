@@ -148,6 +148,7 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
     disconnectAllBindings();
     m_freezer.thawAll();
     m_discardInFlightTabs.clear();
+    m_discardInFlightSinceMs.clear();
     m_sleepRuntime.clear();
 
     m_tabManager = tabManager;
@@ -173,6 +174,8 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 }
                 m_freezer.dissociateTab(tabId);
                 m_discardInFlightTabs.remove(tabId);
+                m_discardInFlightSinceMs.remove(tabId);
+                m_discardRetryAfterMs.remove(tabId);
                 m_lastDiscardBlockers.remove(tabId);
                 m_sleepRuntime.remove(tabId);
                 recomputeStats();
@@ -187,6 +190,8 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 }
                 m_freezer.dissociateTab(tabId);
                 m_discardInFlightTabs.remove(tabId);
+                m_discardInFlightSinceMs.remove(tabId);
+                m_discardRetryAfterMs.remove(tabId);
                 m_lastDiscardBlockers.remove(tabId);
                 m_sleepRuntime.remove(tabId);
                 recomputeStats();
@@ -196,6 +201,8 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
             [this](int tabId) {
                 m_freezer.dissociateTab(tabId);
                 m_discardInFlightTabs.remove(tabId);
+                m_discardInFlightSinceMs.remove(tabId);
+                m_discardRetryAfterMs.remove(tabId);
                 m_sleepRuntime.remove(tabId);
                 recomputeStats();
             }));
@@ -793,7 +800,10 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
             // Measured from when the tab was hidden, not from when it froze. Upstream blockers
             // (typed text, a permission prompt, sound in the last minute, ...) keep it loaded and
             // frozen; the next sweep asks again.
-            if (hiddenMs >= sleep.unloadAfterMs && !isTabExemptEntry(tab, /*forFreeze=*/false)) {
+            // A declined unload (smart resume couldn't keep the tab's state) waits out its
+            // back-off frozen, instead of being thawed and asked again every sweep.
+            if (hiddenMs >= sleep.unloadAfterMs && now >= m_discardRetryAfterMs.value(tab.id, 0)
+                && !isTabExemptEntry(tab, /*forFreeze=*/false)) {
                 quint32 const blockers = discardBlockersForTab(tab.id, DiscardReason::Inactivity);
                 if (blockers == DiscardBlocker::None) {
                     m_lastDiscardBlockers.remove(tab.id);
@@ -874,7 +884,7 @@ int TabLifecycleManager::selectPsiDiscardCandidate(bool allowFreezeLastResort) c
     Best freezeAny;
 
     for (auto const& tab : m_tabManager->tabs()) {
-        if (!tab.isLoaded || m_discardInFlightTabs.contains(tab.id))
+        if (!tab.isLoaded || m_discardInFlightTabs.contains(tab.id) || now < m_discardRetryAfterMs.value(tab.id, 0))
             continue;
         if (isTabExemptEntry(tab, /*forFreeze=*/false))
             continue;
@@ -1240,9 +1250,15 @@ bool TabLifecycleManager::wakeTabNow(int tabId)
 
 void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
 {
-    bool const isPsiDiscard = reason == DiscardReason::MemoryPressure;
-    if (!m_tabManager || tabId < 0 || m_discardInFlightTabs.contains(tabId))
+    if (!m_tabManager || tabId < 0)
         return;
+    if (m_discardInFlightTabs.contains(tabId)) {
+        // A request whose view went away never calls back; don't let it block the tab forever.
+        if (currentTimeMs() - m_discardInFlightSinceMs.value(tabId, 0) < kDiscardInFlightStaleMs)
+            return;
+        m_discardInFlightTabs.remove(tabId);
+        m_discardInFlightSinceMs.remove(tabId);
+    }
 
     auto const* tab = m_tabManager->tabById(tabId);
     if (!tab || isTabExemptEntry(*tab, /*forFreeze=*/false))
@@ -1253,53 +1269,119 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
             m_lastDiscardBlockers.insert(tabId, blockers);
             return;
         }
+    } else {
+        // The user asked: whatever kept automatic unloads back no longer applies.
+        m_discardRetryAfterMs.remove(tabId);
     }
 
-    // Synchronously thaw BEFORE capturing Stage-2 snapshot or tearing down WebContent!
+    // Pages must run to save where the user was: thaw before anything else.
     thawTabSync(tabId);
 
-    auto applyDiscard = [this, tabId, isPsiDiscard, reason](DiscardSnapshot snap) {
-        m_discardInFlightTabs.remove(tabId);
-        if (!m_tabManager)
-            return;
-        auto const* cur = m_tabManager->tabById(tabId);
-        // Re-check full exemptions right before teardown so a tab that started playing audio,
-        // became pinned/essential/foldered, entered PiP, became agentActive, or became visible
-        // during the <=250 ms snapshot window is spared.
-        if (!cur || isTabExemptEntry(*cur, /*forFreeze=*/false))
-            return;
-        // Automatic unloads also re-ask upstream: a blocker that appeared meanwhile (typed text,
-        // a permission prompt) keeps the tab loaded.
-        if (reason != DiscardReason::UserRequest) {
-            quint32 const blockers = discardBlockersForTab(tabId, reason);
-            if (blockers != DiscardBlocker::None) {
-                m_lastDiscardBlockers.insert(tabId, blockers);
-                return;
-            }
-        }
-        if (m_tabManager->discardTabWithSnapshot(tabId, std::move(snap))) {
-            m_freezer.dissociateTab(tabId);
-            if (isPsiDiscard)
-                m_lastPsiDiscardMs = currentTimeMs();
-            recomputeStats();
-            emit tabDiscardCompleted(tabId);
-        }
-    };
-
-    if (tab->webView && tab->webView->hasLivePageView()) {
-        m_discardInFlightTabs.insert(tabId);
-        tab->webView->captureDiscardSnapshot(
-            [this, applyDiscard = std::move(applyDiscard)](DiscardSnapshot snap) mutable {
-                // Defer teardown onto the next Qt event loop turn so we NEVER destroy LibWebView's
-                // ViewImplementation synchronously from inside its own on_received_js_console_result AK::Function!
-                QTimer::singleShot(0, this, [applyDiscard = std::move(applyDiscard), snap = std::move(snap)]() mutable {
-                    applyDiscard(std::move(snap));
-                });
-            },
-            /*timeoutMs=*/250);
-    } else {
-        applyDiscard(DiscardSnapshot {});
+    if (!tab->webView || !tab->webView->hasLivePageView()) {
+        finishDiscard(tabId, reason, /*upstreamReady=*/false, DiscardSnapshot {});
+        return;
     }
+
+    // Smart resume (design §5.1): upstream's pages save their history state, Ravel captures media,
+    // scroll and form fields, then finishDiscard() decides on a later event-loop turn.
+    m_discardInFlightTabs.insert(tabId);
+    m_discardInFlightSinceMs.insert(tabId, currentTimeMs());
+    QPointer<RavelWebViewItem> view = tab->webView;
+    view->beginDiscard(reason, [this, tabId, reason, view](bool upstreamReady, DiscardSnapshot snap) {
+        if (!m_discardInFlightTabs.contains(tabId)) {
+            // Cancelled meanwhile (the tab was closed, woken or unloaded another way).
+            if (upstreamReady && view)
+                view->declineDiscard();
+            return;
+        }
+        finishDiscard(tabId, reason, upstreamReady, std::move(snap));
+    });
+}
+
+void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, bool upstreamReady, DiscardSnapshot snapshot)
+{
+    m_discardInFlightTabs.remove(tabId);
+    m_discardInFlightSinceMs.remove(tabId);
+    if (!m_tabManager)
+        return;
+    auto const* cur = m_tabManager->tabById(tabId);
+    RavelWebViewItem* view = cur ? cur->webView.data() : nullptr;
+    bool const automatic = reason != DiscardReason::UserRequest;
+
+    // Re-check full exemptions right before teardown: a tab that started playing audio, became
+    // visible, entered PiP or became agent-active while its state was saved is spared (and not
+    // refrozen: it has a reason to be awake).
+    if (!cur || !cur->isLoaded || isTabExemptEntry(*cur, /*forFreeze=*/false)) {
+        if (view)
+            view->declineDiscard();
+        return;
+    }
+
+    if (automatic) {
+        // Upstream never said go (the tab was shown meanwhile, or its pages took too long).
+        if (view && view->hasLivePageView() && !upstreamReady) {
+            declineDiscard(tabId, reason, DiscardBlocker::StateNotKept);
+            return;
+        }
+        // A blocker that appeared meanwhile (typed text, a permission prompt), or files waiting to
+        // be uploaded (chosen in a picker or dropped onto the page), keeps the tab loaded.
+        quint32 const blockers = discardBlockersForTab(tabId, reason)
+            | (snapshot.filesPending ? quint32(DiscardBlocker::FileSelected) : quint32(DiscardBlocker::None));
+        if (blockers != DiscardBlocker::None) {
+            declineDiscard(tabId, reason, blockers);
+            return;
+        }
+    }
+
+    // Upstream keeps the tab's sessionStorage, mute state and back/forward history. If it keeps
+    // nothing, an automatic unload doesn't happen: the tab stays loaded and frozen. The user's own
+    // "Unload tab" still works, with Ravel's snapshot only.
+    if (view && upstreamReady && !view->keepDiscardState(snapshot)) {
+        if (automatic) {
+            declineDiscard(tabId, reason, DiscardBlocker::StateNotKept);
+            return;
+        }
+        snapshot.kept.reset();
+    } else if (view && !upstreamReady) {
+        view->declineDiscard();
+    }
+
+    if (m_tabManager->discardTabWithSnapshot(tabId, std::move(snapshot))) {
+        m_freezer.dissociateTab(tabId);
+        m_lastDiscardBlockers.remove(tabId);
+        m_discardRetryAfterMs.remove(tabId);
+        if (reason == DiscardReason::MemoryPressure)
+            m_lastPsiDiscardMs = currentTimeMs();
+        recomputeStats();
+        emit tabDiscardCompleted(tabId);
+    }
+}
+
+void TabLifecycleManager::declineDiscard(int tabId, DiscardReason reason, quint32 why)
+{
+    Q_UNUSED(reason);
+    if (!m_tabManager)
+        return;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab)
+        return;
+    if (tab->webView)
+        tab->webView->declineDiscard();
+    m_lastDiscardBlockers.insert(tabId, why);
+    m_discardRetryAfterMs.insert(tabId, currentTimeMs() + kDiscardDeclinedRetryMs);
+    // It was thawed so its pages could save their state: freeze it again right away if its level
+    // says so and nothing keeps it awake now.
+    bool refrozen = false;
+    if (tab->isLoaded && !isTabExemptEntry(*tab, /*forFreeze=*/true) && m_freezer.isAvailable()) {
+        SleepLevel const level = resolvedSleepForTab(tabId).level;
+        if (level == SleepLevel::Freeze || level == SleepLevel::Unload) {
+            refrozen = freezeTabNow(tabId);
+            updateVisibleGuardTimer();
+            recomputeStats();
+        }
+    }
+    std::cerr << "ravel-shell: kept tab " << tabId << (refrozen ? " loaded and frozen (" : " loaded (")
+              << DiscardBlocker::names(why).join(QStringLiteral(", ")).toStdString() << ")\n";
 }
 
 void TabLifecycleManager::recomputeStats()
@@ -1336,6 +1418,7 @@ void TabLifecycleManager::thawAllAndShutdown()
     // RAV-48: hand every tab scope back to systemd so none is left behind as an empty unit.
     m_freezer.releaseAllScopes();
     m_discardInFlightTabs.clear();
+    m_discardInFlightSinceMs.clear();
 }
 
 }

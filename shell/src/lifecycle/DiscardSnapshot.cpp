@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include <cmath>
 
@@ -20,6 +21,22 @@ bool matchesSensitiveNameOrId(QString const& text)
         QStringLiteral("pass|pwd|secret|token|csrf|card|cvv|ssn"),
         QRegularExpression::CaseInsensitiveOption);
     return kSensitivePattern.match(text).hasMatch();
+}
+
+double finiteNonNegative(double v)
+{
+    return (std::isfinite(v) && v > 0.0) ? v : 0.0;
+}
+
+double clampRate(double v)
+{
+    // HTMLMediaElement accepts far more, but a resume point outside this range is noise.
+    return (std::isfinite(v) && v >= 0.0625 && v <= 16.0) ? v : 1.0;
+}
+
+double clampVolume(double v)
+{
+    return (std::isfinite(v) && v >= 0.0 && v <= 1.0) ? v : 1.0;
 }
 
 bool matchesSensitiveAutocomplete(QString const& autocomplete)
@@ -159,7 +176,175 @@ DiscardSnapshot DiscardSnapshot::fromCapturedJson(QString const& rawJson, QStrin
         snap.fields.append(std::move(entry));
     }
 
+    snap.filesPending = obj.value(QStringLiteral("filesPending")).toBool(false);
+
+    QJsonArray const rawMedia = obj.value(QStringLiteral("media")).toArray();
+    for (QJsonValue const& v : rawMedia) {
+        if (snap.media.size() >= kMaxMedia)
+            break;
+        if (!v.isObject())
+            continue;
+        QJsonObject const mo = v.toObject();
+        CapturedMedia m;
+        m.tag = mo.value(QStringLiteral("tag")).toString().trimmed().toLower();
+        if (m.tag != QStringLiteral("video") && m.tag != QStringLiteral("audio"))
+            continue;
+        m.index = mo.value(QStringLiteral("index")).toInt(-1);
+        if (m.index < 0)
+            continue;
+        m.src = mo.value(QStringLiteral("src")).toString().left(kMaxMediaSrcChars);
+        m.currentTime = finiteNonNegative(mo.value(QStringLiteral("time")).toDouble(0.0));
+        m.duration = finiteNonNegative(mo.value(QStringLiteral("duration")).toDouble(0.0));
+        m.paused = mo.value(QStringLiteral("paused")).toBool(true);
+        m.playbackRate = clampRate(mo.value(QStringLiteral("rate")).toDouble(1.0));
+        m.volume = clampVolume(mo.value(QStringLiteral("volume")).toDouble(1.0));
+        m.muted = mo.value(QStringLiteral("muted")).toBool(false);
+        snap.media.append(std::move(m));
+    }
+
     return snap;
+}
+
+double DiscardSnapshot::primaryMediaSeconds() const
+{
+    for (QString const& tag : { QStringLiteral("video"), QStringLiteral("audio") }) {
+        for (auto const& m : media) {
+            if (m.tag == tag && m.currentTime >= kMinResumeSeconds)
+                return m.currentTime;
+        }
+    }
+    return -1.0;
+}
+
+bool DiscardSnapshot::hasResumePoint() const
+{
+    return valid && (scrollX > 0.0 || scrollY > 0.0 || primaryMediaSeconds() >= kMinResumeSeconds);
+}
+
+QJsonObject DiscardSnapshot::toResumeJson() const
+{
+    if (!hasResumePoint())
+        return {};
+    QJsonObject obj;
+    obj.insert(QStringLiteral("v"), kSchemaVersion);
+    obj.insert(QStringLiteral("scrollX"), std::round(scrollX));
+    obj.insert(QStringLiteral("scrollY"), std::round(scrollY));
+    QJsonArray arr;
+    for (auto const& m : media) {
+        if (m.currentTime < kMinResumeSeconds)
+            continue;
+        QJsonObject mo;
+        mo.insert(QStringLiteral("tag"), m.tag);
+        mo.insert(QStringLiteral("index"), m.index);
+        mo.insert(QStringLiteral("time"), std::round(m.currentTime * 1000.0) / 1000.0);
+        if (m.playbackRate != 1.0)
+            mo.insert(QStringLiteral("rate"), m.playbackRate);
+        if (m.volume != 1.0)
+            mo.insert(QStringLiteral("volume"), m.volume);
+        if (m.muted)
+            mo.insert(QStringLiteral("muted"), true);
+        arr.append(mo);
+    }
+    if (!arr.isEmpty())
+        obj.insert(QStringLiteral("media"), arr);
+    return obj;
+}
+
+DiscardSnapshot DiscardSnapshot::fromResumeJson(QJsonObject const& obj, QString const& pageUrl)
+{
+    DiscardSnapshot snap;
+    snap.url = pageUrl.trimmed();
+    if (obj.value(QStringLiteral("v")).toInt(-1) != kSchemaVersion || snap.url.isEmpty())
+        return snap;
+    snap.scrollX = finiteNonNegative(obj.value(QStringLiteral("scrollX")).toDouble(0.0));
+    snap.scrollY = finiteNonNegative(obj.value(QStringLiteral("scrollY")).toDouble(0.0));
+    for (QJsonValue const& v : obj.value(QStringLiteral("media")).toArray()) {
+        if (snap.media.size() >= kMaxMedia)
+            break;
+        QJsonObject const mo = v.toObject();
+        CapturedMedia m;
+        m.tag = mo.value(QStringLiteral("tag")).toString();
+        if (m.tag != QStringLiteral("video") && m.tag != QStringLiteral("audio"))
+            continue;
+        m.index = mo.value(QStringLiteral("index")).toInt(-1);
+        if (m.index < 0)
+            continue;
+        m.currentTime = finiteNonNegative(mo.value(QStringLiteral("time")).toDouble(0.0));
+        m.playbackRate = clampRate(mo.value(QStringLiteral("rate")).toDouble(1.0));
+        m.volume = clampVolume(mo.value(QStringLiteral("volume")).toDouble(1.0));
+        m.muted = mo.value(QStringLiteral("muted")).toBool(false);
+        snap.media.append(std::move(m));
+    }
+    snap.valid = true;
+    snap.fromDisk = true;
+    if (!snap.hasResumePoint())
+        snap.valid = false;
+    return snap;
+}
+
+QString DiscardSnapshot::urlWithResumeTime(QString const& rawUrl, double seconds)
+{
+    if (!std::isfinite(seconds) || seconds < kMinResumeSeconds)
+        return rawUrl;
+    QUrl url(rawUrl.trimmed());
+    if (!url.isValid())
+        return rawUrl;
+    QString const scheme = url.scheme().toLower();
+    if (scheme != QStringLiteral("https") && scheme != QStringLiteral("http"))
+        return rawUrl;
+    QString host = url.host().toLower();
+    if (host.startsWith(QStringLiteral("www.")))
+        host = host.mid(4);
+    else if (host.startsWith(QStringLiteral("m.")))
+        host = host.mid(2);
+    QString const path = url.path();
+    qint64 const whole = static_cast<qint64>(std::floor(seconds));
+
+    auto withQueryItem = [&](QString const& key, QString const& value, QStringList const& alsoDrop) {
+        QUrlQuery query(url);
+        query.removeAllQueryItems(key);
+        for (QString const& drop : alsoDrop)
+            query.removeAllQueryItems(drop);
+        query.addQueryItem(key, value);
+        url.setQuery(query);
+        return url.toString(QUrl::FullyEncoded);
+    };
+
+    // YouTube: watch?v=ID&t=83s, youtu.be/ID?t=83 (the site's own share links).
+    if ((host == QStringLiteral("youtube.com") || host == QStringLiteral("music.youtube.com"))
+        && path == QStringLiteral("/watch") && QUrlQuery(url).hasQueryItem(QStringLiteral("v"))) {
+        return withQueryItem(QStringLiteral("t"), QStringLiteral("%1s").arg(whole), { QStringLiteral("start"), QStringLiteral("time_continue") });
+    }
+    if (host == QStringLiteral("youtu.be") && path.size() > 1)
+        return withQueryItem(QStringLiteral("t"), QString::number(whole), { QStringLiteral("start") });
+
+    // Vimeo: vimeo.com/123456 and player.vimeo.com/video/123456 take #t=83s.
+    static QRegularExpression const kVimeoPath(QStringLiteral("^/(?:video/)?\\d+(?:/[^/]*)?/?$"));
+    if ((host == QStringLiteral("vimeo.com") || host == QStringLiteral("player.vimeo.com")) && kVimeoPath.match(path).hasMatch()) {
+        url.setFragment(QStringLiteral("t=%1s").arg(whole));
+        return url.toString(QUrl::FullyEncoded);
+    }
+
+    // Twitch VODs: twitch.tv/videos/123456?t=1h2m3s (live channels have no position).
+    static QRegularExpression const kTwitchPath(QStringLiteral("^/videos/\\d+/?$"));
+    if (host == QStringLiteral("twitch.tv") && kTwitchPath.match(path).hasMatch()) {
+        qint64 const h = whole / 3600;
+        qint64 const m = (whole % 3600) / 60;
+        qint64 const s = whole % 60;
+        QString hms;
+        if (h > 0)
+            hms += QStringLiteral("%1h").arg(h);
+        if (h > 0 || m > 0)
+            hms += QStringLiteral("%1m").arg(m);
+        hms += QStringLiteral("%1s").arg(s);
+        return withQueryItem(QStringLiteral("t"), hms, {});
+    }
+    return rawUrl;
+}
+
+QString DiscardSnapshot::resumeUrl() const
+{
+    return urlWithResumeTime(url, primaryMediaSeconds());
 }
 
 QString DiscardSnapshot::buildCaptureScript()
@@ -168,11 +353,53 @@ QString DiscardSnapshot::buildCaptureScript()
         "(() => {"
         "  try {"
         "    const sensitiveRe = /pass|pwd|secret|token|csrf|card|cvv|ssn/i;"
-        "    const sx = Math.max(0, Number(window.scrollX || document.documentElement.scrollLeft || 0) || 0);"
-        "    const sy = Math.max(0, Number(window.scrollY || document.documentElement.scrollTop || 0) || 0);"
+        // Each part is guarded on its own, so a page that trips one part still keeps the others.
+        "    let sx = 0, sy = 0;"
+        "    try {"
+        "      sx = Math.max(0, Number(window.scrollX || document.documentElement.scrollLeft || 0) || 0);"
+        "      sy = Math.max(0, Number(window.scrollY || document.documentElement.scrollTop || 0) || 0);"
+        "    } catch (_) {}"
+        // Files chosen or dropped into a file input (top document and same-origin frames): an
+        // upload that hasn't been sent, which an unload would lose.
+        "    let filesPending = false;"
+        "    try {"
+        "    const docs = [document];"
+        "    for (const fr of document.querySelectorAll('iframe, frame')) {"
+        "      try { if (fr.contentDocument) docs.push(fr.contentDocument); } catch (_) {}"
+        "    }"
+        "    for (const d of docs) {"
+        "      for (const inp of d.querySelectorAll('input[type=file]')) {"
+        "        if (inp.files && inp.files.length > 0) { filesPending = true; break; }"
+        "      }"
+        "      if (filesPending) break;"
+        "    }"
+        "    } catch (_) {}"
+        // Where each video and audio element of the top document was.
+        "    const media = [];"
+        "    try {"
+        "    const mediaEls = document.querySelectorAll('video, audio');"
+        "    for (let i = 0; i < mediaEls.length && media.length < 16; ++i) {"
+        "      try {"
+        "      const m = mediaEls[i];"
+        "      const d = Number(m.duration);"
+        "      media.push({"
+        "        tag: String(m.tagName || '').toLowerCase(),"
+        "        index: i,"
+        "        src: String(m.currentSrc || m.src || '').slice(0, 2048),"
+        "        time: Number(m.currentTime) || 0,"
+        "        duration: isFinite(d) ? d : 0,"
+        "        paused: Boolean(m.paused),"
+        "        rate: Number(m.playbackRate) || 1,"
+        "        volume: Number(m.volume),"
+        "        muted: Boolean(m.muted)"
+        "      });"
+        "      } catch (_) {}"
+        "    }"
+        "    } catch (_) {}"
+        "    const fields = [];"
+        "    try {"
         "    const forms = Array.from(document.forms || []);"
         "    const nodes = document.querySelectorAll('input, textarea, select');"
-        "    const fields = [];"
         "    let budget = 64;"
         "    for (let i = 0; i < nodes.length; ++i) {"
         "      const el = nodes[i];"
@@ -205,9 +432,10 @@ QString DiscardSnapshot::buildCaptureScript()
         "      budget += serialized.length + 1;"
         "      fields.push(item);"
         "    }"
-        "    return JSON.stringify({ scrollX: sx, scrollY: sy, fields: fields });"
+        "    } catch (_) {}"
+        "    return JSON.stringify({ v: 2, scrollX: sx, scrollY: sy, fields: fields, media: media, filesPending: filesPending });"
         "  } catch (_) {"
-        "    return JSON.stringify({ scrollX: 0, scrollY: 0, fields: [] });"
+        "    return JSON.stringify({ v: 2, scrollX: 0, scrollY: 0, fields: [], media: [], filesPending: false });"
         "  }"
         "})()");
 }
@@ -237,10 +465,30 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
     }
     payload.insert(QStringLiteral("fields"), arr);
 
+    QJsonArray mediaArr;
+    for (auto const& m : snapshot.media) {
+        if (m.currentTime < kMinResumeSeconds)
+            continue;
+        QJsonObject mo;
+        mo.insert(QStringLiteral("tag"), m.tag);
+        mo.insert(QStringLiteral("index"), m.index);
+        mo.insert(QStringLiteral("src"), m.src);
+        mo.insert(QStringLiteral("time"), m.currentTime);
+        mo.insert(QStringLiteral("rate"), m.playbackRate);
+        mo.insert(QStringLiteral("volume"), m.volume);
+        mo.insert(QStringLiteral("muted"), m.muted);
+        mediaArr.append(mo);
+    }
+    payload.insert(QStringLiteral("media"), mediaArr);
+
     QString const jsonLiteral = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
     return QStringLiteral(
                "((snap) => {"
                "  try {"
+               "    let userActed = false;"
+               "    const markActed = () => { userActed = true; };"
+               "    for (const t of ['pointerdown', 'keydown', 'touchstart', 'wheel'])"
+               "      window.addEventListener(t, markActed, { capture: true, once: true, passive: true });"
                "    const sensitiveRe = /pass|pwd|secret|token|csrf|card|cvv|ssn/i;"
                "    const nodes = document.querySelectorAll('input, textarea, select');"
                "    const forms = Array.from(document.forms || []);"
@@ -275,17 +523,79 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                "      el.dispatchEvent(new Event('input', { bubbles: true }));"
                "      el.dispatchEvent(new Event('change', { bubbles: true }));"
                "    }"
-               "    const applyScroll = () => {"
-               "      if (snap.scrollX > 0 || snap.scrollY > 0) window.scrollTo(snap.scrollX, snap.scrollY);"
-               "    };"
-               "    const initialHeight = document.documentElement ? document.documentElement.scrollHeight : 0;"
+               // Scroll: now, and again while the page is still laying out, until the user acts.
+               "    const wantScroll = snap.scrollX > 0 || snap.scrollY > 0;"
+               "    const applyScroll = () => { if (wantScroll) window.scrollTo(snap.scrollX, snap.scrollY); };"
                "    applyScroll();"
-               "    setTimeout(() => {"
-               "      const laterHeight = document.documentElement ? document.documentElement.scrollHeight : 0;"
-               "      if (laterHeight > initialHeight || Math.abs((window.scrollY || 0) - snap.scrollY) > 2) {"
-               "        applyScroll();"
+               "    for (const ms of [150, 400, 900]) {"
+               "      setTimeout(() => {"
+               "        if (userActed || !wantScroll) return;"
+               "        if (Math.abs((window.scrollY || 0) - snap.scrollY) > 2 || Math.abs((window.scrollX || 0) - snap.scrollX) > 2) applyScroll();"
+               "      }, ms);"
+               "    }"
+               // Media: back to where it was, paused. Elements a player script adds later are
+               // picked up for 20 s. A page that starts playing on its own is paused again for
+               // 15 s, unless the user pressed a key or clicked.
+               "    const media = snap.media || [];"
+               "    if (media.length > 0) {"
+               "      const isBlobLike = (s) => !s || /^(blob|mediastream|data):/i.test(s);"
+               "      const srcOf = (el) => {"
+               "        if (el.currentSrc || el.src) return String(el.currentSrc || el.src);"
+               "        const s = el.querySelector ? el.querySelector('source[src]') : null;"
+               "        return s ? String(s.src) : '';"
+               "      };"
+               "      const used = new WeakSet();"
+               "      const pick = (m, els) => {"
+               "        if (m.src && !isBlobLike(m.src)) {"
+               "          const bySrc = els.find((e) => !used.has(e) && srcOf(e) === m.src);"
+               "          if (bySrc) return bySrc;"
+               "        }"
+               "        const cand = els[m.index];"
+               "        if (!cand || used.has(cand) || String(cand.tagName || '').toLowerCase() !== m.tag) return null;"
+               "        const s = srcOf(cand);"
+               "        return (!m.src || isBlobLike(m.src) || isBlobLike(s) || s === m.src) ? cand : null;"
+               "      };"
+               "      const apply = (el, m) => {"
+               "        const until = performance.now() + 15000;"
+               "        el.addEventListener('play', () => {"
+               "          if (!userActed && performance.now() < until) { try { el.pause(); } catch (_) {} }"
+               "        });"
+               "        const seek = () => {"
+               "          try { el.pause(); } catch (_) {}"
+               "          try { el.playbackRate = m.rate || 1; } catch (_) {}"
+               "          try { if (typeof m.volume === 'number') el.volume = m.volume; } catch (_) {}"
+               "          try { el.muted = Boolean(m.muted); } catch (_) {}"
+               "          let target = m.time;"
+               "          const dur = Number(el.duration);"
+               "          if (isFinite(dur) && dur > 0) target = Math.min(target, Math.max(0, dur - 0.25));"
+               "          if (Math.abs((Number(el.currentTime) || 0) - target) > 0.5) { try { el.currentTime = target; } catch (_) {} }"
+               "        };"
+               "        seek();"
+               "        if (el.readyState < 1) el.addEventListener('loadedmetadata', seek, { once: true });"
+               "        el.addEventListener('canplay', () => {"
+               "          if (!userActed && performance.now() < until && Math.abs((Number(el.currentTime) || 0) - m.time) > 2) seek();"
+               "        }, { once: true });"
+               "      };"
+               "      const done = new Set();"
+               "      const tryAll = () => {"
+               "        const els = Array.from(document.querySelectorAll('video, audio'));"
+               "        for (let i = 0; i < media.length; ++i) {"
+               "          if (done.has(i)) continue;"
+               "          const el = pick(media[i], els);"
+               "          if (!el) continue;"
+               "          used.add(el);"
+               "          done.add(i);"
+               "          apply(el, media[i]);"
+               "        }"
+               "        return done.size === media.length;"
+               "      };"
+               "      if (!tryAll()) {"
+               "        const started = performance.now();"
+               "        const timer = setInterval(() => {"
+               "          if (tryAll() || performance.now() - started > 20000) clearInterval(timer);"
+               "        }, 100);"
                "      }"
-               "    }, 150);"
+               "    }"
                "  } catch (_) {}"
                "})(")
         + jsonLiteral + QStringLiteral(")");
