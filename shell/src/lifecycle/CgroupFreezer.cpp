@@ -308,48 +308,130 @@ bool CgroupFreezer::parseScopeUnitName(QString const& name, pid_t& shellPid, int
     return true;
 }
 
-QStringList CgroupFreezer::staleScopeUnitsToStop(QString const& appSliceDir, pid_t selfShellPid,
-    std::function<bool(pid_t)> const& isProcessAlive)
+QList<CgroupFreezer::CrashedScope> CgroupFreezer::crashedShellScopes(QString const& appSliceDir, pid_t selfShellPid,
+    uid_t uid, std::function<bool(pid_t)> const& isProcessAlive)
 {
-    QStringList out;
-    QDir const slice(appSliceDir);
-    if (appSliceDir.isEmpty() || !slice.exists())
+    QList<CrashedScope> out;
+    if (appSliceDir.isEmpty() || !isProcessAlive)
         return out;
-    QStringList const entries = slice.entryList({ QStringLiteral("ravel-tab-*.scope") }, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    QFileInfo const sliceInfo(appSliceDir);
+    QString const slice = sliceInfo.canonicalFilePath();
+    if (slice.isEmpty() || !sliceInfo.isDir())
+        return out;
+    QStringList const entries = QDir(slice).entryList({ QStringLiteral("ravel-tab-*.scope") },
+        QDir::Dirs | QDir::NoDotAndDotDot | QDir::NoSymLinks, QDir::Name);
     for (QString const& name : entries) {
         pid_t shellPid = 0;
         int tabId = -1;
         if (!parseScopeUnitName(name, shellPid, tabId))
             continue;
-        // A running shell (this one, or the one the user has open) owns its scopes.
-        if (shellPid == selfShellPid || !isProcessAlive || isProcessAlive(shellPid))
+        // A running shell (this one, or any other, e.g. the browser the user has open) owns its
+        // scopes. A process we may not signal (EPERM) counts as running.
+        if (shellPid == selfShellPid || isProcessAlive(shellPid))
             continue;
-        QByteArray const events = readSmallProcOrSysFile(slice.filePath(name) + QStringLiteral("/cgroup.events"));
-        if (events.isEmpty() || parseCgroupEventsPopulated(events))
-            continue; // still has processes: never stop (that would kill them)
-        out.append(name);
+        QString const dir = slice + QLatin1Char('/') + name;
+        QFileInfo const info(dir);
+        // Only real directories right inside the slice, owned by this user.
+        if (!info.isDir() || info.isSymLink() || info.canonicalFilePath() != dir || info.ownerId() != uid)
+            continue;
+        QByteArray const events = readSmallProcOrSysFile(dir + QStringLiteral("/cgroup.events"));
+        if (events.isEmpty())
+            continue; // not a cgroup we can read: leave it alone
+        QByteArray const freezeFile = readSmallProcOrSysFile(dir + QStringLiteral("/cgroup.freeze")).trimmed();
+        out.append(CrashedScope { name, dir, parseCgroupEventsPopulated(events),
+            parseCgroupEventsFrozen(events) || freezeFile == "1" });
     }
     return out;
 }
 
-void CgroupFreezer::stopStaleScopeUnitsOnce()
+QStringList CgroupFreezer::cleanUpCrashedShellScopes()
 {
-    if (m_staleScopesSwept || m_backendKind != Backend::Systemd)
+    QStringList stopped;
+    bool const systemd = m_backendKind == Backend::Systemd && m_available;
+    if (!systemd && m_backendKind != Backend::FakeTree)
+        return stopped;
+    auto alive = [](pid_t pid) { return ::kill(pid, 0) == 0 || errno == EPERM; };
+    QList<CrashedScope> const scopes = crashedShellScopes(appSliceDir(), m_shellPid, ::getuid(),
+        m_isProcessAliveForTesting ? m_isProcessAliveForTesting : std::function<bool(pid_t)>(alive));
+    for (CrashedScope const& scope : scopes) {
+        // Thaw first: a frozen process can't act on the stop signal, and nothing else ever will
+        // thaw it now that its shell is gone.
+        if (scope.frozen) {
+            int const fd = ::open(QFile::encodeName(scope.dir + QStringLiteral("/cgroup.freeze")).constData(),
+                O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+            if (fd >= 0) {
+                ssize_t const written = ::write(fd, "0", 1);
+                ::close(fd);
+                if (written != 1)
+                    std::cerr << "ravel-shell: could not thaw " << scope.name.toStdString() << " before stopping it\n";
+            }
+        }
+        // Then stop the unit: what is left (the crashed shell's renderers and helpers) exits, since
+        // no shell can ever wake or use it again.
+        if (m_stopUnitForTesting) {
+            m_stopUnitForTesting(scope.name);
+        } else if (systemd) {
+#if defined(RAVEL_HAS_QT_DBUS)
+            QDBusConnection bus = QDBusConnection::sessionBus();
+            if (!bus.isConnected())
+                break;
+            QDBusMessage msg = QDBusMessage::createMethodCall(
+                QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
+                QString::fromLatin1(kSystemdManagerIface), QStringLiteral("StopUnit"));
+            msg << scope.name << QStringLiteral("replace");
+            bus.asyncCall(msg, 5000);
+#endif
+        }
+        stopped.append(scope.name);
+    }
+    if (!stopped.isEmpty()) {
+        std::cerr << "ravel-shell: cleaned up " << stopped.size()
+                  << " tab scope(s) left by Ravel shells that are no longer running\n";
+    }
+    return stopped;
+}
+
+void CgroupFreezer::cleanUpCrashedShellScopesOnce()
+{
+    if (m_staleScopesSwept)
         return;
     m_staleScopesSwept = true;
+    cleanUpCrashedShellScopes();
+}
+
+void CgroupFreezer::setCrashedScopeHooksForTesting(std::function<bool(pid_t)> isProcessAlive,
+    std::function<void(QString const&)> stopUnit)
+{
+    m_isProcessAliveForTesting = std::move(isProcessAlive);
+    m_stopUnitForTesting = std::move(stopUnit);
+}
+
+bool CgroupFreezer::startScopeForTesting(QString const& unitName, pid_t pid)
+{
 #if defined(RAVEL_HAS_QT_DBUS)
+    pid_t shellPid = 0;
+    int tabId = -1;
+    if (m_backendKind != Backend::Systemd || !m_available || !parseScopeUnitName(unitName, shellPid, tabId) || pid <= 1)
+        return false;
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected())
-        return;
-    QString const appSlice = appSliceDir();
-    auto alive = [](pid_t pid) { return ::kill(pid, 0) == 0 || errno == EPERM; };
-    for (QString const& name : staleScopeUnitsToStop(appSlice, m_shellPid, alive)) {
-        QDBusMessage msg = QDBusMessage::createMethodCall(
-            QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
-            QString::fromLatin1(kSystemdManagerIface), QStringLiteral("StopUnit"));
-        msg << name << QStringLiteral("fail");
-        bus.asyncCall(msg, 2000);
-    }
+        return false;
+    registerSystemdDbusTypesOnce();
+    QList<SystemdUnitProperty> props;
+    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(QList<quint32> { static_cast<quint32>(pid) })) });
+    props.append(SystemdUnitProperty { QStringLiteral("Delegate"), QDBusVariant(true) });
+    props.append(SystemdUnitProperty { QStringLiteral("CollectMode"), QDBusVariant(QStringLiteral("inactive-or-failed")) });
+    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(QStringLiteral("Ravel Tab (self-test)")) });
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
+        QString::fromLatin1(kSystemdManagerIface), QStringLiteral("StartTransientUnit"));
+    msg << unitName << QStringLiteral("fail") << QVariant::fromValue(props) << QVariant::fromValue(QList<SystemdAuxUnit> {});
+    QDBusMessage const reply = bus.call(msg, QDBus::Block, 5000);
+    return reply.type() == QDBusMessage::ReplyMessage;
+#else
+    Q_UNUSED(unitName);
+    Q_UNUSED(pid);
+    return false;
 #endif
 }
 
@@ -1026,6 +1108,8 @@ QString CgroupFreezer::cgroupDirForPid(pid_t pid) const
 
 QString CgroupFreezer::appSliceDir() const
 {
+    if (m_backendKind == Backend::FakeTree)
+        return m_cgroupRoot + QStringLiteral("/app.slice");
     uid_t const uid = ::getuid();
     return m_cgroupRoot + QStringLiteral("/user.slice/user-%1.slice/user@%1.service/app.slice").arg(uid);
 }
@@ -1268,7 +1352,7 @@ void CgroupFreezer::startTransientScopeAsync(int tabId, QSet<pid_t> const& pidsI
     }
 
     registerSystemdDbusTypesOnce();
-    stopStaleScopeUnitsOnce();
+    cleanUpCrashedShellScopesOnce();
 
     ScopeRecord& rec = it.value();
     rec.creationInFlight = true;

@@ -73,6 +73,7 @@
 #include <QMutex>
 #include <QPainter>
 #include <QProcess>
+#include <QStandardPaths>
 #include <QQmlApplicationEngine>
 #include <QQmlError>
 #include <QQuickItem>
@@ -96,6 +97,7 @@
 #include <atomic>
 #include <memory>
 #include <chrono>
+#include <cerrno>
 #include <csignal>
 #include <cstring>
 #include <functional>
@@ -1926,6 +1928,11 @@ int main(int argc, char* argv[])
             std::cerr << "ravel-shell: failed to instantiate Main.qml\n";
             return 1;
         }
+
+        // RAV-48: tabs left frozen by a Ravel shell that crashed can never be woken again. Thaw
+        // and stop their scopes now, so those renderers and helpers exit. Running shells' scopes
+        // (this one, the user's open browser) are never touched.
+        Ravel::TabLifecycleManager::instance()->freezer().cleanUpCrashedShellScopesOnce();
 
         if (auto* mediaCtrl = engine.rootObjects().first()->findChild<Ravel::MediaController*>(QStringLiteral("mediaController"))) {
             QPointer<Ravel::MediaController> safeMedia(mediaCtrl);
@@ -6202,6 +6209,85 @@ int main(int argc, char* argv[])
                             .arg(frozen ? "true" : "false", peekLoaded ? "true" : "false",
                                 (peekPid > 1 && peekPid == tabPid) ? "true" : "false",
                                 peekRendererAwake ? "true" : "false", peekCounted ? "true" : "false"));
+                }
+
+                // ---- Step 4e (RAV-48 #8): a crashed shell's frozen tabs are thawed, then stopped ----
+                // Two `sleep` processes stand in for renderers, in real transient scopes: one named
+                // for a shell PID that has exited (a crash), one for a running process (another
+                // shell). Both are frozen; only the crashed shell's scope may be thawed and stopped.
+                if (lifecycle->freezeBackend() == QStringLiteral("systemd-cgroup-v2") && lifecycle->freezeAvailable()) {
+                    auto& fz = lifecycle->freezer();
+                    QString const sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
+                    QProcess gone;
+                    gone.start(QStandardPaths::findExecutable(QStringLiteral("true")), {});
+                    gone.waitForStarted(3000);
+                    pid_t const deadShell = static_cast<pid_t>(gone.processId());
+                    gone.waitForFinished(3000);
+                    QProcess orphan;
+                    QProcess keeper;
+                    orphan.start(sleepBin, { QStringLiteral("600") });
+                    keeper.start(sleepBin, { QStringLiteral("600") });
+                    bool const spawned = !sleepBin.isEmpty() && deadShell > 1 && orphan.waitForStarted(3000) && keeper.waitForStarted(3000)
+                        && ::kill(deadShell, 0) != 0 && errno == ESRCH;
+                    pid_t const orphanPid = static_cast<pid_t>(orphan.processId());
+                    pid_t const keeperPid = static_cast<pid_t>(keeper.processId());
+                    QString const deadUnit = Ravel::CgroupFreezer::expectedScopeName(deadShell, 4242);
+                    QString const liveUnit = Ravel::CgroupFreezer::expectedScopeName(::getppid(), 4243);
+                    QString const deadDir = fz.appSliceDir() + QLatin1Char('/') + deadUnit;
+                    QString const liveDir = fz.appSliceDir() + QLatin1Char('/') + liveUnit;
+                    auto readFile = [](QString const& path) {
+                        QFile f(path);
+                        return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
+                    };
+                    auto writeFreeze = [](QString const& dir, char ch) {
+                        QFile f(dir + QStringLiteral("/cgroup.freeze"));
+                        return f.open(QIODevice::WriteOnly | QIODevice::Unbuffered) && f.write(&ch, 1) == 1;
+                    };
+                    auto frozenNow = [&](QString const& dir) { return readFile(dir + QStringLiteral("/cgroup.events")).contains("frozen 1"); };
+                    bool const scoped = spawned && fz.startScopeForTesting(deadUnit, orphanPid) && fz.startScopeForTesting(liveUnit, keeperPid)
+                        && pumpUntil([&]() {
+                               return readFile(QStringLiteral("/proc/%1/cgroup").arg(orphanPid)).trimmed().endsWith(("/" + deadUnit).toUtf8())
+                                   && readFile(QStringLiteral("/proc/%1/cgroup").arg(keeperPid)).trimmed().endsWith(("/" + liveUnit).toUtf8());
+                           }, 4000);
+                    bool const bothFrozen = scoped && writeFreeze(deadDir, '1') && writeFreeze(liveDir, '1')
+                        && pumpUntil([&]() { return frozenNow(deadDir) && frozenNow(liveDir); }, 4000);
+                    auto ownScopes = [&]() {
+                        return QDir(fz.appSliceDir()).entryList({ QStringLiteral("ravel-tab-%1-*.scope").arg(::getpid()) }, QDir::Dirs | QDir::NoDotAndDotDot);
+                    };
+                    QStringList const ownBefore = ownScopes();
+
+                    QStringList const stopped = bothFrozen ? fz.cleanUpCrashedShellScopes() : QStringList {};
+                    bool const orphanExited = bothFrozen && pumpUntil([&]() { return orphan.state() == QProcess::NotRunning; }, 10000);
+                    bool const deadUnitGone = pumpUntil([&]() { return !QFileInfo::exists(deadDir); }, 10000);
+                    bool const stoppedBySignal = orphanExited && orphan.exitStatus() == QProcess::CrashExit;
+                    bool const liveUntouched = keeper.state() == QProcess::Running && frozenNow(liveDir) && !stopped.contains(liveUnit);
+                    // This shell's scopes are never in the list (they may still come and go on their own).
+                    bool ownUntouched = !ownBefore.isEmpty() && !ownScopes().isEmpty();
+                    for (QString const& name : stopped)
+                        ownUntouched = ownUntouched && !name.startsWith(QStringLiteral("ravel-tab-%1-").arg(::getpid()));
+
+                    // Clean up the stand-ins: thaw and end the running shell's one; its empty scope goes away.
+                    writeFreeze(liveDir, '0');
+                    orphan.kill();
+                    keeper.kill();
+                    orphan.waitForFinished(3000);
+                    keeper.waitForFinished(3000);
+                    pumpUntil([&]() { return !QFileInfo::exists(liveDir) && !QFileInfo::exists(deadDir); }, 5000);
+
+                    bool const step4eOk = bothFrozen && stopped.contains(deadUnit) && orphanExited && stoppedBySignal
+                        && deadUnitGone && liveUntouched && ownUntouched;
+                    reportStep(
+                        QStringLiteral("4e.crashed-shell-scopes-cleaned"),
+                        step4eOk,
+                        QStringLiteral("deadShell=%1 bothFrozen=%2 stopped=[%3] orphanExited=%4 bySignal=%5 deadUnitGone=%6 runningShellScopeUntouched=%7 ownScopesUntouched=%8")
+                            .arg(deadShell)
+                            .arg(bothFrozen ? "true" : "false", stopped.join(QLatin1Char(',')), orphanExited ? "true" : "false",
+                                stoppedBySignal ? "true" : "false", deadUnitGone ? "true" : "false",
+                                liveUntouched ? "true" : "false",
+                                ownUntouched ? QStringLiteral("true(%1)").arg(ownBefore.size()) : QStringLiteral("false")));
+                } else {
+                    reportStep(QStringLiteral("4e.crashed-shell-scopes-cleaned"), true,
+                        QStringLiteral("skipped: no systemd cgroup v2 backend (%1)").arg(lifecycle->freezeBackend()));
                 }
 
                 // ---- Step 5: Re-freeze Tab A right before exit + zero QML warnings + ~/.config/ravel untouched ----

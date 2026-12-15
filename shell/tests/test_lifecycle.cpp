@@ -2003,20 +2003,80 @@ void testStaleScopeUnitsAreFoundSafely()
         QStringLiteral("cgroup.events populated parses"));
 
     QTemporaryDir slice;
-    auto makeScope = [&](QString const& name, bool populated) {
-        QDir(slice.path()).mkpath(name);
-        writeFileBytes(slice.path() + QLatin1Char('/') + name + QStringLiteral("/cgroup.events"),
-            populated ? QByteArray("populated 1\nfrozen 0\n") : QByteArray("populated 0\nfrozen 0\n"));
+    auto makeScope = [&](QString const& root, QString const& name, bool populated, bool frozen) {
+        QDir(root).mkpath(name);
+        QString const dir = root + QLatin1Char('/') + name;
+        writeFileBytes(dir + QStringLiteral("/cgroup.events"),
+            QByteArray("populated ") + (populated ? "1" : "0") + "\nfrozen " + (frozen ? "1" : "0") + "\n");
+        writeFileBytes(dir + QStringLiteral("/cgroup.freeze"), frozen ? QByteArray("1\n") : QByteArray("0\n"));
     };
-    makeScope(QStringLiteral("ravel-tab-1000-1.scope"), false); // this shell
-    makeScope(QStringLiteral("ravel-tab-2000-4.scope"), false); // another running shell (the user's browser)
-    makeScope(QStringLiteral("ravel-tab-3000-7.scope"), false); // dead shell, empty: stop
-    makeScope(QStringLiteral("ravel-tab-3000-8.scope"), true); // dead shell, processes left: keep
-    makeScope(QStringLiteral("app-something.scope"), false); // not ours
+    makeScope(slice.path(), QStringLiteral("ravel-tab-1000-1.scope"), true, true); // this shell
+    makeScope(slice.path(), QStringLiteral("ravel-tab-2000-4.scope"), true, true); // another running shell (the user's browser)
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3000-7.scope"), false, false); // dead shell, empty
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3000-8.scope"), true, true); // dead shell, frozen renderers left
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3001-2.scope"), true, false); // dead shell, awake helpers left
+    makeScope(slice.path(), QStringLiteral("app-something.scope"), true, false); // not ours
+    QDir(slice.path()).mkpath(QStringLiteral("ravel-tab-3002-1.scope")); // not a cgroup (no cgroup.events)
+    QTemporaryDir elsewhere;
+    makeScope(elsewhere.path(), QStringLiteral("target"), true, true);
+    QFile::link(elsewhere.path() + QStringLiteral("/target"), slice.path() + QStringLiteral("/ravel-tab-3003-1.scope")); // a symlink out of the slice
     QSet<pid_t> const alive { 1000, 2000 };
-    QStringList const toStop = CgroupFreezer::staleScopeUnitsToStop(slice.path(), 1000, [&](pid_t pid) { return alive.contains(pid); });
-    expect(toStop == QStringList { QStringLiteral("ravel-tab-3000-7.scope") },
-        QStringLiteral("only empty scopes of shells that are gone are stopped (got %1)").arg(toStop.join(QLatin1Char(','))));
+    auto const found = CgroupFreezer::crashedShellScopes(slice.path(), 1000, ::getuid(), [&](pid_t pid) { return alive.contains(pid); });
+    QStringList names;
+    for (auto const& scope : found)
+        names.append(scope.name + (scope.populated ? QStringLiteral("+procs") : QString()) + (scope.frozen ? QStringLiteral("+frozen") : QString()));
+    expect(names == QStringList { QStringLiteral("ravel-tab-3000-7.scope"), QStringLiteral("ravel-tab-3000-8.scope+procs+frozen"), QStringLiteral("ravel-tab-3001-2.scope+procs") },
+        QStringLiteral("only real scopes of shells that are gone are listed (got %1)").arg(names.join(QLatin1Char(','))));
+    expect(CgroupFreezer::crashedShellScopes(slice.path(), 1000, ::getuid() + 1, [&](pid_t pid) { return alive.contains(pid); }).isEmpty(),
+        QStringLiteral("scopes owned by another user are never listed"));
+}
+
+void testCrashedShellScopesAreThawedThenStopped()
+{
+    // RAV-48 #8: a crashed shell's frozen tabs can never be woken again. At start-up their scopes
+    // are thawed, then stopped, so what is left inside exits.
+    QTemporaryDir root;
+    CgroupFreezer freezer;
+    freezer.setFakeCgroupRootForTesting(root.path());
+    QString const slice = QDir(root.path()).canonicalPath() + QStringLiteral("/app.slice");
+    auto makeScope = [&](QString const& name, bool populated, bool frozen) {
+        QDir(slice).mkpath(name);
+        writeFileBytes(slice + QLatin1Char('/') + name + QStringLiteral("/cgroup.events"),
+            QByteArray("populated ") + (populated ? "1" : "0") + "\nfrozen " + (frozen ? "1" : "0") + "\n");
+        writeFileBytes(slice + QLatin1Char('/') + name + QStringLiteral("/cgroup.freeze"), frozen ? QByteArray("1") : QByteArray("0"));
+    };
+    auto freezeOf = [&](QString const& name) {
+        QFile f(slice + QLatin1Char('/') + name + QStringLiteral("/cgroup.freeze"));
+        return f.open(QIODevice::ReadOnly) ? f.readAll().trimmed() : QByteArray("?");
+    };
+    QString const own = CgroupFreezer::expectedScopeName(::getpid(), 3);
+    makeScope(own, true, true);
+    makeScope(QStringLiteral("ravel-tab-2000-4.scope"), true, true); // the user's running browser
+    makeScope(QStringLiteral("ravel-tab-3000-8.scope"), true, true); // crashed shell, frozen tab
+    makeScope(QStringLiteral("ravel-tab-3000-9.scope"), true, false); // crashed shell, awake tab
+    makeScope(QStringLiteral("ravel-tab-3000-10.scope"), false, false); // crashed shell, empty
+    QSet<pid_t> const alive { ::getpid(), 2000 };
+    QStringList stopOrder;
+    QHash<QString, QByteArray> freezeWhenStopped;
+    freezer.setCrashedScopeHooksForTesting([&](pid_t pid) { return alive.contains(pid); },
+        [&](QString const& name) {
+            stopOrder.append(name);
+            freezeWhenStopped.insert(name, freezeOf(name));
+        });
+
+    freezer.cleanUpCrashedShellScopesOnce();
+    QStringList sorted = stopOrder;
+    sorted.sort();
+    expect(sorted == QStringList { QStringLiteral("ravel-tab-3000-10.scope"), QStringLiteral("ravel-tab-3000-8.scope"), QStringLiteral("ravel-tab-3000-9.scope") },
+        QStringLiteral("every scope of the crashed shell is stopped, empty or not (got %1)").arg(stopOrder.join(QLatin1Char(','))));
+    expect(freezeWhenStopped.value(QStringLiteral("ravel-tab-3000-8.scope")) == "0",
+        QStringLiteral("a frozen scope is thawed before it is stopped"));
+    expect(freezeOf(own) == "1" && freezeOf(QStringLiteral("ravel-tab-2000-4.scope")) == "1",
+        QStringLiteral("this shell's and other running shells' scopes are never thawed or stopped"));
+
+    stopOrder.clear();
+    freezer.cleanUpCrashedShellScopesOnce();
+    expect(stopOrder.isEmpty(), QStringLiteral("the start-up clean-up runs once"));
 }
 }
 
@@ -2053,6 +2113,7 @@ int main(int argc, char** argv)
     testFreezeTabsUnloadOnlyAsLastResort();
     testSessionRoundTripOfSleepLevels();
     testStaleScopeUnitsAreFoundSafely();
+    testCrashedShellScopesAreThawedThenStopped();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

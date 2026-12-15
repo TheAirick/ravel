@@ -147,10 +147,30 @@ public:
     // leaving an empty "running" unit behind. At shutdown every scope this shell made is handed
     // back: empty ones are stopped (nothing in them to kill), the rest abandoned.
     void releaseAllScopes();
-    // Empty scopes left by Ravel shells that are no longer running (crashes): the unit names to
-    // stop. Scopes of any running process's shell, and scopes with processes, are never listed.
-    static QStringList staleScopeUnitsToStop(QString const& appSliceDir, pid_t selfShellPid,
+    // Tab scopes left by Ravel shells that are no longer running (a crash, a kill): ravel-tab-*
+    // directories right inside appSliceDir, owned by `uid`, whose shell is neither this one nor
+    // any running process. Scopes of a running shell (e.g. the browser the user has open) are
+    // never listed.
+    struct CrashedScope {
+        QString name;
+        QString dir;
+        bool populated { true };
+        bool frozen { false };
+    };
+    static QList<CrashedScope> crashedShellScopes(QString const& appSliceDir, pid_t selfShellPid, uid_t uid,
         std::function<bool(pid_t)> const& isProcessAlive);
+    // Thaws each such scope, then stops its unit, so the crashed shell's renderers and helpers
+    // exit: a dead shell can never wake them again. Returns the unit names stopped. Runs once at
+    // start-up (cleanUpCrashedShellScopesOnce); the self-test calls it directly.
+    QStringList cleanUpCrashedShellScopes();
+    void cleanUpCrashedShellScopesOnce();
+    // Test hooks: who counts as running, and a stand-in for systemd's StopUnit.
+    void setCrashedScopeHooksForTesting(std::function<bool(pid_t)> isProcessAlive,
+        std::function<void(QString const&)> stopUnit);
+    // Self-test only: a transient scope with exactly that ravel-tab-* name holding `pid`.
+    bool startScopeForTesting(QString const& unitName, pid_t pid);
+    // This user's app.slice directory (where tab scopes live).
+    QString appSliceDir() const;
     static bool parseScopeUnitName(QString const& name, pid_t& shellPid, int& tabId);
     static bool parseCgroupEventsPopulated(QByteArray const& eventsContent);
 
@@ -211,7 +231,6 @@ private:
     };
 
     void releaseScopeUnit(ScopeRecord& rec, bool blocking);
-    void stopStaleScopeUnitsOnce();
 
     void probeBackend();
     void markBackendUnavailableOnce(QString const& reason);
@@ -243,7 +262,6 @@ private:
     void setCpuWeightViaSystemdAsync(int tabId, int weight);
     bool syncThawScope(ScopeRecord& rec);
     QString scopeFilePath(ScopeRecord const& rec, QString const& fileName) const;
-    QString appSliceDir() const;
     void emitFrozenDiffs();
     bool aScopeMayFreezeSoon() const;
 
@@ -268,6 +286,8 @@ private:
     QHash<pid_t, bool> m_lastPidFrozen;
     bool m_inReconcile { false };
     bool m_staleScopesSwept { false };
+    std::function<bool(pid_t)> m_isProcessAliveForTesting;
+    std::function<void(QString const&)> m_stopUnitForTesting;
     bool m_reconcileAgain { false };
 
     TestBackendHooks m_testHooks;

@@ -520,6 +520,12 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   process sets of what the user sees (visible tabs, and every web view that isn't a tab: Peek and any
   later one) are collected fresh from upstream right before anything freezes, at every wake, and
   every 0.5 s while anything is frozen. A process one of them uses is thawed within that poll.
+- **After a crash (review #8):** a tab frozen by a shell that crashed (or was killed) can never be
+  woken again. At start-up Ravel looks in this user's `app.slice` for `ravel-tab-<shell>-<tab>.scope`
+  units whose shell process is gone. It thaws each one first, then stops the unit, so the renderers
+  and helpers left inside exit. A scope whose shell is running (this one, or the browser the user has
+  open) is never touched. That includes a shell Ravel may not signal (EPERM) and a reused PID. So is a
+  symlink, a directory owned by another user, or anything that isn't a readable cgroup.
 - **Unload after X:** behaves like Freeze, then at X hidden (measured from when it was hidden, not from
   when it froze) it asks Ladybird to discard it (§5). If a discard blocker says no, it stays frozen
   and the meter says why. The sweep retries every 15 s.
