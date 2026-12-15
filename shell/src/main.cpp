@@ -6298,18 +6298,7 @@ int main(int argc, char* argv[])
                         // (e2) Sidebar Back and Alt+Left (TabManager::goBack) act like the header Back:
                         // they clear an active search first, even on the first history entry.
                         {
-                            callPage("setSearchText", QStringLiteral("close"));
-                            pumpMs(40);
-                            int const idxFresh = tabMgr->settingsHistoryIndex(searchTab);
-                            bool const enabledFresh = tabMgr->activeTabId() == searchTab && tabMgr->activeCanGoBack()
-                                && !tabMgr->settingsCanGoBack(searchTab) && page->property("searching").toBool();
-                            tabMgr->goBack();
-                            pumpMs(40);
-                            bool const clearedFresh = !page->property("searching").toBool()
-                                && page->property("searchQuery").toString().isEmpty()
-                                && page->property("activeCategory").toString() == QStringLiteral("general")
-                                && tabMgr->settingsHistoryIndex(searchTab) == idxFresh
-                                && !tabMgr->activeCanGoBack();
+                            // With history behind: the first Back clears the search and stays.
                             QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("media")));
                             settleOn(QStringLiteral("media"));
                             callPage("setSearchText", QStringLiteral("close"));
@@ -6317,7 +6306,7 @@ int main(int argc, char* argv[])
                             int const idxMedia = tabMgr->settingsHistoryIndex(searchTab);
                             tabMgr->goBack();
                             pumpMs(40);
-                            bool const clearedStayed = !page->property("searching").toBool()
+                            bool const clearedStayed = idxMedia > 0 && !page->property("searching").toBool()
                                 && page->property("searchQuery").toString().isEmpty()
                                 && page->property("activeCategory").toString() == QStringLiteral("media")
                                 && tabMgr->settingsHistoryIndex(searchTab) == idxMedia && tabMgr->activeCanGoBack();
@@ -6325,9 +6314,41 @@ int main(int argc, char* argv[])
                             settleOn(QStringLiteral("general"));
                             bool const thenLeft = page->property("activeCategory").toString() == QStringLiteral("general")
                                 && tabMgr->settingsHistoryIndex(searchTab) == idxMedia - 1;
-                            if (!(enabledFresh && clearedFresh && clearedStayed && thenLeft))
-                                fail19(QStringLiteral("sidebar back enabledFresh=%1 clearedFresh=%2 clearedStayed=%3 thenLeft=%4")
-                                           .arg(enabledFresh).arg(clearedFresh).arg(clearedStayed).arg(thenLeft));
+
+                            // A fresh Settings tab: Back is only enabled by the search, and only clears it.
+                            int const freshTab = tabMgr->createTab(QStringLiteral("ravel://settings/general"), true);
+                            QQuickItem* freshPage = nullptr;
+                            pumpUntil([&]() {
+                                freshPage = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(freshTab));
+                                return freshPage && freshPage->isVisible();
+                            }, 800);
+                            pumpMs(40);
+                            bool enabledFresh = false;
+                            bool clearedFresh = false;
+                            if (freshPage) {
+                                bool const disabledBefore = !tabMgr->activeCanGoBack();
+                                QMetaObject::invokeMethod(freshPage, "setSearchText", Q_ARG(QVariant, QStringLiteral("close")));
+                                pumpMs(40);
+                                enabledFresh = disabledBefore && tabMgr->activeTabId() == freshTab && tabMgr->activeCanGoBack()
+                                    && !tabMgr->settingsCanGoBack(freshTab) && freshPage->property("searching").toBool();
+                                tabMgr->goBack();
+                                pumpMs(40);
+                                clearedFresh = !freshPage->property("searching").toBool()
+                                    && freshPage->property("searchQuery").toString().isEmpty()
+                                    && freshPage->property("activeCategory").toString() == QStringLiteral("general")
+                                    && tabMgr->settingsHistoryIndex(freshTab) == 0
+                                    && !tabMgr->activeCanGoBack();
+                            }
+                            tabMgr->closeTab(freshTab);
+                            tabMgr->activateTab(searchTab);
+                            pumpUntil([&]() {
+                                page = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(searchTab));
+                                return page && page->isVisible();
+                            }, 800);
+                            pumpMs(60);
+                            if (!(clearedStayed && thenLeft && enabledFresh && clearedFresh))
+                                fail19(QStringLiteral("sidebar back clearedStayed=%1 thenLeft=%2 enabledFresh=%3 clearedFresh=%4")
+                                           .arg(clearedStayed).arg(thenLeft).arg(enabledFresh).arg(clearedFresh));
                         }
 
                         // (f) Ctrl+F in the Settings tab focuses the search field (not the page find bar).
