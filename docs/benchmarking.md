@@ -251,3 +251,41 @@ scripts/bench/speedometer.sh run --browser ravel,ladybird --iterations 5 --suite
 ```
 
 `--skip-gate` results are for checking that things work, not for decisions.
+
+## First baseline (2026-12-15)
+
+The reference point for later performance work. Ravel release build of `607f62b`
+(`/nix/store/mhm6rxkb…-ravel-0.1.0`; the measuring commit `01f4670` only adds this harness), and
+plain Ladybird at the same pin (`518646bc`, `/nix/store/li4zvml0…-ladybird-wrapped-0-unstable-2026-12-12`).
+
+Conditions:
+
+- **Machine:** AMD Ryzen 7 7800X3D, governor and energy-performance preference `performance`,
+  boost on, `amd_pstate` active, kernel 6.18.56.
+- **CPUs:** 4–7 and 12–15, pinned with taskset (the cgroup cpuset is not delegated on this
+  machine).
+- **Display:** headless weston with GL on the RTX 4070 SUPER, 1280×800. Ravel presents through
+  `qt-dmabuf`; Ladybird through a GPU backing store.
+- **Gate:** passed after 7.5 minutes of waiting (load 1.92).
+- **Runs:** 10 runs each, alternating.
+
+| | Score (mean ± 95% CI) | sd |
+| --- | --- | --- |
+| Ravel | **12.97 ± 0.24** (12.73–13.21) | 0.33 |
+| Ladybird | **12.73 ± 0.34** (12.39–13.07) | 0.48 |
+
+What it shows:
+- **Overall:** Ravel's shell costs no measurable Speedometer score. Ravel scored 1.8% *higher*,
+  but that is within noise (p = 0.21).
+- **Per suite:** only TodoMVC-React-Redux differs significantly. It is 9% slower in Ravel
+  (99.0 vs 89.9 ms, p = 0.003); worth a look.
+- **Disturbance:** one Ladybird run (run 3) overlapped a `nix` command; its score was in line
+  with the rest.
+
+Command:
+
+```sh
+scripts/bench/speedometer.sh run --browser ravel,ladybird --iterations 10 --wait-idle 7200
+```
+
+Files: `~/.local/share/ravel/bench/20261215-100033-{ravel,ladybird}-01f4670.json`.
