@@ -3,11 +3,28 @@
 #include "config/RavelConfig.h"
 #include "engine/PageExtractScripts.h"
 
+#include <atomic>
+#include <cstring>
+#include <memory>
+#include <optional>
+
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPointer>
+#include <QThread>
+#include <QThreadPool>
 #include <QJsonArray>
 #include <QSet>
 #include <QUrl>
 #include <QUrlQuery>
+
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 namespace Ravel {
 
@@ -108,6 +125,627 @@ bool AuthReadPolicy::validateAuthHttpUrl(QString const& rawUrl, QString& outNorm
     outNormalizedUrl = trimmed;
     outHost = host;
     return true;
+}
+
+namespace {
+
+bool host_ends_in_number(QString const& host)
+{
+    QString const last = host.section(QLatin1Char('.'), -1);
+    if (last.isEmpty())
+        return false;
+    bool allDigits = true;
+    for (QChar const ch : last) {
+        if (!ch.isDigit() || ch.unicode() > 0x7f) {
+            allDigits = false;
+            break;
+        }
+    }
+    if (allDigits)
+        return true;
+    if (last.startsWith(QStringLiteral("0x"))) {
+        for (QChar const ch : last.mid(2)) {
+            ushort const u = ch.unicode();
+            bool const hex = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+            if (!hex)
+                return false;
+        }
+        return true;
+    }
+    return false;
+}
+
+std::optional<quint64> parse_whatwg_ipv4_number(QString const& part)
+{
+    if (part.isEmpty())
+        return std::nullopt;
+    QString digits = part;
+    int radix = 10;
+    if (part.startsWith(QStringLiteral("0x"))) {
+        digits = part.mid(2);
+        radix = 16;
+    } else if (part.size() > 1 && part.startsWith(QLatin1Char('0'))) {
+        digits = part.mid(1);
+        radix = 8;
+    }
+    if (digits.isEmpty())
+        return quint64 { 0 };
+    if (digits.size() > 32)
+        return std::nullopt;
+    bool ok = false;
+    quint64 const value = digits.toULongLong(&ok, radix);
+    if (!ok)
+        return std::nullopt;
+    return value;
+}
+
+// WHATWG "IPv4 parser": 1-4 decimal/octal/hex parts.
+std::optional<quint32> parse_whatwg_ipv4(QString const& host)
+{
+    QStringList const parts = host.split(QLatin1Char('.'));
+    if (parts.isEmpty() || parts.size() > 4)
+        return std::nullopt;
+    QList<quint64> numbers;
+    for (QString const& part : parts) {
+        auto n = parse_whatwg_ipv4_number(part);
+        if (!n.has_value())
+            return std::nullopt;
+        numbers.append(*n);
+    }
+    for (qsizetype i = 0; i + 1 < numbers.size(); ++i) {
+        if (numbers[i] > 255)
+            return std::nullopt;
+    }
+    quint64 limit = 1;
+    for (qsizetype i = 0; i < 5 - numbers.size(); ++i)
+        limit *= 256;
+    if (numbers.last() >= limit)
+        return std::nullopt;
+    quint64 value = numbers.last();
+    for (qsizetype i = 0; i + 1 < numbers.size(); ++i) {
+        quint64 mul = 1;
+        for (qsizetype k = 0; k < 3 - i; ++k)
+            mul *= 256;
+        value += numbers[i] * mul;
+    }
+    if (value > 0xffffffffULL)
+        return std::nullopt;
+    return static_cast<quint32>(value);
+}
+
+QString ipv4_to_string(quint32 a)
+{
+    return QStringLiteral("%1.%2.%3.%4").arg((a >> 24) & 0xff).arg((a >> 16) & 0xff).arg((a >> 8) & 0xff).arg(a & 0xff);
+}
+
+}
+
+bool AuthReadPolicy::isPublicIpv4(quint32 a)
+{
+    quint8 const o0 = (a >> 24) & 0xff;
+    quint8 const o1 = (a >> 16) & 0xff;
+    quint8 const o2 = (a >> 8) & 0xff;
+    return !(o0 == 0
+        || o0 == 10
+        || (o0 == 100 && (o1 & 0xc0) == 64)
+        || o0 == 127
+        || (o0 == 169 && o1 == 254)
+        || (o0 == 172 && (o1 & 0xf0) == 16)
+        || (o0 == 192 && o1 == 0 && o2 == 0)
+        || (o0 == 192 && o1 == 0 && o2 == 2)
+        || (o0 == 192 && o1 == 88 && o2 == 99)
+        || (o0 == 192 && o1 == 168)
+        || (o0 == 198 && (o1 & 0xfe) == 18)
+        || (o0 == 198 && o1 == 51 && o2 == 100)
+        || (o0 == 203 && o1 == 0 && o2 == 113)
+        || o0 >= 224);
+}
+
+bool AuthReadPolicy::isPublicIpv6(quint8 const (&b)[16])
+{
+    auto seg = [&](int i) -> quint16 { return static_cast<quint16>((b[2 * i] << 8) | b[2 * i + 1]); };
+    auto embedded_v4 = [&]() -> quint32 {
+        return (quint32(b[12]) << 24) | (quint32(b[13]) << 16) | (quint32(b[14]) << 8) | quint32(b[15]);
+    };
+    // ::ffff:a.b.c.d (IPv4-mapped)
+    if (seg(0) == 0 && seg(1) == 0 && seg(2) == 0 && seg(3) == 0 && seg(4) == 0 && seg(5) == 0xffff)
+        return isPublicIpv4(embedded_v4());
+    // ::/96 (unspecified, loopback, IPv4-compatible)
+    if (seg(0) == 0 && seg(1) == 0 && seg(2) == 0 && seg(3) == 0 && seg(4) == 0 && seg(5) == 0)
+        return false;
+    // 64:ff9b::/96 NAT64
+    if (seg(0) == 0x64 && seg(1) == 0xff9b && seg(2) == 0 && seg(3) == 0 && seg(4) == 0 && seg(5) == 0)
+        return isPublicIpv4(embedded_v4());
+    quint16 const s0 = seg(0);
+    return !((s0 & 0xfe00) == 0xfc00
+        || (s0 & 0xffc0) == 0xfe80
+        || (s0 & 0xffc0) == 0xfec0
+        || (s0 & 0xff00) == 0xff00
+        || (s0 == 0x2001 && seg(1) == 0x0db8)
+        || (s0 == 0x2001 && seg(1) < 0x0200) // 2001::/23 IETF special-purpose, incl. Teredo 2001::/32
+        || (s0 == 0x0100 && seg(1) == 0 && seg(2) == 0 && seg(3) == 0)
+        || s0 == 0x2002);
+}
+
+PublicWebCheck AuthReadPolicy::checkPublicWebUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost, QString& outMessage)
+{
+    outNormalizedUrl.clear();
+    outHost.clear();
+    outMessage.clear();
+
+    auto invalid = [&](QString const& msg) {
+        outMessage = msg;
+        return PublicWebCheck::InvalidUrl;
+    };
+    auto notPublic = [&](QString const& msg) {
+        outMessage = msg;
+        return PublicWebCheck::NotPublic;
+    };
+
+    QString const trimmed = rawUrl.trimmed();
+    if (trimmed.isEmpty())
+        return invalid(QStringLiteral("URL must not be empty"));
+    if (has_ascii_control_or_space(trimmed))
+        return invalid(QStringLiteral("URL must not contain control characters or whitespace"));
+    if (trimmed.contains(QLatin1Char('\\')))
+        return invalid(QStringLiteral("URL must not contain backslashes"));
+
+    QString const lower = trimmed.toLower();
+    qsizetype schemeLen = 0;
+    if (lower.startsWith(QStringLiteral("https://")))
+        schemeLen = 8;
+    else if (lower.startsWith(QStringLiteral("http://")))
+        schemeLen = 7;
+    else
+        return invalid(QStringLiteral("public web access only opens http:// and https:// URLs (file:, ravel: and other schemes are blocked)"));
+
+    QString const rest = trimmed.mid(schemeLen);
+    qsizetype authEnd = rest.size();
+    for (qsizetype i = 0; i < rest.size(); ++i) {
+        QChar const ch = rest.at(i);
+        if (ch == QLatin1Char('/') || ch == QLatin1Char('?') || ch == QLatin1Char('#')) {
+            authEnd = i;
+            break;
+        }
+    }
+    QString const authority = rest.left(authEnd);
+    if (authority.isEmpty())
+        return invalid(QStringLiteral("URL is missing a host"));
+    if (authority.contains(QLatin1Char('@')))
+        return invalid(QStringLiteral("URL must not contain a username or password"));
+    if (authority.startsWith(QLatin1Char('[')))
+        return notPublic(QStringLiteral("IPv6 address literals are not allowed for public web access; use a hostname"));
+
+    QString hostRaw = authority;
+    qsizetype const colon = authority.indexOf(QLatin1Char(':'));
+    if (colon >= 0) {
+        hostRaw = authority.left(colon);
+        QString const port = authority.mid(colon + 1);
+        bool portOk = false;
+        uint const portNum = port.toUInt(&portOk, 10);
+        if (port.isEmpty() || port.size() > 5 || !portOk || portNum == 0 || portNum > 65535)
+            return invalid(QStringLiteral("URL has an invalid port"));
+        for (QChar const ch : port) {
+            if (ch.unicode() < '0' || ch.unicode() > '9')
+                return invalid(QStringLiteral("URL has an invalid port"));
+        }
+    }
+
+    QString host = hostRaw.toLower();
+    while (host.endsWith(QLatin1Char('.')))
+        host.chop(1);
+    if (host.isEmpty() || host.startsWith(QLatin1Char('.')) || host.contains(QStringLiteral("..")))
+        return invalid(QStringLiteral("URL has an invalid host"));
+    for (QChar const ch : host) {
+        ushort const u = ch.unicode();
+        bool const valid = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '-' || u == '.';
+        if (!valid)
+            return invalid(QStringLiteral("URL has an invalid host (use plain ASCII / punycode hostnames)"));
+    }
+
+    if (host_ends_in_number(host)) {
+        auto const addr = parse_whatwg_ipv4(host);
+        if (!addr.has_value())
+            return invalid(QStringLiteral("URL host '%1' is not a valid IPv4 address").arg(host));
+        if (!isPublicIpv4(*addr))
+            return notPublic(QStringLiteral("'%1' is a local, private or reserved address; public web access only reaches public sites").arg(ipv4_to_string(*addr)));
+        outNormalizedUrl = trimmed;
+        outHost = ipv4_to_string(*addr);
+        return PublicWebCheck::Ok;
+    }
+
+    if (!host.contains(QLatin1Char('.')))
+        return notPublic(QStringLiteral("'%1' is a single-label (local network) name; public web access only reaches public sites").arg(host));
+
+    static const QStringList kLocalOnlySuffixes = {
+        QStringLiteral("localhost"), QStringLiteral("local"), QStringLiteral("localdomain"),
+        QStringLiteral("internal"), QStringLiteral("intranet"), QStringLiteral("lan"),
+        QStringLiteral("home"), QStringLiteral("home.arpa"), QStringLiteral("corp"),
+        QStringLiteral("private"), QStringLiteral("test"), QStringLiteral("invalid"),
+        QStringLiteral("onion"), QStringLiteral("arpa"),
+    };
+    for (QString const& suffix : kLocalOnlySuffixes) {
+        if (host_is_or_subdomain_of(host, suffix))
+            return notPublic(QStringLiteral("'%1' is a local-only name (.%2); public web access only reaches public sites").arg(host, suffix));
+    }
+    for (QString const& label : host.split(QLatin1Char('.'))) {
+        if (label.isEmpty() || label.size() > 63 || label.startsWith(QLatin1Char('-')) || label.endsWith(QLatin1Char('-')))
+            return invalid(QStringLiteral("URL host '%1' has an invalid label").arg(host));
+    }
+
+    outNormalizedUrl = trimmed;
+    outHost = host;
+    return PublicWebCheck::Ok;
+}
+
+namespace {
+// Guards the test resolver hook, the live-tab lookup cache and the in-flight table (lookups
+// run on worker threads). All of these are intentionally leaked, like the pool: a worker still
+// inside getaddrinfo when main() returns must never touch destroyed statics.
+QMutex& host_lookup_mutex()
+{
+    static auto* mutex = new QMutex;
+    return *mutex;
+}
+
+AuthReadPolicy::HostResolverForTesting& host_resolver_for_testing()
+{
+    static auto* resolver = new AuthReadPolicy::HostResolverForTesting;
+    return *resolver;
+}
+
+struct CachedHostVerdict {
+    PublicWebCheck check { PublicWebCheck::Unresolvable };
+    QString message;
+    qint64 expiresAtMs { 0 };
+};
+
+constexpr qint64 kHostVerdictTtlMs = 60 * 1000;
+constexpr qint64 kFailedLookupTtlMs = 5 * 1000;
+// An answer with less than this left is refreshed in the background (and still used), so an
+// automation operation (at most 35 s, AutomationServer::kMaxOperationTimeoutMs) started on a
+// cached answer normally never outlives it.
+constexpr qint64 kRefreshAheadMs = 40 * 1000;
+constexpr int kMaxCachedHosts = 512;
+constexpr int kMaxAwaitingHosts = 64;
+
+QHash<QString, CachedHostVerdict>& host_verdict_cache()
+{
+    static auto* cache = new QHash<QString, CachedHostVerdict>;
+    return *cache;
+}
+
+// Host -> callbacks to run (on the worker thread) when its lookup finishes. One lookup per
+// host at a time, however many callers ask.
+QHash<QString, std::vector<std::function<void()>>>& lookups_in_flight()
+{
+    static auto* inFlight = new QHash<QString, std::vector<std::function<void()>>>;
+    return *inFlight;
+}
+
+// Hosts a GUI-thread check found uncached (see AuthReadPolicy::takeHostsAwaitingLookup).
+QStringList& hosts_awaiting_lookup()
+{
+    static auto* hosts = new QStringList;
+    return *hosts;
+}
+
+QString host_cache_key(QString const& host)
+{
+    return host.trimmed().toLower();
+}
+
+void store_host_verdict(QString const& host, PublicWebCheck check, QString const& message)
+{
+    qint64 const now = QDateTime::currentMSecsSinceEpoch();
+    QMutexLocker lock(&host_lookup_mutex());
+    auto& cache = host_verdict_cache();
+    if (cache.size() >= kMaxCachedHosts) {
+        for (auto it = cache.begin(); it != cache.end();)
+            it = it->expiresAtMs <= now ? cache.erase(it) : std::next(it);
+        if (cache.size() >= kMaxCachedHosts)
+            cache.clear();
+    }
+    qint64 const ttl = check == PublicWebCheck::Unresolvable ? kFailedLookupTtlMs : kHostVerdictTtlMs;
+    cache.insert(host_cache_key(host), CachedHostVerdict { check, message, now + ttl });
+}
+
+bool is_ipv4_literal(QString const& host)
+{
+    in_addr literal {};
+    return ::inet_pton(AF_INET, host.toLatin1().constData(), &literal) == 1;
+}
+
+bool on_application_thread()
+{
+    auto* app = QCoreApplication::instance();
+    return app && QThread::currentThread() == app->thread();
+}
+
+// getaddrinfo can block for seconds; a small dedicated pool keeps slow lookups from
+// starving Qt's global pool. Intentionally leaked so exit never waits on a stuck lookup.
+QThreadPool* host_lookup_pool()
+{
+    static QThreadPool* pool = [] {
+        auto* p = new QThreadPool;
+        p->setMaxThreadCount(4);
+        return p;
+    }();
+    return pool;
+}
+
+// Starts a worker-thread lookup of `host` unless one is already running; `whenDone` (may be
+// empty) runs on the worker thread after the verdict is cached.
+void start_host_lookup(QString const& host, std::function<void()> whenDone)
+{
+    QString const key = host_cache_key(host);
+    {
+        QMutexLocker lock(&host_lookup_mutex());
+        auto& inFlight = lookups_in_flight();
+        auto it = inFlight.find(key);
+        if (it != inFlight.end()) {
+            if (whenDone)
+                it->push_back(std::move(whenDone));
+            return;
+        }
+        std::vector<std::function<void()>> waiters;
+        if (whenDone)
+            waiters.push_back(std::move(whenDone));
+        inFlight.insert(key, std::move(waiters));
+    }
+    host_lookup_pool()->start([key]() {
+        QString msg;
+        AuthReadPolicy::resolvePublicWebHost(key, msg); // stores the verdict
+        std::vector<std::function<void()>> waiters;
+        {
+            QMutexLocker lock(&host_lookup_mutex());
+            waiters = lookups_in_flight().take(key);
+        }
+        for (auto& waiter : waiters)
+            waiter();
+    });
+}
+
+void record_host_awaiting_lookup(QString const& host)
+{
+    QMutexLocker lock(&host_lookup_mutex());
+    auto& hosts = hosts_awaiting_lookup();
+    QString const key = host_cache_key(host);
+    if (hosts.contains(key))
+        return;
+    if (hosts.size() >= kMaxAwaitingHosts)
+        hosts.removeFirst();
+    hosts.append(key);
+}
+
+std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> system_resolve(QByteArray const& name)
+{
+    addrinfo hints {};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* results = nullptr;
+    int const rc = ::getaddrinfo(name.constData(), nullptr, &hints, &results);
+    if (rc != 0 || !results) {
+        if (results)
+            ::freeaddrinfo(results);
+        return std::nullopt;
+    }
+    std::vector<AuthReadPolicy::ResolvedAddress> out;
+    for (addrinfo* ai = results; ai; ai = ai->ai_next) {
+        AuthReadPolicy::ResolvedAddress r;
+        if (ai->ai_family == AF_INET && ai->ai_addr) {
+            r.v4 = ntohl(reinterpret_cast<sockaddr_in const*>(ai->ai_addr)->sin_addr.s_addr);
+            out.push_back(r);
+        } else if (ai->ai_family == AF_INET6 && ai->ai_addr) {
+            r.isV6 = true;
+            std::memcpy(r.v6.data(), reinterpret_cast<sockaddr_in6 const*>(ai->ai_addr)->sin6_addr.s6_addr, 16);
+            out.push_back(r);
+        }
+    }
+    ::freeaddrinfo(results);
+    return out;
+}
+}
+
+void AuthReadPolicy::setHostResolverForTesting(HostResolverForTesting resolver)
+{
+    QMutexLocker lock(&host_lookup_mutex());
+    host_resolver_for_testing() = std::move(resolver);
+    host_verdict_cache().clear();
+}
+
+void AuthReadPolicy::clearHostCacheForTesting()
+{
+    QMutexLocker lock(&host_lookup_mutex());
+    host_verdict_cache().clear();
+}
+
+std::optional<PublicWebCheck> AuthReadPolicy::cachedPublicWebHost(QString const& host, QString& outMessage)
+{
+    outMessage.clear();
+    if (is_ipv4_literal(host))
+        return resolvePublicWebHost(host, outMessage); // no DNS for literals
+    QString const key = host_cache_key(host);
+    PublicWebCheck check;
+    bool refresh = false;
+    {
+        QMutexLocker lock(&host_lookup_mutex());
+        auto const it = host_verdict_cache().constFind(key);
+        qint64 const now = QDateTime::currentMSecsSinceEpoch();
+        if (it == host_verdict_cache().constEnd() || it->expiresAtMs <= now)
+            return std::nullopt;
+        outMessage = it->message;
+        check = it->check;
+        refresh = it->expiresAtMs - now < kRefreshAheadMs;
+    }
+    if (refresh)
+        start_host_lookup(key, {});
+    return check;
+}
+
+QStringList AuthReadPolicy::takeHostsAwaitingLookup()
+{
+    QMutexLocker lock(&host_lookup_mutex());
+    QStringList out;
+    out.swap(hosts_awaiting_lookup());
+    return out;
+}
+
+bool AuthReadPolicy::isHostLookupInFlightForTesting(QString const& host)
+{
+    QMutexLocker lock(&host_lookup_mutex());
+    return lookups_in_flight().contains(host_cache_key(host));
+}
+
+QStringList AuthReadPolicy::hostsNeedingLookup(QStringList const& hosts)
+{
+    QStringList out;
+    QString msg;
+    for (QString const& raw : hosts) {
+        QString const host = host_cache_key(raw);
+        if (host.isEmpty() || out.contains(host))
+            continue;
+        if (!cachedPublicWebHost(host, msg))
+            out.append(host);
+    }
+    return out;
+}
+
+void AuthReadPolicy::resolvePublicWebHostsInBackground(QStringList const& hosts, QObject* context, std::function<void()> onDone)
+{
+    QPointer<QObject> const guard(context);
+    bool const hasContext = context != nullptr;
+    auto finish = std::make_shared<std::function<void()>>([guard, hasContext, onDone = std::move(onDone)]() {
+        if (!onDone)
+            return;
+        auto* app = QCoreApplication::instance();
+        if (!app) {
+            if (!hasContext || guard)
+                onDone();
+            return;
+        }
+        // The app object lives for the whole run; `guard` is checked on its thread.
+        QMetaObject::invokeMethod(app, [guard, hasContext, onDone]() {
+            if (hasContext && !guard)
+                return;
+            onDone();
+        }, Qt::QueuedConnection);
+    });
+
+    QStringList const todo = hostsNeedingLookup(hosts);
+    if (todo.isEmpty()) {
+        (*finish)();
+        return;
+    }
+    auto remaining = std::make_shared<std::atomic<int>>(static_cast<int>(todo.size()));
+    for (QString const& host : todo) {
+        start_host_lookup(host, [remaining, finish]() {
+            if (remaining->fetch_sub(1) == 1)
+                (*finish)();
+        });
+    }
+}
+
+PublicWebCheck AuthReadPolicy::resolvePublicWebHost(QString const& host, QString& outMessage)
+{
+    outMessage.clear();
+    QByteArray const name = host.toLatin1();
+    in_addr literal {};
+    if (::inet_pton(AF_INET, name.constData(), &literal) == 1) {
+        if (!isPublicIpv4(ntohl(literal.s_addr))) {
+            outMessage = QStringLiteral("'%1' is a local, private or reserved address").arg(host);
+            return PublicWebCheck::NotPublic;
+        }
+        return PublicWebCheck::Ok;
+    }
+
+    HostResolverForTesting hook;
+    {
+        QMutexLocker lock(&host_lookup_mutex());
+        hook = host_resolver_for_testing();
+    }
+    std::optional<std::vector<ResolvedAddress>> const answers = hook ? hook(host) : system_resolve(name);
+    PublicWebCheck const verdict = checkResolvedAnswers(host, answers, outMessage);
+    store_host_verdict(host, verdict, outMessage);
+    return verdict;
+}
+
+PublicWebCheck AuthReadPolicy::checkResolvedAnswers(QString const& host, std::optional<std::vector<ResolvedAddress>> const& answers, QString& outMessage)
+{
+    if (!answers || answers->empty()) {
+        outMessage = QStringLiteral("could not resolve '%1'").arg(host);
+        return PublicWebCheck::Unresolvable;
+    }
+    for (ResolvedAddress const& a : *answers) {
+        if (!a.isV6) {
+            if (!isPublicIpv4(a.v4)) {
+                outMessage = QStringLiteral("'%1' resolves to %2, a local, private or reserved address; public web access only reaches public sites").arg(host, ipv4_to_string(a.v4));
+                return PublicWebCheck::NotPublic;
+            }
+        } else {
+            quint8 bytes[16];
+            std::memcpy(bytes, a.v6.data(), 16);
+            if (!isPublicIpv6(bytes)) {
+                char buf[INET6_ADDRSTRLEN] = {};
+                in6_addr addr6 {};
+                std::memcpy(addr6.s6_addr, bytes, 16);
+                ::inet_ntop(AF_INET6, &addr6, buf, sizeof(buf));
+                outMessage = QStringLiteral("'%1' resolves to %2, a local, private or reserved address; public web access only reaches public sites").arg(host, QString::fromLatin1(buf));
+                return PublicWebCheck::NotPublic;
+            }
+        }
+    }
+    return PublicWebCheck::Ok;
+}
+
+namespace {
+bool public_live_host(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, QString& outCleanHost)
+{
+    if (!config->spacePublicWebEffective(spaceId, spaceName))
+        return false;
+    if (config->spaceLoginsMode(spaceId, spaceName) != QStringLiteral("sandboxed"))
+        return false;
+    QString norm;
+    QString msg;
+    return AuthReadPolicy::checkPublicWebUrl(QStringLiteral("https://") + host + QLatin1Char('/'), norm, outCleanHost, msg) == PublicWebCheck::Ok;
+}
+}
+
+bool AuthReadPolicy::liveHostNeedsLookup(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host)
+{
+    if (!config || hostMatchesAllowlist(host, config->spaceAutomationAllowedDomains(spaceId, spaceName)))
+        return false;
+    QString cleanHost;
+    return public_live_host(config, spaceId, spaceName, host, cleanHost) && !is_ipv4_literal(cleanHost);
+}
+
+bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check, bool* outLookupPending)
+{
+    if (outLookupPending)
+        *outLookupPending = false;
+    if (!config)
+        return false;
+    if (hostMatchesAllowlist(host, config->spaceAutomationAllowedDomains(spaceId, spaceName)))
+        return true;
+    QString cleanHost;
+    if (!public_live_host(config, spaceId, spaceName, host, cleanHost))
+        return false;
+    if (check == LiveHostCheck::Syntactic)
+        return true;
+    // RAV-49: a public-looking name that resolves to loopback/LAN (127.0.0.1.nip.io) is
+    // refused; failed lookups fail closed. The GUI thread never waits on DNS: it uses the
+    // cache, and a miss is refused while a background lookup fills it.
+    QString msg;
+    if (on_application_thread()) {
+        if (std::optional<PublicWebCheck> const cached = cachedPublicWebHost(cleanHost, msg))
+            return *cached == PublicWebCheck::Ok;
+        if (outLookupPending)
+            *outLookupPending = true;
+        record_host_awaiting_lookup(cleanHost);
+        start_host_lookup(cleanHost, {});
+        return false;
+    }
+    return resolvePublicWebHost(cleanHost, msg) == PublicWebCheck::Ok;
 }
 
 bool AuthReadPolicy::hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains)
@@ -267,7 +905,8 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
     QString const& spaceName,
     QString const& currentTabUrl,
     bool requireFullControl,
-    bool tabPausedOrTakenOver)
+    bool tabPausedOrTakenOver,
+    LiveHostCheck hostCheck)
 {
     PolicyDecision dec;
     if (!config || !config->automationEnabled()) {
@@ -321,10 +960,22 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
             return dec;
         }
         dec.allowedDomains = config->spaceAutomationAllowedDomains(spaceId, spaceName);
-        if (dec.allowedDomains.isEmpty() || !hostMatchesAllowlist(dec.host, dec.allowedDomains)) {
+        bool lookupPending = false;
+        if (!spaceAllowsLiveHost(config, spaceId, spaceName, dec.host, hostCheck, &lookupPending)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
-            dec.message = QStringLiteral("The target website is not in this Space's allowed websites list.");
+            if (lookupPending) {
+                dec.status = QStringLiteral("error");
+                dec.reason = QStringLiteral("address_check_pending");
+                dec.message = QStringLiteral("Ravel is still checking where this website's address points. Try again in a moment.");
+            } else if (config->spacePublicWebEffective(spaceId, spaceName)
+                && config->spaceLoginsMode(spaceId, spaceName) != QStringLiteral("sandboxed")) {
+                dec.message = QStringLiteral("This Space shares your saved logins, so live tabs only open its allowed websites. Public sites can still be read with ravel_read (fresh, signed-out session), or set this Space's logins to Sandboxed.");
+            } else if (config->spacePublicWebEffective(spaceId, spaceName)) {
+                dec.message = QStringLiteral("Public sites are allowed in this Space, but local, private and internal addresses are always blocked.");
+            } else {
+                dec.message = QStringLiteral("The target website is not in this Space's allowed websites list.");
+            }
             return dec;
         }
     }

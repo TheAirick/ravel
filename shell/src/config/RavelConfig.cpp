@@ -450,6 +450,27 @@ bool RavelConfig::isValidLoginsMode(QString const& mode)
         || mode == QStringLiteral("sandboxed");
 }
 
+void RavelConfig::setConfigWarnings(QStringList warnings)
+{
+    warnings.sort();
+    if (warnings == m_configWarnings)
+        return;
+    m_configWarnings = warnings;
+    if (!m_configWarnings.isEmpty()) {
+        std::cerr << "ravel-shell: warning: ignoring unknown config entries in "
+                  << (m_configPath.isEmpty() ? std::string("config.toml") : m_configPath.toStdString()) << ": "
+                  << m_configWarnings.join(QStringLiteral(", ")).toStdString()
+                  << " (they may come from a newer Ravel)\n";
+    }
+    emit persistenceStateChanged();
+}
+
+bool RavelConfig::isValidWebMode(QString const& mode)
+{
+    return mode == QStringLiteral("allowed-only")
+        || mode == QStringLiteral("public");
+}
+
 QString RavelConfig::normalizeSpaceAutomationKey(QString const& raw, bool* ok)
 {
     auto fail = [&]() -> QString {
@@ -1162,15 +1183,18 @@ bool RavelConfig::loadFromTomlStrings(QString const& configToml, QString const& 
     m_lastConfigError.clear();
     m_lastThemeError.clear();
 
+    QStringList warnings;
     if (!configToml.isEmpty()) {
         QString err;
-        if (!applyConfigToml(candidate, configToml, err)) {
+        if (!applyConfigToml(candidate, configToml, err, &warnings)) {
             candidate = ConfigState {};
             m_lastConfigValid = false;
             m_lastConfigFileValid = false;
             m_lastConfigError = err;
+            warnings.clear();
         }
     }
+    setConfigWarnings(warnings);
     if (m_lastConfigValid && !themeToml.isEmpty()) {
         QSet<QString> visited;
         QStringList includes;
@@ -1220,6 +1244,7 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
     bool const prevDark = m_state.darkMode;
 
     ConfigState candidate;
+    QStringList fileWarnings;
     bool valid = true;
     bool configFileValid = true;
     QString failedFileLabel = QStringLiteral("config.toml");
@@ -1241,7 +1266,7 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
                 QString const candidateText = overlay.isEmpty()
                     ? cfgRead.content
                     : ConfigTomlEditor::apply(cfgRead.content, overlay);
-                if (!candidateText.isEmpty() && !applyConfigToml(candidate, candidateText, err)) {
+                if (!candidateText.isEmpty() && !applyConfigToml(candidate, candidateText, err, &fileWarnings)) {
                     valid = false;
                     configFileValid = false;
                 }
@@ -1356,6 +1381,7 @@ void RavelConfig::reloadInternal(bool preservePreviousOnError, bool allowDigestS
         m_lastConfigFileValid = true;
         m_lastConfigError.clear();
         m_lastThemeError.clear();
+        setConfigWarnings(fileWarnings);
         // Carry runtime-only fields across reloads when not explicitly set in config.toml.
         if (m_hasLoadedSuccessfullyOnce) {
             if (!candidate.sidebarWidthExplicit)
@@ -3125,6 +3151,23 @@ QString RavelConfig::spaceLoginsMode(QString const& spaceKey, QString const& spa
     return QStringLiteral("shared");
 }
 
+QString RavelConfig::spaceWebMode(QString const& spaceKey, QString const& spaceName) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    if (policy.has_value() && policy->web.has_value() && isValidWebMode(*policy->web))
+        return *policy->web;
+    return QStringLiteral("allowed-only");
+}
+
+bool RavelConfig::spacePublicWebEffective(QString const& spaceKey, QString const& spaceName) const
+{
+    if (!m_state.automationEnabled)
+        return false;
+    if (spaceAutomationTrust(spaceKey, spaceName) == QStringLiteral("off"))
+        return false;
+    return spaceWebMode(spaceKey, spaceName) == QStringLiteral("public");
+}
+
 QStringList RavelConfig::spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName) const
 {
     auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
@@ -3251,6 +3294,25 @@ void RavelConfig::setSpaceLoginsMode(QString const& spaceKey, QString const& mod
         [cleanKey, mode](ConfigState& s) { s.automationSpaces[cleanKey].logins = mode; });
 }
 
+void RavelConfig::setSpaceWebMode(QString const& spaceKey, QString const& mode)
+{
+    bool ok = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &ok);
+    if (!ok || !isValidWebMode(mode))
+        return;
+
+    auto const existing = m_state.automationSpaces.value(cleanKey);
+    if (m_state.automationSpaces.contains(cleanKey) && existing.web.value_or(QStringLiteral("allowed-only")) == mode)
+        return;
+
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    commitSetting(
+        section,
+        QStringLiteral("web"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
+        [cleanKey, mode](ConfigState& s) { s.automationSpaces[cleanKey].web = mode; });
+}
+
 bool RavelConfig::addSpaceAutomationDomain(QString const& spaceKey, QString const& domain)
 {
     bool keyOk = false;
@@ -3359,6 +3421,7 @@ bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
         { section, QStringLiteral("allow_agent_auth") },
         { section, QStringLiteral("allowed_domains") },
         { section, QStringLiteral("logins") },
+        { section, QStringLiteral("web") },
     };
     m_savedResetTimer.stop();
     for (auto const& pair : keys) {
@@ -3405,6 +3468,7 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
     targetMap.insert({ fromSec, QStringLiteral("allow_agent_auth") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("logins") }, ConfigTomlValue::remove());
+    targetMap.insert({ fromSec, QStringLiteral("web") }, ConfigTomlValue::remove());
     if (policy.trust.has_value())
         targetMap.insert({ toSec, QStringLiteral("trust") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.trust)));
     if (policy.allowAgentAuth)
@@ -3413,6 +3477,8 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
         targetMap.insert({ toSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::fromStringArray(policy.allowedDomains));
     if (policy.logins.has_value())
         targetMap.insert({ toSec, QStringLiteral("logins") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.logins)));
+    if (policy.web.has_value())
+        targetMap.insert({ toSec, QStringLiteral("web") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.web)));
 
     m_savedResetTimer.stop();
     if (!m_persistenceEnabled) {
@@ -3775,6 +3841,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.automationSpaces[spaceKey].logins.reset();
             return true;
         }
+        if (key == QStringLiteral("web")) {
+            s.automationSpaces[spaceKey].web.reset();
+            return true;
+        }
         return false;
     }
     return false;
@@ -3919,6 +3989,7 @@ void RavelConfig::resetCategory(QString const& category)
             keys.append({ sec, QStringLiteral("allow_agent_auth") });
             keys.append({ sec, QStringLiteral("allowed_domains") });
             keys.append({ sec, QStringLiteral("logins") });
+            keys.append({ sec, QStringLiteral("web") });
         }
     } else {
         return;
@@ -3959,7 +4030,7 @@ void RavelConfig::resetCategory(QString const& category)
         m_saveMaxWaitTimer.start();
 }
 
-bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, QString& errorOut)
+bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, QString& errorOut, QStringList* warningsOut)
 {
     bool sidebarSideExplicit = false;
     bool valid = true;
@@ -3970,6 +4041,21 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
             errorOut = msg;
         }
     };
+    // RAV-6 / RAV-49: unknown sections and keys (written by a newer Ravel) are skipped with a
+    // warning instead of invalidating the whole file, matching the Rust runtime loader. Wrong
+    // types and out-of-range values for KNOWN keys still fail.
+    auto unknown = [&](QString const& entry) {
+        QString clean;
+        clean.reserve(entry.size());
+        for (QChar const ch : entry) {
+            ushort const u = ch.unicode();
+            if (u < 0x20 || (u >= 0x7f && u <= 0x9f) || ch.category() == QChar::Other_Format)
+                continue;
+            clean.append(ch);
+        }
+        if (warningsOut && !warningsOut->contains(clean))
+            warningsOut->append(clean);
+    };
 
     QString syntaxError;
     bool const parsedOk = parse_simple_toml(
@@ -3979,7 +4065,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                 return;
 
             if (section.isEmpty()) {
-                fail(QStringLiteral("unknown top-level key '%1' (use section tables like [chrome] mode = \"sidebar\")").arg(key));
+                unknown(key);
                 return;
             }
 
@@ -4001,7 +4087,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("invalid chrome.sidebar_position '%1'").arg(v));
                     }
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [chrome]").arg(key));
+                    unknown(QStringLiteral("chrome.") + key);
                 }
                 return;
             }
@@ -4014,7 +4100,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.zeroChromeCommandBar = enabled;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [zero_chrome]").arg(key));
+                    unknown(QStringLiteral("zero_chrome.") + key);
                 }
                 return;
             }
@@ -4063,7 +4149,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         fail(QStringLiteral("invalid sidebar.stack_popover_trigger '%1'").arg(v));
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [sidebar]").arg(key));
+                    unknown(QStringLiteral("sidebar.") + key);
                 }
                 return;
             }
@@ -4096,7 +4182,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.windowRadius = radius;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [window]").arg(key));
+                    unknown(QStringLiteral("window.") + key);
                 }
                 return;
             }
@@ -4148,7 +4234,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.themeInclude = v.trimmed();
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [theme]").arg(key));
+                    unknown(QStringLiteral("theme.") + key);
                 }
                 return;
             }
@@ -4173,7 +4259,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                             target.searchCustomUrl = trimmed;
                     }
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [search]").arg(key));
+                    unknown(QStringLiteral("search.") + key);
                 }
                 return;
             }
@@ -4247,7 +4333,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.tabHoverCards = hoverCards;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [tabs]").arg(key));
+                    unknown(QStringLiteral("tabs.") + key);
                 }
                 return;
             }
@@ -4320,7 +4406,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.lifecycleExemptAudio = exempt;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [lifecycle]").arg(key));
+                    unknown(QStringLiteral("lifecycle.") + key);
                 }
                 return;
             }
@@ -4352,7 +4438,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.paletteShortcut = v.trimmed();
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [palette]").arg(key));
+                    unknown(QStringLiteral("palette.") + key);
                 }
                 return;
             }
@@ -4383,7 +4469,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         target.actionsDisabled = normalized;
                     }
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [actions]").arg(key));
+                    unknown(QStringLiteral("actions.") + key);
                 }
                 return;
             }
@@ -4414,7 +4500,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.credentialsFillTotp = enabled;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [credentials]").arg(key));
+                    unknown(QStringLiteral("credentials.") + key);
                 }
                 return;
             }
@@ -4427,7 +4513,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         fail(QStringLiteral("invalid motion.mode '%1'").arg(v));
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [motion]").arg(key));
+                    unknown(QStringLiteral("motion.") + key);
                 }
                 return;
             }
@@ -4452,7 +4538,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.mediaMpris = enabled;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [media]").arg(key));
+                    unknown(QStringLiteral("media.") + key);
                 }
                 return;
             }
@@ -4471,7 +4557,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.peekOpenExternalLinks = openExternal;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [peek]").arg(key));
+                    unknown(QStringLiteral("peek.") + key);
                 }
                 return;
             }
@@ -4509,7 +4595,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.fallbackAutoRedirect = enabled;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [fallback]").arg(key));
+                    unknown(QStringLiteral("fallback.") + key);
                 }
                 return;
             }
@@ -4530,7 +4616,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                 } else if (key == QStringLiteral("workspace_n")) {
                     // Accepted keys from shared [keys] schema.
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [keys]").arg(key));
+                    unknown(QStringLiteral("keys.") + key);
                 }
                 return;
             }
@@ -4568,7 +4654,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         target.boostsDisabledDomains = normalized;
                     }
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [boosts]").arg(key));
+                    unknown(QStringLiteral("boosts.") + key);
                 }
                 return;
             }
@@ -4593,7 +4679,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                             target.vimHintChars = normalized;
                     }
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [vim]").arg(key));
+                    unknown(QStringLiteral("vim.") + key);
                 }
                 return;
             }
@@ -4638,7 +4724,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.readerLineHeight = v;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [reader]").arg(key));
+                    unknown(QStringLiteral("reader.") + key);
                 }
                 return;
             }
@@ -4648,7 +4734,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     if (unquote_toml_string(rawValue).trimmed().isEmpty())
                         fail(QStringLiteral("workspaces.default_workspace must not be empty"));
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [workspaces]").arg(key));
+                    unknown(QStringLiteral("workspaces.") + key);
                 }
                 return;
             }
@@ -4679,7 +4765,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.automationDefaultTrust = v;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [automation]").arg(key));
+                    unknown(QStringLiteral("automation.") + key);
                 }
                 return;
             }
@@ -4730,8 +4816,16 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("invalid automation.spaces.%1.logins '%2'").arg(cleanSpaceKey, unquote_toml_string(rawValue)));
                     else
                         policy.logins = v;
+                } else if (key == QStringLiteral("web")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v))
+                        fail(QStringLiteral("automation.spaces.%1.web must be a string (\"allowed-only\" or \"public\")").arg(cleanSpaceKey));
+                    else if (!isValidWebMode(v))
+                        unknown(section + QStringLiteral(".web")); // future value: ignore, stay allowed-only
+                    else
+                        policy.web = v;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [%2]").arg(key, section));
+                    unknown(section + QLatin1Char('.') + key);
                 }
                 return;
             }
@@ -4750,12 +4844,12 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     else
                         target.appIconDesktop = b;
                 } else {
-                    fail(QStringLiteral("unknown field '%1' in [appearance]").arg(key));
+                    unknown(QStringLiteral("appearance.") + key);
                 }
                 return;
             }
 
-            fail(QStringLiteral("unknown section [%1]").arg(section));
+            unknown(QLatin1Char('[') + section + QLatin1Char(']'));
         },
         &syntaxError);
 

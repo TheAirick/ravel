@@ -6,11 +6,14 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
 
 #include <atomic>
 #include <cerrno>
@@ -48,6 +51,34 @@ mode_t fileMode(QString const& path)
     if (::lstat(QFile::encodeName(path).constData(), &st) != 0)
         return 0;
     return st.st_mode & 07777;
+}
+
+// Resolves `hosts` through the background path and waits (running the event loop) until
+// its completion callback has been delivered on this thread.
+bool resolveHostsInBackgroundAndWait(QStringList const& hosts)
+{
+    QEventLoop loop;
+    QObject context;
+    bool done = false;
+    AuthReadPolicy::resolvePublicWebHostsInBackground(hosts, &context, [&]() {
+        done = true;
+        loop.quit();
+    });
+    if (!done) {
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return done;
+}
+
+void drainEventsFor(int ms)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(5);
+    }
 }
 
 void testConfigParsingSavingAndParity()
@@ -147,8 +178,9 @@ void testConfigParsingSavingAndParity()
         QStringLiteral("reject uppercase space key"));
     expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\ntrust = \"admin\"\n")),
         QStringLiteral("reject unknown trust tier"));
-    expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nunknown_key = true\n")),
-        QStringLiteral("reject unknown field in space table"));
+    expect(strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nunknown_key = true\n"))
+            && strict.configWarnings() == QStringList { QStringLiteral("automation.spaces.auto.unknown_key") },
+        QStringLiteral("unknown field in space table ignored with a warning (RAV-6)"));
     expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nallowed_domains = [\"*.netflix.com\"]\n")),
         QStringLiteral("reject wildcard domain in TOML"));
     expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nallowed_domains = [\"com\"]\n")),
@@ -1117,6 +1149,495 @@ void testDisabledAutomationSpacePolicyRefusal()
 
 }
 
+void testRav49PublicWebPolicyAndConfig()
+{
+    using Ravel::PublicWebCheck;
+    auto check = [](QString const& url) {
+        QString norm;
+        QString host;
+        QString msg;
+        return AuthReadPolicy::checkPublicWebUrl(url, norm, host, msg);
+    };
+
+    // Public hosts pass (mirrors crates/ravel-ipc/src/public_web.rs).
+    for (char const* url : {
+             "https://en.wikipedia.org/wiki/Ladybird_(web_browser)",
+             "http://example.com/",
+             "https://WWW.Example.COM./path?q=1#frag",
+             "https://example.com:8443/x",
+             "http://93.184.215.14/",
+             "http://1.1/",
+         }) {
+        expect(check(QString::fromLatin1(url)) == PublicWebCheck::Ok,
+            QStringLiteral("public URL allowed: %1").arg(QString::fromLatin1(url)));
+    }
+    {
+        QString norm, host, msg;
+        expect(AuthReadPolicy::checkPublicWebUrl(QStringLiteral("http://1.1/"), norm, host, msg) == PublicWebCheck::Ok
+                && host == QStringLiteral("1.0.0.1"),
+            QStringLiteral("WHATWG IPv4 shorthand normalized like Rust"));
+    }
+
+    // Local, private, internal, and non-http(s) targets are refused.
+    for (char const* url : {
+             "http://localhost/",
+             "http://LOCALHOST:8080/",
+             "http://api.localhost/",
+             "http://127.0.0.1",
+             "http://127.0.0.1:8080/admin",
+             "http://0.0.0.0/",
+             "http://10.0.0.1/",
+             "http://172.16.5.4/",
+             "http://192.168.1.1/",
+             "http://169.254.169.254/latest/meta-data/",
+             "http://100.64.0.1/",
+             "http://224.0.0.1/",
+             "http://[::1]/",
+             "http://[fc00::1]/",
+             "http://2130706433/",
+             "http://0x7f.1/",
+             "http://0177.0.0.1/",
+             "http://127.1/",
+             "http://router/",
+             "http://printer.local/",
+             "http://db.internal/",
+             "http://box.home.arpa/",
+             "file:///etc/passwd",
+             "ravel://settings",
+             "about:config",
+             "data:text/html,hi",
+             "javascript:alert(1)",
+             "https://user:pw@example.com/",
+             "https://example.com@127.0.0.1/",
+             "http://example.com\\@127.0.0.1/",
+             "http://%31%32%37.0.0.1/",
+             "",
+         }) {
+        expect(check(QString::fromLatin1(url)) != PublicWebCheck::Ok,
+            QStringLiteral("non-public URL refused: %1").arg(QString::fromLatin1(url)));
+    }
+
+    // IPv6 classification for DNS answers.
+    auto v6 = [](std::initializer_list<int> segs) {
+        quint8 b[16] = {};
+        int i = 0;
+        for (int seg : segs) {
+            b[2 * i] = static_cast<quint8>((seg >> 8) & 0xff);
+            b[2 * i + 1] = static_cast<quint8>(seg & 0xff);
+            ++i;
+        }
+        return AuthReadPolicy::isPublicIpv6(b);
+    };
+    expect(!v6({ 0, 0, 0, 0, 0, 0, 0, 1 }), QStringLiteral("::1 is not public"));
+    expect(!v6({ 0xfd12, 0x3456, 0, 0, 0, 0, 0, 1 }), QStringLiteral("fd00::/8 ULA is not public"));
+    expect(!v6({ 0xfe80, 0, 0, 0, 0, 0, 0, 1 }), QStringLiteral("fe80::/10 is not public"));
+    expect(!v6({ 0, 0, 0, 0, 0, 0xffff, 0xc0a8, 0x0001 }), QStringLiteral("::ffff:192.168.0.1 is not public"));
+    expect(v6({ 0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111 }), QStringLiteral("2606:4700:4700::1111 is public"));
+    expect(!v6({ 0x2001, 0, 0x4136, 0xe378, 0x8000, 0x63bf, 0x3fff, 0xfdd2 }), QStringLiteral("Teredo 2001::/32 is not public"));
+    expect(!v6({ 0x2001, 0x01ff, 0, 0, 0, 0, 0, 1 }), QStringLiteral("2001::/23 special-purpose is not public"));
+    expect(v6({ 0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888 }), QStringLiteral("2001:4860:4860::8888 is public"));
+    {
+        QString msg;
+        expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("127.0.0.1"), msg) == PublicWebCheck::NotPublic,
+            QStringLiteral("resolvePublicWebHost refuses loopback literal"));
+        expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("1.1.1.1"), msg) == PublicWebCheck::Ok,
+            QStringLiteral("resolvePublicWebHost accepts public literal without DNS"));
+    }
+
+    // Config parity: web = "public" parses, defaults to allowed-only, rejects unknown values.
+    RavelConfig cfg(false);
+    expect(cfg.loadFromTomlStrings(QStringLiteral(
+               "[automation]\n"
+               "enabled = true\n"
+               "\n"
+               "[automation.spaces.automation]\n"
+               "trust = \"full-control\"\n"
+               "allow_agent_auth = true\n"
+               "allowed_domains = [\"netflix.com\"]\n"
+               "web = \"public\"\n"
+               "\n"
+               "[automation.spaces.research]\n"
+               "trust = \"read-only\"\n"
+               "logins = \"sandboxed\"\n"
+               "web = \"public\"\n"
+               "\n"
+               "[automation.spaces.quiet]\n"
+               "trust = \"off\"\n"
+               "logins = \"sandboxed\"\n"
+               "web = \"public\"\n"
+               "\n"
+               "[automation.spaces.work]\n"
+               "trust = \"read-only\"\n"
+               "logins = \"sandboxed\"\n"
+               "allowed_domains = [\"example.com\"]\n")),
+        QStringLiteral("load web = public fixture"));
+    expect(cfg.spaceWebMode(QStringLiteral("automation")) == QStringLiteral("public"), QStringLiteral("web = public parsed"));
+    expect(cfg.spaceWebMode(QStringLiteral("work")) == QStringLiteral("allowed-only"), QStringLiteral("web defaults to allowed-only"));
+    expect(cfg.spacePublicWebEffective(QStringLiteral("automation")), QStringLiteral("public web effective for automation"));
+    expect(!cfg.spacePublicWebEffective(QStringLiteral("quiet")), QStringLiteral("trust off wins over web = public"));
+    expect(!cfg.spacePublicWebEffective(QStringLiteral("work")), QStringLiteral("allowed-only Space has no public web"));
+
+    // Rust compat parity: a future web value is ignored (fail closed to allowed-only) with a warning;
+    // a wrong type is still an error.
+    RavelConfig future(false);
+    expect(future.loadFromTomlStrings(QStringLiteral("[automation]\nenabled = true\n[automation.spaces.automation]\ntrust = \"read-only\"\nweb = \"everything\"\n"))
+            && future.spaceWebMode(QStringLiteral("automation")) == QStringLiteral("allowed-only")
+            && !future.spacePublicWebEffective(QStringLiteral("automation"))
+            && future.configWarnings() == QStringList { QStringLiteral("automation.spaces.automation.web") },
+        QStringLiteral("unknown web value ignored and fails closed"));
+    RavelConfig bad(false);
+    expect(!bad.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nweb = true\n")),
+        QStringLiteral("non-string web value rejected"));
+
+    // Signed-in reads stay gated by allowed_domains even with web = public.
+    PolicyDecision const signedIn = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://en.wikipedia.org/wiki/Ladybird"));
+    expect(!signedIn.allowed && signedIn.reason == QStringLiteral("domain_not_allowed"),
+        QStringLiteral("signed-in read of non-allowlisted public site still denied in public Space"));
+    PolicyDecision const signedInAllowlisted = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://www.netflix.com/browse"));
+    expect(signedInAllowlisted.allowed, QStringLiteral("signed-in read of allowlisted site unchanged"));
+
+    // Offline resolver stub for the live-tab checks: *.nip.io answers loopback (like
+    // 127.0.0.1.nip.io), lan-router.example.com answers a LAN address, teredo.example.com a
+    // Teredo address, unresolvable.example.com fails; every other name is public.
+    // slow.example.com takes 400 ms to answer. The stub counts lookups made on the
+    // application (GUI) thread outside the explicit blocking API.
+    static std::atomic<int> guiThreadLookups { 0 };
+    static std::atomic<bool> countGuiThreadLookups { false };
+    AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> {
+        if (countGuiThreadLookups && QThread::currentThread() == QCoreApplication::instance()->thread())
+            ++guiThreadLookups;
+        if (host == QStringLiteral("slow.example.com"))
+            QThread::msleep(400);
+        AuthReadPolicy::ResolvedAddress a;
+        if (host == QStringLiteral("unresolvable.example.com"))
+            return std::nullopt;
+        if (host.endsWith(QStringLiteral(".nip.io")))
+            a.v4 = 0x7f000001u;
+        else if (host == QStringLiteral("lan-router.example.com"))
+            a.v4 = 0xc0a80101u;
+        else if (host == QStringLiteral("teredo.example.com")) {
+            a.isV6 = true;
+            a.v6 = { 0x20, 0x01, 0x00, 0x00, 0x41, 0x36, 0xe3, 0x78, 0x80, 0x00, 0x63, 0xbf, 0x3f, 0xff, 0xfd, 0xd2 };
+        } else
+            a.v4 = 0x5db8d822u; // 93.184.216.34
+        return std::vector<AuthReadPolicy::ResolvedAddress> { a };
+    });
+    {
+        QString msg;
+        expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("127.0.0.1.nip.io"), msg) == PublicWebCheck::NotPublic
+                && msg.contains(QStringLiteral("127.0.0.1")),
+            QStringLiteral("resolvePublicWebHost refuses a name that resolves to loopback"));
+        expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("unresolvable.example.com"), msg) == PublicWebCheck::Unresolvable,
+            QStringLiteral("resolvePublicWebHost reports failed lookups"));
+    }
+
+    // The GUI thread never waits on DNS: a cache miss is refused at once as "still checking"
+    // (fail closed) and the lookup runs on a worker thread.
+    {
+        countGuiThreadLookups = true;
+        QElapsedTimer t;
+        t.start();
+        bool pending = false;
+        bool const allowed = AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"),
+            QStringLiteral("slow.example.com"), AuthReadPolicy::LiveHostCheck::Resolve, &pending);
+        PolicyDecision const waiting = AuthReadPolicy::evaluateLiveTabPolicy(
+            &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("https://slow.example.com/wiki"), false);
+        qint64 const elapsed = t.elapsed();
+        expect(!allowed && pending, QStringLiteral("GUI-thread cache miss is refused as pending, not resolved inline"));
+        expect(!waiting.allowed && waiting.status == QStringLiteral("error") && waiting.reason == QStringLiteral("address_check_pending"),
+            QStringLiteral("live-tab policy reports address_check_pending on a cache miss"));
+        expect(elapsed < 200, QStringLiteral("GUI-thread check returns without waiting on a 400 ms lookup (took %1 ms)").arg(elapsed));
+        expect(AuthReadPolicy::hostsNeedingLookup({ QStringLiteral("slow.example.com"), QStringLiteral("SLOW.example.com"), QStringLiteral("93.184.216.34") })
+                == QStringList { QStringLiteral("slow.example.com") },
+            QStringLiteral("hostsNeedingLookup dedupes names and skips IP literals"));
+        expect(resolveHostsInBackgroundAndWait({ QStringLiteral("slow.example.com") }),
+            QStringLiteral("background lookup completes and calls back on the GUI thread"));
+        pending = true;
+        expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"),
+                   QStringLiteral("slow.example.com"), AuthReadPolicy::LiveHostCheck::Resolve, &pending)
+                && !pending,
+            QStringLiteral("after the background lookup the cached public answer is used"));
+
+        // A callback whose context object is gone is dropped.
+        bool calledAfterDelete = false;
+        auto* doomed = new QObject;
+        AuthReadPolicy::resolvePublicWebHostsInBackground({ QStringLiteral("gone.example.com") }, doomed, [&]() { calledAfterDelete = true; });
+        delete doomed;
+        drainEventsFor(300);
+        expect(!calledAfterDelete, QStringLiteral("background lookup never calls back into a destroyed object"));
+
+        expect(guiThreadLookups == 0, QStringLiteral("no DNS lookup ran on the GUI thread"));
+        countGuiThreadLookups = false;
+    }
+    // The bridge resolves a command's hosts in the background before running it; do the
+    // same here so the checks below see real answers.
+    expect(resolveHostsInBackgroundAndWait({ QStringLiteral("127.0.0.1.nip.io"), QStringLiteral("169.254.169.254.nip.io"),
+               QStringLiteral("lan-router.example.com"), QStringLiteral("teredo.example.com"),
+               QStringLiteral("unresolvable.example.com"), QStringLiteral("en.wikipedia.org") }),
+        QStringLiteral("prefetch live-tab test hosts"));
+
+    // RAV-49 fix 2: live tabs in a public + sandboxed Space resolve the host and refuse
+    // private answers; failed lookups fail closed.
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("127.0.0.1.nip.io")),
+        QStringLiteral("live tab refuses 127.0.0.1.nip.io (resolves to loopback)"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("169.254.169.254.nip.io")),
+        QStringLiteral("live tab refuses a nip.io name for the metadata address"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("lan-router.example.com")),
+        QStringLiteral("live tab refuses a name that resolves to the LAN"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("teredo.example.com")),
+        QStringLiteral("live tab refuses a name that resolves to a Teredo address"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("unresolvable.example.com")),
+        QStringLiteral("live tab fails closed when the lookup fails"));
+    expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("127.0.0.1.nip.io"), AuthReadPolicy::LiveHostCheck::Syntactic),
+        QStringLiteral("syntactic mode (tab listing / console filter) does no DNS"));
+    PolicyDecision const liveNip = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("https://127.0.0.1.nip.io/"), false);
+    expect(!liveNip.allowed && liveNip.reason == QStringLiteral("domain_not_allowed"),
+        QStringLiteral("ravel_open_tab / ravel_navigate policy refuses https://127.0.0.1.nip.io/"));
+
+    // Live tabs: public hosts only in public + sandboxed Spaces; never local addresses.
+    expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("public + sandboxed Space may open public host in a live tab"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("127.0.0.1")),
+        QStringLiteral("public + sandboxed Space never opens loopback"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("localhost")),
+        QStringLiteral("public + sandboxed Space never opens localhost"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("shared-logins Space never opens non-allowlisted host in a live tab"));
+    expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("www.netflix.com")),
+        QStringLiteral("allowlisted host still allowed in shared-logins Space"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("quiet"), QStringLiteral("Quiet"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("trust off Space never opens public host"));
+
+    PolicyDecision const liveShared = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(!liveShared.allowed && liveShared.reason == QStringLiteral("domain_not_allowed")
+            && liveShared.message.contains(QStringLiteral("ravel_read")),
+        QStringLiteral("shared Space live-tab denial explains the public read path"));
+    PolicyDecision const liveSandboxed = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(liveSandboxed.allowed, QStringLiteral("sandboxed public Space live-tab policy allows public site"));
+    PolicyDecision const liveLoopback = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("http://127.0.0.1:8080/"), false);
+    expect(!liveLoopback.allowed, QStringLiteral("sandboxed public Space live-tab policy refuses loopback"));
+
+    cfg.setAutomationEnabled(false);
+    expect(!cfg.spacePublicWebEffective(QStringLiteral("automation")), QStringLiteral("kill switch wins over web = public"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("kill switch blocks public live tabs"));
+    AuthReadPolicy::setHostResolverForTesting({});
+
+    // Persistence + hot reload: toggle writes web = "public", external edit reloads cleanly.
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid (rav49)"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("ravel/config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("ravel/theme.toml"));
+    RavelConfig live(false);
+    live.loadFromPaths(cfgPath, themePath, false);
+    live.setPersistenceEnabled(true);
+    live.setAutomationEnabled(true);
+    live.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("read-only"));
+    live.setSpaceWebMode(QStringLiteral("automation"), QStringLiteral("public"));
+    live.setSpaceWebMode(QStringLiteral("automation"), QStringLiteral("bogus"));
+    live.flushPendingWrites();
+    QFile written(cfgPath);
+    expect(written.open(QIODevice::ReadOnly), QStringLiteral("rav49 config written"));
+    QString const text = QString::fromUtf8(written.readAll());
+    written.close();
+    expect(text.contains(QStringLiteral("web = \"public\"")), QStringLiteral("toggle persists web = \"public\""));
+    expect(!text.contains(QStringLiteral("bogus")), QStringLiteral("invalid web mode never written"));
+
+    QString edited = text;
+    edited.replace(QStringLiteral("web = \"public\""), QStringLiteral("web = \"allowed-only\""));
+    {
+        QFile out(cfgPath);
+        expect(out.open(QIODevice::WriteOnly | QIODevice::Truncate), QStringLiteral("rewrite rav49 config"));
+        out.write(edited.toUtf8());
+    }
+    live.reload();
+    expect(live.lastConfigValid(), QStringLiteral("hot reload with web = allowed-only stays valid"));
+    expect(live.spaceWebMode(QStringLiteral("automation")) == QStringLiteral("allowed-only"),
+        QStringLiteral("hot reload picks up web = allowed-only"));
+
+    // Reset Automation clears web too.
+    live.setSpaceWebMode(QStringLiteral("automation"), QStringLiteral("public"));
+    live.resetCategory(QStringLiteral("automation"));
+    expect(live.spaceWebMode(QStringLiteral("automation")) == QStringLiteral("allowed-only"),
+        QStringLiteral("Reset Automation clears web = public"));
+}
+
+// RAV-49 round 3: one lookup per host however many callers ask, GUI-thread misses are
+// recorded for the bridge to wait on, and name-only (Syntactic) checks never touch DNS.
+void testRav49LookupDedupAndSyntacticChecks()
+{
+    RavelConfig cfg(false);
+    expect(cfg.loadFromTomlStrings(QStringLiteral(
+               "[automation]\n"
+               "enabled = true\n"
+               "\n"
+               "[automation.spaces.research]\n"
+               "trust = \"full-control\"\n"
+               "logins = \"sandboxed\"\n"
+               "web = \"public\"\n")),
+        QStringLiteral("load rav49 dedup fixture"));
+
+    static std::atomic<int> dedupCalls { 0 };
+    static std::atomic<int> otherCalls { 0 };
+    AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> {
+        if (host == QStringLiteral("dedup.example.com")) {
+            ++dedupCalls;
+            QThread::msleep(300);
+        } else {
+            ++otherCalls;
+        }
+        AuthReadPolicy::ResolvedAddress a;
+        a.v4 = 0x5db8d822u; // 93.184.216.34
+        return std::vector<AuthReadPolicy::ResolvedAddress> { a };
+    });
+
+    // A GUI-thread miss starts one lookup and records the host for the bridge.
+    AuthReadPolicy::takeHostsAwaitingLookup();
+    bool pending = false;
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"),
+               QStringLiteral("dedup.example.com"), AuthReadPolicy::LiveHostCheck::Resolve, &pending)
+            && pending,
+        QStringLiteral("dedup host misses the cache on the GUI thread"));
+    expect(AuthReadPolicy::takeHostsAwaitingLookup() == QStringList { QStringLiteral("dedup.example.com") },
+        QStringLiteral("GUI-thread miss records the host awaiting lookup"));
+    expect(AuthReadPolicy::takeHostsAwaitingLookup().isEmpty(), QStringLiteral("takeHostsAwaitingLookup clears the record"));
+    expect(AuthReadPolicy::isHostLookupInFlightForTesting(QStringLiteral("dedup.example.com")),
+        QStringLiteral("the miss started a background lookup"));
+
+    // More misses and two background requests while that lookup runs share it.
+    for (int i = 0; i < 5; ++i)
+        AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("dedup.example.com"));
+    AuthReadPolicy::takeHostsAwaitingLookup();
+    bool firstDone = false;
+    QObject ctx;
+    AuthReadPolicy::resolvePublicWebHostsInBackground({ QStringLiteral("dedup.example.com") }, &ctx, [&]() { firstDone = true; });
+    expect(resolveHostsInBackgroundAndWait({ QStringLiteral("dedup.example.com") }),
+        QStringLiteral("background request joined to the running lookup completes"));
+    drainEventsFor(50);
+    expect(firstDone, QStringLiteral("every waiter on a shared lookup is called back"));
+    expect(dedupCalls == 1, QStringLiteral("one resolver call for 7 concurrent askers (got %1)").arg(dedupCalls.load()));
+    expect(!AuthReadPolicy::isHostLookupInFlightForTesting(QStringLiteral("dedup.example.com")),
+        QStringLiteral("finished lookup leaves the in-flight table"));
+    pending = true;
+    expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"),
+               QStringLiteral("dedup.example.com"), AuthReadPolicy::LiveHostCheck::Resolve, &pending)
+            && !pending,
+        QStringLiteral("shared answer is cached for every asker"));
+
+    // Name-only checks (close_tab, sleep_tab, tab listing) never start a lookup.
+    int const before = otherCalls.load();
+    PolicyDecision const syntactic = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("https://never-resolved.example.com/x"),
+        /*requireFullControl=*/true, false, AuthReadPolicy::LiveHostCheck::Syntactic);
+    drainEventsFor(100);
+    expect(syntactic.allowed, QStringLiteral("Syntactic live-tab policy allows a public-looking name without DNS"));
+    expect(otherCalls.load() == before && !AuthReadPolicy::isHostLookupInFlightForTesting(QStringLiteral("never-resolved.example.com"))
+            && AuthReadPolicy::takeHostsAwaitingLookup().isEmpty(),
+        QStringLiteral("Syntactic live-tab policy starts no lookup"));
+    PolicyDecision const syntacticLocal = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("http://127.0.0.1:8080/"),
+        /*requireFullControl=*/true, false, AuthReadPolicy::LiveHostCheck::Syntactic);
+    expect(!syntacticLocal.allowed, QStringLiteral("Syntactic live-tab policy still refuses loopback"));
+
+    AuthReadPolicy::setHostResolverForTesting({});
+}
+
+void testRav6UnknownConfigKeysNeverInvalidate()
+{
+    // A config.toml written by a NEWER Ravel must never knock an older running browser back to
+    // defaults: every unknown section/key is skipped with a warning, known settings still apply.
+    QStringList const sections = {
+        QStringLiteral("chrome"), QStringLiteral("zero_chrome"), QStringLiteral("sidebar"),
+        QStringLiteral("window"), QStringLiteral("theme"), QStringLiteral("appearance"),
+        QStringLiteral("search"), QStringLiteral("tabs"), QStringLiteral("lifecycle"),
+        QStringLiteral("palette"), QStringLiteral("actions"), QStringLiteral("credentials"),
+        QStringLiteral("motion"), QStringLiteral("media"), QStringLiteral("peek"),
+        QStringLiteral("fallback"), QStringLiteral("keys"), QStringLiteral("boosts"),
+        QStringLiteral("vim"), QStringLiteral("reader"), QStringLiteral("workspaces"),
+        QStringLiteral("automation"), QStringLiteral("automation.spaces.automation"),
+    };
+    for (QString const& section : sections) {
+        RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral("[%1]\nzz_future_option = true\n").arg(section));
+        expect(ok && cfg.lastConfigValid(),
+            QStringLiteral("unknown key in [%1] does not invalidate config: %2").arg(section, cfg.lastConfigError()));
+        expect(cfg.configWarnings() == QStringList { section + QStringLiteral(".zz_future_option") },
+            QStringLiteral("unknown key in [%1] reported as warning").arg(section));
+    }
+
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid (rav6)"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    auto writeFile = [&](QString const& text) {
+        QFile f(cfgPath);
+        expect(f.open(QIODevice::WriteOnly | QIODevice::Truncate), QStringLiteral("write rav6 config"));
+        f.write(text.toUtf8());
+    };
+    writeFile(QStringLiteral(
+        "future_schema_version = 2\n"
+        "[automation]\n"
+        "enabled = true\n"
+        "future_toggle = true\n"
+        "[automation.spaces.automation]\n"
+        "trust = \"full-control\"\n"
+        "allowed_domains = [\"netflix.com\"]\n"
+        "future_space_flag = \"v2\"\n"
+        "[reader]\n"
+        "font_size = 20\n"
+        "future_margin = 12\n"
+        "[future_feature]\n"
+        "foo = true\n"));
+
+    // Fresh start (no previous settings to fall back on) must still apply known settings.
+    RavelConfig cold(false);
+    cold.loadFromPaths(cfgPath, themePath, false);
+    expect(cold.lastConfigValid() && cold.configEditable(), QStringLiteral("cold start with newer keys stays valid and editable"));
+    expect(cold.automationEnabled(), QStringLiteral("cold start keeps automation.enabled = true (not defaults)"));
+    expect(cold.readerFontSize() == 20, QStringLiteral("cold start keeps reader.font_size"));
+    expect(cold.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("full-control"),
+        QStringLiteral("cold start keeps per-Space trust"));
+    QStringList expected = {
+        QStringLiteral("[future_feature]"),
+        QStringLiteral("automation.future_toggle"),
+        QStringLiteral("automation.spaces.automation.future_space_flag"),
+        QStringLiteral("future_schema_version"),
+        QStringLiteral("reader.future_margin"),
+    };
+    expected.sort();
+    expect(cold.configWarnings() == expected,
+        QStringLiteral("warnings list every ignored entry: %1").arg(cold.configWarnings().join(QStringLiteral(", "))));
+
+    // Hot reload: a newer key added while running is ignored, the edit next to it applies.
+    writeFile(QStringLiteral("[automation]\nenabled = true\n[reader]\nfont_size = 22\nzz_new = 1\n"));
+    cold.reload();
+    expect(cold.lastConfigValid() && cold.readerFontSize() == 22 && cold.automationEnabled(),
+        QStringLiteral("hot reload with a newer key applies known edits"));
+    expect(cold.configWarnings() == QStringList { QStringLiteral("reader.zz_new") },
+        QStringLiteral("hot reload refreshes warnings"));
+
+    // Saving from Settings preserves the unknown keys for the newer build.
+    cold.setPersistenceEnabled(true);
+    cold.setReaderFontSize(16);
+    cold.flushPendingWrites();
+    QFile f(cfgPath);
+    expect(f.open(QIODevice::ReadOnly), QStringLiteral("read rav6 config back"));
+    QString const back = QString::fromUtf8(f.readAll());
+    expect(back.contains(QStringLiteral("zz_new = 1")) && back.contains(QStringLiteral("font_size = 16")),
+        QStringLiteral("saving keeps unknown keys untouched: %1").arg(back));
+
+    // Real errors in known keys are still errors.
+    RavelConfig bad(false);
+    expect(!bad.loadFromTomlStrings(QStringLiteral("[reader]\nfont_size = 99\nzz_new = 1\n")),
+        QStringLiteral("out-of-range known key still invalid"));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1133,6 +1654,9 @@ int main(int argc, char** argv)
     testSandboxedLoginsEffectiveAuthPolicy();
     testPromptInjectionSanitizersAndUntrustedMeta();
     testDisabledAutomationSpacePolicyRefusal();
+    testRav49PublicWebPolicyAndConfig();
+    testRav49LookupDedupAndSyntacticChecks();
+    testRav6UnknownConfigKeysNeverInvalidate();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";

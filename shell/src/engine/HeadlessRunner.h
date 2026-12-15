@@ -20,4 +20,11 @@ int run_headless_read(char const* argv0, QString const& rawUrl, int timeoutSecon
 // exits cleanly with zero orphaned helpers.
 int run_headless_snapshot(char const* argv0, QString const& rawUrl, int timeoutSeconds = 20);
 
+// RAV-49: like run_headless_read, in a fresh temporary (logged-out) profile, but only for
+// PUBLIC http(s) sites. The first URL, every top-level redirect hop, every URL change and the
+// final URL must pass the public-web guard (no localhost, loopback, private, link-local or
+// internal hosts, no non-http(s) schemes, DNS answers checked). A refused hop stops the load
+// and prints `{ "ok": false, "blocked": true, "reason": ..., "error": ..., "blocked_url": ... }`.
+int run_headless_public_read(char const* argv0, QString const& rawUrl, int timeoutSeconds = 20);
+
 }

@@ -9,7 +9,9 @@
 #include "model/TabManager.h"
 
 #include <QBuffer>
+#include <QDeadlineTimer>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QImage>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -21,6 +23,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
+#include <optional>
 
 namespace Ravel {
 
@@ -757,6 +761,8 @@ struct AgentBridgeService::PendingOp {
     bool restoreAgentLiveOnFinish { false };
     bool finished { false };
     QElapsedTimer elapsed;
+    // RAV-49: the command's answer-by deadline; in-op address checks never wait past it.
+    QDeadlineTimer deadline { QDeadlineTimer::Forever };
     QTimer* timer { nullptr };
     QVector<QMetaObject::Connection> conns;
     CompletionCallback callback;
@@ -930,7 +936,8 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
         QString host;
         if (!AuthReadPolicy::validateAuthHttpUrl(url, norm, host))
             return false;
-        return AuthReadPolicy::hostMatchesAllowlist(host, c->spaceAutomationAllowedDomains(spaceId, wsName));
+        // Console capture filter runs per message: syntactic only (no DNS on this hot path).
+        return AuthReadPolicy::spaceAllowsLiveHost(c, spaceId, wsName, host, AuthReadPolicy::LiveHostCheck::Syntactic);
     });
     view->setConsoleCaptureAllowed(true);
 }
@@ -1053,6 +1060,8 @@ void AgentBridgeService::registerPendingOp(std::unique_ptr<PendingOp> op)
 {
     if (!op)
         return;
+    if (op->deadline.isForever())
+        op->deadline = currentCommandDeadline();
     int const tabId = op->tabId;
     m_pendingOps.push_back(std::move(op));
     if (tabId >= 0)
@@ -1151,7 +1160,8 @@ void AgentBridgeService::cancelOpsForTab(int tabId, QString const& reason, QStri
 AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
     QJsonObject const& cmdObj,
     bool requireFullControl,
-    bool requireWebUrl) const
+    bool requireWebUrl,
+    bool syntacticHostCheck) const
 {
     ResolvedTarget out;
     RavelConfig* cfg = effectiveConfig();
@@ -1365,7 +1375,8 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         resolvedSpaceName,
         requireWebUrl ? (currentUrl.isEmpty() ? QStringLiteral("about:blank") : currentUrl) : QString(),
         requireFullControl,
-        pausedOrTakenOver);
+        pausedOrTakenOver,
+        syntacticHostCheck ? AuthReadPolicy::LiveHostCheck::Syntactic : AuthReadPolicy::LiveHostCheck::Resolve);
     if (!dec.allowed) {
         // S1: Never echo back non-allowlisted URLs or query strings in denial responses!
         out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
@@ -1405,6 +1416,9 @@ void AgentBridgeService::ensureTabReadyForOp(
         }
         return;
     }
+
+    // RAV-49: work this command starts later (after a wake) keeps the command's deadline.
+    QDeadlineTimer const commandDeadline = currentCommandDeadline();
 
     auto makeWrappedCallback = [cb = std::move(callback), userVisible = target.userVisibleTab](bool woke) -> CompletionCallback {
         return [cb = std::move(cb), userVisible, woke](QJsonObject res) {
@@ -1464,7 +1478,7 @@ void AgentBridgeService::ensureTabReadyForOp(
             view,
             &RavelWebViewItem::loadFinished,
             this,
-            [safeThis, safeView, opId, target, onReadyShared, wrappedShared](QString const&) {
+            [safeThis, safeView, opId, target, onReadyShared, wrappedShared, commandDeadline](QString const&) {
                 if (!safeThis)
                     return;
                 auto it = std::find_if(safeThis->m_pendingOps.begin(), safeThis->m_pendingOps.end(), [opId](auto const& ptr) {
@@ -1496,22 +1510,46 @@ void AgentBridgeService::ensureTabReadyForOp(
                             target.spaceName));
                     return;
                 }
-                // Re-verify allowlist on woke URL before handing off.
-                PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
-                    safeThis->effectiveConfig(),
-                    true,
-                    target.spaceId,
-                    target.spaceName,
-                    safeView->url(),
-                    /*requireFullControl=*/false);
-                if (!recheck.allowed) {
-                    if (*wrappedShared)
-                        (*wrappedShared)(AuthReadPolicy::buildDeniedOrErrorJson(
-                            recheck.status, recheck.reason, recheck.message, target.spaceName));
-                    return;
-                }
-                if (*onReadyShared)
-                    (*onReadyShared)(safeView.data(), std::move(*wrappedShared));
+                // Re-verify allowlist on woke URL before handing off. RAV-49: a host that still
+                // needs a DNS answer is looked up off the GUI thread first (within the command's
+                // deadline); the URL is read again when the answer arrives.
+                LiveTabCheck wokeCheck = safeThis->liveTabCheckFor(target, QString(), /*requireFullControl=*/false, 0);
+                wokeCheck.url = [safeView]() { return safeView ? safeView->url() : QString(); };
+                wokeCheck.deadline = commandDeadline;
+                safeThis->checkLiveTabPolicy(wokeCheck, [safeThis, safeView, target, onReadyShared, wrappedShared, commandDeadline](PolicyDecision const& recheck) {
+                    if (!safeThis)
+                        return;
+                    if (!recheck.allowed) {
+                        if (*wrappedShared)
+                            (*wrappedShared)(AuthReadPolicy::buildDeniedOrErrorJson(
+                                recheck.status, recheck.reason, recheck.message, target.spaceName));
+                        return;
+                    }
+                    if (!safeView || !safeView->hasLivePageView()) {
+                        if (*wrappedShared)
+                            (*wrappedShared)(AuthReadPolicy::buildDeniedOrErrorJson(
+                                QStringLiteral("error"),
+                                QStringLiteral("tab_not_loaded"),
+                                QStringLiteral("Tab unloaded while waking."),
+                                target.spaceName));
+                        return;
+                    }
+                    if (commandDeadline.hasExpired()) {
+                        // Never start the command's action after its caller has given up.
+                        if (*wrappedShared)
+                            (*wrappedShared)(AuthReadPolicy::buildDeniedOrErrorJson(
+                                QStringLiteral("error"),
+                                QStringLiteral("wake_timeout"),
+                                QStringLiteral("Timed out waking discarded agent tab."),
+                                target.spaceName));
+                        return;
+                    }
+                    if (*onReadyShared) {
+                        safeThis->withCommandDeadline(commandDeadline, [&]() {
+                            (*onReadyShared)(safeView.data(), std::move(*wrappedShared));
+                        });
+                    }
+                });
             });
         op->conns.append(loadConn);
 
@@ -1537,11 +1575,271 @@ void AgentBridgeService::ensureTabReadyForOp(
         target.spaceName));
 }
 
+namespace {
+constexpr char kAddressCheckPending[] = "address_check_pending";
+
+bool is_address_check_pending(QJsonObject const& res)
+{
+    return res.value(QStringLiteral("reason")).toString() == QLatin1String(kAddressCheckPending);
+}
+
+QJsonObject address_lookup_timed_out_json(QString const& spaceName, bool beforeAnyAction)
+{
+    return AuthReadPolicy::buildDeniedOrErrorJson(
+        QStringLiteral("error"),
+        QStringLiteral("timeout"),
+        beforeAnyAction
+            ? QStringLiteral("Ravel could not check where this website's address points in time (slow DNS). Nothing was done.")
+            : QStringLiteral("Ravel could not check where this website's address points in time (slow DNS)."),
+        spaceName);
+}
+}
+
+void AgentBridgeService::withCommandDeadline(QDeadlineTimer deadline, std::function<void()> const& body)
+{
+    QDeadlineTimer const previous = m_commandDeadline;
+    bool const previousInCommand = m_inCommand;
+    m_commandDeadline = deadline;
+    m_inCommand = true;
+    body();
+    m_commandDeadline = previous;
+    m_inCommand = previousInCommand;
+}
+
+QDeadlineTimer AgentBridgeService::currentCommandDeadline() const
+{
+    return m_inCommand ? m_commandDeadline : QDeadlineTimer(kFallbackCommandBudgetMs);
+}
+
+void AgentBridgeService::setMaxParkMsForTesting(int ms)
+{
+    m_maxParkMsForTesting = ms;
+}
+
+void AgentBridgeService::whenHostsChecked(QStringList const& hosts, QDeadlineTimer deadline, HostWait wait)
+{
+    QStringList const missing = AuthReadPolicy::hostsNeedingLookup(hosts);
+    if (missing.isEmpty()) {
+        if (wait.onReady)
+            wait.onReady();
+        return;
+    }
+    if (deadline.hasExpired()) {
+        if (wait.onTimeout)
+            wait.onTimeout();
+        return;
+    }
+    quint64 const id = ++m_nextHostWaitId;
+    auto* timer = new QTimer(this);
+    timer->setSingleShot(true);
+    wait.timer = timer;
+    m_hostWaits.insert(id, std::move(wait));
+    connect(timer, &QTimer::timeout, this, [this, id]() {
+        auto it = m_hostWaits.find(id);
+        if (it == m_hostWaits.end())
+            return;
+        HostWait expired = std::move(it.value());
+        m_hostWaits.erase(it);
+        if (expired.timer)
+            expired.timer->deleteLater();
+        if (expired.onTimeout)
+            expired.onTimeout();
+    });
+    timer->start(static_cast<int>(std::max<qint64>(0, deadline.remainingTime())));
+    AuthReadPolicy::resolvePublicWebHostsInBackground(missing, this, [this, id]() {
+        auto it = m_hostWaits.find(id);
+        if (it == m_hostWaits.end())
+            return; // timed out or cancelled first
+        HostWait ready = std::move(it.value());
+        m_hostWaits.erase(it);
+        if (ready.timer) {
+            ready.timer->stop();
+            ready.timer->deleteLater();
+        }
+        if (ready.onReady)
+            ready.onReady();
+    });
+}
+
+AgentBridgeService::LiveTabCheck AgentBridgeService::liveTabCheckFor(
+    ResolvedTarget const& target, QString const& url, bool requireFullControl, quint64 opId, bool checkPaused)
+{
+    LiveTabCheck check;
+    check.spaceId = target.spaceId;
+    check.spaceName = target.spaceName;
+    check.url = [url]() { return url; };
+    check.requireFullControl = requireFullControl;
+    if (checkPaused) {
+        QPointer<TabManager> tabs(m_tabManager);
+        check.paused = [tabs, tabId = target.tabId]() {
+            auto const* t = tabs ? tabs->tabById(tabId) : nullptr;
+            return t && (t->agentPaused || t->agentTakenOver);
+        };
+    }
+    check.opId = opId;
+    check.deadline = currentCommandDeadline();
+    return check;
+}
+
+void AgentBridgeService::checkLiveTabPolicy(LiveTabCheck check, std::function<void(PolicyDecision const&)> then)
+{
+    if (!then)
+        return;
+    QDeadlineTimer deadline = check.deadline;
+    if (check.opId) {
+        PendingOp* op = findOpById(check.opId);
+        if (!op)
+            return; // the op already finished (timed out, cancelled, tab closed)
+        deadline = op->deadline;
+    }
+
+    AuthReadPolicy::takeHostsAwaitingLookup();
+    PolicyDecision const dec = AuthReadPolicy::evaluateLiveTabPolicy(
+        effectiveConfig(),
+        true,
+        check.spaceId,
+        check.spaceName,
+        check.url ? check.url() : QString(),
+        check.requireFullControl,
+        check.paused ? check.paused() : false);
+    QStringList hosts = AuthReadPolicy::takeHostsAwaitingLookup();
+    if (dec.reason != QLatin1String(kAddressCheckPending)) {
+        // Anything `then` starts (an op, a wake) keeps this command's deadline.
+        withCommandDeadline(deadline, [&]() { then(dec); });
+        return;
+    }
+    if (hosts.isEmpty() && !dec.host.isEmpty())
+        hosts.append(dec.host);
+
+    auto timedOut = [spaceName = check.spaceName]() {
+        PolicyDecision d;
+        QJsonObject const j = address_lookup_timed_out_json(spaceName, false);
+        d.status = j.value(QStringLiteral("status")).toString();
+        d.reason = j.value(QStringLiteral("reason")).toString();
+        d.message = j.value(QStringLiteral("message")).toString();
+        return d;
+    };
+    if (++check.attempts > kMaxLookupRounds) {
+        then(timedOut());
+        return;
+    }
+
+    QPointer<AgentBridgeService> safeThis(this);
+    HostWait wait;
+    wait.onReady = [safeThis, check, then]() {
+        if (safeThis)
+            safeThis->checkLiveTabPolicy(check, then); // re-reads the URL and re-checks
+    };
+    wait.onTimeout = [safeThis, check, then, timedOut]() {
+        if (!safeThis || (check.opId && !safeThis->findOpById(check.opId)))
+            return;
+        then(timedOut());
+    };
+    wait.onCancel = [check, then]() {
+        if (check.opId)
+            return; // cancelAll() answers the op itself
+        PolicyDecision d;
+        d.status = QStringLiteral("error");
+        d.reason = QStringLiteral("shell_not_running");
+        d.message = QStringLiteral("Ravel automation server stopped before the command completed.");
+        then(d);
+    };
+    whenHostsChecked(hosts, deadline, std::move(wait));
+}
+
 void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback)
 {
     if (!callback)
         return;
 
+    // RAV-49: every command gets a deadline tied to the time the client waits for it
+    // (AutomationServer gives up after clientTimeoutMsFor()). Work parked on a DNS lookup
+    // answers before then, and a parked command never starts after parkUntil.
+    int const clientMs = AutomationServer::clientTimeoutMsFor(cmdType, cmdObj);
+    CommandBudget budget;
+    budget.started.start();
+    budget.respondBy = QDeadlineTimer(std::max(1000, clientMs - kRespondMarginMs));
+    int parkMs = std::min(kMaxParkMs, clientMs - kParkMarginMs);
+    if (m_maxParkMsForTesting >= 0)
+        parkMs = std::min(parkMs, m_maxParkMsForTesting);
+    budget.parkUntil = QDeadlineTimer(std::max(0, parkMs));
+    runCommand(cmdType, cmdObj, std::move(callback), budget);
+}
+
+void AgentBridgeService::runCommand(QString const& cmdType, QJsonObject const& originalCmd, CompletionCallback callback, CommandBudget budget)
+{
+    QJsonObject cmdObj = originalCmd;
+    if (budget.parkRounds > 0) {
+        // Time spent waiting for the lookup comes out of the command's own wait budget, so
+        // its answer still arrives before the client gives up.
+        qint64 const waited = budget.started.elapsed();
+        for (QString const& key : { QStringLiteral("timeout_ms"), QStringLiteral("ms") }) {
+            if (cmdObj.value(key).isDouble())
+                cmdObj.insert(key, static_cast<int>(std::max<qint64>(0, cmdObj.value(key).toInteger() - waited)));
+        }
+    }
+
+    // Every handler runs its policy checks before it does anything. A check that meets a
+    // host whose address has not been looked up yet answers address_check_pending right
+    // away (the GUI thread never waits on DNS). That answer never reaches the agent: the
+    // command is parked until the lookup finishes and then run again from the start.
+    struct SyncState {
+        bool inSync { true };
+        std::optional<QJsonObject> pending;
+    };
+    auto state = std::make_shared<SyncState>();
+    CompletionCallback guarded = [state, callback](QJsonObject const& res) {
+        if (is_address_check_pending(res)) {
+            if (state->inSync) {
+                state->pending = res;
+                return;
+            }
+            // Not reachable: in-operation checks go through checkLiveTabPolicy(), which waits.
+            callback(address_lookup_timed_out_json(res.value(QStringLiteral("space")).toString(), false));
+            return;
+        }
+        callback(res);
+    };
+    AuthReadPolicy::takeHostsAwaitingLookup();
+    withCommandDeadline(budget.respondBy, [&]() {
+        dispatchCommand(cmdType, cmdObj, guarded);
+    });
+    state->inSync = false;
+    QStringList const hosts = AuthReadPolicy::takeHostsAwaitingLookup();
+    if (!state->pending)
+        return;
+
+    QString const space = state->pending->value(QStringLiteral("space")).toString();
+    if (hosts.isEmpty() || budget.parkUntil.hasExpired() || ++budget.parkRounds > kMaxLookupRounds) {
+        callback(address_lookup_timed_out_json(space, true));
+        return;
+    }
+    QPointer<AgentBridgeService> safeThis(this);
+    HostWait wait;
+    wait.onReady = [safeThis, cmdType, originalCmd, callback, budget, space]() {
+        if (!safeThis)
+            return;
+        if (budget.parkUntil.hasExpired()) {
+            callback(address_lookup_timed_out_json(space, true)); // never start late
+            return;
+        }
+        safeThis->runCommand(cmdType, originalCmd, callback, budget);
+    };
+    wait.onTimeout = [callback, space]() {
+        callback(address_lookup_timed_out_json(space, true));
+    };
+    wait.onCancel = [callback, space]() {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("shell_not_running"),
+            QStringLiteral("Ravel automation server stopped before the command completed."),
+            space));
+    };
+    whenHostsChecked(hosts, budget.parkUntil, std::move(wait));
+}
+
+void AgentBridgeService::dispatchCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback)
+{
     RavelConfig* cfg = effectiveConfig();
     if (!cfg || !cfg->automationEnabled()) {
         // S1: Never echo raw caller URLs on denial.
@@ -1598,6 +1896,16 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
 
 void AgentBridgeService::cancelAll()
 {
+    auto waits = std::move(m_hostWaits);
+    m_hostWaits.clear();
+    for (auto it = waits.begin(); it != waits.end(); ++it) {
+        if (it->timer) {
+            it->timer->stop();
+            it->timer->deleteLater();
+        }
+        if (it->onCancel)
+            it->onCancel();
+    }
     auto ops = std::move(m_pendingOps);
     m_pendingOps.clear();
     QSet<int> const previouslyBusy = m_busyTabs;
@@ -1703,7 +2011,9 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         QString host;
         if (!AuthReadPolicy::validateAuthHttpUrl(tab.url, normUrl, host))
             continue;
-        if (!AuthReadPolicy::hostMatchesAllowlist(host, cfg->spaceAutomationAllowedDomains(tab.workspaceId, wsName)))
+        // Listing only filters what is shown: syntactic (no DNS per tab on the UI thread).
+        // Every command on a tab (read / navigate / interact) re-checks with DNS.
+        if (!AuthReadPolicy::spaceAllowsLiveHost(cfg, tab.workspaceId, wsName, host, AuthReadPolicy::LiveHostCheck::Syntactic))
             continue;
 
         QString const pubUrl = sanitizePublicTabUrl(normUrl);
@@ -2083,8 +2393,11 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
         QString const currentUrl = !tab->internalPage.isEmpty()
             ? (QStringLiteral("ravel://") + tab->internalPage)
             : (tab->url.isEmpty() ? QStringLiteral("about:blank") : tab->url);
+        // RAV-49: closing a tab never loads or reads it, so the address check is the name
+        // only (no DNS): close_tab never waits on a lookup.
         PolicyDecision const dec = AuthReadPolicy::evaluateLiveTabPolicy(
-            cfg, true, spaceId, spaceName, currentUrl, /*requireFullControl=*/true);
+            cfg, true, spaceId, spaceName, currentUrl, /*requireFullControl=*/true,
+            /*tabPausedOrTakenOver=*/false, AuthReadPolicy::LiveHostCheck::Syntactic);
         if (!dec.allowed) {
             callback(AuthReadPolicy::buildDeniedOrErrorJson(dec.status, dec.reason, dec.message, spaceName));
             return;
@@ -2260,15 +2573,23 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
 
                     QJsonObject const obj = doc.object();
                     QString const liveHref = obj.value(QStringLiteral("href")).toString().trimmed();
+                    // RAV-49: if the page's host still needs a DNS answer (a cross-host redirect, or
+                    // an expired one), wait for it off the GUI thread and then re-check.
+                    safeThis->checkLiveTabPolicy(
+                        safeThis->liveTabCheckFor(target, liveHref.isEmpty() ? target.tabUrl : liveHref, /*requireFullControl=*/false, opId, /*checkPaused=*/true),
+                        [safeThis, opId, target, includeEmbedded, effectiveLimit, loginsMode, obj](PolicyDecision const& recheck) {
+                    if (!safeThis || !safeThis->findOpById(opId))
+                        return;
+                    auto const* curTab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                    if (!curTab) {
+                        safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                            QStringLiteral("error"),
+                            QStringLiteral("tab_not_found"),
+                            QStringLiteral("Tab closed before live read completed."),
+                            target.spaceName));
+                        return;
+                    }
                     RavelConfig* cfgNow = safeThis->effectiveConfig();
-                    PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
-                        cfgNow,
-                        true,
-                        target.spaceId,
-                        target.spaceName,
-                        liveHref.isEmpty() ? target.tabUrl : liveHref,
-                        /*requireFullControl=*/false,
-                        curTab->agentPaused || curTab->agentTakenOver);
                     if (!recheck.allowed) {
                         safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                             recheck.status, recheck.reason, recheck.message, target.spaceName));
@@ -2350,6 +2671,7 @@ void AgentBridgeService::handleRead(QJsonObject const& cmdObj, CompletionCallbac
                     res.insert(QStringLiteral("logins"), loginsNow);
                     res.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
                     safeThis->finishOpById(opId, res);
+                        });
                 });
         });
 }
@@ -2424,9 +2746,11 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                 return;
             }
             QString const liveHref = obj.value(QStringLiteral("href")).toString();
-            RavelConfig* cfg = safeThis->effectiveConfig();
-            PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
-                cfg, true, target.spaceId, target.spaceName, liveHref, /*requireFullControl=*/false);
+            safeThis->checkLiveTabPolicy(
+                safeThis->liveTabCheckFor(target, liveHref, /*requireFullControl=*/false, opId),
+                [safeThis, opId, target, obj](PolicyDecision const& recheck) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
             if (!recheck.allowed) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                     recheck.status, recheck.reason, recheck.message, target.spaceName));
@@ -2465,6 +2789,7 @@ void AgentBridgeService::handleSnapshot(QJsonObject const& cmdObj, CompletionCal
                     },
                     hiddenFiltered));
             safeThis->finishOpById(opId, res);
+                });
         });
     });
 }
@@ -2531,13 +2856,24 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
         if (!safeThis || !view)
             return;
 
-        // S2: Verify live view URL matches allowlist before capturing pixels.
-        RavelConfig* cfg = safeThis->effectiveConfig();
-        PolicyDecision const viewCheck = AuthReadPolicy::evaluateLiveTabPolicy(
-            cfg, true, target.spaceId, target.spaceName, view->url(), /*requireFullControl=*/false);
+        // S2: Verify live view URL matches allowlist before capturing pixels. RAV-49: if its
+        // host still needs a DNS answer, wait for it off the GUI thread, then check the view's
+        // URL as it is at that point.
+        QPointer<RavelWebViewItem> checkedView(view);
+        LiveTabCheck viewCheckArgs = safeThis->liveTabCheckFor(target, QString(), /*requireFullControl=*/false, 0);
+        viewCheckArgs.url = [checkedView]() { return checkedView ? checkedView->url() : QString(); };
+        safeThis->checkLiveTabPolicy(viewCheckArgs, [safeThis, checkedView, target, encodeScreenshotJson, wrappedCb = std::move(wrappedCb)](PolicyDecision const& viewCheck) mutable {
+        if (!safeThis)
+            return;
         if (!viewCheck.allowed) {
             wrappedCb(AuthReadPolicy::buildDeniedOrErrorJson(
                 viewCheck.status, viewCheck.reason, viewCheck.message, target.spaceName));
+            return;
+        }
+        RavelWebViewItem* view = checkedView.data();
+        if (!view || !view->hasLivePageView()) {
+            wrappedCb(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab unloaded during screenshot."), target.spaceName));
             return;
         }
 
@@ -2602,14 +2938,18 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
                     QStringLiteral("error"), QStringLiteral("tab_not_loaded"), QStringLiteral("Tab unloaded during screenshot."), target.spaceName));
                 return;
             }
-            PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
-                safeThis->effectiveConfig(), true, target.spaceId, target.spaceName, safeView->url(), /*requireFullControl=*/false);
-            if (!recheck.allowed) {
-                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                    recheck.status, recheck.reason, recheck.message, target.spaceName));
-                return;
-            }
-            safeThis->finishOpById(opId, encodeScreenshotJson(captured, target, recheck.normalizedUrl));
+            safeThis->checkLiveTabPolicy(
+                safeThis->liveTabCheckFor(target, safeView->url(), /*requireFullControl=*/false, opId),
+                [safeThis, opId, target, encodeScreenshotJson, captured](PolicyDecision const& recheck) {
+                    if (!safeThis || !safeThis->findOpById(opId))
+                        return;
+                    if (!recheck.allowed) {
+                        safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                            recheck.status, recheck.reason, recheck.message, target.spaceName));
+                        return;
+                    }
+                    safeThis->finishOpById(opId, encodeScreenshotJson(captured, target, recheck.normalizedUrl));
+                });
         };
 
         auto tryCaptureOrFallback = [safeThis, safeView, opId, fallbackStarted, finishWithImage](bool allowAsyncFallback) {
@@ -2650,6 +2990,7 @@ void AgentBridgeService::handleScreenshot(QJsonObject const& cmdObj, CompletionC
 
         safeThis->registerPendingOp(std::move(op));
         timer->start(kHiddenScreenshotWaitMs);
+        });
     });
 }
 
@@ -2735,15 +3076,18 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
                 return;
             }
             // S2: Re-verify current URL allowlist if navigationGeneration changed during click.
-            if (curView->navigationGeneration() != navGenBefore) {
-                RavelConfig* cfg = safeThis->effectiveConfig();
-                PolicyDecision const postCheck = AuthReadPolicy::evaluateLiveTabPolicy(
-                    cfg, true, target.spaceId, target.spaceName, curView->url(), /*requireFullControl=*/true);
-                if (!postCheck.allowed) {
-                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
-                        postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
-                    return;
-                }
+            // RAV-49: a click that left for a host Ravel has not looked up yet waits for that
+            // answer off the GUI thread (the click itself has already happened).
+            bool const navigated = curView->navigationGeneration() != navGenBefore;
+            safeThis->checkLiveTabPolicy(
+                safeThis->liveTabCheckFor(target, navigated ? curView->url() : QString(), /*requireFullControl=*/true, opId),
+                [safeThis, opId, target, rawJson, navigated](PolicyDecision const& postCheck) {
+            if (!safeThis || !safeThis->findOpById(opId))
+                return;
+            if (navigated && !postCheck.allowed) {
+                safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                    postCheck.status, postCheck.reason, postCheck.message, target.spaceName));
+                return;
             }
             QJsonParseError pe {};
             QJsonDocument const doc = QJsonDocument::fromJson(rawJson.toUtf8(), &pe);
@@ -2805,6 +3149,7 @@ void AgentBridgeService::handleClick(QJsonObject const& cmdObj, CompletionCallba
                 QStringLiteral("untrusted"),
                 AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
             safeThis->finishOpById(opId, res);
+                });
         });
     });
 }
@@ -3221,9 +3566,26 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     safeThis->finishOpById(opId, err);
                     return;
                 }
-                RavelConfig* cfg = safeThis->effectiveConfig();
-                PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
-                    cfg, true, target.spaceId, target.spaceName, tab->url, /*requireFullControl=*/true);
+                // RAV-49: a tab that moved to a host Ravel has not looked up yet (a redirect, or an
+                // expired answer) waits for the answer off the GUI thread instead of failing.
+                QPointer<TabManager> tabs(safeThis->m_tabManager);
+                LiveTabCheck check = safeThis->liveTabCheckFor(target, QString(), /*requireFullControl=*/true, opId);
+                check.url = [tabs, tabId = target.tabId]() {
+                    auto const* t = tabs ? tabs->tabById(tabId) : nullptr;
+                    return t ? t->url : QString();
+                };
+                safeThis->checkLiveTabPolicy(check, [safeThis, opId, target](PolicyDecision const& recheck) {
+                if (!safeThis)
+                    return;
+                PendingOp* curOp = safeThis->findOpById(opId);
+                auto const* tab = safeThis->m_tabManager ? safeThis->m_tabManager->tabById(target.tabId) : nullptr;
+                if (!curOp)
+                    return;
+                if (!tab) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"), QStringLiteral("tab_not_found"), QStringLiteral("Tab was closed during wait.")));
+                    return;
+                }
                 if (!recheck.allowed) {
                     safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                         recheck.status, recheck.reason, recheck.message, target.spaceName));
@@ -3244,6 +3606,7 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
                     QStringLiteral("untrusted"),
                     AuthReadPolicy::buildUntrustedMeta(pubUrl, { QStringLiteral("title") }));
                 safeThis->finishOpById(opId, res);
+                });
             });
             timer->start(ms);
             return;
@@ -3279,6 +3642,17 @@ void AgentBridgeService::handleWait(QJsonObject const& cmdObj, CompletionCallbac
             RavelConfig* cfg = safeThis->effectiveConfig();
             PolicyDecision const recheck = AuthReadPolicy::evaluateLiveTabPolicy(
                 cfg, true, target.spaceId, target.spaceName, tab->url, /*requireFullControl=*/true);
+            if (recheck.reason == QLatin1String(kAddressCheckPending)) {
+                // RAV-49: the tab moved to a host whose address is still being looked up (a
+                // redirect, or an expired answer); the lookup is already running off the GUI
+                // thread. Treat it as "not yet" and poll again, up to the wait's own timeout.
+                AuthReadPolicy::takeHostsAwaitingLookup();
+                if (curOp->elapsed.elapsed() >= curOp->maxWaitMs) {
+                    safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("error"), QStringLiteral("timeout"), QStringLiteral("Timed out waiting for condition."), target.spaceName));
+                }
+                return;
+            }
             if (!recheck.allowed) {
                 safeThis->finishOpById(opId, AuthReadPolicy::buildDeniedOrErrorJson(
                     recheck.status, recheck.reason, recheck.message, target.spaceName));
@@ -3554,7 +3928,8 @@ void AgentBridgeService::handleSleepTab(QJsonObject const& cmdObj, CompletionCal
 {
     // M4: Strictly enforce allowed_domains (requireWebUrl=true) on sleep_tab so non-allowlisted
     // tabs (with unsaved form data, internal pages, etc.) can NEVER be discarded or frozen!
-    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/true, /*requireWebUrl=*/true);
+    // RAV-49: sleeping a tab never loads or reads it, so its address check is the name only.
+    ResolvedTarget const target = resolveTargetTab(cmdObj, /*requireFullControl=*/true, /*requireWebUrl=*/true, /*syntacticHostCheck=*/true);
     if (!target.ok) {
         callback(target.errorJson);
         return;

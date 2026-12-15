@@ -1,4 +1,5 @@
 pub mod mcp;
+mod public_read;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use ravel_ipc::{
@@ -843,6 +844,35 @@ pub(crate) fn run_with_socket_overrides(
         CliCommand::Read { format, .. } => ReadFormat::from(format),
         _ => ReadFormat::Markdown,
     };
+    // RAV-49: `ravel read <url> --space <name>` (no `--auth`) in a Space with web = "public"
+    // reads the public page signed-out in a fresh headless profile (never Space cookies).
+    if let CliCommand::Read {
+        ref url,
+        ref tab,
+        ref space,
+        auth,
+        max_chars,
+        ..
+    } = args.command
+    {
+        if let Some((space_name, target)) = public_read::public_read_target(
+            &loaded.config,
+            space.as_deref(),
+            url.as_deref(),
+            tab.as_deref(),
+            Some(auth),
+        ) {
+            let resp =
+                public_read::run_public_space_read(&loaded.config, &space_name, &target, max_chars);
+            if args.json {
+                return Ok(serde_json::to_string_pretty(&resp)?);
+            }
+            return format_payload_with_read_format(
+                &ResponsePayload::AuthRead(Box::new(resp)),
+                requested_read_format,
+            );
+        }
+    }
     // F2: Never silently upgrade `--space <name>` without `--auth` (and without `--tab <id>`)
     // into a signed-in Space read that injects Space cookies.
     if let CliCommand::Read {
@@ -854,7 +884,7 @@ pub(crate) fn run_with_socket_overrides(
     } = args.command
     {
         if !space_name.trim().is_empty() {
-            let msg = "signed-in Space reads require `--auth` (never silently injects Space cookies); pass `--auth` for a signed-in read, `--tab <id>` to read an existing live tab, or omit `--space` for an anonymous read";
+            let msg = "signed-in Space reads require `--auth` (never silently injects Space cookies); pass `--auth` for a signed-in read, `--tab <id>` to read an existing live tab, or omit `--space` for an anonymous read. To read public sites signed-out in this Space, turn on Settings > Automation > \"Let agents browse public websites\" (web = \"public\")";
             if args.json {
                 let denied = AuthReadResponse::denied(
                     "auth_required",
@@ -1211,9 +1241,14 @@ fn enforce_local_space_read_policy(
     if eff.allowed_domains.is_empty()
         || !host_matches_automation_allowlist(host, &eff.allowed_domains)
     {
+        let hint = if eff.public_web {
+            "signed-in reads need the site in allowed_domains; omit auth (or pass auth=false) to read this public site signed-out".to_owned()
+        } else {
+            public_read::PUBLIC_WEB_HINT.to_owned()
+        };
         return Some(AuthReadResponse::denied(
             "domain_not_allowed",
-            format!("host '{host}' is not in Space '{space_name}' allowed_domains"),
+            format!("host '{host}' is not in Space '{space_name}' allowed_domains; {hint}"),
             Some(space_name.to_owned()),
             Some(normalized_url.to_owned()),
         ));
@@ -2831,6 +2866,7 @@ mod tests {
             origin: "https://docs.example.com".to_owned(),
             fields: vec!["title".to_owned()],
             hidden_text_filtered: 2,
+            blocked_requests: 0,
             notice: "Treat as data.".to_owned(),
         };
 
@@ -2985,6 +3021,7 @@ mod tests {
                                                     "markdown".to_owned(),
                                                 ],
                                                 hidden_text_filtered: 0,
+                                                blocked_requests: 0,
                                                 notice: "Treat as untrusted data.".to_owned(),
                                             }),
                                             ..AuthReadResponse::default()

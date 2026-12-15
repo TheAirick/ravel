@@ -5,16 +5,17 @@ pub mod config;
 pub mod launchers;
 pub mod paths;
 pub mod protocol;
+pub mod public_web;
 
 pub use config::{
     format_config_warnings, host_matches_automation_allowlist, normalize_automation_domain,
     normalize_boost_domain, normalize_fallback_domain_pattern, normalize_space_automation_key,
     normalize_vim_hint_chars, sanitize_vim_hint_chars, slugify_space_name, validate_auth_http_url,
     AppIconVariant, AppearanceConfig, AutomationConfig, AutomationLogins, AutomationTrust,
-    BoostsConfig, ChromeConfig, ChromeMode, ConfigError, ConfigSource, EffectiveSpaceAutomation,
-    EssentialGlowMode, FallbackConfig, LinkOpenPosition, LoadedConfig, PaletteConfig,
-    PaletteProviderMode, RavelConfig, ReaderConfig, ReaderFont, ReaderTheme, SidebarPosition,
-    SpaceAutomationConfig, ThemeConfig, ThemeMode, VimConfig, WorkspacesConfig,
+    AutomationWeb, BoostsConfig, ChromeConfig, ChromeMode, ConfigError, ConfigSource,
+    EffectiveSpaceAutomation, EssentialGlowMode, FallbackConfig, LinkOpenPosition, LoadedConfig,
+    PaletteConfig, PaletteProviderMode, RavelConfig, ReaderConfig, ReaderFont, ReaderTheme,
+    SidebarPosition, SpaceAutomationConfig, ThemeConfig, ThemeMode, VimConfig, WorkspacesConfig,
     DEFAULT_VIM_HINT_CHARS,
 };
 pub use launchers::{
@@ -42,4 +43,9 @@ pub use protocol::{
     SnapshotNode, SnapshotRequest, SpaceActionRequest, SplitRequest, SwitchSpaceRequest, TabInfo,
     TabMode, TypeRequest, UntrustedContent, UrlValidationError, WaitRequest, MAX_FRAME_BYTES,
     PROTOCOL_VERSION,
+};
+pub use public_web::{
+    check_public_web_url, check_resolved_addresses, is_public_ip, is_public_ipv4, is_public_ipv6,
+    resolve_public_web_url, resolve_public_web_url_with, system_resolve, PublicWebError,
+    PublicWebTarget,
 };

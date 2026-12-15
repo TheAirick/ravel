@@ -313,6 +313,17 @@ Rectangle {
                             onActionClicked: RavelConfig.openConfigFile()
                         }
 
+                        // 1b. Newer-version settings this build does not know (ignored, never fatal)
+                        SettingsBanner {
+                            id: unknownConfigBanner
+                            objectName: "settingsUnknownConfigBanner"
+                            visible: RavelConfig.configEditable && RavelConfig.configWarnings.length > 0
+                            width: parent.width
+                            variant: "warning"
+                            text: qsTr("Ignoring settings this version of Ravel doesn't know: %1. They may come from a newer Ravel; everything else still works.")
+                                .arg(RavelConfig.configWarnings.join(", "))
+                        }
+
                         // 2. Read-only symlink / managed file (session-only + Copy as TOML)
                         SettingsBanner {
                             id: readOnlyBanner

@@ -149,6 +149,8 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool readOnlyConfig READ readOnlyConfig NOTIFY persistenceStateChanged)
     Q_PROPERTY(bool configEditable READ configEditable NOTIFY persistenceStateChanged)
     Q_PROPERTY(QString lastConfigError READ lastConfigError NOTIFY persistenceStateChanged)
+    // Unknown config.toml entries ignored on the last successful load ("reader.future_key", "[future]").
+    Q_PROPERTY(QStringList configWarnings READ configWarnings NOTIFY persistenceStateChanged)
     Q_PROPERTY(QString lastThemeError READ lastThemeError NOTIFY configChanged)
     Q_PROPERTY(QString themeFilePath READ themeFilePath NOTIFY configChanged)
     Q_PROPERTY(QVariantMap themeFileValues READ themeFileValues NOTIFY configChanged)
@@ -178,6 +180,7 @@ public:
     static QString normalizeVimHintChars(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
     static bool isValidLoginsMode(QString const& mode);
+    static bool isValidWebMode(QString const& mode);
     static bool isValidSearchEngine(QString const& engine);
     static bool isValidAppIcon(QString const& variant);
     static bool isValidSearchCustomUrl(QString const& url, QString* outError = nullptr);
@@ -190,6 +193,7 @@ public:
         bool allowAgentAuth { false };
         QStringList allowedDomains;
         std::optional<QString> logins; // "shared" | "sandboxed"
+        std::optional<QString> web; // "allowed-only" | "public" (RAV-49)
 
         bool operator==(SpaceAutomationPolicy const& other) const = default;
     };
@@ -207,6 +211,7 @@ public:
 
     bool lastConfigValid() const { return m_lastConfigValid; }
     QString lastConfigError() const { return m_lastConfigError; }
+    QStringList configWarnings() const { return m_configWarnings; }
     QString lastThemeError() const { return m_lastThemeError; }
     QStringList watchedDirectoriesForTesting() const { return m_watcher.directories(); }
     QStringList watchedFilesForTesting() const { return m_watcher.files(); }
@@ -418,6 +423,10 @@ public:
     Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE bool spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QString spaceLoginsMode(QString const& spaceKey, QString const& spaceName = QString()) const;
+    // RAV-49: "allowed-only" (default) or "public" (agents may open/read any public site, logged out).
+    Q_INVOKABLE QString spaceWebMode(QString const& spaceKey, QString const& spaceName = QString()) const;
+    // True only when automation is on, Space trust is not off, and web = "public".
+    Q_INVOKABLE bool spacePublicWebEffective(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QStringList spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QString spaceAutomationMatchingDomain(QString const& spaceKey, QString const& rawUrl, QString const& spaceName = QString()) const;
     static bool hostMatchesAutomationPattern(QString const& host, QString const& rawPattern);
@@ -425,6 +434,7 @@ public:
     Q_INVOKABLE void setSpaceAutomationTrust(QString const& spaceKey, QString const& trust);
     Q_INVOKABLE void setSpaceAutomationAllowAuth(QString const& spaceKey, bool allow);
     Q_INVOKABLE void setSpaceLoginsMode(QString const& spaceKey, QString const& mode);
+    Q_INVOKABLE void setSpaceWebMode(QString const& spaceKey, QString const& mode);
     Q_INVOKABLE bool addSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
     Q_INVOKABLE bool removeSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
     Q_INVOKABLE void setSpaceAutomationAllowedDomains(QString const& spaceKey, QStringList const& domains);
@@ -616,7 +626,9 @@ private:
     };
 
     static int defaultSidebarWidthForDensityValue(QString const& density);
-    static bool applyConfigToml(ConfigState& target, QString const& content, QString& errorOut);
+    // Unknown sections/keys are skipped and listed in `warningsOut` (forward compatibility).
+    static bool applyConfigToml(ConfigState& target, QString const& content, QString& errorOut, QStringList* warningsOut = nullptr);
+    void setConfigWarnings(QStringList warnings);
     static bool applyThemeToml(
         ConfigState& target,
         QString const& content,
@@ -652,6 +664,7 @@ private:
     bool m_lastConfigValid { true };
     bool m_lastConfigFileValid { true };
     QString m_lastConfigError;
+    QStringList m_configWarnings;
     QString m_lastThemeError;
 
     // Persistence state

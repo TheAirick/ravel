@@ -1,6 +1,12 @@
 #pragma once
 
+#include <array>
+#include <functional>
+#include <optional>
+#include <vector>
+
 #include <QJsonObject>
+#include <QObject>
 #include <QString>
 #include <QStringList>
 
@@ -25,10 +31,73 @@ struct PolicyDecision {
     QStringList allowedDomains;
 };
 
+// RAV-49: outcome of the public-web URL guard (mirrors `ravel_ipc::public_web`).
+enum class PublicWebCheck {
+    Ok,
+    InvalidUrl,
+    NotPublic,
+    Unresolvable,
+};
+
 // Pure Qt policy, URL/domain allowlist, redirect/login/CAPTCHA classification, and
 // read-only guard logic for RAV-37 signed-in background reads.
 class AuthReadPolicy {
 public:
+    // RAV-49 public web: only http(s) URLs whose host is a public DNS name or public IPv4
+    // literal pass. localhost, loopback/private/link-local/CGNAT/reserved IPs (including
+    // WHATWG IPv4 shorthands such as 2130706433 or 0x7f.1), single-label and local-only
+    // names (.local, .internal, .lan, ...), userinfo, and every non-http(s) scheme are refused.
+    static PublicWebCheck checkPublicWebUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost, QString& outMessage);
+    // Resolves `host` and refuses it if ANY address is not globally routable.
+    static PublicWebCheck resolvePublicWebHost(QString const& host, QString& outMessage);
+    // One resolved address (IPv4 in host order, or 16 IPv6 bytes).
+    struct ResolvedAddress {
+        bool isV6 { false };
+        quint32 v4 { 0 };
+        std::array<quint8, 16> v6 {};
+    };
+    // Refuses `host` unless every answer is globally routable (nullopt or none = lookup failed).
+    static PublicWebCheck checkResolvedAnswers(QString const& host, std::optional<std::vector<ResolvedAddress>> const& answers, QString& outMessage);
+    // Test seam: replaces getaddrinfo for resolvePublicWebHost (nullopt = lookup failed).
+    using HostResolverForTesting = std::function<std::optional<std::vector<ResolvedAddress>>(QString const& host)>;
+    // Installing or clearing the hook also clears the live-tab lookup cache.
+    static void setHostResolverForTesting(HostResolverForTesting resolver);
+    // Live tabs never wait on DNS on the GUI thread. Verdicts from resolvePublicWebHost are
+    // cached briefly (public or private answers for 60 s, failed lookups for 5 s; answers
+    // with under 40 s left are refreshed in the background). A GUI-thread check that misses
+    // the cache answers address_check_pending (fail closed) and starts one shared lookup;
+    // AgentBridgeService never shows that to an agent: it waits for the lookup off the GUI
+    // thread (bounded by the command's deadline) and runs the check again.
+    static std::optional<PublicWebCheck> cachedPublicWebHost(QString const& host, QString& outMessage);
+    // The hosts in `hosts` with no cached verdict (deduplicated; IPv4 literals need none).
+    static QStringList hostsNeedingLookup(QStringList const& hosts);
+    // Resolves `hosts` on worker threads and fills the cache, then calls `onDone` on the
+    // application thread, unless `context` was given and has been destroyed by then.
+    static void resolvePublicWebHostsInBackground(QStringList const& hosts, QObject* context, std::function<void()> onDone);
+    static void clearHostCacheForTesting();
+    static bool isHostLookupInFlightForTesting(QString const& host);
+    // Hosts that GUI-thread checks found uncached since the last call (a lookup has already
+    // been started for each). AgentBridgeService takes them around a synchronous check to
+    // learn exactly which hosts to wait for before running it again.
+    static QStringList takeHostsAwaitingLookup();
+    static bool isPublicIpv4(quint32 hostOrderAddress);
+    static bool isPublicIpv6(quint8 const (&bytes)[16]);
+    // Live tabs: allowlisted host, OR (Space web = "public" AND Space logins = "sandboxed"
+    // AND the host is public). Shared-login Spaces never browse beyond allowed_domains so
+    // agents can never ride the user's own sessions on arbitrary sites.
+    // `LiveHostCheck::Resolve` (used for open / navigate / read / interact) also resolves the
+    // host and refuses names whose answers are local or private (e.g. 127.0.0.1.nip.io).
+    // `Syntactic` skips DNS for hot paths that only filter what is listed or captured.
+    enum class LiveHostCheck {
+        Resolve,
+        Syntactic,
+    };
+    // On the GUI thread `Resolve` only consults the cache; a miss returns false and sets
+    // `*outLookupPending` (the caller should ask the agent to retry).
+    static bool spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check = LiveHostCheck::Resolve, bool* outLookupPending = nullptr);
+    // True when `host` in this Space is only allowed through public web, so opening it
+    // needs a DNS check (not allowlisted; web = "public"; logins = "sandboxed"; public-looking).
+    static bool liveHostNeedsLookup(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host);
     static bool validateAuthHttpUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
     static bool hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains);
     static bool isTrustedFederatedSsoUrl(QString const& rawUrl);
@@ -44,7 +113,8 @@ public:
         QString const& spaceName,
         QString const& currentTabUrl,
         bool requireFullControl,
-        bool tabPausedOrTakenOver = false);
+        bool tabPausedOrTakenOver = false,
+        LiveHostCheck hostCheck = LiveHostCheck::Resolve);
 
     static PageAttentionKind classifyPageAttention(
         QString const& finalUrl,

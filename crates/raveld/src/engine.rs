@@ -1,3 +1,4 @@
+use crate::egress::{EgressPolicy, EgressProxy, EgressReport};
 use ravel_ipc::{SnapshotElement, MAX_FRAME_BYTES};
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -6,7 +7,7 @@ use std::io::{self, Read};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -31,6 +32,17 @@ pub struct HeadlessReadOutput {
     pub url: String,
     pub title: String,
     pub markdown: String,
+}
+
+/// Result of a public-web headless read (`--headless-public-read`, RAV-49).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadlessPublicReadOutput {
+    pub url: String,
+    pub title: String,
+    pub markdown: String,
+    pub hidden_text_filtered: u32,
+    /// Requests (subresources, fetches, sockets, navigations) the egress filter refused.
+    pub blocked_requests: u32,
 }
 
 /// Result of a headless snapshot (`--headless-snapshot`).
@@ -60,6 +72,75 @@ pub enum EngineError {
     Execution(String),
     #[error("ravel-shell returned invalid JSON output: {0}")]
     InvalidOutput(String),
+    /// The public-web guard refused the URL or a redirect hop (RAV-49).
+    #[error("{message}")]
+    Blocked { reason: String, message: String },
+    /// The installed `ravel-shell` is too old for the requested headless mode.
+    #[error("{0}")]
+    Unsupported(String),
+    /// The per-run network egress filter could not start, so nothing was loaded (fail closed).
+    #[error("could not start Ravel's network filter for the headless engine: {0}")]
+    EgressUnavailable(String),
+}
+
+/// Environment variables that could route (or un-route) engine traffic around the filter.
+const PROXY_ENV_TO_CLEAR: &[&str] = &["no_proxy", "NO_PROXY"];
+const PROXY_ENV_TO_SET: &[&str] = &[
+    "http_proxy",
+    "https_proxy",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+];
+
+/// Applies the filtering proxy to a headless `ravel-shell` command (RAV-49).
+///
+/// Sets every proxy variable libcurl / Ladybird read to `proxy_url` and strips `NO_PROXY`
+/// so nothing (not even `localhost`) bypasses it.
+pub fn apply_egress_env(cmd: &mut Command, proxy_url: &str) {
+    for name in PROXY_ENV_TO_CLEAR {
+        cmd.env_remove(name);
+    }
+    for name in PROXY_ENV_TO_SET {
+        cmd.env(name, proxy_url);
+    }
+}
+
+static RUN_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A Ravel-owned per-run temp dir (the child's `TMPDIR`, which holds Ladybird's
+/// `--temporary-profile`). Removed after the process group exits, even after a timeout kill.
+struct RunTempDir(PathBuf);
+
+impl RunTempDir {
+    fn create() -> io::Result<Self> {
+        use std::os::unix::fs::DirBuilderExt;
+        let base = env::temp_dir();
+        for _ in 0..16 {
+            let n = RUN_DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos())
+                .unwrap_or_default();
+            let path = base.join(format!("ravel-h-{}-{n}-{nanos:x}", std::process::id()));
+            match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(err),
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "could not create a unique temp dir",
+        ))
+    }
+}
+
+impl Drop for RunTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Thread-safe registry of active in-flight headless process group IDs (`pgid`).
@@ -204,6 +285,12 @@ pub trait EngineBridge: Send + Sync {
     /// Immediately signals and tears down all in-flight headless process groups
     /// during daemon shutdown (`SIGINT` / `SIGTERM`).
     fn shutdown_in_flight(&self) {}
+
+    /// The egress policy for this engine (RAV-49). Anonymous URL reads are checked with it
+    /// before the engine starts, and the engine's network filter enforces it per request.
+    fn egress_policy(&self) -> EgressPolicy {
+        EgressPolicy::public_only()
+    }
 }
 
 /// Tracked visible `ravel-shell` child process with process-group cleanup.
@@ -245,6 +332,7 @@ pub struct ShellEngineBridge {
     shell_bin_override: Option<PathBuf>,
     timeout: Duration,
     active_pgids: Arc<ActiveProcessGroups>,
+    egress_policy: EgressPolicy,
 }
 
 impl Default for ShellEngineBridge {
@@ -260,7 +348,15 @@ impl ShellEngineBridge {
             shell_bin_override,
             timeout,
             active_pgids: Arc::new(ActiveProcessGroups::new()),
+            egress_policy: EgressPolicy::public_only(),
         }
+    }
+
+    /// Replaces the egress policy (tests inject a resolver stub or a local test listener).
+    #[must_use]
+    pub fn with_egress_policy(mut self, policy: EgressPolicy) -> Self {
+        self.egress_policy = policy;
+        self
     }
 
     /// Resolves the `ravel-shell` binary path without any hard-coded user paths.
@@ -279,18 +375,72 @@ impl ShellEngineBridge {
     }
 
     fn run_headless_json(&self, flag: &str, url: &str) -> Result<serde_json::Value, EngineError> {
+        self.run_headless_json_with_env(flag, url, &[])
+            .map(|(value, _)| value)
+    }
+
+    /// Runs one headless `ravel-shell` behind a fresh egress filter (RAV-49) and a Ravel-owned
+    /// temp dir. Fails closed when the filter cannot start. If the page ended on a target the
+    /// filter refused, returns [`EngineError::Blocked`] instead of the filter's error page.
+    fn run_headless_json_with_env(
+        &self,
+        flag: &str,
+        url: &str,
+        extra_env: &[(&str, &str)],
+    ) -> Result<(serde_json::Value, EgressReport), EngineError> {
         if self.active_pgids.is_shutting_down() {
             return Err(EngineError::ShuttingDown);
         }
-
         let shell_bin = self.resolve_shell_binary()?;
+        let run_dir = RunTempDir::create()
+            .map_err(|err| EngineError::EgressUnavailable(format!("temp dir: {err}")))?;
+        let proxy = EgressProxy::start(self.egress_policy.clone())
+            .map_err(|err| EngineError::EgressUnavailable(err.to_string()))?;
+        let result =
+            self.run_headless_json_inner(&shell_bin, flag, url, extra_env, &proxy, &run_dir);
+        let report = proxy.stop();
+        drop(run_dir);
+        if let Some(line) = report.refusal_summary() {
+            eprintln!("{line}");
+        }
+        let value = result?;
+        for candidate in [
+            value.get("url").and_then(serde_json::Value::as_str),
+            Some(url),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(block) = report.blocked_for_url(candidate) {
+                return Err(EngineError::Blocked {
+                    reason: block.reason.to_owned(),
+                    message: block.message.clone(),
+                });
+            }
+        }
+        Ok((value, report))
+    }
+
+    fn run_headless_json_inner(
+        &self,
+        shell_bin: &Path,
+        flag: &str,
+        url: &str,
+        extra_env: &[(&str, &str)],
+        proxy: &EgressProxy,
+        run_dir: &RunTempDir,
+    ) -> Result<serde_json::Value, EngineError> {
+        let shell_bin = shell_bin.to_path_buf();
         let parent_pid = std::process::id() as libc::pid_t;
         let mut cmd = Command::new(&shell_bin);
         cmd.arg(flag)
             .arg(url)
+            .envs(extra_env.iter().copied())
+            .env("TMPDIR", &run_dir.0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        apply_egress_env(&mut cmd, &proxy.proxy_url());
 
         // SAFETY: `setpgid`, `prctl(PR_SET_PDEATHSIG, ...)`, `getppid`, and `_exit`
         // are async-signal-safe. Isolates `ravel-shell` + its `ladybird-*` helpers
@@ -387,6 +537,20 @@ impl ShellEngineBridge {
             if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
                 return Ok(value);
             }
+            if value.get("blocked").and_then(serde_json::Value::as_bool) == Some(true) {
+                return Err(EngineError::Blocked {
+                    reason: value
+                        .get("reason")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("not_public")
+                        .to_owned(),
+                    message: value
+                        .get("error")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("blocked by the public web guard")
+                        .to_owned(),
+                });
+            }
             let msg = value
                 .get("error")
                 .and_then(serde_json::Value::as_str)
@@ -396,6 +560,12 @@ impl ShellEngineBridge {
 
         if !status.success() {
             let detail = stderr_str.trim();
+            if detail.contains("Unknown option") && detail.contains(flag.trim_start_matches('-')) {
+                return Err(EngineError::Unsupported(format!(
+                    "the installed ravel-shell ({}) does not support {flag}; update Ravel",
+                    shell_bin.display()
+                )));
+            }
             if detail.is_empty() {
                 return Err(EngineError::Execution(format!(
                     "ravel-shell exited with {status} without JSON output"
@@ -410,6 +580,40 @@ impl ShellEngineBridge {
             "expected JSON object from ravel-shell, got: {}",
             stdout_str.trim()
         )))
+    }
+}
+
+impl ShellEngineBridge {
+    /// RAV-49: reads a PUBLIC `http(s)` page in a fresh, signed-out, throwaway profile via
+    /// `ravel-shell --headless-public-read`, which refuses local/private hosts on the first URL
+    /// and on every redirect hop. Never touches a running browser or its sessions.
+    pub fn headless_public_read(&self, url: &str) -> Result<HeadlessPublicReadOutput, EngineError> {
+        #[derive(Deserialize)]
+        struct RawPublicRead {
+            url: String,
+            #[serde(default)]
+            title: String,
+            #[serde(default)]
+            markdown: String,
+            #[serde(default)]
+            hidden_text_filtered: u32,
+        }
+
+        // `offscreen` guarantees an older shell that does not know the flag can never open a window.
+        let (value, report) = self.run_headless_json_with_env(
+            "--headless-public-read",
+            url,
+            &[("QT_QPA_PLATFORM", "offscreen")],
+        )?;
+        let parsed: RawPublicRead = serde_json::from_value(value)
+            .map_err(|err| EngineError::InvalidOutput(err.to_string()))?;
+        Ok(HeadlessPublicReadOutput {
+            url: parsed.url,
+            title: parsed.title,
+            markdown: parsed.markdown,
+            hidden_text_filtered: parsed.hidden_text_filtered,
+            blocked_requests: report.policy_blocked_count(),
+        })
     }
 }
 
@@ -504,6 +708,10 @@ impl EngineBridge for ShellEngineBridge {
         Ok(VisibleProcess { child, pgid })
     }
 
+    fn egress_policy(&self) -> EgressPolicy {
+        self.egress_policy.clone()
+    }
+
     fn shutdown_in_flight(&self) {
         self.active_pgids.terminate_all();
     }
@@ -522,6 +730,20 @@ pub fn resolve_shell_binary_default() -> Result<PathBuf, EngineError> {
                 "RAVEL_SHELL_BIN='{}' does not exist or is not executable",
                 candidate.display()
             )));
+        }
+    }
+
+    // Sibling of the path we were launched by (e.g. a gc-root or profile `bin/ravel` symlink),
+    // so `.../bin/ravel` always pairs with the `.../bin/ravel-shell` it was installed with.
+    if let Some(arg0) = env::args_os().next() {
+        let launched = PathBuf::from(arg0);
+        if launched.components().count() > 1 {
+            if let Some(dir) = launched.parent() {
+                let sibling = dir.join("ravel-shell");
+                if is_executable_file(&sibling) {
+                    return Ok(sibling);
+                }
+            }
         }
     }
 
@@ -671,5 +893,41 @@ mod tests {
         let noisy = "some driver warning\n{\"ok\":true,\"url\":\"about:blank\",\"title\":\"\",\"markdown\":\"\"}\n";
         let val = parse_json_from_stdout(noisy).expect("should find trailing JSON");
         assert_eq!(val["ok"], true);
+    }
+
+    #[test]
+    fn egress_env_points_every_proxy_variable_at_the_filter_and_strips_no_proxy() {
+        let mut cmd = Command::new("true");
+        cmd.env("NO_PROXY", "localhost,127.0.0.1")
+            .env("no_proxy", "*");
+        apply_egress_env(&mut cmd, "http://127.0.0.1:4242");
+        let envs: Vec<(String, Option<String>)> = cmd
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|v| v.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        for name in [
+            "http_proxy",
+            "https_proxy",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "all_proxy",
+            "ALL_PROXY",
+        ] {
+            assert!(
+                envs.contains(&(name.to_owned(), Some("http://127.0.0.1:4242".to_owned()))),
+                "{name} missing: {envs:?}"
+            );
+        }
+        for name in ["NO_PROXY", "no_proxy"] {
+            assert!(
+                envs.contains(&(name.to_owned(), None)),
+                "{name} not removed: {envs:?}"
+            );
+        }
     }
 }

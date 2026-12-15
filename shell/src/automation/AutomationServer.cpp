@@ -252,6 +252,16 @@ AutomationServer::~AutomationServer()
     stop();
 }
 
+int AutomationServer::clientTimeoutMsFor(QString const& cmdType, QJsonObject const& cmdObj)
+{
+    // Live-tab reads only take timeout_ms; other agent commands also accept wait's `ms`.
+    int const fallback = cmdType.trimmed().compare(QStringLiteral("read"), Qt::CaseInsensitive) == 0
+        ? 15000
+        : cmdObj.value(QStringLiteral("ms")).toInt(15000);
+    int const requestedTimeout = cmdObj.value(QStringLiteral("timeout_ms")).toInt(fallback);
+    return std::clamp(requestedTimeout + 3000, 5000, kMaxOperationTimeoutMs);
+}
+
 QString AutomationServer::defaultSocketPath()
 {
     QString const envOverride = qEnvironmentVariable("RAVEL_AUTOMATION_SOCKET").trimmed();
@@ -675,13 +685,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         if (client->notifier)
             client->notifier->setEnabled(false);
         if (client->timeoutTimer) {
-            int const requestedTimeout = cmdObj.value(QStringLiteral("timeout_ms")).toInt(
-                cmdObj.value(QStringLiteral("ms")).toInt(15000));
-            int const opTimeout = std::clamp(
-                requestedTimeout + 3000,
-                5000,
-                kMaxOperationTimeoutMs);
-            client->timeoutTimer->start(opTimeout);
+            client->timeoutTimer->start(clientTimeoutMsFor(cmdType, cmdObj));
         }
 
         quint64 const targetClientId = client->clientId;
@@ -762,12 +766,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
             if (client->notifier)
                 client->notifier->setEnabled(false);
             if (client->timeoutTimer) {
-                int const requestedTimeout = cmdObj.value(QStringLiteral("timeout_ms")).toInt(15000);
-                int const opTimeout = std::clamp(
-                    requestedTimeout + 3000,
-                    5000,
-                    kMaxOperationTimeoutMs);
-                client->timeoutTimer->start(opTimeout);
+                client->timeoutTimer->start(clientTimeoutMsFor(QStringLiteral("read"), cmdObj));
             }
 
             quint64 const targetClientId = client->clientId;

@@ -2,14 +2,18 @@
 
 #include "automation/AutomationServer.h"
 
+#include <QDeadlineTimer>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QPointer>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -19,6 +23,7 @@ namespace Ravel {
 
 class RavelConfig;
 class RavelWebViewItem;
+struct PolicyDecision;
 class TabLifecycleManager;
 class TabManager;
 struct TabEntry;
@@ -43,6 +48,14 @@ public:
     static constexpr int kMaxAgentLiveViews = 4;
     static constexpr int kAutoWakeTimeoutMs = 10000;
     static constexpr int kHiddenScreenshotWaitMs = 1500;
+    // RAV-49 live-tab DNS: a command waiting on a lookup answers this long before the client
+    // gives up, and a command parked before it acted starts no later than kParkMarginMs before
+    // that (and never more than kMaxParkMs after it arrived).
+    static constexpr int kRespondMarginMs = 1000;
+    static constexpr int kParkMarginMs = 3000;
+    static constexpr int kMaxParkMs = 8000;
+    static constexpr int kFallbackCommandBudgetMs = 15000;
+    static constexpr int kMaxLookupRounds = 20;
 
     explicit AgentBridgeService(QObject* parent = nullptr);
     ~AgentBridgeService() override;
@@ -59,8 +72,51 @@ public:
 
     static bool isSupportedCommand(QString const& cmdType);
 
+    // Work parked until a host's DNS answer arrives (commands and in-op re-checks).
+    int hostWaitCount() const { return static_cast<int>(m_hostWaits.size()); }
+    // Caps how long a command may stay parked on a lookup (tests use a short cap).
+    void setMaxParkMsForTesting(int ms);
+
 private:
     struct PendingOp;
+    struct ResolvedTarget;
+
+    // RAV-49: work parked until every host it needs has a DNS answer (looked up off the GUI
+    // thread). Exactly one of the callbacks runs.
+    struct HostWait {
+        std::function<void()> onReady;   // every host has an answer, before the deadline
+        std::function<void()> onTimeout; // the deadline passed first
+        std::function<void()> onCancel;  // cancelAll()
+        QTimer* timer { nullptr };
+    };
+    struct CommandBudget {
+        QElapsedTimer started;
+        QDeadlineTimer respondBy; // answer before the client gives up
+        QDeadlineTimer parkUntil; // last moment a parked command may still start
+        int parkRounds { 0 };
+    };
+    // A live-tab policy check that may have to wait for a DNS answer.
+    struct LiveTabCheck {
+        QString spaceId;
+        QString spaceName;
+        std::function<QString()> url; // read again after every wait
+        bool requireFullControl { false };
+        std::function<bool()> paused;
+        quint64 opId { 0 };     // when set: dropped if the op finished; the op's deadline applies
+        QDeadlineTimer deadline; // used when opId == 0
+        int attempts { 0 };
+    };
+
+    void runCommand(QString const& cmdType, QJsonObject const& originalCmd, CompletionCallback callback, CommandBudget budget);
+    void dispatchCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback);
+    void whenHostsChecked(QStringList const& hosts, QDeadlineTimer deadline, HostWait wait);
+    // Runs the live-tab policy check; if the host still needs a DNS answer, waits for it off
+    // the GUI thread (up to the deadline) and checks again. `then` never sees
+    // address_check_pending: it gets the real decision, or a `timeout` error decision.
+    void checkLiveTabPolicy(LiveTabCheck check, std::function<void(PolicyDecision const&)> then);
+    LiveTabCheck liveTabCheckFor(ResolvedTarget const& target, QString const& url, bool requireFullControl, quint64 opId, bool checkPaused = false);
+    void withCommandDeadline(QDeadlineTimer deadline, std::function<void()> const& body);
+    QDeadlineTimer currentCommandDeadline() const;
 
     struct ResolvedTarget {
         bool ok { false };
@@ -75,7 +131,8 @@ private:
 
     RavelConfig* effectiveConfig() const;
     bool resolveSpace(QString const& spaceQuery, QString& outId, QString& outName) const;
-    ResolvedTarget resolveTargetTab(QJsonObject const& cmdObj, bool requireFullControl, bool requireWebUrl) const;
+    // `hostCheck` = Syntactic for commands that never load or read the page (sleep_tab).
+    ResolvedTarget resolveTargetTab(QJsonObject const& cmdObj, bool requireFullControl, bool requireWebUrl, bool syntacticHostCheck = false) const;
     void ensureTabReadyForOp(
         ResolvedTarget const& target,
         CompletionCallback callback,
@@ -119,6 +176,11 @@ private:
     int m_agentIdleTimeoutMs { kDefaultAgentIdleMs };
     quint64 m_nextOpId { 1 };
     std::vector<std::unique_ptr<PendingOp>> m_pendingOps;
+    QHash<quint64, HostWait> m_hostWaits;
+    quint64 m_nextHostWaitId { 0 };
+    QDeadlineTimer m_commandDeadline;
+    bool m_inCommand { false };
+    int m_maxParkMsForTesting { -1 };
 };
 
 }

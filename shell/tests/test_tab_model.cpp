@@ -839,8 +839,9 @@ family = "Inter Variable"
         "rejected config-invalid-bounds.toml falls back cleanly to safe defaults");
 
     // Direct checks for top-level chrome key vs [chrome] mode and negative/excessive window.inset.
-    check(!cfg.loadFromTomlStrings(QStringLiteral("chrome = \"none\"\n")),
-        "RavelConfig rejects top-level chrome = \"none\" (matches ravel-ipc deny_unknown_fields)");
+    check(cfg.loadFromTomlStrings(QStringLiteral("chrome = \"none\"\n")) && cfg.chromeMode() != QStringLiteral("none")
+            && cfg.configWarnings() == QStringList { QStringLiteral("chrome") },
+        "RavelConfig ignores top-level chrome = \"none\" with a warning (RAV-6: unknown keys never invalidate the config)");
     check(cfg.loadFromTomlStrings(QStringLiteral("[chrome]\nmode = \"none\"\n"))
             && cfg.chromeMode() == QStringLiteral("none"),
         "RavelConfig accepts [chrome] mode = \"none\"");
@@ -854,24 +855,29 @@ family = "Inter Variable"
         "RavelConfig rejects sidebar.width > 420");
 
     // Strict case-sensitivity parity with Rust ravel-ipc serde parser (RAV-25 nit).
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[Sidebar]\nwidth = 280\n")),
-        "RavelConfig rejects uppercase section [Sidebar]");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nDensity = \"compact\"\n")),
-        "RavelConfig rejects uppercase key Density");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[Sidebar]\nwidth = 280\n")) && cfg.sidebarWidth() == 308
+            && cfg.configWarnings() == QStringList { QStringLiteral("[Sidebar]") },
+        "RavelConfig ignores (never applies) uppercase section [Sidebar] with a warning");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nDensity = \"compact\"\n")) && cfg.density() != QStringLiteral("compact")
+            && cfg.configWarnings() == QStringList { QStringLiteral("sidebar.Density") },
+        "RavelConfig ignores (never applies) uppercase key Density with a warning");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\ndensity = \"Compact\"\n")),
         "RavelConfig rejects uppercase enum value Compact");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\ncollapsed = TRUE\n")),
         "RavelConfig rejects uppercase boolean TRUE");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[window]\nglass = \"Off\"\n")),
         "RavelConfig rejects uppercase window.glass enum Off");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[Media]\nauto_pip = false\n")),
-        "RavelConfig rejects uppercase section [Media]");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[media]\nAuto_Pip = false\n")),
-        "RavelConfig rejects uppercase key [media] Auto_Pip");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[Media]\nauto_pip = false\n")) && cfg.mediaAutoPip()
+            && cfg.configWarnings() == QStringList { QStringLiteral("[Media]") },
+        "RavelConfig ignores (never applies) uppercase section [Media] with a warning");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[media]\nAuto_Pip = false\n")) && cfg.mediaAutoPip()
+            && cfg.configWarnings() == QStringList { QStringLiteral("media.Auto_Pip") },
+        "RavelConfig ignores (never applies) uppercase key [media] Auto_Pip with a warning");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[media]\nauto_pip = TRUE\n")),
         "RavelConfig rejects uppercase boolean [media] auto_pip = TRUE");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[media]\nunknown_key = true\n")),
-        "RavelConfig rejects unknown field in [media]");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[media]\nunknown_key = true\n"))
+            && cfg.configWarnings() == QStringList { QStringLiteral("media.unknown_key") },
+        "RavelConfig ignores unknown field in [media] with a warning");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"2h\"\n")),
         "RavelConfig rejects unsupported tabs.archive_after value");
     check(cfg.loadFromTomlStrings(QStringLiteral(""))
@@ -897,14 +903,17 @@ family = "Inter Variable"
     check(cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\ncommand_bar = true\n"))
             && cfg.zeroChromeCommandBar(),
         "RavelConfig accepts [zero_chrome] command_bar = true");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[Zero_Chrome]\ncommand_bar = false\n")),
-        "RavelConfig rejects uppercase section [Zero_Chrome]");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\nCommand_Bar = false\n")),
-        "RavelConfig rejects uppercase key Command_Bar");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[Zero_Chrome]\ncommand_bar = false\n")) && cfg.zeroChromeCommandBar()
+            && cfg.configWarnings() == QStringList { QStringLiteral("[Zero_Chrome]") },
+        "RavelConfig ignores (never applies) uppercase section [Zero_Chrome] with a warning");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\nCommand_Bar = false\n")) && cfg.zeroChromeCommandBar()
+            && cfg.configWarnings() == QStringList { QStringLiteral("zero_chrome.Command_Bar") },
+        "RavelConfig ignores (never applies) uppercase key Command_Bar with a warning");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\ncommand_bar = TRUE\n")),
         "RavelConfig rejects uppercase boolean TRUE in [zero_chrome]");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\nunknown_key = true\n")),
-        "RavelConfig rejects unknown key in [zero_chrome]");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[zero_chrome]\nunknown_key = true\n"))
+            && cfg.configWarnings() == QStringList { QStringLiteral("zero_chrome.unknown_key") },
+        "RavelConfig ignores unknown key in [zero_chrome] with a warning");
 
     // RAV-31: [peek] strict lowercase parity with Rust ravel-ipc
     check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\nenabled = false\nopen_external_links_in_peek = false\n"))
@@ -915,18 +924,22 @@ family = "Inter Variable"
             && cfg.peekEnabled()
             && cfg.peekOpenExternalLinks(),
         "RAV-31: RavelConfig parses [peek] enabled = true and open_external_links_in_peek = true");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[Peek]\nenabled = false\n")),
-        "RAV-31: RavelConfig rejects uppercase section [Peek]");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nEnabled = false\n")),
-        "RAV-31: RavelConfig rejects uppercase key [peek] Enabled");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nOpen_External_Links_In_Peek = false\n")),
-        "RAV-31: RavelConfig rejects uppercase key [peek] Open_External_Links_In_Peek");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[Peek]\nenabled = false\n")) && cfg.peekEnabled()
+            && cfg.configWarnings() == QStringList { QStringLiteral("[Peek]") },
+        "RAV-31: RavelConfig ignores (never applies) uppercase section [Peek] with a warning");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\nEnabled = false\n")) && cfg.peekEnabled()
+            && cfg.configWarnings() == QStringList { QStringLiteral("peek.Enabled") },
+        "RAV-31: RavelConfig ignores (never applies) uppercase key [peek] Enabled with a warning");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\nOpen_External_Links_In_Peek = false\n")) && cfg.peekOpenExternalLinks()
+            && cfg.configWarnings() == QStringList { QStringLiteral("peek.Open_External_Links_In_Peek") },
+        "RAV-31: RavelConfig ignores uppercase key [peek] Open_External_Links_In_Peek with a warning");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nenabled = FALSE\n")),
         "RAV-31: RavelConfig rejects uppercase boolean FALSE in [peek]");
     check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nopen_external_links_in_peek = TRUE\n")),
         "RAV-31: RavelConfig rejects uppercase boolean TRUE in [peek]");
-    check(!cfg.loadFromTomlStrings(QStringLiteral("[peek]\nwidth = 960\n")),
-        "RAV-31: RavelConfig rejects unknown key in [peek]");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[peek]\nwidth = 960\n"))
+            && cfg.configWarnings() == QStringList { QStringLiteral("peek.width") },
+        "RAV-31: RavelConfig ignores unknown key in [peek] with a warning");
 }
 
 void test_glass_bridge_policies()
@@ -3431,29 +3444,39 @@ auto_redirect = false
         "RAV-6: parsed values and lowercase domain normalization match Rust ravel-ipc");
 
     QStringList const badConfigs = {
-        QStringLiteral("[Theme]\nmode = \"dark\"\n"),
         QStringLiteral("[theme]\nmode = \"Dark\"\n"),
         QStringLiteral("[theme]\naccent = \"System\"\n"),
         QStringLiteral("[theme]\naccent = \"#fff\"\n"),
         QStringLiteral("[theme]\nglass_opacity = 1.5\n"),
         QStringLiteral("[theme]\nglass_opacity = -0.1\n"),
         QStringLiteral("[theme]\nglass_tint = \"blue\"\n"),
-        QStringLiteral("[theme]\nunknown = true\n"),
         QStringLiteral("[tabs]\nessential_glow = \"rainbow\"\n"),
         QStringLiteral("[tabs]\nessential_glow = \"Favicon\"\n"),
         QStringLiteral("[tabs]\nlink_open_position = \"middle\"\n"),
         QStringLiteral("[tabs]\ninherit_folder = TRUE\n"),
-        QStringLiteral("[Fallback]\nbrowser = \"firefox\"\n"),
         QStringLiteral("[fallback]\nbrowser = \"   \"\n"),
         QStringLiteral("[fallback]\ndomains = [\"https://netflix.com\"]\n"),
         QStringLiteral("[fallback]\ndomains = [\"*.\"]\n"),
         QStringLiteral("[fallback]\ndomains = [\"\"]\n"),
         QStringLiteral("[fallback]\nauto_redirect = FALSE\n"),
-        QStringLiteral("[fallback]\nunknown = 1\n"),
     };
     for (QString const& bad : badConfigs) {
         check(!cfg.loadFromTomlStrings(bad), "RAV-6: RavelConfig strictly rejects invalid/uppercase TOML");
     }
+    // RAV-6: unknown keys and sections are skipped with a warning, never applied, and never
+    // knock the rest of the config back to defaults (parity with Rust from_toml_str_compat).
+    check(cfg.loadFromTomlStrings(QStringLiteral("[Theme]\nmode = \"dark\"\n")) && cfg.themeMode() != QStringLiteral("dark")
+            && cfg.configWarnings() == QStringList { QStringLiteral("[Theme]") },
+        "RAV-6: RavelConfig ignores (never applies) uppercase section [Theme] with a warning");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[theme]\nunknown = true\n"))
+            && cfg.configWarnings() == QStringList { QStringLiteral("theme.unknown") },
+        "RAV-6: RavelConfig ignores unknown [theme] key with a warning");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[Fallback]\nbrowser = \"firefox\"\n"))
+            && cfg.configWarnings() == QStringList { QStringLiteral("[Fallback]") },
+        "RAV-6: RavelConfig ignores (never applies) uppercase section [Fallback] with a warning");
+    check(cfg.loadFromTomlStrings(QStringLiteral("[fallback]\nunknown = 1\n"))
+            && cfg.configWarnings() == QStringList { QStringLiteral("fallback.unknown") },
+        "RAV-6: RavelConfig ignores unknown [fallback] key with a warning");
 
     // 2. Include cycle protection & live QFileSystemWatcher atomic hot-reload (preserving previous valid config on error!).
     QTemporaryDir tempDir;
