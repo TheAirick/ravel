@@ -187,6 +187,7 @@ Column {
 
         // Inline Custom Command editor (visible when user picks "Custom command…")
         SettingsRow {
+            objectName: "settingsRow_fallback_custom_command"
             visible: fallbackRoot.customCommandOpen
             title: qsTr("Custom Command")
             subtitle: qsTr("Use a program name, a path, or a full command.")

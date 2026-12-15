@@ -416,6 +416,11 @@ EOF
               (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_SDK_DIR" "${ladybirdSdk}")
               (pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" false)
               (pkgs.lib.cmakeBool "RAVEL_EMBED_DEV_QT_PATHS" false)
+              # RAV-51 Settings > About: the package source is shell/ only, so pass the pin facts in.
+              (pkgs.lib.cmakeFeature "RAVEL_CHANNEL" "Nightly")
+              (pkgs.lib.cmakeFeature "RAVEL_BUILT_WITH" "Nix")
+              (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_REV" ladybirdPin.rev)
+              (pkgs.lib.cmakeFeature "RAVEL_LADYBIRD_DATE" ladybirdPin.commit_date)
             ];
 
             preConfigure = ''

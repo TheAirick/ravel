@@ -122,6 +122,13 @@ inline QString lifecycleStateToString(LifecycleState state)
     return QStringLiteral("awake");
 }
 
+// RAV-51 §3.2: one Settings page visit in a Settings tab's own back/forward history.
+struct SettingsHistoryEntry {
+    QString url;
+    qreal scrollY { 0.0 };
+    QString query;
+};
+
 struct TabEntry {
     int id { 0 };
     QString title;
@@ -182,6 +189,12 @@ struct TabEntry {
     quint64 readerRequestSeq { 0 };
     QString readerUnavailableUrl;
     QString readerUnavailableReason;
+    // RAV-51: per-tab Settings history (in memory only; session restore keeps just the URL).
+    QVector<SettingsHistoryEntry> settingsHistory;
+    int settingsHistoryIndex { -1 };
+    // RAV-51: the live Settings page says Back stays on the page (clears its search, or returns
+    // to the narrow page list). Runtime only; never saved.
+    bool settingsLocalBack { false };
 };
 
 // Multi-tab model and controller exposed to QML.
@@ -651,6 +664,22 @@ public:
     Q_INVOKABLE int openSettings(QString const& section = QString(), QString const& workspaceId = QString());
     Q_INVOKABLE bool toggleSettings(QString const& section = QString());
     Q_INVOKABLE void setInternalPageSection(int tabId, QString const& section);
+    // RAV-51 §3.2–3.3: Settings routes and per-tab Settings history.
+    Q_INVOKABLE static QString internalAnchorForUrl(QString const& url);
+    Q_INVOKABLE static QString settingsUrlForRoute(QString const& route);
+    Q_INVOKABLE static QStringList settingsPageSlugs();
+    Q_INVOKABLE bool settingsNavigate(int tabId, QString const& route, bool push = true);
+    Q_INVOKABLE bool settingsBack(int tabId);
+    Q_INVOKABLE bool settingsForward(int tabId);
+    Q_INVOKABLE bool settingsCanGoBack(int tabId) const;
+    Q_INVOKABLE bool settingsCanGoForward(int tabId) const;
+    Q_INVOKABLE int settingsHistoryLength(int tabId) const;
+    Q_INVOKABLE int settingsHistoryIndex(int tabId) const;
+    Q_INVOKABLE QVariantList settingsHistoryEntries(int tabId) const;
+    Q_INVOKABLE void settingsSaveViewState(int tabId, qreal scrollY, QString const& query);
+    Q_INVOKABLE void setSettingsLocalBack(int tabId, bool pending);
+    Q_INVOKABLE QVariantMap settingsViewState(int tabId) const;
+    static constexpr int kSettingsHistoryCap = 50;
 
     int tabIdForPageView(WebView::ViewImplementation const* pageView) const;
     TabEntry const* tabAt(int index) const;
@@ -701,6 +730,10 @@ signals:
     void openInPeekRequested(QString const& url, bool focusUrl);
     void internalPageFocusRequested(int tabId);
     void internalPageErrorToast(QString const& message);
+    // Emitted right before a Settings tab's history moves so the page can save its scroll/search.
+    void settingsHistoryAboutToMove(int tabId);
+    // Sidebar Back / Alt+Left on a Settings tab whose page handles Back itself (settingsLocalBack).
+    void settingsBackRequested(int tabId);
     void readerFocusRequested(int tabId);
     void readerUnavailable(int tabId, QString const& reason);
     void readerExited(int tabId, QString const& cause);
@@ -726,6 +759,7 @@ private:
 
     int createTabInternal(CreateTabOptions const& opts);
     void applyInternalPageDefaults(TabEntry& entry) const;
+    void applySettingsHistoryUrl(int row, QString const& url);
     int findIndexById(int tabId) const;
     TabEntry* mutableTabById(int tabId);
     int findGroupIndexById(QString const& groupId) const;

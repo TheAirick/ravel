@@ -1,16 +1,21 @@
 import QtQuick
+import QtQml
 import QtQuick.Controls
 import QtQuick.Layouts
 import Ravel.Shell
+import "SettingsIndex.js" as SettingsIndex
+import "SettingsShortcutCatalog.js" as ShortcutCatalog
 
-// Native in-tab & Mini Ravel Settings page (RAV-33 §2.2–§2.8).
-// Adapts strictly to its own width: Wide (>=820), Medium (600-819), Narrow (<600 down to 280 px).
+// Native in-tab & Mini Ravel Settings page (RAV-33 §2, redesigned in RAV-51).
+// Routes: ravel://settings[/<page>[/<sub-page>]][#<setting>] (SettingsRoutes.h / SettingsIndex.js).
+// Adapts to its own width: wide (>= 820), medium (600-819, icon rail), narrow (< 600, down to 280).
 Rectangle {
     id: settingsPage
 
     property var tabManager: null
     property int tabId: -1
-    property string section: "appearance"
+    // Route from the host: "<page>[/<sub>][#<anchor>]" (legacy section names are accepted).
+    property string section: "general"
     property string hostMode: "tab" // "tab" | "peek"
     property bool paneActive: true
     property real cornerRadius: Theme.canvasRadius
@@ -18,94 +23,729 @@ Rectangle {
     signal moveToPeekRequested(int tabId)
     signal sectionChangedByUser(string nextSection)
 
-    readonly property string effectiveSection: {
-        var s = (section || "").trim().toLowerCase()
-        if (s === "search")
-            return "tabs"
-        if (s === "appearance" || s === "tabs" || s === "import" || s === "media" || s === "passwords" || s === "fallback" || s === "automation" || s === "shortcuts")
-            return s
-        return "appearance"
-    }
     readonly property string layoutMode: width >= 820 ? "wide" : (width >= 600 ? "medium" : "narrow")
     readonly property bool isNarrow: layoutMode === "narrow"
     readonly property real pagePadX: isNarrow ? 16 : Theme.settingsPagePadX
     readonly property bool controlsEditable: RavelConfig.configEditable
+    readonly property bool usesTabHistory: hostMode === "tab" && tabManager !== null && tabId >= 0
 
-    property string activeCategory: effectiveSection
+    // Current route.
+    property string currentPath: "general"     // "general" | "general/import" | ...
+    property string currentAnchor: ""
+    readonly property var currentSplit: SettingsIndex.splitRoute(currentPath)
+    readonly property string activePage: currentSplit.page
+    readonly property string activeSub: currentSplit.sub
+    // Pre-RAV-51 name kept for hosts and tests: the selected rail page.
+    readonly property string activeCategory: activePage
+    readonly property var activePageMeta: SettingsIndex.pageBySlug(activePage)
+    readonly property string pageTitle: SettingsIndex.titleForRoute(currentPath)
+    readonly property string parentTitle: activeSub.length > 0 && activePageMeta ? activePageMeta.title : ""
+    readonly property string pageIntro: (activeSub.length === 0 && activePageMeta && activePageMeta.intro) ? activePageMeta.intro : ""
+
+    // History state mirrored for the header (tab host: TabManager; Mini Ravel host: local stack).
+    property bool historyCanGoBack: false
+    property bool historyCanGoForward: false
+    property string historyBackTitle: ""
+    property string historyForwardTitle: ""
+    property int _lastHistoryIndex: -1
+    property int historyIndex: -1
+    property var _localHistory: []          // peek host: [{ route, scrollY, query }]
+    property int _localIndex: -1
+
+    // ---- Search (§5) ----
+    // The field text. It survives a jump so Back can show the same results again.
+    property string searchQuery: ""
+    // True while the content column shows results instead of the page.
+    property bool showingResults: false
+    readonly property bool searching: showingResults && searchQuery.trim().length > 0
+    readonly property var searchResult: searching
+        ? SettingsIndex.search(searchQuery, settingsPage.searchContext())
+        : ({ total: 0, groups: [], counts: {}, flat: [] })
+    property int searchHighlight: 0
+    readonly property string resultsTitle: !searching ? ""
+        : (searchResult.total === 1 ? qsTr("1 result for \u201C%1\u201D").arg(searchQuery.trim())
+            : qsTr("%1 results for \u201C%2\u201D").arg(searchResult.total).arg(searchQuery.trim()))
+
     property bool copiedTomlFeedback: false
-    property real categoryTransitionY: 0
-    property real categoryTransitionOpacity: 1.0
+    property real pageTransitionX: 0
+    property real pageTransitionY: 0
+    property real pageTransitionOpacity: 1.0
+    property bool _initialized: false
+    property bool narrowSearchOpen: false
 
-    readonly property var categoryMeta: ({
-        "appearance": {
-            title: qsTr("Appearance & Glass"),
-            subtitle: qsTr("How Ravel looks. Changes apply instantly.")
-        },
-        "tabs": {
-            title: qsTr("Tabs & Folders"),
-            subtitle: qsTr("How tabs open, close, and tidy up.")
-        },
-        "import": {
-            title: qsTr("Import from Browser"),
-            subtitle: qsTr("Bring your bookmarks and folders over from another browser. Passwords, cookies and history stay where they are.")
-        },
-        "media": {
-            title: qsTr("Media & Mini Ravel"),
-            subtitle: qsTr("Video, music, and the small floating window.")
-        },
-        "passwords": {
-            title: qsTr("Passwords & Autofill"),
-            subtitle: qsTr("Fill saved logins and verification codes straight from your Linux password manager.")
-        },
-        "fallback": {
-            title: qsTr("Fallback Browser"),
-            subtitle: qsTr("For the odd site that doesn't work in Ravel yet. Ctrl+Shift+F opens the current page there.")
-        },
-        "automation": {
-            title: qsTr("Automation"),
-            subtitle: qsTr("Choose whether local scripts and assistants can read pages from specific spaces.")
-        },
-        "shortcuts": {
-            title: qsTr("Shortcuts"),
-            subtitle: qsTr("Keyboard shortcuts. Ones marked \u2018custom\u2019 can be changed in config.toml.")
-        }
-    })
+    // ---- Narrow (< 600 px): two levels, like phone settings (§8) ----
+    // The page list shows for a fresh Settings tab and after Back from a page opened from it.
+    property bool narrowListOpen: false
+    property int _listReturnIndex: -1
+    readonly property bool showingNarrowList: isNarrow && narrowListOpen && !searching
+    // True when Back stays on this page: it clears the search, or (narrow) returns to the page
+    // list. TabManager mirrors it so the sidebar buttons and Alt+Left act like the header.
+    readonly property bool localBackPending: searching
+        || (isNarrow && !narrowListOpen && (_listReturnIndex === historyIndex || !historyCanGoBack))
+    onLocalBackPendingChanged: settingsPage.reportLocalBack()
+    onUsesTabHistoryChanged: settingsPage.reportLocalBack()
+    property int _reportedLocalBackTabId: -1
 
-    readonly property var currentMeta: categoryMeta[activeCategory] || categoryMeta["appearance"]
-
-    function selectCategory(nextId) {
-        var clean = String(nextId || "").trim().toLowerCase()
-        if (clean !== "appearance" && clean !== "tabs" && clean !== "import" && clean !== "media"
-            && clean !== "passwords" && clean !== "fallback" && clean !== "automation" && clean !== "shortcuts") {
+    function reportLocalBack() {
+        var tm = settingsPage.tabManager
+        if (!tm)
             return
+        if (settingsPage._reportedLocalBackTabId >= 0 && settingsPage._reportedLocalBackTabId !== settingsPage.tabId) {
+            tm.setSettingsLocalBack(settingsPage._reportedLocalBackTabId, false)
+            settingsPage._reportedLocalBackTabId = -1
         }
-        if (activeCategory === clean)
+        if (!settingsPage.usesTabHistory)
             return
-        activeCategory = clean
-        contentFlick.contentY = 0
-        if (Motion.scale > 0) {
-            categoryTransitionAnim.stop()
-            categoryTransitionY = 6
-            categoryTransitionOpacity = 0.0
-            categoryTransitionAnim.start()
-        } else {
-            categoryTransitionY = 0
-            categoryTransitionOpacity = 1.0
-        }
-        if (hostMode === "tab" && tabManager && tabId >= 0)
-            tabManager.setInternalPageSection(tabId, clean)
-        sectionChangedByUser(clean)
+        tm.setSettingsLocalBack(settingsPage.tabId, settingsPage.localBackPending)
+        settingsPage._reportedLocalBackTabId = settingsPage.tabId
     }
 
-    onEffectiveSectionChanged: {
-        if (effectiveSection !== activeCategory)
-            activeCategory = effectiveSection
+    function currentHistoryIndex() {
+        if (settingsPage.usesTabHistory)
+            return settingsPage.tabManager.settingsHistoryIndex(settingsPage.tabId)
+        return settingsPage._localIndex
+    }
+
+    function openNarrowList() {
+        settingsPage.narrowListOpen = true
+        settingsPage._listReturnIndex = -1
+        contentFlick.contentY = 0
+        settingsPage.startPageTransition(-Motion.settingsSubpageShift, 0, Motion.settingsHistorySlide)
+    }
+
+    // Picking a page from the list pushes it; Back from there returns to the list.
+    function pickFromList(slug) {
+        settingsPage.narrowListOpen = false
+        settingsPage.navigateTo(slug)
+        settingsPage._listReturnIndex = settingsPage.currentHistoryIndex()
+        contentFlick.contentY = 0
+        settingsPage.startPageTransition(Motion.settingsSubpageShift, 0, Motion.settingsHistorySlide)
+    }
+
+    // ---- Navigation API ----
+
+    // Pick a page / sub-page / setting. Pushes one history entry unless it is the current route.
+    function navigateTo(route) {
+        var target = SettingsIndex.normalizeRoute(route)
+        var hash = target.indexOf("#")
+        var targetPath = hash >= 0 ? target.slice(0, hash) : target
+        var targetAnchor = hash >= 0 ? target.slice(hash + 1) : ""
+        if (targetPath === settingsPage.currentPath && targetAnchor.length === 0)
+            return false
+        if (settingsPage.usesTabHistory) {
+            var moved = settingsPage.tabManager.settingsNavigate(settingsPage.tabId, target, true)
+            if (!moved && targetAnchor.length > 0)
+                settingsPage.jumpToAnchor(targetAnchor)
+            return moved
+        }
+        // Mini Ravel / hostless: local stack with the same behaviour.
+        settingsPage.saveLocalViewState()
+        var hist = settingsPage._localHistory.slice(0, settingsPage._localIndex + 1)
+        hist.push({ route: target, scrollY: 0, query: "" })
+        while (hist.length > 50)
+            hist.shift()
+        settingsPage._localHistory = hist
+        settingsPage._localIndex = hist.length - 1
+        settingsPage.applyRoute(target, "push")
+        settingsPage.sectionChangedByUser(target)
+        return true
+    }
+
+    // Pre-RAV-51 entry point (rail ids, harness): same as navigateTo.
+    function selectCategory(nextId) {
+        return settingsPage.navigateTo(nextId)
+    }
+
+    function goBack() {
+        if (settingsPage.searching) {
+            settingsPage.clearSearch()
+            return true
+        }
+        // Narrow: Back from a page opened from the list (or from the first page) shows the list.
+        if (settingsPage.isNarrow && !settingsPage.narrowListOpen
+                && (settingsPage.currentHistoryIndex() === settingsPage._listReturnIndex || !settingsPage.historyCanGoBack)) {
+            settingsPage.openNarrowList()
+            return true
+        }
+        if (settingsPage.usesTabHistory)
+            return settingsPage.tabManager.settingsBack(settingsPage.tabId)
+        if (settingsPage._localIndex <= 0)
+            return false
+        settingsPage.saveLocalViewState()
+        settingsPage._localIndex -= 1
+        var entry = settingsPage._localHistory[settingsPage._localIndex]
+        settingsPage.applyRoute(entry.route, "back")
+        settingsPage.sectionChangedByUser(entry.route)
+        return true
+    }
+
+    function goForward() {
+        if (settingsPage.usesTabHistory)
+            return settingsPage.tabManager.settingsForward(settingsPage.tabId)
+        if (settingsPage._localIndex >= settingsPage._localHistory.length - 1)
+            return false
+        settingsPage.saveLocalViewState()
+        settingsPage._localIndex += 1
+        var entry = settingsPage._localHistory[settingsPage._localIndex]
+        settingsPage.applyRoute(entry.route, "forward")
+        settingsPage.sectionChangedByUser(entry.route)
+        return true
+    }
+
+    function historyLength() {
+        if (settingsPage.usesTabHistory)
+            return settingsPage.tabManager.settingsHistoryLength(settingsPage.tabId)
+        return settingsPage._localHistory.length
+    }
+
+    function saveLocalViewState() {
+        if (settingsPage._localIndex < 0 || settingsPage._localIndex >= settingsPage._localHistory.length)
+            return
+        var hist = settingsPage._localHistory.slice()
+        var e = hist[settingsPage._localIndex]
+        hist[settingsPage._localIndex] = { route: e.route, scrollY: contentFlick.contentY, query: settingsPage.currentQuery() }
+        settingsPage._localHistory = hist
+    }
+
+    function currentViewState() {
+        if (settingsPage.usesTabHistory)
+            return settingsPage.tabManager.settingsViewState(settingsPage.tabId)
+        if (settingsPage._localIndex >= 0 && settingsPage._localIndex < settingsPage._localHistory.length)
+            return settingsPage._localHistory[settingsPage._localIndex]
+        return { scrollY: 0, query: "" }
+    }
+
+    // Search query to remember on the history entry being left.
+    property string _jumpQuery: ""
+    function currentQuery() {
+        if (settingsPage._jumpQuery.length > 0)
+            return settingsPage._jumpQuery
+        return settingsPage.searching ? settingsPage.searchQuery : ""
+    }
+
+    // Live rows for the search index (boost domains, right-click actions, Spaces, shortcuts).
+    function searchContext() {
+        var spaces = []
+        for (var i = 0; i < spaceList.count; ++i) {
+            var o = spaceList.objectAt(i)
+            if (o)
+                spaces.push({ id: o.workspaceId, name: o.name })
+        }
+        return {
+            boostDomains: BoostsManager.discoveredDomains || [],
+            builtinActions: ContextActionsManager.builtinActions || [],
+            customActions: ContextActionsManager.customActions || [],
+            spaces: spaces,
+            shortcutGroups: ShortcutCatalog.shortcutGroups(RavelConfig)
+        }
+    }
+
+    function setSearchText(text) {
+        settingsPage.searchQuery = String(text || "")
+        settingsPage.showingResults = settingsPage.searchQuery.trim().length > 0
+        settingsPage.searchHighlight = 0
+        if (settingsPage.showingResults)
+            contentFlick.contentY = 0
+    }
+
+    // Esc: clear the search and show the page underneath, without touching history.
+    function clearSearch() {
+        settingsPage.searchQuery = ""
+        settingsPage.showingResults = false
+        settingsPage.searchHighlight = 0
+    }
+
+    function focusSearch() {
+        if (sideRail.visible && sideRail.layoutMode === "wide")
+            return sideRail.focusSearch()
+        // Medium and narrow: the field sits in the scrolling column, so bring it into view.
+        contentFlick.contentY = 0
+        narrowSearchOpen = true
+        Qt.callLater(function() {
+            narrowSearchField.forceActiveFocus()
+            narrowSearchField.selectAll()
+        })
+        return true
+    }
+
+    function moveSearchHighlight(delta) {
+        var n = settingsPage.searchResult.total
+        if (n <= 0)
+            return
+        settingsPage.searchHighlight = (settingsPage.searchHighlight + delta + n) % n
+        var item = resultsView.itemForIndex(settingsPage.searchHighlight)
+        if (item) {
+            var p = item.mapToItem(centerColumn, 0, 0)
+            var top = centerWrapper.y + p.y - Theme.settingsHeaderH - 8
+            var bottom = centerWrapper.y + p.y + item.height + 8
+            if (top < contentFlick.contentY)
+                contentFlick.contentY = Math.max(0, top)
+            else if (bottom > contentFlick.contentY + contentFlick.height)
+                contentFlick.contentY = Math.min(contentFlick.contentHeight - contentFlick.height, bottom - contentFlick.height)
+        }
+    }
+
+    function handleSearchKey(event) {
+        if (event.key === Qt.Key_Down) {
+            settingsPage.moveSearchHighlight(1)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Up) {
+            settingsPage.moveSearchHighlight(-1)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            if (settingsPage.searching)
+                settingsPage.activateResult(settingsPage.searchHighlight)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Escape) {
+            // First Esc clears, a second one leaves the field.
+            if (settingsPage.searchQuery.length > 0)
+                settingsPage.clearSearch()
+            else
+                settingsPage.forceActiveFocus()
+            event.accepted = true
+        }
+    }
+
+    // §5.4: jump to a result. Pushes the destination; the query stays on the entry we leave.
+    property var _pendingJump: null
+    function activateResult(index) {
+        var entry = (settingsPage.searchResult.flat || [])[index]
+        if (!entry || !entry.page || entry.page.length === 0)
+            return false
+        var anchor = entry.kind === "shortcut" ? "" : SettingsIndex.anchorForId(entry.id)
+        var entryPath = SettingsIndex.entryPath(entry)
+        var route = entryPath + (anchor.length > 0 ? "#" + anchor : "")
+        settingsPage._pendingJump = entry
+        var samePage = entryPath === settingsPage.currentPath && anchor.length === 0
+        // The entry we leave keeps the query, so Back shows these results again.
+        settingsPage._jumpQuery = settingsPage.searchQuery
+        settingsPage.showingResults = false
+        settingsPage.navigateTo(route)
+        settingsPage._jumpQuery = ""
+        // Jump once the destination page has laid out (see settleTick).
+        if (samePage || entry.kind === "shortcut")
+            settingsPage.scheduleSettle("", 0)
+        else if (settingsPage._pendingJump)
+            settleTimer.restart()
+        return true
+    }
+
+    function jumpToEntry(entry) {
+        settingsPage._pendingJump = null
+        var row = null
+        if (entry.kind === "shortcut")
+            row = settingsPage.shortcutRowFor(entry)
+        else
+            row = settingsPage.rowForId(entry.id)
+        if (!row)
+            return false
+        settingsPage.scrollToRow(row, true)
+        if (row.flashHighlight !== undefined)
+            row.flashHighlight()
+        if (row.focusControl !== undefined)
+            row.focusControl()
+        return true
+    }
+
+    function shortcutRowFor(entry) {
+        var rows = []
+        settingsPage.collectShortcutRows(settingsPage.activePageItem(), rows)
+        for (var i = 0; i < rows.length; ++i) {
+            if (rows[i].title === entry.title && rows[i].visible) {
+                var card = rows[i].parent
+                while (card && card.groupTitle === undefined)
+                    card = card.parent
+                if (!card || String(card.groupTitle) === String(entry.card))
+                    return rows[i]
+            }
+        }
+        return null
+    }
+
+    // ---- Index parity helpers for --verify-settings (§5.1) ----
+    function indexCovers(rowId) {
+        return SettingsIndex.entryById(rowId) !== null || SettingsIndex.templateForId(rowId) !== null
+    }
+
+    function indexIdsForRoute(route) {
+        var out = []
+        var split = SettingsIndex.splitRoute(route)
+        for (var i = 0; i < SettingsIndex.entries.length; ++i) {
+            var e = SettingsIndex.entries[i]
+            var entryRoute = e.id === "import" ? "general" : SettingsIndex.entryPath(e)
+            if (entryRoute === split.path)
+                out.push(e.id)
+        }
+        return out
+    }
+
+    function indexDuplicateIds() {
+        var seen = {}
+        var dup = []
+        for (var i = 0; i < SettingsIndex.entries.length; ++i) {
+            var id = SettingsIndex.entries[i].id
+            if (seen[id])
+                dup.push(id)
+            seen[id] = true
+        }
+        return dup
+    }
+
+    function searchResultIds() {
+        var flat = settingsPage.searchResult.flat || []
+        var out = []
+        for (var i = 0; i < flat.length; ++i)
+            out.push(flat[i].id)
+        return out
+    }
+
+    function collectShortcutRows(item, out) {
+        if (!item)
+            return
+        if (String(item.objectName || "").indexOf("settingsShortcutRow_") === 0)
+            out.push(item)
+        var kids = item.children
+        for (var i = 0; i < kids.length; ++i)
+            settingsPage.collectShortcutRows(kids[i], out)
+    }
+
+    function refreshHistoryState() {
+        var entries = []
+        var idx = -1
+        if (settingsPage.usesTabHistory) {
+            entries = settingsPage.tabManager.settingsHistoryEntries(settingsPage.tabId)
+            idx = settingsPage.tabManager.settingsHistoryIndex(settingsPage.tabId)
+        } else {
+            entries = settingsPage._localHistory
+            idx = settingsPage._localIndex
+        }
+        settingsPage.historyIndex = idx
+        settingsPage.historyCanGoBack = idx > 0
+        settingsPage.historyCanGoForward = idx >= 0 && idx < entries.length - 1
+        settingsPage.historyBackTitle = idx > 0 ? SettingsIndex.titleForRoute(entryRoute(entries[idx - 1])) : ""
+        settingsPage.historyForwardTitle = (idx >= 0 && idx < entries.length - 1) ? SettingsIndex.titleForRoute(entryRoute(entries[idx + 1])) : ""
+    }
+
+    function entryRoute(entry) {
+        if (!entry)
+            return "general"
+        var r = entry.route !== undefined ? String(entry.route) : SettingsIndex.normalizeRoute(entry.url)
+        var hash = r.indexOf("#")
+        return hash >= 0 ? r.slice(0, hash) : r
+    }
+
+    // Host-driven route change (URL changed, back/forward, deep link, session restore).
+    function applyRoute(route, direction) {
+        var target = SettingsIndex.normalizeRoute(route)
+        var hash = target.indexOf("#")
+        var nextPath = hash >= 0 ? target.slice(0, hash) : target
+        var nextAnchor = hash >= 0 ? target.slice(hash + 1) : ""
+
+        var dir = direction || ""
+        if (settingsPage.usesTabHistory) {
+            var idx = settingsPage.tabManager.settingsHistoryIndex(settingsPage.tabId)
+            if (dir.length === 0 && settingsPage._lastHistoryIndex >= 0)
+                dir = idx < settingsPage._lastHistoryIndex ? "back" : "forward"
+            settingsPage._lastHistoryIndex = idx
+        }
+
+        var pathChanged = nextPath !== settingsPage.currentPath
+        var wasSub = settingsPage.activeSub.length > 0
+        if (settingsPage._initialized && (pathChanged || nextAnchor.length > 0))
+            settingsPage.narrowListOpen = false
+        settingsPage.currentPath = nextPath
+        settingsPage.currentAnchor = nextAnchor
+        settingsPage.refreshHistoryState()
+
+        if (pathChanged && settingsPage._initialized) {
+            var isSub = SettingsIndex.splitRoute(nextPath).sub.length > 0
+            var shift = (isSub || wasSub) ? Motion.settingsSubpageShift : Motion.settingsHistoryShift
+            if (dir === "back")
+                settingsPage.startPageTransition(-shift, 0, Motion.settingsHistorySlide)
+            else if (dir === "forward" || (dir === "push" && isSub))
+                settingsPage.startPageTransition(shift, 0, Motion.settingsHistorySlide)
+            else
+                settingsPage.startPageTransition(0, 6, Motion.settingsPageIn)
+        }
+
+        var state = settingsPage.currentViewState()
+        var restoreY = (state && state.scrollY !== undefined) ? Number(state.scrollY) : 0
+        var restoreQuery = (state && state.query) ? String(state.query) : ""
+        if (restoreQuery.length > 0) {
+            settingsPage.searchQuery = restoreQuery
+            settingsPage.showingResults = true
+        } else {
+            settingsPage.showingResults = false
+        }
+        contentFlick.contentY = 0
+        settingsPage.scheduleSettle(nextAnchor, restoreY)
+    }
+
+    // Positioners lay the newly shown page out at polish time, so scroll restores and anchor
+    // jumps wait until the content height has stopped changing (a few 16 ms ticks at most).
+    property string _settleAnchor: ""
+    property real _settleRestoreY: -1
+    property var _settleAction: null
+    property int _settleTicks: 0
+    property real _settleLastH: -1
+
+    function scheduleSettle(anchor, restoreY, action) {
+        settingsPage._settleAnchor = anchor || ""
+        settingsPage._settleRestoreY = restoreY > 0 ? restoreY : -1
+        settingsPage._settleAction = action || null
+        settingsPage._settleTicks = 0
+        settingsPage._settleLastH = -1
+        if (settingsPage._settleAnchor.length === 0 && settingsPage._settleRestoreY < 0 && !settingsPage._settleAction
+                && !settingsPage._pendingJump)
+            settleTimer.stop()
+        else
+            settleTimer.restart()
+    }
+
+    function settleTick() {
+        centerColumn.forceLayout()
+        settingsPage._settleTicks += 1
+        var h = contentFlick.contentHeight
+        var stable = Math.abs(h - settingsPage._settleLastH) < 0.5
+        settingsPage._settleLastH = h
+        if (!stable && settingsPage._settleTicks < 12)
+            return
+        settleTimer.stop()
+        var anchor = settingsPage._settleAnchor
+        var restoreY = settingsPage._settleRestoreY
+        var action = settingsPage._settleAction
+        settingsPage._settleAnchor = ""
+        settingsPage._settleRestoreY = -1
+        settingsPage._settleAction = null
+        if (action) {
+            action()
+        } else if (settingsPage._pendingJump && !settingsPage.showingResults) {
+            settingsPage.jumpToEntry(settingsPage._pendingJump)
+        } else if (anchor.length > 0 && settingsPage.currentAnchor === anchor && !settingsPage.showingResults) {
+            settingsPage.jumpToAnchor(anchor)
+        } else if (restoreY > 0) {
+            contentFlick.contentY = Math.max(0, Math.min(restoreY, contentFlick.contentHeight - contentFlick.height))
+        }
+    }
+
+    Timer {
+        id: settleTimer
+        interval: 16
+        repeat: true
+        onTriggered: settingsPage.settleTick()
+    }
+
+    function startPageTransition(fromX, fromY, duration) {
+        if (Motion.scale <= 0 || duration <= 0) {
+            settingsPage.pageTransitionX = 0
+            settingsPage.pageTransitionY = 0
+            settingsPage.pageTransitionOpacity = 1.0
+            return
+        }
+        pageTransitionAnim.stop()
+        transitionX.from = fromX
+        transitionX.duration = duration
+        transitionY.from = fromY
+        transitionY.duration = duration
+        transitionOpacity.duration = duration
+        settingsPage.pageTransitionX = fromX
+        settingsPage.pageTransitionY = fromY
+        settingsPage.pageTransitionOpacity = 0.0
+        pageTransitionAnim.start()
+    }
+
+    // ---- Rows & anchors ----
+
+    function findRows(item, out) {
+        if (!item)
+            return
+        var name = item.objectName ? String(item.objectName) : ""
+        if (name.indexOf("settingsRow_") === 0 || name.indexOf("settingsControl_") === 0 || name.indexOf("settingsCard_") === 0)
+            out.push(item)
+        var kids = item.children
+        for (var i = 0; i < kids.length; ++i)
+            settingsPage.findRows(kids[i], out)
+    }
+
+    function activePageItem() {
+        for (var i = 0; i < pageRepeater.count; ++i) {
+            var loader = pageRepeater.itemAt(i)
+            if (loader && loader.routePath === settingsPage.currentPath)
+                return loader.item
+        }
+        return null
+    }
+
+    // Row for a search-index id ("theme_glass_opacity") on the active page, or null.
+    function rowForId(rowId) {
+        var root = settingsPage.activePageItem()
+        var rows = []
+        settingsPage.findRows(root, rows)
+        var names = ["settingsRow_" + rowId, "settingsControl_" + rowId, "settingsCard_" + rowId]
+        for (var n = 0; n < names.length; ++n) {
+            for (var i = 0; i < rows.length; ++i) {
+                if (rows[i].objectName === names[n] && rows[i].visible)
+                    return rows[i]
+            }
+        }
+        return null
+    }
+
+    function rowForAnchor(anchor) {
+        var root = settingsPage.activePageItem()
+        var rows = []
+        settingsPage.findRows(root, rows)
+        var prefixes = ["settingsRow_", "settingsControl_", "settingsCard_"]
+        for (var p = 0; p < prefixes.length; ++p) {
+            for (var i = 0; i < rows.length; ++i) {
+                var name = String(rows[i].objectName)
+                if (name.indexOf(prefixes[p]) === 0 && rows[i].visible
+                        && SettingsIndex.anchorForId(name.slice(prefixes[p].length)) === anchor)
+                    return rows[i]
+            }
+        }
+        return null
+    }
+
+    // Scroll so `row` sits just under the header; returns the target contentY.
+    function scrollToRow(row, animate) {
+        if (!row)
+            return -1
+        var p = row.mapToItem(centerColumn, 0, 0)
+        var rowTop = centerWrapper.y + p.y
+        var visibleTop = contentFlick.contentY + Theme.settingsHeaderH
+        var visibleBottom = contentFlick.contentY + contentFlick.height
+        if (rowTop >= visibleTop && rowTop + row.height <= visibleBottom)
+            return contentFlick.contentY
+        var paneMid = Theme.settingsHeaderH + (contentFlick.height - Theme.settingsHeaderH) / 2
+        var target = rowTop + row.height / 2 - paneMid
+        target = Math.max(0, Math.min(target, contentFlick.contentHeight - contentFlick.height))
+        jumpAnim.stop()
+        if (animate && Motion.scale > 0 && Math.abs(target - contentFlick.contentY) > 1) {
+            jumpAnim.from = contentFlick.contentY
+            jumpAnim.to = target
+            jumpAnim.start()
+        } else {
+            contentFlick.contentY = target
+        }
+        return target
+    }
+
+    // Deep-link / search jump. Unknown anchors silently leave the page at the top.
+    function jumpToAnchor(anchor) {
+        var row = settingsPage.rowForAnchor(String(anchor || ""))
+        if (!row)
+            return false
+        settingsPage.scrollToRow(row, true)
+        if (row.flashHighlight !== undefined)
+            row.flashHighlight()
+        if (row.focusControl !== undefined)
+            row.focusControl()
+        return true
+    }
+
+    onSectionChanged: {
+        if (!settingsPage._initialized)
+            return
+        var target = SettingsIndex.normalizeRoute(settingsPage.section)
+        var current = settingsPage.currentPath + (settingsPage.currentAnchor.length > 0 ? "#" + settingsPage.currentAnchor : "")
+        // The Mini Ravel host echoes our own navigation back through `section`.
+        if (!settingsPage.usesTabHistory && target === current)
+            return
+        settingsPage.applyRoute(target, "")
+    }
+
+    Component.onCompleted: {
+        var initial = SettingsIndex.normalizeRoute(settingsPage.section)
+        if (!settingsPage.usesTabHistory) {
+            settingsPage._localHistory = [{ route: initial, scrollY: 0, query: "" }]
+            settingsPage._localIndex = 0
+        }
+        settingsPage.applyRoute(initial, "")
+        settingsPage.narrowListOpen = initial === "general" && settingsPage.historyLength() <= 1
+        settingsPage._initialized = true
+        settingsPage.reportLocalBack()
+    }
+
+    onTabIdChanged: settingsPage.reportLocalBack()
+
+    Component.onDestruction: {
+        if (settingsPage.tabManager && settingsPage._reportedLocalBackTabId >= 0)
+            settingsPage.tabManager.setSettingsLocalBack(settingsPage._reportedLocalBackTabId, false)
+    }
+
+    Connections {
+        target: settingsPage.Window.window
+        ignoreUnknownSignals: true
+        function onSettingsSearchFocusRequested(requestedTabId) {
+            if (requestedTabId === settingsPage.tabId && settingsPage.hostMode === "tab")
+                settingsPage.focusSearch()
+        }
+    }
+
+    Instantiator {
+        id: spaceList
+        model: WorkspacesModel { tabManager: settingsPage.tabManager }
+        delegate: QtObject {
+            required property string workspaceId
+            required property string name
+        }
+    }
+
+    Connections {
+        target: settingsPage.tabManager
+        enabled: settingsPage.usesTabHistory
+        ignoreUnknownSignals: true
+        function onSettingsHistoryAboutToMove(movingTabId) {
+            if (movingTabId === settingsPage.tabId)
+                settingsPage.tabManager.settingsSaveViewState(settingsPage.tabId, contentFlick.contentY, settingsPage.currentQuery())
+        }
+        // Sidebar Back and Alt+Left on this tab while Back stays on the page (search, page list).
+        function onSettingsBackRequested(requestedTabId) {
+            if (requestedTabId === settingsPage.tabId)
+                settingsPage.goBack()
+        }
     }
 
     radius: cornerRadius
     color: Theme.settingsPageBg
     clip: true
     focus: true
+
+    // Mouse back/forward buttons (only while the Settings page is under the pointer).
+    TapHandler {
+        acceptedButtons: Qt.BackButton | Qt.ForwardButton
+        onTapped: function(eventPoint, button) {
+            if (button === Qt.BackButton)
+                settingsPage.goBack()
+            else if (button === Qt.ForwardButton)
+                settingsPage.goForward()
+        }
+    }
+
+    // Mini Ravel has no TabManager tab, so Alt+Left/Right is handled here.
+    Keys.onPressed: function(event) {
+        if (((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_F)
+                || (event.key === Qt.Key_Slash && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier)))) {
+            settingsPage.focusSearch()
+            event.accepted = true
+            return
+        }
+        if (event.key === Qt.Key_Escape && settingsPage.searching) {
+            settingsPage.clearSearch()
+            event.accepted = true
+            return
+        }
+        if (settingsPage.usesTabHistory)
+            return
+        if ((event.modifiers & Qt.AltModifier) && event.key === Qt.Key_Left) {
+            settingsPage.goBack()
+            event.accepted = true
+        } else if ((event.modifiers & Qt.AltModifier) && event.key === Qt.Key_Right) {
+            settingsPage.goForward()
+            event.accepted = true
+        }
+    }
 
     Timer {
         id: copiedTomlTimer
@@ -115,24 +755,190 @@ Rectangle {
     }
 
     ParallelAnimation {
-        id: categoryTransitionAnim
+        id: pageTransitionAnim
         NumberAnimation {
+            id: transitionX
             target: settingsPage
-            property: "categoryTransitionY"
-            from: 6
+            property: "pageTransitionX"
             to: 0
-            duration: Motion.ms(120)
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.emilEaseOut
         }
         NumberAnimation {
+            id: transitionY
             target: settingsPage
-            property: "categoryTransitionOpacity"
-            from: 0.0
-            to: 1.0
-            duration: Motion.ms(120)
+            property: "pageTransitionY"
+            to: 0
             easing.type: Easing.BezierSpline
             easing.bezierCurve: Motion.emilEaseOut
+        }
+        NumberAnimation {
+            id: transitionOpacity
+            target: settingsPage
+            property: "pageTransitionOpacity"
+            from: 0.0
+            to: 1.0
+            easing.type: Easing.BezierSpline
+            easing.bezierCurve: Motion.emilEaseOut
+        }
+    }
+
+    NumberAnimation {
+        id: jumpAnim
+        target: contentFlick
+        property: "contentY"
+        duration: Motion.settingsJumpScroll
+        easing.type: Easing.InOutCubic
+    }
+
+    // ---- Page components (route table, §9 step 1) ----
+    // To add a page: one entry in SettingsIndex.js `pages`, one slug in SettingsRoutes.h and one
+    // Component here. Pages load on first visit and stay loaded.
+    readonly property var pageComponents: ({
+        "general": generalPage,
+        "general/import": importPage,
+        "appearance": appearancePage,
+        "tabs": tabsPage,
+        "performance": performancePage,
+        "passwords": passwordsPage,
+        "boosts": boostsPage,
+        "media": mediaPage,
+        "fallback": fallbackPage,
+        "shortcuts": shortcutsPage,
+        "automation": automationPage,
+        "about": aboutPage,
+        "about/licenses": licensesPage
+    })
+    readonly property var routePaths: Object.keys(pageComponents)
+
+    Component {
+        id: generalPage
+        SettingsGeneral {
+            objectName: "settingsCategory_general"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+            tabManager: settingsPage.tabManager
+            pageHost: settingsPage
+        }
+    }
+    Component {
+        id: importPage
+        SettingsImport {
+            objectName: "settingsCategory_import"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: true
+            clampContainer: settingsPage
+            tabManager: settingsPage.tabManager
+        }
+    }
+    Component {
+        id: appearancePage
+        SettingsAppearance {
+            objectName: "settingsCategory_appearance"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+        }
+    }
+    Component {
+        id: tabsPage
+        SettingsTabs {
+            objectName: "settingsCategory_tabs"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+            pageHost: settingsPage
+        }
+    }
+    Component {
+        id: performancePage
+        SettingsPerformance {
+            objectName: "settingsCategory_performance"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+            pageHost: settingsPage
+        }
+    }
+    Component {
+        id: passwordsPage
+        SettingsPasswords {
+            objectName: "settingsCategory_passwords"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+        }
+    }
+    Component {
+        id: boostsPage
+        SettingsBoosts {
+            objectName: "settingsCategory_boosts"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+            pageHost: settingsPage
+        }
+    }
+    Component {
+        id: mediaPage
+        SettingsMedia {
+            objectName: "settingsCategory_media"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+        }
+    }
+    Component {
+        id: fallbackPage
+        SettingsFallback {
+            objectName: "settingsCategory_fallback"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+        }
+    }
+    Component {
+        id: shortcutsPage
+        SettingsShortcuts {
+            objectName: "settingsCategory_shortcuts"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+            tabManager: settingsPage.tabManager
+        }
+    }
+    Component {
+        id: automationPage
+        SettingsAutomation {
+            objectName: "settingsCategory_automation"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+            tabManager: settingsPage.tabManager
+        }
+    }
+    Component {
+        id: aboutPage
+        SettingsAbout {
+            objectName: "settingsCategory_about"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: true
+            clampContainer: settingsPage
+            tabManager: settingsPage.tabManager
+            pageHost: settingsPage
+            sourceTabId: settingsPage.tabId
+        }
+    }
+    Component {
+        id: licensesPage
+        SettingsLicenses {
+            objectName: "settingsCategory_licenses"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: true
+            clampContainer: settingsPage
+            tabManager: settingsPage.tabManager
+            pageHost: settingsPage
         }
     }
 
@@ -140,30 +946,47 @@ Rectangle {
         anchors.fill: parent
         spacing: 0
 
-        // Wide (208 px) or Medium (56 px) left navigation rail
         SettingsRail {
             id: sideRail
+            objectName: "settingsRail"
             visible: !settingsPage.isNarrow
-            Layout.preferredWidth: implicitWidth
+            Layout.preferredWidth: visible ? implicitWidth : 0
             Layout.fillHeight: true
-            layoutMode: settingsPage.layoutMode
-            currentSection: settingsPage.activeCategory
-            onSectionSelected: function(secId) { settingsPage.selectCategory(secId) }
+            layoutMode: settingsPage.layoutMode === "medium" ? "medium" : "wide"
+            currentPage: settingsPage.activePage
+            searchEnabled: true
+            searchText: settingsPage.searchQuery
+            searching: settingsPage.searching
+            searchCounts: settingsPage.searchResult.counts
+            searchHasNoResults: settingsPage.searching && settingsPage.searchResult.total === 0
+            onPageSelected: function(slug) {
+                // Clicking a page while searching clears the search and opens it (§5.3).
+                var wasSearching = settingsPage.searching
+                settingsPage.clearSearch()
+                if (!settingsPage.navigateTo(slug) && wasSearching)
+                    contentFlick.contentY = 0
+            }
+            onSearchTextEdited: function(text) { settingsPage.setSearchText(text) }
+            onSearchKeyPressed: function(event) { settingsPage.handleSearchKey(event) }
+            onSearchButtonClicked: settingsPage.focusSearch()
         }
 
-        // Main content column (header + sticky narrow pill bar + scrollable category view)
         Item {
             id: contentPane
+            objectName: "settingsContentPane"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+
+            readonly property real columnWidth: Math.min(Theme.settingsContentMaxW, Math.max(0, width - 2 * settingsPage.pagePadX))
+            readonly property real columnX: Math.round((width - columnWidth) * 0.5)
 
             Flickable {
                 id: contentFlick
                 objectName: "settingsContentFlickable"
                 anchors.fill: parent
                 contentWidth: width
-                contentHeight: centerColumn.implicitHeight + Theme.settingsPagePadTop + 40
+                contentHeight: centerWrapper.y + centerColumn.implicitHeight + 40
                 boundsBehavior: Flickable.StopAtBounds
                 clip: true
 
@@ -179,7 +1002,7 @@ Rectangle {
                     anchors.rightMargin: 3
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
-                    topPadding: Math.max(6, settingsPage.cornerRadius)
+                    topPadding: Theme.settingsHeaderH + 4
                     bottomPadding: Math.max(6, settingsPage.cornerRadius)
                     width: 6
                     policy: ScrollBar.AsNeeded
@@ -198,9 +1021,9 @@ Rectangle {
 
                 Item {
                     id: centerWrapper
-                    width: Math.min(680, Math.max(0, contentFlick.width - 2 * settingsPage.pagePadX))
-                    x: Math.round((contentFlick.width - width) * 0.5)
-                    y: Theme.settingsPagePadTop
+                    width: contentPane.columnWidth
+                    x: contentPane.columnX
+                    y: Theme.settingsHeaderH + 8
                     height: centerColumn.implicitHeight
 
                     Column {
@@ -208,99 +1031,7 @@ Rectangle {
                         width: parent.width
                         spacing: 16
 
-                        // ---- Header row: Title + Save-status pill + Open in Mini Ravel button ----
-                        Column {
-                            width: parent.width
-                            spacing: 6
-
-                            RowLayout {
-                                width: parent.width
-                                spacing: 8
-
-                                Text {
-                                    id: categoryTitleText
-                                    objectName: "settingsCategoryTitle"
-                                    Layout.fillWidth: true
-                                    Layout.alignment: Qt.AlignVCenter
-                                    text: settingsPage.currentMeta.title
-                                    color: Theme.textPrimary
-                                    font.family: Theme.fontFamily
-                                    font.pixelSize: Theme.settingsPageTitleSize
-                                    font.weight: Theme.fontWeightSemiBold
-                                    font.hintingPreference: Font.PreferNoHinting
-                                    elide: Text.ElideRight
-                                }
-
-                                SettingsSaveStatus {
-                                    id: saveStatusPill
-                                    objectName: "settingsSaveStatus"
-                                    Layout.alignment: Qt.AlignVCenter
-                                    tabManager: settingsPage.tabManager
-                                }
-
-                                // [↗] Open in Mini Ravel (tab mode only, when peekEnabled)
-                                Rectangle {
-                                    id: openInPeekBtn
-                                    objectName: "settingsOpenInPeekButton"
-                                    visible: settingsPage.hostMode === "tab" && RavelConfig.peekEnabled
-                                    Layout.preferredWidth: 26
-                                    Layout.preferredHeight: 24
-                                    Layout.alignment: Qt.AlignVCenter
-                                    radius: 6
-                                    color: peekBtnMouse.containsMouse ? Theme.fillStrong : Theme.fillMuted
-                                    border.width: 1
-                                    border.color: openInPeekBtn.activeFocus ? Theme.focusRing : Theme.stroke
-                                    activeFocusOnTab: visible
-
-                                    Keys.onSpacePressed: settingsPage.moveToPeekRequested(settingsPage.tabId)
-                                    Keys.onReturnPressed: settingsPage.moveToPeekRequested(settingsPage.tabId)
-
-                                    WonderIcon {
-                                        anchors.centerIn: parent
-                                        name: "external-link"
-                                        opticalSize: 16
-                                        color: peekBtnMouse.containsMouse ? Theme.textPrimary : Theme.textSecondary
-                                    }
-
-                                    ToolTip.visible: peekBtnMouse.containsMouse
-                                    ToolTip.delay: 400
-                                    ToolTip.text: qsTr("Open in Mini Ravel")
-
-                                    MouseArea {
-                                        id: peekBtnMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: settingsPage.moveToPeekRequested(settingsPage.tabId)
-                                    }
-                                }
-                            }
-
-                            Text {
-                                width: parent.width
-                                text: settingsPage.currentMeta.subtitle
-                                color: Theme.textSecondary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontBody
-                                font.weight: Theme.fontWeightRegular
-                                font.hintingPreference: Font.PreferNoHinting
-                                wrapMode: Text.WordWrap
-                            }
-                        }
-
-                        // Narrow (< 600 px) wrapping pill bar under title (§2.3)
-                        SettingsRail {
-                            id: narrowRail
-                            visible: settingsPage.isNarrow
-                            width: parent.width
-                            height: implicitHeight
-                            layoutMode: "narrow"
-                            currentSection: settingsPage.activeCategory
-                            onSectionSelected: function(secId) { settingsPage.selectCategory(secId) }
-                        }
-
-                        // ---- Global state banners (§2.7) ----
-                        // 1. Invalid config.toml (read-only page until fixed)
+                        // ---- Global state banners (§1.3: on every page) ----
                         SettingsBanner {
                             id: invalidConfigBanner
                             objectName: "settingsInvalidConfigBanner"
@@ -313,7 +1044,6 @@ Rectangle {
                             onActionClicked: RavelConfig.openConfigFile()
                         }
 
-                        // 1b. Newer-version settings this build does not know (ignored, never fatal)
                         SettingsBanner {
                             id: unknownConfigBanner
                             objectName: "settingsUnknownConfigBanner"
@@ -324,7 +1054,6 @@ Rectangle {
                                 .arg(RavelConfig.configWarnings.join(", "))
                         }
 
-                        // 2. Read-only symlink / managed file (session-only + Copy as TOML)
                         SettingsBanner {
                             id: readOnlyBanner
                             objectName: "settingsReadOnlyBanner"
@@ -334,7 +1063,7 @@ Rectangle {
                             width: parent.width
                             variant: "warning"
                             text: qsTr("Your config.toml is read-only (managed by another tool). Changes last until you quit.")
-                            actionLabel: settingsPage.copiedTomlFeedback ? qsTr("Copied \u2713") : qsTr("Copy as TOML")
+                            actionLabel: settingsPage.copiedTomlFeedback ? qsTr("Copied ✓") : qsTr("Copy as TOML")
                             onActionClicked: {
                                 var snippet = RavelConfig.pendingTomlSnippet()
                                 if (settingsPage.tabManager && settingsPage.tabManager.copyTextToClipboard(snippet)) {
@@ -344,7 +1073,6 @@ Rectangle {
                             }
                         }
 
-                        // 3. Persistence off (tests / RAVEL_NO_SESSION)
                         SettingsBanner {
                             id: persistenceOffBanner
                             objectName: "settingsPersistenceOffBanner"
@@ -356,7 +1084,6 @@ Rectangle {
                             text: qsTr("Saving is off for this session.")
                         }
 
-                        // 4. Invalid theme.toml warning (controls stay enabled)
                         SettingsBanner {
                             id: invalidThemeBanner
                             objectName: "settingsInvalidThemeBanner"
@@ -369,186 +1096,328 @@ Rectangle {
                             onActionClicked: RavelConfig.openThemeFile()
                         }
 
-                        // ---- Per-category lazy-kept Loaders (§2.2) ----
-                        Item {
-                            id: categoryHost
+                        // Narrow / medium: search field above the content (the wide rail has its own).
+                        Rectangle {
+                            id: narrowSearchBox
+                            objectName: "settingsNarrowSearch"
+                            visible: settingsPage.layoutMode !== "wide"
+                                && (settingsPage.showingNarrowList || settingsPage.narrowSearchOpen || settingsPage.searchQuery.length > 0)
                             width: parent.width
-                            implicitHeight: {
-                                if (settingsPage.activeCategory === "appearance" && appearanceLoader.item)
-                                    return appearanceLoader.item.implicitHeight
-                                if (settingsPage.activeCategory === "tabs" && tabsLoader.item)
-                                    return tabsLoader.item.implicitHeight
-                                if (settingsPage.activeCategory === "import" && importLoader.item)
-                                    return importLoader.item.implicitHeight
-                                if (settingsPage.activeCategory === "media" && mediaLoader.item)
-                                    return mediaLoader.item.implicitHeight
-                                if (settingsPage.activeCategory === "passwords" && passwordsLoader.item)
-                                    return passwordsLoader.item.implicitHeight
-                                if (settingsPage.activeCategory === "fallback" && fallbackLoader.item)
-                                    return fallbackLoader.item.implicitHeight
-                                if (settingsPage.activeCategory === "automation" && automationLoader.item)
-                                    return automationLoader.item.implicitHeight
-                                if (settingsPage.activeCategory === "shortcuts" && shortcutsLoader.item)
-                                    return shortcutsLoader.item.implicitHeight
-                                return 0
-                            }
-                            height: implicitHeight
-                            opacity: settingsPage.categoryTransitionOpacity
-                            transform: Translate { y: settingsPage.categoryTransitionY }
+                            height: Theme.settingsSearchH
+                            radius: height / 2
+                            color: narrowSearchField.activeFocus ? Theme.inkA(0.09) : Theme.settingsSearchFill
+                            border.width: 1
+                            border.color: narrowSearchField.activeFocus ? Theme.withA(Theme.workspaceAccent, 0.55) : Theme.settingsEdge
 
-                            property bool appearanceVisited: false
-                            property bool tabsVisited: false
-                            property bool importVisited: false
-                            property bool mediaVisited: false
-                            property bool passwordsVisited: false
-                            property bool fallbackVisited: false
-                            property bool automationVisited: false
-                            property bool shortcutsVisited: false
-
-                            function markVisited(cat) {
-                                if (cat === "appearance") appearanceVisited = true
-                                else if (cat === "tabs") tabsVisited = true
-                                else if (cat === "import") importVisited = true
-                                else if (cat === "media") mediaVisited = true
-                                else if (cat === "passwords") passwordsVisited = true
-                                else if (cat === "fallback") fallbackVisited = true
-                                else if (cat === "automation") automationVisited = true
-                                else if (cat === "shortcuts") shortcutsVisited = true
+                            WonderIcon {
+                                id: narrowSearchGlyph
+                                x: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "search"
+                                opticalSize: 14
+                                color: Theme.textTertiary
                             }
 
-                            Component.onCompleted: markVisited(settingsPage.activeCategory)
-                            Connections {
-                                target: settingsPage
-                                function onActiveCategoryChanged() {
-                                    categoryHost.markVisited(settingsPage.activeCategory)
+                            TextInput {
+                                id: narrowSearchField
+                                objectName: "settingsNarrowSearchField"
+                                anchors.left: narrowSearchGlyph.right
+                                anchors.leftMargin: 6
+                                anchors.right: parent.right
+                                anchors.rightMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: settingsPage.searchQuery
+                                clip: true
+                                color: Theme.textPrimary
+                                selectionColor: Theme.withA(Theme.workspaceAccent, 0.35)
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 13
+                                selectByMouse: true
+                                onTextEdited: settingsPage.setSearchText(text)
+                                Keys.onPressed: function(event) { settingsPage.handleSearchKey(event) }
+                                onActiveFocusChanged: if (!activeFocus && text.length === 0) settingsPage.narrowSearchOpen = false
+
+                                Text {
+                                    anchors.fill: parent
+                                    verticalAlignment: Text.AlignVCenter
+                                    visible: narrowSearchField.text.length === 0
+                                    text: qsTr("Search Settings\u2026")
+                                    color: Theme.textTertiary
+                                    font: narrowSearchField.font
+                                    elide: Text.ElideRight
                                 }
                             }
+                        }
 
-                            Loader {
-                                id: appearanceLoader
-                                width: parent.width
-                                active: categoryHost.appearanceVisited || settingsPage.activeCategory === "appearance"
-                                visible: settingsPage.activeCategory === "appearance"
-                                sourceComponent: Component {
-                                    SettingsAppearance {
-                                        objectName: "settingsCategory_appearance"
-                                        stacked: settingsPage.isNarrow
-                                        controlsEnabled: settingsPage.controlsEditable
-                                        clampContainer: settingsPage
+                        // ---- Narrow (< 600 px): the page list, phone-settings style (§8) ----
+                        Column {
+                            id: narrowList
+                            objectName: "settingsNarrowList"
+                            visible: settingsPage.showingNarrowList
+                            width: parent.width
+                            spacing: Theme.settingsGroupGap
+                            opacity: settingsPage.pageTransitionOpacity
+                            transform: Translate { x: settingsPage.pageTransitionX }
+
+                            Repeater {
+                                model: settingsPage.isNarrow ? SettingsIndex.groups : []
+
+                                delegate: SettingsCard {
+                                    id: listGroup
+                                    required property var modelData
+                                    readonly property var groupPages: SettingsIndex.pages.filter(function(pg) { return pg.group === listGroup.modelData.id })
+                                    objectName: "settingsListGroup_" + modelData.id
+                                    visible: groupPages.length > 0
+                                    groupTitle: modelData.title
+
+                                    Repeater {
+                                        model: listGroup.groupPages
+
+                                        delegate: Item {
+                                            id: listItem
+                                            required property var modelData
+                                            required property int index
+                                            objectName: "settingsListItem_" + modelData.slug
+                                            width: parent ? parent.width : 0
+                                            height: Theme.settingsRowMinH
+                                            activeFocusOnTab: true
+
+                                            Keys.onSpacePressed: settingsPage.pickFromList(listItem.modelData.slug)
+                                            Keys.onReturnPressed: settingsPage.pickFromList(listItem.modelData.slug)
+
+                                            Rectangle {
+                                                visible: listItem.index > 0
+                                                anchors.top: parent.top
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.leftMargin: 1
+                                                anchors.rightMargin: 1
+                                                height: 1
+                                                color: Theme.settingsRowDivider
+                                            }
+
+                                            Rectangle {
+                                                readonly property real r: Math.max(0, Theme.settingsCardRadius - 1)
+                                                anchors.fill: parent
+                                                anchors.margins: 1
+                                                anchors.topMargin: listItem.index > 0 ? 1 : 1
+                                                topLeftRadius: listItem.index === 0 ? r : 0
+                                                topRightRadius: listItem.index === 0 ? r : 0
+                                                bottomLeftRadius: listItem.index === listGroup.groupPages.length - 1 ? r : 0
+                                                bottomRightRadius: listItem.index === listGroup.groupPages.length - 1 ? r : 0
+                                                color: listMouse.pressed ? Theme.settingsRowPress
+                                                    : (listMouse.containsMouse ? Theme.settingsRowHover : "transparent")
+                                                border.width: listItem.activeFocus ? 2 : 0
+                                                border.color: Theme.focusRing
+                                            }
+
+                                            Rectangle {
+                                                id: listTile
+                                                x: Theme.settingsRowPadX
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: Theme.settingsTile
+                                                height: Theme.settingsTile
+                                                radius: Theme.settingsTileRadius
+                                                color: Theme.settingsTileFill
+                                                border.width: 1
+                                                border.color: Theme.settingsTileRim
+
+                                                WonderIcon {
+                                                    anchors.centerIn: parent
+                                                    name: listItem.modelData.glyph
+                                                    opticalSize: Theme.settingsTileGlyphSize
+                                                    color: Theme.settingsTileGlyph
+                                                }
+                                            }
+
+                                            Text {
+                                                anchors.left: listTile.right
+                                                anchors.leftMargin: 10
+                                                anchors.right: listChevron.left
+                                                anchors.rightMargin: 8
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: listItem.modelData.title
+                                                textFormat: Text.PlainText
+                                                color: Theme.textPrimary
+                                                font.family: Theme.fontFamily
+                                                font.pixelSize: Theme.fontBody
+                                                font.weight: Theme.fontWeightRegular
+                                                font.hintingPreference: Font.PreferNoHinting
+                                                elide: Text.ElideRight
+                                            }
+
+                                            WonderIcon {
+                                                id: listChevron
+                                                anchors.right: parent.right
+                                                anchors.rightMargin: Theme.settingsRowPadX
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                name: "chevron-right"
+                                                opticalSize: 14
+                                                color: Theme.textTertiary
+                                            }
+
+                                            MouseArea {
+                                                id: listMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: settingsPage.pickFromList(listItem.modelData.slug)
+                                            }
+                                        }
                                     }
                                 }
                             }
 
-                            Loader {
-                                id: tabsLoader
+                            // config.toml button under the list (the rail footer in wide/medium).
+                            Rectangle {
+                                id: listFooter
+                                objectName: "settingsNarrowListFooter"
                                 width: parent.width
-                                active: categoryHost.tabsVisited || settingsPage.activeCategory === "tabs"
-                                visible: settingsPage.activeCategory === "tabs"
-                                sourceComponent: Component {
-                                    SettingsTabs {
-                                        objectName: "settingsCategory_tabs"
-                                        stacked: settingsPage.isNarrow
-                                        controlsEnabled: settingsPage.controlsEditable
-                                        clampContainer: settingsPage
+                                height: Theme.settingsControlH + 6
+                                radius: Theme.settingsControlRadius
+                                color: listFooterMouse.containsMouse ? Theme.settingsControlFillHover : Theme.settingsControlFill
+                                border.width: 1
+                                border.color: Theme.settingsControlRim
+
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 6
+
+                                    WonderIcon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "file-code"
+                                        opticalSize: 14
+                                        color: Theme.textSecondary
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: qsTr("Open config.toml")
+                                        color: Theme.textSecondary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSmall + 1
+                                        font.weight: Theme.fontWeightMedium
+                                        font.hintingPreference: Font.PreferNoHinting
                                     }
                                 }
-                            }
 
-                            Loader {
-                                id: importLoader
-                                width: parent.width
-                                active: categoryHost.importVisited || settingsPage.activeCategory === "import"
-                                visible: settingsPage.activeCategory === "import"
-                                sourceComponent: Component {
-                                    SettingsImport {
-                                        objectName: "settingsCategory_import"
-                                        stacked: settingsPage.isNarrow
-                                        controlsEnabled: true
-                                        clampContainer: settingsPage
-                                        tabManager: settingsPage.tabManager
-                                    }
+                                MouseArea {
+                                    id: listFooterMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: RavelConfig.openConfigFile()
                                 }
                             }
+                        }
 
-                            Loader {
-                                id: mediaLoader
-                                width: parent.width
-                                active: categoryHost.mediaVisited || settingsPage.activeCategory === "media"
-                                visible: settingsPage.activeCategory === "media"
-                                sourceComponent: Component {
-                                    SettingsMedia {
-                                        objectName: "settingsCategory_media"
-                                        stacked: settingsPage.isNarrow
-                                        controlsEnabled: settingsPage.controlsEditable
-                                        clampContainer: settingsPage
-                                    }
-                                }
+                        SettingsSearchResults {
+                            id: resultsView
+                            objectName: "settingsSearchResults"
+                            visible: settingsPage.searching
+                            width: parent.width
+                            result: settingsPage.searchResult
+                            query: settingsPage.searchQuery
+                            highlightIndex: settingsPage.searchHighlight
+                            tabManager: settingsPage.tabManager
+                            sourceTabId: settingsPage.tabId
+                            onActivated: function(index) { settingsPage.activateResult(index) }
+                            onHovered: function(index) { settingsPage.searchHighlight = index }
+                        }
+
+                        // ---- Page content (with its intro line, Q3) ----
+                        Column {
+                            id: pageColumn
+                            visible: !settingsPage.searching && !settingsPage.showingNarrowList
+                            width: parent.width
+                            spacing: 14
+                            opacity: settingsPage.pageTransitionOpacity
+                            transform: Translate {
+                                x: settingsPage.pageTransitionX
+                                y: settingsPage.pageTransitionY
                             }
 
-                            Loader {
-                                id: passwordsLoader
-                                width: parent.width
-                                active: categoryHost.passwordsVisited || settingsPage.activeCategory === "passwords"
-                                visible: settingsPage.activeCategory === "passwords"
-                                sourceComponent: Component {
-                                    SettingsPasswords {
-                                        objectName: "settingsCategory_passwords"
-                                        stacked: settingsPage.isNarrow
-                                        controlsEnabled: settingsPage.controlsEditable
-                                        clampContainer: settingsPage
-                                    }
-                                }
+                            Text {
+                                objectName: "settingsPageIntro"
+                                visible: settingsPage.pageIntro.length > 0
+                                x: 14
+                                width: parent.width - 28
+                                text: settingsPage.pageIntro
+                                color: Theme.textSecondary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 12
+                                font.hintingPreference: Font.PreferNoHinting
+                                wrapMode: Text.WordWrap
+                                maximumLineCount: 2
+                                elide: Text.ElideRight
                             }
 
-                            Loader {
-                                id: fallbackLoader
+                            Item {
+                                id: pageHostItem
+                                objectName: "settingsPageHost"
                                 width: parent.width
-                                active: categoryHost.fallbackVisited || settingsPage.activeCategory === "fallback"
-                                visible: settingsPage.activeCategory === "fallback"
-                                sourceComponent: Component {
-                                    SettingsFallback {
-                                        objectName: "settingsCategory_fallback"
-                                        stacked: settingsPage.isNarrow
-                                        controlsEnabled: settingsPage.controlsEditable
-                                        clampContainer: settingsPage
+                                implicitHeight: {
+                                    for (var i = 0; i < pageRepeater.count; ++i) {
+                                        var loader = pageRepeater.itemAt(i)
+                                        if (loader && loader.routePath === settingsPage.currentPath && loader.item)
+                                            return loader.item.implicitHeight
                                     }
+                                    return 0
                                 }
-                            }
+                                height: implicitHeight
 
-                            Loader {
-                                id: automationLoader
-                                width: parent.width
-                                active: categoryHost.automationVisited || settingsPage.activeCategory === "automation"
-                                visible: settingsPage.activeCategory === "automation"
-                                sourceComponent: Component {
-                                    SettingsAutomation {
-                                        objectName: "settingsCategory_automation"
-                                        stacked: settingsPage.isNarrow
-                                        controlsEnabled: settingsPage.controlsEditable
-                                        clampContainer: settingsPage
-                                        tabManager: settingsPage.tabManager
-                                    }
-                                }
-                            }
+                                Repeater {
+                                    id: pageRepeater
+                                    model: settingsPage.routePaths
 
-                            Loader {
-                                id: shortcutsLoader
-                                width: parent.width
-                                active: categoryHost.shortcutsVisited || settingsPage.activeCategory === "shortcuts"
-                                visible: settingsPage.activeCategory === "shortcuts"
-                                sourceComponent: Component {
-                                    SettingsShortcuts {
-                                        objectName: "settingsCategory_shortcuts"
-                                        stacked: settingsPage.isNarrow
-                                        controlsEnabled: settingsPage.controlsEditable
-                                        clampContainer: settingsPage
-                                        tabManager: settingsPage.tabManager
+                                    delegate: Loader {
+                                        id: pageLoader
+                                        required property string modelData
+                                        readonly property string routePath: modelData
+                                        readonly property bool current: settingsPage.currentPath === routePath
+                                        property bool visited: false
+                                        objectName: "settingsPageLoader_" + routePath.replace("/", "_")
+                                        width: pageHostItem.width
+                                        active: visited || current
+                                        visible: current
+                                        sourceComponent: settingsPage.pageComponents[routePath]
+                                        onCurrentChanged: if (current) visited = true
+                                        Component.onCompleted: if (current) visited = true
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
+
+            SettingsHeader {
+                id: header
+                objectName: "settingsHeader"
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                z: 2
+                tabManager: settingsPage.tabManager
+                hostMode: settingsPage.hostMode
+                contentX: contentPane.columnX
+                contentWidth: contentPane.columnWidth
+                title: settingsPage.showingNarrowList ? qsTr("Settings") : settingsPage.pageTitle
+                parentTitle: settingsPage.showingNarrowList ? "" : settingsPage.parentTitle
+                resultsTitle: settingsPage.resultsTitle
+                canGoBack: settingsPage.historyCanGoBack || settingsPage.searching
+                    || (settingsPage.isNarrow && !settingsPage.narrowListOpen)
+                canGoForward: settingsPage.historyCanGoForward
+                backTitle: settingsPage.searching ? settingsPage.pageTitle
+                    : ((settingsPage.isNarrow && !settingsPage.narrowListOpen
+                        && (settingsPage._listReturnIndex === settingsPage.historyIndex || !settingsPage.historyCanGoBack))
+                        ? qsTr("Settings") : settingsPage.historyBackTitle)
+                forwardTitle: settingsPage.historyForwardTitle
+                scrolled: contentFlick.contentY > 0.5
+                onBackClicked: settingsPage.goBack()
+                onForwardClicked: settingsPage.goForward()
+                onParentClicked: settingsPage.navigateTo(settingsPage.activePage)
+                onMoveToPeekRequested: settingsPage.moveToPeekRequested(settingsPage.tabId)
             }
         }
     }

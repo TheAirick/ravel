@@ -56,13 +56,26 @@ Row {
             id: capBadge
             objectName: "settingsKeyCapBadge"
             required property string modelData
-            implicitWidth: Math.max(22, capLabel.implicitWidth + 10)
+            implicitWidth: Math.max(20, capLabel.implicitWidth + 12)
             width: implicitWidth
             height: 20
             radius: 5
-            color: Theme.fillMuted
+            color: Theme.inkA(0.09)
             border.width: 1
             border.color: Theme.inkA(0.10)
+
+            // 1 px bottom inner edge so caps read as keys (RAV-51 §4.3).
+            Rectangle {
+                objectName: "settingsKeyCapEdge"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.leftMargin: 2
+                anchors.rightMargin: 2
+                anchors.bottomMargin: 1
+                height: 1
+                color: Theme.inkA(0.06)
+            }
 
             Text {
                 id: capLabel

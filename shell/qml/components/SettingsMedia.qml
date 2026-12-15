@@ -74,44 +74,6 @@ Column {
         }
     }
 
-    // ---- Mini Ravel ----
-    SettingsCard {
-        groupTitle: qsTr("Mini Ravel")
-
-        SettingsRow {
-            objectName: "settingsRow_peek_enabled"
-            title: qsTr("Mini Ravel")
-            subtitle: qsTr("A small floating window for quick looks (Ctrl+Shift+L).")
-            stacked: mediaRoot.stacked
-            showDivider: false
-            clickableRow: true
-            rowEnabled: mediaRoot.controlsEnabled
-            onRowClicked: RavelConfig.setPeekEnabled(!RavelConfig.peekEnabled)
-
-            SettingsToggle {
-                objectName: "settingsControl_peek_enabled"
-                currentValue: RavelConfig.peekEnabled
-                onActivated: function(v) { RavelConfig.setPeekEnabled(Boolean(v)) }
-            }
-        }
-
-        SettingsRow {
-            objectName: "settingsRow_peek_open_external_links_in_peek"
-            title: qsTr("Open Links from Other Apps in Mini Ravel")
-            subtitle: qsTr("Links from chat or mail open small, not as tabs.")
-            stacked: mediaRoot.stacked
-            clickableRow: true
-            rowEnabled: mediaRoot.controlsEnabled && RavelConfig.peekEnabled
-            onRowClicked: RavelConfig.setPeekOpenExternalLinks(!RavelConfig.peekOpenExternalLinks)
-
-            SettingsToggle {
-                objectName: "settingsControl_peek_open_external_links_in_peek"
-                currentValue: RavelConfig.peekOpenExternalLinks
-                onActivated: function(v) { RavelConfig.setPeekOpenExternalLinks(Boolean(v)) }
-            }
-        }
-    }
-
     // Two-click footer reset button
     Item {
         width: parent.width
@@ -120,7 +82,7 @@ Column {
         Text {
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
-            text: mediaRoot.confirmReset ? qsTr("Click again to reset") : qsTr("Reset Media & Mini Ravel")
+            text: mediaRoot.confirmReset ? qsTr("Click again to reset") : qsTr("Reset Media")
             color: mediaRoot.confirmReset
                 ? Theme.danger
                 : (resetMediaMouse.containsMouse ? Theme.textPrimary : Theme.textTertiary)
@@ -140,7 +102,7 @@ Column {
                     if (mediaRoot.confirmReset) {
                         resetConfirmTimer.stop()
                         mediaRoot.confirmReset = false
-                        RavelConfig.resetCategory("media")
+                        RavelConfig.resetCategory("page:media")
                     } else {
                         mediaRoot.confirmReset = true
                         resetConfirmTimer.restart()

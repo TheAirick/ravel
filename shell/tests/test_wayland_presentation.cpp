@@ -7,6 +7,7 @@
 #include "config/OnboardingManager.h"
 #include "importer/BrowserImportService.h"
 #include "config/RavelConfig.h"
+#include "config/BuildInfo.h"
 #include "config/UpdateWatcher.h"
 #include "vim/VimHintController.h"
 #include "engine/BackingStoreRelease.h"
@@ -831,6 +832,7 @@ void test_hover_overlay_and_qml_policy()
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "HistoryStore", Ravel::HistoryStore::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "ContextActionsManager", Ravel::ContextActionsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "UpdateWatcher", Ravel::UpdateWatcher::instance());
+        qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BuildInfo", Ravel::BuildInfo::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "CredentialManager", Ravel::CredentialManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "BoostsManager", Ravel::BoostsManager::instance());
         qmlRegisterSingletonInstance("Ravel.Shell", 1, 0, "OnboardingManager", Ravel::OnboardingManager::instance());
@@ -927,19 +929,27 @@ void test_hover_overlay_and_qml_policy()
                  "ReaderOverlay",
                  "ReaderToolbar",
                  "SectionDivider",
+                 "SettingsAbout",
                  "SettingsAppearance",
                  "SettingsAutomation",
                  "SettingsBanner",
+                 "SettingsBoosts",
                  "SettingsCard",
                  "SettingsDomainChips",
                  "SettingsDropdown",
                  "SettingsFallback",
+                 "SettingsGeneral",
+                 "SettingsHeader",
                  "SettingsImport",
                  "SettingsKeyCaps",
+                 "SettingsLicenses",
                  "SettingsMedia",
                  "SettingsPage",
                  "SettingsPasswords",
+                 "SettingsPerformance",
                  "SettingsRail",
+                 "SettingsResetFooter",
+                 "SettingsSearchResults",
                  "SettingsRow",
                  "SettingsSaveStatus",
                  "SettingsSegmented",
@@ -6616,7 +6626,7 @@ void test_hover_overlay_and_qml_policy()
                         "RAV-45: SiteControlPopover reader presentation check emits 0 QML warnings");
                 }
 
-                // Narrow 460px (720px window with sidebar) & 280px floor: all 7 pills visible, unclipped, and clickable!
+                // Narrow 460px (720px window with sidebar) & 280px floor: the RAV-51 page list shows every page, unclipped and clickable.
                 QStringList const sections {
                     QStringLiteral("appearance"),
                     QStringLiteral("tabs"),
@@ -6631,13 +6641,15 @@ void test_hover_overlay_and_qml_policy()
                         return false;
                     qaWin->resize(winW, 760);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-                    auto* bar = findQuickExact(qaPage, QStringLiteral("settingsNarrowPillBar"));
+                    QMetaObject::invokeMethod(qaPage, "openNarrowList");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    auto* bar = findQuickExact(qaPage, QStringLiteral("settingsNarrowList"));
                     if (!bar || !bar->isVisible() || bar->width() <= 0.0 || bar->height() <= 0.0)
                         return false;
                     QPointF const bTL = bar->mapToScene(QPointF(0.0, 0.0));
                     QRectF const bRect(bTL.x(), bTL.y(), bar->width(), bar->height());
                     for (QString const& sec : sections) {
-                        auto* pill = findQuickExact(qaPage, QStringLiteral("settingsPillItem_") + sec);
+                        auto* pill = findQuickExact(qaPage, QStringLiteral("settingsListItem_") + sec);
                         if (!pill || !pill->isVisible() || pill->width() <= 0.0 || pill->height() <= 0.0)
                             return false;
                         QPointF const pTL = pill->mapToScene(QPointF(0.0, 0.0));
@@ -6654,7 +6666,9 @@ void test_hover_overlay_and_qml_policy()
                 if (qaWin && qaPage) {
                     qaWin->resize(460, 760);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                    if (auto* fbPill = findQuickExact(qaPage, QStringLiteral("settingsPillItem_fallback"))) {
+                    QMetaObject::invokeMethod(qaPage, "openNarrowList");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    if (auto* fbPill = findQuickExact(qaPage, QStringLiteral("settingsListItem_fallback"))) {
                         QPointF const c = fbPill->mapToScene(QPointF(fbPill->width() * 0.5, fbPill->height() * 0.5));
                         QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                         QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
@@ -6664,7 +6678,7 @@ void test_hover_overlay_and_qml_policy()
                     }
                 }
                 check(narrow460Ok && narrow280Ok && qaPage && qaPage->property("activeCategory").toString() == QStringLiteral("fallback"),
-                    "RAV-33 (#bug-01a272dc-bab9): narrow Settings (460px & 280px) wraps all 7 pills visibly with zero clipping and clickable Fallback section");
+                    "RAV-33 (#bug-01a272dc-bab9) / RAV-51: narrow Settings (460px & 280px) lists every page with zero clipping and a clickable Fallback row");
                 if (qaWin) {
                     qaWin->close();
                     QCoreApplication::processEvents();
@@ -6690,7 +6704,7 @@ void test_hover_overlay_and_qml_policy()
                     "    SettingsPage {\n"
                     "        objectName: 'rav39SearchSettingsPage'\n"
                     "        anchors.fill: parent\n"
-                    "        section: 'tabs'\n"
+                    "        section: 'general'\n"
                     "        hostMode: 'tab'\n"
                     "    }\n"
                     "}\n",
@@ -6701,14 +6715,28 @@ void test_hover_overlay_and_qml_policy()
                 QQuickItem* searchDropdown = nullptr;
                 QQuickItem* customUrlRow = nullptr;
                 QQuickItem* customUrlInput = nullptr;
+                // RAV-51: pages live in Repeater-made Loaders, which QObject::findChild can't see; walk the item tree.
+                auto findVisualItem = [&](QString const& name) -> QQuickItem* {
+                    if (!searchSettingsWin)
+                        return nullptr;
+                    QVector<QQuickItem*> stack { searchSettingsWin->contentItem() };
+                    while (!stack.isEmpty()) {
+                        QQuickItem* cur = stack.takeLast();
+                        if (cur->objectName() == name)
+                            return cur;
+                        for (QQuickItem* ch : cur->childItems())
+                            stack.append(ch);
+                    }
+                    return nullptr;
+                };
                 check(searchSettingsWin != nullptr
                         && wait_until([&]() {
-                            searchDropdown = searchSettingsWin->findChild<QQuickItem*>(QStringLiteral("settingsControl_search_engine"));
-                            customUrlRow = searchSettingsWin->findChild<QQuickItem*>(QStringLiteral("settingsRow_search_custom_url"));
-                            customUrlInput = searchSettingsWin->findChild<QQuickItem*>(QStringLiteral("settingsControl_search_custom_url"));
+                            searchDropdown = findVisualItem(QStringLiteral("settingsControl_search_engine"));
+                            customUrlRow = findVisualItem(QStringLiteral("settingsRow_search_custom_url"));
+                            customUrlInput = findVisualItem(QStringLiteral("settingsControl_search_custom_url"));
                             return searchDropdown != nullptr && customUrlRow != nullptr && customUrlInput != nullptr;
                         }),
-                    "RAV-39: Settings Search card controls mount cleanly in SettingsPage #tabs");
+                    "RAV-39: Settings Search card controls mount cleanly in SettingsPage /general (moved from #tabs in RAV-51)");
 
                 if (searchDropdown && customUrlRow && customUrlInput) {
                     QMetaObject::invokeMethod(searchDropdown, "activate", Q_ARG(QVariant, QStringLiteral("kagi")));

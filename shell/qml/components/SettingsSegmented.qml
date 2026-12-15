@@ -31,7 +31,7 @@ Item {
     }
 
     // Measure natural horizontal width needed by all segments
-    readonly property real naturalWidth: Math.max(40, measureRow.implicitWidth + 6)
+    readonly property real naturalWidth: Math.max(40, measureRow.implicitWidth + 4)
     readonly property bool degradedToDropdown: forceDropdown
         || (availableWidth > 0 && naturalWidth > availableWidth)
 
@@ -67,8 +67,10 @@ Item {
         id: track
         visible: !segRoot.degradedToDropdown
         anchors.fill: parent
-        radius: 8
-        color: Theme.fillMuted
+        radius: Theme.settingsControlRadius
+        color: Theme.inkA(0.055)
+        border.width: 1
+        border.color: Theme.settingsControlRim
         activeFocusOnTab: segRoot.enabled && visible
 
         // Focus ring (2 px, offset 2)
@@ -76,7 +78,7 @@ Item {
             visible: track.activeFocus
             anchors.fill: parent
             anchors.margins: -3
-            radius: 10
+            radius: Theme.settingsControlRadius + 3
             color: "transparent"
             border.width: 2
             border.color: Theme.focusRing
@@ -102,14 +104,24 @@ Item {
             readonly property Item targetSeg: (segRoot.selectedIndex >= 0 && segRoot.selectedIndex < segRepeater.count)
                 ? segRepeater.itemAt(segRoot.selectedIndex)
                 : null
-            x: targetSeg ? (segRow.x + targetSeg.x) : 3
-            y: 3
+            x: targetSeg ? (segRow.x + targetSeg.x) : 2
+            y: 2
             width: targetSeg ? targetSeg.width : 0
-            height: Math.max(0, track.height - 6)
-            radius: 6
-            color: Theme.tabActiveFill
-            border.width: 1
-            border.color: Theme.tabActiveBorder
+            height: Math.max(0, track.height - 4)
+            radius: 5
+            color: Theme.inkA(0.14)
+
+            // 0 1 2 black α0.30 drop under the selected segment.
+            Rectangle {
+                z: -1
+                x: 0
+                y: 1
+                width: parent.width
+                height: parent.height
+                radius: parent.radius
+                color: Qt.rgba(0, 0, 0, Theme.dark ? 0.30 : 0.12)
+                opacity: 0.6
+            }
 
             Behavior on x {
                 NumberAnimation {
@@ -129,9 +141,9 @@ Item {
 
         Row {
             id: segRow
-            x: 3
-            y: 3
-            height: track.height - 6
+            x: 2
+            y: 2
+            height: track.height - 4
             spacing: 2
 
             Repeater {
@@ -146,7 +158,7 @@ Item {
 
                     width: segLabel.implicitWidth + 22
                     height: segRow.height
-                    radius: 6
+                    radius: 5
                     color: (!isSelected && segMouse.containsMouse) ? Theme.fillHover : "transparent"
 
                     Text {
@@ -154,7 +166,7 @@ Item {
                         anchors.centerIn: parent
                         text: String(segBtn.modelData.label || "")
                         textFormat: Text.PlainText
-                        color: segBtn.isSelected ? Theme.textActive : Theme.textSecondary
+                        color: segBtn.isSelected ? Theme.textPrimary : Theme.textSecondary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall + 1
                         font.weight: Theme.fontWeightMedium

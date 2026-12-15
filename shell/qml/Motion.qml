@@ -66,6 +66,17 @@ QtObject {
     readonly property int folderTileStaggerMax: ms(84)        // cap (7th tile onward lands together)
     readonly property int tabHoverTileRetargetDelay: 110      // NOT scaled: dwell timer, like tabHoverOpenDelay
 
+    // RAV-51 Settings
+    readonly property int settingsPageIn: quick          // 140
+    readonly property int settingsHistorySlide: base     // 200
+    readonly property real settingsHistoryShift: 16      // px, back/forward
+    readonly property real settingsSubpageShift: 24      // px, sub-page push/pop
+    readonly property int settingsJumpScroll: slow       // 260
+    readonly property int settingsHitIn: quick           // 140
+    readonly property int settingsHitHold: 700           // NOT scaled
+    readonly property int settingsHitOut: ms(800)
+    readonly property int settingsGlyphTint: quick       // selected rail glyph colour cross-fade (Q1)
+
     // Easing curves (§5.1, Ardia EmilEaseOut)
     readonly property var emilEaseOut: [0.22, 1.0, 0.36, 1.0, 1.0, 1.0]
     readonly property var easeOutCurve: emilEaseOut

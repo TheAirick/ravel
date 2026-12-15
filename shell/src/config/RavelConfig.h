@@ -147,6 +147,7 @@ class RavelConfig : public QObject {
     // Persistence & theme-file transparency properties (RAV-33)
     Q_PROPERTY(QString configFilePath READ configFilePath NOTIFY persistenceStateChanged)
     Q_PROPERTY(QString configFileDisplayPath READ configFileDisplayPath NOTIFY persistenceStateChanged)
+    Q_PROPERTY(QString configDirDisplayPath READ configDirDisplayPath NOTIFY persistenceStateChanged)
     Q_PROPERTY(QString saveState READ saveState NOTIFY persistenceStateChanged)
     Q_PROPERTY(QString saveStateMessage READ saveStateMessage NOTIFY persistenceStateChanged)
     Q_PROPERTY(bool readOnlyConfig READ readOnlyConfig NOTIFY persistenceStateChanged)
@@ -462,6 +463,7 @@ public:
 
     QString configFilePath() const { return m_configPath; }
     QString configFileDisplayPath() const;
+    QString configDirDisplayPath() const;
     QString saveState() const { return m_saveState; }
     QString saveStateMessage() const { return m_saveStateMessage; }
     bool readOnlyConfig() const { return m_readOnlyConfig; }
@@ -478,7 +480,12 @@ public:
     Q_INVOKABLE void resetCategory(QString const& category);
     Q_INVOKABLE void flushPendingWrites();
     Q_INVOKABLE bool openConfigFile();
+    Q_INVOKABLE bool openConfigFolder();
     Q_INVOKABLE bool openThemeFile();
+    // Verify modes: record "open this file/folder" requests instead of launching an app.
+    void setDesktopOpenSuppressedForTesting(bool suppressed) { m_desktopOpenSuppressed = suppressed; }
+    Q_INVOKABLE int desktopOpenRequestCountForTesting() const { return m_desktopOpenRequests; }
+    Q_INVOKABLE QString lastDesktopOpenTargetForTesting() const { return m_lastDesktopOpenTarget; }
     Q_INVOKABLE QString pendingTomlSnippet() const;
 
     Q_INVOKABLE void reload();
@@ -679,6 +686,9 @@ private:
     QMap<QString, QByteArray> computeCurrentFileDigests(bool* allReadableOut = nullptr) const;
 
     QString m_configPath;
+    bool m_desktopOpenSuppressed { false };
+    int m_desktopOpenRequests { 0 };
+    QString m_lastDesktopOpenTarget;
     QString m_themePath;
     QString m_resolvedThemeFilePath;
     QStringList m_includedThemePaths;

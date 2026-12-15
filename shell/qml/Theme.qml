@@ -85,12 +85,17 @@ QtObject {
 
     // ---- native Settings page tokens (RAV-33 §2.4) ----
     readonly property color settingsPageBg: canvasBackdrop
-    readonly property color settingsCardFill: dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(0, 0, 0, 0.025)
-    readonly property color settingsCardStroke: canvasRim
-    readonly property color settingsRowDivider: inkA(0.06)
-    readonly property color settingsRowHover: dark ? Qt.rgba(1, 1, 1, 0.025) : Qt.rgba(0, 0, 0, 0.02)
-    readonly property color settingsRailSelFill: dark ? withA(workspaceAccent, 0.16) : withA(workspaceAccent, 0.12)
-    readonly property color settingsRailHover: fillRowHover
+    // RAV-51 §4.1/§4.2 card and row tokens.
+    readonly property color settingsCardFill: dark ? inkA(0.045) : inkA(0.03)
+    readonly property color settingsCardStroke: dark ? inkA(0.07) : inkA(0.08)
+    readonly property color settingsRowDivider: inkA(0.07)
+    readonly property color settingsRowHover: inkA(0.035)
+    readonly property color settingsRowPress: inkA(0.06)
+    readonly property color settingsControlFill: inkA(0.08)
+    readonly property color settingsControlFillHover: inkA(0.11)
+    readonly property color settingsControlRim: inkA(0.09)
+    readonly property color settingsRailSelFill: inkA(0.10)            // RAV-51: neutral pill (was accent α0.16/0.12)
+    readonly property color settingsRailHover: inkA(0.06)
     readonly property color settingsInfoFill: withA(workspaceAccent, 0.08)
     readonly property color settingsInfoStroke: withA(workspaceAccent, 0.25)
     readonly property color settingsWarningTone: "#E0AF68"
@@ -104,17 +109,59 @@ QtObject {
     readonly property int settingsPagePadTop: pick(28, 32, 36)
     readonly property int settingsPagePadX: pick(24, 28, 32)
     readonly property int settingsCardRadius: pick(10, 12, 14)
-    readonly property int settingsRowMinHSub: pick(44, 52, 56)
-    readonly property int settingsRowMinHPlain: pick(40, 44, 48)
-    readonly property int settingsRowPadX: pick(14, 16, 18)
-    readonly property int settingsRowPadY: pick(10, 12, 14)
-    readonly property int settingsGroupGap: pick(20, 24, 28)
-    readonly property int settingsGroupLabelGap: 8
-    readonly property int settingsSegH: pick(26, 28, 30)
+    // RAV-51: one minimum row height; rows with a description grow to fit (about 54 at default).
+    readonly property int settingsRowMinH: pick(40, 44, 48)
+    readonly property int settingsRowMinHSub: settingsRowMinH
+    readonly property int settingsRowMinHPlain: settingsRowMinH
+    readonly property int settingsRowPadX: pick(12, 14, 16)
+    readonly property int settingsRowPadY: pick(8, 10, 12)
+    readonly property int settingsRowGap: 12
+    readonly property int settingsGroupGap: pick(16, 20, 24)
+    readonly property int settingsGroupLabelGap: 6
+    readonly property int settingsGroupLabelSize: 12
+    // Dropdowns, segmented controls and secondary buttons share one height (RAV-51 §4.3).
+    readonly property int settingsControlH: pick(24, 26, 28)
+    readonly property int settingsControlRadius: 7
+    readonly property int settingsSegH: settingsControlH
     readonly property int settingsToggleW: pick(34, 36, 38)
     readonly property int settingsToggleH: pick(20, 20, 22)
     readonly property int settingsSwatchSize: pick(20, 22, 24)
-    readonly property int settingsDropdownH: pick(28, 30, 32)
+    readonly property int settingsDropdownH: settingsControlH
+
+    // ---- RAV-51 Settings rail, header and search ----
+    readonly property int settingsRailW: pick(200, 216, 232)
+    readonly property int settingsRailIconW: 52
+    readonly property int settingsRailPad: 12
+    readonly property int settingsRailItemGap: 2
+    readonly property int settingsRailGroupGap: 14
+    readonly property int settingsRailHeadH: 22
+    readonly property int settingsTile: pick(20, 22, 24)
+    readonly property int settingsTileRadius: 6
+    readonly property int settingsTileGlyphSize: pick(13, 14, 15)
+    readonly property int settingsSearchH: 30
+    readonly property int settingsHeaderH: 52
+    readonly property int settingsTitleSize: pick(14, 15, 16)
+    readonly property int settingsContentMaxW: 680
+    readonly property color settingsTileFill: inkA(0.08)
+    readonly property color settingsTileRim: inkA(0.07)
+    readonly property color settingsTileGlyph: inkA(0.74)
+    readonly property color settingsSearchFill: inkA(0.07)
+    readonly property color settingsEdge: inkA(0.08)
+    readonly property color settingsHitFill: withA(workspaceAccent, 0.16)
+    readonly property color settingsHitRim: withA(workspaceAccent, 0.50)
+    readonly property color settingsMatchFill: withA(workspaceAccent, 0.26)
+    // Erik's Q1 answer: every tile stays the neutral monochrome tile (option A); only the
+    // selected page's glyph takes its category hue from option B. Light mode darkens the
+    // hue so the glyph keeps contrast on the light tile.
+    readonly property var settingsTileHues: ({
+        "general": "#A0A8B8", "appearance": "#BB9AF7", "tabs": "#7AA2F7", "performance": "#9ECE6A",
+        "passwords": "#E0AF68", "boosts": "#F7768E", "media": "#FF9E64", "fallback": "#7DCFFF",
+        "shortcuts": "#A0A8B8", "automation": "#73DACA", "rules": "#E0AF68", "about": "#A0A8B8"
+    })
+    function settingsTileSelGlyph(slug) {
+        var hue = settingsTileHues[slug] || "#A0A8B8"
+        return dark ? Qt.color(hue) : Qt.darker(hue, 1.45)
+    }
 
     // ---- typography (§0.2 & §2.12) ----
     readonly property string fontFamily: RavelConfig.fontFamily
