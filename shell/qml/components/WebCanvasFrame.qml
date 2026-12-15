@@ -557,7 +557,14 @@ Item {
                 property bool internalEverShown: false
                 property bool pipPlaceholderEverShown: false
                 property bool agentChromeEverShown: false
+                property bool problemCardEverShown: false
                 property bool reparentingPip: false
+                readonly property bool pageProblem: Boolean(paneBody.webViewItem
+                    && (paneBody.webViewItem.crashed || paneBody.webViewItem.unresponsive))
+                onPageProblemChanged: {
+                    if (pageProblem)
+                        problemCardEverShown = true
+                }
                 property bool readerOverlayActive: false
 
                 anchors.fill: parent
@@ -729,7 +736,9 @@ Item {
                                         || canvasFrame.isSplitView
                                         || paneBody.showAgentChrome
                                         || paneBody.readerOn
-                                        || paneBody.readerOverlayActive))
+                                        || paneBody.readerOverlayActive
+                                        || tabWebView.crashed
+                                        || tabWebView.unresponsive))
                                 && tabWebView.usesWaylandSubsurface
 
                             onContextMenuRequested: function(ctx) {
@@ -757,6 +766,13 @@ Item {
                             onNavigationStarted: {
                                 if (canvasFrame._activeAutofillView === tabWebView && autofillPopup.visible)
                                     autofillPopup.closeInternally()
+                            }
+
+                            // RAV-56: a crashed page can't keep playing in Picture-in-Picture; bring
+                            // it back to its tab, where the crash card offers Reload.
+                            onCrashedChanged: {
+                                if (tabWebView.crashed && paneBody.isInPip && canvasFrame.mediaController)
+                                    canvasFrame.mediaController.exitPip(false)
                             }
 
                             Component.onCompleted: {
@@ -882,6 +898,23 @@ Item {
                                         canvasFrame.tabManager.activateTab(paneBody.tabSlot.tabId)
                                 }
                             }
+                        }
+                    }
+                }
+
+                // RAV-56: crash card / "not responding" notice over a page whose renderer crashed,
+                // was ended for its memory use, or stopped answering.
+                Loader {
+                    id: pageProblemLoader
+                    anchors.fill: parent
+                    z: 5
+                    active: paneBody.problemCardEverShown && Boolean(paneBody.webViewItem)
+                    sourceComponent: Component {
+                        PageProblemCard {
+                            objectName: "pageProblemCard_" + (paneBody.tabSlot ? paneBody.tabSlot.tabId : -1)
+                            webView: paneBody.webViewItem
+                            cornerRadius: canvasFrame.cornerRadius
+                            visible: (showing || opacity > 0.01) && !paneBody.isInPip
                         }
                     }
                 }

@@ -30,6 +30,7 @@
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
 #include "lifecycle/SmartResumeVerify.h"
+#include "engine/PageProblemVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "media/HyprlandPipPlacement.h"
 #include "media/MediaController.h"
@@ -1244,6 +1245,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyReaderOption(
         QStringLiteral("verify-reader"),
         QStringLiteral("Verify RAV-45 native Reader Mode: real article extraction, XSS/script/unsafe-URL stripping, non-article fallback, Light/Dark/Sepia/Match + font/size/width persistence, per-tab scoping, exit on navigation, and zero reload on exit."));
+    const QCommandLineOption verifyCrashOption(
+        QStringLiteral("verify-crash"),
+        QStringLiteral("Verify RAV-56 crash card and hang notice: kill the sandboxed page's renderer and expect the card, Reload brings it back; a while(true){} page shows \"not responding\" with Wait and Reload; a crash in Picture-in-Picture leaves PiP. Screenshots to $RAVEL_CRASH_SHOT_DIR."));
     const QCommandLineOption verifySpaceOrganizerOption(
         QStringLiteral("verify-space-organizer"),
         QStringLiteral("Verify RAV-47 Move to Space menus, Space-dot drops, folder dragging, session-jar cookie boundary isolation, and side-by-side Space Organizer column."));
@@ -1308,6 +1312,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifyImportOption);
     parser.addOption(verifyReaderOption);
     parser.addOption(verifySpaceOrganizerOption);
+    parser.addOption(verifyCrashOption);
     parser.addOption(showOnboardingOption);
     parser.addOption(peekOption);
     parser.addOption(handoffSocketOption);
@@ -1379,6 +1384,7 @@ int main(int argc, char* argv[])
     const bool verifyImport = parser.isSet(verifyImportOption);
     const bool verifyReader = parser.isSet(verifyReaderOption);
     const bool verifySpaceOrganizer = parser.isSet(verifySpaceOrganizerOption);
+    const bool verifyCrash = parser.isSet(verifyCrashOption);
     const bool showOnboarding = parser.isSet(showOnboardingOption);
     const bool peekFlag = parser.isSet(peekOption);
     const QString explicitHandoffSocket = parser.value(handoffSocketOption).trimmed();
@@ -1394,7 +1400,7 @@ int main(int argc, char* argv[])
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
         || verifySettings || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
-        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer;
+        || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
         || parser.isSet(headlessSnapshotOption);
@@ -1608,7 +1614,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1650,7 +1656,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1988,6 +1994,13 @@ int main(int argc, char* argv[])
             }
         }
 
+        // RAV-56: the --verify-crash fixture pages.
+        Ravel::PageProblemFixtureServer pageProblemServer;
+        if (verifyCrash && !pageProblemServer.start()) {
+            std::cerr << "ravel-shell: verify-crash fixture server failed to start\n";
+            return 1;
+        }
+
         QVariantMap initialProps;
         if (startInPeekMode) {
             initialProps.insert(QStringLiteral("startInPeekMode"), true);
@@ -2002,6 +2015,8 @@ int main(int argc, char* argv[])
             initialProps.insert(QStringLiteral("initialUrl"), resumeServerA.baseUrl() + QStringLiteral("/resume-start"));
         } else if (verifyResumeLive) {
             initialProps.insert(QStringLiteral("initialUrl"), verifyResumeLiveUrl);
+        } else if (verifyCrash) {
+            initialProps.insert(QStringLiteral("initialUrl"), pageProblemServer.baseUrl() + QStringLiteral("/crash-page"));
         } else if (!initialUrl.isEmpty()) {
             initialProps.insert(QStringLiteral("initialUrl"), initialUrl);
         }
@@ -7537,6 +7552,12 @@ int main(int argc, char* argv[])
         } else if (verifyResumeLive) {
             QTimer::singleShot(0, &app, [&]() {
                 Ravel::runSmartResumeLive(engine, verifyResumeLiveUrl, verifyResumeSeconds > 1.0 ? verifyResumeSeconds : 761.0);
+            });
+        }
+
+        if (verifyCrash) {
+            QTimer::singleShot(0, &app, [&]() {
+                Ravel::runPageProblemVerify(engine, pageProblemServer, qmlWarnings);
             });
         }
 
@@ -17482,7 +17503,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer || verifyCrash) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;

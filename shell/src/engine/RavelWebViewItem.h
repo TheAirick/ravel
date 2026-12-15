@@ -112,6 +112,11 @@ class RavelWebViewItem : public QQuickItem {
     Q_PROPERTY(QString findQuery READ findQuery NOTIFY findInPageChanged)
     Q_PROPERTY(bool pasteConfirmationPending READ pasteConfirmationPending NOTIFY pasteConfirmationChanged)
     Q_PROPERTY(bool vimInputBlocked READ vimInputBlocked WRITE setVimInputBlocked NOTIFY vimInputBlockedChanged)
+    // RAV-56: the page's renderer crashed (upstream's crash overlay state) or stopped answering.
+    Q_PROPERTY(bool crashed READ crashed NOTIFY crashStateChanged)
+    Q_PROPERTY(bool crashedForMemory READ crashedForMemory NOTIFY crashStateChanged)
+    Q_PROPERTY(QString crashedUrl READ crashedUrl NOTIFY crashStateChanged)
+    Q_PROPERTY(bool unresponsive READ unresponsive NOTIFY unresponsiveChanged)
 
 public:
     explicit RavelWebViewItem(QQuickItem* parent = nullptr);
@@ -257,6 +262,24 @@ public:
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stopLoading();
+
+    // RAV-56: crash card and hang notice. A crashed page shows upstream's crash state (the
+    // renderer was already replaced; reload() brings the page back). A visible page that answers
+    // no probe for kHangThresholdMs is "not responding": Wait checks again later, Reload ends the
+    // stuck renderer and reloads the page in a fresh one.
+    static constexpr int kHangThresholdMs = 8000;
+    static constexpr int kHangProbeTickMs = 500;
+    // A healthy page is asked every kHangHealthyPingMs, so its last answer is at most that old
+    // when it stops answering: the notice shows 6.5–8.5 s into a hang.
+    static constexpr int kHangHealthyPingMs = 1500;
+    bool crashed() const { return m_crashed; }
+    bool crashedForMemory() const { return m_crashedForMemory; }
+    QString crashedUrl() const { return m_crashedUrl; }
+    bool unresponsive() const { return m_unresponsive; }
+    Q_INVOKABLE void reloadAfterProblem();
+    Q_INVOKABLE void waitForUnresponsivePage();
+    // --verify-crash: show the memory-limit card, which can't be triggered on demand.
+    void setCrashStateForTesting(bool crashed, bool forMemory);
     Q_INVOKABLE void findInPage(QString const& query, bool caseSensitive = false);
     Q_INVOKABLE void findNext();
     Q_INVOKABLE void findPrevious();
@@ -386,6 +409,8 @@ signals:
     void agentFrameReady();
     void privateSessionChanged();
     void webContentPidChanged();
+    void crashStateChanged();
+    void unresponsiveChanged();
     // The set of processes hosting this tab's pages changed (process swap on cross-site navigation,
     // a new cross-site iframe process, a crash).
     void processSetChanged();
@@ -621,6 +646,26 @@ private:
     QTimer m_autofillFocusProbeTimer;
     quint64 m_inlineAutofillGeneration { 0 };
     QTimer m_jsEvalTimeoutTimer;
+    void syncCrashStateFromPageView(bool active);
+    void clearCrashAndHangState();
+    bool shouldProbeForHang() const;
+    void hangProbeTick();
+    void resetHangProbe();
+    void syncHangProbeTimer();
+    void setUnresponsive(bool unresponsive);
+    bool m_crashed { false };
+    bool m_crashedForMemory { false };
+    QString m_crashedUrl;
+    bool m_unresponsive { false };
+    bool m_reloadWhenCrashStateShows { false };
+    QTimer m_hangProbeTimer;
+    QElapsedTimer m_hangClock;
+    quint64 m_nextHangPingId { 1 };
+    int m_hangPingsOutstanding { 0 };
+    qint64 m_hangUnansweredSinceMs { -1 };
+    qint64 m_hangLastPingSentMs { -1 };
+    qint64 m_hangLastReplyMs { -1 };
+    qint64 m_hangWaitUntilMs { -1 };
     std::deque<PendingJsEvaluation> m_jsEvalQueue;
     bool m_jsEvalInFlight { false };
     quint64 m_jsEvalGeneration { 0 };

@@ -277,6 +277,7 @@ foreach(_comp
     MiniMediaPlayer.qml
     NewTabRow.qml
     OnboardingWizard.qml
+    PageProblemCard.qml
     PeekWindow.qml
     PipWindow.qml
     PopoverCard.qml
@@ -507,6 +508,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/DiscardBridge.cpp
         src/lifecycle/SmartResumeVerify.h
         src/lifecycle/SmartResumeVerify.cpp
+        src/engine/PageProblemVerify.h
+        src/engine/PageProblemVerify.cpp
         src/lifecycle/SleepPolicy.h
         src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h
@@ -642,6 +645,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SiteControlPopover.qml
         qml/components/SiteControlRow.qml
         qml/components/SoftShadow.qml
+        qml/components/PageProblemCard.qml
         qml/components/SpaceMoveConfirmCard.qml
         qml/components/SpaceOrganizerColumn.qml
         qml/components/SpaceSwitcher.qml

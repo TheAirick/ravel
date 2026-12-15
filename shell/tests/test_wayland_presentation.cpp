@@ -920,6 +920,7 @@ void test_hover_overlay_and_qml_policy()
                  "MiniMediaPlayer",
                  "NewTabRow",
                  "OnboardingWizard",
+                 "PageProblemCard",
                  "PeekWindow",
                  "PipWindow",
                  "PopoverCard",

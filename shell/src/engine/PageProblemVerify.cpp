@@ -1,0 +1,492 @@
+#include "engine/PageProblemVerify.h"
+
+#include "config/OnboardingManager.h"
+#include "config/RavelConfig.h"
+#include "engine/RavelWebViewItem.h"
+#include "media/MediaController.h"
+#include "model/TabManager.h"
+
+#include <QCoreApplication>
+#include <QDir>
+#include <QElapsedTimer>
+#include <QFileInfo>
+#include <QImage>
+#include <QMetaObject>
+#include <QQmlApplicationEngine>
+#include <QQmlError>
+#include <QQuickItem>
+#include <QQuickWindow>
+#include <QThread>
+
+#include <arpa/inet.h>
+#include <csignal>
+#include <functional>
+#include <iostream>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace Ravel {
+
+namespace {
+
+constexpr char kCrashPage[] = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Crash Probe</title>"
+                              "<style>html,body{margin:0;height:100%;background:linear-gradient(135deg,#2563eb,#10b981);"
+                              "color:#fff;font:600 28px sans-serif}h1{padding:32px}</style></head>"
+                              "<body><h1>A page that will crash</h1><script>window.__probe = 'crash-page';</script></body></html>";
+constexpr char kPipPage[] = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>PiP Probe</title>"
+                            "<style>html,body{margin:0;height:100%;background:#7c3aed;color:#fff;font:600 28px sans-serif}"
+                            "h1{padding:32px}</style></head><body><h1>Video page</h1>"
+                            "<script>window.__probe = 'pip-page';</script></body></html>";
+// First load: the gate makes it run `while (true) {}`; a reload gets kHangRecoveredPage.
+constexpr char kHangPage[] = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Hang Probe</title>"
+                             "<style>html,body{margin:0;height:100%;background:linear-gradient(135deg,#dc2626,#f59e0b);"
+                             "color:#fff;font:600 28px sans-serif}h1{padding:32px}</style></head>"
+                             "<body><h1>A page that stops answering</h1><script>window.__probe = 'hang-page';</script></body></html>";
+constexpr char kHangRecoveredPage[] = "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Hang Probe</title>"
+                                      "<style>html,body{margin:0;height:100%;background:#0f766e;color:#fff;font:600 28px sans-serif}"
+                                      "h1{padding:32px}</style></head><body><h1>Back again</h1>"
+                                      "<script>window.__probe = 'hang-recovered';</script></body></html>";
+
+QByteArray httpResponse(char const* body)
+{
+    QByteArray const payload(body);
+    return QByteArrayLiteral("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n"
+                             "Connection: close\r\nContent-Length: ")
+        + QByteArray::number(payload.size()) + QByteArrayLiteral("\r\n\r\n") + payload;
+}
+
+struct Harness {
+    int failures { 0 };
+
+    void step(QString const& name, bool ok, QString const& detail = QString())
+    {
+        QString const line = QStringLiteral("ravel-shell: verify-crash [%1] %2%3")
+                                 .arg(name, ok ? QStringLiteral("PASS") : QStringLiteral("FAIL"),
+                                     detail.isEmpty() ? QString() : QStringLiteral(" (%1)").arg(detail));
+        if (ok) {
+            std::cout << line.toStdString() << "\n" << std::flush;
+        } else {
+            ++failures;
+            std::cerr << line.toStdString() << "\n" << std::flush;
+        }
+    }
+
+    static bool pumpUntil(std::function<bool()> const& pred, int timeoutMs)
+    {
+        QElapsedTimer t;
+        t.start();
+        while (t.elapsed() < timeoutMs) {
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+            if (pred())
+                return true;
+            QThread::msleep(5);
+        }
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 15);
+        return pred();
+    }
+
+    static void pumpMs(int ms)
+    {
+        pumpUntil([] { return false; }, ms);
+    }
+
+    static QString evalJs(RavelWebViewItem* view, QString const& script, int timeoutMs = 3000)
+    {
+        if (!view)
+            return {};
+        auto done = std::make_shared<bool>(false);
+        auto out = std::make_shared<QString>();
+        view->evaluateJavaScript(script, [done, out](QString const& res) {
+            *out = res;
+            *done = true;
+        });
+        pumpUntil([&]() { return *done; }, timeoutMs);
+        return *out;
+    }
+};
+
+QQuickItem* findItem(QQuickItem* root, QString const& objectName)
+{
+    if (!root)
+        return nullptr;
+    if (root->objectName() == objectName)
+        return root;
+    for (QQuickItem* child : root->childItems()) {
+        if (auto* hit = findItem(child, objectName))
+            return hit;
+    }
+    return nullptr;
+}
+
+// The card for `tabId`, if it is on screen (opaque enough to read).
+QQuickItem* shownCard(QQuickWindow* window, int tabId)
+{
+    auto* card = findItem(window ? window->contentItem() : nullptr, QStringLiteral("pageProblemCard_%1").arg(tabId));
+    return (card && card->isVisible() && card->opacity() > 0.95 && card->property("showing").toBool()) ? card : nullptr;
+}
+
+bool pressButton(QQuickItem* card, QString const& name)
+{
+    auto* button = findItem(card, name);
+    return button && button->isVisible() && QMetaObject::invokeMethod(button, "trigger");
+}
+
+bool processGone(pid_t pid)
+{
+    return pid > 1 && !QFileInfo::exists(QStringLiteral("/proc/%1").arg(pid));
+}
+
+RavelWebViewItem* waitForPage(TabManager* tabs, int tabId, QString const& probe, int timeoutMs)
+{
+    RavelWebViewItem* view = nullptr;
+    bool const ok = Harness::pumpUntil([&]() {
+        view = tabs->webViewForTab(tabId);
+        return view && view->webContentPid() > 1 && !view->isLoading() && !view->crashed()
+            && Harness::evalJs(view, QStringLiteral("window.__probe || ''"), 800) == probe;
+    }, timeoutMs);
+    return ok ? view : nullptr;
+}
+
+}
+
+PageProblemFixtureServer::~PageProblemFixtureServer()
+{
+    stop();
+}
+
+bool PageProblemFixtureServer::start()
+{
+    stop();
+    int const fd = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return false;
+    int opt = 1;
+    ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    sockaddr_in addr {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    socklen_t len = sizeof(addr);
+    if (::bind(fd, reinterpret_cast<sockaddr const*>(&addr), sizeof(addr)) != 0
+        || ::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0
+        || ::listen(fd, 16) != 0) {
+        ::close(fd);
+        return false;
+    }
+    m_listenFd = fd;
+    m_port = ntohs(addr.sin_port);
+    m_stop.store(false);
+    m_thread = std::thread([this]() { runLoop(); });
+    return true;
+}
+
+void PageProblemFixtureServer::stop()
+{
+    m_stop.store(true);
+    if (m_thread.joinable())
+        m_thread.join();
+    if (m_listenFd >= 0) {
+        ::close(m_listenFd);
+        m_listenFd = -1;
+    }
+    m_port = 0;
+}
+
+QString PageProblemFixtureServer::baseUrl() const
+{
+    return QStringLiteral("http://127.0.0.1:%1").arg(m_port);
+}
+
+void PageProblemFixtureServer::runLoop()
+{
+    while (!m_stop.load()) {
+        pollfd pfd {};
+        pfd.fd = m_listenFd;
+        pfd.events = POLLIN;
+        if (::poll(&pfd, 1, 50) <= 0)
+            continue;
+        int const client = ::accept(m_listenFd, nullptr, nullptr);
+        if (client < 0)
+            continue;
+        handleClient(client);
+        ::close(client);
+    }
+}
+
+void PageProblemFixtureServer::handleClient(int fd)
+{
+    QByteArray req;
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 3000 && !req.contains("\r\n\r\n")) {
+        pollfd pfd {};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        if (::poll(&pfd, 1, 100) <= 0)
+            continue;
+        char buf[4096];
+        ssize_t const n = ::recv(fd, buf, sizeof(buf), 0);
+        if (n <= 0)
+            break;
+        req.append(buf, n);
+    }
+    QByteArray path = req.left(req.indexOf('\n')).trimmed().split(' ').value(1);
+    if (qsizetype const q = path.indexOf('?'); q >= 0)
+        path = path.left(q);
+
+    QByteArray resp;
+    if (path == "/crash-page")
+        resp = httpResponse(kCrashPage);
+    else if (path == "/pip-page")
+        resp = httpResponse(kPipPage);
+    else if (path == "/hang-page")
+        resp = httpResponse(m_hangPagesServed.fetch_add(1) == 0 ? kHangPage : kHangRecoveredPage);
+    else
+        resp = QByteArrayLiteral("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    qsizetype sent = 0;
+    while (sent < resp.size()) {
+        ssize_t const n = ::send(fd, resp.constData() + sent, static_cast<size_t>(resp.size() - sent), MSG_NOSIGNAL);
+        if (n <= 0)
+            break;
+        sent += n;
+    }
+}
+
+void runPageProblemVerify(QQmlApplicationEngine& engine, PageProblemFixtureServer const& server, QList<QQmlError> const& qmlWarnings)
+{
+    Harness h;
+    auto* root = engine.rootObjects().isEmpty() ? nullptr : engine.rootObjects().first();
+    auto* window = qobject_cast<QQuickWindow*>(root);
+    auto* tabs = root ? root->findChild<TabManager*>(QStringLiteral("tabManager")) : nullptr;
+    auto* media = root ? root->findChild<MediaController*>(QStringLiteral("mediaController")) : nullptr;
+    auto* config = RavelConfig::instance();
+    if (!window || !tabs || !media || !config) {
+        h.step(QStringLiteral("bootstrap"), false, QStringLiteral("no window, tab manager or media controller"));
+        QCoreApplication::exit(1);
+        return;
+    }
+    QString const base = server.baseUrl();
+    QString const shotDir = qEnvironmentVariable("RAVEL_CRASH_SHOT_DIR");
+    auto shoot = [&](QString const& name) {
+        if (shotDir.isEmpty())
+            return;
+        QDir().mkpath(shotDir);
+        for (QString const& mode : { QStringLiteral("light"), QStringLiteral("dark") }) {
+            config->setThemeMode(mode);
+            Harness::pumpMs(450);
+            window->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("%1-%2.png").arg(name, mode)));
+        }
+        config->setThemeMode(QStringLiteral("dark"));
+        Harness::pumpMs(200);
+    };
+
+    // ---- 1. A page whose renderer is killed shows the crash card ----
+    int const tab = tabs->activeTabId();
+    RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("crash-page"), 20000);
+    h.step(QStringLiteral("1.page-loaded"), view != nullptr);
+    if (!view) {
+        QCoreApplication::exit(1);
+        return;
+    }
+    pid_t const pid1 = static_cast<pid_t>(view->webContentPid());
+    bool const noCardBefore = !shownCard(window, tab) && !view->crashed() && !view->unresponsive();
+    ::kill(pid1, SIGKILL);
+    QQuickItem* card = nullptr;
+    bool const cardShown = Harness::pumpUntil([&]() {
+        card = shownCard(window, tab);
+        return view->crashed() && card != nullptr;
+    }, 10000);
+    h.step(QStringLiteral("2.kill-renderer-shows-crash-card"),
+        noCardBefore && cardShown && !view->crashedForMemory() && card && card->property("kind").toString() == QStringLiteral("crash")
+            && processGone(pid1),
+        QStringLiteral("pid %1 killed, crashed=%2 card=%3 url=%4").arg(pid1).arg(view->crashed()).arg(card != nullptr).arg(view->crashedUrl()));
+    Harness::pumpMs(300);
+    shoot(QStringLiteral("crash-card"));
+
+    // The memory-limit card (upstream's ExceededMemoryLimit; can't be triggered on demand).
+    view->setCrashStateForTesting(true, true);
+    Harness::pumpMs(250);
+    card = shownCard(window, tab);
+    h.step(QStringLiteral("3.memory-card-text"), card && card->property("kind").toString() == QStringLiteral("memory")
+            && card->property("titleText").toString() == QStringLiteral("This page used too much memory"));
+    shoot(QStringLiteral("crash-card-memory"));
+    view->setCrashStateForTesting(true, false);
+    Harness::pumpMs(150);
+
+    // ---- 2. Reload on the card brings the page back in a new renderer ----
+    card = shownCard(window, tab);
+    bool const pressed = card && pressButton(card, QStringLiteral("pageProblemReloadButton"));
+    RavelWebViewItem* back = pressed ? waitForPage(tabs, tab, QStringLiteral("crash-page"), 15000) : nullptr;
+    bool const cardGone = back && Harness::pumpUntil([&]() { return !shownCard(window, tab) && !back->crashed(); }, 3000);
+    h.step(QStringLiteral("4.reload-brings-page-back"), pressed && back && cardGone && back->webContentPid() > 1 && back->webContentPid() != pid1,
+        QStringLiteral("new pid %1").arg(back ? back->webContentPid() : 0));
+
+    // ---- 3. A page stuck in while (true) {} shows the notice within the threshold ----
+    int const hangTab = tabs->createTab(base + QStringLiteral("/hang-page"), true, -1, true);
+    RavelWebViewItem* hangView = waitForPage(tabs, hangTab, QStringLiteral("hang-page"), 15000);
+    // Start the loop without waiting for an answer (there will never be one); the clock starts as
+    // the request leaves, so the page can only have hung slightly later than this.
+    bool const hangStarted = hangView != nullptr;
+    QElapsedTimer hangClock;
+    if (hangView) {
+        hangView->evaluateJavaScript(QStringLiteral("(function () { while (true) {} })()"), [](QString const&) { });
+        hangClock.start();
+    }
+    h.step(QStringLiteral("5.hang-page-loaded"), hangStarted);
+    bool hungShown = false;
+    qint64 noticeAfterMs = -1;
+    if (hangView && hangStarted) {
+        // Shown within N + 1 s of the page getting stuck (N = kHangThresholdMs).
+        int const budget = RavelWebViewItem::kHangThresholdMs + 1000;
+        // ...and not early: the page's last answer is at most one healthy-probe interval old.
+        int const earliest = RavelWebViewItem::kHangThresholdMs - RavelWebViewItem::kHangHealthyPingMs - RavelWebViewItem::kHangProbeTickMs;
+        hungShown = Harness::pumpUntil([&]() {
+            card = shownCard(window, hangTab);
+            return hangView->unresponsive() && card != nullptr;
+        }, budget + 3000);
+        noticeAfterMs = hangClock.elapsed();
+        h.step(QStringLiteral("6.hang-notice-within-threshold"),
+            hungShown && noticeAfterMs <= budget && noticeAfterMs >= earliest && card && card->property("kind").toString() == QStringLiteral("hang")
+                && !hangView->crashed(),
+            QStringLiteral("shown after %1 ms (threshold %2 ms, window %3..%4 ms)").arg(noticeAfterMs).arg(RavelWebViewItem::kHangThresholdMs).arg(earliest).arg(budget));
+        Harness::pumpMs(300);
+        shoot(QStringLiteral("hang-notice"));
+    }
+
+    // Wait hides the notice; the page is still stuck, so it comes back after the longer wait.
+    if (hangView && hungShown) {
+        card = shownCard(window, hangTab);
+        bool const waited = card && pressButton(card, QStringLiteral("pageProblemWaitButton"));
+        bool const hidden = waited && Harness::pumpUntil([&]() { return !hangView->unresponsive() && !shownCard(window, hangTab); }, 2000);
+        QElapsedTimer againClock;
+        againClock.start();
+        bool const backAgain = hidden && Harness::pumpUntil([&]() { return hangView->unresponsive() && shownCard(window, hangTab); },
+                                             2 * RavelWebViewItem::kHangThresholdMs + 4000);
+        h.step(QStringLiteral("7.wait-hides-then-asks-again"), waited && hidden && backAgain,
+            QStringLiteral("shown again after %1 ms").arg(againClock.elapsed()));
+
+        // Reload ends the stuck renderer and loads the page again in a fresh one.
+        pid_t const stuckPid = static_cast<pid_t>(hangView->webContentPid());
+        card = shownCard(window, hangTab);
+        bool const reloadPressed = card && pressButton(card, QStringLiteral("pageProblemReloadButton"));
+        RavelWebViewItem* recovered = reloadPressed ? waitForPage(tabs, hangTab, QStringLiteral("hang-recovered"), 15000) : nullptr;
+        bool const noCard = recovered && Harness::pumpUntil([&]() { return !shownCard(window, hangTab); }, 3000);
+        h.step(QStringLiteral("8.reload-ends-stuck-renderer"),
+            reloadPressed && recovered && noCard && !recovered->crashed() && !recovered->unresponsive()
+                && Harness::pumpUntil([&]() { return processGone(stuckPid); }, 3000),
+            QStringLiteral("stuck pid %1 gone=%2, new pid %3").arg(stuckPid).arg(processGone(stuckPid)).arg(recovered ? recovered->webContentPid() : 0));
+        // A healthy page never shows the notice.
+        Harness::pumpMs(RavelWebViewItem::kHangThresholdMs + 2 * RavelWebViewItem::kHangProbeTickMs);
+        h.step(QStringLiteral("9.healthy-page-no-notice"), recovered && !recovered->unresponsive() && !shownCard(window, hangTab));
+    }
+
+    // ---- 4. A page crashing in Picture-in-Picture leaves PiP and shows its card ----
+    // PiP opens the way people use it: a playing video tab is left for another tab (Auto-PiP),
+    // like --verify-media-mpris does.
+    int const pipTab = tabs->createTab(base + QStringLiteral("/pip-page"), true, -1, true);
+    RavelWebViewItem* pipView = waitForPage(tabs, pipTab, QStringLiteral("pip-page"), 15000);
+    bool pipEntered = false;
+    if (pipView) {
+        media->setMediaStateForTesting(pipTab, {
+                                                   { QStringLiteral("title"), QStringLiteral("PiP Probe") },
+                                                   { QStringLiteral("isPlaying"), true },
+                                                   { QStringLiteral("hasVideo"), true },
+                                                   { QStringLiteral("videoWidth"), 640 },
+                                                   { QStringLiteral("videoHeight"), 360 },
+                                                   { QStringLiteral("positionSec"), 24.0 },
+                                                   { QStringLiteral("durationSec"), 180.0 },
+                                               });
+        Harness::pumpMs(100);
+        tabs->activateTab(hangTab);
+        pipEntered = Harness::pumpUntil([&]() { return media->pipActive() && media->pipTabId() == pipTab && pipView->pipHosted(); }, 3000);
+        if (!pipEntered) {
+            media->enterPip(pipTab);
+            pipEntered = Harness::pumpUntil([&]() { return media->pipActive() && media->pipTabId() == pipTab && pipView->pipHosted(); }, 3000);
+        }
+    }
+    h.step(QStringLiteral("10.pip-entered"), pipEntered,
+        QStringLiteral("view=%1 pipActive=%2 pipTabId=%3 (want %4) pipHosted=%5")
+            .arg(pipView != nullptr)
+            .arg(media->pipActive())
+            .arg(media->pipTabId())
+            .arg(pipTab)
+            .arg(pipView && pipView->pipHosted()));
+    if (pipEntered) {
+        pid_t const pipPid = static_cast<pid_t>(pipView->webContentPid());
+        ::kill(pipPid, SIGKILL);
+        // PiP closes (its small window has no room for the card) and the tab keeps the card.
+        bool const pipClosed = Harness::pumpUntil([&]() {
+            return pipView->crashed() && !media->pipActive() && !pipView->pipHosted();
+        }, 10000);
+        tabs->activateTab(pipTab);
+        bool const cardOnTab = pipClosed && Harness::pumpUntil([&]() { return shownCard(window, pipTab) != nullptr; }, 3000);
+        h.step(QStringLiteral("11.pip-crash-closes-pip-and-shows-card"), pipClosed && cardOnTab,
+            QStringLiteral("crashed=%1 pipActive=%2 card=%3").arg(pipView->crashed()).arg(media->pipActive()).arg(cardOnTab));
+        if (QQuickItem* pipCard = shownCard(window, pipTab))
+            pressButton(pipCard, QStringLiteral("pageProblemReloadButton"));
+        waitForPage(tabs, pipTab, QStringLiteral("pip-page"), 15000);
+    }
+
+    // Review screenshots for RAV-56 bug 8 (dark-mode popover opacity): the command palette, find
+    // bar, history popover and onboarding over a bright page, in dark mode.
+    if (QString const popoverDir = qEnvironmentVariable("RAVEL_POPOVER_SHOT_DIR"); !popoverDir.isEmpty()) {
+        QDir().mkpath(popoverDir);
+        config->setThemeMode(QStringLiteral("dark"));
+        tabs->activateTab(tab);
+        // Tabs can share a renderer, so ending a stuck or PiP renderer may have taken this page
+        // down too: reload it so the popovers sit over the bright page, not a crash card.
+        Harness::pumpMs(300);
+        if (RavelWebViewItem* first = tabs->webViewForTab(tab); first && first->crashed()) {
+            if (QQuickItem* firstCard = shownCard(window, tab))
+                pressButton(firstCard, QStringLiteral("pageProblemReloadButton"));
+            else
+                first->reloadAfterProblem();
+        }
+        waitForPage(tabs, tab, QStringLiteral("crash-page"), 15000);
+        Harness::pumpUntil([&]() { return !shownCard(window, tab); }, 3000);
+        Harness::pumpMs(500);
+        auto shootPopup = [&](QString const& name, std::function<void()> const& open, std::function<void()> const& close) {
+            open();
+            Harness::pumpMs(650);
+            window->grabWindow().save(QDir(popoverDir).filePath(name + QStringLiteral(".png")));
+            close();
+            Harness::pumpMs(400);
+        };
+        QObject* palette = root->findChild<QObject*>(QStringLiteral("commandPalette"));
+        QObject* history = root->findChild<QObject*>(QStringLiteral("historyPopover"));
+        QObject* onboarding = root->findChild<QObject*>(QStringLiteral("onboardingWizard"));
+        QQuickItem* canvas = findItem(window->contentItem(), QStringLiteral("webCanvasFrame"));
+        if (palette)
+            shootPopup(QStringLiteral("dark-command-palette"), [&] { QMetaObject::invokeMethod(palette, "openPalette"); },
+                [&] { QMetaObject::invokeMethod(palette, "close"); });
+        if (canvas)
+            shootPopup(QStringLiteral("dark-find-bar"), [&] { QMetaObject::invokeMethod(canvas, "openFindBar"); },
+                [&] { QMetaObject::invokeMethod(canvas, "closeFindBar", Q_ARG(QVariant, false)); });
+        if (history)
+            shootPopup(QStringLiteral("dark-history-popover"), [&] { QMetaObject::invokeMethod(history, "openHistory"); },
+                [&] { QMetaObject::invokeMethod(history, "close"); });
+        if (onboarding)
+            shootPopup(QStringLiteral("dark-onboarding"), [&] { OnboardingManager::instance()->openWizard(); },
+                [&] { QMetaObject::invokeMethod(onboarding, "close"); });
+        std::cout << "ravel-shell: verify-crash: popover screenshots in " << popoverDir.toStdString()
+                  << " (palette=" << (palette != nullptr) << " find=" << (canvas != nullptr) << " history=" << (history != nullptr)
+                  << " onboarding=" << (onboarding != nullptr) << ")\n";
+    }
+
+    h.step(QStringLiteral("12.no-qml-warnings"), qmlWarnings.isEmpty(), QStringLiteral("%1 warning(s)").arg(qmlWarnings.size()));
+    for (auto const& w : qmlWarnings)
+        std::cerr << "  QML warning: " << w.toString().toStdString() << "\n";
+
+    if (h.failures > 0) {
+        std::cerr << "ravel-shell: verify-crash FAILED (" << h.failures << " check(s) failed)\n";
+        QCoreApplication::exit(1);
+        return;
+    }
+    std::cout << "ravel-shell: verify-crash OK (crash card, memory card, reload, hang notice, wait, reload of a stuck page, PiP)\n"
+              << std::flush;
+    QCoreApplication::exit(0);
+}
+
+}
