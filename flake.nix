@@ -532,6 +532,35 @@ EOF
             install -Dm644 ${./packaging/icons/variants/ravel-indigo.png} "$out/share/ravel/icons/ravel-indigo.png"
           '';
 
+          # The shell built with RAVEL_BUILD_TESTS=ON: the C++ test binaries in libexec/ravel-tests and
+          # a ravel-shell that can run the test-only gates (e.g. --verify-resume's fixture video).
+          # scripts/cloud-test.sh builds and runs it on another machine; it is not part of `ravel`.
+          ravelTests = ravelShell.overrideAttrs (prev: {
+            pname = "ravel-tests";
+            cmakeFlags = map (
+              flag:
+              if flag == pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" false then
+                pkgs.lib.cmakeBool "RAVEL_BUILD_TESTS" true
+              else
+                flag
+            ) prev.cmakeFlags;
+            postInstall = (prev.postInstall or "") + ''
+              mkdir -p "$out/libexec/ravel-tests"
+              for test in ravel-*-tests; do
+                if [ -x "$test" ]; then
+                  install -m755 "$test" "$out/libexec/ravel-tests/$test"
+                fi
+              done
+              if [ -z "$(ls -A "$out/libexec/ravel-tests")" ]; then
+                echo "error: RAVEL_BUILD_TESTS=ON produced no test binaries" >&2
+                exit 1
+              fi
+            '';
+            meta = prev.meta // {
+              description = "Ravel shell with its C++ test binaries (for scripts/cloud-test.sh)";
+            };
+          });
+
           ravel = pkgs.symlinkJoin {
             name = "ravel-${ravelVersion}";
             paths = [
@@ -559,6 +588,7 @@ EOF
           ladybird-engine = ladybirdEngine;
           ladybird-sdk = ladybirdSdk;
           ravel-shell = ravelShell;
+          ravel-tests = ravelTests;
           ravel-rust = ravelRust;
           inherit ravel;
           default = ravel;

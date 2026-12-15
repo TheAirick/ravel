@@ -18,6 +18,7 @@ These rules apply to every human and AI contributor working in the **Ravel** rep
 ## 3. Workflow & Review Policy
 - Work on dedicated feature branches (`rav-<id>-<slug>`), never directly on `main`.
 - **Two-worker build + independent review:** Every feature branch should be built and verified cleanly, then reviewed by an independent reviewer before merging into `main`.
+- **Full test pass on another machine:** before a branch goes to review, run `scripts/cloud-test.sh` (see §5). A pass on a CPU other than the one that built the code is what shows the build is portable; post its results table in the review.
 - Keep commits atomic and keep `git status` clean — never commit `target/`, `build/`, `result`, or temporary scratch files.
 
 ## 4. Standard Build & Verification Commands
@@ -82,3 +83,29 @@ env -i HOME=/tmp/ravel-pkg-sandbox XDG_CONFIG_HOME=/tmp/ravel-pkg-sandbox/config
   /tmp/ravel-pkg-verify/bin/ravel-shell --verify-import
 rm -rf /tmp/ravel-pkg-verify /tmp/ravel-pkg-sandbox
 ```
+
+## 5. Full Test Pass on Another Machine (every branch)
+
+`scripts/cloud-test.sh` sends a commit (default `HEAD`; `--worktree` sends uncommitted changes too) to
+the shared cloud builder, builds `.#ravel` and `.#ravel-tests` there, and runs everything headless in
+a throwaway HOME: an engine check (no AVX-512 in `liblagom-web.so`), every C++ test binary
+(`ravel-*-tests`, including `ravel-known-bugs-tests` when present), the packaged `--smoke-test`, every
+offscreen `--verify-*` gate from §4, `--verify-resume` on the tests-on shell, and
+`cargo test --workspace`. It prints one results table and exits non-zero if any step failed.
+
+```sh
+scripts/cloud-test.sh                      # test HEAD on the cloud builder
+scripts/cloud-test.sh --worktree           # include uncommitted changes
+scripts/cloud-test.sh --copy-back --out /tmp/cloud-test.md   # also fetch the built closure, save the table
+scripts/cloud-test.sh --host user@machine  # any other SSH machine with Nix
+```
+
+- It takes the shared lock `~/.cache/ravel/cloud-build.lock`, so only one Ravel build runs on the VM at
+  a time. Wrap any other `runic-cloud-build` call for Ravel in the same lock:
+  `flock ~/.cache/ravel/cloud-build.lock runic-cloud-build <flake> <attr>`.
+- It joins `runic-cloud-build`'s ref-count, so the VM still stops by itself when the last user is done.
+- The builder is an AMD Zen 3 (no AVX-512), unlike the main development PC, so a clean pass proves the
+  engine and shell aren't tied to the build machine's CPU.
+- Precondition: the test machine needs a user D-Bus session bus (`/run/user/<uid>/bus`) for
+  `--verify-lifecycle`'s systemd freeze backend. On Debian/Ubuntu that is the `dbus-user-session`
+  package; the script fails at once with that fix if the bus is missing.

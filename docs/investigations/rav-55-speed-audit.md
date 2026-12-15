@@ -455,6 +455,14 @@ Each task is its own `rav-<id>-<slug>` branch with before/after numbers from
 10. **(Optional, measured) LTO:** `LADYBIRD_ENABLE_LTO=ON` and shell IPO.
     - Keep only if Speedometer or startup improve outside the noise.
 
+### Shared cloud builder change (2026-12-15)
+
+For the RAV-55 cloud test pass (`scripts/cloud-test.sh`), the shared `runic-builder` VM (Debian 12) now
+has the **`dbus-user-session`** package (1.14.10-1~deb12u1), installed once with `apt-get`. It gives
+the `builder` user a D-Bus session bus, which `--verify-lifecycle` needs to reach the systemd user
+manager. Nothing else on the VM was changed. Other projects use the same builder, so note it if
+something there starts behaving differently with a session bus present.
+
 ## 7. Bugs found (NullBee `report_bug` wasn't available to this worker; please file)
 
 - **Engine built for the build machine's CPU** (finding 5). The Ravel package isn't portable, and
