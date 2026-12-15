@@ -6,6 +6,7 @@
 #include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
+#include <QProcessEnvironment>
 #include <QString>
 #include <QStringList>
 #include <QTemporaryDir>
@@ -324,6 +325,198 @@ int main(int argc, char* argv[])
         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
         check(!uw->isWatching() && !uw->updateAvailable() && uw->watchedPath().isEmpty(),
             "Immutable /nix/store binary with no matching profile symlink stays safely idle");
+        uw->resetForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Restart environment sanitization (FONTCONFIG_FILE + Nix wrapper vars)
+    // -------------------------------------------------------------------------
+    {
+        QString const nixRunningWrapped = QStringLiteral("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ravel-shell-0.1.0/bin/.ravel-shell-wrapped");
+        QString const nixRunningUnwrapped = QStringLiteral("/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-ravel-shell-0.1.0/bin/ravel-shell");
+
+        QProcessEnvironment nixEnv;
+        nixEnv.insert(QStringLiteral("FONTCONFIG_FILE"), QStringLiteral("/nix/store/wa1w8rvmxaa1v5qzyxlapcbc83swf4rk-fonts.conf"));
+        nixEnv.insert(QStringLiteral("LADYBIRD_PREFIX"), QStringLiteral("/nix/store/li4zvml0i52vmwd4a5p03qkkj47fksky-ladybird-wrapped"));
+        nixEnv.insert(QStringLiteral("LADYBIRD_LIBEXEC_DIR"), QStringLiteral("/nix/store/li4zvml0i52vmwd4a5p03qkkj47fksky-ladybird-wrapped/libexec"));
+        nixEnv.insert(QStringLiteral("RAVEL_LADYBIRD_RUNTIME_PREFIX"), QStringLiteral("/nix/store/li4zvml0i52vmwd4a5p03qkkj47fksky-ladybird-wrapped"));
+        nixEnv.insert(QStringLiteral("QT_PLUGIN_PATH"), QStringLiteral("/nix/store/0xijbr6p1cdmzg7qhaf1gmyffjcjarhs-qtbase/lib/qt-6/plugins:/home/user/custom-qt-plugins"));
+        nixEnv.insert(QStringLiteral("QML_IMPORT_PATH"), QStringLiteral("/nix/store/632q773prsq0p8rgnkcsvm886dqm38f7-qtdeclarative/lib/qt-6/qml"));
+        nixEnv.insert(QStringLiteral("QML2_IMPORT_PATH"), QStringLiteral("/nix/store/632q773prsq0p8rgnkcsvm886dqm38f7-qtdeclarative/lib/qt-6/qml"));
+        nixEnv.insert(QStringLiteral("NIXPKGS_QT6_QML_IMPORT_PATH"), QStringLiteral("/nix/store/632q773prsq0p8rgnkcsvm886dqm38f7-qtdeclarative/lib/qt-6/qml"));
+        nixEnv.insert(QStringLiteral("USER_CUSTOM_VAR"), QStringLiteral("keep-me"));
+
+        QProcessEnvironment const cleaned = Ravel::UpdateWatcher::sanitizedRestartEnvironment(nixEnv, true, nixRunningWrapped);
+        check(!cleaned.contains(QStringLiteral("FONTCONFIG_FILE")),
+            "Env sanitize: strips /nix/store/ FONTCONFIG_FILE on Nix symlink restart");
+        check(!cleaned.contains(QStringLiteral("LADYBIRD_PREFIX"))
+                && !cleaned.contains(QStringLiteral("LADYBIRD_LIBEXEC_DIR"))
+                && !cleaned.contains(QStringLiteral("RAVEL_LADYBIRD_RUNTIME_PREFIX")),
+            "Env sanitize: strips /nix/store/ Ladybird prefix env vars on Nix symlink restart");
+        check(cleaned.value(QStringLiteral("QT_PLUGIN_PATH")) == QStringLiteral("/home/user/custom-qt-plugins")
+                && !cleaned.contains(QStringLiteral("QML_IMPORT_PATH"))
+                && !cleaned.contains(QStringLiteral("QML2_IMPORT_PATH"))
+                && !cleaned.contains(QStringLiteral("NIXPKGS_QT6_QML_IMPORT_PATH"))
+                && cleaned.value(QStringLiteral("USER_CUSTOM_VAR")) == QStringLiteral("keep-me"),
+            "Env sanitize: strips /nix/store/ Qt/QML entries while preserving non-Nix user entries");
+
+        // Custom /etc/fonts/fonts.conf and user FONTCONFIG_FILE must be preserved intact
+        QProcessEnvironment customFontsEnv;
+        customFontsEnv.insert(QStringLiteral("FONTCONFIG_FILE"), QStringLiteral("/etc/fonts/fonts.conf"));
+        customFontsEnv.insert(QStringLiteral("LADYBIRD_PREFIX"), QStringLiteral("/opt/custom-ladybird"));
+        QProcessEnvironment const cleanedCustom = Ravel::UpdateWatcher::sanitizedRestartEnvironment(customFontsEnv, true, nixRunningWrapped);
+        check(cleanedCustom.value(QStringLiteral("FONTCONFIG_FILE")) == QStringLiteral("/etc/fonts/fonts.conf")
+                && cleanedCustom.value(QStringLiteral("LADYBIRD_PREFIX")) == QStringLiteral("/opt/custom-ladybird"),
+            "Env sanitize: preserves custom /etc/fonts/fonts.conf and non-Nix overrides intact");
+
+        QProcessEnvironment userFontsEnv;
+        userFontsEnv.insert(QStringLiteral("FONTCONFIG_FILE"), QStringLiteral("/home/user/.config/fontconfig/fonts.conf"));
+        QProcessEnvironment const cleanedUser = Ravel::UpdateWatcher::sanitizedRestartEnvironment(userFontsEnv, true, nixRunningUnwrapped);
+        check(cleanedUser.value(QStringLiteral("FONTCONFIG_FILE")) == QStringLiteral("/home/user/.config/fontconfig/fonts.conf"),
+            "Env sanitize: preserves user-configured FONTCONFIG_FILE");
+
+        // Non-symlink / non-Nix builds leave FONTCONFIG_FILE untouched
+        QProcessEnvironment const untouchedMutable = Ravel::UpdateWatcher::sanitizedRestartEnvironment(nixEnv, false, nixRunningWrapped);
+        check(untouchedMutable.value(QStringLiteral("FONTCONFIG_FILE")) == nixEnv.value(QStringLiteral("FONTCONFIG_FILE")),
+            "Env sanitize: leaves environment untouched when not in symlink mode");
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Security: symlink target validation (filename + store prefix + TOCTOU)
+    // -------------------------------------------------------------------------
+    {
+        QTemporaryDir secRoot;
+        check(secRoot.isValid(), "Security symlink mode: QTemporaryDir valid");
+
+        QString const storePrefix = secRoot.filePath(QStringLiteral("store"));
+        QString const hashAWrapper = secRoot.filePath(QStringLiteral("store/hash-a/bin/ravel-shell"));
+        QString const hashAWrapped = secRoot.filePath(QStringLiteral("store/hash-a/bin/.ravel-shell-wrapped"));
+        QString const hashBWrapper = secRoot.filePath(QStringLiteral("store/hash-b/bin/ravel-shell"));
+        QString const hashBWrapped = secRoot.filePath(QStringLiteral("store/hash-b/bin/.ravel-shell-wrapped"));
+        QString const storeOtherTool = secRoot.filePath(QStringLiteral("store/hash-other/bin/some-other-tool"));
+        QString const evilScript = secRoot.filePath(QStringLiteral("outside/evil.sh"));
+        QString const evilSameName = secRoot.filePath(QStringLiteral("outside/ravel-shell"));
+        QString const evilPrefixSibling = secRoot.filePath(QStringLiteral("store-evil/bin/ravel-shell"));
+
+        writeFakeBinary(hashAWrapper, elfV1, true);
+        writeFakeBinary(hashAWrapped, elfV1, true);
+        writeFakeBinary(hashBWrapper, elfV2, true);
+        writeFakeBinary(hashBWrapped, elfV2, true);
+        writeFakeBinary(storeOtherTool, elfV2, true);
+        writeFakeBinary(evilScript, QByteArrayLiteral("#!/bin/sh\necho pwned\n"), true);
+        writeFakeBinary(evilSameName, elfV2, true);
+        writeFakeBinary(evilPrefixSibling, elfV2, true);
+
+        QString const launchSym = secRoot.filePath(QStringLiteral("profile/bin/ravel-shell"));
+        check(createSymlink(hashAWrapper, launchSym), "Security symlink mode: create initial launch symlink -> hash-a");
+
+        uw->setSymlinkWatchForTesting(hashAWrapped, launchSym, /*pollIntervalMs=*/35, /*debounceMs=*/20, QStringLiteral(""), storePrefix);
+        check(uw->isWatching() && uw->isSymlinkMode() && !uw->updateAvailable(),
+            "Security symlink mode: starts cleanly with store-prefix confinement");
+
+        int callbackCalls = 0;
+        uw->setSaveSessionCallback([&]() { ++callbackCalls; });
+        uw->setPreRestartCallback([&]() { ++callbackCalls; });
+
+        // (a) Non-store /tmp/.../evil.sh script target MUST be rejected on both evaluate and restart
+        check(atomicSwapSymlink(evilScript, launchSym), "Security symlink mode: swap launch symlink -> outside/evil.sh");
+        uw->checkForUpdateNowForTesting();
+        check(!uw->updateAvailable() && !uw->restartToUpdate() && callbackCalls == 0 && !uw->restartRequestedForTesting(),
+            "Security symlink mode: rejects non-store attacker script evil.sh in both detection and restartToUpdate");
+
+        // (a2) Non-store binary named ravel-shell outside store prefix MUST be rejected
+        check(atomicSwapSymlink(evilSameName, launchSym), "Security symlink mode: swap launch symlink -> outside/ravel-shell");
+        uw->checkForUpdateNowForTesting();
+        check(!uw->updateAvailable() && !uw->restartToUpdate() && callbackCalls == 0,
+            "Security symlink mode: rejects non-store binary even with matching filename ravel-shell");
+
+        // (a3) Sibling directory prefix (store-evil/ vs store/) MUST be rejected
+        check(atomicSwapSymlink(evilPrefixSibling, launchSym), "Security symlink mode: swap launch symlink -> store-evil/bin/ravel-shell");
+        uw->checkForUpdateNowForTesting();
+        check(!uw->updateAvailable() && !uw->restartToUpdate() && callbackCalls == 0,
+            "Security symlink mode: enforces trailing slash on store prefix (rejects store-evil/)");
+
+        // (b) Unrelated binary INSIDE store (store/hash-other/bin/some-other-tool) MUST be rejected
+        check(atomicSwapSymlink(storeOtherTool, launchSym), "Security symlink mode: swap launch symlink -> store/hash-other/bin/some-other-tool");
+        uw->checkForUpdateNowForTesting();
+        check(!uw->updateAvailable() && !uw->restartToUpdate() && callbackCalls == 0,
+            "Security symlink mode: rejects unrelated in-store binary some-other-tool");
+
+        // (c) Legitimate store/hash-b/bin/ravel-shell update passes detection AND restart
+        check(atomicSwapSymlink(hashBWrapper, launchSym), "Security symlink mode: swap launch symlink -> store/hash-b/bin/ravel-shell");
+        check(waitUntil([&]() { return uw->updateAvailable(); }, 800),
+            "Security symlink mode: legitimate in-store ravel-shell update flips updateAvailable=true");
+
+        // (d) TOCTOU attack: after valid detection (updateAvailable==true), attacker swaps symlink
+        //     to evil.sh right before user clicks Restart -> restartToUpdate MUST refuse!
+        check(atomicSwapSymlink(evilScript, launchSym), "Security symlink mode: TOCTOU swap -> outside/evil.sh before restart click");
+        check(!uw->restartToUpdate() && !uw->updateAvailable() && callbackCalls == 0 && !uw->restartRequestedForTesting(),
+            "Security symlink mode: TOCTOU swap to evil.sh is blocked right before exec in restartToUpdate");
+
+        // Re-detect hash-b, then test TOCTOU swap to in-store some-other-tool
+        check(atomicSwapSymlink(hashBWrapper, launchSym), "Security symlink mode: restore -> store/hash-b/bin/ravel-shell");
+        uw->checkForUpdateNowForTesting();
+        check(uw->updateAvailable(), "Security symlink mode: re-detected legitimate hash-b update");
+        check(atomicSwapSymlink(storeOtherTool, launchSym), "Security symlink mode: TOCTOU swap -> store/hash-other/bin/some-other-tool");
+        check(!uw->restartToUpdate() && !uw->updateAvailable() && callbackCalls == 0 && !uw->restartRequestedForTesting(),
+            "Security symlink mode: TOCTOU swap to unrelated store binary is blocked right before exec");
+
+        // Direct store/hash-b/bin/.ravel-shell-wrapped target also passes legitimately
+        check(atomicSwapSymlink(hashBWrapped, launchSym), "Security symlink mode: swap launch symlink -> store/hash-b/bin/.ravel-shell-wrapped");
+        uw->checkForUpdateNowForTesting();
+        check(uw->updateAvailable() && uw->restartToUpdate() && callbackCalls == 2 && uw->lastRestartProgramForTesting() == launchSym,
+            "Security symlink mode: legitimate in-store .ravel-shell-wrapped update passes detection and restartToUpdate");
+
+        uw->resetForTesting();
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Security: non-absolute PATH entries (".", "./bin", "rel/dir") ignored
+    // -------------------------------------------------------------------------
+    {
+        QTemporaryDir pathRoot;
+        check(pathRoot.isValid(), "Security PATH mode: QTemporaryDir valid");
+
+        QString const hashAWrapper = pathRoot.filePath(QStringLiteral("store/hash-a/bin/ravel-shell"));
+        QString const hashAWrapped = pathRoot.filePath(QStringLiteral("store/hash-a/bin/.ravel-shell-wrapped"));
+        writeFakeBinary(hashAWrapper, elfV1, true);
+        writeFakeBinary(hashAWrapped, elfV1, true);
+
+        QString const cwdDir = pathRoot.filePath(QStringLiteral("untrusted-cwd"));
+        QString const relBinDir = cwdDir + QStringLiteral("/bin");
+        QString const relSubDir = cwdDir + QStringLiteral("/rel/dir");
+        QString const absValidDir = pathRoot.filePath(QStringLiteral("trusted-abs/bin"));
+
+        check(createSymlink(hashAWrapper, cwdDir + QStringLiteral("/ravel-shell"))
+                && createSymlink(hashAWrapper, relBinDir + QStringLiteral("/ravel-shell"))
+                && createSymlink(hashAWrapper, relSubDir + QStringLiteral("/ravel-shell"))
+                && createSymlink(hashAWrapper, absValidDir + QStringLiteral("/ravel-shell")),
+            "Security PATH mode: created relative and absolute ravel-shell symlinks");
+
+        QString const savedCwd = QDir::currentPath();
+        check(QDir::setCurrent(cwdDir), "Security PATH mode: chdir to untrusted-cwd");
+
+        QString const resDot = Ravel::UpdateWatcher::resolveLaunchEntryPath(
+            hashAWrapped, QStringLiteral("ravel-shell"), QStringLiteral("."), /*includeSystemFallbacks=*/false);
+        check(resDot.isEmpty(),
+            "Security PATH mode: PATH='.' is ignored and never resolves <cwd>/ravel-shell");
+
+        QString const resRelative = Ravel::UpdateWatcher::resolveLaunchEntryPath(
+            hashAWrapped, QStringLiteral("ravel-shell"), QStringLiteral(":.:./bin:rel/dir:"), /*includeSystemFallbacks=*/false);
+        check(resRelative.isEmpty(),
+            "Security PATH mode: empty and relative PATH entries (./bin, rel/dir) are all ignored");
+
+        uw->setSymlinkWatchForTesting(hashAWrapped, QStringLiteral("ravel-shell"), 35, 20, QStringLiteral(".:./bin:rel/dir"));
+        check(!uw->isWatching() && uw->watchedPath().isEmpty(),
+            "Security PATH mode: setSymlinkWatchForTesting refuses to watch relative PATH candidates");
+
+        QString const mixedPath = QStringLiteral(".:./bin:rel/dir:") + absValidDir;
+        QString const resMixed = Ravel::UpdateWatcher::resolveLaunchEntryPath(
+            hashAWrapped, QStringLiteral("ravel-shell"), mixedPath, /*includeSystemFallbacks=*/false);
+        check(resMixed == absValidDir + QStringLiteral("/ravel-shell"),
+            "Security PATH mode: skips relative PATH entries and resolves absolute PATH entry cleanly");
+
+        QDir::setCurrent(savedCwd);
         uw->resetForTesting();
     }
 

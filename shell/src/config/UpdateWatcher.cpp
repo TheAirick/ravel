@@ -8,7 +8,6 @@
 #include <QFileInfo>
 #include <QProcess>
 #include <QProcessEnvironment>
-#include <QStandardPaths>
 #include <QStringList>
 
 #include <sys/stat.h>
@@ -21,6 +20,20 @@ namespace {
 bool is_immutable_store_path(QString const& filePath)
 {
     return filePath.startsWith(QStringLiteral("/nix/store/"));
+}
+
+QString normalize_store_prefix(QString const& rawPrefix)
+{
+    QString const trimmed = rawPrefix.trimmed();
+    if (trimmed.isEmpty())
+        return {};
+    QFileInfo const info(trimmed);
+    QString resolved = info.canonicalFilePath();
+    if (resolved.isEmpty())
+        resolved = QDir::cleanPath(info.absoluteFilePath());
+    if (!resolved.endsWith(QLatin1Char('/')))
+        resolved += QLatin1Char('/');
+    return resolved;
 }
 
 bool has_elf_magic(QString const& filePath)
@@ -135,9 +148,14 @@ void append_path_candidates(QStringList& out, QString const& pathEnv, QString co
 {
     if (pathEnv.isEmpty() || executableName.isEmpty())
         return;
-    for (QString const& dir : pathEnv.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+    for (QString const& rawDir : pathEnv.split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+        QString const dir = rawDir.trimmed();
+        // Security: skip empty or relative PATH entries (e.g. ".", "./bin", "rel/dir")
+        // so an untrusted working directory can never hijack update discovery.
+        if (dir.isEmpty() || !dir.startsWith(QLatin1Char('/')) || !QDir::isAbsolutePath(dir))
+            continue;
         QString const candidate = QDir::cleanPath(dir + QLatin1Char('/') + executableName);
-        if (!candidate.isEmpty() && !out.contains(candidate))
+        if (!candidate.isEmpty() && candidate.startsWith(QLatin1Char('/')) && !out.contains(candidate))
             out.append(candidate);
     }
 }
@@ -214,7 +232,7 @@ UpdateWatcher::SymlinkTargetInfo UpdateWatcher::probeSymlinkTarget(QString const
 
     QByteArray const encoded = QFile::encodeName(canonical);
     struct stat st {};
-    if (::stat(encoded.constData(), &st) != 0)
+    if (::lstat(encoded.constData(), &st) != 0)
         return info;
 
     if (!S_ISREG(st.st_mode))
@@ -290,22 +308,12 @@ QString UpdateWatcher::resolveLaunchEntryPath(
             candidates.append(arg0);
         } else {
             append_path_candidates(candidates, effectivePathEnv, arg0);
-            if (!useCustomPathEnv) {
-                QString const found = QStandardPaths::findExecutable(arg0);
-                if (!found.isEmpty() && !candidates.contains(found))
-                    candidates.append(found);
-            }
         }
     }
 
     // Fallback PATH scan for "ravel-shell" when argv[0] was overwritten to a store path
-    // or passed without a stable external symlink path.
+    // or passed without a stable external symlink path. Only absolute PATH entries are considered.
     append_path_candidates(candidates, effectivePathEnv, QStringLiteral("ravel-shell"));
-    if (!useCustomPathEnv) {
-        QString const found = QStandardPaths::findExecutable(QStringLiteral("ravel-shell"));
-        if (!found.isEmpty() && !candidates.contains(found))
-            candidates.append(found);
-    }
 
     // Distro-agnostic Nix / Home-Manager / NixOS standard profile fallbacks (guarded strictly
     // by matching the running binary's canonical store directory & executable name).
@@ -326,6 +334,52 @@ QString UpdateWatcher::resolveLaunchEntryPath(
             return matched;
     }
     return {};
+}
+
+QProcessEnvironment UpdateWatcher::sanitizedRestartEnvironment(
+    QProcessEnvironment const& baseEnv,
+    bool symlinkMode,
+    QString const& runningCanonical)
+{
+    QProcessEnvironment env = baseEnv;
+    if (!symlinkMode || !is_immutable_store_path(runningCanonical))
+        return env;
+
+    // Drop single-path Nix wrapper env vars (--set-default / --set) when they point
+    // into /nix/store/ so relaunch never inherits a stale generation's store paths
+    // (e.g. a GC'd fonts.conf), while keeping user-configured non-Nix overrides intact.
+    for (QString const& var : {
+             QStringLiteral("FONTCONFIG_FILE"),
+             QStringLiteral("LADYBIRD_PREFIX"),
+             QStringLiteral("LADYBIRD_LIBEXEC_DIR"),
+             QStringLiteral("RAVEL_LADYBIRD_RUNTIME_PREFIX"),
+         }) {
+        if (env.contains(var) && is_immutable_store_path(env.value(var).trimmed()))
+            env.remove(var);
+    }
+
+    if (QFileInfo(runningCanonical).fileName().endsWith(QStringLiteral("-wrapped"))) {
+        for (QString const& var : {
+                 QStringLiteral("QT_PLUGIN_PATH"),
+                 QStringLiteral("QML_IMPORT_PATH"),
+                 QStringLiteral("QML2_IMPORT_PATH"),
+                 QStringLiteral("NIXPKGS_QT6_QML_IMPORT_PATH"),
+             }) {
+            if (!env.contains(var))
+                continue;
+            QStringList kept;
+            for (QString const& entry : env.value(var).split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
+                if (!is_immutable_store_path(entry))
+                    kept.append(entry);
+            }
+            if (kept.isEmpty())
+                env.remove(var);
+            else
+                env.insert(var, kept.join(QLatin1Char(':')));
+        }
+    }
+
+    return env;
 }
 
 QString UpdateWatcher::restartExecutablePath() const
@@ -362,7 +416,8 @@ void UpdateWatcher::startWatching(
             pollIntervalMs,
             debounceMs,
             /*searchPathEnv=*/QString(),
-            /*includeSystemFallbacks=*/true);
+            /*includeSystemFallbacks=*/true,
+            /*requiredStorePrefix=*/QStringLiteral("/nix/store/"));
         return;
     }
 
@@ -381,6 +436,8 @@ void UpdateWatcher::startWatching(
     m_launchPath = absolutePath;
     m_runningCanonical = runningCanonical;
     m_runningCanonicalDir = QFileInfo(runningCanonical).absolutePath();
+    m_runningCanonicalFileName = QFileInfo(runningCanonical).fileName();
+    m_requiredStorePrefix.clear();
     m_baselineStamp = probeBinary(m_watchedPath);
     m_latestStamp = m_baselineStamp;
     m_dismissedStamp = {};
@@ -398,7 +455,8 @@ void UpdateWatcher::startWatchingSymlinkInternal(
     int pollIntervalMs,
     int debounceMs,
     QString const& searchPathEnv,
-    bool includeSystemFallbacks)
+    bool includeSystemFallbacks,
+    QString const& requiredStorePrefix)
 {
     QString const resolvedLaunch = resolveLaunchEntryPath(
         runningCanonical,
@@ -419,9 +477,19 @@ void UpdateWatcher::startWatchingSymlinkInternal(
     QString const resolvedRunning = runningInfo.canonicalFilePath().isEmpty()
         ? runningInfo.absoluteFilePath()
         : runningInfo.canonicalFilePath();
-    QString const runningDir = QFileInfo(resolvedRunning).absolutePath();
-    if (runningDir.isEmpty() || baseline.canonicalDir != runningDir)
+    QFileInfo const resolvedRunningInfo(resolvedRunning);
+    QString const runningDir = resolvedRunningInfo.absolutePath();
+    QString const runningFileName = resolvedRunningInfo.fileName();
+    if (runningDir.isEmpty() || runningFileName.isEmpty() || baseline.canonicalDir != runningDir)
         return;
+
+    QString normalizedPrefix = normalize_store_prefix(requiredStorePrefix);
+    if (normalizedPrefix.isEmpty() && is_immutable_store_path(resolvedRunning))
+        normalizedPrefix = QStringLiteral("/nix/store/");
+    if (!normalizedPrefix.isEmpty()
+        && (!resolvedRunning.startsWith(normalizedPrefix) || !baseline.canonicalPath.startsWith(normalizedPrefix))) {
+        return;
+    }
 
     m_symlinkMode = true;
     m_launchPath = resolvedLaunch;
@@ -429,6 +497,8 @@ void UpdateWatcher::startWatchingSymlinkInternal(
     m_watchedDir = QFileInfo(resolvedLaunch).absolutePath();
     m_runningCanonical = resolvedRunning;
     m_runningCanonicalDir = runningDir;
+    m_runningCanonicalFileName = runningFileName;
+    m_requiredStorePrefix = normalizedPrefix;
     m_latestCanonicalDir = runningDir;
     m_dismissedCanonicalDir.clear();
     m_baselineStamp = baseline.stamp;
@@ -442,6 +512,18 @@ void UpdateWatcher::startWatchingSymlinkInternal(
 
     m_pollTimer.start();
     m_watching = true;
+}
+
+UpdateWatcher::SymlinkTargetInfo UpdateWatcher::validatedSymlinkTarget(QString const& launchPath) const
+{
+    SymlinkTargetInfo const target = probeSymlinkTarget(launchPath);
+    if (!target.valid)
+        return {};
+    if (!matches_running_binary_name(target.canonicalFileName, m_runningCanonicalFileName))
+        return {};
+    if (!m_requiredStorePrefix.isEmpty() && !target.canonicalPath.startsWith(m_requiredStorePrefix))
+        return {};
+    return target;
 }
 
 void UpdateWatcher::stopWatching()
@@ -461,6 +543,8 @@ void UpdateWatcher::stopWatching()
     m_launchPath.clear();
     m_runningCanonical.clear();
     m_runningCanonicalDir.clear();
+    m_runningCanonicalFileName.clear();
+    m_requiredStorePrefix.clear();
     m_latestCanonicalDir.clear();
     m_dismissedCanonicalDir.clear();
     m_baselineStamp = {};
@@ -484,7 +568,7 @@ void UpdateWatcher::dismissUpdate()
         if (!m_latestCanonicalDir.isEmpty()) {
             m_dismissedCanonicalDir = m_latestCanonicalDir;
         } else if (!m_launchPath.isEmpty()) {
-            SymlinkTargetInfo const current = probeSymlinkTarget(m_launchPath);
+            SymlinkTargetInfo const current = validatedSymlinkTarget(m_launchPath);
             if (current.valid)
                 m_dismissedCanonicalDir = current.canonicalDir;
         }
@@ -492,20 +576,27 @@ void UpdateWatcher::dismissUpdate()
     if (m_latestStamp.valid)
         m_dismissedStamp = m_latestStamp;
     else if (!m_watchedPath.isEmpty())
-        m_dismissedStamp = m_symlinkMode ? probeSymlinkTarget(m_launchPath).stamp : probeBinary(m_watchedPath);
+        m_dismissedStamp = m_symlinkMode ? validatedSymlinkTarget(m_launchPath).stamp : probeBinary(m_watchedPath);
     setUpdateAvailable(false, m_updateSummary);
 }
 
 bool UpdateWatcher::restartToUpdate()
 {
     QString const exePath = restartExecutablePath();
+    if (exePath.isEmpty())
+        return false;
 
-    if (!m_testMode) {
-        bool const targetValid = m_symlinkMode
-            ? probeSymlinkTarget(exePath).valid
-            : probeBinary(exePath).valid;
-        if (exePath.isEmpty() || !targetValid)
+    if (m_symlinkMode) {
+        // Security: re-validate the resolved symlink target right before exec
+        // (same filename + store-prefix gate as evaluateSymlinkUpdate) to block
+        // TOCTOU swaps between update detection and clicking Restart.
+        if (!validatedSymlinkTarget(exePath).valid) {
+            if (m_updateAvailable)
+                setUpdateAvailable(false, m_updateSummary);
             return false;
+        }
+    } else if (!m_testMode && !probeBinary(exePath).valid) {
+        return false;
     }
 
     emit beforeRestartRequested();
@@ -527,28 +618,11 @@ bool UpdateWatcher::restartToUpdate()
     QProcess proc;
     proc.setProgram(exePath);
     proc.setArguments(QStringList {});
-    if (m_symlinkMode && is_immutable_store_path(m_runningCanonical)
-        && QFileInfo(m_runningCanonical).fileName().endsWith(QStringLiteral("-wrapped"))) {
-        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-        for (QString const& var : {
-                 QStringLiteral("QT_PLUGIN_PATH"),
-                 QStringLiteral("QML_IMPORT_PATH"),
-                 QStringLiteral("QML2_IMPORT_PATH"),
-                 QStringLiteral("NIXPKGS_QT6_QML_IMPORT_PATH"),
-             }) {
-            if (!env.contains(var))
-                continue;
-            QStringList kept;
-            for (QString const& entry : env.value(var).split(QLatin1Char(':'), Qt::SkipEmptyParts)) {
-                if (!is_immutable_store_path(entry))
-                    kept.append(entry);
-            }
-            if (kept.isEmpty())
-                env.remove(var);
-            else
-                env.insert(var, kept.join(QLatin1Char(':')));
-        }
-        proc.setProcessEnvironment(env);
+    if (m_symlinkMode && is_immutable_store_path(m_runningCanonical)) {
+        proc.setProcessEnvironment(sanitizedRestartEnvironment(
+            QProcessEnvironment::systemEnvironment(),
+            m_symlinkMode,
+            m_runningCanonical));
     }
 
     if (!proc.startDetached())
@@ -570,7 +644,8 @@ void UpdateWatcher::setSymlinkWatchForTesting(
     QString const& launchArg0,
     int pollIntervalMs,
     int debounceMs,
-    QString const& searchPathEnv)
+    QString const& searchPathEnv,
+    QString const& requiredStorePrefix)
 {
     m_testMode = true;
     stopWatching();
@@ -589,7 +664,8 @@ void UpdateWatcher::setSymlinkWatchForTesting(
         pollIntervalMs,
         debounceMs,
         isolatedPathEnv,
-        /*includeSystemFallbacks=*/false);
+        /*includeSystemFallbacks=*/false,
+        requiredStorePrefix);
 }
 
 void UpdateWatcher::triggerUpdateAvailableForTesting(bool available, QString const& summary)
@@ -690,7 +766,7 @@ void UpdateWatcher::evaluateSymlinkUpdate()
         return;
     }
 
-    SymlinkTargetInfo const target = probeSymlinkTarget(m_launchPath);
+    SymlinkTargetInfo const target = validatedSymlinkTarget(m_launchPath);
     if (!target.valid || target.canonicalDir == m_runningCanonicalDir) {
         if (m_updateAvailable)
             setUpdateAvailable(false, m_updateSummary);

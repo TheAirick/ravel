@@ -2,6 +2,7 @@
 
 #include <QFileSystemWatcher>
 #include <QObject>
+#include <QProcessEnvironment>
 #include <QQmlEngine>
 #include <QString>
 #include <QTimer>
@@ -58,6 +59,10 @@ public:
         QString const& launchArg0,
         QString const& searchPathEnv = QString(),
         bool includeSystemFallbacks = true);
+    static QProcessEnvironment sanitizedRestartEnvironment(
+        QProcessEnvironment const& baseEnv,
+        bool symlinkMode,
+        QString const& runningCanonical);
 
     bool updateAvailable() const { return m_updateAvailable; }
     QString updateSummary() const { return m_updateSummary; }
@@ -86,7 +91,8 @@ public:
         QString const& launchArg0,
         int pollIntervalMs = 50,
         int debounceMs = 30,
-        QString const& searchPathEnv = QString());
+        QString const& searchPathEnv = QString(),
+        QString const& requiredStorePrefix = QString());
     void triggerUpdateAvailableForTesting(bool available, QString const& summary = QString());
     void checkForUpdateNowForTesting();
     void resetForTesting();
@@ -105,7 +111,9 @@ private:
         int pollIntervalMs,
         int debounceMs,
         QString const& searchPathEnv,
-        bool includeSystemFallbacks);
+        bool includeSystemFallbacks,
+        QString const& requiredStorePrefix);
+    SymlinkTargetInfo validatedSymlinkTarget(QString const& launchPath) const;
     void onWatchedPathChanged();
     void evaluateUpdate();
     void evaluateSymlinkUpdate();
@@ -120,6 +128,8 @@ private:
     QString m_launchPath;
     QString m_runningCanonical;
     QString m_runningCanonicalDir;
+    QString m_runningCanonicalFileName;
+    QString m_requiredStorePrefix;
     QString m_latestCanonicalDir;
     QString m_dismissedCanonicalDir;
     bool m_symlinkMode { false };
