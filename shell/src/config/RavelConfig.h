@@ -178,6 +178,7 @@ public:
     static QString normalizeVimHintChars(QString const& raw, bool* ok = nullptr);
     static bool isValidAutomationTrust(QString const& trust);
     static bool isValidLoginsMode(QString const& mode);
+    static bool isValidWebMode(QString const& mode);
     static bool isValidSearchEngine(QString const& engine);
     static bool isValidAppIcon(QString const& variant);
     static bool isValidSearchCustomUrl(QString const& url, QString* outError = nullptr);
@@ -190,6 +191,7 @@ public:
         bool allowAgentAuth { false };
         QStringList allowedDomains;
         std::optional<QString> logins; // "shared" | "sandboxed"
+        std::optional<QString> web; // "allowed-only" | "public" (RAV-49)
 
         bool operator==(SpaceAutomationPolicy const& other) const = default;
     };
@@ -418,6 +420,10 @@ public:
     Q_INVOKABLE QString spaceAutomationTrust(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE bool spaceAutomationAllowAuth(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QString spaceLoginsMode(QString const& spaceKey, QString const& spaceName = QString()) const;
+    // RAV-49: "allowed-only" (default) or "public" (agents may open/read any public site, logged out).
+    Q_INVOKABLE QString spaceWebMode(QString const& spaceKey, QString const& spaceName = QString()) const;
+    // True only when automation is on, Space trust is not off, and web = "public".
+    Q_INVOKABLE bool spacePublicWebEffective(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QStringList spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName = QString()) const;
     Q_INVOKABLE QString spaceAutomationMatchingDomain(QString const& spaceKey, QString const& rawUrl, QString const& spaceName = QString()) const;
     static bool hostMatchesAutomationPattern(QString const& host, QString const& rawPattern);
@@ -425,6 +431,7 @@ public:
     Q_INVOKABLE void setSpaceAutomationTrust(QString const& spaceKey, QString const& trust);
     Q_INVOKABLE void setSpaceAutomationAllowAuth(QString const& spaceKey, bool allow);
     Q_INVOKABLE void setSpaceLoginsMode(QString const& spaceKey, QString const& mode);
+    Q_INVOKABLE void setSpaceWebMode(QString const& spaceKey, QString const& mode);
     Q_INVOKABLE bool addSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
     Q_INVOKABLE bool removeSpaceAutomationDomain(QString const& spaceKey, QString const& domain);
     Q_INVOKABLE void setSpaceAutomationAllowedDomains(QString const& spaceKey, QStringList const& domains);

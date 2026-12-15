@@ -117,6 +117,7 @@ enum class HeadlessCliMode {
     Check,
     Read,
     Snapshot,
+    PublicRead,
 };
 
 HeadlessCliMode find_headless_arg(int argc, char* argv[], QString& outUrl)
@@ -138,6 +139,8 @@ HeadlessCliMode find_headless_arg(int argc, char* argv[], QString& outUrl)
     for (int i = 1; i < argc; ++i) {
         if (match_flag(i, "--headless-check", "--headless-check="))
             return HeadlessCliMode::Check;
+        if (match_flag(i, "--headless-public-read", "--headless-public-read="))
+            return HeadlessCliMode::PublicRead;
         if (match_flag(i, "--headless-read", "--headless-read="))
             return HeadlessCliMode::Read;
         if (match_flag(i, "--headless-snapshot", "--headless-snapshot="))
@@ -1061,6 +1064,8 @@ int main(int argc, char* argv[])
         return Ravel::run_headless_read(argc > 0 ? argv[0] : "ravel-shell", headlessUrl);
     case HeadlessCliMode::Snapshot:
         return Ravel::run_headless_snapshot(argc > 0 ? argv[0] : "ravel-shell", headlessUrl);
+    case HeadlessCliMode::PublicRead:
+        return Ravel::run_headless_public_read(argc > 0 ? argv[0] : "ravel-shell", headlessUrl);
     case HeadlessCliMode::None:
         break;
     }
@@ -1095,6 +1100,10 @@ int main(int argc, char* argv[])
     const QCommandLineOption headlessReadOption(
         QStringLiteral("headless-read"),
         QStringLiteral("Load <url> in an offscreen HeadlessWebView and print extracted Markdown as JSON."),
+        QStringLiteral("url"));
+    const QCommandLineOption headlessPublicReadOption(
+        QStringLiteral("headless-public-read"),
+        QStringLiteral("Read a PUBLIC http(s) <url> in a fresh signed-out headless profile; local/private hosts and redirects to them are refused (RAV-49)."),
         QStringLiteral("url"));
     const QCommandLineOption headlessSnapshotOption(
         QStringLiteral("headless-snapshot"),
@@ -1204,6 +1213,7 @@ int main(int argc, char* argv[])
     parser.addOption(renderCheckOption);
     parser.addOption(headlessCheckOption);
     parser.addOption(headlessReadOption);
+    parser.addOption(headlessPublicReadOption);
     parser.addOption(headlessSnapshotOption);
     parser.addOption(printGraphicsInfoOption);
     parser.addOption(exerciseHoverOverlayOption);
@@ -5067,6 +5077,8 @@ int main(int argc, char* argv[])
                     QQuickItem* defaultLoginsSeg = nullptr;
                     QQuickItem* defaultDomainsRow = nullptr;
                     QQuickItem* defaultDomains = nullptr;
+                    QQuickItem* defaultPublicWebRow = nullptr;
+                    QQuickItem* defaultPublicWebToggle = nullptr;
                     pumpUntil([&]() {
                         autoSpaceToggle = findQuickItem(settingsPage, QStringLiteral("settingsControl_automation_space_enabled"));
                         perSpaceTitle = findQuickItem(settingsPage, QStringLiteral("settingsAutomationPerSpaceTitle"));
@@ -5076,8 +5088,11 @@ int main(int argc, char* argv[])
                         defaultLoginsSeg = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_logins_default"));
                         defaultDomainsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_domains_default"));
                         defaultDomains = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_domains_default"));
+                        defaultPublicWebRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_public_web_default"));
+                        defaultPublicWebToggle = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_public_web_default"));
                         return autoSpaceToggle && perSpaceTitle && defaultCard && defaultTrustSeg
-                            && defaultLoginsRow && defaultLoginsSeg && defaultDomainsRow && defaultDomains;
+                            && defaultLoginsRow && defaultLoginsSeg && defaultDomainsRow && defaultDomains
+                            && defaultPublicWebRow && defaultPublicWebToggle;
                     }, 800);
 
                     bool const urlIsAuto = tabMgr->activeUrl() == QStringLiteral("ravel://settings#automation");
@@ -5086,7 +5101,8 @@ int main(int argc, char* argv[])
                         && perSpaceTitle->property("textFormat").toInt() == static_cast<int>(Qt::PlainText);
                     bool const noDupAllowToggle = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_allow_auth_default")) == nullptr;
                     bool const collapsedWhenOff = defaultLoginsRow && !defaultLoginsRow->isVisible()
-                        && defaultDomainsRow && !defaultDomainsRow->isVisible();
+                        && defaultDomainsRow && !defaultDomainsRow->isVisible()
+                        && defaultPublicWebRow && !defaultPublicWebRow->isVisible();
                     bool clickReactiveOk = false;
                     bool loginsLabelsOk = false;
                     if (defaultCard && defaultTrustSeg && defaultLoginsRow && defaultLoginsSeg && defaultDomainsRow && defaultDomains) {
@@ -5105,6 +5121,25 @@ int main(int argc, char* argv[])
                             && defaultDomains->isEnabled()
                             && noSilentEscalation
                             && explicitShareWorks;
+
+                        // RAV-49: "Let agents browse public websites" toggle writes web = public / allowed-only.
+                        if (defaultPublicWebRow && defaultPublicWebToggle) {
+                            bool const publicOffByDefault = defaultPublicWebRow->isVisible()
+                                && !defaultPublicWebToggle->property("currentValue").toBool()
+                                && config->spaceWebMode(QStringLiteral("default")) == QStringLiteral("allowed-only");
+                            QMetaObject::invokeMethod(defaultPublicWebToggle, "activate", Q_ARG(QVariant, true));
+                            pumpMs(40);
+                            bool const publicOn = config->spaceWebMode(QStringLiteral("default")) == QStringLiteral("public")
+                                && defaultPublicWebToggle->property("currentValue").toBool()
+                                && defaultPublicWebRow->property("title").toString() == QStringLiteral("Let agents browse public websites");
+                            QMetaObject::invokeMethod(defaultPublicWebToggle, "activate", Q_ARG(QVariant, false));
+                            pumpMs(40);
+                            bool const publicOff = config->spaceWebMode(QStringLiteral("default")) == QStringLiteral("allowed-only")
+                                && !defaultPublicWebToggle->property("currentValue").toBool();
+                            clickReactiveOk = clickReactiveOk && publicOffByDefault && publicOn && publicOff;
+                        } else {
+                            clickReactiveOk = false;
+                        }
 
                         QVariantList const lm = defaultLoginsSeg->property("model").toList();
                         loginsLabelsOk = lm.size() == 2

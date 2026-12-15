@@ -1117,6 +1117,214 @@ void testDisabledAutomationSpacePolicyRefusal()
 
 }
 
+void testRav49PublicWebPolicyAndConfig()
+{
+    using Ravel::PublicWebCheck;
+    auto check = [](QString const& url) {
+        QString norm;
+        QString host;
+        QString msg;
+        return AuthReadPolicy::checkPublicWebUrl(url, norm, host, msg);
+    };
+
+    // Public hosts pass (mirrors crates/ravel-ipc/src/public_web.rs).
+    for (char const* url : {
+             "https://en.wikipedia.org/wiki/Ladybird_(web_browser)",
+             "http://example.com/",
+             "https://WWW.Example.COM./path?q=1#frag",
+             "https://example.com:8443/x",
+             "http://93.184.215.14/",
+             "http://1.1/",
+         }) {
+        expect(check(QString::fromLatin1(url)) == PublicWebCheck::Ok,
+            QStringLiteral("public URL allowed: %1").arg(QString::fromLatin1(url)));
+    }
+    {
+        QString norm, host, msg;
+        expect(AuthReadPolicy::checkPublicWebUrl(QStringLiteral("http://1.1/"), norm, host, msg) == PublicWebCheck::Ok
+                && host == QStringLiteral("1.0.0.1"),
+            QStringLiteral("WHATWG IPv4 shorthand normalized like Rust"));
+    }
+
+    // Local, private, internal, and non-http(s) targets are refused.
+    for (char const* url : {
+             "http://localhost/",
+             "http://LOCALHOST:8080/",
+             "http://api.localhost/",
+             "http://127.0.0.1",
+             "http://127.0.0.1:8080/admin",
+             "http://0.0.0.0/",
+             "http://10.0.0.1/",
+             "http://172.16.5.4/",
+             "http://192.168.1.1/",
+             "http://169.254.169.254/latest/meta-data/",
+             "http://100.64.0.1/",
+             "http://224.0.0.1/",
+             "http://[::1]/",
+             "http://[fc00::1]/",
+             "http://2130706433/",
+             "http://0x7f.1/",
+             "http://0177.0.0.1/",
+             "http://127.1/",
+             "http://router/",
+             "http://printer.local/",
+             "http://db.internal/",
+             "http://box.home.arpa/",
+             "file:///etc/passwd",
+             "ravel://settings",
+             "about:config",
+             "data:text/html,hi",
+             "javascript:alert(1)",
+             "https://user:pw@example.com/",
+             "https://example.com@127.0.0.1/",
+             "http://example.com\\@127.0.0.1/",
+             "http://%31%32%37.0.0.1/",
+             "",
+         }) {
+        expect(check(QString::fromLatin1(url)) != PublicWebCheck::Ok,
+            QStringLiteral("non-public URL refused: %1").arg(QString::fromLatin1(url)));
+    }
+
+    // IPv6 classification for DNS answers.
+    auto v6 = [](std::initializer_list<int> segs) {
+        quint8 b[16] = {};
+        int i = 0;
+        for (int seg : segs) {
+            b[2 * i] = static_cast<quint8>((seg >> 8) & 0xff);
+            b[2 * i + 1] = static_cast<quint8>(seg & 0xff);
+            ++i;
+        }
+        return AuthReadPolicy::isPublicIpv6(b);
+    };
+    expect(!v6({ 0, 0, 0, 0, 0, 0, 0, 1 }), QStringLiteral("::1 is not public"));
+    expect(!v6({ 0xfd12, 0x3456, 0, 0, 0, 0, 0, 1 }), QStringLiteral("fd00::/8 ULA is not public"));
+    expect(!v6({ 0xfe80, 0, 0, 0, 0, 0, 0, 1 }), QStringLiteral("fe80::/10 is not public"));
+    expect(!v6({ 0, 0, 0, 0, 0, 0xffff, 0xc0a8, 0x0001 }), QStringLiteral("::ffff:192.168.0.1 is not public"));
+    expect(v6({ 0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111 }), QStringLiteral("2606:4700:4700::1111 is public"));
+    {
+        QString msg;
+        expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("127.0.0.1"), msg) == PublicWebCheck::NotPublic,
+            QStringLiteral("resolvePublicWebHost refuses loopback literal"));
+        expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("1.1.1.1"), msg) == PublicWebCheck::Ok,
+            QStringLiteral("resolvePublicWebHost accepts public literal without DNS"));
+    }
+
+    // Config parity: web = "public" parses, defaults to allowed-only, rejects unknown values.
+    RavelConfig cfg(false);
+    expect(cfg.loadFromTomlStrings(QStringLiteral(
+               "[automation]\n"
+               "enabled = true\n"
+               "\n"
+               "[automation.spaces.automation]\n"
+               "trust = \"full-control\"\n"
+               "allow_agent_auth = true\n"
+               "allowed_domains = [\"netflix.com\"]\n"
+               "web = \"public\"\n"
+               "\n"
+               "[automation.spaces.research]\n"
+               "trust = \"read-only\"\n"
+               "logins = \"sandboxed\"\n"
+               "web = \"public\"\n"
+               "\n"
+               "[automation.spaces.quiet]\n"
+               "trust = \"off\"\n"
+               "logins = \"sandboxed\"\n"
+               "web = \"public\"\n"
+               "\n"
+               "[automation.spaces.work]\n"
+               "trust = \"read-only\"\n"
+               "logins = \"sandboxed\"\n"
+               "allowed_domains = [\"example.com\"]\n")),
+        QStringLiteral("load web = public fixture"));
+    expect(cfg.spaceWebMode(QStringLiteral("automation")) == QStringLiteral("public"), QStringLiteral("web = public parsed"));
+    expect(cfg.spaceWebMode(QStringLiteral("work")) == QStringLiteral("allowed-only"), QStringLiteral("web defaults to allowed-only"));
+    expect(cfg.spacePublicWebEffective(QStringLiteral("automation")), QStringLiteral("public web effective for automation"));
+    expect(!cfg.spacePublicWebEffective(QStringLiteral("quiet")), QStringLiteral("trust off wins over web = public"));
+    expect(!cfg.spacePublicWebEffective(QStringLiteral("work")), QStringLiteral("allowed-only Space has no public web"));
+
+    RavelConfig bad(false);
+    expect(!bad.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nweb = \"everything\"\n")),
+        QStringLiteral("unknown web value rejected (Rust strict parity)"));
+
+    // Signed-in reads stay gated by allowed_domains even with web = public.
+    PolicyDecision const signedIn = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://en.wikipedia.org/wiki/Ladybird"));
+    expect(!signedIn.allowed && signedIn.reason == QStringLiteral("domain_not_allowed"),
+        QStringLiteral("signed-in read of non-allowlisted public site still denied in public Space"));
+    PolicyDecision const signedInAllowlisted = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://www.netflix.com/browse"));
+    expect(signedInAllowlisted.allowed, QStringLiteral("signed-in read of allowlisted site unchanged"));
+
+    // Live tabs: public hosts only in public + sandboxed Spaces; never local addresses.
+    expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("public + sandboxed Space may open public host in a live tab"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("127.0.0.1")),
+        QStringLiteral("public + sandboxed Space never opens loopback"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("localhost")),
+        QStringLiteral("public + sandboxed Space never opens localhost"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("shared-logins Space never opens non-allowlisted host in a live tab"));
+    expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("www.netflix.com")),
+        QStringLiteral("allowlisted host still allowed in shared-logins Space"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("quiet"), QStringLiteral("Quiet"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("trust off Space never opens public host"));
+
+    PolicyDecision const liveShared = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(!liveShared.allowed && liveShared.reason == QStringLiteral("domain_not_allowed")
+            && liveShared.message.contains(QStringLiteral("ravel_read")),
+        QStringLiteral("shared Space live-tab denial explains the public read path"));
+    PolicyDecision const liveSandboxed = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("https://en.wikipedia.org/"), false);
+    expect(liveSandboxed.allowed, QStringLiteral("sandboxed public Space live-tab policy allows public site"));
+    PolicyDecision const liveLoopback = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("http://127.0.0.1:8080/"), false);
+    expect(!liveLoopback.allowed, QStringLiteral("sandboxed public Space live-tab policy refuses loopback"));
+
+    cfg.setAutomationEnabled(false);
+    expect(!cfg.spacePublicWebEffective(QStringLiteral("automation")), QStringLiteral("kill switch wins over web = public"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("en.wikipedia.org")),
+        QStringLiteral("kill switch blocks public live tabs"));
+
+    // Persistence + hot reload: toggle writes web = "public", external edit reloads cleanly.
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid (rav49)"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("ravel/config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("ravel/theme.toml"));
+    RavelConfig live(false);
+    live.loadFromPaths(cfgPath, themePath, false);
+    live.setPersistenceEnabled(true);
+    live.setAutomationEnabled(true);
+    live.setSpaceAutomationTrust(QStringLiteral("automation"), QStringLiteral("read-only"));
+    live.setSpaceWebMode(QStringLiteral("automation"), QStringLiteral("public"));
+    live.setSpaceWebMode(QStringLiteral("automation"), QStringLiteral("bogus"));
+    live.flushPendingWrites();
+    QFile written(cfgPath);
+    expect(written.open(QIODevice::ReadOnly), QStringLiteral("rav49 config written"));
+    QString const text = QString::fromUtf8(written.readAll());
+    written.close();
+    expect(text.contains(QStringLiteral("web = \"public\"")), QStringLiteral("toggle persists web = \"public\""));
+    expect(!text.contains(QStringLiteral("bogus")), QStringLiteral("invalid web mode never written"));
+
+    QString edited = text;
+    edited.replace(QStringLiteral("web = \"public\""), QStringLiteral("web = \"allowed-only\""));
+    {
+        QFile out(cfgPath);
+        expect(out.open(QIODevice::WriteOnly | QIODevice::Truncate), QStringLiteral("rewrite rav49 config"));
+        out.write(edited.toUtf8());
+    }
+    live.reload();
+    expect(live.lastConfigValid(), QStringLiteral("hot reload with web = allowed-only stays valid"));
+    expect(live.spaceWebMode(QStringLiteral("automation")) == QStringLiteral("allowed-only"),
+        QStringLiteral("hot reload picks up web = allowed-only"));
+
+    // Reset Automation clears web too.
+    live.setSpaceWebMode(QStringLiteral("automation"), QStringLiteral("public"));
+    live.resetCategory(QStringLiteral("automation"));
+    expect(live.spaceWebMode(QStringLiteral("automation")) == QStringLiteral("allowed-only"),
+        QStringLiteral("Reset Automation clears web = public"));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1133,6 +1341,7 @@ int main(int argc, char** argv)
     testSandboxedLoginsEffectiveAuthPolicy();
     testPromptInjectionSanitizersAndUntrustedMeta();
     testDisabledAutomationSpacePolicyRefusal();
+    testRav49PublicWebPolicyAndConfig();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";

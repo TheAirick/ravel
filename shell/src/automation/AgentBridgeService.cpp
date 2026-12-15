@@ -930,7 +930,7 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
         QString host;
         if (!AuthReadPolicy::validateAuthHttpUrl(url, norm, host))
             return false;
-        return AuthReadPolicy::hostMatchesAllowlist(host, c->spaceAutomationAllowedDomains(spaceId, wsName));
+        return AuthReadPolicy::spaceAllowsLiveHost(c, spaceId, wsName, host);
     });
     view->setConsoleCaptureAllowed(true);
 }
@@ -1703,7 +1703,7 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         QString host;
         if (!AuthReadPolicy::validateAuthHttpUrl(tab.url, normUrl, host))
             continue;
-        if (!AuthReadPolicy::hostMatchesAllowlist(host, cfg->spaceAutomationAllowedDomains(tab.workspaceId, wsName)))
+        if (!AuthReadPolicy::spaceAllowsLiveHost(cfg, tab.workspaceId, wsName, host))
             continue;
 
         QString const pubUrl = sanitizePublicTabUrl(normUrl);

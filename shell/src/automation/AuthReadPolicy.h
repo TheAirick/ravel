@@ -25,10 +25,31 @@ struct PolicyDecision {
     QStringList allowedDomains;
 };
 
+// RAV-49: outcome of the public-web URL guard (mirrors `ravel_ipc::public_web`).
+enum class PublicWebCheck {
+    Ok,
+    InvalidUrl,
+    NotPublic,
+    Unresolvable,
+};
+
 // Pure Qt policy, URL/domain allowlist, redirect/login/CAPTCHA classification, and
 // read-only guard logic for RAV-37 signed-in background reads.
 class AuthReadPolicy {
 public:
+    // RAV-49 public web: only http(s) URLs whose host is a public DNS name or public IPv4
+    // literal pass. localhost, loopback/private/link-local/CGNAT/reserved IPs (including
+    // WHATWG IPv4 shorthands such as 2130706433 or 0x7f.1), single-label and local-only
+    // names (.local, .internal, .lan, ...), userinfo, and every non-http(s) scheme are refused.
+    static PublicWebCheck checkPublicWebUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost, QString& outMessage);
+    // Resolves `host` and refuses it if ANY address is not globally routable.
+    static PublicWebCheck resolvePublicWebHost(QString const& host, QString& outMessage);
+    static bool isPublicIpv4(quint32 hostOrderAddress);
+    static bool isPublicIpv6(quint8 const (&bytes)[16]);
+    // Live tabs: allowlisted host, OR (Space web = "public" AND Space logins = "sandboxed"
+    // AND the host is public). Shared-login Spaces never browse beyond allowed_domains so
+    // agents can never ride the user's own sessions on arbitrary sites.
+    static bool spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host);
     static bool validateAuthHttpUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
     static bool hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains);
     static bool isTrustedFederatedSsoUrl(QString const& rawUrl);

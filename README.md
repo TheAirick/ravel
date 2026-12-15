@@ -90,6 +90,7 @@ Fast, keyboard-friendly `ravel://settings` backed directly by `~/.config/ravel/c
 - **Simultaneous Background Agent Space** — Run offscreen live agent tabs with zero focus or Space theft:
   - Toggleable **Dedicated Automation Space** (ON/OFF)
   - Per-Space **Sandboxed vs. Shared** login controls and strict **domain allowlists**
+  - Per-Space **public web** switch (`web = "public"`): agents may read any public website, always signed out in a fresh private session, while your computer and home network stay blocked
   - **Live Peek** with instant **Pause** and **Take Over** controls
   - True live-tab DOM reads with **prompt-injection guardrails** (hidden-text filtering and random-nonce content fencing)
 
@@ -196,6 +197,24 @@ ravel read --tab tab_1
 ravel snapshot --tab tab_1
 ravel mcp                     # stdio MCP server (15 tools)
 ```
+
+### Agent web access per Space
+
+Each Space has its own rules for scripts and assistants under `[automation.spaces.<space-id>]`:
+
+```toml
+[automation.spaces.automation]
+trust = "full-control"           # off | read-only | full-control
+allowed_domains = ["netflix.com"] # sites agents may use with your saved logins
+web = "public"                   # allowed-only (default) | public
+```
+
+- **`web = "allowed-only"`** (default) — agents only reach the sites in `allowed_domains`.
+- **`web = "public"`** — Settings → Automation → *Let agents browse public websites*. Agents can also read **any public `http(s)` site**: `ravel read <url> --space automation` or MCP `ravel_read` (omit `auth`, or pass `auth: false`). Each read runs in a fresh, signed-out, throwaway headless profile — never your sessions, never your open windows.
+  - Always blocked, even in public mode: `localhost`, loopback, private and link-local addresses (`10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `100.64/10`, `fc00::/7`, `fe80::/10`, …), single-label and local-only names (`.local`, `.internal`, `.lan`, `.home.arpa`, …), hostnames that resolve to any of those, `file:`, `ravel:` and every other non-`http(s)` scheme. The same checks run on every redirect hop.
+  - **Signed-in reads are unchanged:** `auth: true` / `--auth` still require the site in `allowed_domains`.
+  - Live agent tabs (`ravel_open_tab`, `ravel_navigate`) only open public sites when the Space also uses `logins = "sandboxed"`; Spaces that share your saved logins stay limited to `allowed_domains`.
+  - The kill switch (`automation.enabled`), Space trust `off`, and the untrusted-content guardrails still apply.
 
 ---
 

@@ -1,5 +1,7 @@
 #include "HeadlessRunner.h"
 
+#include "automation/AuthReadPolicy.h"
+
 #include "PageExtractScripts.h"
 #include "RavelWebApplication.h"
 #include "StringUtils.h"
@@ -12,8 +14,11 @@
 #include <AK/Utf8View.h>
 #include <LibCore/EventLoop.h>
 #include <LibCore/Timer.h>
+#include <LibHTTP/Header.h>
 #include <LibMain/Main.h>
 #include <LibWebView/HeadlessWebView.h>
+
+#include <QUrl>
 
 #include <csignal>
 #include <iostream>
@@ -27,7 +32,36 @@ enum class HeadlessMode {
     Check,
     Read,
     Snapshot,
+    // RAV-49: logged-out read of a PUBLIC site. Same as Read, plus the public-web guard on the
+    // first URL, on every top-level redirect hop, on every URL change and on the final URL.
+    PublicRead,
 };
+
+AK::StringView public_web_reason(PublicWebCheck check)
+{
+    switch (check) {
+    case PublicWebCheck::Ok:
+        return "ok"sv;
+    case PublicWebCheck::InvalidUrl:
+        return "invalid_url"sv;
+    case PublicWebCheck::NotPublic:
+        return "not_public"sv;
+    case PublicWebCheck::Unresolvable:
+        return "dns_failed"sv;
+    }
+    return "not_public"sv;
+}
+
+// Full public-web verdict for one URL (syntax + DNS). Fills `outMessage` on refusal.
+PublicWebCheck check_public_hop(QString const& url, QString& outMessage)
+{
+    QString norm;
+    QString host;
+    PublicWebCheck verdict = AuthReadPolicy::checkPublicWebUrl(url, norm, host, outMessage);
+    if (verdict == PublicWebCheck::Ok)
+        verdict = AuthReadPolicy::resolvePublicWebHost(host, outMessage);
+    return verdict;
+}
 
 void print_json(JsonObject const& obj)
 {
@@ -43,6 +77,17 @@ void print_error_json(AK::StringView message)
     JsonObject obj;
     obj.set("ok"sv, false);
     obj.set("error"sv, message);
+    print_json(obj);
+}
+
+void print_blocked_json(PublicWebCheck verdict, QString const& message, QString const& url)
+{
+    JsonObject obj;
+    obj.set("ok"sv, false);
+    obj.set("blocked"sv, true);
+    obj.set("reason"sv, public_web_reason(verdict));
+    obj.set("error"sv, ak_string_from_qstring(message));
+    obj.set("blocked_url"sv, ak_string_from_qstring(AuthReadPolicy::sanitizePublicUrl(url)));
     print_json(obj);
 }
 
@@ -275,6 +320,16 @@ constexpr AK::StringView kSnapshotExtractScript = R"RAVEL_JS(
 
 int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, int timeoutSeconds)
 {
+    bool const public_web = (mode == HeadlessMode::PublicRead);
+    if (public_web) {
+        QString message;
+        PublicWebCheck const verdict = check_public_hop(rawUrl, message);
+        if (verdict != PublicWebCheck::Ok) {
+            print_blocked_json(verdict, message, rawUrl);
+            return 1;
+        }
+    }
+
     auto parsed_url = parse_user_url(rawUrl);
     if (!parsed_url.has_value()) {
         print_error_json("Invalid URL"sv);
@@ -333,6 +388,10 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
         bool eval_requested = false;
         AK::String final_url_str;
         AK::String page_title_str;
+        // Public-web hop tracking (PublicRead only).
+        QString current_hop_url = rawUrl.trimmed();
+        bool has_top_level_request = false;
+        u64 top_level_request_id = 0;
 
         auto timeout_timer = Core::Timer::create_single_shot(
             AK::Duration::from_seconds(timeoutSeconds),
@@ -368,7 +427,82 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             Core::EventLoop::current().quit(1);
         };
 
-        if (mode == HeadlessMode::Read || mode == HeadlessMode::Snapshot) {
+        // Refuses a non-public hop: stops the load, prints a blocked JSON result, and exits.
+        // Returns true when the hop is public and the load may continue.
+        auto allow_public_hop = [&](QString const& hop_url) -> bool {
+            if (!public_web)
+                return true;
+            if (finished)
+                return false;
+            QString message;
+            PublicWebCheck const verdict = check_public_hop(hop_url, message);
+            if (verdict == PublicWebCheck::Ok)
+                return true;
+            finished = true;
+            timeout_timer->stop();
+            view->stop_loading();
+            print_blocked_json(verdict, message, hop_url);
+            Core::EventLoop::current().quit(1);
+            return false;
+        };
+
+        if (public_web) {
+            // Observe top-level network responses so 3xx redirect targets are checked as soon
+            // as their Location header arrives, before any content from them is extracted.
+            view->did_connect_devtools_client();
+            view->on_network_request_started = [&](
+                                                   u64 request_id,
+                                                   URL::URL const& url,
+                                                   ByteString const&,
+                                                   Vector<HTTP::Header> const&,
+                                                   ByteBuffer,
+                                                   Optional<String>,
+                                                   String,
+                                                   bool,
+                                                   Web::Fetch::Infrastructure::RequestPriority) {
+                if (finished)
+                    return;
+                QString const req_url = qstring_from_ak_string(url.serialize());
+                if (!has_top_level_request || req_url == current_hop_url) {
+                    has_top_level_request = true;
+                    top_level_request_id = request_id;
+                }
+            };
+            view->on_network_response_headers_received = [&](
+                                                             u64 request_id,
+                                                             u32 status_code,
+                                                             Optional<String> const&,
+                                                             Vector<HTTP::Header> const& headers,
+                                                             Requests::CacheState) {
+                if (finished || !has_top_level_request || request_id != top_level_request_id)
+                    return;
+                if (status_code < 300 || status_code >= 400)
+                    return;
+                for (HTTP::Header const& h : headers) {
+                    QString const name = QString::fromUtf8(h.name.characters(), static_cast<qsizetype>(h.name.length())).trimmed().toLower();
+                    if (name != QStringLiteral("location"))
+                        continue;
+                    QString const raw_location = QString::fromUtf8(h.value.characters(), static_cast<qsizetype>(h.value.length())).trimmed();
+                    if (raw_location.isEmpty())
+                        break;
+                    QString const resolved = QUrl(current_hop_url).resolved(QUrl(raw_location)).toString(QUrl::FullyEncoded);
+                    if (allow_public_hop(resolved.isEmpty() ? raw_location : resolved))
+                        current_hop_url = resolved;
+                    break;
+                }
+            };
+            view->on_url_change = [&](URL::URL const& next_url) {
+                if (finished || !load_requested)
+                    return;
+                if (next_url.equals(URL::about_blank(), URL::ExcludeFragment::Yes))
+                    return;
+                QString const next = qstring_from_ak_string(next_url.serialize());
+                if (allow_public_hop(next))
+                    current_hop_url = next;
+            };
+        }
+
+        if (mode == HeadlessMode::Read || mode == HeadlessMode::Snapshot || mode == HeadlessMode::PublicRead) {
             view->on_received_js_console_result = [&](WebView::DebuggerValue value) {
                 if (finished || !eval_requested)
                     return;
@@ -401,11 +535,16 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                 obj.set("url"sv, final_url_str);
                 obj.set("title"sv, title);
 
-                if (mode == HeadlessMode::Read) {
+                if (mode == HeadlessMode::Read || mode == HeadlessMode::PublicRead) {
                     auto markdown = strip_control_chars(
                         extracted.get_string("markdown"sv).value_or(AK::String {}),
                         true);
                     obj.set("markdown"sv, markdown);
+                    if (mode == HeadlessMode::PublicRead) {
+                        obj.set("public_web"sv, true);
+                        double const hidden = extracted.get_double_with_precision_loss("hidden_text_filtered"sv).value_or(0);
+                        obj.set("hidden_text_filtered"sv, static_cast<i64>(hidden > 0 ? hidden : 0));
+                    }
                 } else {
                     if (auto elements = extracted.get_array("elements"sv); elements.has_value())
                         obj.set("elements"sv, *elements);
@@ -424,6 +563,9 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
                 return;
 
             if (!target_is_blank && loaded_url.equals(URL::about_blank(), URL::ExcludeFragment::Yes))
+                return;
+
+            if (!allow_public_hop(qstring_from_ak_string(loaded_url.serialize())))
                 return;
 
             final_url_str = loaded_url.serialize();
@@ -462,7 +604,7 @@ int run_headless(char const* argv0, QString const& rawUrl, HeadlessMode mode, in
             eval_requested = true;
 
             auto script_or_error = AK::String::from_utf8(
-                mode == HeadlessMode::Read ? kMarkdownExtractScript : kSnapshotExtractScript);
+                (mode == HeadlessMode::Read || mode == HeadlessMode::PublicRead) ? kMarkdownExtractScript : kSnapshotExtractScript);
             if (script_or_error.is_error()) {
                 finished = true;
                 timeout_timer->stop();
@@ -511,6 +653,11 @@ int run_headless_read(char const* argv0, QString const& rawUrl, int timeoutSecon
 int run_headless_snapshot(char const* argv0, QString const& rawUrl, int timeoutSeconds)
 {
     return run_headless(argv0, rawUrl, HeadlessMode::Snapshot, timeoutSeconds);
+}
+
+int run_headless_public_read(char const* argv0, QString const& rawUrl, int timeoutSeconds)
+{
+    return run_headless(argv0, rawUrl, HeadlessMode::PublicRead, timeoutSeconds);
 }
 
 }

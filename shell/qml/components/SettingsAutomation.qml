@@ -186,6 +186,7 @@ Column {
                 property bool currentAllowAuth: false
                 property string currentLogins: "shared"
                 property string pendingLogins: ""
+                property bool currentPublicWeb: false
                 property var currentDomains: []
                 readonly property bool spaceInteractive: automationRoot.controlsEnabled && RavelConfig.automationEnabled
                 readonly property bool spaceAccessActive: currentTrust !== "off"
@@ -200,6 +201,7 @@ Column {
                     currentTrust = RavelConfig.spaceAutomationTrust(workspaceId)
                     currentAllowAuth = RavelConfig.spaceAutomationAllowAuth(workspaceId)
                     currentLogins = RavelConfig.spaceLoginsMode(workspaceId)
+                    currentPublicWeb = RavelConfig.spaceWebMode(workspaceId) === "public"
                     currentDomains = RavelConfig.spaceAutomationAllowedDomains(workspaceId)
                     if (pendingLogins === currentLogins)
                         pendingLogins = ""
@@ -393,6 +395,27 @@ Column {
                 }
 
                 SettingsRow {
+                    objectName: "settingsRow_space_public_web_" + spaceCard.workspaceId
+                    visible: spaceCard.spaceAccessActive
+                    title: qsTr("Let agents browse public websites")
+                    subtitle: spaceCard.currentPublicWeb
+                        ? qsTr("Agents can read any public website, always signed out in a fresh private session. Your computer and home network stay blocked. Signed-in reads still need Allowed websites.")
+                        : qsTr("Off: agents can only open the Allowed websites below.")
+                    stacked: automationRoot.stacked
+                    clickableRow: true
+                    rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive
+                    onRowClicked: RavelConfig.setSpaceWebMode(spaceCard.workspaceId, spaceCard.currentPublicWeb ? "allowed-only" : "public")
+
+                    SettingsToggle {
+                        objectName: "settingsControl_space_public_web_" + spaceCard.workspaceId
+                        currentValue: spaceCard.currentPublicWeb
+                        onActivated: function(v) {
+                            RavelConfig.setSpaceWebMode(spaceCard.workspaceId, Boolean(v) ? "public" : "allowed-only")
+                        }
+                    }
+                }
+
+                SettingsRow {
                     objectName: "settingsRow_space_logins_" + spaceCard.workspaceId
                     visible: spaceCard.spaceAccessActive
                     title: qsTr("Logins")
@@ -463,7 +486,9 @@ Column {
                     objectName: "settingsRow_space_domains_" + spaceCard.workspaceId
                     visible: spaceCard.spaceAccessActive
                     title: qsTr("Allowed websites")
-                    subtitle: qsTr("Only websites listed here can be read in the background. Everything else is blocked.")
+                    subtitle: spaceCard.currentPublicWeb
+                        ? qsTr("Signed-in reads only work on websites listed here.")
+                        : qsTr("Only websites listed here can be read in the background. Everything else is blocked.")
                     stacked: true
                     rowEnabled: spaceCard.spaceInteractive && spaceCard.spaceAccessActive
 

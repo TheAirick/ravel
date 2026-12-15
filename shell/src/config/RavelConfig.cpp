@@ -450,6 +450,12 @@ bool RavelConfig::isValidLoginsMode(QString const& mode)
         || mode == QStringLiteral("sandboxed");
 }
 
+bool RavelConfig::isValidWebMode(QString const& mode)
+{
+    return mode == QStringLiteral("allowed-only")
+        || mode == QStringLiteral("public");
+}
+
 QString RavelConfig::normalizeSpaceAutomationKey(QString const& raw, bool* ok)
 {
     auto fail = [&]() -> QString {
@@ -3125,6 +3131,23 @@ QString RavelConfig::spaceLoginsMode(QString const& spaceKey, QString const& spa
     return QStringLiteral("shared");
 }
 
+QString RavelConfig::spaceWebMode(QString const& spaceKey, QString const& spaceName) const
+{
+    auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
+    if (policy.has_value() && policy->web.has_value() && isValidWebMode(*policy->web))
+        return *policy->web;
+    return QStringLiteral("allowed-only");
+}
+
+bool RavelConfig::spacePublicWebEffective(QString const& spaceKey, QString const& spaceName) const
+{
+    if (!m_state.automationEnabled)
+        return false;
+    if (spaceAutomationTrust(spaceKey, spaceName) == QStringLiteral("off"))
+        return false;
+    return spaceWebMode(spaceKey, spaceName) == QStringLiteral("public");
+}
+
 QStringList RavelConfig::spaceAutomationAllowedDomains(QString const& spaceKey, QString const& spaceName) const
 {
     auto const policy = rawSpaceAutomationPolicy(spaceKey, spaceName);
@@ -3251,6 +3274,25 @@ void RavelConfig::setSpaceLoginsMode(QString const& spaceKey, QString const& mod
         [cleanKey, mode](ConfigState& s) { s.automationSpaces[cleanKey].logins = mode; });
 }
 
+void RavelConfig::setSpaceWebMode(QString const& spaceKey, QString const& mode)
+{
+    bool ok = false;
+    QString const cleanKey = normalizeSpaceAutomationKey(spaceKey, &ok);
+    if (!ok || !isValidWebMode(mode))
+        return;
+
+    auto const existing = m_state.automationSpaces.value(cleanKey);
+    if (m_state.automationSpaces.contains(cleanKey) && existing.web.value_or(QStringLiteral("allowed-only")) == mode)
+        return;
+
+    QString const section = QStringLiteral("automation.spaces.") + cleanKey;
+    commitSetting(
+        section,
+        QStringLiteral("web"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(mode)),
+        [cleanKey, mode](ConfigState& s) { s.automationSpaces[cleanKey].web = mode; });
+}
+
 bool RavelConfig::addSpaceAutomationDomain(QString const& spaceKey, QString const& domain)
 {
     bool keyOk = false;
@@ -3359,6 +3401,7 @@ bool RavelConfig::removeSpaceAutomationPolicy(QString const& spaceKey)
         { section, QStringLiteral("allow_agent_auth") },
         { section, QStringLiteral("allowed_domains") },
         { section, QStringLiteral("logins") },
+        { section, QStringLiteral("web") },
     };
     m_savedResetTimer.stop();
     for (auto const& pair : keys) {
@@ -3405,6 +3448,7 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
     targetMap.insert({ fromSec, QStringLiteral("allow_agent_auth") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::remove());
     targetMap.insert({ fromSec, QStringLiteral("logins") }, ConfigTomlValue::remove());
+    targetMap.insert({ fromSec, QStringLiteral("web") }, ConfigTomlValue::remove());
     if (policy.trust.has_value())
         targetMap.insert({ toSec, QStringLiteral("trust") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.trust)));
     if (policy.allowAgentAuth)
@@ -3413,6 +3457,8 @@ bool RavelConfig::migrateSpaceAutomationPolicy(QString const& fromSpaceKey, QStr
         targetMap.insert({ toSec, QStringLiteral("allowed_domains") }, ConfigTomlValue::fromStringArray(policy.allowedDomains));
     if (policy.logins.has_value())
         targetMap.insert({ toSec, QStringLiteral("logins") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.logins)));
+    if (policy.web.has_value())
+        targetMap.insert({ toSec, QStringLiteral("web") }, ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(*policy.web)));
 
     m_savedResetTimer.stop();
     if (!m_persistenceEnabled) {
@@ -3775,6 +3821,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.automationSpaces[spaceKey].logins.reset();
             return true;
         }
+        if (key == QStringLiteral("web")) {
+            s.automationSpaces[spaceKey].web.reset();
+            return true;
+        }
         return false;
     }
     return false;
@@ -3919,6 +3969,7 @@ void RavelConfig::resetCategory(QString const& category)
             keys.append({ sec, QStringLiteral("allow_agent_auth") });
             keys.append({ sec, QStringLiteral("allowed_domains") });
             keys.append({ sec, QStringLiteral("logins") });
+            keys.append({ sec, QStringLiteral("web") });
         }
     } else {
         return;
@@ -4730,6 +4781,12 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("invalid automation.spaces.%1.logins '%2'").arg(cleanSpaceKey, unquote_toml_string(rawValue)));
                     else
                         policy.logins = v;
+                } else if (key == QStringLiteral("web")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidWebMode(v))
+                        fail(QStringLiteral("invalid automation.spaces.%1.web '%2' (expected \"allowed-only\" or \"public\")").arg(cleanSpaceKey, unquote_toml_string(rawValue)));
+                    else
+                        policy.web = v;
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [%2]").arg(key, section));
                 }
