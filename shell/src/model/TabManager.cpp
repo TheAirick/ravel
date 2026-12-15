@@ -8684,9 +8684,10 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     if (root.value(QStringLiteral("version")).toInt(-1) != SessionStore::kSchemaVersion)
         return false;
 
+    // An empty `tabs` array is still a real session (RAV-56 bug 3): agent tabs are never saved,
+    // so a user whose last own tab closed while an agent tab was open saves zero tabs. Restore
+    // Spaces, folders and the archive anyway, then open the welcome tab (end of this function).
     QJsonArray const tabsArr = root.value(QStringLiteral("tabs")).toArray();
-    if (tabsArr.isEmpty())
-        return false;
 
     qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
 
@@ -8839,9 +8840,6 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         }
         nextTabs.append(tab);
     }
-
-    if (nextTabs.isEmpty())
-        return false;
 
     auto findNextTabIdx = [&](int tabId) -> int {
         for (int i = 0; i < nextTabs.size(); ++i) {
@@ -9031,7 +9029,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
                 break;
             }
         }
-        if (nextActiveTabId < 0)
+        if (nextActiveTabId < 0 && !nextTabs.isEmpty())
             nextActiveTabId = nextTabs.first().id;
     }
 
@@ -9151,8 +9149,13 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     emit structureChanged();
 
     m_restoringSession = false;
-    if (healedAutomationIcon)
+    if (m_tabs.isEmpty()) {
+        // Zero saved tabs: keep the restored structure and open the welcome tab, exactly as
+        // closing the last tab does.
+        createTab(QString(), true);
+    } else if (healedAutomationIcon) {
         scheduleSessionSave();
+    }
     return true;
 }
 

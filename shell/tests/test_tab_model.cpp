@@ -1854,8 +1854,9 @@ void test_session_persistence_and_lazy_restore()
             "Session backup: unsupported-version session.json is preserved at session.json.bak before fresh overwrite");
 
         writeRaw("{\"version\": 1, \"tabs\": []}");
-        check(!mgr.loadSession() && mgr.rowCount() == 0,
-            "Session fallback: empty tabs array returns false so caller opens default start tab");
+        check(mgr.loadSession() && mgr.rowCount() == 1 && mgr.tabById(mgr.activeTabId()) != nullptr
+                && mgr.tabById(mgr.activeTabId())->url.isEmpty() && QFileInfo::exists(badPath),
+            "Session restore: empty tabs array is a valid session that opens one welcome tab (no .bak, RAV-56)");
     }
 
     // 5. Start-page tabs (`""`, `about:srcdoc`, `about:blank`) serialize & restore cleanly as `url == ""`!
@@ -1913,6 +1914,44 @@ void test_session_persistence_and_lazy_restore()
                 && legacyDst.tabById(1)->initialUrl.isEmpty()
                 && legacyDst.tabById(1)->title == QStringLiteral("New Tab"),
             "Session restore maps legacy about:srcdoc entries to empty start-page URL and clean New Tab title");
+    }
+
+    // 6. RAV-56 bug 3: agent tabs are never saved, so closing your last own tab while looking at
+    // an agent tab saves zero tabs. Restore must keep Spaces, folders and the archive, then open
+    // the welcome tab (it used to back session.json up to .bak and start fresh).
+    {
+        QString const path = tempDir.filePath(QStringLiteral("agent-only/session.json"));
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.setSessionPathForTesting(path);
+        int const own = m.createTab(QStringLiteral("https://example.com/"), true);
+        m.createTab(QStringLiteral("https://archived.example/"), false);
+        m.clearTodayTabs(); // archives the inactive Today tab
+        QString const work = m.createWorkspace(QStringLiteral("Work"));
+        m.switchWorkspace(work);
+        int const workWelcome = m.activeTabId(); // switching into an empty Space opens a tab there
+        QString const folder = m.createGroup(QStringLiteral("Reading"), /*isPinned=*/true);
+        m.switchWorkspace(QStringLiteral("default"));
+        m.closeTab(workWelcome);
+        int const agent = m.createAgentTab(QStringLiteral("default"), QStringLiteral("https://docs.example/"));
+        m.activateTab(agent); // the user looks at what the agent opened
+        m.closeTab(own);
+        bool const saved = m.saveSessionNow();
+        QJsonObject savedRoot;
+        Ravel::SessionStore::loadJsonFromFile(path, savedRoot);
+        bool const savedZeroTabs = savedRoot.value(QStringLiteral("tabs")).toArray().isEmpty();
+
+        Ravel::TabManager next;
+        next.setAutoSaveEnabled(false);
+        next.setSessionPathForTesting(path);
+        bool const loaded = next.loadSession();
+        auto const* welcome = next.tabById(next.activeTabId());
+        check(saved && savedZeroTabs && loaded && next.workspaceById(work) != nullptr && next.groupById(folder) != nullptr
+                && next.archivedCount() == m.archivedCount() && next.archivedCount() >= 1
+                && next.rowCount() == 1 && welcome && welcome->url.isEmpty() && !welcome->agentOpened
+                && welcome->workspaceId == next.activeWorkspaceId()
+                && !QFileInfo::exists(path + QStringLiteral(".bak")),
+            "Session restore with zero saved tabs keeps Spaces, folders and the archive, then opens the welcome tab (RAV-56)");
     }
 }
 

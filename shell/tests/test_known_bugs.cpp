@@ -112,36 +112,6 @@ void bug_config_dotted_key_ignored()
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bug: agent-opened tabs are left out of session.json on purpose, and restore treats a session
-// with an empty "tabs" array as invalid. So if the user's last own tab is closed while they look
-// at an agent tab, the next start backs session.json up to .bak and starts fresh: every Space,
-// folder and archived tab is gone from the sidebar.
-// ---------------------------------------------------------------------------------------------
-
-void bug_session_only_agent_tabs_loses_spaces()
-{
-    QTemporaryDir dir;
-    Ravel::TabManager m;
-    m.setAutoSaveEnabled(false);
-    m.setSessionPathForTesting(dir.filePath(QStringLiteral("session.json")));
-    int const own = m.createTab(QStringLiteral("https://example.com/"), true);
-    QString const work = m.createWorkspace(QStringLiteral("Work"));
-    m.switchWorkspace(QStringLiteral("default"));
-    int const agent = m.createAgentTab(QStringLiteral("default"), QStringLiteral("https://docs.example/"));
-    m.activateTab(agent); // the user looks at what the agent opened
-    m.closeTab(own);
-    bool const saved = m.saveSessionNow();
-
-    Ravel::TabManager next;
-    next.setAutoSaveEnabled(false);
-    next.setSessionPathForTesting(dir.filePath(QStringLiteral("session.json")));
-    bool const loaded = next.loadSession();
-    bool const keptWork = loaded && next.workspaceById(work) != nullptr;
-    known_bug(saved && keptWork, "RAV56-SES-1",
-        "a session whose only open tabs are agent tabs is discarded on restart, losing every Space and folder");
-}
-
-// ---------------------------------------------------------------------------------------------
 // Bug (found by --fuzz): Reopen Closed Tab puts the tab back in its old folder with its old
 // Pinned/Today flag, even if that folder was moved between Pinned and Today in the meantime. The
 // tab then says "Today" while its folder says "Pinned" (or the other way round).
@@ -813,7 +783,6 @@ int main(int argc, char* argv[])
     bug_config_unicode_escape_mangled();
     bug_config_dotted_key_ignored();
     bug_qml_theme_dark_mode_undefined();
-    bug_session_only_agent_tabs_loses_spaces();
     bug_reopen_closed_tab_keeps_stale_pinned_flag();
     bug_delete_space_holding_active_tab_after_undo();
 
