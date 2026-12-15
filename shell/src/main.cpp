@@ -100,15 +100,19 @@
 #include <cerrno>
 #include <csignal>
 #include <cstring>
+#include <fcntl.h>
 #include <functional>
 #include <iostream>
 #include <netinet/in.h>
 #include <optional>
 #include <poll.h>
 #include <string_view>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -6212,29 +6216,74 @@ int main(int argc, char* argv[])
                 }
 
                 // ---- Step 4e (RAV-48 #8): a crashed shell's frozen tabs are thawed, then stopped ----
-                // Two `sleep` processes stand in for renderers, in real transient scopes: one named
-                // for a shell PID that has exited (a crash), one for a running process (another
-                // shell). Both are frozen; only the crashed shell's scope may be thawed and stopped.
+                // Stand-in Ladybird helpers ("ladybird-selftest", forked from here) sit frozen in real
+                // transient scopes named for a shell PID that has exited. One was orphaned (re-parented
+                // away from this shell, as after a crash): it is thawed and stopped. The other is
+                // still this shell's child, so whatever its scope's name says, it stays untouched.
                 if (lifecycle->freezeBackend() == QStringLiteral("systemd-cgroup-v2") && lifecycle->freezeAvailable()) {
                     auto& fz = lifecycle->freezer();
-                    QString const sleepBin = QStandardPaths::findExecutable(QStringLiteral("sleep"));
-                    QProcess gone;
-                    gone.start(QStandardPaths::findExecutable(QStringLiteral("true")), {});
-                    gone.waitForStarted(3000);
-                    pid_t const deadShell = static_cast<pid_t>(gone.processId());
-                    gone.waitForFinished(3000);
-                    QProcess orphan;
-                    QProcess keeper;
-                    orphan.start(sleepBin, { QStringLiteral("600") });
-                    keeper.start(sleepBin, { QStringLiteral("600") });
-                    bool const spawned = !sleepBin.isEmpty() && deadShell > 1 && orphan.waitForStarted(3000) && keeper.waitForStarted(3000)
-                        && ::kill(deadShell, 0) != 0 && errno == ESRCH;
-                    pid_t const orphanPid = static_cast<pid_t>(orphan.processId());
-                    pid_t const keeperPid = static_cast<pid_t>(keeper.processId());
-                    QString const deadUnit = Ravel::CgroupFreezer::expectedScopeName(deadShell, 4242);
-                    QString const liveUnit = Ravel::CgroupFreezer::expectedScopeName(::getppid(), 4243);
-                    QString const deadDir = fz.appSliceDir() + QLatin1Char('/') + deadUnit;
-                    QString const liveDir = fz.appSliceDir() + QLatin1Char('/') + liveUnit;
+                    // After fork only async-signal-safe calls: name it, drop our fds, default signals, wait.
+                    auto becomeFakeHelper = []() {
+                        ::prctl(PR_SET_NAME, "ladybird-selftest", 0, 0, 0);
+#if defined(SYS_close_range)
+                        ::syscall(SYS_close_range, 3U, ~0U, 0U);
+#endif
+                        struct sigaction dfl {};
+                        dfl.sa_handler = SIG_DFL;
+                        for (int sig : { SIGTERM, SIGINT, SIGHUP })
+                            ::sigaction(sig, &dfl, nullptr);
+                        sigset_t none;
+                        ::sigemptyset(&none);
+                        ::sigprocmask(SIG_SETMASK, &none, nullptr);
+                        for (;;)
+                            ::pause();
+                    };
+                    auto spawnFakeHelper = [&](bool orphaned) -> pid_t {
+                        int fds[2];
+                        if (::pipe2(fds, O_CLOEXEC) != 0)
+                            return -1;
+                        pid_t const child = ::fork();
+                        if (child == 0) {
+                            if (!orphaned)
+                                becomeFakeHelper();
+                            pid_t const grandchild = ::fork();
+                            if (grandchild == 0)
+                                becomeFakeHelper();
+                            ssize_t const w = ::write(fds[1], &grandchild, sizeof grandchild);
+                            ::_exit(w == sizeof grandchild ? 0 : 1);
+                        }
+                        ::close(fds[1]);
+                        pid_t result = child;
+                        if (child > 0 && orphaned) {
+                            pid_t grandchild = -1;
+                            if (::read(fds[0], &grandchild, sizeof grandchild) != sizeof grandchild)
+                                grandchild = -1;
+                            ::waitpid(child, nullptr, 0);
+                            result = grandchild;
+                        }
+                        ::close(fds[0]);
+                        return result;
+                    };
+                    auto gone = [](pid_t pid) {
+                        QFile f(QStringLiteral("/proc/%1/stat").arg(pid));
+                        if (!f.open(QIODevice::ReadOnly))
+                            return true;
+                        QByteArray const stat = f.readAll();
+                        qsizetype const closeParen = stat.lastIndexOf(')');
+                        return closeParen < 0 || stat.mid(closeParen + 2, 1) == "Z";
+                    };
+                    QProcess exited;
+                    exited.start(QStandardPaths::findExecutable(QStringLiteral("true")), {});
+                    exited.waitForStarted(3000);
+                    pid_t const deadShell = static_cast<pid_t>(exited.processId());
+                    exited.waitForFinished(3000);
+                    pid_t const orphanPid = spawnFakeHelper(true);
+                    pid_t const childPid = spawnFakeHelper(false);
+                    bool const spawned = deadShell > 1 && orphanPid > 1 && childPid > 1 && ::kill(deadShell, 0) != 0 && errno == ESRCH;
+                    QString const orphanUnit = Ravel::CgroupFreezer::expectedScopeName(deadShell, 4242);
+                    QString const childUnit = Ravel::CgroupFreezer::expectedScopeName(deadShell, 4243);
+                    QString const orphanDir = fz.appSliceDir() + QLatin1Char('/') + orphanUnit;
+                    QString const childDir = fz.appSliceDir() + QLatin1Char('/') + childUnit;
                     auto readFile = [](QString const& path) {
                         QFile f(path);
                         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
@@ -6244,46 +6293,51 @@ int main(int argc, char* argv[])
                         return f.open(QIODevice::WriteOnly | QIODevice::Unbuffered) && f.write(&ch, 1) == 1;
                     };
                     auto frozenNow = [&](QString const& dir) { return readFile(dir + QStringLiteral("/cgroup.events")).contains("frozen 1"); };
-                    bool const scoped = spawned && fz.startScopeForTesting(deadUnit, orphanPid) && fz.startScopeForTesting(liveUnit, keeperPid)
+                    QByteArray const orphanComm = readFile(QStringLiteral("/proc/%1/comm").arg(orphanPid)).trimmed();
+                    bool const scoped = spawned && fz.startScopeForTesting(orphanUnit, orphanPid) && fz.startScopeForTesting(childUnit, childPid)
                         && pumpUntil([&]() {
-                               return readFile(QStringLiteral("/proc/%1/cgroup").arg(orphanPid)).trimmed().endsWith(("/" + deadUnit).toUtf8())
-                                   && readFile(QStringLiteral("/proc/%1/cgroup").arg(keeperPid)).trimmed().endsWith(("/" + liveUnit).toUtf8());
+                               return readFile(QStringLiteral("/proc/%1/cgroup").arg(orphanPid)).trimmed().endsWith(("/" + orphanUnit).toUtf8())
+                                   && readFile(QStringLiteral("/proc/%1/cgroup").arg(childPid)).trimmed().endsWith(("/" + childUnit).toUtf8());
                            }, 4000);
-                    bool const bothFrozen = scoped && writeFreeze(deadDir, '1') && writeFreeze(liveDir, '1')
-                        && pumpUntil([&]() { return frozenNow(deadDir) && frozenNow(liveDir); }, 4000);
+                    bool const bothFrozen = scoped && writeFreeze(orphanDir, '1') && writeFreeze(childDir, '1')
+                        && pumpUntil([&]() { return frozenNow(orphanDir) && frozenNow(childDir); }, 4000);
                     auto ownScopes = [&]() {
                         return QDir(fz.appSliceDir()).entryList({ QStringLiteral("ravel-tab-%1-*.scope").arg(::getpid()) }, QDir::Dirs | QDir::NoDotAndDotDot);
                     };
                     QStringList const ownBefore = ownScopes();
 
                     QStringList const stopped = bothFrozen ? fz.cleanUpCrashedShellScopes() : QStringList {};
-                    bool const orphanExited = bothFrozen && pumpUntil([&]() { return orphan.state() == QProcess::NotRunning; }, 10000);
-                    bool const deadUnitGone = pumpUntil([&]() { return !QFileInfo::exists(deadDir); }, 10000);
-                    bool const stoppedBySignal = orphanExited && orphan.exitStatus() == QProcess::CrashExit;
-                    bool const liveUntouched = keeper.state() == QProcess::Running && frozenNow(liveDir) && !stopped.contains(liveUnit);
+                    bool const orphanExited = bothFrozen && pumpUntil([&]() { return gone(orphanPid); }, 10000);
+                    bool const orphanUnitGone = pumpUntil([&]() { return !QFileInfo::exists(orphanDir); }, 10000);
+                    bool const childUntouched = !gone(childPid) && frozenNow(childDir) && !stopped.contains(childUnit);
                     // This shell's scopes are never in the list (they may still come and go on their own).
                     bool ownUntouched = !ownBefore.isEmpty() && !ownScopes().isEmpty();
                     for (QString const& name : stopped)
                         ownUntouched = ownUntouched && !name.startsWith(QStringLiteral("ravel-tab-%1-").arg(::getpid()));
 
-                    // Clean up the stand-ins: thaw and end the running shell's one; its empty scope goes away.
-                    writeFreeze(liveDir, '0');
-                    orphan.kill();
-                    keeper.kill();
-                    orphan.waitForFinished(3000);
-                    keeper.waitForFinished(3000);
-                    pumpUntil([&]() { return !QFileInfo::exists(liveDir) && !QFileInfo::exists(deadDir); }, 5000);
+                    // Clean up the stand-ins: thaw and end this shell's child; its empty scope goes away.
+                    writeFreeze(childDir, '0');
+                    if (childPid > 1) {
+                        ::kill(childPid, SIGKILL);
+                        ::waitpid(childPid, nullptr, 0);
+                    }
+                    if (orphanPid > 1 && !gone(orphanPid)) {
+                        writeFreeze(orphanDir, '0');
+                        ::kill(orphanPid, SIGKILL);
+                    }
+                    pumpUntil([&]() { return !QFileInfo::exists(childDir) && !QFileInfo::exists(orphanDir); }, 5000);
 
-                    bool const step4eOk = bothFrozen && stopped.contains(deadUnit) && orphanExited && stoppedBySignal
-                        && deadUnitGone && liveUntouched && ownUntouched;
+                    bool const step4eOk = bothFrozen && orphanComm.startsWith("ladybird-") && stopped.contains(orphanUnit)
+                        && orphanExited && orphanUnitGone && childUntouched && ownUntouched;
                     reportStep(
                         QStringLiteral("4e.crashed-shell-scopes-cleaned"),
                         step4eOk,
-                        QStringLiteral("deadShell=%1 bothFrozen=%2 stopped=[%3] orphanExited=%4 bySignal=%5 deadUnitGone=%6 runningShellScopeUntouched=%7 ownScopesUntouched=%8")
+                        QStringLiteral("deadShell=%1 helper=%2 bothFrozen=%3 stopped=[%4] orphanExited=%5 orphanUnitGone=%6 liveShellChildUntouched=%7 ownScopesUntouched=%8")
                             .arg(deadShell)
-                            .arg(bothFrozen ? "true" : "false", stopped.join(QLatin1Char(',')), orphanExited ? "true" : "false",
-                                stoppedBySignal ? "true" : "false", deadUnitGone ? "true" : "false",
-                                liveUntouched ? "true" : "false",
+                            .arg(QString::fromLatin1(orphanComm), bothFrozen ? QStringLiteral("true") : QStringLiteral("false"),
+                                stopped.join(QLatin1Char(',')), orphanExited ? QStringLiteral("true") : QStringLiteral("false"),
+                                orphanUnitGone ? QStringLiteral("true") : QStringLiteral("false"),
+                                childUntouched ? QStringLiteral("true") : QStringLiteral("false"),
                                 ownUntouched ? QStringLiteral("true(%1)").arg(ownBefore.size()) : QStringLiteral("false")));
                 } else {
                     reportStep(QStringLiteral("4e.crashed-shell-scopes-cleaned"), true,

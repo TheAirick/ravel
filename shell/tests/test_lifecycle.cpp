@@ -2002,32 +2002,74 @@ void testStaleScopeUnitsAreFoundSafely()
     expect(!CgroupFreezer::parseCgroupEventsPopulated("populated 0\nfrozen 0\n") && CgroupFreezer::parseCgroupEventsPopulated("populated 1\nfrozen 1\n"),
         QStringLiteral("cgroup.events populated parses"));
 
+    expect(!CgroupFreezer::isNestedPidNamespace("Name:\tx\nNSpid:\t4242\n")
+            && CgroupFreezer::isNestedPidNamespace("Name:\tx\nNSpid:\t4242\t7\n")
+            && CgroupFreezer::isNestedPidNamespace("Name:\tx\n"),
+        QStringLiteral("NSpid: one field is the host namespace; two, or none at all, is not"));
+    expect(CgroupFreezer::looksLikeRavelShellComm("ravel-shell\n") && CgroupFreezer::looksLikeRavelShellComm(".ravel-shell-wr")
+            && !CgroupFreezer::looksLikeRavelShellComm("ravel") && !CgroupFreezer::looksLikeRavelShellComm("bash"),
+        QStringLiteral("Ravel shell names"));
+    expect(CgroupFreezer::looksLikeLadybirdHelperComm(".ladybird-rende\n") && CgroupFreezer::looksLikeLadybirdHelperComm("ladybird-net")
+            && CgroupFreezer::looksLikeLadybirdHelperComm("WebContent") && !CgroupFreezer::looksLikeLadybirdHelperComm("sleep")
+            && !CgroupFreezer::looksLikeLadybirdHelperComm("ladybird"),
+        QStringLiteral("Ladybird helper names"));
+
     QTemporaryDir slice;
-    auto makeScope = [&](QString const& root, QString const& name, bool populated, bool frozen) {
+    QTemporaryDir proc;
+    auto makeProc = [&](pid_t pid, QByteArray const& comm, pid_t ppid) {
+        QString const dir = proc.path() + QLatin1Char('/') + QString::number(pid);
+        QDir().mkpath(dir);
+        writeFileBytes(dir + QStringLiteral("/comm"), comm + "\n");
+        writeFileBytes(dir + QStringLiteral("/stat"), QByteArray::number(pid) + " (" + comm + ") S " + QByteArray::number(ppid) + " 1 1 0 -1\n");
+    };
+    auto makeScope = [&](QString const& root, QString const& name, bool populated, bool frozen, QByteArray const& procs = {}) {
         QDir(root).mkpath(name);
         QString const dir = root + QLatin1Char('/') + name;
         writeFileBytes(dir + QStringLiteral("/cgroup.events"),
             QByteArray("populated ") + (populated ? "1" : "0") + "\nfrozen " + (frozen ? "1" : "0") + "\n");
         writeFileBytes(dir + QStringLiteral("/cgroup.freeze"), frozen ? QByteArray("1\n") : QByteArray("0\n"));
+        if (!procs.isNull())
+            writeFileBytes(dir + QStringLiteral("/cgroup.procs"), procs);
     };
-    makeScope(slice.path(), QStringLiteral("ravel-tab-1000-1.scope"), true, true); // this shell
-    makeScope(slice.path(), QStringLiteral("ravel-tab-2000-4.scope"), true, true); // another running shell (the user's browser)
-    makeScope(slice.path(), QStringLiteral("ravel-tab-3000-7.scope"), false, false); // dead shell, empty
-    makeScope(slice.path(), QStringLiteral("ravel-tab-3000-8.scope"), true, true); // dead shell, frozen renderers left
-    makeScope(slice.path(), QStringLiteral("ravel-tab-3001-2.scope"), true, false); // dead shell, awake helpers left
+    makeProc(4001, ".ladybird-rende", 1); // orphaned renderer, re-parented to init
+    makeProc(4003, "systemd", 1);
+    makeProc(4002, ".ladybird-net-w", 4003); // orphaned helper, re-parented to the user's systemd
+    makeProc(4011, "ravel-shell", 1);
+    makeProc(4010, "ladybird-render", 4011); // its shell is alive
+    makeProc(4021, ".ravel-shell-wr", 1);
+    makeProc(4020, "ladybird-render", 4021);
+    makeProc(4022, "ladybird-image", 4020); // its grandparent is a live shell
+    makeProc(4030, "bash", 1); // not a Ladybird helper
+    makeProc(4050, "ladybird-render", 1000); // a child of this shell
+    makeProc(4061, "ravel-shell", 1);
+    makeProc(4060, "ladybird-render", 4061); // its shell is dead (a zombie we may still see)
+    makeScope(slice.path(), QStringLiteral("ravel-tab-1000-1.scope"), true, true, "4050\n"); // this shell
+    makeScope(slice.path(), QStringLiteral("ravel-tab-2000-4.scope"), true, true, "4001\n"); // another running shell (the user's browser)
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3000-7.scope"), false, false, ""); // dead shell, empty
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3000-8.scope"), true, true, "4001\n"); // dead shell, frozen renderer left
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3001-2.scope"), true, false, "4002\n4001\n"); // dead shell, awake helpers left
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3004-1.scope"), true, true, "0\n"); // a process outside our PID namespace
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3005-1.scope"), true, true, "4010\n"); // "dead" name, live ravel-shell parent
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3006-1.scope"), true, true, "4022\n"); // live shell up the chain
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3007-1.scope"), true, false, "4030\n"); // not a Ladybird helper
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3008-1.scope"), true, true); // populated, cgroup.procs unreadable
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3009-1.scope"), true, true, "4050\n"); // "dead" name, child of this shell
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3010-1.scope"), true, true, "4777\n"); // process gone from /proc
+    makeScope(slice.path(), QStringLiteral("ravel-tab-3011-1.scope"), true, true, "4060\n"); // shell process exists but is dead
     makeScope(slice.path(), QStringLiteral("app-something.scope"), true, false); // not ours
     QDir(slice.path()).mkpath(QStringLiteral("ravel-tab-3002-1.scope")); // not a cgroup (no cgroup.events)
     QTemporaryDir elsewhere;
-    makeScope(elsewhere.path(), QStringLiteral("target"), true, true);
+    makeScope(elsewhere.path(), QStringLiteral("target"), true, true, "4001\n");
     QFile::link(elsewhere.path() + QStringLiteral("/target"), slice.path() + QStringLiteral("/ravel-tab-3003-1.scope")); // a symlink out of the slice
-    QSet<pid_t> const alive { 1000, 2000 };
-    auto const found = CgroupFreezer::crashedShellScopes(slice.path(), 1000, ::getuid(), [&](pid_t pid) { return alive.contains(pid); });
+    QSet<pid_t> const alive { 1000, 2000, 4003, 4011, 4021, 4001, 4002, 4010, 4020, 4022, 4030, 4050, 4060 };
+    auto isAlive = [&](pid_t pid) { return alive.contains(pid); };
+    auto const found = CgroupFreezer::crashedShellScopes(slice.path(), 1000, ::getuid(), isAlive, proc.path());
     QStringList names;
     for (auto const& scope : found)
         names.append(scope.name + (scope.populated ? QStringLiteral("+procs") : QString()) + (scope.frozen ? QStringLiteral("+frozen") : QString()));
-    expect(names == QStringList { QStringLiteral("ravel-tab-3000-7.scope"), QStringLiteral("ravel-tab-3000-8.scope+procs+frozen"), QStringLiteral("ravel-tab-3001-2.scope+procs") },
-        QStringLiteral("only real scopes of shells that are gone are listed (got %1)").arg(names.join(QLatin1Char(','))));
-    expect(CgroupFreezer::crashedShellScopes(slice.path(), 1000, ::getuid() + 1, [&](pid_t pid) { return alive.contains(pid); }).isEmpty(),
+    expect(names == QStringList { QStringLiteral("ravel-tab-3000-7.scope"), QStringLiteral("ravel-tab-3000-8.scope+procs+frozen"), QStringLiteral("ravel-tab-3001-2.scope+procs"), QStringLiteral("ravel-tab-3011-1.scope+procs+frozen") },
+        QStringLiteral("only proven orphans of shells that are gone are listed (got %1)").arg(names.join(QLatin1Char(','))));
+    expect(CgroupFreezer::crashedShellScopes(slice.path(), 1000, ::getuid() + 1, isAlive, proc.path()).isEmpty(),
         QStringLiteral("scopes owned by another user are never listed"));
 }
 
@@ -2036,33 +2078,53 @@ void testCrashedShellScopesAreThawedThenStopped()
     // RAV-48 #8: a crashed shell's frozen tabs can never be woken again. At start-up their scopes
     // are thawed, then stopped, so what is left inside exits.
     QTemporaryDir root;
+    QTemporaryDir proc;
     CgroupFreezer freezer;
     freezer.setFakeCgroupRootForTesting(root.path());
     QString const slice = QDir(root.path()).canonicalPath() + QStringLiteral("/app.slice");
-    auto makeScope = [&](QString const& name, bool populated, bool frozen) {
+    auto makeProc = [&](pid_t pid, QByteArray const& comm, pid_t ppid) {
+        QString const dir = proc.path() + QLatin1Char('/') + QString::number(pid);
+        QDir().mkpath(dir);
+        writeFileBytes(dir + QStringLiteral("/comm"), comm + "\n");
+        writeFileBytes(dir + QStringLiteral("/stat"), QByteArray::number(pid) + " (" + comm + ") S " + QByteArray::number(ppid) + " 1 1 0 -1\n");
+    };
+    QDir().mkpath(proc.path() + QStringLiteral("/self"));
+    writeFileBytes(proc.path() + QStringLiteral("/self/status"), "Name:\travel-shell\nNSpid:\t" + QByteArray::number(::getpid()) + "\n");
+    makeProc(5001, ".ladybird-rende", 1);
+    makeProc(5002, ".ladybird-net-w", 1);
+    makeProc(5003, ".ladybird-rende", 1);
+    auto makeScope = [&](QString const& name, bool populated, bool frozen, QByteArray const& procs) {
         QDir(slice).mkpath(name);
         writeFileBytes(slice + QLatin1Char('/') + name + QStringLiteral("/cgroup.events"),
             QByteArray("populated ") + (populated ? "1" : "0") + "\nfrozen " + (frozen ? "1" : "0") + "\n");
         writeFileBytes(slice + QLatin1Char('/') + name + QStringLiteral("/cgroup.freeze"), frozen ? QByteArray("1") : QByteArray("0"));
+        writeFileBytes(slice + QLatin1Char('/') + name + QStringLiteral("/cgroup.procs"), procs);
     };
     auto freezeOf = [&](QString const& name) {
         QFile f(slice + QLatin1Char('/') + name + QStringLiteral("/cgroup.freeze"));
         return f.open(QIODevice::ReadOnly) ? f.readAll().trimmed() : QByteArray("?");
     };
     QString const own = CgroupFreezer::expectedScopeName(::getpid(), 3);
-    makeScope(own, true, true);
-    makeScope(QStringLiteral("ravel-tab-2000-4.scope"), true, true); // the user's running browser
-    makeScope(QStringLiteral("ravel-tab-3000-8.scope"), true, true); // crashed shell, frozen tab
-    makeScope(QStringLiteral("ravel-tab-3000-9.scope"), true, false); // crashed shell, awake tab
-    makeScope(QStringLiteral("ravel-tab-3000-10.scope"), false, false); // crashed shell, empty
-    QSet<pid_t> const alive { ::getpid(), 2000 };
+    makeScope(own, true, true, "5003\n");
+    makeScope(QStringLiteral("ravel-tab-2000-4.scope"), true, true, "5003\n"); // the user's running browser
+    makeScope(QStringLiteral("ravel-tab-3000-8.scope"), true, true, "5001\n"); // crashed shell, frozen tab
+    makeScope(QStringLiteral("ravel-tab-3000-9.scope"), true, false, "5002\n"); // crashed shell, awake tab
+    makeScope(QStringLiteral("ravel-tab-3000-10.scope"), false, false, ""); // crashed shell, empty
+    QSet<pid_t> const alive { ::getpid(), 2000, 5001, 5002, 5003 };
     QStringList stopOrder;
     QHash<QString, QByteArray> freezeWhenStopped;
     freezer.setCrashedScopeHooksForTesting([&](pid_t pid) { return alive.contains(pid); },
         [&](QString const& name) {
             stopOrder.append(name);
             freezeWhenStopped.insert(name, freezeOf(name));
-        });
+        },
+        proc.path());
+
+    // In a nested PID namespace (bwrap --unshare-pid, Flatpak) nothing is judged, let alone stopped.
+    writeFileBytes(proc.path() + QStringLiteral("/self/status"), "Name:\travel-shell\nNSpid:\t" + QByteArray::number(::getpid()) + "\t2\n");
+    expect(freezer.cleanUpCrashedShellScopes().isEmpty() && stopOrder.isEmpty() && freezeOf(QStringLiteral("ravel-tab-3000-8.scope")) == "1",
+        QStringLiteral("no clean-up from inside a nested PID namespace"));
+    writeFileBytes(proc.path() + QStringLiteral("/self/status"), "Name:\travel-shell\nNSpid:\t" + QByteArray::number(::getpid()) + "\n");
 
     freezer.cleanUpCrashedShellScopesOnce();
     QStringList sorted = stopOrder;
@@ -2078,6 +2140,38 @@ void testCrashedShellScopesAreThawedThenStopped()
     freezer.cleanUpCrashedShellScopesOnce();
     expect(stopOrder.isEmpty(), QStringLiteral("the start-up clean-up runs once"));
 }
+
+void testEarlyPlacementFollowsLifecycleSwitch()
+{
+    // Review: [lifecycle] enabled = false means Ravel leaves the processes alone, so renderers stay
+    // in the shell's own cgroup. Hot reload turns placement on and off again.
+    LifecycleFixture fx(QStringLiteral("[lifecycle]\nenabled = false\n"), /*fakeCgroupTree=*/true);
+    auto& fz = fx.mgr.freezer();
+    expect(!fz.earlyPlacementEnabled(), QStringLiteral("lifecycle off: no early placement"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const hidden = fx.tabs.createTab(QStringLiteral("https://hidden.example"), false);
+    fx.tabs.activateTab(active);
+    fz.associateTabWithPid(active, 95001);
+    fz.associateTabWithPid(hidden, 95002);
+    fx.sweep();
+    expect(fz.scopeOwnerOfPid(95001) < 0 && fz.scopeOwnerOfPid(95002) < 0,
+        QStringLiteral("with the lifecycle off, no renderer leaves the shell's cgroup"));
+
+    fx.cfg.loadFromTomlStrings(QStringLiteral("[lifecycle]\nenabled = true\n"));
+    expect(fz.earlyPlacementEnabled() && fz.scopeOwnerOfPid(95001) == active && fz.scopeOwnerOfPid(95002) == hidden,
+        QStringLiteral("turning it on (hot reload) places them"));
+
+    fx.cfg.loadFromTomlStrings(QStringLiteral("[lifecycle]\nenabled = false\n"));
+    int const later = fx.tabs.createTab(QStringLiteral("https://later.example"), false);
+    fx.tabs.activateTab(active);
+    fz.associateTabWithPid(later, 95003);
+    fx.sweep();
+    expect(!fz.earlyPlacementEnabled() && fz.scopeOwnerOfPid(95003) < 0,
+        QStringLiteral("turning it off again (hot reload) stops placing new renderers"));
+    expect(!fz.isPidFreezeRequested(95002) && fz.appliedCpuWeight(hidden) == CgroupFreezer::kDefaultCpuWeight,
+        QStringLiteral("ones already placed stay put, awake, at the default CPU weight"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -2114,6 +2208,7 @@ int main(int argc, char** argv)
     testSessionRoundTripOfSleepLevels();
     testStaleScopeUnitsAreFoundSafely();
     testCrashedShellScopesAreThawedThenStopped();
+    testEarlyPlacementFollowsLifecycleSwitch();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

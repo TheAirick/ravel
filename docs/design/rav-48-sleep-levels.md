@@ -523,9 +523,23 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
 - **After a crash (review #8):** a tab frozen by a shell that crashed (or was killed) can never be
   woken again. At start-up Ravel looks in this user's `app.slice` for `ravel-tab-<shell>-<tab>.scope`
   units whose shell process is gone. It thaws each one first, then stops the unit, so the renderers
-  and helpers left inside exit. A scope whose shell is running (this one, or the browser the user has
-  open) is never touched. That includes a shell Ravel may not signal (EPERM) and a reused PID. So is a
-  symlink, a directory owned by another user, or anything that isn't a readable cgroup.
+  and helpers left inside exit. **Stopping kills what is inside, so the unit name is never enough
+  proof:**
+  - Nothing runs at all from a nested PID namespace (`/proc/self/status` `NSpid` with more than one
+    field, or none). Sandboxes such as `bwrap --unshare-pid` and Flatpak share the cgroup tree and
+    the user's systemd, but their PIDs mean something else there. The systemd freeze backend is off
+    there too: PIDs handed to systemd would name other processes.
+  - A scope with processes is stopped only if its `cgroup.procs` is readable and has no `0` entry (a
+    process outside our namespace). Every process in it must also be a Ladybird helper by name
+    (`ladybird-*`, `.ladybird-*`, or the older `WebContent` and similar names). Finally, no running
+    Ravel shell, and not this one, may be anywhere up its real parent chain. A renderer whose shell
+    is alive always has that shell as an ancestor, whatever the scope's name says.
+  - Never touched: a scope whose named shell is running, a reused PID, a PID Ravel may not signal
+    (EPERM), a symlink, a directory owned by another user, or anything that isn't a readable cgroup.
+- **Kill switch:** with `[lifecycle] enabled = false`, nothing is placed in tab scopes, so renderers
+  stay in the shell's own cgroup and under any limits set on it. Turning it off at run time
+  (hot reload) stops new placements. Processes already placed stay where they are, thawed, at the
+  default CPU weight.
 - **Unload after X:** behaves like Freeze, then at X hidden (measured from when it was hidden, not from
   when it froze) it asks Ladybird to discard it (§5). If a discard blocker says no, it stays frozen
   and the meter says why. The sweep retries every 15 s.

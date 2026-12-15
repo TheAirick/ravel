@@ -543,6 +543,10 @@ void TabLifecycleManager::syncConfigToMonitors()
         return;
 
     bool const enabled = cfg->lifecycleEnabled();
+    // The kill switch means "leave my processes alone": with it off, renderers stay in the shell's
+    // own cgroup (and under any limits set on it). Ones already placed stay put, thawed, at the
+    // default CPU weight.
+    m_freezer.setEarlyPlacementEnabled(enabled);
     if (!enabled) {
         m_freezer.clearAllFreezeEligibility();
         m_freezer.thawAll();

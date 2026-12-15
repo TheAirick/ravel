@@ -149,8 +149,12 @@ public:
     void releaseAllScopes();
     // Tab scopes left by Ravel shells that are no longer running (a crash, a kill): ravel-tab-*
     // directories right inside appSliceDir, owned by `uid`, whose shell is neither this one nor
-    // any running process. Scopes of a running shell (e.g. the browser the user has open) are
-    // never listed.
+    // any running process. The PID in a unit name only means something in the PID namespace that
+    // made the scope, so it is never enough on its own. A populated scope is listed only when its
+    // cgroup.procs is readable, names no process outside our namespace (a 0 entry), and every
+    // process in it is a Ladybird helper with no running Ravel shell anywhere up its real parent
+    // chain (read from `procRoot`, normally /proc). Scopes of a running shell (e.g. the browser the
+    // user has open) are never listed.
     struct CrashedScope {
         QString name;
         QString dir;
@@ -158,15 +162,24 @@ public:
         bool frozen { false };
     };
     static QList<CrashedScope> crashedShellScopes(QString const& appSliceDir, pid_t selfShellPid, uid_t uid,
-        std::function<bool(pid_t)> const& isProcessAlive);
+        std::function<bool(pid_t)> const& isProcessAlive, QString const& procRoot = QStringLiteral("/proc"));
+    // True when /proc/self/status says this process is in a nested PID namespace (NSpid has more
+    // than one field), or doesn't say (unknown counts as nested). PIDs we see there are not the
+    // PIDs systemd and the cgroup tree use, so neither the clean-up nor the systemd backend run.
+    static bool isNestedPidNamespace(QByteArray const& procSelfStatus);
+    static bool looksLikeRavelShellComm(QByteArray const& comm);
+    static bool crashedScopeProcessesAreOrphans(QList<QByteArray> const& procs, pid_t selfShellPid,
+        std::function<bool(pid_t)> const& isProcessAlive, QString const& procRoot);
+    static bool looksLikeLadybirdHelperComm(QByteArray const& comm);
     // Thaws each such scope, then stops its unit, so the crashed shell's renderers and helpers
-    // exit: a dead shell can never wake them again. Returns the unit names stopped. Runs once at
-    // start-up (cleanUpCrashedShellScopesOnce); the self-test calls it directly.
+    // exit: a dead shell can never wake them again. Returns the unit names stopped. Does nothing in
+    // a nested PID namespace. Runs once at start-up (cleanUpCrashedShellScopesOnce); the self-test
+    // calls it directly.
     QStringList cleanUpCrashedShellScopes();
     void cleanUpCrashedShellScopesOnce();
-    // Test hooks: who counts as running, and a stand-in for systemd's StopUnit.
+    // Test hooks: who counts as running, a stand-in for systemd's StopUnit, and a fake /proc.
     void setCrashedScopeHooksForTesting(std::function<bool(pid_t)> isProcessAlive,
-        std::function<void(QString const&)> stopUnit);
+        std::function<void(QString const&)> stopUnit, QString const& procRoot = QString());
     // Self-test only: a transient scope with exactly that ravel-tab-* name holding `pid`.
     bool startScopeForTesting(QString const& unitName, pid_t pid);
     // This user's app.slice directory (where tab scopes live).
@@ -288,6 +301,7 @@ private:
     bool m_staleScopesSwept { false };
     std::function<bool(pid_t)> m_isProcessAliveForTesting;
     std::function<void(QString const&)> m_stopUnitForTesting;
+    QString m_procRootForTesting;
     bool m_reconcileAgain { false };
 
     TestBackendHooks m_testHooks;

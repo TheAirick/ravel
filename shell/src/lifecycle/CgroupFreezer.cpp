@@ -308,8 +308,79 @@ bool CgroupFreezer::parseScopeUnitName(QString const& name, pid_t& shellPid, int
     return true;
 }
 
+bool CgroupFreezer::isNestedPidNamespace(QByteArray const& procSelfStatus)
+{
+    for (QByteArray const& rawLine : procSelfStatus.split('\n')) {
+        if (!rawLine.startsWith("NSpid:"))
+            continue;
+        QList<QByteArray> const fields = rawLine.mid(6).simplified().split(' ');
+        return fields.size() != 1 || fields.first().isEmpty();
+    }
+    return true; // no NSpid line: can't tell, so assume the worst
+}
+
+// Stopping a populated scope kills what is in it, so every process must be proven an orphaned
+// Ladybird helper: listed by a PID that means something here (cgroup.procs shows 0 for a process
+// outside our PID namespace), a helper by name, and with no running Ravel shell (or this one)
+// anywhere up its real parent chain. Anything unreadable or odd keeps the scope.
+bool CgroupFreezer::crashedScopeProcessesAreOrphans(QList<QByteArray> const& procs, pid_t selfShellPid,
+    std::function<bool(pid_t)> const& isProcessAlive, QString const& procRoot)
+{
+    if (procs.isEmpty())
+        return false; // populated, but we can't see who is inside
+    auto procFile = [&](pid_t pid, char const* file) {
+        return readSmallProcOrSysFile(procRoot + QLatin1Char('/') + QString::number(pid) + QLatin1Char('/') + QLatin1String(file));
+    };
+    for (QByteArray const& entry : procs) {
+        bool ok = false;
+        qlonglong const value = entry.toLongLong(&ok);
+        if (!ok || value <= 1 || value > std::numeric_limits<pid_t>::max())
+            return false; // 0: a process in another PID namespace
+        pid_t const pid = static_cast<pid_t>(value);
+        if (pid == selfShellPid || !looksLikeLadybirdHelperComm(procFile(pid, "comm")))
+            return false;
+        pid_t current = pid;
+        for (int depth = 0;; ++depth) {
+            if (depth >= 64)
+                return false;
+            QByteArray const stat = procFile(current, "stat");
+            if (stat.isEmpty())
+                return false; // gone or unreadable mid-walk: decide next start
+            pid_t const parent = parsePpidFromProcStat(stat);
+            if (parent < 0)
+                return false;
+            if (parent <= 1)
+                break;
+            if (parent == selfShellPid)
+                return false;
+            if (looksLikeRavelShellComm(procFile(parent, "comm")) && isProcessAlive(parent))
+                return false; // its shell is alive, whatever the unit name says
+            current = parent;
+        }
+    }
+    return true;
+}
+
+bool CgroupFreezer::looksLikeRavelShellComm(QByteArray const& comm)
+{
+    // comm is at most 15 characters: "ravel-shell", or a Nix wrapper's ".ravel-shell-wr(apped)".
+    QByteArray const c = comm.trimmed();
+    return c == "ravel-shell" || c.startsWith(".ravel-shell-");
+}
+
+bool CgroupFreezer::looksLikeLadybirdHelperComm(QByteArray const& comm)
+{
+    // Upstream's helpers ("ladybird-render", "ladybird-net", ...; ".ladybird-*" behind a Nix
+    // wrapper), and the older names it may still use.
+    QByteArray const c = comm.trimmed();
+    if (c.startsWith("ladybird-") || c.startsWith(".ladybird-"))
+        return true;
+    static QList<QByteArray> const legacy { "WebContent", "RequestServer", "ImageDecoder", "WebWorker", "Compositor" };
+    return legacy.contains(c);
+}
+
 QList<CgroupFreezer::CrashedScope> CgroupFreezer::crashedShellScopes(QString const& appSliceDir, pid_t selfShellPid,
-    uid_t uid, std::function<bool(pid_t)> const& isProcessAlive)
+    uid_t uid, std::function<bool(pid_t)> const& isProcessAlive, QString const& procRoot)
 {
     QList<CrashedScope> out;
     if (appSliceDir.isEmpty() || !isProcessAlive)
@@ -338,8 +409,16 @@ QList<CgroupFreezer::CrashedScope> CgroupFreezer::crashedShellScopes(QString con
         if (events.isEmpty())
             continue; // not a cgroup we can read: leave it alone
         QByteArray const freezeFile = readSmallProcOrSysFile(dir + QStringLiteral("/cgroup.freeze")).trimmed();
-        out.append(CrashedScope { name, dir, parseCgroupEventsPopulated(events),
-            parseCgroupEventsFrozen(events) || freezeFile == "1" });
+        QByteArray const procsFile = readSmallProcOrSysFile(dir + QStringLiteral("/cgroup.procs"));
+        QList<QByteArray> procs;
+        for (QByteArray const& line : procsFile.split('\n')) {
+            if (!line.trimmed().isEmpty())
+                procs.append(line.trimmed());
+        }
+        bool const populated = parseCgroupEventsPopulated(events) || !procs.isEmpty();
+        if (populated && !crashedScopeProcessesAreOrphans(procs, selfShellPid, isProcessAlive, procRoot))
+            continue;
+        out.append(CrashedScope { name, dir, populated, parseCgroupEventsFrozen(events) || freezeFile == "1" });
     }
     return out;
 }
@@ -350,9 +429,15 @@ QStringList CgroupFreezer::cleanUpCrashedShellScopes()
     bool const systemd = m_backendKind == Backend::Systemd && m_available;
     if (!systemd && m_backendKind != Backend::FakeTree)
         return stopped;
+    QString const procRoot = m_procRootForTesting.isEmpty() ? QStringLiteral("/proc") : m_procRootForTesting;
+    if (isNestedPidNamespace(readSmallProcOrSysFile(procRoot + QStringLiteral("/self/status")))) {
+        // Unit names carry PIDs from whichever namespace made them; ours can't judge them.
+        std::cerr << "ravel-shell: in a nested PID namespace; not cleaning up other shells' tab scopes\n";
+        return stopped;
+    }
     auto alive = [](pid_t pid) { return ::kill(pid, 0) == 0 || errno == EPERM; };
     QList<CrashedScope> const scopes = crashedShellScopes(appSliceDir(), m_shellPid, ::getuid(),
-        m_isProcessAliveForTesting ? m_isProcessAliveForTesting : std::function<bool(pid_t)>(alive));
+        m_isProcessAliveForTesting ? m_isProcessAliveForTesting : std::function<bool(pid_t)>(alive), procRoot);
     for (CrashedScope const& scope : scopes) {
         // Thaw first: a frozen process can't act on the stop signal, and nothing else ever will
         // thaw it now that its shell is gone.
@@ -400,10 +485,11 @@ void CgroupFreezer::cleanUpCrashedShellScopesOnce()
 }
 
 void CgroupFreezer::setCrashedScopeHooksForTesting(std::function<bool(pid_t)> isProcessAlive,
-    std::function<void(QString const&)> stopUnit)
+    std::function<void(QString const&)> stopUnit, QString const& procRoot)
 {
     m_isProcessAliveForTesting = std::move(isProcessAlive);
     m_stopUnitForTesting = std::move(stopUnit);
+    m_procRootForTesting = procRoot;
 }
 
 bool CgroupFreezer::startScopeForTesting(QString const& unitName, pid_t pid)
@@ -552,7 +638,16 @@ void CgroupFreezer::probeBackend()
 
 #if defined(RAVEL_HAS_QT_DBUS)
     bool const hasCgroupV2 = QFileInfo::exists(QStringLiteral("/sys/fs/cgroup/cgroup.controllers"));
-    if (hasCgroupV2) {
+    // In a nested PID namespace (bwrap --unshare-pid, Flatpak, ...) the PIDs we would hand systemd
+    // name other processes in its namespace: never place or freeze anything from there.
+    bool const nestedPidNs = isNestedPidNamespace(readSmallProcOrSysFile(QStringLiteral("/proc/self/status")));
+    if (hasCgroupV2 && nestedPidNs) {
+        nextBackend = QStringLiteral("unavailable");
+        if (!m_loggedUnavailable) {
+            m_loggedUnavailable = true;
+            std::cerr << "ravel-shell: in a nested PID namespace; tab freezing falls back to discard-only\n";
+        }
+    } else if (hasCgroupV2) {
         QDBusConnection bus = QDBusConnection::sessionBus();
         if (bus.isConnected() && bus.interface() && bus.interface()->isServiceRegistered(QString::fromLatin1(kSystemdService))) {
             registerSystemdDbusTypesOnce();
