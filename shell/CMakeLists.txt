@@ -2332,4 +2332,19 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
 endif()
 
 add_test(NAME ravel-update-watcher-tests COMMAND ravel-update-watcher-tests)
+
+# RAV-56: known-bug repros (expected-fail). The binary exits 0 while every listed bug still
+# reproduces and fails on an unexpected pass, so a fix moves its check into the real suite.
+# `--fuzz N` runs the seeded TabManager structure fuzzer (exploration only, not part of CTest).
+# Same sources and settings as ravel-tabmodel-tests, so the two never drift apart.
+get_target_property(_ravel_known_bugs_sources ravel-tabmodel-tests SOURCES)
+list(REMOVE_ITEM _ravel_known_bugs_sources tests/test_tab_model.cpp)
+add_executable(ravel-known-bugs-tests tests/test_known_bugs.cpp ${_ravel_known_bugs_sources})
+foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK_LIBRARIES)
+    get_target_property(_ravel_value ravel-tabmodel-tests ${_ravel_prop})
+    if(_ravel_value)
+        set_property(TARGET ravel-known-bugs-tests PROPERTY ${_ravel_prop} "${_ravel_value}")
+    endif()
+endforeach()
+add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
 endif()
