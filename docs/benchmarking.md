@@ -41,8 +41,9 @@ you to build it (`nix build .#ravel`, or build it on a remote builder and `nix c
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `--browser` | (required) | `ravel`, `ladybird`, `helium`, `firefox`, `chromium`, or several comma-separated. Several browsers alternate run by run (A B C, C B A, A B C, …) and each gets its own results file. |
-| `--iterations` | 10 | fresh-browser runs per browser |
+| `--browser` | (required) | `ravel`, `ladybird`, `helium`, `firefox`, `chromium`, or several comma-separated. Several browsers take turns, and the order rotates every round (A B C, B C A, C A B, …). Each gets its own results file. |
+| `--iterations` | 10 | timed fresh-browser runs per browser |
+| `--warmup` | 1 | discarded warm-up runs per browser, before the timed ones (stored as `warmup_runs`, not in the statistics) |
 | `--cpus` | `4-7,12-15` | the CPUs the browser may use (four physical cores and their SMT siblings on an 8-core part) |
 | `--out` | `~/.local/share/ravel/bench/<date>-<browser>-<commit>.json` | results file, or a directory for the default names |
 | `--display` | `weston` | `weston` (headless weston, GPU compositing), `weston-pixman` (CPU compositing) or `offscreen` (Qt offscreen / the browser's own `--headless`) |
@@ -55,6 +56,7 @@ you to build it (`nix build .#ravel`, or build it on a remote builder and `nix c
 | `--suites` | all | e.g. `TodoMVC-Vue,Editor-TipTap` for a quick focused check |
 | `--skip-gate` | off | run even when the machine is busy (the results file says so) |
 | `--no-netns` | off | don't isolate the browser's network (see below) |
+| `--keep-sandbox` | off | keep every run's throwaway profile and logs (failed runs always keep theirs) |
 
 The thresholds can also be set with `RAVEL_BENCH_CPUS`, `RAVEL_BENCH_MAX_LOAD`,
 `RAVEL_BENCH_MAX_CORE_BUSY` and `RAVEL_BENCH_WAIT_IDLE`.
@@ -73,11 +75,14 @@ writes down the rest so that you can judge a comparison.
   changes, and refuses to run otherwise.
 - The harness serves the cache from its own static server on `127.0.0.1`.
 - Each browser runs in a private network namespace (`unshare --user --net`) that has only a
-  loopback interface. A run cannot reach the network, even for update checks or telemetry.
+  loopback interface, so it has no IP network: no update checks, no telemetry. It isn't a full
+  jail: Unix sockets on the filesystem (for example the system D-Bus socket) stay reachable.
 
 **Fresh browser, throwaway profile, every run.**
 - Each run starts a new browser process with its own temporary `HOME`, `XDG_*` directories and
-  `XDG_RUNTIME_DIR`, and deletes them afterwards (`--keep-sandbox` keeps them).
+  `XDG_RUNTIME_DIR` (a sandbox under `$TMPDIR`), and deletes them afterwards. A **failed** run
+  keeps its sandbox for debugging (its path is in the results file under `failures[].sandbox`);
+  delete `$TMPDIR/ravel-bench-*` when you're done. `--keep-sandbox` keeps them all.
 - Ravel runs with `RAVEL_NO_SESSION=1`, so it restores no session and doesn't touch
   `~/.config/ravel`. Plain Ladybird gets a throwaway `--profile-path`, Helium and Chromium a
   throwaway `--user-data-dir`. Nobody's own browser profile is read or written.
@@ -87,18 +92,21 @@ writes down the rest so that you can judge a comparison.
 - One run is one Speedometer page load with `?startAutomatically&iterationCount=1`. A fresh
   process each run measures run-to-run variation, including process start, instead of hiding it
   inside a single long-lived page.
+- Before the timed runs, each browser gets `--warmup` runs (default 1) that are stored but not
+  counted. Without them, every browser's first run comes out 2–3% low (the three-way baseline
+  below shows it), which only widens the spread.
 
 **Fixed CPUs.**
-- Each run is a systemd user scope (`systemd-run --user --scope -p AllowedCPUs=…`), wrapped in
-  `taskset -c …`.
-- On most desktops the user manager has no `cpuset` controller (check `cgroup.subtree_control`
-  of `user@<uid>.service`), so `AllowedCPUs` is accepted but not enforced. `taskset` is what
-  actually pins the browser, and every process it starts inherits that pinning. The results
-  file records both (`environment.cgroup_cpuset_delegated`).
-- The harness pins itself to the *other* CPUs, so serving files and watching the machine never
-  run on the benchmark cores.
+- The compositor and the browser are started with `taskset -c <--cpus>`, and every process they
+  start inherits that pinning.
+- The harness itself, including the per-run runner that serves Speedometer's files and collects
+  the result, runs on the *other* CPUs, so serving files and watching the machine never run on
+  the benchmark cores. Each run records the runner's CPUs as `runs[].harness_cpus`.
+- Each run is also its own systemd user scope (`systemd-run --user --scope`). That is for
+  cleanup, not pinning (see "Stopping a run" below). On most desktops the user manager has no
+  `cpuset` controller anyway (`environment.cgroup_cpuset_delegated`).
 - Without root, other processes on the machine can still be scheduled on the benchmark CPUs.
-  The idle gate and the in-run monitor are there to catch that.
+  The idle gate, the between-run check and the in-run monitor are there to catch that.
 
 **Idle gate.** The harness won't start unless all of these hold:
 - the 1-minute load is under `--max-load`;
@@ -113,15 +121,20 @@ writes down the rest so that you can judge a comparison.
 If the gate fails, the harness waits up to `--wait-idle` seconds, then refuses with the reasons
 and exits with status 75.
 
-Between runs the harness waits again (up to `--between-wait`, default 30 minutes) while a build
-or another benchmark is running. It doesn't check the load average there, because its own
-previous run just raised it. During every run, a monitor checks every 2 seconds for builds and
+Between runs the harness checks again, after the cooldown. Every benchmark CPU must be under
+`--max-core-busy` (the previous browser has exited by then, so they should be idle), and no
+build or other benchmark may be running. It waits up to `--between-wait` (default 30 minutes)
+for that, then stops and exits non-zero. It doesn't check the load average there, because its
+own previous run just raised it. Each run stores the CPU sample taken just before it as
+`runs[].core_busy_before`. During every run, a monitor checks every 2 seconds for builds and
 other benchmarks and records anything it finds in that run's `disturbed_by` list.
 
 **Same conditions for every browser.**
 - Every browser runs on the same CPUs, in the same compositor, at the same output size.
-- With `--browser ravel,ladybird` the runs alternate, so slow drift (temperature, background
-  load) hits both browsers equally.
+- With several browsers the runs take turns and the order rotates every round (A B C, B C A,
+  C A B, …), so each browser takes each position equally often and slow drift (temperature,
+  background load) hits all of them alike. Results taken before this change used A B C, C B A,
+  which keeps the middle browser in the middle.
 - `compare` warns when two files differ in display, window, CPUs or CPU model.
 
 **Everything is written down.** Each results file records:
@@ -219,10 +232,14 @@ Chrome Web Store.
 Helium's other defaults stay as shipped. That includes its fingerprinting "noise" (canvas,
 audio, `hardwareConcurrency`), which is part of the browser people actually run.
 
-**GPU.** Before the first timed run, the harness starts Helium once more, in a separate
-throwaway profile, on a tiny probe page that asks WebGL which renderer it got. The answer is
-stored in `settings.graphics` (for example `ANGLE (NVIDIA …, OpenGL ES 3.2)`). If it says
-SwiftShader or llvmpipe, Helium was rendering on the CPU and the comparison isn't fair.
+**GPU.** In its first run (the warm-up run, unless `--warmup 0`), the harness starts Helium
+once more beforehand, in a separate throwaway profile, on a tiny probe page that asks WebGL
+which renderer it got. The answer is stored in `settings.graphics` (for example
+`ANGLE (NVIDIA …, OpenGL ES 3.2)`). If it says SwiftShader or llvmpipe, Helium was rendering on
+the CPU and the comparison isn't fair. Ravel's graphics probe (`--print-graphics-info`) runs the
+same way, so with the default warm-up no timed run shares its sandbox (or its shader cache)
+with a probe. Ladybird's presentation path is inferred from its log instead: "GPU backing
+store" means the log had no shareable-bitmap fallback message.
 
 ## Firefox and Chromium
 
@@ -256,23 +273,44 @@ extra live work, for Ravel alone.
 
 `run` prints, and stores in `summary`:
 
-- **Score**: Speedometer's score, in runs per minute; **higher is better**. Shown as the
+- **Score**: Speedometer 3.1's score, `1000 / geometric mean of the suite times in ms`;
+  **higher is better**. (It is not "runs per minute": that was Speedometer 2.) Shown as the
   **mean ± the 95% confidence half-width** over the runs (Student's *t*), with the standard
   deviation and the CI as a percentage of the mean.
 - **Per suite**: milliseconds per suite (`TodoMVC-Vue`, `Editor-TipTap`, …); **lower is
   better**. `summary.subtests` also has every subtest and its `Sync`/`Async` parts.
 
+**These scores are only comparable with other runs of this harness.** Each sample is
+`iterationCount=1`: the first, coldest iteration in a fresh browser process. Speedometer's
+default, and every number published on browserbench.org, is the mean of 10 iterations in one
+long-lived page, which scores higher. "Helium 30.4" here can't be put next to a Helium score
+from browserbench.org.
+
 `compare A.json B.json [C.json …]` prints one row per metric (Score first, then each suite;
 `--all` lists every subtest). Each row shows:
 - each file's mean ± its 95% CI half-width;
 - the difference from A, in percent;
-- a Welch's *t*-test p-value;
-- `better` or `worse` when p < 0.05.
+- the Welch's *t*-test p-value (`p`);
+- for every row except Score, the **Holm-adjusted** p-value (`p Holm`);
+- `better` or `worse` when the deciding p-value is under 0.05.
+
+Why two p-values: one comparison tests 20 suites (well over 100 rows with `--all`). At
+p < 0.05, about one suite in twenty looks "significant" by chance alone. So:
+- the **Score** is the primary result and is judged on its own p-value;
+- the other rows are a family, and they're judged on the Holm-adjusted p-value (Holm–Bonferroni
+  over that comparison's non-Score rows). Holm adjusts each comparison column on its own, and
+  the family is whatever rows are shown, so `--all` adjusts harder than the suite view.
+
+`compare` also warns about files that were taken with `--skip-gate`, that have failed runs,
+that stopped early or that have disturbed runs, and when two files measure different builds of
+the same reference browser. A file that is missing or isn't a results file gives a one-line
+error, not a traceback.
 
 Rules of thumb:
 - **No `better`/`worse` means no measurable difference.** Treat it as noise, even if the
-  percentage looks big. Run more iterations to resolve smaller differences: the CI shrinks
-  roughly with √N.
+  percentage or the raw `p` looks convincing. A row with raw p < 0.05 but no flag is exactly
+  the kind of chance finding the correction is there for. Run more iterations to resolve
+  smaller differences: the CI shrinks roughly with √N.
 - **Check the CI width first.** If the Score's CI is ±5%, a 2% change can't be seen in that
   data.
 - **Check the file before trusting it.** Look at `environment.gate_skipped`,
@@ -288,6 +326,29 @@ Rules of thumb:
   says where LibWeb/LibJS are furthest behind a mainstream engine, not anything about Ravel's
   shell.
 - **Only compare like with like:** same machine, display, window and CPUs.
+
+## Stopping a run
+
+Ctrl-C, `SIGTERM` and `SIGHUP` all stop the benchmark cleanly:
+
+1. The runner stops the browser and the compositor (each runs in its own process group, so
+   neither sees the terminal's Ctrl-C itself). It sends both a `SIGTERM`, waits, then sends
+   `SIGKILL`.
+2. The harness then stops the run's systemd scope, which kills anything still left in it,
+   whatever process group it is in. It does this after every run, not only when interrupted.
+3. The run's sandbox is deleted, and the harness exits with status 130 without writing a
+   results file.
+
+Nothing is left behind: no compositor, browser, scope or sandbox, and the loopback-only network
+namespace goes away with its last process. This was checked by interrupting Ravel, Ladybird and
+Helium runs with `SIGINT` to the whole process group, and with `SIGTERM` and `SIGHUP` to the
+harness alone, then listing processes, `systemctl --user list-units 'ravel-bench-*'`, sandboxes
+and network namespaces. Killing the runner with `SIGKILL` (so its own cleanup can't run) also
+left no processes: the scope stop reaped weston and the browser. That run counts as failed, so
+its sandbox was kept, as described above.
+
+A run that stops early between runs (the machine stayed busy) still writes the runs it has,
+with `stopped_early: true`, and exits with status 1.
 
 ## Smoke check
 
@@ -322,7 +383,8 @@ Conditions:
 - **Display:** headless weston with GL on the RTX 4070 SUPER, 1280×800. Ravel presents through
   `qt-dmabuf`; Ladybird through a GPU backing store.
 - **Gate:** passed after 7.5 minutes of waiting (load 1.92).
-- **Runs:** 10 runs each, alternating.
+- **Runs:** 10 runs each, alternating (A B, B A, …), with no warm-up run (`--warmup` didn't
+  exist yet).
 
 | | Score (mean ± 95% CI) | sd |
 | --- | --- | --- |
@@ -332,8 +394,10 @@ Conditions:
 What it shows:
 - **Overall:** Ravel's shell costs no measurable Speedometer score. Ravel scored 1.8% *higher*,
   but that is within noise (p = 0.21).
-- **Per suite:** only TodoMVC-React-Redux differs significantly. It is 9% slower in Ravel
-  (99.0 vs 89.9 ms, p = 0.003); worth a look.
+- **Per suite:** no suite differs measurably. *Corrected:* this write-up first reported
+  TodoMVC-React-Redux as 9% slower in Ravel (99.0 vs 89.9 ms, raw p = 0.003). With the Holm
+  correction over the 20 suites its adjusted p is 0.067, which isn't significant, and the gap
+  didn't come back in the three-way baseline. It was a chance finding.
 - **Disturbance:** one Ladybird run (run 3) overlapped a `nix` command; its score was in line
   with the rest.
 
@@ -355,7 +419,9 @@ The current reference point. It uses the same Ravel release build of `607f62b`
 
 Conditions: the same machine, CPUs, display and window as the first baseline. Specifically:
 - The gate passed after 3.2 minutes of waiting (load 1.68).
-- There were 10 runs per browser, in A B C, C B A order.
+- There were 10 runs per browser, in A B C, C B A order, with no warm-up run. Run 1 was the
+  lowest-scoring run for all three browsers (2–3% under the mean of the rest), which is why
+  `--warmup 1` is now the default.
 - No run failed and no run was disturbed. The highest load during a run was 2.15.
 - WebGL in Helium reported `ANGLE (NVIDIA … RTX 4070 SUPER, OpenGL ES 3.2)`, so it rendered on
   the GPU.
@@ -367,35 +433,49 @@ Conditions: the same machine, CPUs, display and window as the first baseline. Sp
 | Ladybird | **13.49 ± 0.23** (13.26–13.72) | 0.32 |
 | Helium | **30.36 ± 0.25** (30.11–30.61) | 0.35 |
 
-What it shows:
-- **Ravel vs Ladybird:** still no measurable shell overhead (Ravel +0.6%, p = 0.57). Two suites
-  differ, both in Ravel's favour and both small:
-  - NewsSite-Nuxt: 142.6 vs 147.3 ms, p < 0.001;
-  - TodoMVC-jQuery: 182.3 vs 187.2 ms, p = 0.017.
+What it shows. These conclusions were recomputed from the stored files with the Holm
+correction; the Score is judged on its own p-value, every other row on its Holm-adjusted one.
 
-  The TodoMVC-React-Redux gap from the first baseline didn't come back (93.7 vs 89.4 ms,
-  p = 0.34), so it was most likely noise.
-- **Ladybird vs Helium (the engine gap):** Helium scores 2.25× as high (+125%, p < 0.001). Every
-  suite is faster in Helium, but the gap isn't even:
+- **Ravel vs Ladybird:** still no measurable shell overhead (Ravel +0.6%, p = 0.57).
+  - Per suite, only NewsSite-Nuxt differs: it is 3% *faster* in Ravel (142.6 vs 147.3 ms,
+    Holm p = 0.009). That's small, and it's the shell, not the engine, that differs, so treat
+    it as a lead to recheck rather than a finding.
+  - *Corrected:* this write-up first also reported TodoMVC-jQuery as faster in Ravel (182.3 vs
+    187.2 ms, raw p = 0.017). Its Holm-adjusted p is 0.31, so that isn't a measurable
+    difference.
+  - The TodoMVC-React-Redux gap from the first baseline didn't come back (93.7 vs 89.4 ms,
+    p = 0.34). It was a chance finding.
+- **Ladybird vs Helium (the engine gap):** Helium scores 2.25× as high (+125%, p < 0.001). All
+  20 suites are faster in Helium, and every one survives the correction (Holm p < 0.001). The
+  gap isn't even:
   - **Widest (about 2.6–2.8× slower in Ladybird):** TodoMVC-Angular-Complex-DOM,
     TodoMVC-JavaScript-ES5, NewsSite-Nuxt, NewsSite-Next, TodoMVC-Vue,
     TodoMVC-WebComponents and Perf-Dashboard.
   - **Narrowest:** Editor-TipTap (1.4×), Editor-CodeMirror and Charts-chartjs (1.7×), and
     TodoMVC-jQuery (1.9×).
-- **Biggest single steps, in milliseconds lost:**
-  - Adding 100 to-do items: ES5 +57 ms, Angular +43 ms, ES6-Webpack +32 ms, React-Redux
-    +30 ms.
-  - The news-site page navigations: NewsSite-Next "World" +48 ms, "US" +35 ms; Nuxt "World",
-    "Politics" and "US" about +30 ms each.
+- **Biggest single steps, in milliseconds lost** (`compare --all`, so Holm across all 196
+  non-Score rows). All of these survive the correction:
+  - The news-site page navigations: NewsSite-Next "World" +48 ms and "US" +35 ms. Nuxt
+    "World", "Politics" and "US" are about +30 ms each.
   - jQuery "complete all items": +47 ms.
   - Zooming the React Stockcharts SVG: +45 ms.
-- **Biggest ratios:** "delete all items" in the TodoMVC apps is 3–4.4× slower (WebComponents
-  4.4×, ES5 3.6×, Angular 3.3×, Vue 3.1×). Perf-Dashboard's Render and SelectingRange are
-  2.8–2.9× slower.
-- **Synchronous vs asynchronous time:** summed over all steps, Ladybird spends 2.2× as long as
-  Helium in the synchronous part of each step (the script and DOM work), and 2.5× as long in the
-  asynchronous part (style, layout and paint up to the next frame). Rendering after the script
-  is slightly further behind than the script itself.
+  - Adding 100 to-do items: Angular +43 ms, ES6-Webpack +32 ms, React-Redux +30 ms. ES5 shows
+    the biggest gap (+57 ms, Holm p = 0.012), but Ladybird's time there is very noisy
+    (89.6 ± 26.0 ms), so the size is uncertain.
+- **Biggest ratios that survive the correction:**
+  - about 3.1–3.3× slower: Angular "delete all items" (13.6 vs 4.2 ms), NewsSite-Next
+    "World", Vue "delete all items" and Backbone "complete all items";
+  - about 2.8–3.0×: Angular "add 100 items", Backbone "delete all items", and Perf-Dashboard's
+    Render and SelectingRange.
+  - *Corrected:* this write-up first said "delete all items" was 3–4.4× slower in the
+    WebComponents and ES5 apps. Both are very noisy in Ladybird, and neither survives the
+    correction (Holm p = 0.15).
+- **Where Helium is slower:** only in a few tiny asynchronous parts of a step, all under
+  2.5 ms: Chart.js scatter drawing, TipTap's Highlight, and Backbone's "add 100 items".
+- **Synchronous vs asynchronous time** (a plain sum over all steps, not a statistical test):
+  Ladybird spends 2.2× as long as Helium in the synchronous part of each step (the script and
+  DOM work), and 2.5× as long in the asynchronous part (style, layout and paint up to the next
+  frame).
 
 The viewports differ (Ravel 972×800 next to its sidebar, Ladybird 1280×724 under its toolbar,
 Helium 1280×800). Speedometer runs its workloads in a fixed 800×600 frame, so this doesn't
@@ -405,6 +485,7 @@ Command:
 
 ```sh
 scripts/bench/speedometer.sh run --browser ravel,ladybird,helium --iterations 10 --wait-idle 7200
+scripts/bench/speedometer.sh compare ~/.local/share/ravel/bench/20261215-101349-{ravel,ladybird,helium}-6c2dbe4.json
 scripts/bench/speedometer.sh compare ~/.local/share/ravel/bench/20261215-101349-{ladybird,helium}-6c2dbe4.json --all
 ```
 
