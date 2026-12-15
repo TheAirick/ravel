@@ -603,8 +603,18 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
     ),
 ];
 
-const KNOWN_SPACE_AUTOMATION_FIELDS: &[&str] =
-    &["trust", "allow_agent_auth", "allowed_domains", "logins"];
+const KNOWN_SPACE_AUTOMATION_FIELDS: &[&str] = &[
+    "trust",
+    "allow_agent_auth",
+    "allowed_domains",
+    "logins",
+    "web",
+];
+
+/// Known string values for `[automation.spaces.<id>] web`. Unknown future values are
+/// dropped (with a warning) by forward-compatible loading, which falls back to the
+/// fail-closed default (`allowed-only`).
+const KNOWN_SPACE_WEB_VALUES: &[&str] = &["allowed-only", "public"];
 
 fn sanitize_warning_single_line(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
@@ -733,6 +743,14 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
                         space_table.remove(&field);
                         let safe_field = sanitize_warning_single_line(&field);
                         warnings.push(format!("automation.spaces.{safe_space}.{safe_field}"));
+                    }
+                    let unknown_web_value = matches!(
+                        space_table.get("web"),
+                        Some(toml::Value::String(v)) if !KNOWN_SPACE_WEB_VALUES.contains(&v.as_str())
+                    );
+                    if unknown_web_value {
+                        space_table.remove("web");
+                        warnings.push(format!("automation.spaces.{safe_space}.web"));
                     }
                 }
             }
@@ -1059,6 +1077,9 @@ impl RavelConfig {
                     configured_allow_agent_auth: space_cfg.allow_agent_auth,
                     allowed_domains: space_cfg.allowed_domains.clone(),
                     logins,
+                    public_web: self.automation.enabled
+                        && trust != AutomationTrust::Off
+                        && space_cfg.web == Some(AutomationWeb::Public),
                     has_explicit_policy: true,
                 }
             }
@@ -1068,6 +1089,7 @@ impl RavelConfig {
                 configured_allow_agent_auth: false,
                 allowed_domains: Vec::new(),
                 logins: AutomationLogins::Shared,
+                public_web: false,
                 has_explicit_policy: false,
             },
         }
@@ -1784,6 +1806,33 @@ pub struct SpaceAutomationConfig {
     pub allowed_domains: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logins: Option<AutomationLogins>,
+    /// Which websites agents may open in this Space (`"allowed-only"` default, or `"public"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web: Option<AutomationWeb>,
+}
+
+/// Per-Space agent web access (`[automation.spaces.<id>] web`).
+///
+/// * `allowed-only` (default): agents only reach sites in `allowed_domains`.
+/// * `public`: agents may also open and read any **public** `http(s)` site, logged out,
+///   in a fresh throwaway profile (never the user's sessions). Local, private and
+///   internal addresses stay blocked. Signed-in reads still require `allowed_domains`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutomationWeb {
+    #[default]
+    AllowedOnly,
+    Public,
+}
+
+impl AutomationWeb {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AllowedOnly => "allowed-only",
+            Self::Public => "public",
+        }
+    }
 }
 
 /// Resolved effective automation policy for a Space after applying global defaults and kill switch.
@@ -1794,6 +1843,8 @@ pub struct EffectiveSpaceAutomation {
     pub configured_allow_agent_auth: bool,
     pub allowed_domains: Vec<String>,
     pub logins: AutomationLogins,
+    /// True only when `web = "public"`, the global kill switch is on, and trust is not `off`.
+    pub public_web: bool,
     pub has_explicit_policy: bool,
 }
 
@@ -3304,6 +3355,7 @@ mod tests {
                 allow_agent_auth: true,
                 allowed_domains: vec!["example.com".to_owned()],
                 logins: Some(AutomationLogins::Sandboxed),
+                web: Some(AutomationWeb::Public),
             },
         );
 
@@ -3561,6 +3613,104 @@ mod tests {
             RavelConfig::from_toml_str_compat("[automation]\nautomation_space_enabled = 1\n")
                 .is_err(),
             "compat parser must reject non-bool automation_space_enabled"
+        );
+    }
+
+    #[test]
+    fn compat_tolerates_unknown_field_in_every_nested_section() {
+        // RAV-49 / RAV-6: an older binary must warn (never crash) on a newer option in ANY
+        // `deny_unknown_fields` section, including `[reader]` and per-Space automation tables.
+        for &(section, _) in KNOWN_SECTION_FIELDS {
+            let raw = format!("[{section}]\nzz_future_option = true\n");
+            let (_, warnings) = RavelConfig::from_toml_str_compat(&raw)
+                .unwrap_or_else(|e| panic!("compat must accept unknown field in [{section}]: {e}"));
+            assert_eq!(warnings, vec![format!("{section}.zz_future_option")]);
+            assert!(
+                RavelConfig::from_toml_str(&raw).is_err(),
+                "strict parser must still reject unknown field in [{section}]"
+            );
+        }
+        let raw = "[automation.spaces.automation]\ntrust = \"read-only\"\nzz_future_option = 1\n";
+        let (cfg, warnings) = RavelConfig::from_toml_str_compat(raw).expect("compat space");
+        assert_eq!(
+            warnings,
+            vec!["automation.spaces.automation.zz_future_option".to_owned()]
+        );
+        assert_eq!(
+            cfg.automation.spaces["automation"].trust,
+            Some(AutomationTrust::ReadOnly)
+        );
+    }
+
+    #[test]
+    fn space_web_public_parses_and_resolves_effective_policy() {
+        let raw = r#"
+            [automation]
+            enabled = true
+
+            [automation.spaces.automation]
+            trust = "full-control"
+            allow_agent_auth = true
+            allowed_domains = ["netflix.com"]
+            web = "public"
+
+            [automation.spaces.work]
+            trust = "read-only"
+
+            [automation.spaces.quiet]
+            trust = "off"
+            web = "public"
+        "#;
+        let cfg = RavelConfig::from_toml_str(raw).expect("strict parse with web = public");
+        assert_eq!(
+            cfg.automation.spaces["automation"].web,
+            Some(AutomationWeb::Public)
+        );
+        let auto = cfg.effective_space_automation("automation");
+        assert!(auto.public_web);
+        // Public web does not loosen signed-in reads: allowlist is untouched.
+        assert_eq!(auto.allowed_domains, vec!["netflix.com".to_owned()]);
+        assert!(!host_matches_automation_allowlist(
+            "en.wikipedia.org",
+            &auto.allowed_domains
+        ));
+        // Default is allowed-only.
+        assert!(!cfg.effective_space_automation("work").public_web);
+        // Trust `off` wins over web = public.
+        assert!(!cfg.effective_space_automation("quiet").public_web);
+        // Unknown Spaces never get public web.
+        assert!(!cfg.effective_space_automation("nope").public_web);
+
+        // Global kill switch wins over web = public.
+        let off = RavelConfig::from_toml_str(&raw.replace("enabled = true", "enabled = false"))
+            .expect("parse");
+        assert!(!off.effective_space_automation("automation").public_web);
+
+        // Explicit allowed-only round-trips.
+        let allowed =
+            RavelConfig::from_toml_str("[automation.spaces.automation]\nweb = \"allowed-only\"\n")
+                .expect("allowed-only");
+        assert_eq!(
+            allowed.automation.spaces["automation"].web,
+            Some(AutomationWeb::AllowedOnly)
+        );
+    }
+
+    #[test]
+    fn space_web_unknown_value_fails_closed_in_compat_and_strict_rejects() {
+        let raw = "[automation]\nenabled = true\n[automation.spaces.automation]\ntrust = \"full-control\"\nweb = \"everything\"\n";
+        assert!(RavelConfig::from_toml_str(raw).is_err());
+        let (cfg, warnings) = RavelConfig::from_toml_str_compat(raw).expect("compat");
+        assert_eq!(
+            warnings,
+            vec!["automation.spaces.automation.web".to_owned()]
+        );
+        assert_eq!(cfg.automation.spaces["automation"].web, None);
+        assert!(!cfg.effective_space_automation("automation").public_web);
+        // Wrong type is still a hard error.
+        assert!(
+            RavelConfig::from_toml_str_compat("[automation.spaces.automation]\nweb = true\n")
+                .is_err()
         );
     }
 }
