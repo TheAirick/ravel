@@ -400,6 +400,18 @@ impl ShellEngineBridge {
             self.run_headless_json_inner(&shell_bin, flag, url, extra_env, &proxy, &run_dir);
         let report = proxy.stop();
         drop(run_dir);
+        if !report.blocked.is_empty() {
+            let list: Vec<String> = report
+                .blocked
+                .iter()
+                .map(|b| format!("{}:{} ({})", b.host, b.port, b.reason))
+                .collect();
+            eprintln!(
+                "ravel: network filter refused {} request(s) from the headless engine: {}",
+                list.len(),
+                list.join(", ")
+            );
+        }
         let value = result?;
         for candidate in [
             value.get("url").and_then(serde_json::Value::as_str),
