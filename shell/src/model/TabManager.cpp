@@ -4117,6 +4117,8 @@ QVariantMap TabManager::applyWorkspaceMove(
         undoSnap.destPrevLastActiveTabId = dstWs->lastActiveTabId;
     undoSnap.crossedBoundary = crossing;
 
+    QSet<QString> recordedStackIds;
+    QSet<int> recordedSiblingIds;
     for (int tid : unit.tabIds) {
         int const row = findIndexById(tid);
         if (row < 0)
@@ -4137,11 +4139,21 @@ QVariantMap TabManager::applyWorkspaceMove(
                 : essential_stack_slot_key(t.stackId);
             ut.essentialSlotKey = key;
             ut.essentialSlotIndex = m_essentialSlots.indexOf(key);
-            if (!t.stackId.isEmpty()) {
+            if (!t.stackId.isEmpty() && !recordedStackIds.contains(t.stackId)) {
                 if (auto const* essSt = stackById(t.stackId)) {
+                    recordedStackIds.insert(t.stackId);
                     WorkspaceMoveUndoStack us;
                     us.entry = *essSt;
                     undoSnap.stacks.append(us);
+                    for (int sibId : essSt->memberTabIds) {
+                        if (!unitTabSet.contains(sibId) && !recordedSiblingIds.contains(sibId)) {
+                            recordedSiblingIds.insert(sibId);
+                            WorkspaceMoveUndoStackSibling sib;
+                            sib.tabId = sibId;
+                            sib.prevStackId = essSt->id;
+                            undoSnap.stackSiblings.append(sib);
+                        }
+                    }
                 }
             }
         }
@@ -4160,7 +4172,10 @@ QVariantMap TabManager::applyWorkspaceMove(
         undoSnap.groups.append(ug);
     }
     for (QString const& sid : unit.stackIds) {
+        if (recordedStackIds.contains(sid))
+            continue;
         if (auto const* st = stackById(sid)) {
+            recordedStackIds.insert(sid);
             WorkspaceMoveUndoStack us;
             us.entry = *st;
             undoSnap.stacks.append(us);
@@ -4450,6 +4465,59 @@ QVariantMap TabManager::applyWorkspaceMove(
             dismissTidyNotice();
     }
 
+    // Record post-move fingerprints for I-1 undo mutation detection & dissolved stack sibling restore.
+    for (auto& ut : undoSnap.tabs) {
+        if (auto const* t = tabById(ut.tabId)) {
+            ut.postWorkspaceId = t->workspaceId;
+            ut.postIsPinned = t->isPinned;
+            ut.postGroupId = t->groupId;
+            ut.postStackId = t->stackId;
+            ut.postSplitGroupId = t->splitGroupId;
+            ut.postIsEssential = t->isEssential;
+        }
+    }
+    for (auto& ug : undoSnap.groups) {
+        if (auto const* g = groupById(ug.groupId)) {
+            ug.postWorkspaceId = g->workspaceId;
+            ug.postParentGroupId = g->parentGroupId;
+            ug.postIsPinned = g->isPinned;
+        }
+    }
+    for (auto& usg : undoSnap.splits) {
+        if (auto const* sg = splitGroupById(usg.splitGroupId)) {
+            usg.postWorkspaceId = sg->workspaceId;
+            usg.postIsPinned = sg->isPinned;
+            usg.postGroupId = sg->groupId;
+            usg.postPaneTabIds = sg->paneTabIds;
+        }
+    }
+    for (auto& us : undoSnap.stacks) {
+        if (auto const* st = stackById(us.entry.id)) {
+            us.existedPostMove = true;
+            us.postWorkspaceId = st->workspaceId;
+            us.postMemberTabIds = st->memberTabIds;
+        } else {
+            us.existedPostMove = false;
+            us.postWorkspaceId.clear();
+            us.postMemberTabIds.clear();
+        }
+    }
+    for (auto& sib : undoSnap.stackSiblings) {
+        if (auto const* t = tabById(sib.tabId)) {
+            sib.postWorkspaceId = t->workspaceId;
+            sib.postIsPinned = t->isPinned;
+            sib.postGroupId = t->groupId;
+            sib.postStackId = t->stackId;
+            sib.postSplitGroupId = t->splitGroupId;
+            sib.postIsEssential = t->isEssential;
+            if (t->isEssential && t->stackId.isEmpty()) {
+                QString const standaloneKey = essential_tab_slot_key(t->id);
+                if (m_essentialSlots.contains(standaloneKey))
+                    sib.tempStandaloneEssentialKey = standaloneKey;
+            }
+        }
+    }
+
     m_workspaceMoveUndo = std::move(undoSnap);
     m_lastWorkspaceMoveKind = unit.kind;
 
@@ -4577,21 +4645,106 @@ bool TabManager::undoLastWorkspaceMove()
     if (!m_workspaceMoveUndo.valid)
         return false;
 
-    // Validate all snapshot entities still exist.
+    // I-2: Validate source and destination Spaces still exist before mutating anything.
+    if (m_workspaceMoveUndo.destWorkspaceId.isEmpty() || !workspaceById(m_workspaceMoveUndo.destWorkspaceId)) {
+        dismissWorkspaceMoveUndo();
+        return false;
+    }
+    if (!m_workspaceMoveUndo.sourceWorkspaceId.isEmpty() && !workspaceById(m_workspaceMoveUndo.sourceWorkspaceId)) {
+        dismissWorkspaceMoveUndo();
+        return false;
+    }
+
+    QSet<QString> snapGroupIds;
+    for (auto const& ug : m_workspaceMoveUndo.groups)
+        snapGroupIds.insert(ug.groupId);
+    QSet<QString> snapSplitIds;
+    for (auto const& usg : m_workspaceMoveUndo.splits)
+        snapSplitIds.insert(usg.splitGroupId);
+
+    // I-1: Validate all snapshot entities still exist AND match their post-move fingerprints.
     for (auto const& ut : m_workspaceMoveUndo.tabs) {
-        if (findIndexById(ut.tabId) < 0) {
+        int const row = findIndexById(ut.tabId);
+        if (row < 0) {
+            dismissWorkspaceMoveUndo();
+            return false;
+        }
+        TabEntry const& cur = m_tabs.at(row);
+        if (cur.workspaceId != ut.postWorkspaceId
+            || cur.isPinned != ut.postIsPinned
+            || cur.groupId != ut.postGroupId
+            || cur.stackId != ut.postStackId
+            || cur.splitGroupId != ut.postSplitGroupId
+            || cur.isEssential != ut.postIsEssential) {
+            dismissWorkspaceMoveUndo();
+            return false;
+        }
+        if (!ut.workspaceId.isEmpty() && !workspaceById(ut.workspaceId)) {
+            dismissWorkspaceMoveUndo();
+            return false;
+        }
+        if (!ut.groupId.isEmpty() && !snapGroupIds.contains(ut.groupId) && !groupById(ut.groupId)) {
+            dismissWorkspaceMoveUndo();
+            return false;
+        }
+        if (!ut.splitGroupId.isEmpty() && !snapSplitIds.contains(ut.splitGroupId) && !splitGroupById(ut.splitGroupId)) {
             dismissWorkspaceMoveUndo();
             return false;
         }
     }
     for (auto const& ug : m_workspaceMoveUndo.groups) {
-        if (findGroupIndexById(ug.groupId) < 0) {
+        auto const* curG = groupById(ug.groupId);
+        if (!curG
+            || curG->workspaceId != ug.postWorkspaceId
+            || curG->parentGroupId != ug.postParentGroupId
+            || curG->isPinned != ug.postIsPinned
+            || (!ug.workspaceId.isEmpty() && !workspaceById(ug.workspaceId))
+            || (!ug.parentGroupId.isEmpty() && !snapGroupIds.contains(ug.parentGroupId) && !groupById(ug.parentGroupId))) {
             dismissWorkspaceMoveUndo();
             return false;
         }
     }
     for (auto const& usg : m_workspaceMoveUndo.splits) {
-        if (findSplitGroupIndexById(usg.splitGroupId) < 0) {
+        auto const* curSg = splitGroupById(usg.splitGroupId);
+        if (!curSg
+            || curSg->workspaceId != usg.postWorkspaceId
+            || curSg->isPinned != usg.postIsPinned
+            || curSg->groupId != usg.postGroupId
+            || curSg->paneTabIds != usg.postPaneTabIds) {
+            dismissWorkspaceMoveUndo();
+            return false;
+        }
+    }
+    for (auto const& us : m_workspaceMoveUndo.stacks) {
+        auto const* curSt = stackById(us.entry.id);
+        if (us.existedPostMove) {
+            if (!curSt
+                || curSt->workspaceId != us.postWorkspaceId
+                || curSt->memberTabIds != us.postMemberTabIds) {
+                dismissWorkspaceMoveUndo();
+                return false;
+            }
+        } else {
+            if (curSt != nullptr) {
+                dismissWorkspaceMoveUndo();
+                return false;
+            }
+        }
+    }
+    for (auto const& sib : m_workspaceMoveUndo.stackSiblings) {
+        auto const* curSib = tabById(sib.tabId);
+        if (!curSib
+            || curSib->workspaceId != sib.postWorkspaceId
+            || curSib->isPinned != sib.postIsPinned
+            || curSib->groupId != sib.postGroupId
+            || curSib->stackId != sib.postStackId
+            || curSib->splitGroupId != sib.postSplitGroupId
+            || curSib->isEssential != sib.postIsEssential) {
+            dismissWorkspaceMoveUndo();
+            return false;
+        }
+        if (!sib.tempStandaloneEssentialKey.isEmpty()
+            && !m_essentialSlots.contains(sib.tempStandaloneEssentialKey)) {
             dismissWorkspaceMoveUndo();
             return false;
         }
@@ -4601,10 +4754,18 @@ bool TabManager::undoLastWorkspaceMove()
     m_workspaceMoveUndo = {};
     emit workspaceMoveUndoChanged();
 
-    // If the original move crossed jars, ensure tabs remain unloaded before flipping back (B1).
-    if (snap.crossedBoundary) {
-        for (auto const& ut : snap.tabs)
+    // B-1: Compare current jar against restored jar for EVERY restored tab and unload before flipping.
+    bool anyUnloadedOnUndo = false;
+    for (auto const& ut : snap.tabs) {
+        auto const* curTab = tabById(ut.tabId);
+        if (!curTab)
+            continue;
+        SessionJar const currentJar = jarForTab(*curTab);
+        SessionJar const restoredJar = jarFor(ut.workspaceId, ut.isEssential);
+        if (currentJar != restoredJar) {
             unloadForSessionBoundary(ut.tabId);
+            anyUnloadedOnUndo = true;
+        }
     }
 
     // Restore groups.
@@ -4636,6 +4797,23 @@ bool TabManager::undoLastWorkspaceMove()
             *existing = us.entry;
         } else {
             m_stacks.append(us.entry);
+        }
+    }
+
+    // Restore remaining sibling(s) of any Essential/Pinned stack dissolved by the move (I-1 Probe E).
+    for (auto const& sib : snap.stackSiblings) {
+        int const sibRow = findIndexById(sib.tabId);
+        if (sibRow >= 0)
+            m_tabs[sibRow].stackId = sib.prevStackId;
+        if (!sib.tempStandaloneEssentialKey.isEmpty()) {
+            QString const stackKey = essential_stack_slot_key(sib.prevStackId);
+            int const tempSlotIdx = m_essentialSlots.indexOf(sib.tempStandaloneEssentialKey);
+            if (tempSlotIdx >= 0) {
+                if (m_essentialSlots.contains(stackKey))
+                    m_essentialSlots.removeAt(tempSlotIdx);
+                else
+                    m_essentialSlots[tempSlotIdx] = stackKey;
+            }
         }
     }
 
@@ -4714,7 +4892,7 @@ bool TabManager::undoLastWorkspaceMove()
             emit archiveChanged();
     }
 
-    QList<int> const roles {
+    QList<int> roles {
         IsEssentialRole,
         IsPinnedRole,
         GroupIdRole,
@@ -4724,9 +4902,25 @@ bool TabManager::undoLastWorkspaceMove()
         WorkspaceProfileKeyRole,
         WorkspaceSandboxedRole,
     };
+    if (anyUnloadedOnUndo) {
+        roles.append({
+            IsLoadedRole,
+            LifecycleStateRole,
+            IsLoadingRole,
+            LoadProgressRole,
+            IsAudibleRole,
+            IsInPipRole,
+            HoveredUrlRole,
+            InitialUrlRole,
+        });
+    }
     for (auto const& ut : snap.tabs) {
         if (int const r = findIndexById(ut.tabId); r >= 0)
             emitRowDataChanged(r, roles);
+    }
+    for (auto const& sib : snap.stackSiblings) {
+        if (int const r = findIndexById(sib.tabId); r >= 0)
+            emitRowDataChanged(r, { StackIdRole });
     }
 
     emit workspacesChanged();
@@ -4854,11 +5048,13 @@ QString TabManager::splitTabs(int targetTabId, int draggedTabId, bool insertBefo
         }
     }
 
-    // Activate newly joined pane only when requested (RAV-42 G1: background agent splits never steal focus).
-    if (activate)
+    // Activate newly joined pane only when requested AND in the active Space
+    // (RAV-42 G1: background agent splits; RAV-47 I-3: organizer splits never activate non-active Space tabs).
+    bool const shouldActivate = activate && (targetInit.workspaceId == m_currentWorkspaceId);
+    if (shouldActivate)
         activateTab(draggedTabId);
     wakeSplitGroupPanes(resultSplitId);
-    if (activate)
+    if (shouldActivate)
         emit activeTabStateChanged();
     emit workspacesChanged();
     emit structureChanged();
@@ -5424,6 +5620,9 @@ bool TabManager::deleteWorkspace(QString const& id)
     int const wsIdx = findWorkspaceIndexById(id);
     if (wsIdx < 0)
         return false;
+
+    // I-2: Invalidate any pending workspace-move undo before deleting a Space.
+    dismissWorkspaceMoveUndo();
 
     if (id == m_currentWorkspaceId) {
         int const nextIdx = (wsIdx > 0) ? (wsIdx - 1) : 1;

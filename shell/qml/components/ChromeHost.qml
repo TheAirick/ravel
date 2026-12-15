@@ -865,6 +865,7 @@ Item {
             objectName: "organizerLoader"
             z: 24
             active: host.organizerOpen || host.organizerAnimating
+            visible: active
             asynchronous: false
             source: "SpaceOrganizerColumn.qml"
             x: host.isRightSidebar ? 0 : (host.liveCanvasX - Theme.organizerWidth)
@@ -1365,10 +1366,17 @@ Item {
         height: host.height
         z: host.sidebarPeeking ? 22 : 32
 
+        // Guard against stale QCursor::pos() synthetic HoverEnter when the hot-zone becomes visible
+        // while WindowPointerTracker already knows the pointer is away from the edge (RAV-47 I-4).
+        readonly property bool pointerInsideHotZone: !windowHover.hovered
+            || (host.isRightSidebar
+                ? (windowHover.pointerX >= host.width - Theme.sidebarPeekHotZoneWidth)
+                : (windowHover.pointerX <= Theme.sidebarPeekHotZoneWidth))
+
         Rectangle {
             id: collapsedEdgePill
             objectName: "collapsedEdgePill"
-            readonly property bool pillHovered: sidebarPeekHotZoneMouse.containsMouse
+            readonly property bool pillHovered: sidebarPeekHotZoneMouse.containsMouse && sidebarPeekHotZone.pointerInsideHotZone
             visible: !host.isZeroChrome && !host.isHtmlFullscreen && host.sidebarCollapsed
                 && !host.sidebarPeeking && !host.peekSurfaceVisible && !host.dockedAnimating
             width: pillHovered ? 4 : 3
@@ -1427,7 +1435,7 @@ Item {
                 : Qt.PointingHandCursor
 
             onContainsMouseChanged: {
-                if (containsMouse) {
+                if (containsMouse && sidebarPeekHotZone.pointerInsideHotZone) {
                     host._hotZoneArmedForOuterSlam = true
                     if (mouseX >= 0) {
                         host.lastWindowPointerX = sidebarPeekHotZone.x + mouseX

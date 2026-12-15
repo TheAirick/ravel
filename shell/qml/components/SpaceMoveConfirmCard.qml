@@ -97,6 +97,12 @@ Popup {
     }
 
     function cancelMove() {
+        pendingKind = ""
+        pendingId = ""
+        pendingWorkspaceId = ""
+        pendingOptions = ({})
+        unstackBeforeMove = false
+        unsplitBeforeMove = false
         if (visible)
             close()
         moveCancelled()
@@ -117,6 +123,13 @@ Popup {
         opts.confirmBoundary = true
         var doUnstack = unstackBeforeMove
         var doUnsplit = unsplitBeforeMove
+        // N-2: Clear pending payload immediately so a double-click during exit animation cannot re-run the move.
+        pendingKind = ""
+        pendingId = ""
+        pendingWorkspaceId = ""
+        pendingOptions = ({})
+        unstackBeforeMove = false
+        unsplitBeforeMove = false
         close()
 
         if (doUnstack)

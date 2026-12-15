@@ -896,7 +896,8 @@ Item {
                 }
                 sidebar.tabManager.stackTabs(dragState.dwellTargetTabId, dragState.tabId)
             } else if (dragState.dwellKind === "splitTab" && dragState.dwellTargetTabId >= 0) {
-                sidebar.tabManager.splitTabs(dragState.dwellTargetTabId, dragState.tabId, dragState.dwellInsertLeft)
+                var activateSplit = !target || target.key !== "organizer"
+                sidebar.tabManager.splitTabs(dragState.dwellTargetTabId, dragState.tabId, dragState.dwellInsertLeft, activateSplit)
             } else if (dragState.dwellKind === "folder" && dragState.dwellTargetGroupId.length > 0) {
                 if (dragState.isSplit && dragState.splitGroupId.length > 0) {
                     sidebar.tabManager.setSplitGroupFolder(dragState.splitGroupId, dragState.dwellTargetGroupId)

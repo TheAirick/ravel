@@ -5502,6 +5502,169 @@ void test_sidebar_list_model_workspace_targeting()
         "RAV-47 SidebarListModel: destroyed explicit models return structureChanged receivers to baseline");
 }
 
+void test_rav47_review_probes_and_undo_safety()
+{
+    Ravel::RavelConfig cfg(false);
+    Ravel::TabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    QString const personalWs = QStringLiteral("default");
+    QString const workWs = tm.createWorkspace(QStringLiteral("Work"));
+    QString const researchWs = tm.createWorkspace(QStringLiteral("Research"));
+    QString const research2Ws = tm.createWorkspace(QStringLiteral("Research2"));
+    cfg.setSpaceLoginsMode(researchWs, QStringLiteral("sandboxed"));
+    cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("sandboxed"));
+
+    int const pAnchor = tm.createTab(QStringLiteral("https://personal-anchor.example.com"), true);
+    int const wPeer = tm.createTabInWorkspace(workWs, QStringLiteral("https://work-peer.example.com"), false);
+
+    // Probe B (I-1): split made after move -> undo must refuse without leaving dangling cross-Space split.
+    {
+        int const tB = tm.createTab(QStringLiteral("https://probe-b.example.com"), false);
+        check(tm.moveTabToWorkspace(tB, workWs).value(QStringLiteral("ok")).toBool(),
+            "RAV-47 Probe B: move Personal -> Work succeeds");
+        QString const sgId = tm.splitTabs(wPeer, tB, false, false);
+        check(!sgId.isEmpty() && tm.tabById(tB)->splitGroupId == sgId,
+            "RAV-47 Probe B: post-move split created in Work");
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.tabById(tB)->workspaceId == workWs
+                && tm.tabById(tB)->splitGroupId == sgId
+                && tm.splitGroupById(sgId) != nullptr
+                && tm.splitGroupById(sgId)->workspaceId == workWs,
+            "RAV-47 Probe B: undo refuses after post-move split and preserves valid Work split");
+        tm.unsplitTab(tB);
+    }
+
+    // Probe C (I-1): made Essential after move -> undo must refuse and closing tab leaves no stale Essential slot.
+    {
+        int const tC = tm.createTab(QStringLiteral("https://probe-c.example.com"), false);
+        check(tm.moveTabToWorkspace(tC, workWs).value(QStringLiteral("ok")).toBool(),
+            "RAV-47 Probe C: move Personal -> Work succeeds");
+        tm.setTabEssential(tC, true);
+        check(tm.tabById(tC)->isEssential, "RAV-47 Probe C: tab promoted to Essential after move");
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.tabById(tC)->isEssential,
+            "RAV-47 Probe C: undo refuses after post-move Essential promotion");
+        tm.closeTab(tC);
+        QString const staleKey = QStringLiteral("tab:%1").arg(tC);
+        check(!tm.essentialSlots().contains(staleKey),
+            "RAV-47 Probe C: closing tab leaves zero stale Essential slot entry");
+    }
+
+    // Probe D (B-1): Sandboxed -> Sandboxed -> Essential -> loaded in Shared -> Undo must NEVER flip live view across jars;
+    // AND Sandboxed -> Sandboxed -> destination switched to Shared & loaded -> Undo MUST unload before flipping back to Sandboxed.
+    {
+        int const tD1 = tm.createTabInWorkspace(researchWs, QStringLiteral("https://probe-d1.example.com"), false);
+        tm.setTabLoaded(tD1, true);
+        check(tm.moveTabToWorkspace(tD1, research2Ws).value(QStringLiteral("ok")).toBool()
+                && tm.tabById(tD1)->isLoaded,
+            "RAV-47 Probe D1: Sandboxed -> Sandboxed stays loaded (crossedBoundary=false)");
+        tm.setTabEssential(tD1, true);
+        check(!tm.tabById(tD1)->isLoaded && tm.tabById(tD1)->isEssential,
+            "RAV-47 Probe D1: promote to Essential unloads across Sandboxed -> Shared (B6)");
+        tm.setTabLoaded(tD1, true);
+        check(tm.tabById(tD1)->isLoaded, "RAV-47 Probe D1: Essential tab reloaded in Shared jar");
+        check(!tm.undoLastWorkspaceMove() && tm.tabById(tD1)->isEssential,
+            "RAV-47 Probe D1: undo refuses mutated Essential tab (never flips live Shared view to Sandboxed)");
+        tm.closeTab(tD1);
+
+        int const tD2 = tm.createTabInWorkspace(researchWs, QStringLiteral("https://probe-d2.example.com"), false);
+        tm.setTabLoaded(tD2, true);
+        check(tm.moveTabToWorkspace(tD2, research2Ws).value(QStringLiteral("ok")).toBool()
+                && tm.tabById(tD2)->isLoaded,
+            "RAV-47 Probe D2: Research -> Research2 stays loaded (crossedBoundary=false)");
+        // Switch Research2 to Shared so tD2 is now live in the Shared cookie jar while structural fingerprint still matches.
+        cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("shared"));
+        check(tm.undoLastWorkspaceMove()
+                && tm.tabById(tD2)->workspaceId == researchWs
+                && tm.isWorkspaceSandboxed(tm.tabById(tD2)->workspaceId)
+                && !tm.tabById(tD2)->isLoaded
+                && tm.tabById(tD2)->lifecycleState == Ravel::LifecycleState::Discarded
+                && !tm.tabById(tD2)->explicitlyUnloaded,
+            "RAV-47 Probe D2 (B-1): undo compares current jar vs restored jar and unloads loaded Shared tab before flipping back to Sandboxed");
+        cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("sandboxed"));
+    }
+
+    // Probe E (I-1): moving 1 member out of a 2-member Essential stack dissolves the stack;
+    // Undo must cleanly restore stack + remaining sibling stackId + remove temporary standalone tab: slot.
+    {
+        int const e1 = tm.createTab(QStringLiteral("https://ess-e1.example.com"), false);
+        int const e2 = tm.createTab(QStringLiteral("https://ess-e2.example.com"), false);
+        tm.setTabEssential(e1, true);
+        tm.setTabEssential(e2, true);
+        QString const stId = tm.stackTabs(e1, e2);
+        QString const stackSlotKey = QStringLiteral("stack:%1").arg(stId);
+        QString const e2StandaloneKey = QStringLiteral("tab:%1").arg(e2);
+        int const slotsBefore = static_cast<int>(tm.essentialSlots().size());
+        check(!stId.isEmpty()
+                && tm.essentialSlots().contains(stackSlotKey)
+                && !tm.essentialSlots().contains(e2StandaloneKey),
+            "RAV-47 Probe E: 2-member Essential stack created with single stack: slot");
+
+        check(tm.moveTabToWorkspace(e1, workWs).value(QStringLiteral("ok")).toBool()
+                && tm.stackById(stId) == nullptr
+                && tm.tabById(e2)->stackId.isEmpty()
+                && tm.essentialSlots().contains(e2StandaloneKey),
+            "RAV-47 Probe E: moving e1 out dissolves 2-member stack and replaces slot with standalone tab:e2");
+
+        check(tm.undoLastWorkspaceMove()
+                && tm.tabById(e1)->isEssential
+                && tm.tabById(e1)->stackId == stId
+                && tm.tabById(e2)->isEssential
+                && tm.tabById(e2)->stackId == stId
+                && tm.stackById(stId) != nullptr
+                && tm.stackById(stId)->memberTabIds.size() == 2
+                && tm.essentialSlots().contains(stackSlotKey)
+                && !tm.essentialSlots().contains(e2StandaloneKey)
+                && static_cast<int>(tm.essentialSlots().size()) == slotsBefore,
+            "RAV-47 Probe E: undo restores Essential stack, sibling stackId, and removes temporary standalone tab: slot without duplicate");
+
+        // Probe E2: if remaining sibling was mutated post-move, undo must refuse cleanly.
+        check(tm.moveTabToWorkspace(e1, workWs).value(QStringLiteral("ok")).toBool(),
+            "RAV-47 Probe E2: second move out succeeds");
+        tm.setTabEssential(e2, false);
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.tabById(e1)->workspaceId == workWs
+                && tm.stackById(stId) == nullptr,
+            "RAV-47 Probe E2: undo refuses when dissolved stack sibling mutated post-move");
+    }
+
+    // Probe F (I-2): deleting source Space after move invalidates undo and never orphans tabs.
+    {
+        QString const spaceX = tm.createWorkspace(QStringLiteral("TempSpaceX"));
+        int const tF = tm.createTabInWorkspace(spaceX, QStringLiteral("https://probe-f.example.com"), false);
+        check(tm.moveTabToWorkspace(tF, workWs).value(QStringLiteral("ok")).toBool()
+                && tm.hasWorkspaceMoveUndo(),
+            "RAV-47 Probe F: move SpaceX -> Work records undo");
+        check(tm.deleteWorkspace(spaceX), "RAV-47 Probe F: deleteWorkspace(SpaceX) succeeds");
+        check(!tm.hasWorkspaceMoveUndo()
+                && !tm.undoLastWorkspaceMove()
+                && tm.tabById(tF) != nullptr
+                && tm.tabById(tF)->workspaceId == workWs,
+            "RAV-47 Probe F: deleting SpaceX dismisses undo and keeps tF live in Work (zero orphaned tabs)");
+    }
+
+    // I-3: Split creation inside a non-active Space (organizer column) must NEVER activate a tab in the other Space.
+    {
+        tm.switchWorkspace(personalWs);
+        tm.activateTab(pAnchor);
+        int const wS1 = tm.createTabInWorkspace(workWs, QStringLiteral("https://work-s1.example.com"), false);
+        int const wS2 = tm.createTabInWorkspace(workWs, QStringLiteral("https://work-s2.example.com"), false);
+        int const wS3 = tm.createTabInWorkspace(workWs, QStringLiteral("https://work-s3.example.com"), false);
+        QString const splitInWork = tm.splitTabs(wS1, wS2, false, /*activate=*/false);
+        check(!splitInWork.isEmpty()
+                && tm.activeWorkspaceId() == personalWs
+                && tm.activeTabId() == pAnchor,
+            "RAV-47 I-3: splitTabs(..., activate=false) in non-active Work Space keeps activeTabId in Personal");
+        // Even if activate=true is passed directly for a non-active Space, invariant keeps activeTabId in active Space!
+        QString const splitInWork3 = tm.splitTabs(wS1, wS3, false, /*activate=*/true);
+        check(splitInWork3 == splitInWork
+                && tm.activeWorkspaceId() == personalWs
+                && tm.activeTabId() == pAnchor,
+            "RAV-47 I-3: splitTabs in non-active Space never moves activeTabId out of active Space");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -5539,6 +5702,7 @@ int main(int argc, char* argv[])
     test_workspace_moves_and_session_boundary();
     test_cross_space_mutators_refuse();
     test_sidebar_list_model_workspace_targeting();
+    test_rav47_review_probes_and_undo_safety();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

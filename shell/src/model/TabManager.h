@@ -775,6 +775,13 @@ private:
         int essentialSlotIndex { -1 };
         QString essentialSlotKey;
         int row { -1 };
+        // Post-move fingerprint (I-1: refuse undo if mutated since move)
+        QString postWorkspaceId;
+        bool postIsPinned { false };
+        QString postGroupId;
+        QString postStackId;
+        QString postSplitGroupId;
+        bool postIsEssential { false };
     };
     struct WorkspaceMoveUndoGroup {
         QString groupId;
@@ -782,15 +789,39 @@ private:
         QString parentGroupId;
         bool isPinned { false };
         int groupIndex { -1 };
+        // Post-move fingerprint (I-1)
+        QString postWorkspaceId;
+        QString postParentGroupId;
+        bool postIsPinned { false };
     };
     struct WorkspaceMoveUndoStack {
         TabStackEntry entry;
+        // Post-move fingerprint (I-1)
+        bool existedPostMove { true };
+        QString postWorkspaceId;
+        QVector<int> postMemberTabIds;
+    };
+    struct WorkspaceMoveUndoStackSibling {
+        int tabId { -1 };
+        QString prevStackId;
+        QString postWorkspaceId;
+        bool postIsPinned { false };
+        QString postGroupId;
+        QString postStackId;
+        QString postSplitGroupId;
+        bool postIsEssential { false };
+        QString tempStandaloneEssentialKey;
     };
     struct WorkspaceMoveUndoSplit {
         QString splitGroupId;
         QString workspaceId;
         bool isPinned { false };
         QString groupId;
+        // Post-move fingerprint (I-1)
+        QString postWorkspaceId;
+        bool postIsPinned { false };
+        QString postGroupId;
+        QVector<int> postPaneTabIds;
     };
     struct WorkspaceMoveUndoState {
         bool valid { false };
@@ -802,6 +833,7 @@ private:
         QVector<WorkspaceMoveUndoTab> tabs;
         QVector<WorkspaceMoveUndoGroup> groups;
         QVector<WorkspaceMoveUndoStack> stacks;
+        QVector<WorkspaceMoveUndoStackSibling> stackSiblings;
         QVector<WorkspaceMoveUndoSplit> splits;
         QHash<QString, QString> archivedPrevWorkspace;
     };
