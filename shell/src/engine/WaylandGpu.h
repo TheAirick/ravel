@@ -11,6 +11,8 @@
 
 #include <sys/types.h>
 
+class QByteArray;
+class QString;
 class QWindow;
 
 struct wl_display;
@@ -90,8 +92,18 @@ private:
 // and importable DRM_FORMAT_XRGB8888 modifiers. Returns empty off Wayland or without v4 feedback.
 Optional<WaylandCompositorDevice> wayland_compositor_main_device();
 
+// Starts resolving the presentation GPU without blocking the calling (GUI) thread for Vulkan.
+// The compositor's DRM device is queried here; matching it to a Vulkan device happens on a worker
+// thread, and is skipped when $XDG_CACHE_HOME/ravel/gpu.json was written for the same device and
+// the same Vulkan drivers. Call it once the QGuiApplication exists. Later calls do nothing.
+void start_presentation_gpu_probe();
+
+// Where the presentation GPU came from: "cache", "probe", or "none" (no device, or not started).
+char const* presentation_gpu_source();
+
 // Resolves the Wayland compositor's main DRM device (or LADYBIRD_RENDER_DEVICE) to a Vulkan physical
 // device via VK_EXT_physical_device_drm. Returns empty gracefully off Wayland, offscreen, or without Vulkan.
+// Starts the probe if needed and waits for it.
 Optional<PresentationGpuInfo> const& presentation_gpu_info();
 Optional<Gfx::GpuDeviceIdentity> presentation_gpu_device();
 Vector<u64> presentation_drm_format_modifiers();
@@ -104,6 +116,16 @@ Optional<u64> wayland_modifier_for_layout(u64 modifier, ReadonlySpan<u64> import
 // Maps alpha-bearing 32-bit DRM formats to opaque equivalents so the Wayland compositor can
 // skip blending and enable direct scan-out.
 u32 opaque_drm_format(u32 drm_format);
+
+// Pure helpers for the presentation GPU cache (unit-tested in ravel-presentation-tests).
+// The fingerprint of everything that can change which Vulkan device and driver back a DRM device:
+// the device's sysfs identity and kernel driver, the kernel release, the Vulkan driver environment
+// variables, and every ICD manifest the loader would read (path, target, size, mtime, contents)
+// plus the driver library it names when that is an absolute path. Returns a hex SHA-256.
+QByteArray presentation_gpu_cache_key(dev_t drm_device);
+// Reads a cached entry. Returns empty unless the file holds an entry for exactly this key.
+Optional<PresentationGpuInfo> read_presentation_gpu_cache(QString const& path, QByteArray const& key, dev_t drm_device);
+bool write_presentation_gpu_cache(QString const& path, QByteArray const& key, PresentationGpuInfo const&);
 
 // Returns true when RAVEL_DEBUG_GRAPHICS=1 (or non-empty/non-zero) is set.
 bool debug_graphics_enabled();

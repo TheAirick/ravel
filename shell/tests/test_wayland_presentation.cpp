@@ -40,6 +40,7 @@
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QDateTime>
+#include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QHoverEvent>
@@ -80,6 +81,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/un.h>
 #include <thread>
 #include <unistd.h>
@@ -10671,12 +10673,114 @@ void test_shell_handoff_and_peek_geometry_store()
     }
 }
 
+// RAV-55: the presentation GPU cache must re-probe whenever the GPU, its driver or a Vulkan driver changes.
+void test_presentation_gpu_cache()
+{
+    QTemporaryDir dir;
+    check(dir.isValid(), "RAV-55 gpu cache: temp dir");
+    if (!dir.isValid())
+        return;
+
+    char const* const variables[] = { "VK_DRIVER_FILES", "VK_ICD_FILENAMES", "VK_ADD_DRIVER_FILES", "VK_LOADER_DRIVERS_SELECT" };
+    QList<QPair<QByteArray, Optional<QByteArray>>> saved;
+    for (auto const* variable : variables) {
+        saved.append({ variable, qEnvironmentVariableIsSet(variable) ? Optional<QByteArray>(qgetenv(variable)) : Optional<QByteArray>() });
+        qunsetenv(variable);
+    }
+
+    auto write_file = [](QString const& path, QByteArray const& contents) {
+        QFile file(path);
+        if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        file.write(contents);
+        return true;
+    };
+    auto set_mtime = [](QString const& path, qint64 seconds) {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadWrite))
+            return false;
+        return file.setFileTime(QDateTime::fromSecsSinceEpoch(seconds), QFileDevice::FileModificationTime);
+    };
+
+    QString const library = dir.filePath(QStringLiteral("libvulkan_fake.so"));
+    QString const manifest = dir.filePath(QStringLiteral("fake_icd.json"));
+    write_file(library, "ELF");
+    write_file(manifest, QStringLiteral(R"({"file_format_version":"1.0.0","ICD":{"library_path":"%1","api_version":"1.3.0"}})").arg(library).toUtf8());
+    set_mtime(library, 1700000000);
+    set_mtime(manifest, 1700000000);
+    qputenv("VK_DRIVER_FILES", QFile::encodeName(manifest));
+
+    dev_t const render_node = makedev(226, 128);
+    auto const key = Ravel::presentation_gpu_cache_key(render_node);
+    check(key.size() == 64, "RAV-55 gpu cache: key is a hex SHA-256");
+    check(Ravel::presentation_gpu_cache_key(render_node) == key, "RAV-55 gpu cache: key is stable when nothing changed");
+    check(Ravel::presentation_gpu_cache_key(makedev(226, 129)) != key, "RAV-55 gpu cache: another DRM device changes the key");
+
+    set_mtime(manifest, 1700000100);
+    auto const touched_manifest_key = Ravel::presentation_gpu_cache_key(render_node);
+    check(touched_manifest_key != key, "RAV-55 gpu cache: touching an ICD manifest changes the key");
+
+    set_mtime(library, 1700000100);
+    auto const touched_library_key = Ravel::presentation_gpu_cache_key(render_node);
+    check(touched_library_key != touched_manifest_key, "RAV-55 gpu cache: replacing the driver library changes the key");
+
+    write_file(manifest, QStringLiteral(R"({"file_format_version":"1.0.0","ICD":{"library_path":"%1","api_version":"1.4.0"}})").arg(library).toUtf8());
+    set_mtime(manifest, 1700000100);
+    auto const rewritten_key = Ravel::presentation_gpu_cache_key(render_node);
+    check(rewritten_key != touched_library_key, "RAV-55 gpu cache: a rewritten manifest with the same mtime changes the key");
+
+    qputenv("VK_LOADER_DRIVERS_SELECT", "*nvidia*");
+    check(Ravel::presentation_gpu_cache_key(render_node) != rewritten_key, "RAV-55 gpu cache: VK_LOADER_DRIVERS_SELECT changes the key");
+    qunsetenv("VK_LOADER_DRIVERS_SELECT");
+
+    qputenv("VK_ADD_DRIVER_FILES", QFile::encodeName(dir.filePath(QStringLiteral("added_icd.json"))));
+    auto const missing_added_key = Ravel::presentation_gpu_cache_key(render_node);
+    check(missing_added_key != rewritten_key, "RAV-55 gpu cache: an added driver file changes the key");
+    write_file(dir.filePath(QStringLiteral("added_icd.json")), "{}");
+    check(Ravel::presentation_gpu_cache_key(render_node) != missing_added_key, "RAV-55 gpu cache: an added driver that appears changes the key");
+    qunsetenv("VK_ADD_DRIVER_FILES");
+
+    u8 identity_bytes[32];
+    for (size_t i = 0; i < sizeof(identity_bytes); ++i)
+        identity_bytes[i] = static_cast<u8>(i * 7 + 1);
+    Ravel::PresentationGpuInfo const info {
+        .drm_device = render_node,
+        .identity = Gfx::GpuDeviceIdentity { MUST(ByteBuffer::copy(identity_bytes, sizeof(identity_bytes))) },
+        .drm_format_modifiers = { 1, 2, 3 },
+        .device_name = ByteString("Fake GPU \"quoted\""),
+        .vendor_id = 0x10de,
+        .device_id = 0x2783,
+    };
+    QString const cache = dir.filePath(QStringLiteral("cache/ravel/gpu.json"));
+    check(Ravel::write_presentation_gpu_cache(cache, rewritten_key, info), "RAV-55 gpu cache: writes the cache, creating its directory");
+    auto const hit = Ravel::read_presentation_gpu_cache(cache, rewritten_key, render_node);
+    check(hit.has_value() && hit->identity == info.identity && hit->device_name == info.device_name
+            && hit->vendor_id == info.vendor_id && hit->device_id == info.device_id && hit->drm_device == render_node,
+        "RAV-55 gpu cache: a matching key reads back the same device");
+    check(hit.has_value() && hit->drm_format_modifiers.is_empty(), "RAV-55 gpu cache: modifiers are never cached (they come from the compositor)");
+    check(!Ravel::read_presentation_gpu_cache(cache, key, render_node).has_value(), "RAV-55 gpu cache: a different key misses");
+    check(!Ravel::read_presentation_gpu_cache(dir.filePath(QStringLiteral("missing.json")), rewritten_key, render_node).has_value(),
+        "RAV-55 gpu cache: a missing file misses");
+    write_file(cache, "{ not json");
+    check(!Ravel::read_presentation_gpu_cache(cache, rewritten_key, render_node).has_value(), "RAV-55 gpu cache: a corrupt file misses");
+    write_file(cache, QStringLiteral(R"({"format":1,"key":"%1","identity":"zz"})").arg(QString::fromLatin1(rewritten_key)).toUtf8());
+    check(!Ravel::read_presentation_gpu_cache(cache, rewritten_key, render_node).has_value(), "RAV-55 gpu cache: an unusable identity misses");
+
+    for (auto const& [variable, value] : saved) {
+        if (value.has_value())
+            qputenv(variable.constData(), *value);
+        else
+            qunsetenv(variable.constData());
+    }
+}
+
 }
 
 int main()
 {
     test_modifier_selection();
     test_opaque_drm_formats();
+    test_presentation_gpu_cache();
     test_backing_store_release_lease();
     test_rounded_rect_sdf_and_dmabuf_importer_helpers();
     test_resize_coalescer_and_uv_anchoring();
