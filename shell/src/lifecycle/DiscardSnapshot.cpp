@@ -13,13 +13,26 @@ namespace Ravel {
 
 namespace {
 
+// Names and ids of fields that are never captured or restored: passwords, secrets, card and bank
+// numbers, one-time and verification codes, PINs, captcha answers. Short codes (otp, pin, csc,
+// mfa, 2fa) count only at a word edge, so "shipping" or "footprint" stay ordinary fields. The
+// capture and restore scripts get this same pattern (withSensitivePattern).
+QString const& sensitiveNamePattern()
+{
+    static QString const kPattern = QStringLiteral(R"RE(pass|pwd|secret|token|csrf|card|cvv|cvc|ssn|iban|totp|captcha|one.?time|(?:verif\w*|security|auth|sms|access).?code|(?:^|[^a-z0-9])(?:otp|pin|csc|mfa|2fa)|(?:otp|pin|csc|mfa|2fa)(?:[^a-z0-9]|$))RE");
+    return kPattern;
+}
+
+QString withSensitivePattern(QString script)
+{
+    return script.replace(QStringLiteral("__RAVEL_SENSITIVE_RE__"), QStringLiteral("/%1/i").arg(sensitiveNamePattern()));
+}
+
 bool matchesSensitiveNameOrId(QString const& text)
 {
     if (text.isEmpty())
         return false;
-    static QRegularExpression const kSensitivePattern(
-        QStringLiteral("pass|pwd|secret|token|csrf|card|cvv|ssn"),
-        QRegularExpression::CaseInsensitiveOption);
+    static QRegularExpression const kSensitivePattern(sensitiveNamePattern(), QRegularExpression::CaseInsensitiveOption);
     return kSensitivePattern.match(text).hasMatch();
 }
 
@@ -349,10 +362,10 @@ QString DiscardSnapshot::resumeUrl() const
 
 QString DiscardSnapshot::buildCaptureScript()
 {
-    return QStringLiteral(
+    return withSensitivePattern(QStringLiteral(
         "(() => {"
         "  try {"
-        "    const sensitiveRe = /pass|pwd|secret|token|csrf|card|cvv|ssn/i;"
+        "    const sensitiveRe = __RAVEL_SENSITIVE_RE__;"
         // Each part is guarded on its own, so a page that trips one part still keeps the others.
         "    let sx = 0, sy = 0;"
         "    try {"
@@ -411,6 +424,8 @@ QString DiscardSnapshot::buildCaptureScript()
         "      const name = String(el.name || '');"
         "      const id = String(el.id || '');"
         "      if (sensitiveRe.test(name) || sensitiveRe.test(id)) continue;"
+        // A short numeric box is almost always a one-time code or a PIN, whatever its name.
+        "      if (tag === 'input' && String(el.getAttribute('inputmode') || '').toLowerCase() === 'numeric' && el.maxLength > 0 && el.maxLength <= 8) continue;"
         "      const item = {"
         "        tag: tag,"
         "        type: type,"
@@ -437,7 +452,7 @@ QString DiscardSnapshot::buildCaptureScript()
         "  } catch (_) {"
         "    return JSON.stringify({ v: 2, scrollX: 0, scrollY: 0, fields: [], media: [], filesPending: false });"
         "  }"
-        "})()");
+        "})()"));
 }
 
 QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
@@ -482,14 +497,36 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
     payload.insert(QStringLiteral("media"), mediaArr);
 
     QString const jsonLiteral = QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact));
-    return QStringLiteral(
+    return withSensitivePattern(QStringLiteral(
                "((snap) => {"
                "  try {"
                "    let userActed = false;"
                "    const markActed = () => { userActed = true; };"
                "    for (const t of ['pointerdown', 'keydown', 'touchstart', 'wheel'])"
                "      window.addEventListener(t, markActed, { capture: true, once: true, passive: true });"
-               "    const sensitiveRe = /pass|pwd|secret|token|csrf|card|cvv|ssn/i;"
+               "    const sensitiveRe = __RAVEL_SENSITIVE_RE__;"
+               // Restoring a field must never send its form (a <select onchange="this.form.submit()">
+               // would post again): for 1 s, unless the user acts, form submission is held.
+               "    let submitGuardOn = false;"
+               "    const armSubmitGuard = () => {"
+               "      submitGuardOn = true;"
+               "      const until = Date.now() + 1000;"
+               "      const held = () => !userActed && Date.now() < until;"
+               "      const proto = HTMLFormElement.prototype;"
+               "      const origSubmit = proto.submit;"
+               "      const origRequestSubmit = proto.requestSubmit;"
+               "      const guardedSubmit = function (...a) { if (held()) return; return origSubmit.apply(this, a); };"
+               "      const guardedRequestSubmit = function (...a) { if (held()) return; return origRequestSubmit.apply(this, a); };"
+               "      proto.submit = guardedSubmit;"
+               "      if (origRequestSubmit) proto.requestSubmit = guardedRequestSubmit;"
+               "      const onSubmit = (e) => { if (held()) { e.preventDefault(); e.stopImmediatePropagation(); } };"
+               "      window.addEventListener('submit', onSubmit, true);"
+               "      setTimeout(() => {"
+               "        if (proto.submit === guardedSubmit) proto.submit = origSubmit;"
+               "        if (origRequestSubmit && proto.requestSubmit === guardedRequestSubmit) proto.requestSubmit = origRequestSubmit;"
+               "        window.removeEventListener('submit', onSubmit, true);"
+               "      }, 1100);"
+               "    };"
                "    const nodes = document.querySelectorAll('input, textarea, select');"
                "    const forms = Array.from(document.forms || []);"
                "    for (const f of (snap.fields || [])) {"
@@ -515,11 +552,16 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                "      const ac = String(el.getAttribute('autocomplete') || '').toLowerCase();"
                "      if (ac.includes('cc-') || ac.includes('password') || ac.includes('one-time-code')) continue;"
                "      if (sensitiveRe.test(String(el.name || '')) || sensitiveRe.test(String(el.id || ''))) continue;"
+               "      if (curTag === 'input' && String(el.getAttribute('inputmode') || '').toLowerCase() === 'numeric' && el.maxLength > 0 && el.maxLength <= 8) continue;"
+               // Only a value that really changes is written and announced.
+               "      let changed = false;"
                "      if (typeof f.checked === 'boolean' && (curType === 'checkbox' || curType === 'radio')) {"
-               "        el.checked = f.checked;"
+               "        if (el.checked !== f.checked) { el.checked = f.checked; changed = true; }"
                "      } else if (typeof f.value === 'string') {"
-               "        el.value = f.value;"
+               "        if (el.value !== f.value) { el.value = f.value; changed = true; }"
                "      }"
+               "      if (!changed) continue;"
+               "      if (!submitGuardOn) armSubmitGuard();"
                "      el.dispatchEvent(new Event('input', { bubbles: true }));"
                "      el.dispatchEvent(new Event('change', { bubbles: true }));"
                "    }"
@@ -597,7 +639,7 @@ QString DiscardSnapshot::buildRestoreScript(DiscardSnapshot const& snapshot)
                "      }"
                "    }"
                "  } catch (_) {}"
-               "})(")
+               "})("))
         + jsonLiteral + QStringLiteral(")");
 }
 
