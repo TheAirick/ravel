@@ -131,7 +131,7 @@ bool writeSingleCharSysfs(QString const& path, char ch)
 bool writeBytesSysfs(QString const& path, QByteArray const& bytes)
 {
     QByteArray const encoded = QFile::encodeName(path);
-    int const fd = ::open(encoded.constData(), O_WRONLY | O_CLOEXEC);
+    int const fd = ::open(encoded.constData(), O_WRONLY | O_TRUNC | O_CLOEXEC);
     if (fd < 0)
         return false;
     ssize_t const written = ::write(fd, bytes.constData(), static_cast<size_t>(bytes.size()));
@@ -1250,6 +1250,127 @@ void CgroupFreezer::attachProcessesAsync(int tabId, QSet<pid_t> const& pidsIn)
 }
 
 // ---------------------------------------------------------------------------------------------
+// RAV-48 step 2: memory squeeze and CPU priority
+// ---------------------------------------------------------------------------------------------
+
+QHash<QString, quint64> CgroupFreezer::parseMemoryStat(QByteArray const& content)
+{
+    QHash<QString, quint64> out;
+    for (QByteArray const& raw : content.split('\n')) {
+        QByteArray const line = raw.trimmed();
+        qsizetype const space = line.indexOf(' ');
+        if (space <= 0)
+            continue;
+        bool ok = false;
+        quint64 const value = line.mid(space + 1).trimmed().toULongLong(&ok);
+        if (ok)
+            out.insert(QString::fromLatin1(line.left(space)), value);
+    }
+    return out;
+}
+
+bool CgroupFreezer::writeReclaim(int tabId, quint64 bytes)
+{
+    if (bytes == 0)
+        return true;
+    auto it = m_scopes.find(tabId);
+    if (it == m_scopes.end() || it->members.isEmpty())
+        return false;
+    QString const path = scopeFilePath(it.value(), QStringLiteral("memory.reclaim"));
+    if (path.isEmpty())
+        return false;
+    QByteArray const payload = QByteArray::number(bytes);
+    if (writeBytesSysfs(path, payload))
+        return true;
+    // The kernel reclaims what it can and returns EAGAIN when it fell short of the full amount.
+    return errno == EAGAIN;
+}
+
+std::optional<quint64> CgroupFreezer::readMemoryCurrent(int tabId) const
+{
+    auto const it = m_scopes.constFind(tabId);
+    if (it == m_scopes.constEnd())
+        return std::nullopt;
+    QString const path = scopeFilePath(it.value(), QStringLiteral("memory.current"));
+    if (path.isEmpty())
+        return std::nullopt;
+    bool ok = false;
+    quint64 const value = readSmallProcOrSysFile(path).trimmed().toULongLong(&ok);
+    return ok ? std::optional<quint64>(value) : std::nullopt;
+}
+
+QHash<QString, quint64> CgroupFreezer::readMemoryStat(int tabId) const
+{
+    auto const it = m_scopes.constFind(tabId);
+    if (it == m_scopes.constEnd())
+        return {};
+    QString const path = scopeFilePath(it.value(), QStringLiteral("memory.stat"));
+    if (path.isEmpty())
+        return {};
+    return parseMemoryStat(readSmallProcOrSysFile(path));
+}
+
+int CgroupFreezer::appliedCpuWeight(int tabId) const
+{
+    auto const it = m_scopes.constFind(tabId);
+    return it != m_scopes.constEnd() ? it->cpuWeight : kDefaultCpuWeight;
+}
+
+void CgroupFreezer::applyCpuWeight(ScopeRecord& rec, int weight)
+{
+    if (rec.cpuWeight == weight || m_backendKind == Backend::Hooks) {
+        rec.cpuWeight = weight;
+        return;
+    }
+    if (rec.dir.isEmpty())
+        return; // applied once the scope exists
+    if (!rec.cpuWeightViaSystemd) {
+        QString const path = scopeFilePath(rec, QStringLiteral("cpu.weight"));
+        if (!path.isEmpty() && writeBytesSysfs(path, QByteArray::number(weight))) {
+            rec.cpuWeight = weight;
+            return;
+        }
+        if (m_backendKind != Backend::Systemd)
+            return;
+        // The cpu controller isn't enabled for the scope yet; systemd enables it on request.
+        rec.cpuWeightViaSystemd = true;
+    }
+    rec.cpuWeight = weight;
+    setCpuWeightViaSystemdAsync(rec.tabId, weight);
+}
+
+void CgroupFreezer::setCpuWeightViaSystemdAsync(int tabId, int weight)
+{
+#if defined(RAVEL_HAS_QT_DBUS)
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    auto it = m_scopes.find(tabId);
+    if (!bus.isConnected() || it == m_scopes.end())
+        return;
+    registerSystemdDbusTypesOnce();
+    QList<SystemdUnitProperty> props;
+    props.append(SystemdUnitProperty { QStringLiteral("CPUWeight"), QDBusVariant(QVariant::fromValue(static_cast<quint64>(weight))) });
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kSystemdService),
+        QString::fromLatin1(kSystemdPath),
+        QString::fromLatin1(kSystemdManagerIface),
+        QStringLiteral("SetUnitProperties"));
+    msg << it->name << true << QVariant::fromValue(props);
+    QDBusPendingCall pending = bus.asyncCall(msg, 2000);
+    auto* watcher = new QDBusPendingCallWatcher(pending, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, tabId, watcher]() {
+        watcher->deleteLater();
+        if (!watcher->isError())
+            return;
+        if (auto recIt = m_scopes.find(tabId); recIt != m_scopes.end())
+            recIt->cpuWeight = -1; // retry on the next reconcile
+    });
+#else
+    Q_UNUSED(tabId);
+    Q_UNUSED(weight);
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------
 // Applying state
 // ---------------------------------------------------------------------------------------------
 
@@ -1411,6 +1532,14 @@ void CgroupFreezer::reconcileOnce()
                 continue;
         }
         writeScopeFreeze(rec, true);
+    }
+
+    // Pass D: Doze lowers CPU priority (cpu.weight 25); everything else runs at the default.
+    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+        ScopeRecord& rec = it.value();
+        bool const dozing = m_tabPids.contains(rec.tabId) && !m_visibleTabs.contains(rec.tabId)
+            && tabScopeMode(rec.tabId) == ScopeMode::Scoped;
+        applyCpuWeight(rec, dozing ? kDozeCpuWeight : kDefaultCpuWeight);
     }
 }
 

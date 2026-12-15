@@ -6,6 +6,8 @@
 #include "model/TabManager.h"
 
 #include <QDateTime>
+
+#include <unistd.h>
 #include <QJSEngine>
 
 #include <algorithm>
@@ -121,6 +123,7 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
     disconnectAllBindings();
     m_freezer.thawAll();
     m_discardInFlightTabs.clear();
+    m_sleepRuntime.clear();
 
     m_tabManager = tabManager;
     m_mediaController = mediaController;
@@ -146,6 +149,7 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 m_freezer.dissociateTab(tabId);
                 m_discardInFlightTabs.remove(tabId);
                 m_lastDiscardBlockers.remove(tabId);
+                m_sleepRuntime.remove(tabId);
                 recomputeStats();
             }));
 
@@ -159,6 +163,7 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 m_freezer.dissociateTab(tabId);
                 m_discardInFlightTabs.remove(tabId);
                 m_lastDiscardBlockers.remove(tabId);
+                m_sleepRuntime.remove(tabId);
                 recomputeStats();
             }));
 
@@ -166,6 +171,7 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
             [this](int tabId) {
                 m_freezer.dissociateTab(tabId);
                 m_discardInFlightTabs.remove(tabId);
+                m_sleepRuntime.remove(tabId);
                 recomputeStats();
             }));
 
@@ -193,6 +199,14 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 recomputeStats();
             }));
 
+        // RAV-48: a looser level applies at once (a frozen tab set to Always awake wakes now);
+        // a stricter one follows the normal timers.
+        m_managerConns.append(connect(m_tabManager, &TabManager::sleepLevelsChanged, this,
+            [this]() {
+                enforceLevelsNow();
+                recomputeStats();
+            }));
+
         for (auto const& tab : m_tabManager->tabs()) {
             if (tab.webView)
                 connectTabWebView(tab.id, tab.webView);
@@ -216,6 +230,7 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
             [this]() {
                 syncConfigToMonitors();
                 enforceExemptionsNow();
+                enforceLevelsNow();
                 recomputeStats();
             }));
     }
@@ -312,14 +327,9 @@ void TabLifecycleManager::setDiscardSignalsForTesting(
 
 quint32 TabLifecycleManager::discardBlockersForTab(int tabId, DiscardReason reason) const
 {
-    if (m_discardBlockersForTesting)
-        return DiscardBlocker::relevant(m_discardBlockersForTesting(tabId, reason));
-    if (!m_tabManager)
-        return DiscardBlocker::None;
-    auto const* tab = m_tabManager->tabById(tabId);
-    if (!tab || !tab->webView || !tab->webView->hasLivePageView())
-        return DiscardBlocker::None;
-    return DiscardBlocker::relevant(tab->webView->discardBlockers(reason));
+    // MayShowNotifications is handled by the sleep level instead (such sites doze unless the
+    // user, a rule or a folder says otherwise), so it never blocks an unload by itself.
+    return DiscardBlocker::relevant(rawDiscardBlockers(tabId, reason)) & ~DiscardBlocker::MayShowNotifications;
 }
 
 bool TabLifecycleManager::discardingEndsAProcessForTab(int tabId) const
@@ -346,7 +356,8 @@ void TabLifecycleManager::syncConfigToMonitors()
         m_freezer.thawAll();
         if (m_tabManager) {
             for (auto const& tab : m_tabManager->tabs()) {
-                if (tab.lifecycleState == LifecycleState::Frozen && tab.isLoaded) {
+                if ((tab.lifecycleState == LifecycleState::Frozen || tab.lifecycleState == LifecycleState::Dozing) && tab.isLoaded) {
+                    m_freezer.setTabScopeMode(tab.id, CgroupFreezer::ScopeMode::None);
                     m_tabManager->setTabLifecycleState(
                         tab.id,
                         tab.isActive ? LifecycleState::Active : LifecycleState::Awake);
@@ -363,13 +374,21 @@ void TabLifecycleManager::thawTabSync(int tabId)
 {
     if (tabId < 0)
         return;
+    // Asleep by the freezer's own record: on activation TabManager marks the tab Active before
+    // this runs, so the lifecycle state alone would miss the wake.
+    bool const wasAsleep = m_freezer.isTabFrozen(tabId)
+        || m_freezer.tabScopeMode(tabId) != CgroupFreezer::ScopeMode::None;
     // Thaw every process the tab is known to host, then re-collect the set (it may have changed
     // while frozen) and thaw again, so the first frame never waits on a frozen iframe process.
     m_freezer.thawTab(tabId);
     syncTabProcessesIfViewed(tabId);
     m_freezer.thawTab(tabId);
     if (m_tabManager) {
-        if (auto const* tab = m_tabManager->tabById(tabId); tab && tab->lifecycleState == LifecycleState::Frozen) {
+        auto const* tab = m_tabManager->tabById(tabId);
+        bool const markedAsleep = tab && (tab->lifecycleState == LifecycleState::Frozen || tab->lifecycleState == LifecycleState::Dozing);
+        if (wasAsleep || markedAsleep)
+            m_sleepRuntime[tabId] = SleepRuntime { .lastWokeMs = currentTimeMs() };
+        if (markedAsleep) {
             m_tabManager->setTabLifecycleState(
                 tabId,
                 tab->isActive ? LifecycleState::Active : LifecycleState::Awake);
@@ -396,11 +415,10 @@ bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab, bool forFreeze) 
         return true;
 
     auto* cfg = effectiveConfig();
-    bool const exemptPinned = cfg ? cfg->lifecycleExemptPinned() : true;
     bool const exemptAudio = cfg ? cfg->lifecycleExemptAudio() : true;
 
-    if (exemptPinned && (tab.isPinned || tab.isEssential || !tab.groupId.isEmpty()))
-        return true;
+    // RAV-48: pinned, Essentials and folder tabs are no longer exempt; they follow their sleep
+    // level (Essentials freeze, pinned/folder tabs unload after 2 h by default).
 
     if (exemptAudio) {
         if (tab.isAudible)
@@ -408,6 +426,11 @@ bool TabLifecycleManager::isTabExemptEntry(TabEntry const& tab, bool forFreeze) 
         if (m_mediaController && m_mediaController->isPlaying() && m_mediaController->mediaTabId() == tab.id)
             return true;
     }
+
+    // "Kept awake" reasons upstream knows about: camera, microphone, location, a
+    // Picture-in-Picture window it owns, and (with exempt_audio) sound playing right now.
+    if (keptAwakeBlockers(tab) != DiscardBlocker::None)
+        return true;
 
     Q_UNUSED(forFreeze);
     return false;
@@ -438,6 +461,8 @@ void TabLifecycleManager::enforceExemptionsNow()
         if (m_freezer.isTabFreezeEligible(tab.id))
             m_freezer.setTabFreezeEligible(tab.id, false);
         if (tab.lifecycleState == LifecycleState::Frozen
+            || tab.lifecycleState == LifecycleState::Dozing
+            || m_freezer.tabScopeMode(tab.id) != CgroupFreezer::ScopeMode::None
             || m_freezer.isPidFreezeRequested(m_freezer.pidForTab(tab.id))
             || m_freezer.isTabPidFrozen(tab.id))
             toThaw.append(tab.id);
@@ -460,6 +485,7 @@ void TabLifecycleManager::handleTabFrozenChanged(int tabId, bool frozen)
     // triggered by signals on a shared process never leaves a sibling marked Frozen.
     if (m_freezer.isTabFrozen(tabId)) {
         if (tab->lifecycleState != LifecycleState::Frozen && !isTabExemptEntry(*tab, /*forFreeze=*/true)) {
+            markFrozen(tabId);
             m_tabManager->setTabLifecycleState(tabId, LifecycleState::Frozen);
             if (!m_freezer.isTabFrozen(tabId)) {
                 auto const* refreshed = m_tabManager->tabById(tabId);
@@ -531,44 +557,80 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
 
     qint64 const now = (nowMs >= 0) ? nowMs : currentTimeMs();
     qint64 const freezeMs = freezeThresholdMs(cfg->lifecycleFreezeAfter());
-    qint64 const discardMs = discardThresholdMs(cfg->lifecycleDiscardAfter());
 
     QVector<int> tabsToFreeze;
+    QVector<int> tabsToDoze;
+    QVector<int> tabsToWake;
     QVector<int> tabsToDiscard;
+    QVector<int> dozingTabs;
+    QVector<int> frozenTabs;
 
     for (auto const& tab : m_tabManager->tabs()) {
         if (!tab.isLoaded || !tab.internalPage.isEmpty())
             continue;
+        // Kept-awake reasons (visible, PiP, sound, camera, assistant, ...) never sleep;
+        // enforceExemptionsNow() wakes such tabs as soon as the reason starts.
+        if (isTabExemptEntry(tab, /*forFreeze=*/true))
+            continue;
         qint64 const idleAnchor = tab.lastIdleSinceMs > 0 ? tab.lastIdleSinceMs : tab.lastActivatedMs;
-        qint64 const idleMs = std::max<qint64>(0, now - idleAnchor);
+        qint64 const hiddenMs = std::max<qint64>(0, now - idleAnchor);
+        ResolvedSleep const sleep = resolvedSleepForTab(tab.id);
+        bool const graceOver = freezeMs > 0 && hiddenMs >= freezeMs;
 
-        // Stage 2 (long-idle discard) takes precedence once idle >= discard_after, unless upstream
-        // says the page would lose something (typed text, a pending permission prompt, sound in
-        // the last minute, ...). Then the tab just stays frozen and the next sweep asks again.
-        if (discardMs > 0 && idleMs >= discardMs && !isTabExemptEntry(tab, /*forFreeze=*/false)) {
-            quint32 const blockers = discardBlockersForTab(tab.id, DiscardReason::Inactivity);
-            if (blockers == DiscardBlocker::None) {
-                m_lastDiscardBlockers.remove(tab.id);
-                tabsToDiscard.append(tab.id);
-                continue;
+        switch (sleep.level) {
+        case SleepLevel::AlwaysAwake:
+            if (tab.lifecycleState == LifecycleState::Frozen || tab.lifecycleState == LifecycleState::Dozing)
+                tabsToWake.append(tab.id);
+            break;
+
+        case SleepLevel::Doze:
+            if (tab.lifecycleState == LifecycleState::Dozing)
+                dozingTabs.append(tab.id);
+            else if (graceOver && m_freezer.isAvailable()
+                && (tab.lifecycleState == LifecycleState::Awake || tab.lifecycleState == LifecycleState::Frozen))
+                tabsToDoze.append(tab.id);
+            break;
+
+        case SleepLevel::Unload:
+            // Measured from when the tab was hidden, not from when it froze. Upstream blockers
+            // (typed text, a permission prompt, sound in the last minute, ...) keep it loaded and
+            // frozen; the next sweep asks again.
+            if (hiddenMs >= sleep.unloadAfterMs && !isTabExemptEntry(tab, /*forFreeze=*/false)) {
+                quint32 const blockers = discardBlockersForTab(tab.id, DiscardReason::Inactivity);
+                if (blockers == DiscardBlocker::None) {
+                    m_lastDiscardBlockers.remove(tab.id);
+                    tabsToDiscard.append(tab.id);
+                    break;
+                }
+                m_lastDiscardBlockers.insert(tab.id, blockers);
             }
-            m_lastDiscardBlockers.insert(tab.id, blockers);
-        }
-
-        // Stage 1 (kernel freeze) when idle >= freeze_after.
-        if (freezeMs > 0 && m_freezer.isAvailable() && idleMs >= freezeMs
-            && tab.lifecycleState == LifecycleState::Awake
-            && !isTabExemptEntry(tab, /*forFreeze=*/true)) {
-            tabsToFreeze.append(tab.id);
+            [[fallthrough]];
+        case SleepLevel::Freeze:
+            if (tab.lifecycleState == LifecycleState::Frozen)
+                frozenTabs.append(tab.id);
+            else if (graceOver && m_freezer.isAvailable()
+                && (tab.lifecycleState == LifecycleState::Awake || tab.lifecycleState == LifecycleState::Dozing))
+                tabsToFreeze.append(tab.id);
+            break;
         }
     }
 
-    if (!tabsToFreeze.isEmpty())
+    for (int tid : tabsToWake)
+        thawTabSync(tid);
+
+    if (!tabsToFreeze.isEmpty() || !tabsToDoze.isEmpty())
         m_freezer.setVisibleTabs(visibleTabIds());
     for (int tid : tabsToFreeze) {
         syncTabProcessesIfViewed(tid);
         m_freezer.setTabFreezeEligible(tid, true);
     }
+    for (int tid : tabsToDoze)
+        startDozing(tid, now);
+
+    for (int tid : dozingTabs)
+        runDozeSqueeze(tid, now);
+    for (int tid : frozenTabs)
+        compressFrozen(tid, now);
 
     for (int tid : tabsToDiscard)
         discardTabAsync(tid, DiscardReason::Inactivity);
@@ -576,7 +638,7 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
     recomputeStats();
 }
 
-int TabLifecycleManager::selectPsiDiscardCandidate() const
+int TabLifecycleManager::selectPsiDiscardCandidate(bool allowFreezeLastResort) const
 {
     if (!m_tabManager)
         return -1;
@@ -595,37 +657,51 @@ int TabLifecycleManager::selectPsiDiscardCandidate() const
             }
         }
     };
-    Best frozenEnding;
-    Best frozenAny;
-    Best awakeEnding;
-    Best awakeAny;
+    Best unloadFrozenEnding;
+    Best unloadFrozenAny;
+    Best unloadAwakeEnding;
+    Best unloadAwakeAny;
+    Best freezeEnding;
+    Best freezeAny;
 
     for (auto const& tab : m_tabManager->tabs()) {
-        if (m_discardInFlightTabs.contains(tab.id))
+        if (!tab.isLoaded || m_discardInFlightTabs.contains(tab.id))
             continue;
         if (isTabExemptEntry(tab, /*forFreeze=*/false))
             continue;
         qint64 const idleAnchor = tab.lastIdleSinceMs > 0 ? tab.lastIdleSinceMs : tab.lastActivatedMs;
-        // Avoid discarding a tab the user just left moments ago unless it is already frozen.
-        if (tab.lifecycleState != LifecycleState::Frozen && (now - idleAnchor) < kMinPsiDiscardIdleMs)
+        // Never a tab the user saw in the last 10 minutes (upstream uses the same 10 minutes).
+        if ((now - idleAnchor) < kMinPsiHiddenMs)
             continue;
         if (tab.lifecycleState != LifecycleState::Frozen && tab.lifecycleState != LifecycleState::Awake)
-            continue;
+            continue; // Dozing tabs are never unloaded for pressure
+        ResolvedSleep const sleep = resolvedSleepForTab(tab.id);
+        bool const isUnload = sleep.level == SleepLevel::Unload;
+        bool const isFreeze = sleep.level == SleepLevel::Freeze;
+        if (!isUnload && !(isFreeze && allowFreezeLastResort))
+            continue; // Always awake and Doze: never
         if (discardBlockersForTab(tab.id, DiscardReason::MemoryPressure) != DiscardBlocker::None)
             continue;
         bool const endsAProcess = discardingEndsAProcessForTab(tab.id);
-        if (tab.lifecycleState == LifecycleState::Frozen) {
-            frozenAny.offer(tab.id, idleAnchor);
-            if (endsAProcess)
-                frozenEnding.offer(tab.id, idleAnchor);
+        if (isUnload) {
+            if (tab.lifecycleState == LifecycleState::Frozen) {
+                unloadFrozenAny.offer(tab.id, idleAnchor);
+                if (endsAProcess)
+                    unloadFrozenEnding.offer(tab.id, idleAnchor);
+            } else {
+                unloadAwakeAny.offer(tab.id, idleAnchor);
+                if (endsAProcess)
+                    unloadAwakeEnding.offer(tab.id, idleAnchor);
+            }
         } else {
-            awakeAny.offer(tab.id, idleAnchor);
+            freezeAny.offer(tab.id, idleAnchor);
             if (endsAProcess)
-                awakeEnding.offer(tab.id, idleAnchor);
+                freezeEnding.offer(tab.id, idleAnchor);
         }
     }
 
-    for (Best const* best : { &frozenEnding, &frozenAny, &awakeEnding, &awakeAny }) {
+    // Freeze tabs come only after every "Unload after" tab is gone (Erik's Q1 answer).
+    for (Best const* best : { &unloadFrozenEnding, &unloadFrozenAny, &unloadAwakeEnding, &unloadAwakeAny, &freezeEnding, &freezeAny }) {
         if (best->id >= 0)
             return best->id;
     }
@@ -638,13 +714,281 @@ void TabLifecycleManager::handleMemoryPressure(QString const& level, double avg1
     if (!m_tabManager || !cfg || !cfg->lifecycleEnabled() || !cfg->lifecyclePsiDiscard())
         return;
 
-    int const candidateId = selectPsiDiscardCandidate();
+    qint64 const now = currentTimeMs();
+    if (m_lastPsiAttemptMs > 0 && (now - m_lastPsiAttemptMs) < kPsiDiscardCooldownMs)
+        return;
+
+    // A trigger only says some task stalled on memory (often another program's build). Unload
+    // only when the whole system is really short of memory.
+    PressureSample const sample = m_psiMonitor.sample();
+    double const available = sample.availableFraction();
+    bool const short_ = sample.fullAvg10 > kPsiFullAvg10Threshold || available < kPsiLowAvailableFraction;
+    if (!short_)
+        return;
+    bool const critical = sample.fullAvg10 > kPsiFullAvg10Threshold && available < kPsiCriticalAvailableFraction;
+
+    int const candidateId = selectPsiDiscardCandidate(/*allowFreezeLastResort=*/critical);
     if (candidateId < 0)
         return;
 
-    std::cerr << "ravel-shell: PSI memory pressure (" << level.toStdString()
-              << " avg10=" << avg10 << ") discarding idle tab " << candidateId << "\n";
+    m_lastPsiAttemptMs = now;
+    std::cerr << "ravel-shell: memory pressure (" << level.toStdString()
+              << " avg10=" << avg10 << " full avg10=" << sample.fullAvg10
+              << " available=" << static_cast<int>(available * 100.0) << "%"
+              << (critical ? ", critical" : "") << ") unloading idle tab " << candidateId << "\n";
     discardTabAsync(candidateId, DiscardReason::MemoryPressure);
+}
+
+// ---------------------------------------------------------------------------------------------
+// RAV-48 step 2: sleep levels
+// ---------------------------------------------------------------------------------------------
+
+SleepDefaults TabLifecycleManager::sleepDefaults() const
+{
+    if (m_sleepDefaultsForTesting)
+        return *m_sleepDefaultsForTesting;
+    SleepDefaults defaults;
+    if (auto* cfg = effectiveConfig()) {
+        // An explicit [lifecycle] discard_after keeps working as the Today tabs' unload time.
+        qint64 const legacyDiscardMs = discardThresholdMs(cfg->lifecycleDiscardAfter());
+        if (legacyDiscardMs > 0)
+            defaults.today.unloadAfterMs = legacyDiscardMs;
+    }
+    return defaults;
+}
+
+void TabLifecycleManager::setSleepDefaultsForTesting(std::optional<SleepDefaults> defaults)
+{
+    m_sleepDefaultsForTesting = std::move(defaults);
+}
+
+quint32 TabLifecycleManager::rawDiscardBlockers(int tabId, DiscardReason reason) const
+{
+    if (m_discardBlockersForTesting)
+        return m_discardBlockersForTesting(tabId, reason);
+    if (!m_tabManager)
+        return DiscardBlocker::None;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->webView || !tab->webView->hasLivePageView())
+        return DiscardBlocker::None;
+    return tab->webView->discardBlockers(reason);
+}
+
+quint32 TabLifecycleManager::keptAwakeBlockers(TabEntry const& tab) const
+{
+    if (!tab.isLoaded)
+        return DiscardBlocker::None;
+    quint32 mask = DiscardBlocker::CapturingAudio | DiscardBlocker::CapturingVideo
+        | DiscardBlocker::UsingLocation | DiscardBlocker::OwnsAView;
+    auto* cfg = effectiveConfig();
+    if (!cfg || cfg->lifecycleExemptAudio())
+        mask |= DiscardBlocker::PlayingAudio;
+    // These are only reported for automatic reasons, so ask as the idle sweep would.
+    return rawDiscardBlockers(tab.id, DiscardReason::MemoryPressure) & mask;
+}
+
+bool TabLifecycleManager::tabMayShowNotifications(int tabId) const
+{
+    // Upstream reports MayShowNotifications (the site's notification permission is Granted) only
+    // when asked about an inactivity discard.
+    return (rawDiscardBlockers(tabId, DiscardReason::Inactivity) & DiscardBlocker::MayShowNotifications) != 0;
+}
+
+ResolvedSleep TabLifecycleManager::resolvedSleepForTab(int tabId) const
+{
+    if (!m_tabManager)
+        return {};
+    SleepFacts facts = m_tabManager->sleepFactsForTab(tabId);
+    facts.mayShowNotifications = tabMayShowNotifications(tabId);
+    return SleepPolicy::resolve(facts, sleepDefaults());
+}
+
+QString TabLifecycleManager::tabSleepLevel(int tabId) const
+{
+    return SleepPolicy::levelToString(resolvedSleepForTab(tabId).level);
+}
+
+QString TabLifecycleManager::tabSleepSource(int tabId) const
+{
+    return SleepPolicy::sourceToString(resolvedSleepForTab(tabId).source);
+}
+
+qint64 TabLifecycleManager::tabUnloadAfterMs(int tabId) const
+{
+    return resolvedSleepForTab(tabId).unloadAfterMs;
+}
+
+QList<qint64> TabLifecycleManager::tabProcessIds(int tabId) const
+{
+    QList<qint64> out;
+    for (pid_t pid : m_freezer.pidsForTab(tabId))
+        out.append(static_cast<qint64>(pid));
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+void TabLifecycleManager::markFrozen(int tabId)
+{
+    SleepRuntime& rt = m_sleepRuntime[tabId];
+    rt.frozenSinceMs = currentTimeMs();
+    rt.compressed = false;
+    rt.dozeSinceMs = 0;
+}
+
+void TabLifecycleManager::startDozing(int tabId, qint64 now)
+{
+    if (!m_tabManager)
+        return;
+    syncTabProcessesIfViewed(tabId);
+    if (m_freezer.pidsForTab(tabId).isEmpty())
+        return;
+    // Scoped mode: the tab's processes move into its own scope, keep running, and get
+    // cpu.weight 25. Leaving Frozen thaws synchronously first.
+    m_freezer.setTabScopeMode(tabId, CgroupFreezer::ScopeMode::Scoped);
+    SleepRuntime& rt = m_sleepRuntime[tabId];
+    qint64 const lastWoke = rt.lastWokeMs;
+    rt = SleepRuntime {};
+    rt.lastWokeMs = lastWoke;
+    rt.dozeSinceMs = now;
+    rt.nextSqueezeMs = now + kDozeFirstSqueezeMs;
+    m_tabManager->setTabLifecycleState(tabId, LifecycleState::Dozing);
+}
+
+void TabLifecycleManager::runDozeSqueeze(int tabId, qint64 now, bool force)
+{
+    auto it = m_sleepRuntime.find(tabId);
+    if (it == m_sleepRuntime.end() || it->dozeSinceMs <= 0)
+        return;
+    SleepRuntime& rt = it.value();
+    if (!force && now < rt.nextSqueezeMs)
+        return;
+
+    QHash<QString, quint64> const stat = m_freezer.readMemoryStat(tabId);
+    if (stat.isEmpty()) {
+        rt.nextSqueezeMs = now + rt.squeezeIntervalMs; // scope not ready; try again later
+        return;
+    }
+    quint64 const refault = stat.value(QStringLiteral("workingset_refault_anon"));
+    quint64 const anon = stat.value(QStringLiteral("anon"));
+
+    // Tune to the site's working set: if more than 25% of what the last squeeze pushed out came
+    // straight back, squeeze half as much, half as often (up to every 40 min). Under 5%, or in
+    // between, keep going as before.
+    if (rt.lastSqueezeBytes > 0 && refault >= rt.refaultAtSqueeze) {
+        static quint64 const pageSize = static_cast<quint64>(std::max<long>(4096, ::sysconf(_SC_PAGESIZE)));
+        double const cameBack = static_cast<double>((refault - rt.refaultAtSqueeze) * pageSize);
+        double const ratio = cameBack / static_cast<double>(rt.lastSqueezeBytes);
+        if (ratio > kDozeBackOffRefaultRatio) {
+            rt.squeezeIntervalMs = std::min(rt.squeezeIntervalMs * 2, kDozeMaxSqueezeIntervalMs);
+            rt.squeezeFraction = std::max(rt.squeezeFraction / 2.0, kDozeMinFraction);
+        }
+    }
+
+    quint64 const bytes = static_cast<quint64>(static_cast<double>(anon) * rt.squeezeFraction);
+    static constexpr quint64 kMinSqueezeBytes = 1024ULL * 1024ULL;
+    if (bytes >= kMinSqueezeBytes && m_freezer.writeReclaim(tabId, bytes)) {
+        rt.lastSqueezeBytes = bytes;
+        rt.refaultAtSqueeze = refault;
+        ++rt.squeezeCount;
+    } else {
+        rt.lastSqueezeBytes = 0;
+    }
+    rt.nextSqueezeMs = now + rt.squeezeIntervalMs;
+}
+
+bool TabLifecycleManager::compressFrozen(int tabId, qint64 now, bool force)
+{
+    auto it = m_sleepRuntime.find(tabId);
+    if (it == m_sleepRuntime.end())
+        return false;
+    SleepRuntime& rt = it.value();
+    if (rt.compressed || !m_freezer.isTabFrozen(tabId))
+        return false;
+    if (!force) {
+        if (rt.frozenSinceMs <= 0 || now - rt.frozenSinceMs < kCompressDelayMs)
+            return false;
+        // A tab woken in the last 5 minutes is likely to be woken again: don't make it page in.
+        if (rt.lastWokeMs > 0 && now - rt.lastWokeMs < kCompressSkipIfWokenWithinMs)
+            return false;
+    }
+    rt.compressed = true; // one attempt per freeze
+    std::optional<quint64> const current = m_freezer.readMemoryCurrent(tabId);
+    if (!current || *current == 0)
+        return false;
+    return m_freezer.writeReclaim(tabId, *current);
+}
+
+void TabLifecycleManager::enforceLevelsNow()
+{
+    if (!m_tabManager)
+        return;
+    auto* cfg = effectiveConfig();
+    if (!cfg || !cfg->lifecycleEnabled())
+        return;
+    QVector<int> toWake;
+    QVector<int> toDoze;
+    for (auto const& tab : m_tabManager->tabs()) {
+        if (!tab.isLoaded)
+            continue;
+        if (tab.lifecycleState != LifecycleState::Frozen && tab.lifecycleState != LifecycleState::Dozing)
+            continue;
+        SleepLevel const level = resolvedSleepForTab(tab.id).level;
+        if (level == SleepLevel::AlwaysAwake)
+            toWake.append(tab.id);
+        else if (level == SleepLevel::Doze && tab.lifecycleState == LifecycleState::Frozen)
+            toDoze.append(tab.id);
+        // Stricter levels wait for the normal timers: saving a level never unloads tabs at once.
+    }
+    for (int tid : toWake)
+        thawTabSync(tid);
+    qint64 const now = currentTimeMs();
+    for (int tid : toDoze)
+        startDozing(tid, now);
+}
+
+bool TabLifecycleManager::sleepTabNow(int tabId)
+{
+    if (!m_tabManager)
+        return false;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->isLoaded || !tab->internalPage.isEmpty() || isTabExemptEntry(*tab, /*forFreeze=*/true))
+        return false;
+    qint64 const now = currentTimeMs();
+    switch (resolvedSleepForTab(tabId).level) {
+    case SleepLevel::AlwaysAwake:
+        return false;
+    case SleepLevel::Doze:
+        if (!m_freezer.isAvailable())
+            return false;
+        if (tab->lifecycleState != LifecycleState::Dozing)
+            startDozing(tabId, now);
+        runDozeSqueeze(tabId, now, /*force=*/true);
+        recomputeStats();
+        return true;
+    case SleepLevel::Freeze:
+        if (!freezeTabNow(tabId) && tab->lifecycleState != LifecycleState::Frozen)
+            return false;
+        compressFrozen(tabId, now, /*force=*/true);
+        recomputeStats();
+        return true;
+    case SleepLevel::Unload:
+        discardTabAsync(tabId, DiscardReason::UserRequest);
+        return true;
+    }
+    return false;
+}
+
+bool TabLifecycleManager::wakeTabNow(int tabId)
+{
+    if (!m_tabManager || tabId < 0)
+        return false;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->isLoaded)
+        return false;
+    thawTabSync(tabId);
+    m_tabManager->restartTabIdleTimer(tabId, currentTimeMs());
+    recomputeStats();
+    return true;
 }
 
 void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
@@ -714,6 +1058,7 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
 void TabLifecycleManager::recomputeStats()
 {
     int frozen = 0;
+    int dozing = 0;
     int discarded = 0;
     if (m_tabManager) {
         for (auto const& tab : m_tabManager->tabs()) {
@@ -721,12 +1066,15 @@ void TabLifecycleManager::recomputeStats()
                 continue;
             if (tab.lifecycleState == LifecycleState::Frozen)
                 ++frozen;
+            else if (tab.lifecycleState == LifecycleState::Dozing)
+                ++dozing;
             else if (tab.lifecycleState == LifecycleState::Discarded || !tab.isLoaded)
                 ++discarded;
         }
     }
-    if (m_frozenTabCount != frozen || m_discardedTabCount != discarded) {
+    if (m_frozenTabCount != frozen || m_dozingTabCount != dozing || m_discardedTabCount != discarded) {
         m_frozenTabCount = frozen;
+        m_dozingTabCount = dozing;
         m_discardedTabCount = discarded;
         emit statsChanged();
     }

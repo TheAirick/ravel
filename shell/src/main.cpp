@@ -1805,12 +1805,18 @@ int main(int argc, char* argv[])
 
         LoopbackVerifyHttpServer verifyPeekHttpServer;
         LoopbackVerifyHttpServer verifyLifecycleServerB;
+        // RAV-48: two more sites (127.0.0.3 / 127.0.0.4) so the Essential and Doze tabs in the
+        // lifecycle self-test get renderer processes of their own, not one shared with a visible tab.
+        LoopbackVerifyHttpServer verifyLifecycleServerC;
+        LoopbackVerifyHttpServer verifyLifecycleServerD;
         QString peekPage1Url;
         QString peekPage2Url;
         QString themeSyncUrl;
         QString lifecycleSpinUrl;
         QString lifecycleFormUrl;
         QString lifecyclePlainUrl;
+        QString lifecyclePlainUrlC;
+        QString lifecyclePlainUrlD;
         if (verifyPeek || verifyThemeSync || verifyLifecycle) {
             if (!verifyPeekHttpServer.start(INADDR_LOOPBACK) || verifyPeekHttpServer.port() == 0) {
                 std::cerr << "ravel-shell: verify loopback HTTP server failed to start\n";
@@ -1823,6 +1829,11 @@ int main(int argc, char* argv[])
                     std::cerr << "ravel-shell: verify lifecycle second loopback HTTP server failed to start\n";
                     return 1;
                 }
+                if (!verifyLifecycleServerC.start(0x7f000003u) || verifyLifecycleServerC.port() == 0
+                    || !verifyLifecycleServerD.start(0x7f000004u) || verifyLifecycleServerD.port() == 0) {
+                    std::cerr << "ravel-shell: verify lifecycle extra loopback HTTP servers failed to start\n";
+                    return 1;
+                }
             }
             peekPage1Url = QStringLiteral("http://127.0.0.1:%1/peek-1").arg(verifyPeekHttpServer.port());
             peekPage2Url = QStringLiteral("http://127.0.0.1:%1/peek-2").arg(verifyPeekHttpServer.port());
@@ -1830,6 +1841,10 @@ int main(int argc, char* argv[])
             lifecycleSpinUrl = QStringLiteral("http://127.0.0.1:%1/lifecycle-spin").arg(verifyPeekHttpServer.port());
             lifecycleFormUrl = QStringLiteral("http://127.0.0.2:%1/lifecycle-form").arg(verifyLifecycleServerB.port());
             lifecyclePlainUrl = QStringLiteral("http://127.0.0.2:%1/lifecycle-plain").arg(verifyLifecycleServerB.port());
+            if (verifyLifecycle) {
+                lifecyclePlainUrlC = QStringLiteral("http://127.0.0.3:%1/lifecycle-plain").arg(verifyLifecycleServerC.port());
+                lifecyclePlainUrlD = QStringLiteral("http://127.0.0.4:%1/lifecycle-plain").arg(verifyLifecycleServerD.port());
+            }
         }
         if (verifyThemeSync) {
             config->setThemeMode(QStringLiteral("dark"));
@@ -5746,60 +5761,101 @@ int main(int argc, char* argv[])
                         .arg(ticksResume1)
                         .arg(ticksResume2));
 
-                // ---- Step 3: Smart Exemptions (Split View, Pinned, Essential, Audio, Agent, Settings) ----
+                // ---- Step 3: Kept-awake reasons (Split View, Audio, Agent, Settings, Always awake) and
+                // RAV-48 sleep levels (Essentials freeze and never unload; pinned tabs unload after 2 h) ----
                 int const splitTab = tabMgr->createTab(lifecyclePlainUrl, false, -1, true);
                 tabMgr->splitTabs(tabA, splitTab);
                 int const pinnedTab = tabMgr->createTab(lifecyclePlainUrl, false, -1, true);
                 tabMgr->setTabPinned(pinnedTab, true);
-                int const essentialTab = tabMgr->createTab(lifecyclePlainUrl, false, -1, true);
+                int const essentialTab = tabMgr->createTab(lifecyclePlainUrlC, false, -1, true);
                 tabMgr->setTabEssential(essentialTab, true);
                 int const audioTab = tabMgr->createTab(lifecyclePlainUrl, false, -1, true);
                 tabMgr->setTabAudibleForTesting(audioTab, true);
                 int const agentTab = tabMgr->createTab(lifecyclePlainUrl, false, -1, true);
                 tabMgr->setTabAgentActive(agentTab, true);
                 int const settingsTab = tabMgr->openSettings();
+                int const alwaysAwakeTab = tabMgr->createTab(lifecyclePlainUrlD, false, -1, true);
+                tabMgr->setTabSleepLevel(alwaysAwakeTab, QStringLiteral("always-awake"));
                 tabMgr->activateTab(tabA);
 
                 pumpUntil([&]() {
                     auto hasPid = [&](int tid) {
                         auto* v = tabMgr->webViewForTab(tid);
-                        return v && v->webContentPid() > 1;
+                        return v && v->webContentPid() > 1 && !v->isLoading();
                     };
-                    return hasPid(splitTab) && hasPid(pinnedTab) && hasPid(essentialTab) && hasPid(audioTab) && hasPid(agentTab);
+                    return hasPid(splitTab) && hasPid(pinnedTab) && hasPid(essentialTab) && hasPid(audioTab) && hasPid(agentTab)
+                        && hasPid(alwaysAwakeTab);
                 }, 5000);
 
                 qint64 const nowMs = QDateTime::currentMSecsSinceEpoch();
-                qint64 const twoHoursAgo = nowMs - 2LL * 60LL * 60LL * 1000LL;
-                for (int tid : { splitTab, pinnedTab, essentialTab, audioTab, agentTab, settingsTab })
+                qint64 const twoHoursAgo = nowMs - 2LL * 60LL * 60LL * 1000LL - 60LL * 1000LL;
+                for (int tid : { splitTab, pinnedTab, essentialTab, audioTab, agentTab, settingsTab, alwaysAwakeTab })
                     tabMgr->setTabLastActivatedMsForTesting(tid, twoHoursAgo);
                 // Keep Tab B recent during Step 3 so only exempt tabs are tested by the sweep
                 tabMgr->setTabLastActivatedMsForTesting(tabB, nowMs);
 
                 lifecycle->runLifecycleSweepNow(nowMs);
-                pumpMs(150);
+                pumpUntil([&]() {
+                    return tabMgr->isTabUnloaded(pinnedTab) && tabMgr->tabLifecycleState(essentialTab) == QStringLiteral("frozen");
+                }, 3000);
+                pumpMs(100);
 
                 auto staysAwake = [&](int tid) -> bool {
                     QString const st = tabMgr->tabLifecycleState(tid);
-                    return !tabMgr->isTabUnloaded(tid) && st != QStringLiteral("frozen") && st != QStringLiteral("discarded");
+                    return !tabMgr->isTabUnloaded(tid) && st != QStringLiteral("frozen") && st != QStringLiteral("discarded")
+                        && st != QStringLiteral("dozing");
                 };
                 bool const step3Ok = staysAwake(tabA)
                     && staysAwake(splitTab)
-                    && staysAwake(pinnedTab)
-                    && staysAwake(essentialTab)
                     && staysAwake(audioTab)
                     && staysAwake(agentTab)
-                    && staysAwake(settingsTab);
+                    && staysAwake(settingsTab)
+                    && staysAwake(alwaysAwakeTab)
+                    && tabMgr->tabLifecycleState(essentialTab) == QStringLiteral("frozen") && !tabMgr->isTabUnloaded(essentialTab)
+                    && tabMgr->isTabUnloaded(pinnedTab);
                 reportStep(
-                    QStringLiteral("3.exemptions"),
+                    QStringLiteral("3.kept-awake-and-sleep-levels"),
                     step3Ok,
-                    QStringLiteral("active=%1 split=%2 pinned=%3 essential=%4 audio=%5 agent=%6 settings=%7")
+                    QStringLiteral("active=%1 split=%2 pinned=%3 essential=%4 audio=%5 agent=%6 settings=%7 always-awake=%8 pinnedBlockers=%9")
                         .arg(tabMgr->tabLifecycleState(tabA),
                             tabMgr->tabLifecycleState(splitTab),
                             tabMgr->tabLifecycleState(pinnedTab),
                             tabMgr->tabLifecycleState(essentialTab),
                             tabMgr->tabLifecycleState(audioTab),
                             tabMgr->tabLifecycleState(agentTab),
-                            tabMgr->tabLifecycleState(settingsTab)));
+                            tabMgr->tabLifecycleState(settingsTab),
+                            tabMgr->tabLifecycleState(alwaysAwakeTab),
+                            Ravel::DiscardBlocker::names(lifecycle->lastDiscardBlockers(pinnedTab)).join(QLatin1Char(','))));
+
+                // ---- Step 3b (RAV-48): Doze keeps a tab running in its own scope at low CPU priority ----
+                bool const dozeOk = [&]() -> bool {
+                    tabMgr->setTabSleepLevel(alwaysAwakeTab, QStringLiteral("doze"));
+                    auto* dozeView = tabMgr->webViewForTab(alwaysAwakeTab);
+                    pid_t const dozePid = dozeView ? static_cast<pid_t>(dozeView->webContentPid()) : 0;
+                    bool const slept = lifecycle->sleepTabNow(alwaysAwakeTab);
+                    pumpMs(150);
+                    QString const dozeDir = lifecycle->freezer().cgroupDirForTab(alwaysAwakeTab);
+                    QString weightText;
+                    if (!dozeDir.isEmpty()) {
+                        QFile wf(dozeDir + QStringLiteral("/cpu.weight"));
+                        if (wf.open(QIODevice::ReadOnly))
+                            weightText = QString::fromUtf8(wf.readAll()).trimmed();
+                    }
+                    bool const ok = slept && dozePid > 1
+                        && tabMgr->tabLifecycleState(alwaysAwakeTab) == QStringLiteral("dozing")
+                        && !lifecycle->freezer().isPidFrozen(dozePid)
+                        && lifecycle->freezer().cgroupDirForPid(dozePid).endsWith(QStringLiteral("/") + Ravel::CgroupFreezer::expectedScopeName(::getpid(), alwaysAwakeTab))
+                        && lifecycle->freezer().appliedCpuWeight(alwaysAwakeTab) == Ravel::CgroupFreezer::kDozeCpuWeight;
+                    reportStep(
+                        QStringLiteral("3b.doze-low-priority"),
+                        ok,
+                        QStringLiteral("state=%1 scope=%2 cpu.weight=%3 applied=%4")
+                            .arg(tabMgr->tabLifecycleState(alwaysAwakeTab), QFileInfo(dozeDir).fileName(),
+                                weightText.isEmpty() ? QStringLiteral("(via systemd)") : weightText)
+                            .arg(lifecycle->freezer().appliedCpuWeight(alwaysAwakeTab)));
+                    return ok;
+                }();
+                Q_UNUSED(dozeOk);
 
                 // Clean up extra exemption tabs so Step 4 targets Tab B cleanly
                 tabMgr->unsplitTab(splitTab);
@@ -5809,6 +5865,7 @@ int main(int argc, char* argv[])
                 tabMgr->closeTab(audioTab);
                 tabMgr->closeTab(agentTab);
                 tabMgr->closeTab(settingsTab);
+                tabMgr->closeTab(alwaysAwakeTab);
 
                 // ---- Step 4: Stage-2 PSI Discard (0-RAM WebContent teardown + safe snapshot restore) ----
                 config->setLifecyclePsiDiscard(true);
@@ -5827,7 +5884,12 @@ int main(int argc, char* argv[])
                 // Move Tab B to background by activating Tab A
                 tabMgr->activateTab(tabA);
                 pumpMs(80);
-                tabMgr->setTabLastActivatedMsForTesting(tabB, QDateTime::currentMSecsSinceEpoch() - 60000);
+                // RAV-48: memory pressure never unloads a tab seen in the last 10 minutes, and only acts
+                // when the system is really short of memory (here: a simulated 6% available).
+                tabMgr->setTabLastActivatedMsForTesting(tabB, QDateTime::currentMSecsSinceEpoch() - 11LL * 60LL * 1000LL);
+                lifecycle->psiMonitor().setSampleProviderForTesting([]() {
+                    return Ravel::PressureSample { .someAvg10 = 42.0, .fullAvg10 = 3.0, .memAvailableBytes = 6, .memTotalBytes = 100 };
+                });
 
                 bool const psiTriggered = lifecycle->psiMonitor().simulateMemoryPressureForTesting(42.0, /*bypassCooldown=*/true);
                 bool const tabBDiscarded = psiTriggered && pumpUntil([&]() {
@@ -5889,6 +5951,7 @@ int main(int argc, char* argv[])
                         .arg(snapshotClean ? "true" : "false")
                         .arg(preDiscardCheck, restoredJson));
 
+                lifecycle->psiMonitor().setSampleProviderForTesting({});
                 // Disable passive PSI discard again for Step 5 so Tab A stays cleanly frozen through exit
                 config->setLifecyclePsiDiscard(false);
                 config->flushPendingWrites();
@@ -15869,6 +15932,8 @@ Window {
             verifyPeekClientThread.join();
         verifyPeekHttpServer.stop();
         verifyLifecycleServerB.stop();
+        verifyLifecycleServerC.stop();
+        verifyLifecycleServerD.stop();
         automationServer.stop();
         agentBridgeService.cancelAll();
         authReadService.cancelAll();

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <optional>
 #include <sys/types.h>
 
 namespace Ravel {
@@ -109,6 +110,18 @@ public:
     QString cgroupDirForTab(int tabId) const;
     QString cgroupDirForPid(pid_t pid) const;
 
+    // ---- RAV-48 step 2: memory squeeze and CPU priority ----
+    static constexpr int kDefaultCpuWeight = 100;
+    static constexpr int kDozeCpuWeight = 25; // Erik's Q6: a priority, not a cap
+    // Writes `bytes` to the tab's scope memory.reclaim (pages go to zram/swap; frozen tasks don't
+    // need to run for it). A partial reclaim (EAGAIN) still counts as done.
+    bool writeReclaim(int tabId, quint64 bytes);
+    std::optional<quint64> readMemoryCurrent(int tabId) const;
+    QHash<QString, quint64> readMemoryStat(int tabId) const;
+    // The CPU weight a tab's scope has (100 unless the tab dozes).
+    int appliedCpuWeight(int tabId) const;
+    static QHash<QString, quint64> parseMemoryStat(QByteArray const& content);
+
     // ---- Pure testable helpers ----
     static QString expectedScopeName(pid_t shellPid, int tabId);
     static QString parseCgroupV2RelativePath(QByteArray const& procCgroupContent);
@@ -150,6 +163,8 @@ private:
         bool wantFrozen { false };
         bool frozen { false };
         int resolveRetries { 0 };
+        int cpuWeight { kDefaultCpuWeight }; // last weight applied
+        bool cpuWeightViaSystemd { false }; // cpu.weight not writable: use SetUnitProperties
     };
 
     void probeBackend();
@@ -178,6 +193,8 @@ private:
     ScopeMode weakestModeForPid(pid_t pid, int* weakestTab = nullptr) const;
     bool isPidScopable(pid_t pid) const;
     bool writeScopeFreeze(ScopeRecord& rec, bool freeze);
+    void applyCpuWeight(ScopeRecord& rec, int weight);
+    void setCpuWeightViaSystemdAsync(int tabId, int weight);
     bool syncThawScope(ScopeRecord& rec);
     QString scopeFilePath(ScopeRecord const& rec, QString const& fileName) const;
     void emitFrozenDiffs();

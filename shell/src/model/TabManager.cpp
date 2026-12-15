@@ -2788,6 +2788,123 @@ void TabManager::setTabLifecycleState(int tabId, LifecycleState state)
     emit structureChanged();
 }
 
+namespace {
+
+// Validates a (level, unloadAfter) pair from QML or session.json. An empty level clears it.
+bool normalizeSleepPair(QString const& levelIn, QString const& unloadIn, QString& levelOut, QString& unloadOut)
+{
+    QString const level = levelIn.trimmed().toLower();
+    if (level.isEmpty()) {
+        levelOut.clear();
+        unloadOut.clear();
+        return true;
+    }
+    auto const parsed = SleepPolicy::levelFromString(level);
+    if (!parsed)
+        return false;
+    levelOut = SleepPolicy::levelToString(*parsed);
+    unloadOut.clear();
+    if (*parsed == SleepLevel::Unload && !unloadIn.trimmed().isEmpty()) {
+        qint64 const ms = SleepPolicy::parseDuration(unloadIn);
+        if (ms <= 0)
+            return false;
+        unloadOut = SleepPolicy::formatDuration(ms);
+    }
+    return true;
+}
+
+}
+
+bool TabManager::setTabSleepLevel(int tabId, QString const& level, QString const& unloadAfter)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return false;
+    QString nextLevel;
+    QString nextUnload;
+    if (!normalizeSleepPair(level, unloadAfter, nextLevel, nextUnload))
+        return false;
+    TabEntry& tab = m_tabs[row];
+    if (tab.sleepLevel == nextLevel && tab.sleepUnloadAfter == nextUnload)
+        return true;
+    tab.sleepLevel = nextLevel;
+    tab.sleepUnloadAfter = nextUnload;
+    emit sleepLevelsChanged();
+    emit structureChanged();
+    return true;
+}
+
+QString TabManager::tabSleepLevel(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? tab->sleepLevel : QString();
+}
+
+QString TabManager::tabSleepUnloadAfter(int tabId) const
+{
+    auto const* tab = tabById(tabId);
+    return tab ? tab->sleepUnloadAfter : QString();
+}
+
+bool TabManager::setGroupSleepLevel(QString const& groupId, QString const& level, QString const& unloadAfter)
+{
+    auto* grp = mutableGroupById(groupId);
+    if (!grp)
+        return false;
+    QString nextLevel;
+    QString nextUnload;
+    if (!normalizeSleepPair(level, unloadAfter, nextLevel, nextUnload))
+        return false;
+    if (grp->sleepLevel == nextLevel && grp->sleepUnloadAfter == nextUnload)
+        return true;
+    grp->sleepLevel = nextLevel;
+    grp->sleepUnloadAfter = nextUnload;
+    emit sleepLevelsChanged();
+    emit structureChanged();
+    return true;
+}
+
+QString TabManager::groupSleepLevel(QString const& groupId) const
+{
+    auto const* grp = groupById(groupId);
+    return grp ? grp->sleepLevel : QString();
+}
+
+QString TabManager::groupSleepUnloadAfter(QString const& groupId) const
+{
+    auto const* grp = groupById(groupId);
+    return grp ? grp->sleepUnloadAfter : QString();
+}
+
+SleepFacts TabManager::sleepFactsForTab(int tabId) const
+{
+    SleepFacts facts;
+    auto const* tab = tabById(tabId);
+    if (!tab)
+        return facts;
+    if (tab->isEssential)
+        facts.kind = TabKind::Essential;
+    else if (tab->isPinned || !tab->groupId.isEmpty())
+        facts.kind = TabKind::Pinned; // folder tabs count as pinned (design §4.3)
+    else
+        facts.kind = TabKind::Today;
+    facts.tab = SleepPolicy::settingFromStrings(tab->sleepLevel, tab->sleepUnloadAfter);
+
+    // Nearest folder first, then its parents (nested folders). Bounded against cycles.
+    QString groupId = tab->groupId;
+    QSet<QString> seen;
+    while (!groupId.isEmpty() && !seen.contains(groupId) && seen.size() < 32) {
+        seen.insert(groupId);
+        auto const* grp = groupById(groupId);
+        if (!grp)
+            break;
+        facts.folderChain.append(SleepPolicy::settingFromStrings(grp->sleepLevel, grp->sleepUnloadAfter));
+        facts.folderNames.append(grp->name);
+        groupId = grp->parentGroupId;
+    }
+    return facts;
+}
+
 void TabManager::setBeforeTabWakeCallback(std::function<void(int tabId)> callback)
 {
     m_beforeTabWakeCallback = std::move(callback);
@@ -3094,6 +3211,14 @@ void TabManager::setTabLastActivatedMsForTesting(int tabId, qint64 lastActivated
         return;
     m_tabs[row].lastActivatedMs = lastActivatedMs;
     m_tabs[row].lastIdleSinceMs = lastActivatedMs;
+}
+
+void TabManager::restartTabIdleTimer(int tabId, qint64 nowMs)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0 || m_tabs[row].isActive)
+        return;
+    m_tabs[row].lastIdleSinceMs = nowMs;
 }
 
 // ============================================================================
@@ -8262,6 +8387,11 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(QStringLiteral("parentGroupId"), grp.parentGroupId);
         obj.insert(QStringLiteral("workspaceId"), grp.workspaceId);
         obj.insert(QStringLiteral("viewMode"), grp.viewMode);
+        if (!grp.sleepLevel.isEmpty()) {
+            obj.insert(QStringLiteral("sleep"), grp.sleepLevel);
+            if (!grp.sleepUnloadAfter.isEmpty())
+                obj.insert(QStringLiteral("unloadAfter"), grp.sleepUnloadAfter);
+        }
         groupsArr.append(obj);
     }
     root.insert(QStringLiteral("groups"), groupsArr);
@@ -8331,6 +8461,11 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(QStringLiteral("workspaceId"), tab.workspaceId);
         obj.insert(QStringLiteral("lastActiveMs"), tab.lastActiveMs);
         obj.insert(QStringLiteral("unloaded"), tab.explicitlyUnloaded);
+        if (!tab.sleepLevel.isEmpty()) {
+            obj.insert(QStringLiteral("sleep"), tab.sleepLevel);
+            if (!tab.sleepUnloadAfter.isEmpty())
+                obj.insert(QStringLiteral("unloadAfter"), tab.sleepUnloadAfter);
+        }
         tabsArr.append(obj);
     }
     root.insert(QStringLiteral("tabs"), tabsArr);
@@ -8441,6 +8576,11 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         QString const wsId = obj.value(QStringLiteral("workspaceId")).toString().trimmed();
         grp.workspaceId = seenWorkspaceIds.contains(wsId) ? wsId : fallbackWorkspaceId;
         grp.viewMode = normalizeGroupViewMode(obj.value(QStringLiteral("viewMode")).toString());
+        if (!normalizeSleepPair(obj.value(QStringLiteral("sleep")).toString(),
+                obj.value(QStringLiteral("unloadAfter")).toString(), grp.sleepLevel, grp.sleepUnloadAfter)) {
+            grp.sleepLevel.clear();
+            grp.sleepUnloadAfter.clear();
+        }
         nextGroups.append(grp);
     }
     for (auto& grp : nextGroups) {
@@ -8491,6 +8631,11 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
         tab.isActive = false;
         tab.isLoaded = false;
         tab.explicitlyUnloaded = obj.value(QStringLiteral("unloaded")).toBool(false);
+        if (!normalizeSleepPair(obj.value(QStringLiteral("sleep")).toString(),
+                obj.value(QStringLiteral("unloadAfter")).toString(), tab.sleepLevel, tab.sleepUnloadAfter)) {
+            tab.sleepLevel.clear();
+            tab.sleepUnloadAfter.clear();
+        }
         applyInternalPageDefaults(tab);
         nextTabs.append(tab);
     }

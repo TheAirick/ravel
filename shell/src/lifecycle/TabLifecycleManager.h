@@ -3,6 +3,7 @@
 #include "lifecycle/CgroupFreezer.h"
 #include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/PsiMemoryMonitor.h"
+#include "lifecycle/SleepPolicy.h"
 
 #include <QHash>
 #include <QMetaObject>
@@ -15,6 +16,7 @@
 #include <QVector>
 
 #include <functional>
+#include <optional>
 
 Q_MOC_INCLUDE("config/RavelConfig.h")
 Q_MOC_INCLUDE("media/MediaController.h")
@@ -28,15 +30,21 @@ class RavelWebViewItem;
 class TabManager;
 struct TabEntry;
 
-// Orchestrates Ravel's two-stage Linux-native tab lifecycle engine:
-// - Stage 1: Kernel cgroup v2 freezing (0.0% CPU, <5 ms instant wake) via CgroupFreezer
-// - Stage 2: Long-idle or Linux PSI memory-pressure 0-RAM discard with safe in-memory snapshot/restore
+// Orchestrates Ravel's Linux-native tab lifecycle engine (RAV-7, RAV-48 sleep levels).
+// Every hidden tab follows its sleep level (SleepPolicy):
+// - Always awake: nothing.
+// - Doze: own cgroup scope, cpu.weight 25, periodic memory.reclaim with refault back-off.
+// - Freeze: whole-tab cgroup v2 freeze (0% CPU, <5 ms wake), compressed 60 s later.
+// - Unload after X: freezes, then 0-RAM discard after X hidden (upstream blockers respected).
+// Memory pressure (PSI) unloads only idle "Unload after" tabs, calmly; Freeze tabs only as a last
+// resort when memory is critically low (Erik's Q1 answer).
 class TabLifecycleManager : public QObject {
     Q_OBJECT
     QML_ELEMENT
     QML_SINGLETON
 
     Q_PROPERTY(int frozenTabCount READ frozenTabCount NOTIFY statsChanged)
+    Q_PROPERTY(int dozingTabCount READ dozingTabCount NOTIFY statsChanged)
     Q_PROPERTY(int discardedTabCount READ discardedTabCount NOTIFY statsChanged)
     Q_PROPERTY(QString freezeBackend READ freezeBackend NOTIFY backendChanged)
     Q_PROPERTY(bool freezeAvailable READ freezeAvailable NOTIFY backendChanged)
@@ -45,7 +53,39 @@ class TabLifecycleManager : public QObject {
 
 public:
     static constexpr int kSweepIntervalMs = 15000;
-    static constexpr qint64 kMinPsiDiscardIdleMs = 10000;
+    // Calmer PSI (design §6 step 2): pressure unloads only tabs hidden at least 10 minutes (like
+    // upstream's TabDiscarder), at most one per 30 s, and only when the whole system is short of
+    // memory: full avg10 > 5 or MemAvailable < 10%. Freeze tabs only when full avg10 > 5 AND
+    // MemAvailable < 5%.
+    static constexpr qint64 kMinPsiHiddenMs = 10LL * 60LL * 1000LL;
+    static constexpr qint64 kPsiDiscardCooldownMs = 30LL * 1000LL;
+    static constexpr double kPsiFullAvg10Threshold = 5.0;
+    static constexpr double kPsiLowAvailableFraction = 0.10;
+    static constexpr double kPsiCriticalAvailableFraction = 0.05;
+    // Freeze compression: 60 s after freezing, unless the tab was woken in the last 5 minutes.
+    static constexpr qint64 kCompressDelayMs = 60LL * 1000LL;
+    static constexpr qint64 kCompressSkipIfWokenWithinMs = 5LL * 60LL * 1000LL;
+    // Doze squeeze: 2 min after dozing starts, then every 10 min; the interval doubles (up to
+    // 40 min) and the amount halves when more than 25% of what was pushed out came straight back.
+    static constexpr qint64 kDozeFirstSqueezeMs = 2LL * 60LL * 1000LL;
+    static constexpr qint64 kDozeSqueezeIntervalMs = 10LL * 60LL * 1000LL;
+    static constexpr qint64 kDozeMaxSqueezeIntervalMs = 40LL * 60LL * 1000LL;
+    static constexpr double kDozeInitialFraction = 0.5;
+    static constexpr double kDozeMinFraction = 1.0 / 32.0;
+    static constexpr double kDozeBackOffRefaultRatio = 0.25;
+
+    struct SleepRuntime {
+        qint64 frozenSinceMs { 0 };
+        qint64 lastWokeMs { 0 };
+        bool compressed { false };
+        qint64 dozeSinceMs { 0 };
+        qint64 nextSqueezeMs { 0 };
+        qint64 squeezeIntervalMs { kDozeSqueezeIntervalMs };
+        double squeezeFraction { kDozeInitialFraction };
+        quint64 lastSqueezeBytes { 0 };
+        quint64 refaultAtSqueeze { 0 };
+        int squeezeCount { 0 };
+    };
 
     // Non-default constructor signature ensures Qt6 QML_SINGLETON always routes through create() -> instance().
     explicit TabLifecycleManager(bool standaloneForTesting, QObject* parent = nullptr);
@@ -60,6 +100,7 @@ public:
         Ravel::RavelConfig* config = nullptr);
 
     int frozenTabCount() const { return m_frozenTabCount; }
+    int dozingTabCount() const { return m_dozingTabCount; }
     int discardedTabCount() const { return m_discardedTabCount; }
     QString freezeBackend() const { return m_freezer.backend(); }
     bool freezeAvailable() const { return m_freezer.isAvailable(); }
@@ -71,11 +112,29 @@ public:
     Q_INVOKABLE bool freezeTabNow(int tabId);
     Q_INVOKABLE bool thawTabNow(int tabId);
     Q_INVOKABLE void discardTabNow(int tabId);
+    // "Sleep now": the level's deepest state at once (Doze → doze + one squeeze; Freeze → freeze +
+    // compress; Unload → unload). "Wake now": thaw in the background without switching to the tab.
+    Q_INVOKABLE bool sleepTabNow(int tabId);
+    Q_INVOKABLE bool wakeTabNow(int tabId);
+    // The tab's effective level ("always-awake" | "doze" | "freeze" | "unload"), where it comes
+    // from ("tab" | "rule" | "folder" | "notifications" | "essentials" | "pinned" | "today" |
+    // "default") and its Unload-after time in ms (0 unless "unload").
+    Q_INVOKABLE QString tabSleepLevel(int tabId) const;
+    Q_INVOKABLE QString tabSleepSource(int tabId) const;
+    Q_INVOKABLE qint64 tabUnloadAfterMs(int tabId) const;
     Q_INVOKABLE void runLifecycleSweepNow(qint64 nowMs = -1);
     Q_INVOKABLE void thawAllAndShutdown();
 
     bool isTabExempt(int tabId, bool forFreeze) const;
-    int selectPsiDiscardCandidate() const;
+    int selectPsiDiscardCandidate(bool allowFreezeLastResort = false) const;
+
+    ResolvedSleep resolvedSleepForTab(int tabId) const;
+    SleepDefaults sleepDefaults() const;
+    void setSleepDefaultsForTesting(std::optional<SleepDefaults> defaults);
+    bool tabMayShowNotifications(int tabId) const;
+    SleepRuntime sleepRuntime(int tabId) const { return m_sleepRuntime.value(tabId); }
+    // Every process hosting the tab's pages (for the memory/CPU meter, step 4).
+    QList<qint64> tabProcessIds(int tabId) const;
 
     // RAV-48 step 1: upstream discard signals. Only the blockers that mean "the page would lose
     // something" count (DiscardBlocker::relevant); visibility/pinning are Ravel's own policy.
@@ -117,6 +176,13 @@ private:
     void syncConfigToMonitors();
     void handleTabFrozenChanged(int tabId, bool frozen);
     void handleMemoryPressure(QString const& level, double avg10);
+    quint32 rawDiscardBlockers(int tabId, DiscardReason reason) const;
+    quint32 keptAwakeBlockers(TabEntry const& tab) const;
+    void markFrozen(int tabId);
+    void startDozing(int tabId, qint64 now);
+    void runDozeSqueeze(int tabId, qint64 now, bool force = false);
+    bool compressFrozen(int tabId, qint64 now, bool force = false);
+    void enforceLevelsNow();
     void discardTabAsync(int tabId, DiscardReason reason);
     void recomputeStats();
     void disconnectAllBindings();
@@ -137,6 +203,10 @@ private:
     QSet<int> m_discardInFlightTabs;
 
     int m_frozenTabCount { 0 };
+    int m_dozingTabCount { 0 };
+    qint64 m_lastPsiAttemptMs { 0 };
+    QHash<int, SleepRuntime> m_sleepRuntime;
+    std::optional<SleepDefaults> m_sleepDefaultsForTesting;
     int m_discardedTabCount { 0 };
     qint64 m_lastPsiDiscardMs { 0 };
     std::function<qint64()> m_clockForTesting;

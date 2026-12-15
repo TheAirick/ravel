@@ -14,13 +14,28 @@ namespace Ravel {
 // Arms a kernel stall trigger ("<some|full> <stall_us> 1000000\0") and emits
 // memoryPressureTriggered(level, avg10) with a configurable cooldown so background tabs
 // are discarded calmly one by one under real memory pressure.
+// RAV-48: what the system's memory looks like right now, read when a PSI trigger fires so Ravel
+// only frees memory when the whole system is really short of it (not on every build storm).
+struct PressureSample {
+    double someAvg10 { 0.0 };
+    double fullAvg10 { 0.0 };
+    quint64 memAvailableBytes { 0 };
+    quint64 memTotalBytes { 0 };
+
+    double availableFraction() const
+    {
+        return memTotalBytes > 0 ? static_cast<double>(memAvailableBytes) / static_cast<double>(memTotalBytes) : 1.0;
+    }
+};
+
 class PsiMemoryMonitor : public QObject {
     Q_OBJECT
 
 public:
     static constexpr int kDefaultWindowMs = 1000;
     static constexpr int kUnprivilegedWindowMs = 2000;
-    static constexpr int kDefaultCooldownMs = 5000;
+    // RAV-48 step 2: at most one pressure unload per 30 s (was 5 s).
+    static constexpr int kDefaultCooldownMs = 30000;
     static constexpr int kMinStallMs = 20;
     static constexpr int kMaxStallMs = 500;
 
@@ -41,7 +56,13 @@ public:
     // Pure testable helpers
     static QByteArray formatTriggerPayload(QString const& level, int stallMs, int windowMs = kDefaultWindowMs);
     static double parseSomeAvg10(QByteArray const& pressureContent);
+    static double parseFullAvg10(QByteArray const& pressureContent);
+    static double parseAvg10(QByteArray const& pressureContent, QByteArray const& kind);
+    // Returns false when MemTotal is missing.
+    static bool parseMemInfo(QByteArray const& meminfo, quint64& availableBytes, quint64& totalBytes);
     double readCurrentSomeAvg10() const;
+    PressureSample sample() const;
+    void setSampleProviderForTesting(std::function<PressureSample()> provider);
 
     // Testing hooks
     void setClockForTesting(std::function<qint64()> clockMs);
@@ -67,6 +88,7 @@ private:
     QElapsedTimer m_monotonicTimer;
     qint64 m_lastTriggerMs { -1 };
     std::function<qint64()> m_clockForTesting;
+    std::function<PressureSample()> m_sampleForTesting;
 };
 
 }
