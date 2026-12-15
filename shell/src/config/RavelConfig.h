@@ -86,6 +86,9 @@ class RavelConfig : public QObject {
     // RAV-48: true when an explicit `exempt_pinned = true` is being treated as "pinned tabs and
     // Essentials freeze" (design §3.2); Settings shows a one-time note about it (step 4).
     Q_PROPERTY(bool lifecycleExemptPinnedMigrated READ lifecycleExemptPinnedMigrated NOTIFY configChanged)
+    Q_PROPERTY(bool lifecycleNotificationsDoze READ lifecycleNotificationsDoze WRITE setLifecycleNotificationsDoze NOTIFY configChanged)
+    // RAV-48 step 4: true while config.toml still has an explicit exempt_pinned or discard_after.
+    Q_PROPERTY(bool lifecycleHasLegacyKeys READ lifecycleHasLegacyKeys NOTIFY configChanged)
 
     Q_PROPERTY(bool paletteEnabled READ paletteEnabled WRITE setPaletteEnabled NOTIFY configChanged)
     Q_PROPERTY(QString paletteProvider READ paletteProvider WRITE setPaletteProvider NOTIFY configChanged)
@@ -333,6 +336,19 @@ public:
     bool lifecycleNotificationsDoze() const { return m_state.lifecycleNotificationsDoze; }
     Q_INVOKABLE QString lifecycleKindSleep(QString const& kind) const;
     Q_INVOKABLE QString lifecycleKindUnloadAfter(QString const& kind) const;
+    Q_INVOKABLE void setLifecycleNotificationsDoze(bool doze);
+    // RAV-48 step 4 (Settings → Performance, the group Sleep menus): writes [lifecycle.<kind>]
+    // `sleep` and `unload_after`. level "" removes both keys (Ravel's default applies again);
+    // unload_after is only kept with "unload" ("" = the kind's built-in time). The first write also
+    // migrates the legacy keys (migrateLegacyLifecycleKeys). Returns whether anything changed.
+    Q_INVOKABLE bool setLifecycleKindSleep(QString const& kind, QString const& level, QString const& unloadAfter = QString());
+    // Turns an explicit `exempt_pinned` / `discard_after` into the [lifecycle.*] tables that mean the
+    // same thing, then removes the old keys (design §3.2). Returns whether anything changed.
+    Q_INVOKABLE bool migrateLegacyLifecycleKeys();
+    bool lifecycleHasLegacyKeys() const
+    {
+        return m_state.lifecycleExemptPinnedExplicit || m_state.lifecycleDiscardAfterExplicit;
+    }
     // Whether config.toml itself sets the legacy keys (only explicit values are migrated).
     bool lifecycleExemptPinnedExplicit() const { return m_state.lifecycleExemptPinnedExplicit; }
     bool lifecycleDiscardAfterExplicit() const { return m_state.lifecycleDiscardAfterExplicit; }
@@ -675,6 +691,7 @@ private:
     void reloadInternal(bool preservePreviousOnError, bool allowDigestShortCircuit);
     void updateFileWatchers();
 
+    void writeLifecycleKind(QString const& kind, QString const& level, QString const& unloadAfter);
     void commitSetting(
         QString const& section,
         QString const& key,
