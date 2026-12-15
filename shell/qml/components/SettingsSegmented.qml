@@ -7,6 +7,7 @@ Item {
 
     property var model: [] // [{value, label}]
     property var currentValue: ""
+    property string placeholderText: qsTr("Select\u2026")
     property real availableWidth: (parent && parent.availableWidth !== undefined)
         ? parent.availableWidth
         : (parent ? parent.width : 320)
@@ -181,6 +182,7 @@ Item {
         enabled: segRoot.enabled
         model: segRoot.model
         currentValue: segRoot.currentValue
+        placeholderText: segRoot.placeholderText
         clampContainer: segRoot.clampContainer
         minButtonWidth: Math.min(160, Math.max(100, segRoot.availableWidth))
         maxButtonWidth: Math.max(120, segRoot.availableWidth)

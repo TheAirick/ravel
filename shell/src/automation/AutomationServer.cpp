@@ -606,7 +606,7 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
         payload.insert(QStringLiteral("type"), QStringLiteral("pong"));
         payload.insert(QStringLiteral("ok"), true);
         payload.insert(QStringLiteral("automation_enabled"), cfg ? cfg->automationEnabled() : false);
-        payload.insert(QStringLiteral("automation_space_enabled"), cfg ? cfg->automationSpaceEnabled() : true);
+        payload.insert(QStringLiteral("automation_space_enabled"), cfg ? cfg->automationSpaceEnabled() : false);
         payload.insert(QStringLiteral("shell_connected"), true);
         writeResponseAndDestroy(client, encodeOkEnvelope(reqId, payload));
         return;

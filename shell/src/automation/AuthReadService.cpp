@@ -575,7 +575,7 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
 
     if (!cfg->automationSpaceEnabled()
         && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
-            || AuthReadPolicy::isAutomationSpaceIdentifier(params.space, spaceName))) {
+            || (!found && AuthReadPolicy::isAutomationSpaceIdentifier(params.space)))) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("automation_space_disabled"),
@@ -1644,7 +1644,7 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
 
     if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
         && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
-            || AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery, spaceName))) {
+            || (!found && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)))) {
         return AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("automation_space_disabled"),
@@ -1699,7 +1699,7 @@ QJsonObject AuthReadService::handleSpaceAction(QString const& spaceQuery, QStrin
 
     if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
         && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
-            || AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery, spaceName))) {
+            || (!found && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)))) {
         return AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("automation_space_disabled"),

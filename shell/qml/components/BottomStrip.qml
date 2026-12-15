@@ -1012,8 +1012,7 @@ Item {
                     && bottomStrip.tabManager !== null
                     && !(workspaceEditorPopup.editingWorkspaceId.length > 0
                         && !bottomStrip.tabManager.isAutomationWorkspace(workspaceEditorPopup.editingWorkspaceId)
-                        && bottomStrip.tabManager.nonAutomationWorkspaceCount() <= 1
-                        && !bottomStrip.tabManager.isAutomationSpaceEffectivelyEnabled())
+                        && bottomStrip.tabManager.nonAutomationWorkspaceCount() <= 1)
 
                 Text {
                     anchors.centerIn: parent

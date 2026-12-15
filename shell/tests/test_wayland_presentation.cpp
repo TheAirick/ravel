@@ -6871,28 +6871,38 @@ void test_hover_overlay_and_qml_policy()
                             QCoreApplication::processEvents();
                         }
 
+                        // Changing Access MUST NOT silently escalate allow_agent_auth from false -> true,
+                        // and legacy/default (shared, allow_agent_auth=false) Spaces must NOT falsely display "Share saved logins"!
                         check(defaultCard->property("currentTrust").toString() == QStringLiteral("read-only")
                                 && loginsRow->isVisible()
                                 && domainsRow->isVisible()
                                 && domChips->isEnabled()
-                                && cfg->spaceAutomationAllowAuth(QStringLiteral("default")),
-                            "RAV-42 UX: clicking 'Read-only' expands Logins & Allowed websites immediately and syncs allowAgentAuth for shared logins");
+                                && !cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
+                                && loginsSeg->property("currentValue").toString().isEmpty(),
+                            "RAV-42 UX: clicking 'Read-only' expands Logins & Allowed websites without silently escalating allowAgentAuth");
 
-                        // Verify shortened Logins labels never truncate and sync allowAgentAuth cleanly
+                        // Explicitly selecting "Share saved logins" grants allowAgentAuth=true; "Sandboxed" clears it!
                         QVariantList const loginsModel = loginsSeg->property("model").toList();
                         bool const shortLoginsLabelsOk = loginsModel.size() == 2
                             && loginsModel[0].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Sandboxed (no logins)")
                             && loginsModel[1].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Share saved logins");
+                        QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
+                        QCoreApplication::processEvents();
+                        bool const explicitSharedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
+                            && cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
+                            && loginsSeg->property("currentValue").toString() == QStringLiteral("shared");
                         QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("sandboxed")));
                         QCoreApplication::processEvents();
                         bool const sandboxedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("sandboxed")
-                            && !cfg->spaceAutomationAllowAuth(QStringLiteral("default"));
+                            && !cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
+                            && loginsSeg->property("currentValue").toString() == QStringLiteral("sandboxed");
                         QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
                         QCoreApplication::processEvents();
                         bool const sharedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
-                            && cfg->spaceAutomationAllowAuth(QStringLiteral("default"));
-                        check(shortLoginsLabelsOk && sandboxedSynced && sharedSynced,
-                            "RAV-42 UX: Logins control uses short non-truncating labels and cleanly syncs allowAgentAuth");
+                            && cfg->spaceAutomationAllowAuth(QStringLiteral("default"))
+                            && loginsSeg->property("currentValue").toString() == QStringLiteral("shared");
+                        check(shortLoginsLabelsOk && explicitSharedSynced && sandboxedSynced && sharedSynced,
+                            "RAV-42 UX: Logins control uses short non-truncating labels and only grants allowAgentAuth on explicit Share saved logins");
 
                         // RAV-37 URL auto-trim: paste full URL into live SettingsDomainChips and press Enter -> emits domainAdded("netflix.com") with zero error!
                         {

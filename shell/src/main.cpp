@@ -5092,11 +5092,19 @@ int main(int argc, char* argv[])
                     if (defaultCard && defaultTrustSeg && defaultLoginsRow && defaultLoginsSeg && defaultDomainsRow && defaultDomains) {
                         QMetaObject::invokeMethod(defaultTrustSeg, "activate", Q_ARG(QVariant, QStringLiteral("read-only")));
                         pumpMs(40);
+                        // Changing Access MUST NOT silently escalate allow_agent_auth or falsely show "Share saved logins"
+                        bool const noSilentEscalation = !config->spaceAutomationAllowAuth(QStringLiteral("default"))
+                            && defaultLoginsSeg->property("currentValue").toString().isEmpty();
+                        QMetaObject::invokeMethod(defaultLoginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
+                        pumpMs(40);
+                        bool const explicitShareWorks = config->spaceAutomationAllowAuth(QStringLiteral("default"))
+                            && defaultLoginsSeg->property("currentValue").toString() == QStringLiteral("shared");
                         clickReactiveOk = defaultCard->property("currentTrust").toString() == QStringLiteral("read-only")
                             && defaultLoginsRow->isVisible()
                             && defaultDomainsRow->isVisible()
                             && defaultDomains->isEnabled()
-                            && config->spaceAutomationAllowAuth(QStringLiteral("default"));
+                            && noSilentEscalation
+                            && explicitShareWorks;
 
                         QVariantList const lm = defaultLoginsSeg->property("model").toList();
                         loginsLabelsOk = lm.size() == 2

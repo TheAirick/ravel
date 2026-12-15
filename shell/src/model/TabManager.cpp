@@ -216,14 +216,32 @@ void TabManager::syncAutomationSpaceState(bool createdOnEnableTransition)
 
     if (!nowEffective) {
         // If user is currently viewing the disabled/hidden Automation Space, switch cleanly
-        // to the first visible non-automation Space (e.g. Personal).
+        // to the first visible non-automation Space (creating a default Personal Space as
+        // defense-in-depth if none exists so activeWorkspaceId is never stranded).
         if (isAutomationWorkspace(m_currentWorkspaceId)) {
+            QString fallbackNonAutoId;
             for (auto const& ws : m_workspaces) {
                 if (!isAutomationWorkspace(ws.id)) {
-                    switchWorkspace(ws.id);
+                    fallbackNonAutoId = ws.id;
                     break;
                 }
             }
+            if (fallbackNonAutoId.isEmpty()) {
+                WorkspaceEntry defaultSpace;
+                defaultSpace.id = workspaceById(QStringLiteral("default"))
+                    ? QStringLiteral("space-%1").arg(m_nextWorkspaceId++)
+                    : QStringLiteral("default");
+                defaultSpace.name = QStringLiteral("Personal");
+                defaultSpace.icon.clear();
+                defaultSpace.accent = QColor();
+                defaultSpace.lastActiveTabId = -1;
+                defaultSpace.profileKey = QStringLiteral("space-") + defaultSpace.id;
+                m_workspaces.prepend(defaultSpace);
+                fallbackNonAutoId = defaultSpace.id;
+                emit workspacesChanged();
+                scheduleSessionSave();
+            }
+            switchWorkspace(fallbackNonAutoId);
         }
 
         // Unload background tabs in the Automation Space cleanly so it consumes zero
@@ -980,13 +998,10 @@ bool TabManager::isWorkspaceSandboxed(QString const& workspaceId) const
 
 bool TabManager::isAutomationWorkspace(QString const& workspaceId) const
 {
+    // Identify the dedicated system Automation Space strictly by its canonical workspace ID
+    // ("automation"), never by an arbitrary user Space's display name.
     QString const target = workspaceId.trimmed();
-    if (target.isEmpty())
-        return false;
-    if (target.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0)
-        return true;
-    auto const* ws = workspaceById(target);
-    return ws && ws->name.compare(QStringLiteral("Automation"), Qt::CaseInsensitive) == 0;
+    return !target.isEmpty() && target.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0;
 }
 
 bool TabManager::isTabInSandboxedSpace(int tabId) const
@@ -5633,10 +5648,8 @@ void TabManager::migrateLegacySpaceAutomationKeys()
 bool TabManager::hasAutomationSpace() const
 {
     for (WorkspaceEntry const& ws : m_workspaces) {
-        if (ws.id.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
-            || ws.name.compare(QStringLiteral("Automation"), Qt::CaseInsensitive) == 0) {
+        if (isAutomationWorkspace(ws.id))
             return true;
-        }
     }
     return false;
 }
@@ -5662,11 +5675,9 @@ int TabManager::visibleWorkspaceCount() const
 QString TabManager::ensureAutomationSpace()
 {
     for (WorkspaceEntry& ws : m_workspaces) {
-        if (ws.id.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
-            || ws.name.compare(QStringLiteral("Automation"), Qt::CaseInsensitive) == 0) {
+        if (isAutomationWorkspace(ws.id)) {
             bool iconHealed = false;
-            if (ws.id.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
-                && ws.icon == QStringLiteral("sparkle")) {
+            if (ws.icon == QStringLiteral("sparkle")) {
                 ws.icon.clear();
                 iconHealed = true;
             }
@@ -5743,21 +5754,25 @@ bool TabManager::deleteWorkspace(QString const& id)
     if (wsIdx < 0)
         return false;
 
+    // Never allow deleting the last non-automation user Space (even while the dedicated
+    // Automation Space is visible), so disabling Automation can never strand the user.
+    if (!isAutomationWorkspace(id) && nonAutomationWorkspaceCount() <= 1)
+        return false;
+
     bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
     QString fallbackVisibleId;
-    int remainingVisible = 0;
     for (int i = 0; i < m_workspaces.size(); ++i) {
         if (i == wsIdx)
             continue;
         WorkspaceEntry const& candidate = m_workspaces.at(i);
         if (isAutomationWorkspace(candidate.id) && !autoSpaceVisible)
             continue;
-        if (fallbackVisibleId.isEmpty())
+        if (fallbackVisibleId.isEmpty() || !isAutomationWorkspace(candidate.id)) {
             fallbackVisibleId = candidate.id;
-        ++remainingVisible;
+            if (!isAutomationWorkspace(candidate.id))
+                break;
+        }
     }
-    if (remainingVisible <= 0 && !isAutomationWorkspace(id))
-        return false;
 
     // I-2: Invalidate any pending workspace-move undo before deleting a Space.
     dismissWorkspaceMoveUndo();

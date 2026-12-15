@@ -255,14 +255,9 @@ bool AuthReadPolicy::isAllowedAutomationKey(QString const& keyName)
 
 bool AuthReadPolicy::isAutomationSpaceIdentifier(QString const& spaceId, QString const& spaceName)
 {
+    Q_UNUSED(spaceName);
     QString const idTrim = spaceId.trimmed();
-    QString const nameTrim = spaceName.trimmed();
-    if (idTrim.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
-        || nameTrim.compare(QStringLiteral("Automation"), Qt::CaseInsensitive) == 0) {
-        return true;
-    }
-    return RavelConfig::slugifySpaceName(idTrim) == QStringLiteral("automation")
-        || RavelConfig::slugifySpaceName(nameTrim) == QStringLiteral("automation");
+    return !idTrim.isEmpty() && idTrim.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0;
 }
 
 PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(

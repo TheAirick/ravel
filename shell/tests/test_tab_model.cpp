@@ -5809,6 +5809,58 @@ void test_rav42_automation_space_toggle_and_non_destructive_hide()
     cfg.setAutomationSpaceEnabled(true);
     check(tm.hasAutomationSpace() && modelHasSpace(QStringLiteral("automation")),
         "RAV-42 UX: toggling automation_space_enabled back ON ensures Automation Space exists");
+
+    // 6. Review Fix #2: A user-created Space named "Automation" (or renamed to "Automation") is NOT treated as the
+    //    dedicated Automation Space and stays visible & switchable even when automation is OFF!
+    QString const userNamedAutoWs = tm.createWorkspace(QStringLiteral("Automation"));
+    check(!tm.isAutomationWorkspace(userNamedAutoWs) && userNamedAutoWs != QStringLiteral("automation"),
+        "RAV-42 UX Fix #2: user-created Space named 'Automation' is not classified as the dedicated Automation Space");
+    cfg.setAutomationEnabled(false);
+    check(!modelHasSpace(QStringLiteral("automation"))
+            && modelHasSpace(userNamedAutoWs)
+            && tm.switchWorkspace(userNamedAutoWs)
+            && tm.activeWorkspaceId() == userNamedAutoWs,
+        "RAV-42 UX Fix #2: user-created Space named 'Automation' remains visible & switchable while automation is off");
+    tm.switchWorkspace(personalWs);
+    tm.deleteWorkspace(userNamedAutoWs);
+
+    // 7. Review Fix #3a: Never allow deleting the last non-automation Space even while Automation Space is visible.
+    cfg.setAutomationEnabled(true);
+    cfg.setAutomationSpaceEnabled(true);
+    tm.deleteWorkspace(workWs);
+    check(tm.nonAutomationWorkspaceCount() == 1 && tm.hasAutomationSpace(),
+        "RAV-42 UX Fix #3a: 1 non-automation Space + Automation Space remain");
+    check(!tm.deleteWorkspace(personalWs) && tm.workspaceById(personalWs) != nullptr,
+        "RAV-42 UX Fix #3a: deleteWorkspace refuses to delete the last remaining non-automation Space while Automation is visible");
+
+    // 8. Review Fix #3b (defense-in-depth): Restoring a session containing ONLY the dedicated Automation Space
+    //    while automation is OFF must create a default Personal Space and switch activeWorkspaceId to it (never stranded!).
+    {
+        QTemporaryDir sessionTmp;
+        QString const sessPath = sessionTmp.filePath(QStringLiteral("session.json"));
+        QFile f(sessPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(R"({
+                "version": 1,
+                "activeWorkspaceId": "automation",
+                "workspaces": [
+                    { "id": "automation", "name": "Automation", "icon": "", "profileKey": "automation" }
+                ],
+                "tabs": []
+            })");
+            f.close();
+        }
+        RavelConfig offCfg(false);
+        offCfg.setAutomationEnabled(false);
+        TabManager restoredTm;
+        restoredTm.setConfigForTesting(&offCfg);
+        restoredTm.setSessionPathForTesting(sessPath);
+        restoredTm.loadSession();
+        check(!restoredTm.isAutomationWorkspace(restoredTm.activeWorkspaceId())
+                && restoredTm.nonAutomationWorkspaceCount() >= 1
+                && restoredTm.workspaceById(restoredTm.activeWorkspaceId()) != nullptr,
+            "RAV-42 UX Fix #3b: session containing only hidden Automation Space auto-creates fallback Personal Space and never strands activeWorkspaceId");
+    }
 }
 
 int main(int argc, char* argv[])

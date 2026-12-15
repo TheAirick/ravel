@@ -190,6 +190,11 @@ Column {
                 readonly property bool spaceInteractive: automationRoot.controlsEnabled && RavelConfig.automationEnabled
                 readonly property bool spaceAccessActive: currentTrust !== "off"
                 readonly property bool hasIcon: icon.length > 0
+                // Truthful display for legacy/default (shared, allow_agent_auth=false) Spaces:
+                // NEVER display "Share saved logins" unless allow_agent_auth is actually true!
+                readonly property string effectiveLoginsValue: currentLogins === "sandboxed"
+                    ? "sandboxed"
+                    : (currentAllowAuth ? "shared" : "")
 
                 function refreshPolicy() {
                     currentTrust = RavelConfig.spaceAutomationTrust(workspaceId)
@@ -382,10 +387,7 @@ Column {
                             { value: "full-control", label: qsTr("Full") }
                         ]
                         onActivated: function(v) {
-                            var nextTrust = String(v)
-                            RavelConfig.setSpaceAutomationTrust(spaceCard.workspaceId, nextTrust)
-                            if (nextTrust !== "off" && spaceCard.currentLogins === "shared" && !spaceCard.currentAllowAuth)
-                                RavelConfig.setSpaceAutomationAllowAuth(spaceCard.workspaceId, true)
+                            RavelConfig.setSpaceAutomationTrust(spaceCard.workspaceId, String(v))
                         }
                     }
                 }
@@ -396,7 +398,9 @@ Column {
                     title: qsTr("Logins")
                     subtitle: spaceCard.currentLogins === "sandboxed"
                         ? qsTr("Isolated temporary session \u2014 no saved logins or cookies.")
-                        : qsTr("Uses your saved Ravel logins strictly for the allowed websites below.")
+                        : (spaceCard.currentAllowAuth
+                            ? qsTr("Uses your saved Ravel logins strictly for the allowed websites below.")
+                            : qsTr("Saved logins are off. Choose Share saved logins or Sandboxed (no logins)."))
                     captionActionLabel: (spaceCard.currentLogins === "sandboxed" && automationRoot.tabManager !== null)
                         ? (automationRoot.confirmClearSandbox
                             ? qsTr("Click again to clear sandbox & reload tabs")
@@ -410,7 +414,8 @@ Column {
                     SettingsSegmented {
                         objectName: "settingsControl_space_logins_" + spaceCard.workspaceId
                         clampContainer: automationRoot.clampContainer
-                        currentValue: spaceCard.currentLogins
+                        currentValue: spaceCard.effectiveLoginsValue
+                        placeholderText: qsTr("Off (no saved logins)")
                         model: [
                             { value: "sandboxed", label: qsTr("Sandboxed (no logins)") },
                             { value: "shared", label: qsTr("Share saved logins") }

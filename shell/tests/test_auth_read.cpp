@@ -1107,6 +1107,12 @@ void testDisabledAutomationSpacePolicyRefusal()
         &cfg, true, QStringLiteral("work"), QStringLiteral("Work"), QStringLiteral("https://example.com/a"));
     expect(workRead.allowed && workRead.status == QStringLiteral("ok"),
         QStringLiteral("explicitly enabled Work Space remains allowed while Automation Space is disabled"));
+
+    // User Space with ID "work" renamed to display name "Automation" must NOT be refused as the dedicated Automation Space!
+    PolicyDecision const renamedUserRead = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("work"), QStringLiteral("Automation"), QStringLiteral("https://example.com/a"));
+    expect(renamedUserRead.allowed && renamedUserRead.status == QStringLiteral("ok"),
+        QStringLiteral("user Space named 'Automation' with non-automation ID is not blocked by automation_space_enabled=false"));
 }
 
 }

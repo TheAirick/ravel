@@ -168,7 +168,7 @@ fn format_config_summary(loaded: &LoadedConfig, socket_display: &str) -> String 
         ConfigSource::Defaults => "defaults (file not found)",
     };
     format!(
-        "config: ok\nsource: {source}\npath: {}\nchrome.mode: {:?}\nappearance.app_icon: {} (desktop: {})\nworkspaces.default_workspace: {}\nautomation.enabled: {}\nautomation.default_trust: {:?}\nautomation.allow_agent_auth: {}\nsocket_path: {socket_display}",
+        "config: ok\nsource: {source}\npath: {}\nchrome.mode: {:?}\nappearance.app_icon: {} (desktop: {})\nworkspaces.default_workspace: {}\nautomation.enabled: {}\nautomation.automation_space_enabled: {}\nautomation.default_trust: {:?}\nautomation.allow_agent_auth: {}\nsocket_path: {socket_display}",
         loaded.path.display(),
         loaded.config.chrome.mode,
         loaded.config.appearance.app_icon.as_str(),
@@ -179,6 +179,7 @@ fn format_config_summary(loaded: &LoadedConfig, socket_display: &str) -> String 
         },
         loaded.config.workspaces.default_workspace,
         loaded.config.automation.enabled,
+        loaded.config.automation.automation_space_enabled,
         loaded.config.automation.default_trust,
         loaded.config.automation.allow_agent_auth,
     )
@@ -329,6 +330,7 @@ mod tests {
         assert!(output.contains("config: ok"));
         assert!(output.contains("defaults (file not found)"));
         assert!(output.contains("automation.enabled: false"));
+        assert!(output.contains("automation.automation_space_enabled: true"));
     }
 
     #[test]
@@ -343,6 +345,7 @@ mod tests {
 
             [automation]
             enabled = true
+            automation_space_enabled = false
             "#,
         )
         .expect("write config");
@@ -362,6 +365,7 @@ mod tests {
         assert!(output.contains("source: file"));
         assert!(output.contains("workspaces.default_workspace: Personal"));
         assert!(output.contains("automation.enabled: true"));
+        assert!(output.contains("automation.automation_space_enabled: false"));
     }
 
     #[test]

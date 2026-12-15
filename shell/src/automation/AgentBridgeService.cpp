@@ -1771,13 +1771,21 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
 
     // RAV-42 §3.2: Default to the Automation Space; NEVER fall back to the user's active Space.
     QString const spaceQuery = cmdObj.value(QStringLiteral("space")).toString().trimmed();
+    if (spaceQuery.isEmpty() && !cfg->automationSpaceEnabled()) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            QStringLiteral("Automation")));
+        return;
+    }
     QString const effectiveQuery = spaceQuery.isEmpty() ? QStringLiteral("automation") : spaceQuery;
     QString spaceId;
     QString spaceName;
     bool const resolved = resolveSpace(effectiveQuery, spaceId, spaceName);
     if (!cfg->automationSpaceEnabled()
         && ((resolved && m_tabManager->isAutomationWorkspace(spaceId))
-            || AuthReadPolicy::isAutomationSpaceIdentifier(effectiveQuery, spaceName))) {
+            || (!resolved && AuthReadPolicy::isAutomationSpaceIdentifier(effectiveQuery)))) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("automation_space_disabled"),
@@ -3513,7 +3521,7 @@ void AgentBridgeService::handleSwitchSpace(QJsonObject const& cmdObj, Completion
     bool const found = resolveSpace(spaceQuery, spaceId, spaceName);
     if (!cfg->automationSpaceEnabled()
         && ((found && m_tabManager->isAutomationWorkspace(spaceId))
-            || AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery, spaceName))) {
+            || (!found && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)))) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("denied"),
             QStringLiteral("automation_space_disabled"),
