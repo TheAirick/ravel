@@ -1,5 +1,6 @@
 #include "lifecycle/CgroupFreezer.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -93,6 +94,7 @@ constexpr char const* kSystemdManagerIface = "org.freedesktop.systemd1.Manager";
 constexpr int kMaxScopePollRetries = 30;
 constexpr int kScopePollIntervalMs = 15;
 constexpr int kMaxPlacementFailuresPerPid = 3;
+constexpr int kMaxCpuWeightTries = 3;
 
 #if defined(RAVEL_HAS_QT_DBUS)
 void registerSystemdDbusTypesOnce()
@@ -186,11 +188,16 @@ CgroupFreezer::CgroupFreezer(QObject* parent)
     : QObject(parent)
     , m_shellPid(::getpid())
 {
+    // One memory.reclaim at a time, off the GUI thread.
+    m_reclaimPool.setMaxThreadCount(1);
     probeBackend();
 }
 
 CgroupFreezer::~CgroupFreezer()
 {
+    // Finish (or drop, if not started) queued reclaims before anything they point at goes away.
+    m_reclaimPool.clear();
+    m_reclaimPool.waitForDone();
     // Never leave a tab's processes frozen behind us, even on a crash-free shutdown path.
     m_tabModes.clear();
     for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
@@ -334,8 +341,7 @@ void CgroupFreezer::stopStaleScopeUnitsOnce()
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected())
         return;
-    uid_t const uid = ::getuid();
-    QString const appSlice = m_cgroupRoot + QStringLiteral("/user.slice/user-%1.slice/user@%1.service/app.slice").arg(uid);
+    QString const appSlice = appSliceDir();
     auto alive = [](pid_t pid) { return ::kill(pid, 0) == 0 || errno == EPERM; };
     for (QString const& name : staleScopeUnitsToStop(appSlice, m_shellPid, alive)) {
         QDBusMessage msg = QDBusMessage::createMethodCall(
@@ -357,8 +363,19 @@ void CgroupFreezer::releaseScopeUnit(ScopeRecord& rec, bool blocking)
     if (!bus.isConnected())
         return;
     // Only an empty scope is stopped: stopping a scope kills what is inside it.
+    // A scope whose process died before systemd moved it in is born empty and its directory was
+    // never learned (that goes through a member's /proc/<pid>/cgroup). systemd never collects
+    // such a scope once abandoned (no "became empty" event ever fires), so look at its known
+    // place under app.slice instead of guessing "populated".
+    QString events = scopeFilePath(rec, QStringLiteral("cgroup.events"));
+    if (events.isEmpty() && rec.dir.isEmpty() && rec.name == expectedScopeName(m_shellPid, rec.tabId)) {
+        QString const fallbackDir = appSliceDir() + QLatin1Char('/') + rec.name;
+        QFileInfo const info(fallbackDir);
+        if (info.isDir() && !info.isSymLink() && info.canonicalFilePath() == fallbackDir)
+            events = fallbackDir + QStringLiteral("/cgroup.events");
+    }
     bool empty = false;
-    if (QString const events = scopeFilePath(rec, QStringLiteral("cgroup.events")); !events.isEmpty()) {
+    if (!events.isEmpty()) {
         QByteArray const content = readSmallProcOrSysFile(events);
         empty = !content.isEmpty() && !parseCgroupEventsPopulated(content);
     }
@@ -519,15 +536,6 @@ void CgroupFreezer::setFakeCgroupRootForTesting(QString const& root)
 // Process tracking (trust + pidfds)
 // ---------------------------------------------------------------------------------------------
 
-bool CgroupFreezer::isPidTrusted(pid_t pid) const
-{
-    if (pid <= 1 || pid == m_shellPid)
-        return false;
-    if (m_backendKind != Backend::Systemd)
-        return true;
-    return isProcessOwnedByShell(pid, m_shellPid);
-}
-
 bool CgroupFreezer::isPidAlive(pid_t pid) const
 {
     if (m_backendKind != Backend::Systemd)
@@ -540,6 +548,33 @@ bool CgroupFreezer::isPidAlive(pid_t pid) const
     struct pollfd pfd { fd, POLLIN, 0 };
     int const rc = ::poll(&pfd, 1, 0);
     return !(rc > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)));
+}
+
+bool CgroupFreezer::trackPidIfTrusted(pid_t pid)
+{
+    if (pid <= 1 || pid == m_shellPid)
+        return false;
+    if (m_pidfds.contains(pid) || m_pidTabs.contains(pid))
+        return true; // trust is decided once per process; the pidfd then pins its identity
+    if (m_backendKind != Backend::Systemd)
+        return true;
+    // Pin the process first, then check that it descends from this shell, then check the pinned
+    // process is still alive: a PID number recycled at any point in between can't slip through
+    // (a live pidfd means the number still names the process whose ancestry was checked).
+    int const fd = openPidfd(pid);
+    if (!isProcessOwnedByShell(pid, m_shellPid)) {
+        if (fd >= 0)
+            ::close(fd);
+        return false;
+    }
+    m_pidfds.insert(pid, fd);
+    if (!isPidAlive(pid)) {
+        m_pidfds.remove(pid);
+        if (fd >= 0)
+            ::close(fd);
+        return false;
+    }
+    return true;
 }
 
 void CgroupFreezer::trackPid(pid_t pid)
@@ -606,10 +641,7 @@ void CgroupFreezer::setTabPids(int tabId, QSet<pid_t> const& pidsIn, pid_t mainP
 
     QSet<pid_t> pids;
     for (pid_t pid : pidsIn) {
-        if (pid <= 1 || pid == m_shellPid)
-            continue;
-        // Trust is decided once per process; the pidfd then pins its identity.
-        if (!m_pidfds.contains(pid) && !m_pidTabs.contains(pid) && !isPidTrusted(pid))
+        if (!trackPidIfTrusted(pid))
             continue;
         pids.insert(pid);
     }
@@ -895,6 +927,29 @@ bool CgroupFreezer::isTabFrozen(int tabId) const
     return true;
 }
 
+bool CgroupFreezer::isTabScopeFrozen(int tabId) const
+{
+    auto const it = m_scopes.constFind(tabId);
+    return it != m_scopes.constEnd() && it->frozen && it->wantFrozen && !it->members.isEmpty();
+}
+
+bool CgroupFreezer::hasFrozenScopes() const
+{
+    for (auto const& rec : m_scopes) {
+        if (rec.frozen || rec.wantFrozen)
+            return true;
+    }
+    return false;
+}
+
+void CgroupFreezer::setEarlyPlacementEnabled(bool enabled)
+{
+    if (m_earlyPlacement == enabled)
+        return;
+    m_earlyPlacement = enabled;
+    reconcile();
+}
+
 // ---------------------------------------------------------------------------------------------
 // Queries
 // ---------------------------------------------------------------------------------------------
@@ -969,6 +1024,12 @@ QString CgroupFreezer::cgroupDirForPid(pid_t pid) const
     return {};
 }
 
+QString CgroupFreezer::appSliceDir() const
+{
+    uid_t const uid = ::getuid();
+    return m_cgroupRoot + QStringLiteral("/user.slice/user-%1.slice/user@%1.service/app.slice").arg(uid);
+}
+
 QString CgroupFreezer::scopeFilePath(ScopeRecord const& rec, QString const& fileName) const
 {
     if (rec.dir.isEmpty() || !isAllowedScopeFile(fileName))
@@ -1037,11 +1098,16 @@ void CgroupFreezer::confirmPlacement(int tabId, QSet<pid_t> const& pids)
     auto target = m_scopes.find(tabId);
     if (target == m_scopes.end())
         return;
+    QList<int> emptiedOrphans;
     for (pid_t pid : pids) {
         for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
             if (it.key() == tabId || !it->members.contains(pid))
                 continue;
             it->members.remove(pid);
+            // The last process left the scope of a tab that is gone: hand the unit back now
+            // (systemd may not notice it went empty, as the processes moved rather than exited).
+            if (it->members.isEmpty() && it->attachInFlight.isEmpty() && !m_tabPids.contains(it.key()))
+                emptiedOrphans.append(it.key());
             // In-memory backend: emulate the kernel, where moving a task out of a frozen cgroup into
             // a thawed one thaws it (and the other way round).
             if (m_backendKind == Backend::Hooks && it->frozen && !target->frozen && m_testHooks.thawPid)
@@ -1052,6 +1118,15 @@ void CgroupFreezer::confirmPlacement(int tabId, QSet<pid_t> const& pids)
         target->members.insert(pid);
         target->attachInFlight.remove(pid);
         m_pidOwner.insert(pid, tabId);
+    }
+    for (int orphan : emptiedOrphans) {
+        auto it = m_scopes.find(orphan);
+        if (it == m_scopes.end() || !it->members.isEmpty() || !it->attachInFlight.isEmpty())
+            continue;
+        if (it->frozen || it->wantFrozen)
+            syncThawScope(it.value());
+        releaseScopeUnit(it.value(), /*blocking=*/false);
+        m_scopes.erase(it);
     }
     reconcile();
 }
@@ -1386,21 +1461,55 @@ QHash<QString, quint64> CgroupFreezer::parseMemoryStat(QByteArray const& content
     return out;
 }
 
-bool CgroupFreezer::writeReclaim(int tabId, quint64 bytes)
+bool CgroupFreezer::startReclaim(int tabId, quint64 bytes, ReclaimDone done)
 {
     if (bytes == 0)
-        return true;
-    auto it = m_scopes.find(tabId);
-    if (it == m_scopes.end() || it->members.isEmpty())
         return false;
+    auto it = m_scopes.find(tabId);
+    if (it == m_scopes.end())
+        return false;
+    // The containment check happens here, on the owning thread; the worker only writes.
     QString const path = scopeFilePath(it.value(), QStringLiteral("memory.reclaim"));
     if (path.isEmpty())
         return false;
     QByteArray const payload = QByteArray::number(bytes);
-    if (writeBytesSysfs(path, payload))
-        return true;
-    // The kernel reclaims what it can and returns EAGAIN when it fell short of the full amount.
-    return errno == EAGAIN;
+    auto writer = m_reclaimWriterForTesting;
+    ++m_reclaimsInFlight;
+    m_reclaimPool.start([this, path, payload, writer, done = std::move(done)]() {
+        bool ok = false;
+        if (writer) {
+            ok = writer(path, payload);
+        } else {
+            // The kernel reclaims what it can and returns EAGAIN when it fell short of the full
+            // amount; that still counts as done.
+            ok = writeBytesSysfs(path, payload) || errno == EAGAIN;
+        }
+        // Report back on the owner's thread. The destructor waits for this pool, so `this` is
+        // alive here; a result still queued when it is destroyed is dropped with it.
+        QMetaObject::invokeMethod(this, [this, ok, done]() {
+            --m_reclaimsInFlight;
+            if (done)
+                done(ok);
+        }, Qt::QueuedConnection);
+    });
+    return true;
+}
+
+void CgroupFreezer::setReclaimWriterForTesting(std::function<bool(QString const&, QByteArray const&)> writer)
+{
+    m_reclaimPool.waitForDone();
+    m_reclaimWriterForTesting = std::move(writer);
+}
+
+bool CgroupFreezer::waitForReclaimsForTesting(int timeoutMs)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (m_reclaimsInFlight > 0 && timer.elapsed() < timeoutMs) {
+        m_reclaimPool.waitForDone(10);
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+    }
+    return m_reclaimsInFlight == 0;
 }
 
 std::optional<quint64> CgroupFreezer::readMemoryCurrent(int tabId) const
@@ -1453,6 +1562,10 @@ void CgroupFreezer::applyCpuWeight(ScopeRecord& rec, int weight)
         rec.cpuWeightViaSystemd = true;
     }
     rec.cpuWeight = weight;
+    if (rec.cpuWeightTarget != weight) {
+        rec.cpuWeightTarget = weight;
+        rec.cpuWeightFailures = 0;
+    }
     setCpuWeightViaSystemdAsync(rec.tabId, weight);
 }
 
@@ -1474,12 +1587,22 @@ void CgroupFreezer::setCpuWeightViaSystemdAsync(int tabId, int weight)
     msg << it->name << true << QVariant::fromValue(props);
     QDBusPendingCall pending = bus.asyncCall(msg, 2000);
     auto* watcher = new QDBusPendingCallWatcher(pending, this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, tabId, watcher]() {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, tabId, weight, watcher]() {
         watcher->deleteLater();
         if (!watcher->isError())
             return;
-        if (auto recIt = m_scopes.find(tabId); recIt != m_scopes.end())
-            recIt->cpuWeight = -1; // retry on the next reconcile
+        auto recIt = m_scopes.find(tabId);
+        if (recIt == m_scopes.end() || recIt->cpuWeightTarget != weight)
+            return; // the scope is gone, or a newer weight was asked for meanwhile
+        // Retry on a later reconcile, but only a few times: reconcile runs many times a second
+        // while tabs change, and a failing call must not turn into a D-Bus storm.
+        if (++recIt->cpuWeightFailures < kMaxCpuWeightTries) {
+            recIt->cpuWeight = -1;
+            return;
+        }
+        std::cerr << "ravel-shell: could not set CPUWeight=" << weight << " on " << recIt->name.toStdString()
+                  << " (gave up after " << kMaxCpuWeightTries << " tries): "
+                  << watcher->error().name().toStdString() << "\n";
     });
 #else
     Q_UNUSED(tabId);
@@ -1550,6 +1673,13 @@ void CgroupFreezer::reconcile()
         return;
     }
     m_inReconcile = true;
+    // Never freeze on a stale picture of what the user sees: let the owner re-collect the process
+    // sets of visible tabs and views first (it may call setTabPids; that just asks for another round).
+    if (m_beforeFreezeHook && !m_inBeforeFreezeHook && aScopeMayFreezeSoon()) {
+        m_inBeforeFreezeHook = true;
+        m_beforeFreezeHook();
+        m_inBeforeFreezeHook = false;
+    }
     int rounds = 0;
     do {
         m_reconcileAgain = false;
@@ -1559,9 +1689,36 @@ void CgroupFreezer::reconcile()
     m_inReconcile = false;
 }
 
+bool CgroupFreezer::aScopeMayFreezeSoon() const
+{
+    if (!m_available)
+        return false;
+    for (auto const& rec : m_scopes) {
+        if (rec.frozen && rec.wantFrozen)
+            continue;
+        if (!rec.members.isEmpty() && !m_visibleTabs.contains(rec.tabId) && tabScopeMode(rec.tabId) == ScopeMode::Frozen)
+            return true;
+    }
+    return false;
+}
+
 void CgroupFreezer::reconcileOnce()
 {
     pruneDeadPids();
+
+    // Scopes of tabs that are gone and hold nothing any more: hand them back to systemd now.
+    // With early placement every tab has one, so closed tabs would otherwise pile up until exit.
+    for (auto it = m_scopes.begin(); it != m_scopes.end();) {
+        if (it->members.isEmpty() && it->attachInFlight.isEmpty() && !it->creationInFlight
+            && !m_tabPids.contains(it.key()) && !m_tabModes.contains(it.key())) {
+            if (it->frozen || it->wantFrozen)
+                syncThawScope(it.value());
+            releaseScopeUnit(it.value(), /*blocking=*/false);
+            it = m_scopes.erase(it);
+        } else {
+            ++it;
+        }
+    }
 
     auto scopeMayFreeze = [&](ScopeRecord const& rec) -> bool {
         if (!m_available || rec.members.isEmpty())
@@ -1605,15 +1762,25 @@ void CgroupFreezer::reconcileOnce()
             if (inFlight)
                 continue;
 
+            // Early placement: a process goes into a tab's scope as soon as it is known, so what it
+            // allocates is charged there and can be reclaimed when the tab sleeps. Otherwise only
+            // when every tab it hosts sleeps.
+            bool const mayPlace = m_earlyPlacement || weakest != ScopeMode::None;
             if (owner < 0) {
-                if (weakest != ScopeMode::None && isPidScopable(pid))
+                if (mayPlace)
                     placements[weakestTab].insert(pid);
                 continue;
             }
 
-            ScopeMode const ownerMode = (m_tabPids.contains(owner) && !m_visibleTabs.contains(owner))
-                ? tabScopeMode(owner)
-                : ScopeMode::None;
+            if (!m_tabPids.contains(owner)) {
+                // The tab whose scope holds the process is gone (closed or unloaded): re-home the
+                // process with a tab that still uses it, so that tab's sleep covers it.
+                if (mayPlace && weakestTab != owner)
+                    placements[weakestTab].insert(pid);
+                continue;
+            }
+
+            ScopeMode const ownerMode = !m_visibleTabs.contains(owner) ? tabScopeMode(owner) : ScopeMode::None;
             if (static_cast<int>(ownerMode) > static_cast<int>(weakest) && weakestTab != owner)
                 placements[weakestTab].insert(pid);
         }

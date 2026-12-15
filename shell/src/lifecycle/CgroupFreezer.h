@@ -6,6 +6,7 @@
 #include <QSet>
 #include <QString>
 #include <QStringList>
+#include <QThreadPool>
 
 #include <algorithm>
 #include <functional>
@@ -35,12 +36,18 @@ namespace Ravel {
 //    hidden tab can freeze again.
 // 5. Thaw is synchronous (<1 ms sysfs write) and happens before a tab is shown.
 // 6. Graceful fallback on non-systemd / container environments (backend() == "unavailable").
+// 7. (RAV-48 review) A process is placed in its tab's scope as soon as its PID is known, even while
+//    the tab is awake: cgroup v2 never moves memory charges with a process, so only memory a
+//    process allocates *inside* the tab's scope can later be reclaimed through that scope.
+// 8. memory.reclaim (zram compression, can take hundreds of ms) never runs on the calling (GUI)
+//    thread: one worker thread does one write at a time and reports back on this object's thread.
 class CgroupFreezer : public QObject {
     Q_OBJECT
 
 public:
     // What a tab wants from its scope.
-    //   None   — no scope needed (awake). An existing scope stays, thawed, at default CPU weight.
+    //   None   — awake. Its processes still live in its scope (placed early, see 7), thawed, at
+    //            the default CPU weight.
     //   Scoped — processes in the tab's own scope, running (Doze, step 2).
     //   Frozen — processes in the tab's own scope, frozen.
     enum class ScopeMode : int {
@@ -84,7 +91,9 @@ public:
     void clearAllFreezeEligibility();
     bool isTabFreezeEligible(int tabId) const { return tabScopeMode(tabId) == ScopeMode::Frozen; }
 
-    // Visible guard: tabs the user can see right now (active tab, visible Split View panes, PiP/Peek).
+    // Visible guard: tabs the user can see right now (active tab, visible Split View panes, PiP) and
+    // every web view that isn't a tab (Peek, ...), registered under ids >= kFirstNonTabViewId.
+    static constexpr int kFirstNonTabViewId = 1000000000;
     void setVisibleTabs(QSet<int> const& tabIds);
     void setTabVisible(int tabId, bool visible);
     bool isTabVisible(int tabId) const { return m_visibleTabs.contains(tabId); }
@@ -96,6 +105,9 @@ public:
     // True when the tab's main process (or, without one, every process) is frozen.
     bool isTabFrozen(int tabId) const;
     bool isTabPidFrozen(int tabId) const { return isTabFrozen(tabId); }
+    // True when the tab's own scope (where its memory is charged) is frozen.
+    bool isTabScopeFrozen(int tabId) const;
+    bool hasFrozenScopes() const;
     bool areAllTabsForPidEligible(pid_t pid) const { return isPidFreezable(pid); }
 
     // ---- Process / scope queries ----
@@ -114,9 +126,16 @@ public:
     // ---- RAV-48 step 2: memory squeeze and CPU priority ----
     static constexpr int kDefaultCpuWeight = 100;
     static constexpr int kDozeCpuWeight = 25; // Erik's Q6: a priority, not a cap
-    // Writes `bytes` to the tab's scope memory.reclaim (pages go to zram/swap; frozen tasks don't
-    // need to run for it). A partial reclaim (EAGAIN) still counts as done.
-    bool writeReclaim(int tabId, quint64 bytes);
+    // Asks the kernel to push `bytes` of the tab's scope out to zram/swap (memory.reclaim; frozen
+    // tasks don't need to run for it). The write happens on a worker thread, one at a time; `done`
+    // runs later on this object's thread (a partial reclaim, EAGAIN, still counts as done). Returns
+    // false, without calling `done`, when the tab has no scope to reclaim from.
+    using ReclaimDone = std::function<void(bool ok)>;
+    bool startReclaim(int tabId, quint64 bytes, ReclaimDone done = {});
+    int reclaimsInFlight() const { return m_reclaimsInFlight; }
+    // Test hooks: replace the file write (runs on the worker thread) and wait for queued writes.
+    void setReclaimWriterForTesting(std::function<bool(QString const& path, QByteArray const& payload)> writer);
+    bool waitForReclaimsForTesting(int timeoutMs = 5000);
     std::optional<quint64> readMemoryCurrent(int tabId) const;
     QHash<QString, quint64> readMemoryStat(int tabId) const;
     // The CPU weight a tab's scope has (100 unless the tab dozes).
@@ -143,6 +162,14 @@ public:
     static pid_t parsePpidFromProcStat(QByteArray const& procStatContent);
     static bool isProcessOwnedByShell(pid_t targetPid, pid_t shellPid);
     static bool readProcCpuTicks(pid_t targetPid, quint64& outTicks);
+
+    // Called right before any scope may freeze, so the caller can re-collect the process sets of
+    // what the user sees (setTabPids from inside it is fine).
+    void setBeforeFreezeHook(std::function<void()> hook) { m_beforeFreezeHook = std::move(hook); }
+    // Early placement (invariant 7) is on by default; the self-test turns it off for one tab to
+    // measure the old behaviour.
+    void setEarlyPlacementEnabled(bool enabled);
+    bool earlyPlacementEnabled() const { return m_earlyPlacement; }
 
     // ---- Testing backends ----
     void setTestBackendHooks(TestBackendHooks hooks);
@@ -178,6 +205,8 @@ private:
         int resolveRetries { 0 };
         int cpuWeight { kDefaultCpuWeight }; // last weight applied
         bool cpuWeightViaSystemd { false }; // cpu.weight not writable: use SetUnitProperties
+        int cpuWeightTarget { kDefaultCpuWeight }; // weight the systemd retries are for
+        int cpuWeightFailures { 0 }; // SetUnitProperties failures for cpuWeightTarget
         bool released { false }; // handed back to systemd (stopped or abandoned)
     };
 
@@ -186,8 +215,8 @@ private:
 
     void probeBackend();
     void markBackendUnavailableOnce(QString const& reason);
-    bool isPidTrusted(pid_t pid) const;
     bool isPidAlive(pid_t pid) const;
+    bool trackPidIfTrusted(pid_t pid);
     void trackPid(pid_t pid);
     void untrackPid(pid_t pid);
     void prunePidIfUnused(pid_t pid);
@@ -214,7 +243,9 @@ private:
     void setCpuWeightViaSystemdAsync(int tabId, int weight);
     bool syncThawScope(ScopeRecord& rec);
     QString scopeFilePath(ScopeRecord const& rec, QString const& fileName) const;
+    QString appSliceDir() const;
     void emitFrozenDiffs();
+    bool aScopeMayFreezeSoon() const;
 
     pid_t m_shellPid { 0 };
     bool m_available { false };
@@ -240,6 +271,14 @@ private:
     bool m_reconcileAgain { false };
 
     TestBackendHooks m_testHooks;
+
+    bool m_earlyPlacement { true };
+    std::function<void()> m_beforeFreezeHook;
+    bool m_inBeforeFreezeHook { false };
+
+    QThreadPool m_reclaimPool;
+    int m_reclaimsInFlight { 0 };
+    std::function<bool(QString const&, QByteArray const&)> m_reclaimWriterForTesting;
 };
 
 }

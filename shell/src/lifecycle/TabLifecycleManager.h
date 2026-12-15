@@ -73,6 +73,10 @@ public:
     static constexpr double kDozeInitialFraction = 0.5;
     static constexpr double kDozeMinFraction = 1.0 / 32.0;
     static constexpr double kDozeBackOffRefaultRatio = 0.25;
+    // While anything is frozen, the process sets of what the user sees are re-collected this often:
+    // upstream reports no event when a visible page gains a frame (or a Peek page is put) in a
+    // process a frozen tab also uses.
+    static constexpr int kVisibleGuardPollMs = 500;
 
     struct SleepRuntime {
         qint64 frozenSinceMs { 0 };
@@ -145,8 +149,20 @@ public:
     void setDiscardSignalsForTesting(
         std::function<quint32(int tabId, DiscardReason reason)> blockers,
         std::function<bool(int tabId)> endsAProcess);
-    // Tabs the user can see right now (active tab, visible Split View panes, Picture-in-Picture).
+    // Tabs the user can see right now (active tab, visible Split View panes, Picture-in-Picture),
+    // plus every web view that isn't a tab (Peek, ...) under its id >= kFirstNonTabViewId.
     QSet<int> visibleTabIds() const;
+    QSet<int> nonTabViewIds() const { return m_nonTabViewIdsInFreezer; }
+    // One visible-guard poll now (the timer runs it every kVisibleGuardPollMs while anything is
+    // frozen; also run right before any scope may freeze).
+    void runVisibleGuardPollNow();
+    bool visibleGuardPollActive() const { return m_visibleGuardTimer.isActive(); }
+
+    // Tests without RavelWebViewItems: the current process set of a tab or a non-tab view (return
+    // false when unknown), and the non-tab web views that exist (id -> processes).
+    using ProcessSetProvider = std::function<bool(int viewId, QSet<pid_t>& pids, pid_t& mainPid)>;
+    void setProcessSetProviderForTesting(ProcessSetProvider provider);
+    void setNonTabViewsForTesting(std::function<QHash<int, QSet<pid_t>>()> views);
 
     CgroupFreezer& freezer() { return m_freezer; }
     CgroupFreezer const& freezer() const { return m_freezer; }
@@ -171,6 +187,12 @@ private:
     void connectTabWebView(int tabId, RavelWebViewItem* view);
     void syncTabProcesses(int tabId, RavelWebViewItem* view);
     void syncTabProcessesIfViewed(int tabId);
+    bool freshProcessSet(int tabId, RavelWebViewItem* view, QSet<pid_t>& pids, pid_t& mainPid) const;
+    void refreshVisibleProcessSets();
+    void trackNonTabView(RavelWebViewItem* view);
+    void refreshNonTabViews();
+    void updateVisibleGuardTimer();
+    void wakeBeforeNavigation(int tabId);
     void thawTabSync(int tabId);
     void enforceExemptionsNow();
     void syncConfigToMonitors();
@@ -180,7 +202,8 @@ private:
     quint32 keptAwakeBlockers(TabEntry const& tab) const;
     void markFrozen(int tabId);
     void startDozing(int tabId, qint64 now);
-    void runDozeSqueeze(int tabId, qint64 now, bool force = false);
+    // Both start at most one memory.reclaim (off the GUI thread) and return whether they did.
+    bool runDozeSqueeze(int tabId, qint64 now, bool force = false);
     bool compressFrozen(int tabId, qint64 now, bool force = false);
     void enforceLevelsNow();
     void discardTabAsync(int tabId, DiscardReason reason);
@@ -210,6 +233,20 @@ private:
     int m_discardedTabCount { 0 };
     qint64 m_lastPsiDiscardMs { 0 };
     std::function<qint64()> m_clockForTesting;
+
+    QTimer m_visibleGuardTimer;
+    ProcessSetProvider m_processSetProviderForTesting;
+    std::function<QHash<int, QSet<pid_t>>()> m_nonTabViewsForTesting;
+    struct NonTabView {
+        QPointer<RavelWebViewItem> view;
+        QVector<QMetaObject::Connection> conns;
+    };
+    QHash<int, NonTabView> m_nonTabViews;
+    QSet<int> m_nonTabViewIdsInFreezer;
+    int m_nextNonTabViewId { CgroupFreezer::kFirstNonTabViewId };
+    QMetaObject::Connection m_registryConn;
+    QSet<int> m_syncingTabs;
+    bool m_refreshingVisible { false };
 };
 
 }

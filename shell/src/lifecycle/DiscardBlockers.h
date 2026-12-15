@@ -39,7 +39,20 @@ enum : quint32 {
     ChangedFaviconWhileHidden = 1u << 16,
     MayShowNotifications = 1u << 17,
     CapturingVideo = 1u << 18,
+
+    // Ravel-side (RAV-48), not reported by upstream. An automatic unload would lose them, so the
+    // tab stays loaded; a user's own "Unload tab" still works.
+    FileSelected = 1u << 24, // files chosen in a file input on the current page
+    PostResult = 1u << 25, // the page is the result of a form POST (reloading would GET it)
 };
+
+// The Ravel-side blockers for a page (none when the user asks to unload).
+constexpr quint32 ravelSide(bool filesSelected, bool postResult, DiscardReason reason)
+{
+    if (reason == DiscardReason::UserRequest)
+        return None;
+    return (filesSelected ? FileSelected : None) | (postResult ? PostResult : None);
+}
 
 // Blockers that describe Ravel's own policy rather than something the page would lose: whether the
 // view is a tab Ravel manages, whether it reports session history (Ravel restores from its own
@@ -78,6 +91,8 @@ inline QStringList names(quint32 blockers)
         { ChangedFaviconWhileHidden, "changed-favicon-while-hidden" },
         { MayShowNotifications, "may-show-notifications" },
         { CapturingVideo, "capturing-video" },
+        { FileSelected, "file-selected" },
+        { PostResult, "post-result" },
     };
     QStringList out;
     for (auto const& entry : kNames) {
