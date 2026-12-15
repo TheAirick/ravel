@@ -385,3 +385,167 @@ fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absen
         "# CLI E2E Page\n\nLive DOM without raveld!"
     );
 }
+
+// ---- RAV-48 step 5: `ravel rules check` and `ravel rules test` ----
+
+fn rules_fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/rules")
+        .join(name)
+}
+
+fn run_ravel(args: &[&std::ffi::OsStr]) -> std::process::Output {
+    ProcessCommand::new(ravel_bin())
+        .args(args)
+        .output()
+        .expect("run ravel")
+}
+
+#[test]
+fn cli_rules_test_names_the_winning_rule_and_its_line() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    fs::copy(
+        rules_fixture("full-example.toml"),
+        dir.path().join("rules.toml"),
+    )
+    .expect("copy rules");
+
+    let output = run_ravel(&[
+        "--config".as_ref(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "test".as_ref(),
+        "https://app.slack.com/client".as_ref(),
+        "--space".as_ref(),
+        "Work".as_ref(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let sleep = stdout
+        .lines()
+        .find(|l| l.starts_with("sleep"))
+        .expect("sleep line");
+    assert!(
+        sleep.contains("doze") && sleep.contains("rule \"Chat stays reachable\" (rules.toml:8)"),
+        "{stdout}"
+    );
+    let space = stdout
+        .lines()
+        .find(|l| l.starts_with("open_in_space"))
+        .expect("open_in_space line");
+    assert!(
+        space.contains("Work") && space.ends_with("[later]"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("no rule matches"), "{stdout}");
+
+    // JSON names the same rule.
+    let output = run_ravel(&[
+        "--config".as_ref(),
+        config_path.as_os_str(),
+        "--json".as_ref(),
+        "rules".as_ref(),
+        "test".as_ref(),
+        "app.slack.com/client".as_ref(),
+    ]);
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(value["decisions"][0]["rule"], "Chat stays reachable");
+    assert_eq!(value["decisions"][0]["line"], 8);
+    assert_eq!(value["url"], "https://app.slack.com/client");
+}
+
+#[test]
+fn cli_rules_check_reports_problems_and_exit_codes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+
+    // No file yet: fine.
+    let output = run_ravel(&[
+        "--config".as_ref(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "check".as_ref(),
+    ]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("No rules file yet"));
+
+    // Warnings only: exit 0, with line numbers.
+    fs::copy(
+        rules_fixture("mockup-problems.toml"),
+        dir.path().join("rules.toml"),
+    )
+    .expect("copy rules");
+    let output = run_ravel(&[
+        "--config".as_ref(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "check".as_ref(),
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}");
+    assert!(stdout.contains("problem"), "{stdout}");
+    assert!(stdout.contains("  line "), "{stdout}");
+    assert!(
+        stdout
+            .contains("rule \"Chat apps\" never applies for sleep: rule \"Chat stays reachable\""),
+        "{stdout}"
+    );
+
+    // A syntax error in a drop-in: exit 1, the report on stdout.
+    fs::create_dir(dir.path().join("rules.d")).expect("mkdir");
+    fs::copy(
+        rules_fixture("syntax-missing-equals.toml"),
+        dir.path().join("rules.d/10-bad.toml"),
+    )
+    .expect("copy bad");
+    let output = run_ravel(&[
+        "--config".as_ref(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "check".as_ref(),
+    ]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("rules.d/10-bad.toml: can't be read (line "),
+        "{stdout}"
+    );
+
+    // --file checks only that file.
+    let output = run_ravel(&[
+        "--config".as_ref(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "check".as_ref(),
+        "--file".as_ref(),
+        rules_fixture("full-example.toml").as_os_str(),
+    ]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout)
+        .contains("full-example.toml: 8 rules · no problems"));
+}
+
+#[test]
+fn cli_rules_honor_the_off_switch() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    fs::write(&config_path, "[rules]\nenabled = false\n").expect("config");
+    fs::copy(
+        rules_fixture("full-example.toml"),
+        dir.path().join("rules.toml"),
+    )
+    .expect("copy rules");
+    let output = run_ravel(&[
+        "--config".as_ref(),
+        config_path.as_os_str(),
+        "rules".as_ref(),
+        "test".as_ref(),
+        "https://app.slack.com/client".as_ref(),
+    ]);
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("Rules are off"), "{stdout}");
+    assert!(!stdout.contains("Chat stays reachable"), "{stdout}");
+}
