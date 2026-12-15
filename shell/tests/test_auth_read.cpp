@@ -1202,6 +1202,9 @@ void testRav49PublicWebPolicyAndConfig()
     expect(!v6({ 0xfe80, 0, 0, 0, 0, 0, 0, 1 }), QStringLiteral("fe80::/10 is not public"));
     expect(!v6({ 0, 0, 0, 0, 0, 0xffff, 0xc0a8, 0x0001 }), QStringLiteral("::ffff:192.168.0.1 is not public"));
     expect(v6({ 0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111 }), QStringLiteral("2606:4700:4700::1111 is public"));
+    expect(!v6({ 0x2001, 0, 0x4136, 0xe378, 0x8000, 0x63bf, 0x3fff, 0xfdd2 }), QStringLiteral("Teredo 2001::/32 is not public"));
+    expect(!v6({ 0x2001, 0x01ff, 0, 0, 0, 0, 0, 1 }), QStringLiteral("2001::/23 special-purpose is not public"));
+    expect(v6({ 0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888 }), QStringLiteral("2001:4860:4860::8888 is public"));
     {
         QString msg;
         expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("127.0.0.1"), msg) == PublicWebCheck::NotPublic,
@@ -1264,6 +1267,52 @@ void testRav49PublicWebPolicyAndConfig()
         &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://www.netflix.com/browse"));
     expect(signedInAllowlisted.allowed, QStringLiteral("signed-in read of allowlisted site unchanged"));
 
+    // Offline resolver stub for the live-tab checks: *.nip.io answers loopback (like
+    // 127.0.0.1.nip.io), lan-router.example.com answers a LAN address, teredo.example.com a
+    // Teredo address, unresolvable.example.com fails; every other name is public.
+    AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> {
+        AuthReadPolicy::ResolvedAddress a;
+        if (host == QStringLiteral("unresolvable.example.com"))
+            return std::nullopt;
+        if (host.endsWith(QStringLiteral(".nip.io")))
+            a.v4 = 0x7f000001u;
+        else if (host == QStringLiteral("lan-router.example.com"))
+            a.v4 = 0xc0a80101u;
+        else if (host == QStringLiteral("teredo.example.com")) {
+            a.isV6 = true;
+            a.v6 = { 0x20, 0x01, 0x00, 0x00, 0x41, 0x36, 0xe3, 0x78, 0x80, 0x00, 0x63, 0xbf, 0x3f, 0xff, 0xfd, 0xd2 };
+        } else
+            a.v4 = 0x5db8d822u; // 93.184.216.34
+        return std::vector<AuthReadPolicy::ResolvedAddress> { a };
+    });
+    {
+        QString msg;
+        expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("127.0.0.1.nip.io"), msg) == PublicWebCheck::NotPublic
+                && msg.contains(QStringLiteral("127.0.0.1")),
+            QStringLiteral("resolvePublicWebHost refuses a name that resolves to loopback"));
+        expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("unresolvable.example.com"), msg) == PublicWebCheck::Unresolvable,
+            QStringLiteral("resolvePublicWebHost reports failed lookups"));
+    }
+
+    // RAV-49 fix 2: live tabs in a public + sandboxed Space resolve the host and refuse
+    // private answers; failed lookups fail closed.
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("127.0.0.1.nip.io")),
+        QStringLiteral("live tab refuses 127.0.0.1.nip.io (resolves to loopback)"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("169.254.169.254.nip.io")),
+        QStringLiteral("live tab refuses a nip.io name for the metadata address"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("lan-router.example.com")),
+        QStringLiteral("live tab refuses a name that resolves to the LAN"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("teredo.example.com")),
+        QStringLiteral("live tab refuses a name that resolves to a Teredo address"));
+    expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("unresolvable.example.com")),
+        QStringLiteral("live tab fails closed when the lookup fails"));
+    expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("127.0.0.1.nip.io"), AuthReadPolicy::LiveHostCheck::Syntactic),
+        QStringLiteral("syntactic mode (tab listing / console filter) does no DNS"));
+    PolicyDecision const liveNip = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("https://127.0.0.1.nip.io/"), false);
+    expect(!liveNip.allowed && liveNip.reason == QStringLiteral("domain_not_allowed"),
+        QStringLiteral("ravel_open_tab / ravel_navigate policy refuses https://127.0.0.1.nip.io/"));
+
     // Live tabs: public hosts only in public + sandboxed Spaces; never local addresses.
     expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("en.wikipedia.org")),
         QStringLiteral("public + sandboxed Space may open public host in a live tab"));
@@ -1294,6 +1343,7 @@ void testRav49PublicWebPolicyAndConfig()
     expect(!cfg.spacePublicWebEffective(QStringLiteral("automation")), QStringLiteral("kill switch wins over web = public"));
     expect(!AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("en.wikipedia.org")),
         QStringLiteral("kill switch blocks public live tabs"));
+    AuthReadPolicy::setHostResolverForTesting({});
 
     // Persistence + hot reload: toggle writes web = "public", external edit reloads cleanly.
     QTemporaryDir tmp;

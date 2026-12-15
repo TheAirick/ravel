@@ -1,5 +1,10 @@
 #pragma once
 
+#include <array>
+#include <functional>
+#include <optional>
+#include <vector>
+
 #include <QJsonObject>
 #include <QString>
 #include <QStringList>
@@ -44,12 +49,28 @@ public:
     static PublicWebCheck checkPublicWebUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost, QString& outMessage);
     // Resolves `host` and refuses it if ANY address is not globally routable.
     static PublicWebCheck resolvePublicWebHost(QString const& host, QString& outMessage);
+    // One resolved address (IPv4 in host order, or 16 IPv6 bytes).
+    struct ResolvedAddress {
+        bool isV6 { false };
+        quint32 v4 { 0 };
+        std::array<quint8, 16> v6 {};
+    };
+    // Test seam: replaces getaddrinfo for resolvePublicWebHost (nullopt = lookup failed).
+    using HostResolverForTesting = std::function<std::optional<std::vector<ResolvedAddress>>(QString const& host)>;
+    static void setHostResolverForTesting(HostResolverForTesting resolver);
     static bool isPublicIpv4(quint32 hostOrderAddress);
     static bool isPublicIpv6(quint8 const (&bytes)[16]);
     // Live tabs: allowlisted host, OR (Space web = "public" AND Space logins = "sandboxed"
     // AND the host is public). Shared-login Spaces never browse beyond allowed_domains so
     // agents can never ride the user's own sessions on arbitrary sites.
-    static bool spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host);
+    // `LiveHostCheck::Resolve` (used for open / navigate / read / interact) also resolves the
+    // host and refuses names whose answers are local or private (e.g. 127.0.0.1.nip.io).
+    // `Syntactic` skips DNS for hot paths that only filter what is listed or captured.
+    enum class LiveHostCheck {
+        Resolve,
+        Syntactic,
+    };
+    static bool spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check = LiveHostCheck::Resolve);
     static bool validateAuthHttpUrl(QString const& rawUrl, QString& outNormalizedUrl, QString& outHost);
     static bool hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains);
     static bool isTrustedFederatedSsoUrl(QString const& rawUrl);

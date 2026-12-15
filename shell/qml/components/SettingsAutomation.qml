@@ -399,7 +399,7 @@ Column {
                     visible: spaceCard.spaceAccessActive
                     title: qsTr("Let agents browse public websites")
                     subtitle: spaceCard.currentPublicWeb
-                        ? qsTr("Agents can read any public website, always signed out in a fresh private session. Your computer and home network stay blocked. Signed-in reads still need Allowed websites.")
+                        ? qsTr("Agents can read any public website signed out, in a fresh private session, and nothing the page loads can reach your computer or home network. Live agent tabs open public sites only when logins are Sandboxed; they keep this Space's sandboxed cookies, and Ravel checks the address they open but not what the page loads. Signed-in reads still need Allowed websites.")
                         : qsTr("Off: agents can only open the Allowed websites below.")
                     stacked: automationRoot.stacked
                     clickableRow: true

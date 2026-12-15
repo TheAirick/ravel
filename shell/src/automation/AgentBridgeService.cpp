@@ -930,7 +930,8 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
         QString host;
         if (!AuthReadPolicy::validateAuthHttpUrl(url, norm, host))
             return false;
-        return AuthReadPolicy::spaceAllowsLiveHost(c, spaceId, wsName, host);
+        // Console capture filter runs per message: syntactic only (no DNS on this hot path).
+        return AuthReadPolicy::spaceAllowsLiveHost(c, spaceId, wsName, host, AuthReadPolicy::LiveHostCheck::Syntactic);
     });
     view->setConsoleCaptureAllowed(true);
 }
@@ -1703,7 +1704,9 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         QString host;
         if (!AuthReadPolicy::validateAuthHttpUrl(tab.url, normUrl, host))
             continue;
-        if (!AuthReadPolicy::spaceAllowsLiveHost(cfg, tab.workspaceId, wsName, host))
+        // Listing only filters what is shown: syntactic (no DNS per tab on the UI thread).
+        // Every command on a tab (read / navigate / interact) re-checks with DNS.
+        if (!AuthReadPolicy::spaceAllowsLiveHost(cfg, tab.workspaceId, wsName, host, AuthReadPolicy::LiveHostCheck::Syntactic))
             continue;
 
         QString const pubUrl = sanitizePublicTabUrl(normUrl);

@@ -253,6 +253,7 @@ bool AuthReadPolicy::isPublicIpv6(quint8 const (&b)[16])
         || (s0 & 0xffc0) == 0xfec0
         || (s0 & 0xff00) == 0xff00
         || (s0 == 0x2001 && seg(1) == 0x0db8)
+        || (s0 == 0x2001 && seg(1) < 0x0200) // 2001::/23 IETF special-purpose, incl. Teredo 2001::/32
         || (s0 == 0x0100 && seg(1) == 0 && seg(2) == 0 && seg(3) == 0)
         || s0 == 0x2002);
 }
@@ -368,6 +369,47 @@ PublicWebCheck AuthReadPolicy::checkPublicWebUrl(QString const& rawUrl, QString&
     return PublicWebCheck::Ok;
 }
 
+namespace {
+AuthReadPolicy::HostResolverForTesting& host_resolver_for_testing()
+{
+    static AuthReadPolicy::HostResolverForTesting resolver;
+    return resolver;
+}
+
+std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> system_resolve(QByteArray const& name)
+{
+    addrinfo hints {};
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    addrinfo* results = nullptr;
+    int const rc = ::getaddrinfo(name.constData(), nullptr, &hints, &results);
+    if (rc != 0 || !results) {
+        if (results)
+            ::freeaddrinfo(results);
+        return std::nullopt;
+    }
+    std::vector<AuthReadPolicy::ResolvedAddress> out;
+    for (addrinfo* ai = results; ai; ai = ai->ai_next) {
+        AuthReadPolicy::ResolvedAddress r;
+        if (ai->ai_family == AF_INET && ai->ai_addr) {
+            r.v4 = ntohl(reinterpret_cast<sockaddr_in const*>(ai->ai_addr)->sin_addr.s_addr);
+            out.push_back(r);
+        } else if (ai->ai_family == AF_INET6 && ai->ai_addr) {
+            r.isV6 = true;
+            std::memcpy(r.v6.data(), reinterpret_cast<sockaddr_in6 const*>(ai->ai_addr)->sin6_addr.s6_addr, 16);
+            out.push_back(r);
+        }
+    }
+    ::freeaddrinfo(results);
+    return out;
+}
+}
+
+void AuthReadPolicy::setHostResolverForTesting(HostResolverForTesting resolver)
+{
+    host_resolver_for_testing() = std::move(resolver);
+}
+
 PublicWebCheck AuthReadPolicy::resolvePublicWebHost(QString const& host, QString& outMessage)
 {
     outMessage.clear();
@@ -381,45 +423,35 @@ PublicWebCheck AuthReadPolicy::resolvePublicWebHost(QString const& host, QString
         return PublicWebCheck::Ok;
     }
 
-    addrinfo hints {};
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    addrinfo* results = nullptr;
-    int const rc = ::getaddrinfo(name.constData(), nullptr, &hints, &results);
-    if (rc != 0 || !results) {
-        if (results)
-            ::freeaddrinfo(results);
+    auto const& hook = host_resolver_for_testing();
+    std::optional<std::vector<ResolvedAddress>> const answers = hook ? hook(host) : system_resolve(name);
+    if (!answers || answers->empty()) {
         outMessage = QStringLiteral("could not resolve '%1'").arg(host);
         return PublicWebCheck::Unresolvable;
     }
-    PublicWebCheck verdict = PublicWebCheck::Ok;
-    for (addrinfo* ai = results; ai; ai = ai->ai_next) {
-        if (ai->ai_family == AF_INET && ai->ai_addr) {
-            auto const* sin = reinterpret_cast<sockaddr_in const*>(ai->ai_addr);
-            quint32 const a = ntohl(sin->sin_addr.s_addr);
-            if (!isPublicIpv4(a)) {
-                outMessage = QStringLiteral("'%1' resolves to %2, a local, private or reserved address; public web access only reaches public sites").arg(host, ipv4_to_string(a));
-                verdict = PublicWebCheck::NotPublic;
-                break;
+    for (ResolvedAddress const& a : *answers) {
+        if (!a.isV6) {
+            if (!isPublicIpv4(a.v4)) {
+                outMessage = QStringLiteral("'%1' resolves to %2, a local, private or reserved address; public web access only reaches public sites").arg(host, ipv4_to_string(a.v4));
+                return PublicWebCheck::NotPublic;
             }
-        } else if (ai->ai_family == AF_INET6 && ai->ai_addr) {
-            auto const* sin6 = reinterpret_cast<sockaddr_in6 const*>(ai->ai_addr);
+        } else {
             quint8 bytes[16];
-            std::memcpy(bytes, sin6->sin6_addr.s6_addr, 16);
+            std::memcpy(bytes, a.v6.data(), 16);
             if (!isPublicIpv6(bytes)) {
                 char buf[INET6_ADDRSTRLEN] = {};
-                ::inet_ntop(AF_INET6, &sin6->sin6_addr, buf, sizeof(buf));
+                in6_addr addr6 {};
+                std::memcpy(addr6.s6_addr, bytes, 16);
+                ::inet_ntop(AF_INET6, &addr6, buf, sizeof(buf));
                 outMessage = QStringLiteral("'%1' resolves to %2, a local, private or reserved address; public web access only reaches public sites").arg(host, QString::fromLatin1(buf));
-                verdict = PublicWebCheck::NotPublic;
-                break;
+                return PublicWebCheck::NotPublic;
             }
         }
     }
-    ::freeaddrinfo(results);
-    return verdict;
+    return PublicWebCheck::Ok;
 }
 
-bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host)
+bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check)
 {
     if (!config)
         return false;
@@ -432,7 +464,13 @@ bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString cons
     QString norm;
     QString cleanHost;
     QString msg;
-    return checkPublicWebUrl(QStringLiteral("https://") + host + QLatin1Char('/'), norm, cleanHost, msg) == PublicWebCheck::Ok;
+    if (checkPublicWebUrl(QStringLiteral("https://") + host + QLatin1Char('/'), norm, cleanHost, msg) != PublicWebCheck::Ok)
+        return false;
+    if (check == LiveHostCheck::Syntactic)
+        return true;
+    // RAV-49: a public-looking name that resolves to loopback/LAN (127.0.0.1.nip.io) is
+    // refused; failed lookups fail closed.
+    return resolvePublicWebHost(cleanHost, msg) == PublicWebCheck::Ok;
 }
 
 bool AuthReadPolicy::hostMatchesAllowlist(QString const& host, QStringList const& allowedDomains)
