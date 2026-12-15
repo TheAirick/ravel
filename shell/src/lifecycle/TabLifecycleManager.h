@@ -140,6 +140,13 @@ public:
     int selectPsiDiscardCandidate(bool allowFreezeLastResort = false) const;
 
     ResolvedSleep resolvedSleepForTab(int tabId) const;
+    // RAV-48 step 5: the rules file's sleep level for a tab (position 2 in the order). main.cpp
+    // wires RulesManager here; tests pass a lambda.
+    using SleepRuleProvider = std::function<SleepSetting(int tabId)>;
+    void setSleepRuleProvider(SleepRuleProvider provider);
+    // The rules changed: a looser level applies at once (a frozen tab whose rule now says Always
+    // awake wakes); a stricter one waits for the normal timers, so a save never unloads tabs.
+    void rulesChanged();
     SleepDefaults sleepDefaults() const;
     void setSleepDefaultsForTesting(std::optional<SleepDefaults> defaults);
     bool tabMayShowNotifications(int tabId) const;
@@ -249,6 +256,7 @@ private:
     qint64 m_lastPsiAttemptMs { 0 };
     QHash<int, SleepRuntime> m_sleepRuntime;
     std::optional<SleepDefaults> m_sleepDefaultsForTesting;
+    SleepRuleProvider m_sleepRuleProvider;
     int m_discardedTabCount { 0 };
     qint64 m_lastPsiDiscardMs { 0 };
     std::function<qint64()> m_clockForTesting;

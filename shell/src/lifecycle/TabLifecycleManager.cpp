@@ -1051,7 +1051,20 @@ ResolvedSleep TabLifecycleManager::resolvedSleepForTab(int tabId) const
         return {};
     SleepFacts facts = m_tabManager->sleepFactsForTab(tabId);
     facts.mayShowNotifications = tabMayShowNotifications(tabId);
+    if (m_sleepRuleProvider && !facts.tab.isSet())
+        facts.rule = m_sleepRuleProvider(tabId);
     return SleepPolicy::resolve(facts, sleepDefaults());
+}
+
+void TabLifecycleManager::setSleepRuleProvider(SleepRuleProvider provider)
+{
+    m_sleepRuleProvider = std::move(provider);
+}
+
+void TabLifecycleManager::rulesChanged()
+{
+    enforceLevelsNow();
+    recomputeStats();
 }
 
 QString TabLifecycleManager::tabSleepLevel(int tabId) const

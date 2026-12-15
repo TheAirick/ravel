@@ -806,6 +806,7 @@ Rectangle {
         "fallback": fallbackPage,
         "shortcuts": shortcutsPage,
         "automation": automationPage,
+        "rules": rulesPage,
         "about": aboutPage,
         "about/licenses": licensesPage
     })
@@ -858,6 +859,17 @@ Rectangle {
             stacked: settingsPage.isNarrow
             controlsEnabled: settingsPage.controlsEditable
             clampContainer: settingsPage
+            pageHost: settingsPage
+        }
+    }
+    Component {
+        id: rulesPage
+        SettingsRules {
+            objectName: "settingsCategory_rules"
+            stacked: settingsPage.isNarrow
+            controlsEnabled: settingsPage.controlsEditable
+            clampContainer: settingsPage
+            tabManager: settingsPage.tabManager
             pageHost: settingsPage
         }
     }

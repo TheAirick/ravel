@@ -35,6 +35,7 @@ inline QStringList const& settings_page_slugs()
         QStringLiteral("fallback"),
         QStringLiteral("shortcuts"),
         QStringLiteral("automation"),
+        QStringLiteral("rules"),
         QStringLiteral("about"),
     };
     return slugs;
@@ -75,6 +76,8 @@ inline QString settings_page_title(QString const& page, QString const& sub = QSt
         return QStringLiteral("Shortcuts");
     if (page == QStringLiteral("automation"))
         return QStringLiteral("Automation");
+    if (page == QStringLiteral("rules"))
+        return QStringLiteral("Rules");
     if (page == QStringLiteral("about"))
         return QStringLiteral("About");
     return {};
