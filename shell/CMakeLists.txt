@@ -280,6 +280,7 @@ foreach(_comp
     PeekWindow.qml
     PipWindow.qml
     PopoverCard.qml
+    PopoverMenuRow.qml
     PopoutGeometry.js
     PopoutTile.qml
     RavelToolTip.qml
@@ -314,6 +315,7 @@ foreach(_comp
     SettingsSegmented.qml
     SettingsIndex.js
     SettingsShortcutCatalog.js
+    SleepMenu.js
     SettingsShortcuts.qml
     SettingsSlider.qml
     SettingsSwatches.qml
@@ -505,6 +507,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/DiscardSnapshot.cpp
         src/lifecycle/DiscardBridge.h
         src/lifecycle/DiscardBridge.cpp
+        src/lifecycle/SleepUiVerify.h
+        src/lifecycle/SleepUiVerify.cpp
         src/lifecycle/SmartResumeVerify.h
         src/lifecycle/SmartResumeVerify.cpp
         src/lifecycle/SleepPolicy.h
@@ -513,6 +517,8 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/PsiMemoryMonitor.cpp
         src/lifecycle/TabLifecycleManager.h
         src/lifecycle/TabLifecycleManager.cpp
+        src/lifecycle/TabMemorySampler.h
+        src/lifecycle/TabMemorySampler.cpp
         src/media/HyprlandPipPlacement.h
         src/media/HyprlandPipPlacement.cpp
         src/media/MediaController.h
@@ -601,6 +607,7 @@ qt_add_qml_module(ravel-shell
         qml/components/PeekWindow.qml
         qml/components/PipWindow.qml
         qml/components/PopoverCard.qml
+        qml/components/PopoverMenuRow.qml
         qml/components/PopoutTile.qml
         qml/components/RavelToolTip.qml
         qml/components/RavelToolTipHost.qml
@@ -677,6 +684,7 @@ qt_add_qml_module(ravel-shell
         qml/components/ReaderPalette.js
         qml/components/SettingsShortcutCatalog.js
         qml/components/SettingsIndex.js
+        qml/components/SleepMenu.js
         qml/licenses/ladybird.txt
         qml/licenses/qt.txt
         qml/licenses/inter.txt
@@ -961,6 +969,8 @@ add_executable(ravel-presentation-tests
     src/lifecycle/PsiMemoryMonitor.cpp
     src/lifecycle/TabLifecycleManager.h
     src/lifecycle/TabLifecycleManager.cpp
+    src/lifecycle/TabMemorySampler.h
+    src/lifecycle/TabMemorySampler.cpp
     src/media/HyprlandPipPlacement.h
     src/media/HyprlandPipPlacement.cpp
     src/media/MediaController.h
@@ -1471,6 +1481,8 @@ add_executable(ravel-lifecycle-tests
     src/lifecycle/PsiMemoryMonitor.cpp
     src/lifecycle/TabLifecycleManager.h
     src/lifecycle/TabLifecycleManager.cpp
+    src/lifecycle/TabMemorySampler.h
+    src/lifecycle/TabMemorySampler.cpp
     src/media/MediaController.h
     src/media/MediaController.cpp
     src/model/HistoryStore.h

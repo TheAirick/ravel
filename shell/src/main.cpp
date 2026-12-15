@@ -29,6 +29,7 @@
 #include "engine/WaylandGpu.h"
 #include "engine/WaylandPageSurface.h"
 #include "ipc/ShellHandoff.h"
+#include "lifecycle/SleepUiVerify.h"
 #include "lifecycle/SmartResumeVerify.h"
 #include "lifecycle/TabLifecycleManager.h"
 #include "media/HyprlandPipPlacement.h"
@@ -1188,6 +1189,9 @@ int main(int argc, char* argv[])
     const QCommandLineOption verifyResumeOption(
         QStringLiteral("verify-resume"),
         QStringLiteral("Verify RAV-48 smart resume: an unloaded tab comes back with its video position (paused), scroll, form text and choices and sessionStorage; passwords never kept; POST pages and dropped files block automatic unload; video and scroll survive a sandboxed restart, form text doesn't."));
+    const QCommandLineOption verifySleepUiOption(
+        QStringLiteral("verify-sleep-ui"),
+        QStringLiteral("RAV-48: Sleep menus, the hover memory meter, Settings → Performance and the memory sampler's visibility gate; screenshots to $RAVEL_SLEEP_UI_SHOT_DIR."));
     const QCommandLineOption verifyResumeRestartOption(
         QStringLiteral("verify-resume-restart"),
         QStringLiteral("Internal: one child shell (save|load) of the --verify-resume restart check. Refuses to run outside RAVEL_VERIFY_RESUME_SANDBOX."),
@@ -1290,6 +1294,7 @@ int main(int argc, char* argv[])
     parser.addOption(verifySettingsOption);
     parser.addOption(verifyLifecycleOption);
     parser.addOption(verifyResumeOption);
+    parser.addOption(verifySleepUiOption);
     parser.addOption(verifyResumeRestartOption);
     parser.addOption(verifyResumeFixtureOption);
     parser.addOption(verifyResumeLiveOption);
@@ -1346,6 +1351,7 @@ int main(int argc, char* argv[])
     const bool verifySettings = parser.isSet(verifySettingsOption);
     const bool verifyLifecycle = parser.isSet(verifyLifecycleOption);
     const bool verifyResume = parser.isSet(verifyResumeOption);
+    const bool verifySleepUi = parser.isSet(verifySleepUiOption);
     const QString verifyResumeRestartPhase = parser.value(verifyResumeRestartOption).trimmed();
     const QString verifyResumeFixtureBase = parser.value(verifyResumeFixtureOption).trimmed();
     const QString verifyResumeLiveUrl = parser.value(verifyResumeLiveOption).trimmed();
@@ -1393,7 +1399,7 @@ int main(int argc, char* argv[])
     const bool resetSession = parser.isSet(resetSessionOption);
     const bool anyVerifyFlag = exerciseHoverOverlay || verifyRoundedCorners || verifyFrostedPeek
         || verifyHtmlFullscreen || verifyUnload || verifyMediaMpris || verifyPeek || verifyThemeSync
-        || verifySettings || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
+        || verifySettings || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions
         || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer;
     const bool headlessAny = parser.isSet(headlessCheckOption)
         || parser.isSet(headlessReadOption)
@@ -1608,7 +1614,7 @@ int main(int argc, char* argv[])
     QString verifySandboxThemePath;
     QString verifySandboxSessionPath;
     QString verifySandboxDownloadsDir;
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
         verifyConfigSandboxDir.emplace(QDir::tempPath() + QStringLiteral("/rav-vs-XXXXXX"));
         if (!verifyConfigSandboxDir->isValid()) {
             std::cerr << "ravel-shell: failed to create temporary sandbox dir for verification\n";
@@ -1650,7 +1656,7 @@ int main(int argc, char* argv[])
     }
 
     auto* config = Ravel::RavelConfig::instance();
-    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
+    if (verifySettings || verifyThemeSync || verifyLifecycle || verifyResume || verifySleepUi || verifyResumeLive || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) {
         config->loadFromPaths(verifySandboxConfigPath, verifySandboxThemePath, /*watchFiles=*/true);
         config->setPersistenceEnabled(true);
     } else {
@@ -1707,7 +1713,7 @@ int main(int argc, char* argv[])
     }
 
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifySleepUi && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -4625,12 +4631,16 @@ int main(int argc, char* argv[])
                             false, QStringLiteral("enabled = false"), QStringLiteral("true"), true },
                         { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_freeze_after"), QStringLiteral("lifecycle"), QStringLiteral("freeze_after"),
                             QStringLiteral("5m"), QStringLiteral("freeze_after = \"5m\""), QStringLiteral("\"1m\""), QStringLiteral("1m") },
-                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_discard_after"), QStringLiteral("lifecycle"), QStringLiteral("discard_after"),
-                            QStringLiteral("1h"), QStringLiteral("discard_after = \"1h\""), QStringLiteral("\"15m\""), QStringLiteral("15m") },
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_today"), QStringLiteral("lifecycle.today"), QStringLiteral("sleep"),
+                            QStringLiteral("unload:1h"), QStringLiteral("unload_after = \"1h\""), QStringLiteral("\"doze\""), QStringLiteral("doze") },
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_essentials"), QStringLiteral("lifecycle.essentials"), QStringLiteral("sleep"),
+                            QStringLiteral("doze"), QStringLiteral("sleep = \"doze\""), QStringLiteral("\"always-awake\""), QStringLiteral("always-awake") },
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_notifications_doze"), QStringLiteral("lifecycle"), QStringLiteral("notifications_doze"),
+                            false, QStringLiteral("notifications_doze = false"), QStringLiteral("true"), true },
                         { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_psi_discard"), QStringLiteral("lifecycle"), QStringLiteral("psi_discard"),
                             false, QStringLiteral("psi_discard = false"), QStringLiteral("true"), true },
-                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_exempt_pinned"), QStringLiteral("lifecycle"), QStringLiteral("exempt_pinned"),
-                            false, QStringLiteral("exempt_pinned = false"), QStringLiteral("true"), true },
+                        { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_pinned"), QStringLiteral("lifecycle.pinned"), QStringLiteral("sleep"),
+                            QStringLiteral("freeze"), QStringLiteral("sleep = \"freeze\""), QStringLiteral("\"unload\"\nunload_after = \"4h\""), QStringLiteral("unload:4h") },
                         { QStringLiteral("performance"), QStringLiteral("settingsControl_lifecycle_exempt_audio"), QStringLiteral("lifecycle"), QStringLiteral("exempt_audio"),
                             false, QStringLiteral("exempt_audio = false"), QStringLiteral("true"), true },
                         { QStringLiteral("media"), QStringLiteral("settingsControl_media_auto_pip"), QStringLiteral("media"), QStringLiteral("auto_pip"),
@@ -6101,8 +6111,11 @@ int main(int argc, char* argv[])
                                 QStringLiteral("tabs_hover_cards"), QStringLiteral("tabs_link_open_position"), QStringLiteral("tabs_inherit_folder"),
                                 QStringLiteral("sidebar_new_tab_position"), QStringLiteral("tabs_archive_after"), QStringLiteral("sidebar_stack_popover_trigger"),
                                 QStringLiteral("tabs_collapsed_group_shows") } },
-                            { QStringLiteral("performance"), { QStringLiteral("lifecycle_enabled"), QStringLiteral("lifecycle_freeze_after"), QStringLiteral("lifecycle_discard_after"),
-                                QStringLiteral("lifecycle_psi_discard"), QStringLiteral("lifecycle_exempt_pinned"), QStringLiteral("lifecycle_exempt_audio") } },
+                            // RAV-48: "Unload inactive tabs after" and "Keep pinned & Essential tabs awake" became the
+                            // Today / Pinned / Essentials rows of the Defaults card.
+                            { QStringLiteral("performance"), { QStringLiteral("lifecycle_enabled"), QStringLiteral("lifecycle_freeze_after"), QStringLiteral("lifecycle_today"),
+                                QStringLiteral("lifecycle_psi_discard"), QStringLiteral("lifecycle_pinned"), QStringLiteral("lifecycle_essentials"),
+                                QStringLiteral("lifecycle_exempt_audio"), QStringLiteral("lifecycle_notifications_doze") } },
                             { QStringLiteral("passwords"), { QStringLiteral("credentials_enabled"), QStringLiteral("credentials_provider"), QStringLiteral("credentials_status"),
                                 QStringLiteral("credentials_inline_popup"), QStringLiteral("credentials_fill_totp"), QStringLiteral("credentials_privacyNote") } },
                             { QStringLiteral("boosts"), { QStringLiteral("boosts_enabled"), QStringLiteral("boosts_allow_js"), QStringLiteral("boosts_manage") } },
@@ -7503,6 +7516,8 @@ int main(int argc, char* argv[])
             QTimer::singleShot(0, &app, [&]() {
                 Ravel::runSmartResumeVerify(engine, resumeServerA, resumeServerB.baseUrl(), resumeServerC.baseUrl());
             });
+        } else if (verifySleepUi) {
+            QTimer::singleShot(0, &app, [&]() { Ravel::runSleepUiVerify(engine); });
         } else if (!verifyResumeRestartPhase.isEmpty()) {
             QTimer::singleShot(0, &app, [&]() {
                 Ravel::runSmartResumeRestartPhase(engine, verifyResumeRestartPhase, verifyResumeFixtureBase);
@@ -17455,7 +17470,7 @@ Window {
         paletteServer.stop();
         shellHandoff.stop();
 
-        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) && !qmlWarnings.isEmpty()) {
+        if ((smokeTest || renderCheck || verifyPeek || verifyThemeSync || verifySettings || verifyLifecycle || verifySleepUi || verifyPalette || verifyIcons || verifyContextActions || verifyAutofill || verifyEssentials || verifyAuthRead || verifyAgentBridge || verifyClipboard || verifyRicingOnboarding || verifyPopouts || verifyTileFolders || verifyImport || verifyReader || verifySpaceOrganizer) && !qmlWarnings.isEmpty()) {
             std::cerr << "ravel-shell: encountered " << qmlWarnings.size()
                       << " QML warning(s) during event loop\n";
             exitCode = 1;
