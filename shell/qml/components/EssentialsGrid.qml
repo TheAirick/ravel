@@ -1,5 +1,6 @@
 import QtQuick
 import Ravel.Shell
+import "SleepMenu.js" as SleepMenu
 
 // 3-column global Essentials tile grid (§2.5, §3.1–§3.4, §3.6).
 // Zero height when empty so clean initial sidebar stays unchanged.
@@ -77,6 +78,9 @@ Item {
             items.push({ id: "rename-stack", label: qsTr("Rename stack…"), shortcut: "F2" })
             items.push({ id: "unstack-all", label: qsTr("Unstack all") })
             items.push({ separator: true })
+            items.push(SleepMenu.parentRow("kind", "essentials", TabLifecycleManager.kindSleepInfo("essentials"),
+                                           qsTr("Sleep: all Essentials"), "sleep-menu-essentials"))
+            items.push({ separator: true })
             items.push({ id: "close-stack", label: qsTr("Close all tabs in stack"), destructive: true })
         } else {
             items.push({ id: "remove-essential", label: qsTr("Remove from Essentials") })
@@ -101,6 +105,14 @@ Item {
                     items.push({ id: "move-space", label: qsTr("Move to Space"), submenu: sub })
                 }
             }
+            items.push({ separator: true })
+            if (slotTabId >= 0)
+                items.push(SleepMenu.parentRow("tab", slotTabId, TabLifecycleManager.tabSleepInfo(slotTabId)))
+            var allRow = SleepMenu.parentRow("kind", "essentials", TabLifecycleManager.kindSleepInfo("essentials"),
+                                             qsTr("Sleep: all Essentials"), "sleep-menu-essentials")
+            // Lines up with the Sleep row's label above it (mockup 3).
+            allRow.alignIcon = slotTabId >= 0
+            items.push(allRow)
             items.push({ separator: true })
             items.push({ id: "close-tab", label: qsTr("Close tab"), destructive: true })
         }
@@ -227,6 +239,8 @@ Item {
 
         onMenuItemTriggered: function(actionId) {
             if (!gridRoot.tabManager)
+                return
+            if (SleepMenu.handle(actionId, gridRoot.tabManager, TabLifecycleManager))
                 return
             if (actionId === "open-stack" && targetStackId.length > 0) {
                 gridRoot.openStackPopoverRequested(targetStackId, targetAnchorTile)

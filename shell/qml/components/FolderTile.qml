@@ -490,7 +490,7 @@ Item {
             width: Theme.favicon
             height: Theme.favicon
             anchors.centerIn: parent
-            opacity: !tile.isLoaded ? 0.55 : (tile.isFrozen ? 0.78 : (tile.archiveSoon ? 0.60 : 1.0))
+            opacity: !tile.isLoaded ? 0.55 : (tile.archiveSoon ? 0.60 : 1.0)
 
             Behavior on opacity {
                 enabled: Motion.scale > 0.0
@@ -512,21 +512,6 @@ Item {
                 monogramFromHost: true
             }
 
-            // Frozen dot (5px bottom-right, §3.3)
-            Rectangle {
-                id: frozenDot
-                objectName: "folderTileFrozenDot"
-                visible: tile.isFrozen
-                width: 5
-                height: 5
-                radius: 2.5
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                anchors.rightMargin: -1
-                anchors.bottomMargin: -1
-                color: Theme.tabFrozenDot
-                opacity: 0.65
-            }
 
             // Assistant dot (6px top-right, only when automationEnabled && agentActive, §3.3)
             Rectangle {

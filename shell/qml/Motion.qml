@@ -107,4 +107,10 @@ QtObject {
     readonly property real iconImpulseNudgePx: 3
     readonly property real gearHoverDeg: 30
     readonly property real gearClickDeg: 60      // = hex symmetry period, lands pixel-identical
+
+    // ---- RAV-48 sleep levels (§2.0) ----
+    readonly property int meterIn: ms(140)      // = quick
+    readonly property int meterDelay: ms(40)    // after the card starts its 180 ms entrance
+    readonly property int meterSwap: ms(90)     // = fast, number/state cross-fade
+    readonly property int chipSelect: ms(140)   // chip fill change
 }

@@ -37,7 +37,7 @@ constexpr ActionSpec kAllowedActions[] = {
     { "organize-spaces", "Organize Spaces", "Show a second Space beside your sidebar to move tabs and folders", "Ctrl+Shift+O" },
     { "move-tab-to-space", "Move tab to Space…", "Move the current tab to another Space", "" },
     { "open-archive", "Open Archive", "Browse and restore archived tabs", "" },
-    { "pause-idle-tabs", "Pause Idle Background Tabs", "Freeze eligible background tabs to save CPU", "" },
+    { "pause-idle-tabs", "Sleep Hidden Tabs Now", "Freeze tabs you can't see to save memory and battery", "" },
 };
 
 bool isWordBoundaryBefore(QString const& text, qsizetype idx)
@@ -440,7 +440,7 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
             else if (tab.isPinned)
                 badges.append(QStringLiteral("Pinned"));
             if (tab.lifecycleState == LifecycleState::Frozen)
-                badges.append(QStringLiteral("Paused"));
+                badges.append(QStringLiteral("Frozen"));
             if (!tab.isLoaded || tab.lifecycleState == LifecycleState::Discarded)
                 badges.append(QStringLiteral("Unloaded"));
 
@@ -908,20 +908,16 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
         }
         if (target == QStringLiteral("pause-idle-tabs")) {
             TabLifecycleManager* lifecycle = m_lifecycleManager ? m_lifecycleManager.data() : TabLifecycleManager::instance();
-            int paused = 0;
-            if (m_tabManager && lifecycle) {
-                for (TabEntry const& tab : m_tabManager->tabs()) {
-                    if (lifecycle->canFreezeTab(tab.id) && lifecycle->freezeTabNow(tab.id))
-                        ++paused;
-                }
-                lifecycle->runLifecycleSweepNow();
-            }
+            int slept = 0;
+            if (m_tabManager && lifecycle)
+                slept = lifecycle->sleepHiddenTabsNow();
             return makeExecResult(
                 true,
                 trimmed,
                 target,
-                paused > 0 ? QStringLiteral("Paused %1 background tab(s)").arg(paused)
-                           : QStringLiteral("No eligible background tabs to pause"));
+                slept == 1 ? QStringLiteral("Slept 1 hidden tab")
+                    : slept > 0 ? QStringLiteral("Slept %1 hidden tabs").arg(slept)
+                                : QStringLiteral("No hidden tabs could sleep"));
         }
     }
 

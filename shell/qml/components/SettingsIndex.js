@@ -21,8 +21,8 @@ var pages = [
     { slug: "general", title: "General", glyph: "settings", group: "main" },
     { slug: "appearance", title: "Appearance", glyph: "theme-system", group: "main" },
     { slug: "tabs", title: "Tabs", glyph: "collapsed-tabs", group: "main" },
-    { slug: "performance", title: "Performance", glyph: "gauge", group: "main",
-      intro: "Ravel pauses and unloads tabs you are not using, so they stop costing battery and memory." },
+    { slug: "performance", title: "Performance", glyph: "gauge", group: "main", isNew: true,
+      intro: "How tabs sleep to save memory and battery. Memory here is what tabs really use, not the inflated total some tools show." },
     { slug: "passwords", title: "Passwords & Autofill", glyph: "key-round", group: "browsing" },
     { slug: "boosts", title: "Site Boosts", glyph: "paintbrush", group: "browsing" },
     { slug: "media", title: "Media", glyph: "app-window-play", group: "browsing" },
@@ -255,25 +255,31 @@ var entries = [
       desc: "", keywords: ["freeze", "unload"],
       key: "", kind: "page" },
 
-    // Performance (Memory & Power until RAV-48 lands)
-    { id: "lifecycle_enabled", page: "performance", card: "Memory & Power", title: "Automatic tab freezing",
-      desc: "Pause idle background tabs to save battery and memory.", keywords: ["sleep", "suspend", "battery", "ram"],
-      key: "lifecycle.enabled", kind: "toggle" },
-    { id: "lifecycle_freeze_after", page: "performance", card: "Memory & Power", title: "Pause idle tabs after",
-      desc: "", keywords: ["sleep", "freeze", "suspend"],
+    // Performance (RAV-48 §2.6)
+    { id: "lifecycle_essentials", page: "performance", card: "Defaults", title: "Essentials",
+      desc: "How Essentials sleep: Always awake, Doze, Freeze or Unload after.", keywords: ["sleep", "freeze", "doze", "unload", "memory"],
+      key: "lifecycle.essentials.sleep", kind: "dropdown" },
+    { id: "lifecycle_pinned", page: "performance", card: "Defaults", title: "Pinned tabs & folders",
+      desc: "Folders can override this from their menu.", keywords: ["sleep", "freeze", "doze", "unload", "memory", "pinned"],
+      key: "lifecycle.pinned.sleep", kind: "dropdown" },
+    { id: "lifecycle_today", page: "performance", card: "Defaults", title: "Today tabs",
+      desc: "Everything else.", keywords: ["sleep", "freeze", "doze", "unload", "discard", "memory", "ram"],
+      key: "lifecycle.today.sleep", kind: "dropdown" },
+    { id: "lifecycle_notifications_doze", page: "performance", card: "Defaults", title: "Doze sites that send notifications",
+      desc: "Gmail, Discord and other sites you allowed to notify you keep running.", keywords: ["sleep", "notifications", "doze"],
+      key: "lifecycle.notifications_doze", kind: "toggle" },
+    { id: "lifecycle_freeze_after", page: "performance", card: "Defaults", title: "Start sleeping after",
+      desc: "How long a tab must be hidden before it dozes or freezes.", keywords: ["sleep", "freeze", "suspend", "pause"],
       key: "lifecycle.freeze_after", kind: "dropdown" },
-    { id: "lifecycle_discard_after", page: "performance", card: "Memory & Power", title: "Unload inactive tabs after",
-      desc: "", keywords: ["sleep", "discard", "memory", "ram"],
-      key: "lifecycle.discard_after", kind: "dropdown" },
-    { id: "lifecycle_psi_discard", page: "performance", card: "Memory & Power", title: "Free memory under pressure",
-      desc: "Unload idle tabs when system memory runs low.", keywords: ["ram", "oom", "psi"],
+    { id: "lifecycle_psi_discard", page: "performance", card: "Defaults", title: "Free memory when the system runs low",
+      desc: "Unloads idle \u201CUnload after\u201D tabs early, never Doze or Freeze tabs.", keywords: ["ram", "oom", "psi", "pressure"],
       key: "lifecycle.psi_discard", kind: "toggle" },
-    { id: "lifecycle_exempt_pinned", page: "performance", card: "Memory & Power", title: "Keep pinned & Essential tabs awake",
-      desc: "", keywords: ["sleep", "essentials"],
-      key: "lifecycle.exempt_pinned", kind: "toggle" },
-    { id: "lifecycle_exempt_audio", page: "performance", card: "Memory & Power", title: "Keep tabs playing audio awake",
-      desc: "", keywords: ["sleep", "music", "sound"],
+    { id: "lifecycle_exempt_audio", page: "performance", card: "Defaults", title: "Keep tabs playing sound awake",
+      desc: "", keywords: ["sleep", "music", "sound", "audio"],
       key: "lifecycle.exempt_audio", kind: "toggle" },
+    { id: "lifecycle_enabled", page: "performance", card: "Defaults", title: "Let hidden tabs sleep",
+      desc: "Turn off to keep every tab awake.", keywords: ["sleep", "suspend", "battery", "ram", "freeze", "pause"],
+      key: "lifecycle.enabled", kind: "toggle" },
 
     // Passwords & Autofill
     { id: "credentials_enabled", page: "passwords", card: "Autofill", title: "Enable password autofill",
@@ -661,6 +667,18 @@ function detailFor(entry, query) {
 
 function onOff(v) { return v ? "On" : "Off" }
 
+// "Freeze", "Unload after 2h", or "Default" when [lifecycle.<kind>] has no level.
+function sleepLabel(cfg, kind) {
+    var level = cfg && cfg.lifecycleKindSleep ? String(cfg.lifecycleKindSleep(kind) || "") : ""
+    if (level.length === 0)
+        return "Default"
+    if (level === "unload") {
+        var after = String(cfg.lifecycleKindUnloadAfter(kind) || "")
+        return after.length > 0 ? "Unload after " + after : "Unload after"
+    }
+    return labelFor(level, ["always-awake", "Always awake", "doze", "Doze", "freeze", "Freeze"])
+}
+
 function labelFor(value, pairs) {
     for (var i = 0; i < pairs.length; i += 2) {
         if (pairs[i] === value)
@@ -704,10 +722,12 @@ function valueText(entry, cfg) {
     case "sidebar_stack_popover_trigger": return labelFor(cfg.stackPopoverTrigger, [])
     case "tabs_collapsed_group_shows": return labelFor(cfg.collapsedGroupShows, ["active", "Active tab", "active-and-loaded", "Active & loaded", "none", "Hide all"])
     case "lifecycle_enabled": return onOff(cfg.lifecycleEnabled)
+    case "lifecycle_essentials": return sleepLabel(cfg, "essentials")
+    case "lifecycle_pinned": return sleepLabel(cfg, "pinned")
+    case "lifecycle_today": return sleepLabel(cfg, "today")
+    case "lifecycle_notifications_doze": return onOff(cfg.lifecycleNotificationsDoze)
     case "lifecycle_freeze_after": return String(cfg.lifecycleFreezeAfter || "")
-    case "lifecycle_discard_after": return String(cfg.lifecycleDiscardAfter || "")
     case "lifecycle_psi_discard": return onOff(cfg.lifecyclePsiDiscard)
-    case "lifecycle_exempt_pinned": return onOff(cfg.lifecycleExemptPinned)
     case "lifecycle_exempt_audio": return onOff(cfg.lifecycleExemptAudio)
     case "credentials_enabled": return onOff(cfg.credentialsEnabled)
     case "credentials_provider": return labelFor(cfg.credentialsProvider, ["auto", "Auto", "1password", "1Password", "bitwarden", "Bitwarden"])

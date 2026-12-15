@@ -1,6 +1,7 @@
 import QtQuick
 import Qt.labs.qmlmodels
 import Ravel.Shell
+import "SleepMenu.js" as SleepMenu
 
 // Unified scrolling sidebar list (Pinned -> Divider -> Today -> New Tab, §2.2, §2.6–§2.9, §3.5, §4.1, §4.4, §5.3, RAV-32).
 // Holds the single clipping ListView, whole-folder hover/drag halo, zero-lag gliding hover pill,
@@ -920,9 +921,7 @@ Item {
         var isPinned = Boolean(info.isPinned)
         var isMuted = Boolean(info.isMuted)
         var isLoadedRow = info.isLoaded !== undefined ? Boolean(info.isLoaded) : true
-        var isActiveRow = Boolean(info.isActive)
         var isAgentTakenOverRow = Boolean(info.agentTakenOver)
-        var rowLifecycleState = String(info.lifecycleState || "awake")
         var isStackedRow = Boolean(isStack)
         var currentGroupId = String(info.groupId || "")
         var rowUrl = String(info.url || "")
@@ -989,16 +988,22 @@ Item {
             items.push({ id: "mute", label: isMuted ? qsTr("Unmute tab") : qsTr("Mute tab") })
         }
         items.push({ separator: true })
-        if (!sidebarList.organizerMode && !isStackedRow && isLoadedRow && !isInternalRow && !isActiveRow) {
-            if (rowLifecycleState === "frozen")
-                items.push({ id: "thaw", label: qsTr("Resume Tab") })
-            else if (TabLifecycleManager.canFreezeTab(tabId))
-                items.push({ id: "freeze", label: qsTr("Pause Tab") })
-        }
+        if (!sidebarList.organizerMode && !isStackedRow && !isInternalRow)
+            items.push(SleepMenu.parentRow("tab", tabId, TabLifecycleManager.tabSleepInfo(tabId)))
         if (!sidebarList.organizerMode && RavelConfig.automationEnabled && !isStackedRow && !isInternalRow && isAgentTakenOverRow)
             items.push({ id: "allow-agent-again", label: qsTr("Allow assistant on this tab again") })
-        if (!isStackedRow && isLoadedRow && !isInternalRow)
-            items.push({ id: "unload", label: qsTr("Unload tab") })
+        if (!isStackedRow && isLoadedRow && !isInternalRow) {
+            if (TabLifecycleManager.tabShowsFormResult(tabId)) {
+                // A page reached by sending a form: say what coming back will do before unloading.
+                items.push({ id: "unload-ask", label: qsTr("Unload tab"), submenu: [
+                    { caption: qsTr("This page came from a form.") },
+                    { caption: qsTr("Coming back reloads it without sending the form again.") },
+                    { id: "unload", label: qsTr("Unload anyway"), icon: "power" }
+                ] })
+            } else {
+                items.push({ id: "unload", label: qsTr("Unload tab") })
+            }
+        }
         items.push({ id: "close", label: qsTr("Close tab"), destructive: true })
 
         tabContextMenu.targetTabId = tabId
@@ -1101,6 +1106,7 @@ Item {
             label: viewMode === "grid" ? qsTr("Switch to List View") : qsTr("Switch to Tile Grid")
         })
         items.push({ id: "pin-group", label: isPinned ? qsTr("Unpin group") : qsTr("Pin group") })
+        items.push(SleepMenu.parentRow("group", groupId, TabLifecycleManager.groupSleepInfo(groupId)))
         var grpMoveSub = buildMoveSpaceSubmenu("group", groupId, "move-group-space:")
         if (grpMoveSub.length > 0)
             items.push({ id: "move-space", label: qsTr("Move folder to Space"), submenu: grpMoveSub })
@@ -1151,6 +1157,8 @@ Item {
                     { id: "archive-after:never", label: qsTr("Never"), checked: archiveSetting === "never", keepOpen: true }
                 ]
             },
+            SleepMenu.parentRow("kind", "today", TabLifecycleManager.kindSleepInfo("today"),
+                                qsTr("Sleep: Today tabs"), "sleep-menu-today"),
             {
                 id: "tab-close-behavior",
                 label: qsTr("Tab close button"),
@@ -1833,6 +1841,8 @@ Item {
         onMenuItemTriggered: function(actionId) {
             if (!sidebarList.tabManager)
                 return
+            if (SleepMenu.handle(actionId, sidebarList.tabManager, TabLifecycleManager))
+                return
             if (actionId === "open-stack" && targetStackId.length > 0) {
                 sidebarList.openStackPopoverRequested(targetStackId, qsTr("Stack"), targetAnchor)
                 return
@@ -1883,10 +1893,6 @@ Item {
                 sidebarList.tabManager.duplicateTab(targetTabId)
             } else if (actionId === "mute") {
                 sidebarList.tabManager.toggleTabMuted(targetTabId)
-            } else if (actionId === "freeze") {
-                TabLifecycleManager.freezeTabNow(targetTabId)
-            } else if (actionId === "thaw") {
-                TabLifecycleManager.thawTabNow(targetTabId)
             } else if (actionId === "allow-agent-again") {
                 sidebarList.tabManager.clearAgentTakeOver(targetTabId)
             } else if (actionId === "unload") {
@@ -1952,6 +1958,8 @@ Item {
         onMenuItemTriggered: function(actionId) {
             if (!sidebarList.tabManager || targetGroupId.length === 0)
                 return
+            if (SleepMenu.handle(actionId, sidebarList.tabManager, TabLifecycleManager))
+                return
             if (actionId === "rename") {
                 sidebarList.renamingGroupId = targetGroupId
             } else if (actionId === "new-tab-in-group") {
@@ -1983,6 +1991,8 @@ Item {
 
         onMenuItemTriggered: function(actionId) {
             if (!sidebarList.tabManager)
+                return
+            if (SleepMenu.handle(actionId, sidebarList.tabManager, TabLifecycleManager))
                 return
             if (actionId === "new-group") {
                 var gid = ""

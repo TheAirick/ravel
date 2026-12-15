@@ -57,6 +57,31 @@ Popup {
     property bool canSplitTab: true
     property string splitDisabledReason: ""
 
+    // RAV-48 §2.5 memory meter. meterInfo comes from TabLifecycleManager.tabSleepInfo(), meterMemory
+    // from TabMemorySampler.tabMemory(); both refresh on a new sample, a lifecycle change, or once a
+    // minute (times are whole minutes, so the text never changes faster than that).
+    property var meterInfo: ({})
+    property var meterMemory: ({})
+    readonly property string meterState: String(hoverCard.meterInfo.state || "awake")
+    readonly property string meterGlyph: String(hoverCard.meterInfo.glyph || "sun")
+    readonly property bool meterNumberKnown: hoverCard.meterState === "unloaded" || Boolean(hoverCard.meterMemory.known)
+    readonly property string meterNumber: hoverCard.meterState === "unloaded"
+        ? "0 MB"
+        : (hoverCard.meterMemory.known ? String(hoverCard.meterMemory.text || "") : "")
+    readonly property string meterCpu: hoverCard.meterState === "awake" || hoverCard.meterState === "dozing"
+        ? String(hoverCard.meterMemory.cpuText || "")
+        : ""
+    readonly property string meterStateText: {
+        var t = String(hoverCard.meterInfo.stateWord || qsTr("Awake"))
+        if (hoverCard.meterCpu.length > 0)
+            t += " \u00B7 " + hoverCard.meterCpu
+        return t
+    }
+    readonly property string meterLeftText: hoverCard.meterNumber.length > 0
+        ? hoverCard.meterNumber + " \u00B7 " + hoverCard.meterStateText
+        : hoverCard.meterStateText
+    readonly property string meterRightText: String(hoverCard.meterInfo.nextStep || "")
+
     signal focusUrlBarRequested()
 
     popupType: Popup.Item
@@ -69,7 +94,7 @@ Popup {
     closePolicy: Popup.NoAutoClose
 
     width: Theme.tabHoverCardW
-    height: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH
+    height: Theme.hoverCardPad * 2 + 18 + 2 + 15 + 8 + Theme.hoverTileH + Theme.hoverMeterGap + Theme.hoverMeterH
     transformOrigin: hoverCard.side === "right" ? Item.Right : Item.Left
 
     readonly property string displayDomain: {
@@ -85,11 +110,8 @@ Popup {
 
     // Build up to 2 compact status pills (§4.1)
     readonly property var statusPills: {
+        // The lifecycle state lives only in the memory meter now (RAV-48 §2.5).
         var list = []
-        if (hoverCard.tabIsLoaded && hoverCard.tabLifecycleState === "frozen")
-            list.push({ kind: "paused", text: qsTr("Paused") })
-        if (!hoverCard.tabIsLoaded && list.length < 2)
-            list.push({ kind: "unloaded", text: qsTr("Unloaded") })
         if (hoverCard.tabIsMuted && list.length < 2)
             list.push({ kind: "muted", text: qsTr("Muted") })
         else if (hoverCard.tabIsAudible && list.length < 2)
@@ -132,6 +154,17 @@ Popup {
         hoverCard.tabIsMuted = rowItem.isMuted !== undefined ? Boolean(rowItem.isMuted) : false
         hoverCard.tabArchiveMinutesRemaining = rowItem.archiveMinutesRemaining !== undefined ? Number(rowItem.archiveMinutesRemaining) : -1
         hoverCard.refreshSplitEligibility()
+        hoverCard.refreshMeter()
+    }
+
+    function refreshMeter(): void {
+        if (hoverCard.tabId < 0) {
+            hoverCard.meterInfo = ({})
+            hoverCard.meterMemory = ({})
+            return
+        }
+        hoverCard.meterInfo = TabLifecycleManager.tabSleepInfo(hoverCard.tabId)
+        hoverCard.meterMemory = TabMemorySampler.tabMemory(hoverCard.tabId)
     }
 
     function refreshSplitEligibility(): void {
@@ -462,6 +495,46 @@ Popup {
         hoverCard._pointerInsideCard = false
     }
 
+    // Sample memory only while the card is on screen (§2.8). Each window has its own card, so each
+    // registers under its own name: closing one never stops another's samples.
+    readonly property string _viewerKey: "hover-card:" + String(Math.floor(Math.random() * 1e9))
+    onVisibleChanged: {
+        if (hoverCard.visible) {
+            TabMemorySampler.addViewer(hoverCard._viewerKey)
+            hoverCard.refreshMeter()
+        } else {
+            TabMemorySampler.removeViewer(hoverCard._viewerKey)
+        }
+    }
+    Component.onDestruction: TabMemorySampler.removeViewer(hoverCard._viewerKey)
+
+    Connections {
+        target: hoverCard.visible ? TabMemorySampler : null
+        function onSampled() { hoverCard.meterMemory = TabMemorySampler.tabMemory(hoverCard.tabId) }
+    }
+
+    Connections {
+        target: hoverCard.visible ? hoverCard.tabManager : null
+        ignoreUnknownSignals: true
+        function onTabLifecycleStateChanged(changedTabId, state) {
+            if (changedTabId === hoverCard.tabId)
+                hoverCard.refreshMeter()
+        }
+        function onSleepLevelsChanged() { hoverCard.refreshMeter() }
+        function onTabUnloaded(changedTabId) {
+            if (changedTabId === hoverCard.tabId)
+                hoverCard.refreshMeter()
+        }
+    }
+
+    Timer {
+        id: meterMinuteTimer
+        interval: 15000
+        repeat: true
+        running: hoverCard.visible
+        onTriggered: hoverCard.meterInfo = TabLifecycleManager.tabSleepInfo(hoverCard.tabId)
+    }
+
     Timer {
         id: openTimer
         interval: Motion.tabHoverOpenDelay
@@ -602,6 +675,18 @@ Popup {
                 duration: Motion.popoutIn
                 easing.type: Easing.BezierSpline
                 easing.bezierCurve: Motion.emilEaseOut
+            }
+            SequentialAnimation {
+                PropertyAction { target: meterRow; property: "opacity"; value: 0.0 }
+                PauseAnimation { duration: Motion.meterDelay }
+                OpacityAnimator {
+                    target: meterRow
+                    from: 0.0
+                    to: 1.0
+                    duration: Motion.meterIn
+                    easing.type: Easing.BezierSpline
+                    easing.bezierCurve: Motion.emilEaseOut
+                }
             }
         }
     }
@@ -775,15 +860,6 @@ Popup {
                             textFormat: Text.PlainText
                         }
 
-                        Rectangle {
-                            visible: String(statusPillItem.modelData.kind) === "paused"
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: 6
-                            height: 6
-                            radius: 3
-                            color: Theme.tabFrozenDot
-                        }
-
                         WonderIcon {
                             visible: String(statusPillItem.modelData.kind) === "playing" || String(statusPillItem.modelData.kind) === "muted"
                             anchors.verticalCenter: parent.verticalCenter
@@ -815,7 +891,7 @@ Popup {
             anchors.bottom: parent.bottom
             anchors.leftMargin: Theme.hoverCardPad
             anchors.rightMargin: Theme.hoverCardPad
-            anchors.bottomMargin: Theme.hoverCardPad
+            anchors.bottomMargin: Theme.hoverCardPad + Theme.hoverMeterH + Theme.hoverMeterGap
             height: Theme.hoverTileH
             spacing: 6
 
@@ -886,6 +962,170 @@ Popup {
                         hoverCard.tabManager.activateTab(hoverCard.tabId)
                         hoverCard.finishTileAction()
                     }
+                }
+            }
+        }
+
+        // ---- RAV-48 §2.5 memory meter: glyph · number · state ............ what happens next ----
+        Item {
+            id: meterRow
+            objectName: "tabHoverMeter"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            anchors.leftMargin: Theme.hoverCardPad
+            anchors.rightMargin: Theme.hoverCardPad
+            anchors.bottomMargin: Theme.hoverCardPad
+            height: Theme.hoverMeterH
+
+            // What is on screen; swapped mid cross-fade so the old text fades out first.
+            property string shownState: hoverCard.meterState
+            property string shownGlyph: hoverCard.meterGlyph
+            property string shownNumber: hoverCard.meterNumber
+            property string shownStateText: hoverCard.meterStateText
+            property string shownRight: hoverCard.meterRightText
+            property int shownTabId: hoverCard.tabId
+            readonly property string leftText: meterRow.shownNumber.length > 0
+                ? meterRow.shownNumber + " \u00B7 " + meterRow.shownStateText
+                : meterRow.shownStateText
+            readonly property string rightText: meterRow.shownRight
+
+            function sync(): void {
+                const stateChanged = meterRow.shownState !== hoverCard.meterState
+                const retarget = meterRow.shownTabId !== hoverCard.tabId
+                const firstNumber = meterRow.shownNumber.length === 0 && hoverCard.meterNumber.length > 0
+                const same = !stateChanged && !retarget
+                    && meterRow.shownNumber === hoverCard.meterNumber
+                    && meterRow.shownStateText === hoverCard.meterStateText
+                    && meterRow.shownRight === hoverCard.meterRightText
+                if (same)
+                    return
+                if (!hoverCard.visible || Motion.reducedMotion || hoverCard.opacity < 0.99) {
+                    meterRow.apply()
+                    return
+                }
+                if (firstNumber && !stateChanged && !retarget) {
+                    // First sample arriving: the number fades in, the rest stays put.
+                    meterRow.apply()
+                    numberFadeIn.restart()
+                    return
+                }
+                meterSwap.popGlyph = stateChanged && !retarget
+                meterSwap.restart()
+            }
+            function apply(): void {
+                meterRow.shownState = hoverCard.meterState
+                meterRow.shownGlyph = hoverCard.meterGlyph
+                meterRow.shownNumber = hoverCard.meterNumber
+                meterRow.shownStateText = hoverCard.meterStateText
+                meterRow.shownRight = hoverCard.meterRightText
+                meterRow.shownTabId = hoverCard.tabId
+            }
+            Component.onCompleted: {
+                // Break the initial bindings; from here on sync() decides when the text changes.
+                meterRow.apply()
+            }
+
+            Connections {
+                target: hoverCard
+                function onMeterLeftTextChanged() { meterRow.sync() }
+                function onMeterRightTextChanged() { meterRow.sync() }
+                function onMeterStateChanged() { meterRow.sync() }
+                function onTabIdChanged() { meterRow.sync() }
+            }
+
+            SequentialAnimation {
+                id: meterSwap
+                property bool popGlyph: false
+                ParallelAnimation {
+                    OpacityAnimator { target: meterContent; to: 0.0; duration: Math.round(Motion.meterSwap / 2); easing.type: Easing.OutCubic }
+                }
+                ScriptAction { script: meterRow.apply() }
+                ParallelAnimation {
+                    OpacityAnimator { target: meterContent; from: 0.0; to: 1.0; duration: Math.round(Motion.meterSwap / 2); easing.type: Easing.OutCubic }
+                    ScaleAnimator {
+                        target: meterGlyphIcon
+                        from: meterSwap.popGlyph ? 0.85 : 1.0
+                        to: 1.0
+                        duration: meterSwap.popGlyph ? Motion.iconPop : 0
+                        easing.type: Easing.BezierSpline
+                        easing.bezierCurve: Motion.popCurve
+                    }
+                }
+            }
+
+            OpacityAnimator {
+                id: numberFadeIn
+                target: meterNumberText
+                from: 0.0
+                to: 1.0
+                duration: Motion.meterSwap
+                easing.type: Easing.OutCubic
+            }
+
+            Item {
+                id: meterContent
+                anchors.fill: parent
+
+                WonderIcon {
+                    id: meterGlyphIcon
+                    objectName: "tabHoverMeterGlyph"
+                    property string glyph: meterRow.shownGlyph
+                    x: Math.round((Theme.favicon - Theme.sleepGlyph) / 2)
+                    anchors.verticalCenter: parent.verticalCenter
+                    name: meterRow.shownGlyph
+                    opticalSize: Theme.sleepGlyph
+                    animateColor: false
+                    color: meterRow.shownState === "frozen" ? Theme.sleepFrozenTone : Theme.textTertiary
+                }
+
+                Row {
+                    id: meterLeft
+                    objectName: "tabHoverMeterLeft"
+                    property string text: meterRow.leftText
+                    x: Theme.favicon + 7
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: 0
+
+                    Text {
+                        id: meterNumberText
+                        objectName: "tabHoverMeterNumber"
+                        visible: meterRow.shownNumber.length > 0
+                        text: meterRow.shownNumber
+                        color: Theme.textSecondary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Font.Medium
+                        font.features: ({ "tnum": 1 })
+                        font.hintingPreference: Font.PreferNoHinting
+                        textFormat: Text.PlainText
+                    }
+                    Text {
+                        objectName: "tabHoverMeterState"
+                        text: (meterRow.shownNumber.length > 0 ? " \u00B7 " : "") + meterRow.shownStateText
+                        color: Theme.textTertiary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Theme.fontWeightRegular
+                        font.features: ({ "tnum": 1 })
+                        font.hintingPreference: Font.PreferNoHinting
+                        textFormat: Text.PlainText
+                    }
+                }
+
+                FadeText {
+                    id: meterRight
+                    objectName: "tabHoverMeterRight"
+                    readonly property real room: Math.max(0, meterContent.width - (meterLeft.x + meterLeft.width + 10))
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(contentImplicitWidth, room)
+                    height: Theme.hoverMeterH
+                    visible: text.length > 0
+                    text: meterRow.rightText
+                    color: Theme.textTertiary
+                    fontPixelSize: Theme.fontSmall
+                    fontWeight: Theme.fontWeightRegular
                 }
             }
         }
