@@ -68,11 +68,11 @@ Column {
 
                 implicitWidth: Math.min(chipsRoot.width, chipRow.implicitWidth + 16)
                 width: implicitWidth
-                height: 26
-                radius: 13
-                color: Theme.fillMuted
+                height: 24
+                radius: 12
+                color: Theme.inkA(0.07)
                 border.width: 1
-                border.color: Theme.stroke
+                border.color: Theme.settingsControlRim
 
                 Row {
                     id: chipRow
@@ -86,7 +86,7 @@ Column {
                         color: Theme.textPrimary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall + 1
-                        font.weight: Theme.fontWeightMedium
+                        font.weight: Theme.fontWeightRegular
                         font.hintingPreference: Font.PreferNoHinting
                         elide: Text.ElideRight
                     }

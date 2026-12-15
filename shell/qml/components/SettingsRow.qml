@@ -164,26 +164,58 @@ Item {
         (subtitle.length > 0 || caption.length > 0 || detail.length > 0) ? Theme.settingsRowMinHSub : Theme.settingsRowMinHPlain,
         (effectiveStacked ? stackedLayout.implicitHeight : wideLayout.implicitHeight) + 2 * Theme.settingsRowPadY)
     height: implicitHeight
-    opacity: rowEnabled ? 1.0 : 0.52
+    opacity: rowEnabled ? 1.0 : 0.45
 
-    // Inset 16 px left divider
+    // Cards don't clip (§4.1), so the first and last rows round their own hover/press fill.
+    readonly property bool firstInCard: !showDivider
+    readonly property bool lastInCard: {
+        var p = rowRoot.parent
+        if (!p || !p.children)
+            return false
+        var kids = p.children
+        for (var i = kids.length - 1; i >= 0; --i) {
+            var k = kids[i]
+            if (k && k.visible && k.height > 0)
+                return k === rowRoot
+        }
+        return false
+    }
+    readonly property real innerRadius: Math.max(0, Theme.settingsCardRadius - 1)
+    readonly property bool wholeRowTarget: (clickableRow || kind.length > 0) && rowEnabled
+
+    // Full-width divider, inset 1 px so it doesn't paint over the card rim.
     Rectangle {
+        objectName: "settingsRowDivider"
         visible: rowRoot.showDivider && !rowRoot.highlighted
         anchors.top: parent.top
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.leftMargin: Theme.settingsRowPadX
+        anchors.leftMargin: 1
+        anchors.rightMargin: 1
         height: 1
         color: Theme.settingsRowDivider
     }
 
-    // Hover fill (only on whole-row-clickable rows such as toggles)
+    // Hover and press fill, only on rows where the whole row is a target.
     Rectangle {
+        objectName: "settingsRowHoverFill"
         anchors.fill: parent
         anchors.topMargin: rowRoot.showDivider ? 1 : 0
-        color: (rowRoot.clickableRow && rowRoot.rowEnabled && rowMouse.containsMouse)
-            ? Theme.settingsRowHover
-            : "transparent"
+        anchors.leftMargin: 1
+        anchors.rightMargin: 1
+        topLeftRadius: rowRoot.firstInCard ? rowRoot.innerRadius : 0
+        topRightRadius: rowRoot.firstInCard ? rowRoot.innerRadius : 0
+        bottomLeftRadius: rowRoot.lastInCard ? rowRoot.innerRadius : 0
+        bottomRightRadius: rowRoot.lastInCard ? rowRoot.innerRadius : 0
+        color: !rowRoot.wholeRowTarget ? "transparent"
+            : (rowMouse.pressed ? Theme.settingsRowPress
+                : (rowMouse.containsMouse ? Theme.settingsRowHover : Theme.withA(Theme.settingsRowHover, 0)))
+        Behavior on color {
+            ColorAnimation {
+                duration: rowMouse.pressed ? Motion.pressDown : (rowMouse.containsMouse ? Motion.hoverIn : Motion.hoverOut)
+                easing.type: Easing.OutCubic
+            }
+        }
     }
 
     // Jump highlight (settingsHitFill + 1 px settingsHitRim, radius 10, over the dividers).
@@ -216,7 +248,7 @@ Item {
         anchors.margins: 1
         visible: rowRoot.activeFocus && rowRoot.kind.length > 0
         color: "transparent"
-        radius: 4
+        radius: (rowRoot.firstInCard || rowRoot.lastInCard) ? Math.max(0, Theme.settingsCardRadius - 2) : 0
         border.width: 2
         border.color: Theme.focusRing
     }
@@ -230,7 +262,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         anchors.leftMargin: Theme.settingsRowPadX
         anchors.rightMargin: Theme.settingsRowPadX
-        spacing: 16
+        spacing: Theme.settingsRowGap
 
         Column {
             id: wideTextCol
@@ -240,13 +272,14 @@ Item {
             spacing: 2
 
             Text {
+                objectName: "settingsRowLabel"
                 width: parent.width
                 text: rowRoot.title
                 textFormat: Text.PlainText
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
-                font.weight: Theme.fontWeightMedium
+                font.weight: Theme.fontWeightRegular
                 font.hintingPreference: Font.PreferNoHinting
                 wrapMode: Text.WordWrap
             }
@@ -360,7 +393,7 @@ Item {
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
-                font.weight: Theme.fontWeightMedium
+                font.weight: Theme.fontWeightRegular
                 font.hintingPreference: Font.PreferNoHinting
                 wrapMode: Text.WordWrap
             }

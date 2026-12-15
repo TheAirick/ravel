@@ -85,10 +85,15 @@ QtObject {
 
     // ---- native Settings page tokens (RAV-33 §2.4) ----
     readonly property color settingsPageBg: canvasBackdrop
-    readonly property color settingsCardFill: dark ? Qt.rgba(1, 1, 1, 0.035) : Qt.rgba(0, 0, 0, 0.025)
-    readonly property color settingsCardStroke: canvasRim
-    readonly property color settingsRowDivider: inkA(0.06)
-    readonly property color settingsRowHover: dark ? Qt.rgba(1, 1, 1, 0.025) : Qt.rgba(0, 0, 0, 0.02)
+    // RAV-51 §4.1/§4.2 card and row tokens.
+    readonly property color settingsCardFill: dark ? inkA(0.045) : inkA(0.03)
+    readonly property color settingsCardStroke: dark ? inkA(0.07) : inkA(0.08)
+    readonly property color settingsRowDivider: inkA(0.07)
+    readonly property color settingsRowHover: inkA(0.035)
+    readonly property color settingsRowPress: inkA(0.06)
+    readonly property color settingsControlFill: inkA(0.08)
+    readonly property color settingsControlFillHover: inkA(0.11)
+    readonly property color settingsControlRim: inkA(0.09)
     readonly property color settingsRailSelFill: inkA(0.10)            // RAV-51: neutral pill (was accent α0.16/0.12)
     readonly property color settingsRailHover: inkA(0.06)
     readonly property color settingsInfoFill: withA(workspaceAccent, 0.08)
@@ -104,17 +109,24 @@ QtObject {
     readonly property int settingsPagePadTop: pick(28, 32, 36)
     readonly property int settingsPagePadX: pick(24, 28, 32)
     readonly property int settingsCardRadius: pick(10, 12, 14)
-    readonly property int settingsRowMinHSub: pick(44, 52, 56)
-    readonly property int settingsRowMinHPlain: pick(40, 44, 48)
-    readonly property int settingsRowPadX: pick(14, 16, 18)
-    readonly property int settingsRowPadY: pick(10, 12, 14)
-    readonly property int settingsGroupGap: pick(20, 24, 28)
-    readonly property int settingsGroupLabelGap: 8
-    readonly property int settingsSegH: pick(26, 28, 30)
+    // RAV-51: one minimum row height; rows with a description grow to fit (about 54 at default).
+    readonly property int settingsRowMinH: pick(40, 44, 48)
+    readonly property int settingsRowMinHSub: settingsRowMinH
+    readonly property int settingsRowMinHPlain: settingsRowMinH
+    readonly property int settingsRowPadX: pick(12, 14, 16)
+    readonly property int settingsRowPadY: pick(8, 10, 12)
+    readonly property int settingsRowGap: 12
+    readonly property int settingsGroupGap: pick(16, 20, 24)
+    readonly property int settingsGroupLabelGap: 6
+    readonly property int settingsGroupLabelSize: 12
+    // Dropdowns, segmented controls and secondary buttons share one height (RAV-51 §4.3).
+    readonly property int settingsControlH: pick(24, 26, 28)
+    readonly property int settingsControlRadius: 7
+    readonly property int settingsSegH: settingsControlH
     readonly property int settingsToggleW: pick(34, 36, 38)
     readonly property int settingsToggleH: pick(20, 20, 22)
     readonly property int settingsSwatchSize: pick(20, 22, 24)
-    readonly property int settingsDropdownH: pick(28, 30, 32)
+    readonly property int settingsDropdownH: settingsControlH
 
     // ---- RAV-51 Settings rail, header and search ----
     readonly property int settingsRailW: pick(200, 216, 232)

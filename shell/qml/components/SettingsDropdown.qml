@@ -136,14 +136,14 @@ Item {
     Rectangle {
         id: triggerBtn
         anchors.fill: parent
-        radius: Theme.radiusControl
+        radius: Theme.settingsControlRadius
         color: triggerMouse.pressed
             ? Theme.fillPressed
-            : ((triggerMouse.containsMouse || menuPopup.visible) ? Theme.fillStrong : Theme.fillMuted)
+            : ((triggerMouse.containsMouse || menuPopup.visible) ? Theme.settingsControlFillHover : Theme.settingsControlFill)
         border.width: triggerBtn.activeFocus ? 2 : 1
         border.color: triggerBtn.activeFocus
             ? Theme.focusRing
-            : (selectedEntry && selectedEntry.stale ? Theme.danger : Theme.stroke)
+            : (selectedEntry && selectedEntry.stale ? Theme.danger : Theme.settingsControlRim)
         activeFocusOnTab: dropdown.enabled
 
         Keys.onSpacePressed: dropdown.openMenu()
@@ -165,15 +165,15 @@ Item {
                     ? Theme.danger
                     : (dropdown.loadingText.length > 0 ? Theme.textTertiary : Theme.textPrimary)
                 font.family: Theme.fontFamily
-                font.pixelSize: Theme.fontSmall + 1
-                font.weight: Theme.fontWeightMedium
+                font.pixelSize: Theme.fontSmall + 2
+                font.weight: Theme.fontWeightRegular
                 font.hintingPreference: Font.PreferNoHinting
                 elide: Text.ElideRight
             }
 
             WonderIcon {
                 name: "chevron-down"
-                opticalSize: 16
+                opticalSize: 12
                 color: Theme.textSecondary
                 rotation: menuPopup.visible ? 180 : 0
 

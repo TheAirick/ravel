@@ -52,6 +52,7 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QClipboard>
+#include <QColor>
 #include <QCryptographicHash>
 #include <QKeyEvent>
 #include <QMimeData>
@@ -4685,19 +4686,21 @@ int main(int argc, char* argv[])
                     tabMgr->activateTab(settingsId);
                     pumpMs(60);
 
-                    // ---- Step 5: Narrow mode (460 px & 280 px floor) -> all 7 pills visible/unclipped + no overflow + Automation 280px (RAV-33) ----
+                    // ---- Step 5: Narrow mode (460 px & 280 px floor) -> the RAV-51 page list shows every page unclipped + no overflow + Automation 280px (RAV-33) ----
                     qreal const origW = settingsPage->width();
                     QStringList const allSectionIds = Ravel::TabManager::settingsPageSlugs();
                     auto verifyAllPillsVisibleUnclipped = [&](qreal testWidth) -> bool {
                         settingsPage->setWidth(testWidth);
-                        pumpMs(80);
-                        auto* bar = findQuickItem(settingsPage, QStringLiteral("settingsNarrowPillBar"));
+                        pumpMs(40);
+                        QMetaObject::invokeMethod(settingsPage, "openNarrowList");
+                        pumpMs(260);
+                        auto* bar = findQuickItem(settingsPage, QStringLiteral("settingsNarrowList"));
                         if (!bar || !bar->isVisible() || bar->width() <= 0.0 || bar->height() <= 0.0)
                             return false;
                         QPointF const barTopLeft = bar->mapToScene(QPointF(0.0, 0.0));
                         QRectF const barSceneRect(barTopLeft.x(), barTopLeft.y(), bar->width(), bar->height());
                         for (QString const& secId : allSectionIds) {
-                            auto* pill = findQuickItem(settingsPage, QStringLiteral("settingsPillItem_") + secId);
+                            auto* pill = findQuickItem(settingsPage, QStringLiteral("settingsListItem_") + secId);
                             if (!pill || !pill->isVisible() || pill->width() <= 0.0 || pill->height() <= 0.0)
                                 return false;
                             QPointF const pTL = pill->mapToScene(QPointF(0.0, 0.0));
@@ -4784,6 +4787,28 @@ int main(int argc, char* argv[])
                         && wcAfterPeek == wcBeforePeek
                         && savedPeek;
 
+                    // RAV-51: Mini Ravel keeps its own Settings back stack (not the tab's).
+                    bool peekStackOk = false;
+                    QString peekMode;
+                    if (peekSettingsPage) {
+                        peekMode = peekSettingsPage->property("layoutMode").toString();
+                        bool const ownStack = !peekSettingsPage->property("usesTabHistory").toBool();
+                        QVariant navRet;
+                        QMetaObject::invokeMethod(peekSettingsPage, "navigateTo", Q_RETURN_ARG(QVariant, navRet),
+                            Q_ARG(QVariant, QStringLiteral("tabs")));
+                        pumpMs(80);
+                        bool const pushed = peekSettingsPage->property("activeCategory").toString() == QStringLiteral("tabs")
+                            && peekSettingsPage->property("historyCanGoBack").toBool();
+                        QMetaObject::invokeMethod(peekSettingsPage, "goBack", Q_RETURN_ARG(QVariant, navRet));
+                        pumpMs(80);
+                        bool const back = peekSettingsPage->property("activeCategory").toString() == QStringLiteral("fallback")
+                            && !peekSettingsPage->property("showingNarrowList").toBool();
+                        peekStackOk = ownStack && pushed && back;
+                        if (!peekStackOk)
+                            std::cerr << "  step6: peek stack own=" << ownStack << " pushed=" << pushed << " back=" << back
+                                      << " mode=" << peekMode.toStdString() << '\n';
+                    }
+
                     QVariant promotedIdVar;
                     QMetaObject::invokeMethod(
                         peekWin,
@@ -4795,7 +4820,8 @@ int main(int argc, char* argv[])
                         && !peekWin->isVisible()
                         && tabMgr->activeTabId() == settingsId
                         && tabMgr->activeUrl() == QStringLiteral("ravel://settings/fallback");
-                    reportStep(QStringLiteral("6.mini-ravel-peek"), peekStateOk && promotedOk);
+                    reportStep(QStringLiteral("6.mini-ravel-peek"), peekStateOk && peekStackOk && promotedOk,
+                        QStringLiteral("layout=%1 ownBackStack=%2").arg(peekMode).arg(peekStackOk ? "true" : "false"));
                 }
 
                 // ---- Step 7: Zero-Chrome toggleSettings -> Peek, second closes, peekEnabled=false -> in-tab ----
@@ -6246,12 +6272,262 @@ int main(int argc, char* argv[])
                     reportStep(QStringLiteral("19.rav51-search"), step19Fail.isEmpty(), step19Fail.join(QStringLiteral("; ")));
                 }
 
+                // ---- Step 20: RAV-51 cards, rows, medium rail, narrow list, light mode ----
+                if (tabMgr) {
+                    QSize const step20OrigSize = rootWindow->size();
+                    rootWindow->resize(1600, 1000);
+                    config->setChromeMode(QStringLiteral("sidebar"));
+                    config->setThemeMode(QStringLiteral("dark"));
+                    config->setMotionMode(QStringLiteral("full"));
+                    config->setDensity(QStringLiteral("default"));
+                    config->setAutomationEnabled(true);
+                    config->flushPendingWrites();
+                    pumpMs(60);
+                    QStringList step20Fail;
+                    auto fail20 = [&](QString const& why) { step20Fail.append(why); };
+                    QStringList const slugs20 = Ravel::TabManager::settingsPageSlugs();
+                    int const cardTab = tabMgr->createTab(QStringLiteral("ravel://settings/general"), true);
+                    QQuickItem* page = nullptr;
+                    pumpUntil([&]() {
+                        page = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(cardTab));
+                        return page && page->isVisible();
+                    }, 800);
+                    pumpMs(60);
+                    auto goTo = [&](QString const& route) {
+                        tabMgr->settingsNavigate(cardTab, route);
+                        pumpUntil([&]() { return page && page->property("currentPath").toString() == route; }, 800);
+                        pumpMs(120);
+                    };
+                    auto activeLoaderItem = [&](QString const& route) -> QQuickItem* {
+                        return page ? findQuickItem(page, QStringLiteral("settingsCategory_") + route.section(QLatin1Char('/'), -1)) : nullptr;
+                    };
+                    // Row metrics on every page at one density: min height, 26 px controls, full-width
+                    // dividers, regular-weight labels.
+                    auto checkRows = [&](QString const& density, qreal minH, qreal controlH, bool full) {
+                        config->setDensity(density);
+                        config->flushPendingWrites();
+                        pumpMs(80);
+                        int rowsChecked = 0;
+                        QStringList bad;
+                        for (QString const& slug : slugs20) {
+                            goTo(slug);
+                            QQuickItem* cat = activeLoaderItem(slug);
+                            if (!cat) {
+                                bad.append(slug + QStringLiteral(" not loaded"));
+                                continue;
+                            }
+                            for (QQuickItem* row : findAllQuickItems(cat, QStringLiteral("settingsRow_"))) {
+                                if (!row->isVisible() || !row->property("rowEnabled").isValid())
+                                    continue; // not a SettingsRow
+                                ++rowsChecked;
+                                if (row->height() + 0.5 < minH)
+                                    bad.append(QStringLiteral("%1 h=%2").arg(row->objectName()).arg(row->height()));
+                                if (!full)
+                                    continue;
+                                if (auto* label = findQuickItem(row, QStringLiteral("settingsRowLabel"))) {
+                                    QFont const f = label->property("font").value<QFont>();
+                                    if (f.weight() != QFont::Normal)
+                                        bad.append(QStringLiteral("%1 weight=%2").arg(row->objectName()).arg(int(f.weight())));
+                                }
+                                QQuickItem* divider = nullptr;
+                                for (QQuickItem* ch : row->childItems()) {
+                                    if (ch->objectName() == QStringLiteral("settingsRowDivider"))
+                                        divider = ch;
+                                }
+                                if (divider && divider->isVisible() && std::abs(divider->width() - (row->width() - 2.0)) > 0.6)
+                                    bad.append(QStringLiteral("%1 divider=%2/%3").arg(row->objectName()).arg(divider->width()).arg(row->width()));
+                            }
+                            for (QQuickItem* ctl : findAllQuickItems(cat, QStringLiteral("settingsControl_"))) {
+                                if (!ctl->isVisible())
+                                    continue;
+                                bool const isDropdown = ctl->property("displayLabel").isValid();
+                                bool const isSegmented = ctl->property("degradedToDropdown").isValid();
+                                if ((isDropdown || isSegmented) && std::abs(ctl->height() - controlH) > 0.6)
+                                    bad.append(QStringLiteral("%1 controlH=%2").arg(ctl->objectName()).arg(ctl->height()));
+                            }
+                        }
+                        if (!bad.isEmpty())
+                            fail20(QStringLiteral("%1 rows: %2").arg(density, bad.mid(0, 8).join(QStringLiteral(", "))));
+                        std::cout << "  step20: " << density.toStdString() << " " << rowsChecked << " rows checked\n";
+                    };
+                    checkRows(QStringLiteral("default"), 44.0, 26.0, true);
+                    checkRows(QStringLiteral("compact"), 40.0, 24.0, false);
+                    checkRows(QStringLiteral("comfortable"), 48.0, 28.0, false);
+                    config->setDensity(QStringLiteral("default"));
+                    config->flushPendingWrites();
+                    pumpMs(60);
+
+                    // Cards: dark fill alpha 0.045, no clip.
+                    goTo(QStringLiteral("appearance"));
+                    auto cardAlpha = [&]() -> qreal {
+                        auto* surf = findQuickItem(activeLoaderItem(QStringLiteral("appearance")), QStringLiteral("settingsCardSurface"));
+                        return surf ? surf->property("color").value<QColor>().alphaF() : -1.0;
+                    };
+                    {
+                        auto* surf = findQuickItem(activeLoaderItem(QStringLiteral("appearance")), QStringLiteral("settingsCardSurface"));
+                        if (!surf || surf->clip())
+                            fail20(QStringLiteral("card surface missing or clipping"));
+                    }
+                    qreal const darkAlpha = cardAlpha();
+                    if (std::abs(darkAlpha - 0.045) > 0.004)
+                        fail20(QStringLiteral("dark card alpha %1").arg(darkAlpha));
+
+                    // Medium (700 px): 52 px rail, one tile per page, no labels.
+                    {
+                        qreal const sidebarW = rootWindow->width() - page->width();
+                        rootWindow->resize(int(sidebarW + 700), 1000);
+                        pumpMs(160);
+                        auto* rail = findQuickItem(page, QStringLiteral("settingsRail"));
+                        int tiles = 0;
+                        int labels = 0;
+                        for (QString const& slug : slugs20) {
+                            auto* tile = findQuickItem(page, QStringLiteral("settingsRailTile_") + slug);
+                            auto* label = findQuickItem(page, QStringLiteral("settingsRailLabel_") + slug);
+                            if (tile && tile->isVisible())
+                                ++tiles;
+                            if (label && label->isVisible())
+                                ++labels;
+                        }
+                        bool const mediumOk = page->property("layoutMode").toString() == QStringLiteral("medium")
+                            && rail && rail->isVisible() && std::abs(rail->width() - 52.0) < 0.6
+                            && tiles == slugs20.size() && labels == 0;
+                        if (!mediumOk)
+                            fail20(QStringLiteral("medium rail mode=%1 w=%2 tiles=%3 labels=%4 (page w=%5)")
+                                       .arg(page->property("layoutMode").toString()).arg(rail ? rail->width() : -1)
+                                       .arg(tiles).arg(labels).arg(page->width()));
+                        rootWindow->resize(1600, 1000);
+                        pumpMs(80);
+                    }
+
+                    // Narrow (420 px): a fresh Settings tab opens on the page list; picking Tabs pushes it;
+                    // Back returns to the list.
+                    QString const shotDir = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");
+                    auto shootPage = [&](QQuickItem* p, QString const& name) {
+                        if (shotDir.isEmpty() || !p)
+                            return;
+                        QDir().mkpath(shotDir);
+                        QImage const img = rootWindow->grabWindow();
+                        QPointF const tl = p->mapToScene(QPointF(0, 0));
+                        qreal const dpr = img.devicePixelRatio() > 0 ? img.devicePixelRatio() : 1.0;
+                        QRect const r(int(tl.x() * dpr), int(tl.y() * dpr), int(p->width() * dpr), int(p->height() * dpr));
+                        img.copy(r).save(QDir(shotDir).filePath(name));
+                    };
+                    {
+                        int const listTab = tabMgr->createTab(QStringLiteral("ravel://settings"), true);
+                        QQuickItem* lp = nullptr;
+                        pumpUntil([&]() {
+                            lp = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(listTab));
+                            return lp && lp->isVisible();
+                        }, 800);
+                        qreal const sidebarW = rootWindow->width() - (lp ? lp->width() : 0);
+                        rootWindow->resize(int(sidebarW + 420), 760);
+                        pumpMs(200);
+                        auto* list = lp ? findQuickItem(lp, QStringLiteral("settingsNarrowList")) : nullptr;
+                        auto* pillBar = lp ? findQuickItem(lp, QStringLiteral("settingsNarrowPillBar")) : nullptr;
+                        auto* hdrTitle = lp ? findQuickItem(lp, QStringLiteral("settingsHeaderTitle")) : nullptr;
+                        bool const listShown = lp && lp->property("layoutMode").toString() == QStringLiteral("narrow")
+                            && list && list->isVisible() && !pillBar
+                            && hdrTitle && hdrTitle->property("text").toString() == QStringLiteral("Settings");
+                        int listItems = 0;
+                        for (QString const& slug : slugs20) {
+                            auto* it = lp ? findQuickItem(lp, QStringLiteral("settingsListItem_") + slug) : nullptr;
+                            if (it && it->isVisible())
+                                ++listItems;
+                        }
+                        shootPage(lp, QStringLiteral("settings-narrow-list.png"));
+                        int const histBefore = tabMgr->settingsHistoryLength(listTab);
+                        bool picked = false;
+                        if (auto* tabsItem = lp ? findQuickItem(lp, QStringLiteral("settingsListItem_tabs")) : nullptr) {
+                            QPointF const c = tabsItem->mapToScene(QPointF(tabsItem->width() * 0.5, tabsItem->height() * 0.5));
+                            QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+                            QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(rootWindow, &press);
+                            QCoreApplication::sendEvent(rootWindow, &release);
+                            pumpMs(300);
+                            picked = lp->property("activeCategory").toString() == QStringLiteral("tabs")
+                                && !lp->property("showingNarrowList").toBool()
+                                && tabMgr->settingsHistoryLength(listTab) == histBefore + 1
+                                && hdrTitle && hdrTitle->property("text").toString() == QStringLiteral("Tabs");
+                        }
+                        shootPage(lp, QStringLiteral("settings-narrow-tabs.png"));
+                        bool backToList = false;
+                        if (auto* hb = lp ? findQuickItem(lp, QStringLiteral("settingsHeaderBack")) : nullptr) {
+                            bool const active = hb->property("active").toBool();
+                            QVariant r;
+                            QMetaObject::invokeMethod(lp, "goBack", Q_RETURN_ARG(QVariant, r));
+                            pumpMs(300);
+                            backToList = active && lp->property("showingNarrowList").toBool()
+                                && list && list->isVisible()
+                                && hdrTitle && hdrTitle->property("text").toString() == QStringLiteral("Settings");
+                        }
+                        if (!(listShown && listItems == slugs20.size() && picked && backToList))
+                            fail20(QStringLiteral("narrow list shown=%1 items=%2/%3 picked=%4 backToList=%5")
+                                       .arg(listShown).arg(listItems).arg(slugs20.size()).arg(picked).arg(backToList));
+
+                        // 280 px floor: nothing overflows horizontally on any page.
+                        rootWindow->resize(int(sidebarW + 280), 760);
+                        pumpMs(120);
+                        QStringList overflow;
+                        for (QString const& slug : slugs20) {
+                            tabMgr->settingsNavigate(listTab, slug);
+                            pumpUntil([&]() { return lp->property("currentPath").toString() == slug; }, 800);
+                            pumpMs(120);
+                            qreal const pw = lp->width();
+                            QVector<QQuickItem*> items = findAllQuickItems(lp, QStringLiteral("settingsRow_"));
+                            items += findAllQuickItems(lp, QStringLiteral("settingsControl_"));
+                            for (QQuickItem* item : items) {
+                                if (!item->isVisible())
+                                    continue;
+                                QPointF const tl = item->mapToItem(lp, QPointF(0, 0));
+                                if (tl.x() < -1.0 || tl.x() + item->width() > pw + 1.5) {
+                                    overflow.append(slug + QLatin1Char('/') + item->objectName());
+                                    break;
+                                }
+                            }
+                        }
+                        if (!overflow.isEmpty())
+                            fail20(QStringLiteral("overflow at 280: %1").arg(overflow.join(QStringLiteral(", "))));
+                        tabMgr->closeTab(listTab);
+                        rootWindow->resize(1600, 1000);
+                        pumpMs(80);
+                    }
+
+                    // Light mode: same structure, card fill uses the light alpha.
+                    tabMgr->activateTab(cardTab);
+                    goTo(QStringLiteral("appearance"));
+                    config->setThemeMode(QStringLiteral("light"));
+                    config->flushPendingWrites();
+                    pumpMs(200);
+                    qreal const lightAlpha = cardAlpha();
+                    if (std::abs(lightAlpha - 0.03) > 0.004)
+                        fail20(QStringLiteral("light card alpha %1").arg(lightAlpha));
+                    if (!shotDir.isEmpty())
+                        rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-appearance-light.png")));
+                    config->setThemeMode(QStringLiteral("dark"));
+                    config->flushPendingWrites();
+                    pumpMs(120);
+                    if (!shotDir.isEmpty()) {
+                        for (QString const& slug : slugs20) {
+                            goTo(slug);
+                            pumpMs(330);
+                            rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-%1.png").arg(slug)));
+                        }
+                    }
+
+                    config->resetCategory(QStringLiteral("automation"));
+                    config->flushPendingWrites();
+                    tabMgr->closeTab(cardTab);
+                    rootWindow->resize(step20OrigSize);
+                    pumpMs(60);
+                    reportStep(QStringLiteral("20.rav51-cards-and-widths"), step20Fail.isEmpty(), step20Fail.join(QStringLiteral("; ")));
+                }
+
 
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (19/19 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (20/20 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

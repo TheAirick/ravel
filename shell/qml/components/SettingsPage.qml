@@ -48,6 +48,7 @@ Rectangle {
     property string historyBackTitle: ""
     property string historyForwardTitle: ""
     property int _lastHistoryIndex: -1
+    property int historyIndex: -1
     property var _localHistory: []          // peek host: [{ route, scrollY, query }]
     property int _localIndex: -1
 
@@ -71,6 +72,34 @@ Rectangle {
     property real pageTransitionOpacity: 1.0
     property bool _initialized: false
     property bool narrowSearchOpen: false
+
+    // ---- Narrow (< 600 px): two levels, like phone settings (§8) ----
+    // The page list shows for a fresh Settings tab and after Back from a page opened from it.
+    property bool narrowListOpen: false
+    property int _listReturnIndex: -1
+    readonly property bool showingNarrowList: isNarrow && narrowListOpen && !searching
+
+    function currentHistoryIndex() {
+        if (settingsPage.usesTabHistory)
+            return settingsPage.tabManager.settingsHistoryIndex(settingsPage.tabId)
+        return settingsPage._localIndex
+    }
+
+    function openNarrowList() {
+        settingsPage.narrowListOpen = true
+        settingsPage._listReturnIndex = -1
+        contentFlick.contentY = 0
+        settingsPage.startPageTransition(-Motion.settingsSubpageShift, 0, Motion.settingsHistorySlide)
+    }
+
+    // Picking a page from the list pushes it; Back from there returns to the list.
+    function pickFromList(slug) {
+        settingsPage.narrowListOpen = false
+        settingsPage.navigateTo(slug)
+        settingsPage._listReturnIndex = settingsPage.currentHistoryIndex()
+        contentFlick.contentY = 0
+        settingsPage.startPageTransition(Motion.settingsSubpageShift, 0, Motion.settingsHistorySlide)
+    }
 
     // ---- Navigation API ----
 
@@ -109,6 +138,12 @@ Rectangle {
     function goBack() {
         if (settingsPage.searching) {
             settingsPage.clearSearch()
+            return true
+        }
+        // Narrow: Back from a page opened from the list (or from the first page) shows the list.
+        if (settingsPage.isNarrow && !settingsPage.narrowListOpen
+                && (settingsPage.currentHistoryIndex() === settingsPage._listReturnIndex || !settingsPage.historyCanGoBack)) {
+            settingsPage.openNarrowList()
             return true
         }
         if (settingsPage.usesTabHistory)
@@ -361,6 +396,7 @@ Rectangle {
             entries = settingsPage._localHistory
             idx = settingsPage._localIndex
         }
+        settingsPage.historyIndex = idx
         settingsPage.historyCanGoBack = idx > 0
         settingsPage.historyCanGoForward = idx >= 0 && idx < entries.length - 1
         settingsPage.historyBackTitle = idx > 0 ? SettingsIndex.titleForRoute(entryRoute(entries[idx - 1])) : ""
@@ -392,6 +428,8 @@ Rectangle {
 
         var pathChanged = nextPath !== settingsPage.currentPath
         var wasSub = settingsPage.activeSub.length > 0
+        if (settingsPage._initialized && (pathChanged || nextAnchor.length > 0))
+            settingsPage.narrowListOpen = false
         settingsPage.currentPath = nextPath
         settingsPage.currentAnchor = nextAnchor
         settingsPage.refreshHistoryState()
@@ -601,6 +639,7 @@ Rectangle {
             settingsPage._localIndex = 0
         }
         settingsPage.applyRoute(initial, "")
+        settingsPage.narrowListOpen = initial === "general" && settingsPage.historyLength() <= 1
         settingsPage._initialized = true
     }
 
@@ -956,58 +995,6 @@ Rectangle {
                         width: parent.width
                         spacing: 16
 
-                        // Narrow (< 600 px) wrapping page bar (replaced by the two-level list in step 3).
-                        Flow {
-                            id: pillFlow
-                            objectName: "settingsNarrowPillBar"
-                            visible: settingsPage.isNarrow
-                            width: parent.width
-                            spacing: 6
-
-                            Repeater {
-                                model: settingsPage.isNarrow ? SettingsIndex.pages : []
-
-                                delegate: Rectangle {
-                                    id: pillBtn
-                                    required property var modelData
-                                    readonly property bool selected: settingsPage.activePage === modelData.slug
-                                    objectName: "settingsPillItem_" + modelData.slug
-                                    implicitWidth: pillLabel.implicitWidth + 22
-                                    width: Math.min(implicitWidth, Math.max(24, pillFlow.width))
-                                    height: 28
-                                    radius: 14
-                                    color: selected ? Theme.settingsRailSelFill : (pillMouse.containsMouse ? Theme.fillHover : Theme.fillMuted)
-                                    activeFocusOnTab: true
-                                    border.width: activeFocus ? 2 : 0
-                                    border.color: Theme.focusRing
-
-                                    Keys.onSpacePressed: settingsPage.navigateTo(pillBtn.modelData.slug)
-                                    Keys.onReturnPressed: settingsPage.navigateTo(pillBtn.modelData.slug)
-
-                                    Text {
-                                        id: pillLabel
-                                        anchors.centerIn: parent
-                                        width: Math.min(implicitWidth, pillBtn.width - 16)
-                                        text: pillBtn.modelData.title
-                                        color: pillBtn.selected ? Theme.textActive : Theme.textSecondary
-                                        font.family: Theme.fontFamily
-                                        font.pixelSize: Theme.fontSmall + 1
-                                        font.weight: Theme.fontWeightMedium
-                                        font.hintingPreference: Font.PreferNoHinting
-                                        elide: Text.ElideRight
-                                    }
-
-                                    MouseArea {
-                                        id: pillMouse
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        cursorShape: Qt.PointingHandCursor
-                                        onClicked: settingsPage.navigateTo(pillBtn.modelData.slug)
-                                    }
-                                }
-                            }
-                        }
-
                         // ---- Global state banners (§1.3: on every page) ----
                         SettingsBanner {
                             id: invalidConfigBanner
@@ -1078,7 +1065,7 @@ Rectangle {
                             id: narrowSearchBox
                             objectName: "settingsNarrowSearch"
                             visible: settingsPage.layoutMode !== "wide"
-                                && (settingsPage.isNarrow || settingsPage.narrowSearchOpen || settingsPage.searchQuery.length > 0)
+                                && (settingsPage.showingNarrowList || settingsPage.narrowSearchOpen || settingsPage.searchQuery.length > 0)
                             width: parent.width
                             height: Theme.settingsSearchH
                             radius: height / 2
@@ -1126,6 +1113,168 @@ Rectangle {
                             }
                         }
 
+                        // ---- Narrow (< 600 px): the page list, phone-settings style (§8) ----
+                        Column {
+                            id: narrowList
+                            objectName: "settingsNarrowList"
+                            visible: settingsPage.showingNarrowList
+                            width: parent.width
+                            spacing: Theme.settingsGroupGap
+                            opacity: settingsPage.pageTransitionOpacity
+                            transform: Translate { x: settingsPage.pageTransitionX }
+
+                            Repeater {
+                                model: settingsPage.isNarrow ? SettingsIndex.groups : []
+
+                                delegate: SettingsCard {
+                                    id: listGroup
+                                    required property var modelData
+                                    readonly property var groupPages: SettingsIndex.pages.filter(function(pg) { return pg.group === listGroup.modelData.id })
+                                    objectName: "settingsListGroup_" + modelData.id
+                                    visible: groupPages.length > 0
+                                    groupTitle: modelData.title
+
+                                    Repeater {
+                                        model: listGroup.groupPages
+
+                                        delegate: Item {
+                                            id: listItem
+                                            required property var modelData
+                                            required property int index
+                                            objectName: "settingsListItem_" + modelData.slug
+                                            width: parent ? parent.width : 0
+                                            height: Theme.settingsRowMinH
+                                            activeFocusOnTab: true
+
+                                            Keys.onSpacePressed: settingsPage.pickFromList(listItem.modelData.slug)
+                                            Keys.onReturnPressed: settingsPage.pickFromList(listItem.modelData.slug)
+
+                                            Rectangle {
+                                                visible: listItem.index > 0
+                                                anchors.top: parent.top
+                                                anchors.left: parent.left
+                                                anchors.right: parent.right
+                                                anchors.leftMargin: 1
+                                                anchors.rightMargin: 1
+                                                height: 1
+                                                color: Theme.settingsRowDivider
+                                            }
+
+                                            Rectangle {
+                                                readonly property real r: Math.max(0, Theme.settingsCardRadius - 1)
+                                                anchors.fill: parent
+                                                anchors.margins: 1
+                                                anchors.topMargin: listItem.index > 0 ? 1 : 1
+                                                topLeftRadius: listItem.index === 0 ? r : 0
+                                                topRightRadius: listItem.index === 0 ? r : 0
+                                                bottomLeftRadius: listItem.index === listGroup.groupPages.length - 1 ? r : 0
+                                                bottomRightRadius: listItem.index === listGroup.groupPages.length - 1 ? r : 0
+                                                color: listMouse.pressed ? Theme.settingsRowPress
+                                                    : (listMouse.containsMouse ? Theme.settingsRowHover : "transparent")
+                                                border.width: listItem.activeFocus ? 2 : 0
+                                                border.color: Theme.focusRing
+                                            }
+
+                                            Rectangle {
+                                                id: listTile
+                                                x: Theme.settingsRowPadX
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                width: Theme.settingsTile
+                                                height: Theme.settingsTile
+                                                radius: Theme.settingsTileRadius
+                                                color: Theme.settingsTileFill
+                                                border.width: 1
+                                                border.color: Theme.settingsTileRim
+
+                                                WonderIcon {
+                                                    anchors.centerIn: parent
+                                                    name: listItem.modelData.glyph
+                                                    opticalSize: Theme.settingsTileGlyphSize
+                                                    color: Theme.settingsTileGlyph
+                                                }
+                                            }
+
+                                            Text {
+                                                anchors.left: listTile.right
+                                                anchors.leftMargin: 10
+                                                anchors.right: listChevron.left
+                                                anchors.rightMargin: 8
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: listItem.modelData.title
+                                                textFormat: Text.PlainText
+                                                color: Theme.textPrimary
+                                                font.family: Theme.fontFamily
+                                                font.pixelSize: Theme.fontBody
+                                                font.weight: Theme.fontWeightRegular
+                                                font.hintingPreference: Font.PreferNoHinting
+                                                elide: Text.ElideRight
+                                            }
+
+                                            WonderIcon {
+                                                id: listChevron
+                                                anchors.right: parent.right
+                                                anchors.rightMargin: Theme.settingsRowPadX
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                name: "chevron-right"
+                                                opticalSize: 14
+                                                color: Theme.textTertiary
+                                            }
+
+                                            MouseArea {
+                                                id: listMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: settingsPage.pickFromList(listItem.modelData.slug)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // config.toml button under the list (the rail footer in wide/medium).
+                            Rectangle {
+                                id: listFooter
+                                objectName: "settingsNarrowListFooter"
+                                width: parent.width
+                                height: Theme.settingsControlH + 6
+                                radius: Theme.settingsControlRadius
+                                color: listFooterMouse.containsMouse ? Theme.settingsControlFillHover : Theme.settingsControlFill
+                                border.width: 1
+                                border.color: Theme.settingsControlRim
+
+                                Row {
+                                    anchors.centerIn: parent
+                                    spacing: 6
+
+                                    WonderIcon {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "file-code"
+                                        opticalSize: 14
+                                        color: Theme.textSecondary
+                                    }
+
+                                    Text {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: qsTr("Open config.toml")
+                                        color: Theme.textSecondary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSmall + 1
+                                        font.weight: Theme.fontWeightMedium
+                                        font.hintingPreference: Font.PreferNoHinting
+                                    }
+                                }
+
+                                MouseArea {
+                                    id: listFooterMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: RavelConfig.openConfigFile()
+                                }
+                            }
+                        }
+
                         SettingsSearchResults {
                             id: resultsView
                             objectName: "settingsSearchResults"
@@ -1143,7 +1292,7 @@ Rectangle {
                         // ---- Page content (with its intro line, Q3) ----
                         Column {
                             id: pageColumn
-                            visible: !settingsPage.searching
+                            visible: !settingsPage.searching && !settingsPage.showingNarrowList
                             width: parent.width
                             spacing: 14
                             opacity: settingsPage.pageTransitionOpacity
@@ -1217,12 +1366,16 @@ Rectangle {
                 hostMode: settingsPage.hostMode
                 contentX: contentPane.columnX
                 contentWidth: contentPane.columnWidth
-                title: settingsPage.pageTitle
-                parentTitle: settingsPage.parentTitle
+                title: settingsPage.showingNarrowList ? qsTr("Settings") : settingsPage.pageTitle
+                parentTitle: settingsPage.showingNarrowList ? "" : settingsPage.parentTitle
                 resultsTitle: settingsPage.resultsTitle
                 canGoBack: settingsPage.historyCanGoBack || settingsPage.searching
+                    || (settingsPage.isNarrow && !settingsPage.narrowListOpen)
                 canGoForward: settingsPage.historyCanGoForward
-                backTitle: settingsPage.searching ? settingsPage.pageTitle : settingsPage.historyBackTitle
+                backTitle: settingsPage.searching ? settingsPage.pageTitle
+                    : ((settingsPage.isNarrow && !settingsPage.narrowListOpen
+                        && (settingsPage._listReturnIndex === settingsPage.historyIndex || !settingsPage.historyCanGoBack))
+                        ? qsTr("Settings") : settingsPage.historyBackTitle)
                 forwardTitle: settingsPage.historyForwardTitle
                 scrolled: contentFlick.contentY > 0.5
                 onBackClicked: settingsPage.goBack()

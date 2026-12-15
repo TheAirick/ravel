@@ -823,3 +823,41 @@ A: Always General. **(Recommended)**
 B: The page you used last.
 *Why A:* links and the palette are predictable, and each tab's Back/Forward already remembers where you
 were.
+
+---
+
+## 11. As built (2026-12-15, branch `rav-51-settings-build`)
+
+Built in the three steps of §9, one commit each. Screenshots of the built app (offscreen, 1600 × 1000,
+dark, default density, from `--verify-settings` with `RAVEL_SETTINGS_SHOT_DIR`) are in
+[`rav-51/built/`](rav-51/built/): every page, the search states, the narrow list and Tabs at 420 px,
+and Appearance in light mode.
+
+**Where it differs from the mockups, and why**
+
+- **No Rules page, no NEW tags.** Rules (RAV-48) has no engine on `main`, so it is not in the rail;
+  we never ship a placeholder page. Performance is in, with the memory and power settings that
+  already exist (moved from Tabs); RAV-48's stat tiles and tab table come with its engine. NEW tags
+  have no "seen" tracking yet, so none show. The vault sub-page under Passwords is also left for
+  later.
+- **Header Back has no history popover.** The sidebar Back button has no history list to mirror on
+  `main`, so right-click / long-press does nothing yet.
+- **Medium-width search** opens an inline field above the content instead of a 260 px popover over
+  the rail. Same keys and results, one less popup layer.
+- **Shortcut results** are ordered as the shortcut catalogue lists them ("Close menus or Mini Ravel"
+  first); search groups are ordered by their best match, with Shortcuts last.
+- **Row labels keep today's wording** ("Accent Color", "Glass Effect"); the mockups' sentence case
+  would rename strings that tests and users already know. Window controls stays a segmented control.
+- **The narrow page list** shows for a fresh Settings tab (`ravel://settings`, which still lands on
+  General per Q8) and after Back from a page opened from the list.
+- **Licences:** Ladybird, Qt, Inter and Lucide. JetBrains Mono is not bundled, so it is not listed.
+
+**Adding a page** (for example Rules when RAV-48 lands)
+
+1. Add the slug to `settings_page_slugs()` in `shell/src/model/SettingsRoutes.h`.
+2. Add one entry to `pages` in `shell/qml/components/SettingsIndex.js` (slug, title, Lucide glyph,
+   group, optional `intro`), and a tile hue in `Theme.settingsTileHues`.
+3. Add its component to `pageComponents` in `SettingsPage.qml` (objectName `settingsCategory_<slug>`)
+   and the QML file to both lists in `shell/CMakeLists.txt`.
+4. Give every row an `objectName: "settingsRow_<id>"` and add one search-index entry per row in
+   `SettingsIndex.js`. `--verify-settings` step 19 fails until rows and entries match one to one.

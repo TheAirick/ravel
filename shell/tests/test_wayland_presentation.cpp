@@ -6626,7 +6626,7 @@ void test_hover_overlay_and_qml_policy()
                         "RAV-45: SiteControlPopover reader presentation check emits 0 QML warnings");
                 }
 
-                // Narrow 460px (720px window with sidebar) & 280px floor: all 7 pills visible, unclipped, and clickable!
+                // Narrow 460px (720px window with sidebar) & 280px floor: the RAV-51 page list shows every page, unclipped and clickable.
                 QStringList const sections {
                     QStringLiteral("appearance"),
                     QStringLiteral("tabs"),
@@ -6641,13 +6641,15 @@ void test_hover_overlay_and_qml_policy()
                         return false;
                     qaWin->resize(winW, 760);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-                    auto* bar = findQuickExact(qaPage, QStringLiteral("settingsNarrowPillBar"));
+                    QMetaObject::invokeMethod(qaPage, "openNarrowList");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
+                    auto* bar = findQuickExact(qaPage, QStringLiteral("settingsNarrowList"));
                     if (!bar || !bar->isVisible() || bar->width() <= 0.0 || bar->height() <= 0.0)
                         return false;
                     QPointF const bTL = bar->mapToScene(QPointF(0.0, 0.0));
                     QRectF const bRect(bTL.x(), bTL.y(), bar->width(), bar->height());
                     for (QString const& sec : sections) {
-                        auto* pill = findQuickExact(qaPage, QStringLiteral("settingsPillItem_") + sec);
+                        auto* pill = findQuickExact(qaPage, QStringLiteral("settingsListItem_") + sec);
                         if (!pill || !pill->isVisible() || pill->width() <= 0.0 || pill->height() <= 0.0)
                             return false;
                         QPointF const pTL = pill->mapToScene(QPointF(0.0, 0.0));
@@ -6664,7 +6666,9 @@ void test_hover_overlay_and_qml_policy()
                 if (qaWin && qaPage) {
                     qaWin->resize(460, 760);
                     QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
-                    if (auto* fbPill = findQuickExact(qaPage, QStringLiteral("settingsPillItem_fallback"))) {
+                    QMetaObject::invokeMethod(qaPage, "openNarrowList");
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                    if (auto* fbPill = findQuickExact(qaPage, QStringLiteral("settingsListItem_fallback"))) {
                         QPointF const c = fbPill->mapToScene(QPointF(fbPill->width() * 0.5, fbPill->height() * 0.5));
                         QMouseEvent press(QEvent::MouseButtonPress, c, c, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
                         QMouseEvent release(QEvent::MouseButtonRelease, c, c, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
@@ -6674,7 +6678,7 @@ void test_hover_overlay_and_qml_policy()
                     }
                 }
                 check(narrow460Ok && narrow280Ok && qaPage && qaPage->property("activeCategory").toString() == QStringLiteral("fallback"),
-                    "RAV-33 (#bug-01a272dc-bab9): narrow Settings (460px & 280px) wraps all 7 pills visibly with zero clipping and clickable Fallback section");
+                    "RAV-33 (#bug-01a272dc-bab9) / RAV-51: narrow Settings (460px & 280px) lists every page with zero clipping and a clickable Fallback row");
                 if (qaWin) {
                     qaWin->close();
                     QCoreApplication::processEvents();

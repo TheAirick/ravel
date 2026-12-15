@@ -11,17 +11,19 @@ Column {
     width: parent ? parent.width : 0
     spacing: Theme.settingsGroupLabelGap
 
+    // Group label: 12/600 textTertiary at x = 14, 6 px above the card (RAV-51 §4.1).
     Text {
+        objectName: "settingsCardGroupLabel"
         visible: cardRoot.groupTitle.length > 0
         width: parent.width
-        leftPadding: 2
+        leftPadding: 14
+        rightPadding: 14
         text: cardRoot.groupTitle
         textFormat: Text.PlainText
         color: Theme.textTertiary
         font.family: Theme.fontFamily
-        font.pixelSize: Theme.fontSmall
+        font.pixelSize: Theme.settingsGroupLabelSize
         font.weight: Theme.fontWeightSemiBold
-        font.letterSpacing: 0.3
         font.hintingPreference: Font.PreferNoHinting
         elide: Text.ElideRight
     }
@@ -36,7 +38,8 @@ Column {
         color: Theme.settingsCardFill
         border.width: 1
         border.color: Theme.settingsCardStroke
-        clip: true
+        // No clip (keeps scene-graph batching); first/last rows round their own fills (§4.1).
+        clip: false
 
         Column {
             id: cardColumn
