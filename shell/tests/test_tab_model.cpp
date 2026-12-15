@@ -30,7 +30,9 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QQmlEngine>
+#include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QTemporaryDir>
 #include <QThread>
 #include <QVector>
@@ -6112,6 +6114,63 @@ void test_rav42_automation_space_toggle_and_non_destructive_hide()
     }
 }
 
+// RAV-56 bug 8: QML read `Theme.darkMode`, which Theme.qml never declared, so every dark-mode
+// branch silently took the light-mode value. Every `Theme.<name>` / `Motion.<name>` used in QML
+// must be declared in that singleton.
+#ifndef RAVEL_REPO_ROOT_DIR
+#    define RAVEL_REPO_ROOT_DIR "."
+#endif
+
+static QStringList undeclared_singleton_members(QString const& singleton)
+{
+    QDir const qmlRoot(QStringLiteral(RAVEL_REPO_ROOT_DIR "/shell/qml"));
+    QFile defFile(qmlRoot.filePath(singleton + QStringLiteral(".qml")));
+    if (!defFile.open(QIODevice::ReadOnly))
+        return { QStringLiteral("<cannot read %1.qml>").arg(singleton) };
+    QString const def = QString::fromUtf8(defFile.readAll());
+    QSet<QString> declared;
+    static QRegularExpression const declRe(QStringLiteral(
+        R"((?:^|\n)\s*(?:readonly\s+)?(?:default\s+)?(?:property\s+[A-Za-z_<>.]+|function|signal)\s+([A-Za-z_][A-Za-z0-9_]*))"));
+    for (auto it = declRe.globalMatch(def); it.hasNext();)
+        declared.insert(it.next().captured(1));
+
+    QSet<QString> missing;
+    QRegularExpression const useRe(QStringLiteral(R"(\b%1\.([A-Za-z_][A-Za-z0-9_]*))").arg(singleton));
+    QStringList pending { qmlRoot.absolutePath() };
+    while (!pending.isEmpty()) {
+        QDir const dir(pending.takeLast());
+        for (QFileInfo const& fi : dir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot)) {
+            if (fi.isDir()) {
+                pending.append(fi.absoluteFilePath());
+                continue;
+            }
+            if (fi.suffix() != QStringLiteral("qml") && fi.suffix() != QStringLiteral("js"))
+                continue;
+            QFile f(fi.absoluteFilePath());
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            QString const text = QString::fromUtf8(f.readAll());
+            for (auto it = useRe.globalMatch(text); it.hasNext();) {
+                QString const name = it.next().captured(1);
+                if (!declared.contains(name))
+                    missing.insert(QStringLiteral("%1.%2 (%3)").arg(singleton, name, fi.fileName()));
+            }
+        }
+    }
+    QStringList out(missing.begin(), missing.end());
+    out.sort();
+    return out;
+}
+
+void test_qml_singleton_members_exist()
+{
+    QStringList const missing = undeclared_singleton_members(QStringLiteral("Theme"))
+        + undeclared_singleton_members(QStringLiteral("Motion"));
+    if (!missing.isEmpty())
+        std::cout << "  undeclared: " << missing.join(QStringLiteral(", ")).toStdString() << '\n';
+    check(missing.isEmpty(), "Every Theme/Motion member used in QML is declared in Theme.qml/Motion.qml (RAV-56)");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -6134,6 +6193,7 @@ int main(int argc, char* argv[])
     test_session_persistence_and_lazy_restore();
     test_rav56_folder_kind_and_active_tab();
     test_rav56_stack_moves_and_off_screen_tabs();
+    test_qml_singleton_members_exist();
     test_html5_fullscreen_tab_lifecycle();
     test_media_controller_mpris_and_pip_geometry();
     test_split_view_model_and_persistence();

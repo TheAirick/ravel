@@ -112,68 +112,6 @@ void bug_config_dotted_key_ignored()
 }
 
 // ---------------------------------------------------------------------------------------------
-// Bug: QML reads `Theme.darkMode`, which does not exist (Theme.qml defines `dark`). The
-// expression is always undefined, so every dark-mode branch takes the light-mode value: popover
-// opacity in CommandPalette/FindBar/HistoryPopover, the onboarding scrim, Vim hint borders.
-// The check is general: every `Theme.<name>` used in QML must be declared in Theme.qml.
-// ---------------------------------------------------------------------------------------------
-
-#ifndef RAVEL_REPO_ROOT_DIR
-#    define RAVEL_REPO_ROOT_DIR "."
-#endif
-
-QStringList undeclared_singleton_members(QString const& singleton)
-{
-    QDir const qmlRoot(QStringLiteral(RAVEL_REPO_ROOT_DIR "/shell/qml"));
-    QFile defFile(qmlRoot.filePath(singleton + QStringLiteral(".qml")));
-    if (!defFile.open(QIODevice::ReadOnly))
-        return { QStringLiteral("<cannot read %1.qml>").arg(singleton) };
-    QString const def = QString::fromUtf8(defFile.readAll());
-    QSet<QString> declared;
-    static QRegularExpression const declRe(QStringLiteral(
-        R"((?:^|\n)\s*(?:readonly\s+)?(?:default\s+)?(?:property\s+[A-Za-z_<>.]+|function|signal)\s+([A-Za-z_][A-Za-z0-9_]*))"));
-    for (auto it = declRe.globalMatch(def); it.hasNext();)
-        declared.insert(it.next().captured(1));
-
-    QSet<QString> missing;
-    QRegularExpression const useRe(QStringLiteral(R"(\b%1\.([A-Za-z_][A-Za-z0-9_]*))").arg(singleton));
-    QStringList pending { qmlRoot.absolutePath() };
-    while (!pending.isEmpty()) {
-        QDir const dir(pending.takeLast());
-        for (QFileInfo const& fi : dir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot)) {
-            if (fi.isDir()) {
-                pending.append(fi.absoluteFilePath());
-                continue;
-            }
-            if (fi.suffix() != QStringLiteral("qml") && fi.suffix() != QStringLiteral("js"))
-                continue;
-            QFile f(fi.absoluteFilePath());
-            if (!f.open(QIODevice::ReadOnly))
-                continue;
-            QString const text = QString::fromUtf8(f.readAll());
-            for (auto it = useRe.globalMatch(text); it.hasNext();) {
-                QString const name = it.next().captured(1);
-                if (!declared.contains(name))
-                    missing.insert(QStringLiteral("%1.%2 (%3)").arg(singleton, name, fi.fileName()));
-            }
-        }
-    }
-    QStringList out(missing.begin(), missing.end());
-    out.sort();
-    return out;
-}
-
-void bug_qml_theme_dark_mode_undefined()
-{
-    QStringList const missing = undeclared_singleton_members(QStringLiteral("Theme"))
-        + undeclared_singleton_members(QStringLiteral("Motion"));
-    if (!missing.isEmpty())
-        std::cout << "  undeclared: " << missing.join(QStringLiteral(", ")).toStdString() << '\n';
-    known_bug(missing.isEmpty(), "RAV56-QML-1",
-        "QML reads Theme.darkMode, which Theme.qml never declares, so dark-mode branches always use light values");
-}
-
-// ---------------------------------------------------------------------------------------------
 // Structure fuzzer: random sidebar operations, then model invariants and a session round trip.
 // ---------------------------------------------------------------------------------------------
 
@@ -730,7 +668,6 @@ int main(int argc, char* argv[])
     bug_config_inline_table_ignored();
     bug_config_unicode_escape_mangled();
     bug_config_dotted_key_ignored();
-    bug_qml_theme_dark_mode_undefined();
 
     std::cout << "ravel-known-bugs-tests: " << xfailCount << " known bug(s) still reproduce, "
               << xpassCount << " look fixed\n";

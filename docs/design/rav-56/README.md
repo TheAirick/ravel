@@ -15,3 +15,13 @@ fallback); on a GPU they are the usual soft shadow.
 
 The crash card covers the dead page (there is nothing to read behind it). The hang notice leaves
 the frozen page visible behind a light scrim, since its last frame is still useful.
+
+## Dark-mode popovers (bug 8)
+
+`dark-*-before.png` were taken before `Theme.darkMode` became `Theme.dark`, `dark-*-after.png`
+after, all in dark mode over a bright page. Before the fix every dark-mode branch silently used
+the light-mode value. After it, the command palette, find bar and history popover use their
+slightly lower dark-mode opacity (0.82–0.86 instead of 0.90–0.92); behind the frosted backdrop
+they stay solid and readable, so their values were kept as designed. The onboarding scrim gets
+its intended darker dark-mode value (0.48 instead of 0.28), which sets the wizard off the page
+better.
