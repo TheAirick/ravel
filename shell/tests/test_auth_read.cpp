@@ -6,11 +6,14 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
 
 #include <atomic>
 #include <cerrno>
@@ -48,6 +51,34 @@ mode_t fileMode(QString const& path)
     if (::lstat(QFile::encodeName(path).constData(), &st) != 0)
         return 0;
     return st.st_mode & 07777;
+}
+
+// Resolves `hosts` through the background path and waits (running the event loop) until
+// its completion callback has been delivered on this thread.
+bool resolveHostsInBackgroundAndWait(QStringList const& hosts)
+{
+    QEventLoop loop;
+    QObject context;
+    bool done = false;
+    AuthReadPolicy::resolvePublicWebHostsInBackground(hosts, &context, [&]() {
+        done = true;
+        loop.quit();
+    });
+    if (!done) {
+        QTimer::singleShot(10000, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    return done;
+}
+
+void drainEventsFor(int ms)
+{
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < ms) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(5);
+    }
 }
 
 void testConfigParsingSavingAndParity()
@@ -1270,7 +1301,15 @@ void testRav49PublicWebPolicyAndConfig()
     // Offline resolver stub for the live-tab checks: *.nip.io answers loopback (like
     // 127.0.0.1.nip.io), lan-router.example.com answers a LAN address, teredo.example.com a
     // Teredo address, unresolvable.example.com fails; every other name is public.
+    // slow.example.com takes 400 ms to answer. The stub counts lookups made on the
+    // application (GUI) thread outside the explicit blocking API.
+    static std::atomic<int> guiThreadLookups { 0 };
+    static std::atomic<bool> countGuiThreadLookups { false };
     AuthReadPolicy::setHostResolverForTesting([](QString const& host) -> std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> {
+        if (countGuiThreadLookups && QThread::currentThread() == QCoreApplication::instance()->thread())
+            ++guiThreadLookups;
+        if (host == QStringLiteral("slow.example.com"))
+            QThread::msleep(400);
         AuthReadPolicy::ResolvedAddress a;
         if (host == QStringLiteral("unresolvable.example.com"))
             return std::nullopt;
@@ -1293,6 +1332,51 @@ void testRav49PublicWebPolicyAndConfig()
         expect(AuthReadPolicy::resolvePublicWebHost(QStringLiteral("unresolvable.example.com"), msg) == PublicWebCheck::Unresolvable,
             QStringLiteral("resolvePublicWebHost reports failed lookups"));
     }
+
+    // The GUI thread never waits on DNS: a cache miss is refused at once as "still checking"
+    // (fail closed) and the lookup runs on a worker thread.
+    {
+        countGuiThreadLookups = true;
+        QElapsedTimer t;
+        t.start();
+        bool pending = false;
+        bool const allowed = AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"),
+            QStringLiteral("slow.example.com"), AuthReadPolicy::LiveHostCheck::Resolve, &pending);
+        PolicyDecision const waiting = AuthReadPolicy::evaluateLiveTabPolicy(
+            &cfg, true, QStringLiteral("research"), QStringLiteral("Research"), QStringLiteral("https://slow.example.com/wiki"), false);
+        qint64 const elapsed = t.elapsed();
+        expect(!allowed && pending, QStringLiteral("GUI-thread cache miss is refused as pending, not resolved inline"));
+        expect(!waiting.allowed && waiting.status == QStringLiteral("error") && waiting.reason == QStringLiteral("address_check_pending"),
+            QStringLiteral("live-tab policy reports address_check_pending on a cache miss"));
+        expect(elapsed < 200, QStringLiteral("GUI-thread check returns without waiting on a 400 ms lookup (took %1 ms)").arg(elapsed));
+        expect(AuthReadPolicy::hostsNeedingLookup({ QStringLiteral("slow.example.com"), QStringLiteral("SLOW.example.com"), QStringLiteral("93.184.216.34") })
+                == QStringList { QStringLiteral("slow.example.com") },
+            QStringLiteral("hostsNeedingLookup dedupes names and skips IP literals"));
+        expect(resolveHostsInBackgroundAndWait({ QStringLiteral("slow.example.com") }),
+            QStringLiteral("background lookup completes and calls back on the GUI thread"));
+        pending = true;
+        expect(AuthReadPolicy::spaceAllowsLiveHost(&cfg, QStringLiteral("research"), QStringLiteral("Research"),
+                   QStringLiteral("slow.example.com"), AuthReadPolicy::LiveHostCheck::Resolve, &pending)
+                && !pending,
+            QStringLiteral("after the background lookup the cached public answer is used"));
+
+        // A callback whose context object is gone is dropped.
+        bool calledAfterDelete = false;
+        auto* doomed = new QObject;
+        AuthReadPolicy::resolvePublicWebHostsInBackground({ QStringLiteral("gone.example.com") }, doomed, [&]() { calledAfterDelete = true; });
+        delete doomed;
+        drainEventsFor(300);
+        expect(!calledAfterDelete, QStringLiteral("background lookup never calls back into a destroyed object"));
+
+        expect(guiThreadLookups == 0, QStringLiteral("no DNS lookup ran on the GUI thread"));
+        countGuiThreadLookups = false;
+    }
+    // The bridge resolves a command's hosts in the background before running it; do the
+    // same here so the checks below see real answers.
+    expect(resolveHostsInBackgroundAndWait({ QStringLiteral("127.0.0.1.nip.io"), QStringLiteral("169.254.169.254.nip.io"),
+               QStringLiteral("lan-router.example.com"), QStringLiteral("teredo.example.com"),
+               QStringLiteral("unresolvable.example.com"), QStringLiteral("en.wikipedia.org") }),
+        QStringLiteral("prefetch live-tab test hosts"));
 
     // RAV-49 fix 2: live tabs in a public + sandboxed Space resolve the host and refuse
     // private answers; failed lookups fail closed.

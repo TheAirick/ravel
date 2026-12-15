@@ -8,6 +8,7 @@
 #include <QPointer>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 
 #include <memory>
@@ -59,8 +60,19 @@ public:
 
     static bool isSupportedCommand(QString const& cmdType);
 
+    int hostLookupWaitCount() const { return static_cast<int>(m_hostLookupWaits.size()); }
+
 private:
     struct PendingOp;
+
+    // A command parked while the hosts it needs are resolved off the GUI thread.
+    struct HostLookupWait {
+        QString cmdType;
+        QJsonObject cmdObj;
+        CompletionCallback callback;
+    };
+    QStringList liveHostsToCheck(RavelConfig const* cfg, QJsonObject const& cmdObj) const;
+    void dispatchCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback);
 
     struct ResolvedTarget {
         bool ok { false };
@@ -119,6 +131,8 @@ private:
     int m_agentIdleTimeoutMs { kDefaultAgentIdleMs };
     quint64 m_nextOpId { 1 };
     std::vector<std::unique_ptr<PendingOp>> m_pendingOps;
+    QHash<quint64, HostLookupWait> m_hostLookupWaits;
+    quint64 m_nextHostLookupWaitId { 0 };
 };
 
 }

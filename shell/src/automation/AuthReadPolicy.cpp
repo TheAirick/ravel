@@ -3,10 +3,19 @@
 #include "config/RavelConfig.h"
 #include "engine/PageExtractScripts.h"
 
+#include <atomic>
 #include <cstring>
+#include <memory>
 #include <optional>
 
+#include <QCoreApplication>
 #include <QDateTime>
+#include <QHash>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QPointer>
+#include <QThread>
+#include <QThreadPool>
 #include <QJsonArray>
 #include <QSet>
 #include <QUrl>
@@ -370,10 +379,77 @@ PublicWebCheck AuthReadPolicy::checkPublicWebUrl(QString const& rawUrl, QString&
 }
 
 namespace {
+// Guards the test resolver hook and the live-tab lookup cache (lookups run on worker threads).
+QMutex& host_lookup_mutex()
+{
+    static QMutex mutex;
+    return mutex;
+}
+
 AuthReadPolicy::HostResolverForTesting& host_resolver_for_testing()
 {
     static AuthReadPolicy::HostResolverForTesting resolver;
     return resolver;
+}
+
+struct CachedHostVerdict {
+    PublicWebCheck check { PublicWebCheck::Unresolvable };
+    QString message;
+    qint64 expiresAtMs { 0 };
+};
+
+constexpr qint64 kHostVerdictTtlMs = 60 * 1000;
+constexpr qint64 kFailedLookupTtlMs = 5 * 1000;
+constexpr int kMaxCachedHosts = 512;
+
+QHash<QString, CachedHostVerdict>& host_verdict_cache()
+{
+    static QHash<QString, CachedHostVerdict> cache;
+    return cache;
+}
+
+QString host_cache_key(QString const& host)
+{
+    return host.trimmed().toLower();
+}
+
+void store_host_verdict(QString const& host, PublicWebCheck check, QString const& message)
+{
+    qint64 const now = QDateTime::currentMSecsSinceEpoch();
+    QMutexLocker lock(&host_lookup_mutex());
+    auto& cache = host_verdict_cache();
+    if (cache.size() >= kMaxCachedHosts) {
+        for (auto it = cache.begin(); it != cache.end();)
+            it = it->expiresAtMs <= now ? cache.erase(it) : std::next(it);
+        if (cache.size() >= kMaxCachedHosts)
+            cache.clear();
+    }
+    qint64 const ttl = check == PublicWebCheck::Unresolvable ? kFailedLookupTtlMs : kHostVerdictTtlMs;
+    cache.insert(host_cache_key(host), CachedHostVerdict { check, message, now + ttl });
+}
+
+bool is_ipv4_literal(QString const& host)
+{
+    in_addr literal {};
+    return ::inet_pton(AF_INET, host.toLatin1().constData(), &literal) == 1;
+}
+
+bool on_application_thread()
+{
+    auto* app = QCoreApplication::instance();
+    return app && QThread::currentThread() == app->thread();
+}
+
+// getaddrinfo can block for seconds; a small dedicated pool keeps slow lookups from
+// starving Qt's global pool. Intentionally leaked so exit never waits on a stuck lookup.
+QThreadPool* host_lookup_pool()
+{
+    static QThreadPool* pool = [] {
+        auto* p = new QThreadPool;
+        p->setMaxThreadCount(4);
+        return p;
+    }();
+    return pool;
 }
 
 std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> system_resolve(QByteArray const& name)
@@ -407,7 +483,79 @@ std::optional<std::vector<AuthReadPolicy::ResolvedAddress>> system_resolve(QByte
 
 void AuthReadPolicy::setHostResolverForTesting(HostResolverForTesting resolver)
 {
+    QMutexLocker lock(&host_lookup_mutex());
     host_resolver_for_testing() = std::move(resolver);
+    host_verdict_cache().clear();
+}
+
+void AuthReadPolicy::clearHostCacheForTesting()
+{
+    QMutexLocker lock(&host_lookup_mutex());
+    host_verdict_cache().clear();
+}
+
+std::optional<PublicWebCheck> AuthReadPolicy::cachedPublicWebHost(QString const& host, QString& outMessage)
+{
+    outMessage.clear();
+    if (is_ipv4_literal(host))
+        return resolvePublicWebHost(host, outMessage); // no DNS for literals
+    QMutexLocker lock(&host_lookup_mutex());
+    auto const it = host_verdict_cache().constFind(host_cache_key(host));
+    if (it == host_verdict_cache().constEnd() || it->expiresAtMs <= QDateTime::currentMSecsSinceEpoch())
+        return std::nullopt;
+    outMessage = it->message;
+    return it->check;
+}
+
+QStringList AuthReadPolicy::hostsNeedingLookup(QStringList const& hosts)
+{
+    QStringList out;
+    QString msg;
+    for (QString const& raw : hosts) {
+        QString const host = host_cache_key(raw);
+        if (host.isEmpty() || out.contains(host))
+            continue;
+        if (!cachedPublicWebHost(host, msg))
+            out.append(host);
+    }
+    return out;
+}
+
+void AuthReadPolicy::resolvePublicWebHostsInBackground(QStringList const& hosts, QObject* context, std::function<void()> onDone)
+{
+    QPointer<QObject> const guard(context);
+    bool const hasContext = context != nullptr;
+    auto finish = std::make_shared<std::function<void()>>([guard, hasContext, onDone = std::move(onDone)]() {
+        if (!onDone)
+            return;
+        auto* app = QCoreApplication::instance();
+        if (!app) {
+            if (!hasContext || guard)
+                onDone();
+            return;
+        }
+        // The app object lives for the whole run; `guard` is checked on its thread.
+        QMetaObject::invokeMethod(app, [guard, hasContext, onDone]() {
+            if (hasContext && !guard)
+                return;
+            onDone();
+        }, Qt::QueuedConnection);
+    });
+
+    QStringList const todo = hostsNeedingLookup(hosts);
+    if (todo.isEmpty()) {
+        (*finish)();
+        return;
+    }
+    auto remaining = std::make_shared<std::atomic<int>>(static_cast<int>(todo.size()));
+    for (QString const& host : todo) {
+        host_lookup_pool()->start([host, remaining, finish]() {
+            QString msg;
+            resolvePublicWebHost(host, msg); // stores the verdict
+            if (remaining->fetch_sub(1) == 1)
+                (*finish)();
+        });
+    }
 }
 
 PublicWebCheck AuthReadPolicy::resolvePublicWebHost(QString const& host, QString& outMessage)
@@ -423,8 +571,19 @@ PublicWebCheck AuthReadPolicy::resolvePublicWebHost(QString const& host, QString
         return PublicWebCheck::Ok;
     }
 
-    auto const& hook = host_resolver_for_testing();
+    HostResolverForTesting hook;
+    {
+        QMutexLocker lock(&host_lookup_mutex());
+        hook = host_resolver_for_testing();
+    }
     std::optional<std::vector<ResolvedAddress>> const answers = hook ? hook(host) : system_resolve(name);
+    PublicWebCheck const verdict = checkResolvedAnswers(host, answers, outMessage);
+    store_host_verdict(host, verdict, outMessage);
+    return verdict;
+}
+
+PublicWebCheck AuthReadPolicy::checkResolvedAnswers(QString const& host, std::optional<std::vector<ResolvedAddress>> const& answers, QString& outMessage)
+{
     if (!answers || answers->empty()) {
         outMessage = QStringLiteral("could not resolve '%1'").arg(host);
         return PublicWebCheck::Unresolvable;
@@ -451,25 +610,52 @@ PublicWebCheck AuthReadPolicy::resolvePublicWebHost(QString const& host, QString
     return PublicWebCheck::Ok;
 }
 
-bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check)
+namespace {
+bool public_live_host(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, QString& outCleanHost)
 {
-    if (!config)
-        return false;
-    if (hostMatchesAllowlist(host, config->spaceAutomationAllowedDomains(spaceId, spaceName)))
-        return true;
     if (!config->spacePublicWebEffective(spaceId, spaceName))
         return false;
     if (config->spaceLoginsMode(spaceId, spaceName) != QStringLiteral("sandboxed"))
         return false;
     QString norm;
-    QString cleanHost;
     QString msg;
-    if (checkPublicWebUrl(QStringLiteral("https://") + host + QLatin1Char('/'), norm, cleanHost, msg) != PublicWebCheck::Ok)
+    return AuthReadPolicy::checkPublicWebUrl(QStringLiteral("https://") + host + QLatin1Char('/'), norm, outCleanHost, msg) == PublicWebCheck::Ok;
+}
+}
+
+bool AuthReadPolicy::liveHostNeedsLookup(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host)
+{
+    if (!config || hostMatchesAllowlist(host, config->spaceAutomationAllowedDomains(spaceId, spaceName)))
+        return false;
+    QString cleanHost;
+    return public_live_host(config, spaceId, spaceName, host, cleanHost) && !is_ipv4_literal(cleanHost);
+}
+
+bool AuthReadPolicy::spaceAllowsLiveHost(RavelConfig const* config, QString const& spaceId, QString const& spaceName, QString const& host, LiveHostCheck check, bool* outLookupPending)
+{
+    if (outLookupPending)
+        *outLookupPending = false;
+    if (!config)
+        return false;
+    if (hostMatchesAllowlist(host, config->spaceAutomationAllowedDomains(spaceId, spaceName)))
+        return true;
+    QString cleanHost;
+    if (!public_live_host(config, spaceId, spaceName, host, cleanHost))
         return false;
     if (check == LiveHostCheck::Syntactic)
         return true;
     // RAV-49: a public-looking name that resolves to loopback/LAN (127.0.0.1.nip.io) is
-    // refused; failed lookups fail closed.
+    // refused; failed lookups fail closed. The GUI thread never waits on DNS: it uses the
+    // cache, and a miss is refused while a background lookup fills it.
+    QString msg;
+    if (on_application_thread()) {
+        if (std::optional<PublicWebCheck> const cached = cachedPublicWebHost(cleanHost, msg))
+            return *cached == PublicWebCheck::Ok;
+        if (outLookupPending)
+            *outLookupPending = true;
+        resolvePublicWebHostsInBackground({ cleanHost }, nullptr, {});
+        return false;
+    }
     return resolvePublicWebHost(cleanHost, msg) == PublicWebCheck::Ok;
 }
 
@@ -684,10 +870,15 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
             return dec;
         }
         dec.allowedDomains = config->spaceAutomationAllowedDomains(spaceId, spaceName);
-        if (!spaceAllowsLiveHost(config, spaceId, spaceName, dec.host)) {
+        bool lookupPending = false;
+        if (!spaceAllowsLiveHost(config, spaceId, spaceName, dec.host, LiveHostCheck::Resolve, &lookupPending)) {
             dec.status = QStringLiteral("denied");
             dec.reason = QStringLiteral("domain_not_allowed");
-            if (config->spacePublicWebEffective(spaceId, spaceName)
+            if (lookupPending) {
+                dec.status = QStringLiteral("error");
+                dec.reason = QStringLiteral("address_check_pending");
+                dec.message = QStringLiteral("Ravel is still checking where this website's address points. Try again in a moment.");
+            } else if (config->spacePublicWebEffective(spaceId, spaceName)
                 && config->spaceLoginsMode(spaceId, spaceName) != QStringLiteral("sandboxed")) {
                 dec.message = QStringLiteral("This Space shares your saved logins, so live tabs only open its allowed websites. Public sites can still be read with ravel_read (fresh, signed-out session), or set this Space's logins to Sandboxed.");
             } else if (config->spacePublicWebEffective(spaceId, spaceName)) {

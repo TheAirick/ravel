@@ -1538,11 +1538,79 @@ void AgentBridgeService::ensureTabReadyForOp(
         target.spaceName));
 }
 
+QStringList AgentBridgeService::liveHostsToCheck(RavelConfig const* cfg, QJsonObject const& cmdObj) const
+{
+    QStringList hosts;
+    if (!cfg || !m_tabManager)
+        return hosts;
+    auto const spaceNameOf = [this](QString const& id) {
+        auto const* ws = m_tabManager->workspaceById(id);
+        return ws ? ws->name : id;
+    };
+
+    // The URL an open_tab / navigate / split asks for, in the named Space (or any Space when
+    // the command targets a tab, since that tab's Space decides).
+    QString norm;
+    QString host;
+    if (AuthReadPolicy::validateAuthHttpUrl(cmdObj.value(QStringLiteral("url")).toString().trimmed(), norm, host)) {
+        QString spaceId;
+        QString spaceName;
+        bool needs = false;
+        if (resolveSpace(cmdObj.value(QStringLiteral("space")).toString(), spaceId, spaceName)) {
+            needs = AuthReadPolicy::liveHostNeedsLookup(cfg, spaceId, spaceName, host);
+        } else {
+            for (WorkspaceEntry const& ws : m_tabManager->workspaces()) {
+                if (AuthReadPolicy::liveHostNeedsLookup(cfg, ws.id, ws.name, host)) {
+                    needs = true;
+                    break;
+                }
+            }
+        }
+        if (needs)
+            hosts.append(host);
+    }
+
+    // Every tab a command could act on, so its policy check and the re-checks after the
+    // command find a cached answer.
+    for (TabEntry const& tab : m_tabManager->tabs()) {
+        if (!AuthReadPolicy::validateAuthHttpUrl(tab.url, norm, host))
+            continue;
+        if (AuthReadPolicy::liveHostNeedsLookup(cfg, tab.workspaceId, spaceNameOf(tab.workspaceId), host))
+            hosts.append(host);
+    }
+    return hosts;
+}
+
 void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback)
 {
     if (!callback)
         return;
 
+    // RAV-49: public-web live tabs check where a host points before opening or acting on
+    // it. Those lookups run on worker threads so the browser UI never waits on DNS; the
+    // command runs once they finish (its own checks then hit the cache).
+    RavelConfig* cfg = effectiveConfig();
+    if (cfg && cfg->automationEnabled()) {
+        QStringList const hosts = AuthReadPolicy::hostsNeedingLookup(liveHostsToCheck(cfg, cmdObj));
+        if (!hosts.isEmpty()) {
+            quint64 const waitId = ++m_nextHostLookupWaitId;
+            m_hostLookupWaits.insert(waitId, HostLookupWait { cmdType, cmdObj, std::move(callback) });
+            AuthReadPolicy::resolvePublicWebHostsInBackground(hosts, this, [this, waitId]() {
+                auto it = m_hostLookupWaits.find(waitId);
+                if (it == m_hostLookupWaits.end())
+                    return; // answered by cancelAll()
+                HostLookupWait wait = std::move(it.value());
+                m_hostLookupWaits.erase(it);
+                dispatchCommand(wait.cmdType, wait.cmdObj, std::move(wait.callback));
+            });
+            return;
+        }
+    }
+    dispatchCommand(cmdType, cmdObj, std::move(callback));
+}
+
+void AgentBridgeService::dispatchCommand(QString const& cmdType, QJsonObject const& cmdObj, CompletionCallback callback)
+{
     RavelConfig* cfg = effectiveConfig();
     if (!cfg || !cfg->automationEnabled()) {
         // S1: Never echo raw caller URLs on denial.
@@ -1599,6 +1667,17 @@ void AgentBridgeService::handleCommand(QString const& cmdType, QJsonObject const
 
 void AgentBridgeService::cancelAll()
 {
+    auto waits = std::move(m_hostLookupWaits);
+    m_hostLookupWaits.clear();
+    for (auto it = waits.begin(); it != waits.end(); ++it) {
+        if (!it->callback)
+            continue;
+        it->callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("error"),
+            QStringLiteral("shell_not_running"),
+            QStringLiteral("Ravel automation server stopped before the command completed."),
+            it->cmdObj.value(QStringLiteral("space")).toString()));
+    }
     auto ops = std::move(m_pendingOps);
     m_pendingOps.clear();
     QSet<int> const previouslyBusy = m_busyTabs;
