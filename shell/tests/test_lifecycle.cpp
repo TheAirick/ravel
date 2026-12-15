@@ -6,6 +6,7 @@
 #include "media/MediaController.h"
 #include "model/TabManager.h"
 
+#include <QColor>
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -2337,6 +2338,69 @@ void testResumeTimeUrls()
     check(QStringLiteral("https://www.youtube.com/watch?v=abc"), std::nan(""), QStringLiteral("https://www.youtube.com/watch?v=abc"));
 }
 
+// Review of RAV-48 step 3: a tab in a sandboxed (private) Space never writes a resume point.
+void testSandboxedSpaceSavesNoResumePoint()
+{
+    RavelConfig cfg(false);
+    TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    tabs.createTab(QStringLiteral("https://active.example"), true);
+    QString const ws = tabs.createWorkspace(QStringLiteral("Private"), QStringLiteral("P"), QColor(QStringLiteral("#F7768E")));
+    cfg.setSpaceLoginsMode(ws, QStringLiteral("sandboxed"));
+    expect(!ws.isEmpty() && tabs.isWorkspaceSandboxed(ws), QStringLiteral("the Space is sandboxed"));
+    QString const url = QStringLiteral("https://www.youtube.com/watch?v=private42");
+    int const tab = tabs.createTabInWorkspace(ws, url, false);
+    DiscardSnapshot snap;
+    snap.url = url;
+    snap.valid = true;
+    snap.scrollY = 1800.0;
+    Ravel::CapturedMedia m;
+    m.tag = QStringLiteral("video");
+    m.index = 0;
+    m.currentTime = 312.0;
+    snap.media.append(m);
+    expect(tabs.discardTabWithSnapshot(tab, snap), QStringLiteral("the private tab unloads with a snapshot"));
+    QByteArray const bytes = QJsonDocument(tabs.serializeSessionToJson()).toJson(QJsonDocument::Compact);
+    expect(!bytes.contains("\"resume\"") && !bytes.contains("312"),
+        QStringLiteral("a tab in a sandboxed Space saves no resume point in session.json"));
+}
+
+// Review of RAV-48 step 3: one-time codes, PINs, card and bank fields are never captured, and
+// restoring a field never sends its form.
+void testSensitiveFieldsAndRestoreGuard()
+{
+    for (QString const& name : { QStringLiteral("otp"), QStringLiteral("otp_code"), QStringLiteral("otpCode"), QStringLiteral("totp"),
+             QStringLiteral("user_pin"), QStringLiteral("userPin"), QStringLiteral("pin"), QStringLiteral("cvc"),
+             QStringLiteral("card_csc"), QStringLiteral("iban"), QStringLiteral("verification_code"), QStringLiteral("verificationCode"),
+             QStringLiteral("security-code"), QStringLiteral("mfa-code"), QStringLiteral("2fa"), QStringLiteral("g-recaptcha-response") }) {
+        expect(DiscardSnapshot::isSensitiveField(QStringLiteral("text"), QString(), name, QString()),
+            QStringLiteral("field named %1 is sensitive").arg(name));
+    }
+    for (QString const& name : { QStringLiteral("shipping"), QStringLiteral("footprint"), QStringLiteral("spinner"),
+             QStringLiteral("opinion"), QStringLiteral("note"), QStringLiteral("pick"), QStringLiteral("comment") }) {
+        expect(!DiscardSnapshot::isSensitiveField(QStringLiteral("text"), QString(), name, QString()),
+            QStringLiteral("field named %1 is ordinary").arg(name));
+    }
+    QString const capture = DiscardSnapshot::buildCaptureScript();
+    expect(!capture.contains(QStringLiteral("__RAVEL_SENSITIVE_RE__")) && capture.contains(QStringLiteral("otp|pin|csc"))
+            && capture.contains(QStringLiteral("inputmode")),
+        QStringLiteral("the capture script uses the same sensitive pattern and skips short numeric code boxes"));
+
+    DiscardSnapshot snap;
+    snap.valid = true;
+    Ravel::CapturedFormField f;
+    f.tag = QStringLiteral("select");
+    f.id = QStringLiteral("sort");
+    f.value = QStringLiteral("__RAVEL_SENSITIVE_RE__ price");
+    snap.fields.append(f);
+    QString const restore = DiscardSnapshot::buildRestoreScript(snap);
+    expect(restore.contains(QStringLiteral("HTMLFormElement.prototype")) && restore.contains(QStringLiteral("if (!changed) continue;"))
+            && restore.contains(QStringLiteral("addEventListener('submit'")),
+        QStringLiteral("the restore script announces only changed fields and holds form submission meanwhile"));
+    expect(restore.contains(QStringLiteral("__RAVEL_SENSITIVE_RE__ price")),
+        QStringLiteral("page data in the restore payload is never rewritten"));
+}
+
 void testResumePointSurvivesSessionRestart()
 {
     RavelConfig cfg(false);
@@ -2440,6 +2504,8 @@ int main(int argc, char** argv)
     testSmartResumeSnapshotV2();
     testResumeTimeUrls();
     testResumePointSurvivesSessionRestart();
+    testSandboxedSpaceSavesNoResumePoint();
+    testSensitiveFieldsAndRestoreGuard();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

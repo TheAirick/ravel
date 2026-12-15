@@ -14,7 +14,9 @@ namespace Ravel {
 // RAV-48 step 3: a tiny loopback HTTP server for --verify-resume. It runs on its own thread, so
 // pages keep loading while the GUI thread waits. Routes: /resume-start, /resume-page (video,
 // textarea, select, password, 6000 px tall), /resume-video.webm (100 s VP8, byte ranges),
-// /resume-plain, /resume-post-form + POST /resume-post-result, /resume-drop (a file input).
+// /resume-plain, /resume-post-form + POST /resume-post-result (GET serves a page too, and isn't
+// counted), /resume-drop (a file input), /resume-busy (a page that can block its own thread).
+// fixtureAvailable() is false in builds without the fixture video (tests off).
 class ResumeFixtureServer {
 public:
     ResumeFixtureServer();
@@ -27,6 +29,7 @@ public:
     uint16_t port() const { return m_port; }
     QString baseUrl() const;
     int postCount() const { return m_posts.load(); }
+    static bool fixtureAvailable();
 
 private:
     void runLoop();
@@ -43,7 +46,7 @@ private:
 
 // --verify-resume: smart resume end to end on local fixture pages. `baseA`, `baseB` and `baseC`
 // are three loopback sites (their own renderers). Runs the restart check in two child shells.
-void runSmartResumeVerify(QQmlApplicationEngine& engine, QString const& baseA, QString const& baseB, QString const& baseC);
+void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const& serverA, QString const& baseB, QString const& baseC);
 
 // --verify-resume-restart=save|load: the two child shells of --verify-resume. They run with
 // session persistence on, so they refuse to start unless every XDG directory is inside the

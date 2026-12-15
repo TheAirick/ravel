@@ -74,6 +74,17 @@ constexpr char kResumePostResultPage[] =
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Order Received</title></head>"
     "<body><h1>Order 42 received</h1></body></html>";
 
+constexpr char kResumeGetResultPage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Order Page</title></head>"
+    "<body><h1>Order page (loaded by address, nothing sent)</h1></body></html>";
+
+// A page that can block its own thread, so it can't answer Ravel's capture in time.
+constexpr char kResumeBusyPage[] =
+    "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Smart Resume Busy</title></head>"
+    "<body><textarea id=\"note\">draft that must not be lost</textarea><script>"
+    "window.ravelBusy = (ms) => { const t = performance.now(); while (performance.now() - t < ms) {} };"
+    "</script></body></html>";
+
 // A drop zone that puts what the user drops into a file input (the common pattern).
 constexpr char kResumeDropPage[] =
     "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Smart Resume Upload</title></head>"
@@ -323,6 +334,11 @@ ResumeFixtureServer::~ResumeFixtureServer()
     stop();
 }
 
+bool ResumeFixtureServer::fixtureAvailable()
+{
+    return QFile::exists(QStringLiteral(":/ravel/verify/resume-fixture.webm"));
+}
+
 bool ResumeFixtureServer::start(uint32_t bindHostOrder)
 {
     stop();
@@ -448,6 +464,10 @@ void ResumeFixtureServer::handleClient(int fd)
         resp = httpResponse("200 OK", html, kResumePlainPage);
     } else if (path == "/resume-post-form") {
         resp = httpResponse("200 OK", html, kResumePostFormPage);
+    } else if (path == "/resume-post-result") {
+        resp = httpResponse("200 OK", html, kResumeGetResultPage);
+    } else if (path == "/resume-busy") {
+        resp = httpResponse("200 OK", html, kResumeBusyPage);
     } else if (path == "/resume-drop") {
         resp = httpResponse("200 OK", html, kResumeDropPage);
     } else if (path == "/resume-video.webm") {
@@ -484,8 +504,9 @@ void ResumeFixtureServer::handleClient(int fd)
 // --verify-resume
 // ---------------------------------------------------------------------------------------------
 
-void runSmartResumeVerify(QQmlApplicationEngine& engine, QString const& baseA, QString const& baseB, QString const& baseC)
+void runSmartResumeVerify(QQmlApplicationEngine& engine, ResumeFixtureServer const& serverA, QString const& baseB, QString const& baseC)
 {
+    QString const baseA = serverA.baseUrl();
     Harness h;
     Env const env = findEnv(engine);
     auto* config = RavelConfig::instance();
@@ -693,7 +714,158 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, QString const& baseA, Q
             QStringLiteral("kept %1 -> %2").arg(keptWhileUnloaded).arg(DiscardBridge::keptStateCountForTesting()));
     }
 
-    // ---- 11. Restart: video and scroll survive a shell restart, form text doesn't ----
+    // ---- 12. Going Back to a form-POST page after a restore never sends the form again ----
+    {
+        int const tab = tabs->createTab(baseA + QStringLiteral("/resume-post-form"), true, -1, true);
+        RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-post-form"), 15000);
+        if (view)
+            view->runJavaScript(QStringLiteral("document.getElementById('f').submit();"));
+        view = view ? waitForPage(tabs, tab, QStringLiteral("/resume-post-result"), 15000) : nullptr;
+        if (view)
+            view->loadUrl(baseA + QStringLiteral("/resume-plain"));
+        view = view ? waitForPage(tabs, tab, QStringLiteral("/resume-plain"), 15000) : nullptr;
+        int const postsBefore = serverA.postCount();
+        tabs->activateTab(tabB);
+        Harness::pumpMs(100);
+        hideAndAgeTab(tabs, tab, QStringLiteral("1m"));
+        lifecycle->runLifecycleSweepNow();
+        bool const unloaded = view && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 8000);
+        auto const* entry = tabs->tabById(tab);
+        KeptDiscardState const* kept = entry && entry->discardSnapshot ? entry->discardSnapshot->kept.get() : nullptr;
+        bool const historyKept = keptStateHasHistory(kept);
+        int const dropped = keptStateDroppedPostBodies(kept);
+        tabs->activateTab(tab);
+        RavelWebViewItem* woken = waitForPage(tabs, tab, QStringLiteral("/resume-plain"), 15000);
+        bool const canGoBack = woken && Harness::pumpUntil([&]() { return woken->canGoBack(); }, 3000);
+        if (woken)
+            woken->runJavaScript(QStringLiteral("history.back();"));
+        bool const wentBack = woken && waitForPage(tabs, tab, QStringLiteral("/resume-post-result"), 15000) != nullptr;
+        Harness::pumpMs(500);
+        int const postsAfter = serverA.postCount();
+        h.step(QStringLiteral("12.back-to-a-post-page-after-restore-never-resends"),
+            unloaded && historyKept && dropped >= 1 && canGoBack && wentBack && postsAfter == postsBefore,
+            QStringLiteral("unloaded=%1 history=%2 droppedPostBodies=%3 back=%4 posts %5 -> %6")
+                .arg(yesNo(unloaded), yesNo(historyKept))
+                .arg(dropped)
+                .arg(yesNo(wentBack))
+                .arg(postsBefore)
+                .arg(postsAfter));
+        tabs->closeTab(tab);
+    }
+
+    // ---- 13. A POST result unloaded by hand comes back by address, without sending the form ----
+    {
+        int const tab = tabs->createTab(baseA + QStringLiteral("/resume-post-form"), true, -1, true);
+        RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-post-form"), 15000);
+        if (view)
+            view->runJavaScript(QStringLiteral("document.getElementById('f').submit();"));
+        view = view ? waitForPage(tabs, tab, QStringLiteral("/resume-post-result"), 15000) : nullptr;
+        int const postsBefore = serverA.postCount();
+        tabs->activateTab(tabB);
+        Harness::pumpMs(100);
+        lifecycle->discardTabNow(tab);
+        bool const unloaded = view && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 8000);
+        tabs->activateTab(tab);
+        RavelWebViewItem* woken = waitForPage(tabs, tab, QStringLiteral("/resume-post-result"), 15000);
+        Harness::pumpMs(500);
+        QString const title = woken ? Harness::evalJs(woken, QStringLiteral("document.title")) : QString();
+        int const postsAfter = serverA.postCount();
+        h.step(QStringLiteral("13.manual-unload-of-post-result-never-resends"),
+            unloaded && woken && postsAfter == postsBefore && title == QStringLiteral("Order Page"),
+            QStringLiteral("unloaded=%1 title='%2' posts %3 -> %4").arg(yesNo(unloaded), title).arg(postsBefore).arg(postsAfter));
+        tabs->closeTab(tab);
+    }
+
+    // ---- 14. "Unload tab" still works when upstream keeps nothing: Ravel's own snapshot only ----
+    {
+        int const tab = tabs->createTab(baseA + QStringLiteral("/resume-page"), true, -1, true);
+        RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-page"), 15000);
+        if (view)
+            view->runJavaScript(QStringLiteral("document.getElementById('note').value = 'fallback draft'; window.scrollTo(0, 1200);"));
+        Harness::pumpMs(200);
+        tabs->activateTab(tabB);
+        Harness::pumpMs(100);
+        if (view)
+            view->setRefuseNextKeepStateForTesting(true);
+        lifecycle->discardTabNow(tab);
+        bool const unloaded = view && Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 8000);
+        auto const* entry = tabs->tabById(tab);
+        bool const snapshotOnly = entry && entry->discardSnapshot && entry->discardSnapshot->valid && !entry->discardSnapshot->kept;
+        QJsonObject last;
+        tabs->activateTab(tab);
+        RavelWebViewItem* woken = waitForPage(tabs, tab, QStringLiteral("/resume-page"), 15000);
+        bool const back = woken && Harness::pumpUntil([&]() {
+            last = Harness::evalJson(woken, kReadStateJs, 1000);
+            return last.value(QStringLiteral("note")).toString() == QStringLiteral("fallback draft")
+                && std::abs(last.value(QStringLiteral("y")).toInt(-1) - 1200) <= 3;
+        }, 3000);
+        h.step(QStringLiteral("14.manual-unload-without-kept-state-uses-ravels-snapshot"), unloaded && snapshotOnly && back,
+            QStringLiteral("unloaded=%1 snapshotOnly=%2 restored=%3 %4").arg(yesNo(unloaded), yesNo(snapshotOnly), yesNo(back), describe(last)));
+        tabs->closeTab(tab);
+    }
+
+    // ---- 15. A hidden start-page tab unloads automatically (nothing to keep, nothing to ask) ----
+    {
+        int const tab = tabs->createTab(QString(), true);
+        Harness::pumpMs(1500);
+        bool const loadedBefore = !tabs->isTabUnloaded(tab);
+        // The case that matters: the start page in a live page view (before the fix, upstream was
+        // never asked for it, and the unload was declined as state-not-kept every 5 minutes).
+        RavelWebViewItem* startView = tabs->webViewForTab(tab);
+        bool const livePage = startView && startView->hasLivePageView();
+        tabs->activateTab(tabB);
+        Harness::pumpMs(100);
+        hideAndAgeTab(tabs, tab, QStringLiteral("1m"));
+        lifecycle->runLifecycleSweepNow();
+        bool const unloaded = Harness::pumpUntil([&]() { return tabs->isTabUnloaded(tab); }, 6000);
+        quint32 const b = lifecycle->lastDiscardBlockers(tab);
+        h.step(QStringLiteral("15.start-page-tab-unloads-automatically"),
+            loadedBefore && livePage && unloaded && !(b & DiscardBlocker::StateNotKept) && lifecycle->discardRetryAfterMs(tab) == 0,
+            QStringLiteral("loadedBefore=%1 livePageView=%2 unloaded=%3 preparation=%4 blockers=%5")
+                .arg(yesNo(loadedBefore), yesNo(livePage), yesNo(unloaded))
+                .arg(lifecycle->lastDiscardPreparation(tab))
+                .arg(blockerNames(b)));
+        tabs->closeTab(tab);
+    }
+
+    // ---- 16. A page that can't answer the capture in time is not unloaded automatically ----
+    {
+        int const tab = tabs->createTab(baseC + QStringLiteral("/resume-busy"), true, -1, true);
+        RavelWebViewItem* view = waitForPage(tabs, tab, QStringLiteral("/resume-busy"), 15000);
+        tabs->activateTab(tabB);
+        Harness::pumpMs(100);
+        hideAndAgeTab(tabs, tab, QStringLiteral("1m"));
+        // Its thread is busy for 7 s from now: upstream's save and Ravel's capture both go unanswered.
+        if (view)
+            view->runJavaScript(QStringLiteral("setTimeout(() => window.ravelBusy(7000), 0);"));
+        Harness::pumpMs(300);
+        lifecycle->runLifecycleSweepNow();
+        waitDiscardSettled(lifecycle, tabs, tab, 6000);
+        Harness::pumpMs(200);
+        quint32 const b = lifecycle->lastDiscardBlockers(tab);
+        int const prep = lifecycle->lastDiscardPreparation(tab);
+        bool const unknownState = prep == static_cast<int>(DiscardPreparation::CaptureTimedOut) || prep == static_cast<int>(DiscardPreparation::NotReady);
+        h.step(QStringLiteral("16.unanswered-capture-blocks-auto-unload"),
+            view && !tabs->isTabUnloaded(tab) && (b & DiscardBlocker::StateNotKept) && unknownState,
+            QStringLiteral("loaded=%1 preparation=%2 (%3) blockers=%4")
+                .arg(yesNo(!tabs->isTabUnloaded(tab)))
+                .arg(prep)
+                .arg(prep == static_cast<int>(DiscardPreparation::CaptureTimedOut) ? QStringLiteral("capture timed out")
+                        : prep == static_cast<int>(DiscardPreparation::NotReady)     ? QStringLiteral("upstream never said go")
+                                                                                     : QStringLiteral("other"))
+                .arg(blockerNames(b)));
+        lifecycle->thawTabNow(tab);
+        Harness::pumpMs(7000);
+        tabs->closeTab(tab);
+    }
+
+    if (!lifecycle->freezeAvailable()) {
+        std::cout << "NOTE: no freezer here (backend " << lifecycle->freezeBackend().toStdString()
+                  << "), so the 'frozen' half of steps 8a and 9 was not checked; run with the session bus to check it\n"
+                  << std::flush;
+    }
+
+    // ---- 17. Restart: video and scroll survive a shell restart, form text doesn't ----
     {
         QTemporaryDir sandbox(QDir::tempPath() + QStringLiteral("/rav-resume-restart-XXXXXX"));
         bool ok = sandbox.isValid();
@@ -776,14 +948,14 @@ void runSmartResumeVerify(QQmlApplicationEngine& engine, QString const& baseA, Q
         if (QFile sf(QDir(dir).filePath(QStringLiteral("state/ravel/session.json"))); sf.open(QIODevice::ReadOnly))
             sessionBytes = sf.readAll();
         bool const onDisk = sessionBytes.contains("\"resume\"") && sessionBytes.contains("\"time\": 83") && !sessionBytes.contains("restart draft text");
-        h.step(QStringLiteral("11a.restart-session-json-has-position-not-text"), saveRc == 0 && onDisk,
+        h.step(QStringLiteral("17a.restart-session-json-has-position-not-text"), saveRc == 0 && onDisk,
             QStringLiteral("save rc=%1 resume=%2 time83=%3 formText=%4")
                 .arg(saveRc)
                 .arg(yesNo(sessionBytes.contains("\"resume\"")))
                 .arg(yesNo(sessionBytes.contains("\"time\": 83")))
                 .arg(yesNo(sessionBytes.contains("restart draft text"))));
         int const loadRc = saveRc == 0 ? runChild(QStringLiteral("load"), {}) : -3;
-        h.step(QStringLiteral("11b.restart-video-and-scroll-back-form-text-not"), loadRc == 0, QStringLiteral("load rc=%1").arg(loadRc));
+        h.step(QStringLiteral("17b.restart-video-and-scroll-back-form-text-not"), loadRc == 0, QStringLiteral("load rc=%1").arg(loadRc));
     }
 
     if (h.failures == 0)

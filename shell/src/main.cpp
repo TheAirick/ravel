@@ -1957,6 +1957,10 @@ int main(int argc, char* argv[])
         Ravel::ResumeFixtureServer resumeServerB;
         Ravel::ResumeFixtureServer resumeServerC;
         if (verifyResume) {
+            if (!Ravel::ResumeFixtureServer::fixtureAvailable()) {
+                std::cerr << "ravel-shell: --verify-resume needs a build with tests on (RAVEL_BUILD_TESTS=ON); this build has no fixture video\n";
+                return 2;
+            }
             if (!resumeServerA.start(0x7f000001u) || !resumeServerB.start(0x7f000002u) || !resumeServerC.start(0x7f000003u)) {
                 std::cerr << "ravel-shell: verify-resume fixture servers failed to start (is the fixture video built in?)\n";
                 return 1;
@@ -7497,7 +7501,7 @@ int main(int argc, char* argv[])
 
         if (verifyResume) {
             QTimer::singleShot(0, &app, [&]() {
-                Ravel::runSmartResumeVerify(engine, resumeServerA.baseUrl(), resumeServerB.baseUrl(), resumeServerC.baseUrl());
+                Ravel::runSmartResumeVerify(engine, resumeServerA, resumeServerB.baseUrl(), resumeServerC.baseUrl());
             });
         } else if (!verifyResumeRestartPhase.isEmpty()) {
             QTimer::singleShot(0, &app, [&]() {
