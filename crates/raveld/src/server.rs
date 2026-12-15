@@ -4,10 +4,10 @@ use ravel_ipc::{
     is_allowed_automation_key, is_mutating_automation_action, read_bounded_line,
     resolve_automation_socket_path, resolve_effective_palette_provider,
     resolve_palette_socket_path, validate_auth_http_url, validate_url, verify_socket_file,
-    write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationTrust, Command, ErrorCode,
-    FrameError, OpenRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
-    PaletteItem, PaletteItemKind, PaletteListRequest, PathError, RavelConfig, ReadFormat,
-    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
+    write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationLogins, AutomationTrust,
+    Command, ErrorCode, FrameError, OpenRequest, OpenVisibleRequest, OpenVisibleResponse,
+    PaletteExecRequest, PaletteItem, PaletteItemKind, PaletteListRequest, PathError, RavelConfig,
+    ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
     SnapshotRequest, SpaceActionRequest, TabInfo, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION,
     SOCKET_FILE_MODE,
 };
@@ -289,8 +289,11 @@ impl DaemonState {
         let Some(ref path) = self.config_path else {
             return;
         };
-        match RavelConfig::load_from_path(path) {
+        match RavelConfig::load_from_path_compat(path) {
             Ok(loaded) => {
+                if let Some(warning) = loaded.warning_message() {
+                    eprintln!("raveld: {warning}");
+                }
                 let mut guard = self.config.write().expect("config lock poisoned");
                 if *guard != loaded.config {
                     *guard = loaded.config;
@@ -341,6 +344,45 @@ impl DaemonState {
                 self.handle_open_visible(req.id, open_vis, &cfg)
             }
             Command::Read(read) => {
+                let is_live_tab = read.tab_id.as_deref().is_some_and(|t| {
+                    let trimmed = t.trim();
+                    !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit())
+                });
+                let has_space = read.space.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || read
+                        .space_id
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty());
+
+                // F2: Never silently upgrade non-`--auth` Space reads (without a live tab_id)
+                // into signed-in reads that inject Space cookies.
+                if !read.auth && !is_live_tab && has_space {
+                    return ResponseEnvelope::ok(
+                        req.id,
+                        ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                            "auth_required",
+                            "signed-in Space reads require --auth / auth=true (never silently injects Space cookies)",
+                            read.space,
+                            read.url,
+                        ))),
+                    );
+                }
+
+                if is_live_tab {
+                    if !automation_enabled {
+                        return ResponseEnvelope::ok(
+                            req.id,
+                            ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                                "automation_disabled",
+                                "local automation is disabled in config.toml",
+                                read.space,
+                                read.url,
+                            ))),
+                        );
+                    }
+                    return self.handle_live_tab_read(req.id, read);
+                }
+
                 if read.auth {
                     if !automation_enabled {
                         return ResponseEnvelope::ok(
@@ -353,8 +395,12 @@ impl DaemonState {
                             ))),
                         );
                     }
-                    return self.handle_auth_read(req.id, read, &cfg);
+                    if read.url.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+                        return self.handle_auth_read(req.id, read, &cfg);
+                    }
+                    return self.handle_live_tab_read(req.id, read);
                 }
+
                 if !automation_enabled {
                     return ResponseEnvelope::error(
                         req.id,
@@ -1103,6 +1149,72 @@ impl DaemonState {
         Some(resp)
     }
 
+    fn handle_live_tab_read(&self, id: u64, req: ReadRequest) -> ResponseEnvelope {
+        if let Some(ref raw_tab) = req.tab_id {
+            let trimmed = raw_tab.trim();
+            match trimmed.parse::<i64>() {
+                Ok(tab_id) if tab_id >= 0 => {}
+                _ => {
+                    return ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                            "invalid_request",
+                            format!("invalid live tab id '{raw_tab}'"),
+                            req.space,
+                            None,
+                        ))),
+                    );
+                }
+            }
+        }
+
+        let max_chars = req.max_chars;
+        let space_for_err = req.space.clone();
+        let forward_req = RequestEnvelope::new(
+            id,
+            Command::Read(ReadRequest {
+                tab_id: req.tab_id.map(|t| t.trim().to_owned()),
+                url: None,
+                ..req
+            }),
+        );
+        let Some(mut resp) = self.forward_to_live_automation_socket(&forward_req) else {
+            return ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                    "shell_not_running",
+                    "live Ravel browser window is not running (automation socket unavailable)",
+                    space_for_err,
+                    None,
+                ))),
+            );
+        };
+
+        if let Some(limit) = max_chars {
+            if let ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ref mut auth_resp),
+            } = resp.result
+            {
+                let mut truncated = auth_resp.truncated.unwrap_or(false);
+                if let Some(ref md) = auth_resp.markdown {
+                    let (cut, was_cut) = truncate_chars(md, limit);
+                    auth_resp.markdown = Some(cut);
+                    truncated |= was_cut;
+                }
+                if let Some(ref txt) = auth_resp.text {
+                    let (cut, was_cut) = truncate_chars(txt, limit);
+                    auth_resp.text = Some(cut);
+                    truncated |= was_cut;
+                }
+                if truncated {
+                    auth_resp.truncated = Some(true);
+                }
+            }
+        }
+
+        resp
+    }
+
     fn handle_auth_read(&self, id: u64, req: ReadRequest, cfg: &RavelConfig) -> ResponseEnvelope {
         let space = req
             .space
@@ -1153,7 +1265,9 @@ impl DaemonState {
         // obviously denied reads fail fast even before contacting the live shell.
         let eff = cfg.effective_space_automation(&space_name);
         if eff.has_explicit_policy {
-            if eff.trust == AutomationTrust::Off || !eff.configured_allow_agent_auth {
+            let allow_auth =
+                eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
+            if eff.trust == AutomationTrust::Off || !allow_auth {
                 return ResponseEnvelope::ok(
                     id,
                     ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(

@@ -497,8 +497,271 @@ pub fn host_matches_automation_allowlist(host: &str, allowed_domains: &[String])
     false
 }
 
+/// Known top-level configuration sections and their recognized field names.
+///
+/// Used by forward-compatible runtime loading (`from_toml_str_compat` / `load_from_path_compat`)
+/// to strip and warn on unknown future sections/fields while keeping strict deserialization
+/// (`from_toml_str` / `load_from_path`, used by `raveld --check-config`) fail-closed.
+const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
+    ("chrome", &["mode", "sidebar_position"]),
+    ("zero_chrome", &["command_bar"]),
+    (
+        "sidebar",
+        &[
+            "side",
+            "width",
+            "collapsed",
+            "density",
+            "new_tab_position",
+            "stack_popover_trigger",
+        ],
+    ),
+    ("window", &["controls", "glass", "inset", "radius"]),
+    (
+        "theme",
+        &[
+            "mode",
+            "accent",
+            "glass_opacity",
+            "glass_tint",
+            "font_family",
+            "include",
+        ],
+    ),
+    ("appearance", &["app_icon", "app_icon_desktop"]),
+    ("search", &["engine", "custom_url"]),
+    (
+        "tabs",
+        &[
+            "collapsed_group_shows",
+            "archive_after",
+            "middle_click",
+            "close_button_behavior",
+            "show_close_on_active",
+            "essential_glow",
+            "link_open_position",
+            "inherit_folder",
+            "hover_cards",
+        ],
+    ),
+    (
+        "lifecycle",
+        &[
+            "enabled",
+            "freeze_after",
+            "discard_after",
+            "psi_discard",
+            "psi_level",
+            "psi_stall_ms",
+            "exempt_pinned",
+            "exempt_audio",
+        ],
+    ),
+    (
+        "palette",
+        &[
+            "enabled",
+            "provider",
+            "disable_builtin_when_external",
+            "shortcut",
+        ],
+    ),
+    ("actions", &["enabled", "disabled"]),
+    (
+        "credentials",
+        &["enabled", "provider", "inline_popup", "fill_totp"],
+    ),
+    ("motion", &["mode"]),
+    ("media", &["auto_pip", "mini_player", "mpris"]),
+    ("peek", &["enabled", "open_external_links_in_peek"]),
+    ("fallback", &["browser", "domains", "auto_redirect"]),
+    (
+        "keys",
+        &[
+            "toggle_sidebar",
+            "workspace_prev",
+            "workspace_next",
+            "workspace_n",
+        ],
+    ),
+    ("boosts", &["enabled", "allow_js", "disabled_domains"]),
+    ("vim", &["enabled", "hint_chars"]),
+    (
+        "reader",
+        &["theme", "font", "font_size", "max_width", "line_height"],
+    ),
+    ("workspaces", &["default_workspace"]),
+    (
+        "automation",
+        &["enabled", "default_trust", "allow_agent_auth", "spaces"],
+    ),
+];
+
+const KNOWN_SPACE_AUTOMATION_FIELDS: &[&str] =
+    &["trust", "allow_agent_auth", "allowed_domains", "logins"];
+
+fn sanitize_warning_single_line(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // 7-bit ESC introducer: strip CSI, OSC, DCS/PM/APC/SOS, or 2-byte ESC sequence.
+            '\u{001B}' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for ch in chars.by_ref() {
+                        if (0x40..=0x7E).contains(&(ch as u32)) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('X') | Some('^') | Some('_') => {
+                    chars.next();
+                    while let Some(ch) = chars.next() {
+                        match ch {
+                            '\u{0007}' | '\u{009C}' => break,
+                            '\u{001B}' if chars.peek() == Some(&'\\') => {
+                                chars.next();
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some(next) if (' '..='~').contains(&next) => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            // 8-bit C1 CSI (`0x9B`)
+            '\u{009B}' => {
+                for ch in chars.by_ref() {
+                    if (0x40..=0x7E).contains(&(ch as u32)) {
+                        break;
+                    }
+                }
+            }
+            // 8-bit C1 DCS/SOS/OSC/PM/APC
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '\u{0007}' | '\u{009C}' => break,
+                        '\u{001B}' if chars.peek() == Some(&'\\') => {
+                            chars.next();
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            '\n' | '\r' | '\t' => out.push(' '),
+            '\u{0000}'..='\u{001F}'
+            | '\u{007F}'..='\u{009F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}' => {}
+            normal => out.push(normal),
+        }
+    }
+    out
+}
+
+fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
+    let mut warnings = Vec::new();
+
+    let unknown_top_keys: Vec<String> = table
+        .keys()
+        .filter(|k| {
+            !KNOWN_SECTION_FIELDS
+                .iter()
+                .any(|(sec, _)| *sec == k.as_str())
+        })
+        .cloned()
+        .collect();
+
+    for key in unknown_top_keys {
+        if let Some(val) = table.remove(&key) {
+            let safe_key = sanitize_warning_single_line(&key);
+            let is_section = matches!(val, toml::Value::Table(_))
+                || matches!(val, toml::Value::Array(ref arr) if arr.iter().any(toml::Value::is_table));
+            if is_section {
+                warnings.push(format!("[{safe_key}]"));
+            } else {
+                warnings.push(safe_key);
+            }
+        }
+    }
+
+    for &(section, known_fields) in KNOWN_SECTION_FIELDS {
+        let Some(toml::Value::Table(sub)) = table.get_mut(section) else {
+            continue;
+        };
+
+        let unknown_fields: Vec<String> = sub
+            .keys()
+            .filter(|k| !known_fields.contains(&k.as_str()))
+            .cloned()
+            .collect();
+        for field in unknown_fields {
+            sub.remove(&field);
+            let safe_field = sanitize_warning_single_line(&field);
+            warnings.push(format!("{section}.{safe_field}"));
+        }
+
+        if section == "automation" {
+            if let Some(toml::Value::Table(spaces_table)) = sub.get_mut("spaces") {
+                for (space_key, space_val) in spaces_table.iter_mut() {
+                    let toml::Value::Table(space_table) = space_val else {
+                        continue;
+                    };
+                    let safe_space = sanitize_warning_single_line(space_key);
+                    let unknown_space_fields: Vec<String> = space_table
+                        .keys()
+                        .filter(|k| !KNOWN_SPACE_AUTOMATION_FIELDS.contains(&k.as_str()))
+                        .cloned()
+                        .collect();
+                    for field in unknown_space_fields {
+                        space_table.remove(&field);
+                        let safe_field = sanitize_warning_single_line(&field);
+                        warnings.push(format!("automation.spaces.{safe_space}.{safe_field}"));
+                    }
+                }
+            }
+        }
+    }
+
+    warnings.sort();
+    warnings
+}
+
+/// Formats a single concise stderr warning naming ignored unknown config sections/fields.
+///
+/// Sanitizes all unknown keys and the config path against terminal control/escape sequences.
+/// Returns `None` when `warnings` is empty.
+#[must_use]
+pub fn format_config_warnings(path: &Path, warnings: &[String]) -> Option<String> {
+    if warnings.is_empty() {
+        return None;
+    }
+    let safe_path = sanitize_warning_single_line(&path.display().to_string());
+    let safe_entries: Vec<String> = warnings
+        .iter()
+        .map(|w| sanitize_warning_single_line(w))
+        .collect();
+    Some(format!(
+        "warning: ignoring unknown config entries in {safe_path}: {} (run `raveld --check-config` for strict validation)",
+        safe_entries.join(", ")
+    ))
+}
+
 impl RavelConfig {
-    /// Parses and validates a [`RavelConfig`] from a TOML string.
+    /// Parses and validates a [`RavelConfig`] strictly from a TOML string.
+    ///
+    /// Rejects unknown top-level sections, unknown fields, invalid TOML syntax,
+    /// wrong value types, and out-of-range values. Used by `raveld --check-config`.
     pub fn from_toml_str(input: &str) -> Result<Self, ConfigError> {
         let mut config: Self = toml::from_str(input)?;
         config.validate()?;
@@ -506,7 +769,22 @@ impl RavelConfig {
         Ok(config)
     }
 
-    /// Loads a [`RavelConfig`] from `path`.
+    /// Parses and validates a [`RavelConfig`] forward-compatibly from a TOML string.
+    ///
+    /// Unknown top-level sections and unknown fields inside known sections are ignored
+    /// and returned in the warning list so runtime binaries (`ravel`, `ravel mcp`, `raveld`)
+    /// remain compatible with newer `config.toml` files. Truly invalid TOML syntax, wrong
+    /// value types for known fields, and out-of-range values still fail cleanly.
+    pub fn from_toml_str_compat(input: &str) -> Result<(Self, Vec<String>), ConfigError> {
+        let mut table: toml::Table = toml::from_str(input)?;
+        let warnings = strip_unknown_config_keys(&mut table);
+        let mut config: Self = toml::Value::Table(table).try_into()?;
+        config.validate()?;
+        config.normalize_in_place()?;
+        Ok((config, warnings))
+    }
+
+    /// Loads a [`RavelConfig`] strictly from `path`.
     ///
     /// If the file does not exist, safe defaults are returned (`automation.enabled = false`).
     pub fn load_from_path(path: &Path) -> Result<LoadedConfig, ConfigError> {
@@ -517,12 +795,43 @@ impl RavelConfig {
                     config,
                     path: path.to_path_buf(),
                     source: ConfigSource::File,
+                    warnings: Vec::new(),
                 })
             }
             Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(LoadedConfig {
                 config: Self::default(),
                 path: path.to_path_buf(),
                 source: ConfigSource::Defaults,
+                warnings: Vec::new(),
+            }),
+            Err(source) => Err(ConfigError::Io {
+                path: path.to_path_buf(),
+                source,
+            }),
+        }
+    }
+
+    /// Loads a [`RavelConfig`] forward-compatibly from `path` for runtime use (`ravel`, `ravel mcp`, `raveld`).
+    ///
+    /// Unknown sections and fields are ignored and recorded in [`LoadedConfig::warnings`];
+    /// callers should log [`LoadedConfig::warning_message`] to `stderr` (never `stdout`).
+    /// If the file does not exist, safe defaults are returned (`automation.enabled = false`).
+    pub fn load_from_path_compat(path: &Path) -> Result<LoadedConfig, ConfigError> {
+        match fs::read_to_string(path) {
+            Ok(raw) => {
+                let (config, warnings) = Self::from_toml_str_compat(&raw)?;
+                Ok(LoadedConfig {
+                    config,
+                    path: path.to_path_buf(),
+                    source: ConfigSource::File,
+                    warnings,
+                })
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(LoadedConfig {
+                config: Self::default(),
+                path: path.to_path_buf(),
+                source: ConfigSource::Defaults,
+                warnings: Vec::new(),
             }),
             Err(source) => Err(ConfigError::Io {
                 path: path.to_path_buf(),
@@ -1514,6 +1823,17 @@ pub struct LoadedConfig {
     pub config: RavelConfig,
     pub path: PathBuf,
     pub source: ConfigSource,
+    /// Unknown sections/fields ignored during forward-compatible runtime loading.
+    /// Always empty for strict loading (`load_from_path`).
+    pub warnings: Vec<String>,
+}
+
+impl LoadedConfig {
+    /// Returns a single concise stderr warning string naming any ignored unknown config entries.
+    #[must_use]
+    pub fn warning_message(&self) -> Option<String> {
+        format_config_warnings(&self.path, &self.warnings)
+    }
 }
 
 /// Errors encountered while reading, parsing, or validating configuration.
@@ -2944,5 +3264,228 @@ mod tests {
                 "expected ConfigError::Parse for {label}, got {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn known_section_fields_table_matches_full_serialized_schema() {
+        let mut full = RavelConfig::default();
+        full.theme.glass_opacity = Some(0.8);
+        full.automation.spaces.insert(
+            "automation".to_owned(),
+            SpaceAutomationConfig {
+                trust: Some(AutomationTrust::FullControl),
+                allow_agent_auth: true,
+                allowed_domains: vec!["example.com".to_owned()],
+                logins: Some(AutomationLogins::Sandboxed),
+            },
+        );
+
+        let value = toml::Value::try_from(&full).expect("serialize full RavelConfig");
+        let mut table = match value {
+            toml::Value::Table(t) => t,
+            other => panic!("expected top-level TOML table, got {other:?}"),
+        };
+
+        // Every serialized top-level section and nested field must be listed in KNOWN_SECTION_FIELDS.
+        let mut expected_sections: Vec<&str> =
+            KNOWN_SECTION_FIELDS.iter().map(|(s, _)| *s).collect();
+        expected_sections.sort_unstable();
+        let mut actual_sections: Vec<&str> = table.keys().map(String::as_str).collect();
+        actual_sections.sort_unstable();
+        assert_eq!(
+            actual_sections, expected_sections,
+            "KNOWN_SECTION_FIELDS top-level sections drifted from RavelConfig"
+        );
+
+        for &(section, fields) in KNOWN_SECTION_FIELDS {
+            let sub = table
+                .get(section)
+                .and_then(toml::Value::as_table)
+                .unwrap_or_else(|| panic!("section '{section}' must serialize as a TOML table"));
+            let mut expected_fields: Vec<&str> = fields.to_vec();
+            expected_fields.sort_unstable();
+            let mut actual_fields: Vec<&str> = sub.keys().map(String::as_str).collect();
+            actual_fields.sort_unstable();
+            assert_eq!(
+                actual_fields, expected_fields,
+                "KNOWN_SECTION_FIELDS fields for [{section}] drifted from struct definition"
+            );
+        }
+
+        let space_sub = table["automation"]["spaces"]["automation"]
+            .as_table()
+            .expect("automation.spaces.automation must be a table");
+        let mut expected_space_fields: Vec<&str> = KNOWN_SPACE_AUTOMATION_FIELDS.to_vec();
+        expected_space_fields.sort_unstable();
+        let mut actual_space_fields: Vec<&str> = space_sub.keys().map(String::as_str).collect();
+        actual_space_fields.sort_unstable();
+        assert_eq!(
+            actual_space_fields, expected_space_fields,
+            "KNOWN_SPACE_AUTOMATION_FIELDS drifted from SpaceAutomationConfig"
+        );
+
+        let warnings = strip_unknown_config_keys(&mut table);
+        assert!(
+            warnings.is_empty(),
+            "full schema must produce zero warnings, got {warnings:?}"
+        );
+    }
+
+    #[test]
+    fn strict_rejects_but_compat_accepts_unknown_sections_and_fields_with_warnings() {
+        let raw = r##"
+            future_schema_version = 2
+
+            [future_feature]
+            foo = true
+            nested = { a = 1 }
+
+            [theme]
+            mode = "dark"
+            accent = "#7AA2F7"
+            future_key = 1
+
+            [reader]
+            theme = "sepia"
+            font_size = 20
+            future_margin = 12
+
+            [automation]
+            enabled = true
+            default_trust = "off"
+            future_toggle = true
+
+            [automation.spaces.automation]
+            trust = "full-control"
+            allowed_domains = ["example.com"]
+            logins = "sandboxed"
+            future_space_flag = "v2"
+        "##;
+
+        // 1. Strict parser (`raveld --check-config`) MUST reject unknown sections/fields.
+        let strict_err = RavelConfig::from_toml_str(raw)
+            .expect_err("strict config parsing must reject unknown sections and fields");
+        assert!(
+            matches!(strict_err, ConfigError::Parse(_)),
+            "expected ConfigError::Parse, got {strict_err:?}"
+        );
+
+        // 2. Runtime forward-compatible parser MUST succeed with warnings & accurate known fields.
+        let (cfg, warnings) = RavelConfig::from_toml_str_compat(raw)
+            .expect("forward-compatible runtime parsing must accept unknown sections/fields");
+        assert_eq!(
+            warnings,
+            vec![
+                "[future_feature]".to_owned(),
+                "automation.future_toggle".to_owned(),
+                "automation.spaces.automation.future_space_flag".to_owned(),
+                "future_schema_version".to_owned(),
+                "reader.future_margin".to_owned(),
+                "theme.future_key".to_owned(),
+            ]
+        );
+        assert_eq!(cfg.theme.mode, ThemeMode::Dark);
+        assert_eq!(cfg.theme.accent, "#7AA2F7");
+        assert_eq!(cfg.reader.theme, ReaderTheme::Sepia);
+        assert_eq!(cfg.reader.font_size, 20);
+        assert!(cfg.automation.enabled);
+        let auto_space = cfg.effective_space_automation("automation");
+        assert_eq!(auto_space.trust, AutomationTrust::FullControl);
+        assert_eq!(auto_space.logins, AutomationLogins::Sandboxed);
+        assert_eq!(auto_space.allowed_domains, vec!["example.com".to_owned()]);
+
+        // 3. File-based compat loader populates LoadedConfig::warnings and warning_message().
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        fs::write(&path, raw).expect("write config");
+        let loaded =
+            RavelConfig::load_from_path_compat(&path).expect("load_from_path_compat must succeed");
+        assert_eq!(loaded.source, ConfigSource::File);
+        assert_eq!(loaded.warnings, warnings);
+        let msg = loaded
+            .warning_message()
+            .expect("warning_message must be Some when unknown keys exist");
+        assert!(msg.contains("[future_feature]"));
+        assert!(msg.contains("theme.future_key"));
+        assert!(msg.contains("raveld --check-config"));
+
+        // Strict file loader still rejects the exact same file.
+        assert!(RavelConfig::load_from_path(&path).is_err());
+    }
+
+    #[test]
+    fn compat_still_rejects_invalid_toml_syntax_wrong_types_and_bad_bounds() {
+        for (label, toml_str) in [
+            ("broken TOML syntax", "[automation\nenabled = true\n"),
+            (
+                "wrong type for known field",
+                "[sidebar]\nwidth = \"wide\"\n",
+            ),
+            (
+                "wrong type for known bool",
+                "[tabs]\nhover_cards = \"yes\"\n",
+            ),
+            ("wrong enum variant", "[theme]\nmode = \"Dark\"\n"),
+            ("wrong section type", "theme = \"dark\"\n"),
+            ("wrong spaces map type", "[automation]\nspaces = \"bad\"\n"),
+            (
+                "wrong space entry type",
+                "[automation.spaces]\nwork = true\n",
+            ),
+            ("out-of-range sidebar.width", "[sidebar]\nwidth = 100\n"),
+            (
+                "out-of-range reader.font_size",
+                "[reader]\nfont_size = 50\n",
+            ),
+            (
+                "uppercase space key",
+                "[automation.spaces.Work]\ntrust = \"read-only\"\n",
+            ),
+            (
+                "valid unknown section + broken known field",
+                "[future_feature]\nfoo = true\n[theme]\nmode = \"NotAMode\"\n",
+            ),
+        ] {
+            assert!(
+                RavelConfig::from_toml_str_compat(toml_str).is_err(),
+                "compat parser must STILL reject {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn compat_warnings_sanitize_ansi_and_control_escapes_in_unknown_keys() {
+        let hostile_toml = concat!(
+            "[\"\\u001b[31mfuture\\u001b[0m\"]\n",
+            "ok = true\n",
+            "[theme]\n",
+            "\"\\u001b]52;c;SGk=\\u0007bad\\nkey\" = 1\n",
+        );
+        let (_cfg, warnings) = RavelConfig::from_toml_str_compat(hostile_toml)
+            .expect("hostile unknown keys must still parse forward-compatibly");
+        assert_eq!(warnings.len(), 2);
+        let msg = format_config_warnings(Path::new("/tmp/\x1b[31mcfg\x1b[0m.toml"), &warnings)
+            .expect("warning message");
+        assert!(
+            !msg.as_bytes().contains(&0x1b),
+            "ESC must never reach stderr warnings: {msg:?}"
+        );
+        assert!(
+            !msg.as_bytes().contains(&0x07),
+            "BEL must never reach stderr warnings: {msg:?}"
+        );
+        assert!(
+            !msg.chars()
+                .any(|c| c <= '\u{001F}' || ('\u{007F}'..='\u{009F}').contains(&c)),
+            "control chars must never reach stderr warnings: {msg:?}"
+        );
+        assert!(
+            msg.contains("[future]"),
+            "clean section name preserved: {msg}"
+        );
+        assert!(
+            msg.contains("theme.bad key"),
+            "clean key name preserved: {msg}"
+        );
     }
 }

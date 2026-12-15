@@ -72,13 +72,26 @@ pub enum DaemonError {
     Server(#[from] ServerError),
 }
 
-/// Loads configuration from an explicit override or the default XDG config path.
+/// Loads configuration strictly from an explicit override or the default XDG config path.
+///
+/// Used by `--check-config` to catch unknown sections, unknown fields, and typos.
 pub fn load_config(override_path: Option<PathBuf>) -> Result<LoadedConfig, DaemonError> {
     let path = match override_path {
         Some(custom) => custom,
         None => resolve_config_path()?,
     };
     Ok(RavelConfig::load_from_path(&path)?)
+}
+
+/// Loads configuration forward-compatibly for runtime daemon execution.
+///
+/// Unknown sections/fields are ignored and reported in [`LoadedConfig::warnings`].
+pub fn load_config_compat(override_path: Option<PathBuf>) -> Result<LoadedConfig, DaemonError> {
+    let path = match override_path {
+        Some(custom) => custom,
+        None => resolve_config_path()?,
+    };
+    Ok(RavelConfig::load_from_path_compat(&path)?)
 }
 
 /// Executes `raveld` according to parsed [`DaemonArgs`] and returns status output text.
@@ -91,14 +104,18 @@ pub fn run(args: DaemonArgs) -> Result<String, DaemonError> {
         return Ok(socket_path.display().to_string());
     }
 
-    let loaded = load_config(args.config)?;
-
     if args.check_config {
+        let loaded = load_config(args.config)?;
         let socket_display = match args.socket.or_else(|| resolve_socket_path().ok()) {
             Some(path) => path.display().to_string(),
             None => "<unset: XDG_RUNTIME_DIR not set or invalid>".to_owned(),
         };
         return Ok(format_config_summary(&loaded, &socket_display));
+    }
+
+    let loaded = load_config_compat(args.config)?;
+    if let Some(warning) = loaded.warning_message() {
+        eprintln!("raveld: {warning}");
     }
 
     let automation_enabled = loaded.config.automation.enabled || args.enable_automation;
@@ -1073,6 +1090,8 @@ mod tests {
                             reason: None,
                             message: None,
                             space: r.space,
+                            tab_id: None,
+                            source: Some("auth_read".to_owned()),
                             url: r.url.clone(),
                             final_url: r.url,
                             title: Some("Signed-In Dashboard".to_owned()),
@@ -1780,6 +1799,293 @@ allowed_domains = ["github.com"]
         sd.trigger();
         handle.join().expect("join daemon");
         stop_mock.store(true, Ordering::SeqCst);
+        mock_thread.join().expect("join mock");
+    }
+
+    #[test]
+    fn check_config_rejects_unknown_sections_and_fields_while_runtime_accepts_them() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        let sock_path = dir.path().join("ravel").join("socket");
+
+        fs::write(
+            &cfg_path,
+            r##"
+            [future_feature]
+            foo = true
+
+            [theme]
+            mode = "dark"
+            future_key = 1
+
+            [workspaces]
+            default_workspace = "Studio"
+
+            [automation]
+            enabled = false
+            "##,
+        )
+        .expect("write forward-compat config");
+
+        // 1. `--check-config` MUST stay strict and reject unknown sections/fields!
+        let check_err = run(DaemonArgs {
+            config: Some(cfg_path.clone()),
+            socket: Some(sock_path.clone()),
+            shell_bin: None,
+            enable_automation: false,
+            engine_timeout_secs: None,
+            check_config: true,
+            print_socket_path: false,
+            command: None,
+        })
+        .expect_err("raveld --check-config must strictly reject unknown sections/fields");
+        assert!(matches!(
+            check_err,
+            DaemonError::Config(ConfigError::Parse(_))
+        ));
+
+        // 2. Runtime startup (`check_config: false`) accepts the same config with warnings
+        //    and parses all known fields cleanly.
+        let runtime_out = run(DaemonArgs {
+            config: Some(cfg_path.clone()),
+            socket: Some(sock_path.clone()),
+            shell_bin: None,
+            enable_automation: false,
+            engine_timeout_secs: None,
+            check_config: false,
+            print_socket_path: false,
+            command: Some(DaemonCommand::Run),
+        })
+        .expect("runtime raveld startup must accept forward-compatible config");
+        assert!(runtime_out.contains("automation.enabled = false"));
+
+        // 3. Hot-reload also accepts forward-compatible config updates and updates known fields.
+        fs::write(
+            &cfg_path,
+            "[workspaces]\ndefault_workspace = \"Initial\"\n[automation]\nenabled = true\n",
+        )
+        .expect("write initial");
+        let loaded = RavelConfig::load_from_path_compat(&cfg_path).expect("load initial");
+        let server = DaemonServer::bind_with_config_watch(
+            sock_path.clone(),
+            loaded.config,
+            Some(cfg_path.clone()),
+            false,
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind watched server");
+        let sd = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("run server"));
+
+        // Ensure server accept loop has initialized its config stamp before renaming.
+        let initial_status = send_ipc(&sock_path, &RequestEnvelope::new(1, Command::Status));
+        assert!(matches!(
+            initial_status.result,
+            ResponseResult::Ok {
+                payload: ResponsePayload::Status {
+                    ref default_workspace,
+                    ..
+                }
+            } if default_workspace == "Initial"
+        ));
+
+        let tmp = dir.path().join("config.toml.tmp");
+        fs::write(
+            &tmp,
+            "[future_feature]\nfoo = true\n[theme]\nfuture_key = 1\n[workspaces]\ndefault_workspace = \"ForwardCompat\"\n[automation]\nenabled = true\n",
+        )
+        .expect("write updated compat config");
+        fs::rename(&tmp, &cfg_path).expect("rename updated compat config");
+
+        let mut reloaded = false;
+        for _ in 0..20 {
+            thread::sleep(Duration::from_millis(80));
+            let resp = send_ipc(&sock_path, &RequestEnvelope::new(1, Command::Status));
+            if let ResponseResult::Ok {
+                payload:
+                    ResponsePayload::Status {
+                        default_workspace, ..
+                    },
+            } = resp.result
+            {
+                if default_workspace == "ForwardCompat" {
+                    reloaded = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            reloaded,
+            "raveld hot-reload must accept forward-compatible config updates"
+        );
+
+        sd.trigger();
+        handle.join().expect("join server");
+    }
+
+    #[test]
+    fn rav42_daemon_routes_live_tab_read_directly_and_refuses_space_read_without_auth() {
+        use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
+        use ravel_ipc::AuthReadResponse;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let daemon_sock = dir.path().join("ravel").join("socket");
+        let auto_dir = dir.path().join("live");
+        fs::create_dir_all(&auto_dir).expect("mkdir live");
+        fs::set_permissions(&auto_dir, fs::Permissions::from_mode(0o700)).expect("chmod 0700");
+        let mock_auto_sock = auto_dir.join("automation.sock");
+
+        let listener = UnixListener::bind(&mock_auto_sock).expect("bind mock automation.sock");
+        fs::set_permissions(&mock_auto_sock, fs::Permissions::from_mode(0o600))
+            .expect("chmod 0600");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let read_hits = Arc::new(AtomicUsize::new(0));
+        let read_hits_bg = Arc::clone(&read_hits);
+
+        let mock_thread = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let write_stream = stream.try_clone().expect("clone");
+                        let mut r = BufReader::new(stream);
+                        let mut w = BufWriter::new(write_stream);
+                        let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+                            .expect("read")
+                            .expect("line");
+                        let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+                        let resp = match req.command {
+                            Command::Read(r) => {
+                                read_hits_bg.fetch_add(1, Ordering::SeqCst);
+                                assert!(
+                                    r.url.is_none(),
+                                    "live tab read must forward tab_id directly without re-fetching URL"
+                                );
+                                assert_eq!(r.tab_id.as_deref(), Some("5"));
+                                assert_eq!(r.space_id.as_deref(), Some("automation"));
+                                ResponseEnvelope::ok(
+                                    req.id,
+                                    ResponsePayload::AuthRead(Box::new(AuthReadResponse {
+                                        ok: true,
+                                        status: "ok".to_owned(),
+                                        space: Some("Automation".to_owned()),
+                                        tab_id: Some(5),
+                                        source: Some("live_tab".to_owned()),
+                                        url: Some("https://example.com/live".to_owned()),
+                                        final_url: Some("https://example.com/live".to_owned()),
+                                        title: Some("Live Tab".to_owned()),
+                                        fetched_at: Some("2026-12-14T00:00:00Z".to_owned()),
+                                        markdown: Some("# Live Tab Content".to_owned()),
+                                        text: Some("Live Tab Content".to_owned()),
+                                        logins: Some("sandboxed".to_owned()),
+                                        ..AuthReadResponse::default()
+                                    })),
+                                )
+                            }
+                            _ => ResponseEnvelope::error(
+                                req.id,
+                                ravel_ipc::ErrorCode::InvalidRequest,
+                                "unexpected command (tabs must not be called)",
+                            ),
+                        };
+                        write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let cfg = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = true
+            default_trust = "off"
+
+            [automation.spaces.automation]
+            trust = "full-control"
+            allow_agent_auth = false
+            logins = "sandboxed"
+            allowed_domains = ["example.com"]
+            "#,
+        )
+        .expect("parse sandboxed automation cfg");
+
+        let server = DaemonServer::bind_with_socket_targets(
+            daemon_sock.clone(),
+            cfg,
+            None,
+            false,
+            PaletteSocketTarget::Disabled,
+            AutomationSocketTarget::Custom(mock_auto_sock),
+            Arc::new(FakeEngine),
+            false,
+        )
+        .expect("bind daemon");
+        let sd = server.shutdown_handle();
+        let handle = thread::spawn(move || server.run().expect("run daemon"));
+
+        // 1. Live tab read (`tab_id = "5"`, `space_id = "automation"`) forwards directly to automation.sock.
+        let ok_resp = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                1,
+                Command::Read(ReadRequest {
+                    tab_id: Some("5".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    space_id: Some("automation".to_owned()),
+                    auth: false,
+                    ..Default::default()
+                }),
+            ),
+        );
+        match ok_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ar),
+            } => {
+                assert!(ar.ok);
+                assert_eq!(ar.tab_id, Some(5));
+                assert_eq!(ar.source.as_deref(), Some("live_tab"));
+                assert_eq!(ar.markdown.as_deref(), Some("# Live Tab Content"));
+            }
+            other => panic!("expected ok AuthRead, got {other:?}"),
+        }
+        assert_eq!(read_hits.load(Ordering::SeqCst), 1);
+
+        // 2. F2: Non-auth Space URL read (auth=false, space="Automation", url=Some) MUST be refused
+        //    with auth_required without touching automation.sock!
+        let denied_no_auth = send_ipc(
+            &daemon_sock,
+            &RequestEnvelope::new(
+                2,
+                Command::Read(ReadRequest {
+                    url: Some("https://example.com/private".to_owned()),
+                    space: Some("Automation".to_owned()),
+                    auth: false,
+                    ..Default::default()
+                }),
+            ),
+        );
+        match denied_no_auth.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::AuthRead(ar),
+            } => {
+                assert!(!ar.ok);
+                assert_eq!(ar.status, "denied");
+                assert_eq!(ar.reason.as_deref(), Some("auth_required"));
+            }
+            other => panic!("expected auth_required denial, got {other:?}"),
+        }
+        assert_eq!(read_hits.load(Ordering::SeqCst), 1);
+
+        sd.trigger();
+        handle.join().expect("join daemon");
+        stop.store(true, Ordering::Release);
         mock_thread.join().expect("join mock");
     }
 }

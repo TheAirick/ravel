@@ -199,6 +199,7 @@ public:
     }
 
     uint16_t port() const { return m_port; }
+    int requestCount() const { return m_requestCount.load(std::memory_order_acquire); }
     void setContextActionsHtml(QByteArray html) { m_contextActionsHtml = std::move(html); }
     void setContextActionsHostileHtml(QByteArray html) { m_contextActionsHostileHtml = std::move(html); }
     void setAutofillLoginHtml(QByteArray html) { m_autofillLoginHtml = std::move(html); }
@@ -305,6 +306,7 @@ private:
             int const clientFd = ::accept(m_listenFd, nullptr, nullptr);
             if (clientFd < 0)
                 continue;
+            m_requestCount.fetch_add(1, std::memory_order_acq_rel);
 
             char reqBuf[4096];
             ssize_t const n = ::recv(clientFd, reqBuf, sizeof(reqBuf) - 1, 0);
@@ -976,6 +978,7 @@ private:
     int m_listenFd { -1 };
     uint16_t m_port { 0 };
     std::atomic<bool> m_stop { false };
+    std::atomic<int> m_requestCount { 0 };
     std::thread m_thread;
     QByteArray m_contextActionsHtml;
     QByteArray m_contextActionsHostileHtml;
@@ -10719,6 +10722,171 @@ Window {
                         .arg(waitGuardrailsOk ? "true" : "false")
                         .arg(consoleUntrustedOk ? "true" : "false"));
 
+                // Check 12 (RAV-42 F1 + F2 + N1): Real live-tab DOM read (zero HTTP re-fetch),
+                // distinguishing two tabs on the exact same URL with mutated live DOM state,
+                // enforcing Pause/Take Over, wrong-Space, and explicit auth=false refusals.
+                config->setSpaceLoginsMode(autoId, QStringLiteral("sandboxed"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                QString const wsBeforeLiveRead = tabMgr->activeWorkspaceId();
+                QJsonObject const openLiveA = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                QJsonObject const openLiveB = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                int const liveTabA = openLiveA.value(QStringLiteral("tab_id")).toInt(-1);
+                int const liveTabB = openLiveB.value(QStringLiteral("tab_id")).toInt(-1);
+                bool const bothLiveReady = liveTabA >= 0 && liveTabB >= 0 && liveTabA != liveTabB
+                    && waitTabReady(liveTabA, QStringLiteral("/agent-split"))
+                    && waitTabReady(liveTabB, QStringLiteral("/agent-split"));
+
+                auto mutateLiveTabMarker = [&](int tid, QString const& marker) -> bool {
+                    auto* view = tabMgr->webViewForTab(tid);
+                    if (!view)
+                        return false;
+                    bool done = false;
+                    QString const js = QStringLiteral(
+                        "(() => { const p = document.createElement('p'); p.id = 'live-marker';"
+                        " p.textContent = '%1'; document.body.appendChild(p); return 'ok'; })()")
+                        .arg(marker);
+                    view->evaluateJavaScript(js, [&](QString const&) { done = true; });
+                    return waitUntil([&]() { return done; }, 4000);
+                };
+                bool const mutatedBoth = bothLiveReady
+                    && mutateLiveTabMarker(liveTabA, QStringLiteral("LIVE_DOM_TAB_A_STATE_42"))
+                    && mutateLiveTabMarker(liveTabB, QStringLiteral("LIVE_DOM_TAB_B_STATE_99"));
+
+                // Let any trailing favicon requests settle before snapshotting the HTTP counter.
+                waitUntil([]() { return false; }, 120);
+                int const httpHitsBeforeLiveRead = verifyPeekHttpServer.requestCount();
+
+                QJsonObject const readLiveA = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabA },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                });
+                QJsonObject const readLiveB = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                    { QStringLiteral("space_id"), autoId },
+                });
+                int const httpHitsAfterLiveRead = verifyPeekHttpServer.requestCount();
+
+                bool const zeroRefetchOk = (httpHitsAfterLiveRead == httpHitsBeforeLiveRead);
+                bool const liveTabAOk = readLiveA.value(QStringLiteral("ok")).toBool(false)
+                    && readLiveA.value(QStringLiteral("source")).toString() == QStringLiteral("live_tab")
+                    && readLiveA.value(QStringLiteral("tab_id")).toInt(-1) == liveTabA
+                    && readLiveA.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("LIVE_DOM_TAB_A_STATE_42"))
+                    && !readLiveA.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("LIVE_DOM_TAB_B_STATE_99"))
+                    && readLiveA.value(QStringLiteral("untrusted")).toObject().value(QStringLiteral("source")).toString() == QStringLiteral("web_page");
+                bool const liveTabBOk = readLiveB.value(QStringLiteral("ok")).toBool(false)
+                    && readLiveB.value(QStringLiteral("source")).toString() == QStringLiteral("live_tab")
+                    && readLiveB.value(QStringLiteral("tab_id")).toInt(-1) == liveTabB
+                    && readLiveB.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("LIVE_DOM_TAB_B_STATE_99"))
+                    && !readLiveB.value(QStringLiteral("markdown")).toString().contains(QStringLiteral("LIVE_DOM_TAB_A_STATE_42"));
+
+                // Pause refusal on liveTabA
+                tabMgr->pauseAgentOnTab(liveTabA);
+                QJsonObject const readPausedA = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabA },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                });
+                bool const pausedReadRefused = !readPausedA.value(QStringLiteral("ok")).toBool(true)
+                    && readPausedA.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readPausedA.value(QStringLiteral("reason")).toString() == QStringLiteral("paused_by_user");
+                tabMgr->resumeAgentOnTab(liveTabA);
+
+                // Wrong-Space refusal on liveTabB
+                QJsonObject const readWrongSpace = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                    { QStringLiteral("space"), QStringLiteral("default") },
+                });
+                bool const wrongSpaceRefused = !readWrongSpace.value(QStringLiteral("ok")).toBool(true)
+                    && readWrongSpace.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readWrongSpace.value(QStringLiteral("reason")).toString() == QStringLiteral("tab_space_mismatch");
+
+                // Blocked-domain refusal on live-tab read
+                config->removeSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                QJsonObject const readBlockedDomain = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                    { QStringLiteral("space_id"), autoId },
+                });
+                bool const blockedDomainRefused = !readBlockedDomain.value(QStringLiteral("ok")).toBool(true)
+                    && readBlockedDomain.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readBlockedDomain.value(QStringLiteral("reason")).toString() == QStringLiteral("domain_not_allowed");
+                config->addSpaceAutomationDomain(autoId, QStringLiteral("127.0.0.1"));
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                // F2: Explicit auth=false refusal on both live-tab read and URL read
+                QJsonObject const readTabNoAuth = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("auth"), false },
+                });
+                QJsonObject const readUrlNoAuth = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("url"), splitUrl },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("auth"), false },
+                });
+                bool const explicitNoAuthRefused =
+                    readTabNoAuth.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readTabNoAuth.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_required")
+                    && readUrlNoAuth.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && readUrlNoAuth.value(QStringLiteral("reason")).toString() == QStringLiteral("auth_required");
+
+                // URL-only auth_read keeps source="auth_read"
+                QJsonObject const urlAuthRead = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                bool const urlAuthSourceOk = urlAuthRead.value(QStringLiteral("ok")).toBool(false)
+                    && urlAuthRead.value(QStringLiteral("source")).toString() == QStringLiteral("auth_read");
+
+                bool const wsUnchangedAfterLiveRead = (tabMgr->activeWorkspaceId() == wsBeforeLiveRead);
+
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), liveTabA },
+                });
+                sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("close_tab") },
+                    { QStringLiteral("tab_id"), liveTabB },
+                });
+
+                bool const step12Ok = mutatedBoth && zeroRefetchOk && liveTabAOk && liveTabBOk
+                    && pausedReadRefused && wrongSpaceRefused && blockedDomainRefused && explicitNoAuthRefused
+                    && urlAuthSourceOk && wsUnchangedAfterLiveRead;
+                reportStep(
+                    QStringLiteral("12.live-tab-read-f1-f2"),
+                    step12Ok,
+                    QStringLiteral("mutated=%1 zeroRefetch=%2 tabA=%3 tabB=%4 paused=%5 wrongSpace=%6 blockedDomain=%7 noAuth=%8 urlSrc=%9 wsSame=%10")
+                        .arg(mutatedBoth ? "true" : "false")
+                        .arg(zeroRefetchOk ? "true" : "false")
+                        .arg(liveTabAOk ? "true" : "false")
+                        .arg(liveTabBOk ? "true" : "false")
+                        .arg(pausedReadRefused ? "true" : "false")
+                        .arg(wrongSpaceRefused ? "true" : "false")
+                        .arg(blockedDomainRefused ? "true" : "false")
+                        .arg(explicitNoAuthRefused ? "true" : "false")
+                        .arg(urlAuthSourceOk ? "true" : "false")
+                        .arg(wsUnchangedAfterLiveRead ? "true" : "false"));
+
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);
                 config->flushPendingWrites();
@@ -10758,7 +10926,7 @@ Window {
                     std::cerr << "ravel-shell: verify-agent-bridge FAILED (" << abFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-agent-bridge OK (11/11 checks passed, warnings=0)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-agent-bridge OK (12/12 checks passed, warnings=0)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

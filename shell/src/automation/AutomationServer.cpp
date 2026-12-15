@@ -719,19 +719,87 @@ void AutomationServer::dispatchRequestLine(PendingClient* client, QByteArray con
     }
 
     if (cmdType == QStringLiteral("read")) {
-        bool const auth = cmdObj.value(QStringLiteral("auth")).toBool(true);
-        if (!auth) {
-            writeResponseAndDestroy(
-                client,
-                encodeErrorEnvelope(
-                    reqId,
-                    QStringLiteral("invalid_request"),
-                    QStringLiteral("live automation.sock only handles signed-in (--auth) reads")));
+        bool const hasExplicitAuth = cmdObj.contains(QStringLiteral("auth"))
+            && cmdObj.value(QStringLiteral("auth")).isBool();
+        bool const authVal = hasExplicitAuth ? cmdObj.value(QStringLiteral("auth")).toBool() : false;
+        QString const space = cmdObj.value(QStringLiteral("space")).toString();
+        QString const url = cmdObj.value(QStringLiteral("url")).toString().trimmed();
+
+        // F2: Never silently upgrade explicit auth=false to a signed-in read or read a signed-in tab.
+        if (hasExplicitAuth && !authVal) {
+            QJsonObject denied = AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("auth_required"),
+                QStringLiteral("Explicit auth=false is refused on live automation.sock (never silently injects Space cookies or reads signed-in tabs)."),
+                space,
+                url);
+            denied.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
+            writeResponseAndDestroy(client, encodeOkEnvelope(reqId, denied));
             return;
         }
+
+        QJsonValue const tabVal = cmdObj.value(QStringLiteral("tab_id"));
+        bool const hasTabId = !tabVal.isUndefined()
+            && !tabVal.isNull()
+            && !(tabVal.isString() && tabVal.toString().trimmed().isEmpty());
+
+        // F1: Live-tab read (explicit tab_id, or Space read with no URL and auth=true) reads the
+        // actual live tab's rendered DOM directly via AgentBridgeService (zero re-fetch!).
+        if (hasTabId || (url.isEmpty() && authVal)) {
+            if (!m_agentBridgeService) {
+                QJsonObject errObj = AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("error"),
+                    QStringLiteral("shell_not_running"),
+                    QStringLiteral("AgentBridgeService is unavailable."),
+                    space);
+                errObj.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
+                writeResponseAndDestroy(client, encodeOkEnvelope(reqId, errObj));
+                return;
+            }
+            client->inFlight = true;
+            client->reqId = reqId;
+            if (client->notifier)
+                client->notifier->setEnabled(false);
+            if (client->timeoutTimer) {
+                int const requestedTimeout = cmdObj.value(QStringLiteral("timeout_ms")).toInt(15000);
+                int const opTimeout = std::clamp(
+                    requestedTimeout + 3000,
+                    5000,
+                    kMaxOperationTimeoutMs);
+                client->timeoutTimer->start(opTimeout);
+            }
+
+            quint64 const targetClientId = client->clientId;
+            QPointer<AutomationServer> safeThis(this);
+            m_agentBridgeService->handleCommand(
+                QStringLiteral("read"),
+                cmdObj,
+                [safeThis, targetClientId, reqId](QJsonObject const& result) {
+                    if (!safeThis)
+                        return;
+                    QJsonObject payload = result;
+                    payload.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
+                    safeThis->respondToClientId(targetClientId, encodeOkEnvelope(reqId, payload));
+                });
+            return;
+        }
+
+        // URL-based read on live automation.sock requires explicit auth=true (F2).
+        if (!authVal) {
+            QJsonObject denied = AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("auth_required"),
+                QStringLiteral("Signed-in URL reads on live automation.sock require auth=true."),
+                space,
+                url);
+            denied.insert(QStringLiteral("type"), QStringLiteral("auth_read"));
+            writeResponseAndDestroy(client, encodeOkEnvelope(reqId, denied));
+            return;
+        }
+
         AuthReadRequestParams params;
-        params.space = cmdObj.value(QStringLiteral("space")).toString();
-        params.url = cmdObj.value(QStringLiteral("url")).toString();
+        params.space = space;
+        params.url = url;
         params.includeEmbedded = cmdObj.value(QStringLiteral("include_embedded")).toBool(false);
         params.surfaceOnAuth = cmdObj.value(QStringLiteral("surface_on_auth")).toBool(false);
         params.maxChars = cmdObj.value(QStringLiteral("max_chars")).toInt(0);

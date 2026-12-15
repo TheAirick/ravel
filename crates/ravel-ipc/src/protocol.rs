@@ -187,6 +187,10 @@ pub enum ReadFormat {
     Text,
 }
 
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 /// Parameters for reading clean Markdown/text from an open tab, anonymous URL, or signed-in Space (`--auth`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadRequest {
@@ -200,7 +204,9 @@ pub struct ReadRequest {
     pub format: ReadFormat,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
     pub auth: bool,
     #[serde(default)]
     pub include_embedded: bool,
@@ -456,8 +462,8 @@ pub struct UntrustedContent {
     pub notice: String,
 }
 
-/// Structured RAV-37 signed-in background read envelope (ok / needs_attention / denied / error).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// Structured RAV-37 signed-in background read or RAV-42 live-tab read envelope (ok / needs_attention / denied / error).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AuthReadResponse {
     pub ok: bool,
     pub status: String,
@@ -467,6 +473,10 @@ pub struct AuthReadResponse {
     pub message: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -507,6 +517,8 @@ impl AuthReadResponse {
             reason: Some(reason.into()),
             message: Some(message.into()),
             space,
+            tab_id: None,
+            source: None,
             url,
             final_url: None,
             title: None,
@@ -535,6 +547,8 @@ impl AuthReadResponse {
             reason: Some(reason.into()),
             message: Some(message.into()),
             space,
+            tab_id: None,
+            source: None,
             url,
             final_url: None,
             title: None,
@@ -1154,6 +1168,7 @@ mod tests {
                     max_chars: Some(8192),
                     format: ReadFormat::Markdown,
                     space: Some("Automation".to_owned()),
+                    space_id: None,
                     auth: true,
                     include_embedded: true,
                     surface_on_auth: false,
