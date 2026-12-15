@@ -84,6 +84,14 @@
                     ];
 
                   postPatch = ''
+                    # RAV-55: the CPU-baseline and LTO flags below must name real options.
+                    for opt in LADYBIRD_BASELINE_CPU_TARGET LADYBIRD_ENABLE_LTO; do
+                      if ! grep -q "option($opt " Meta/CMake/cmake_options.cmake; then
+                        echo "error: pinned Ladybird no longer declares $opt; update flake.nix" >&2
+                        exit 1
+                      fi
+                    done
+
                     sed -i '/iconutil/d' UI/CMakeLists.txt
 
                     # New Rust releases can deprecate APIs used by upstream crates.
@@ -140,9 +148,33 @@
                       pkgs.wayland
                     ];
 
-                  cmakeFlags = (prev.cmakeFlags or [ ]) ++ [
-                    (pkgs.lib.cmakeFeature "LLVM_LIBC_INCLUDE_DIR" "${llvmLibcHeaders}/include")
-                  ];
+                  # RAV-55: nixpkgs still passes ENABLE_LTO_FOR_RELEASE and ENABLE_CI_BASELINE_CPU,
+                  # which the pinned source no longer reads. With no baseline option set, upstream
+                  # compiles with -march=native (Meta/CMake/compile_options.cmake), so the engine
+                  # only ran on CPUs like the build machine's (AVX-512 on the PC, SIGILL elsewhere).
+                  # Drop the stale names and pass the real ones. LTO stays off on purpose for now.
+                  cmakeFlags =
+                    (builtins.filter (
+                      flag:
+                      !(
+                        pkgs.lib.hasPrefix "-DENABLE_LTO_FOR_RELEASE" flag
+                        || pkgs.lib.hasPrefix "-DENABLE_CI_BASELINE_CPU" flag
+                      )
+                    ) (prev.cmakeFlags or [ ]))
+                    ++ [
+                      (pkgs.lib.cmakeFeature "LLVM_LIBC_INCLUDE_DIR" "${llvmLibcHeaders}/include")
+                      (pkgs.lib.cmakeBool "LADYBIRD_BASELINE_CPU_TARGET" true)
+                      (pkgs.lib.cmakeBool "LADYBIRD_ENABLE_LTO" false)
+                    ];
+
+                  # Fail the build if upstream renames the options again or anything still asks
+                  # for the build machine's CPU, instead of silently shipping a non-portable engine.
+                  postConfigure = (prev.postConfigure or "") + ''
+                    if grep -rlE -- '-march=native|target-cpu=native' --include='*.ninja' . | grep -q .; then
+                      echo "error: Ladybird build still uses -march=native / target-cpu=native" >&2
+                      exit 1
+                    fi
+                  '';
                 });
                 # Upstream Linux helpers dlopen() FFmpeg (libavcodec/libswresample) and libva at
                 # runtime instead of linking DT_NEEDED, so Nix's patchelf --shrink-rpath strips
