@@ -482,8 +482,11 @@ qt_add_qml_module(ravel-shell
         src/importer/ProfileSnapshot.cpp
         src/lifecycle/CgroupFreezer.h
         src/lifecycle/CgroupFreezer.cpp
+        src/lifecycle/DiscardBlockers.h
         src/lifecycle/DiscardSnapshot.h
         src/lifecycle/DiscardSnapshot.cpp
+        src/lifecycle/SleepPolicy.h
+        src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h
         src/lifecycle/PsiMemoryMonitor.cpp
         src/lifecycle/TabLifecycleManager.h
@@ -864,8 +867,11 @@ add_executable(ravel-presentation-tests
     src/ipc/ShellHandoff.cpp
     src/lifecycle/CgroupFreezer.h
     src/lifecycle/CgroupFreezer.cpp
+    src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/SleepPolicy.h
+    src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
     src/lifecycle/PsiMemoryMonitor.cpp
     src/lifecycle/TabLifecycleManager.h
@@ -1082,8 +1088,11 @@ add_executable(ravel-tabmodel-tests
     src/ipc/ShellHandoff.cpp
     src/lifecycle/CgroupFreezer.h
     src/lifecycle/CgroupFreezer.cpp
+    src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/SleepPolicy.h
+    src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
     src/lifecycle/PsiMemoryMonitor.cpp
     src/lifecycle/TabLifecycleManager.h
@@ -1364,8 +1373,11 @@ add_executable(ravel-lifecycle-tests
     src/engine/WaylandPageSurface.cpp
     src/lifecycle/CgroupFreezer.h
     src/lifecycle/CgroupFreezer.cpp
+    src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/SleepPolicy.h
+    src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
     src/lifecycle/PsiMemoryMonitor.cpp
     src/lifecycle/TabLifecycleManager.h
@@ -1501,8 +1513,11 @@ add_executable(ravel-palette-tests
     src/engine/WaylandPageSurface.cpp
     src/lifecycle/CgroupFreezer.h
     src/lifecycle/CgroupFreezer.cpp
+    src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/SleepPolicy.h
+    src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
     src/lifecycle/PsiMemoryMonitor.cpp
     src/lifecycle/TabLifecycleManager.h
@@ -1783,8 +1798,11 @@ add_executable(ravel-essentials-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/SleepPolicy.h
+    src/lifecycle/SleepPolicy.cpp
     src/model/DownloadsManager.h
     src/model/DownloadsManager.cpp
     src/model/HistoryStore.h
@@ -1983,8 +2001,11 @@ add_executable(ravel-boosts-vim-tests
     src/engine/WaylandGpu.cpp
     src/engine/WaylandPageSurface.h
     src/engine/WaylandPageSurface.cpp
+    src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/SleepPolicy.h
+    src/lifecycle/SleepPolicy.cpp
     src/model/SessionStore.h
     src/model/SessionStore.cpp
     src/importer/ImportSafety.h

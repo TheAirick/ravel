@@ -71,10 +71,69 @@ QByteArray PsiMemoryMonitor::formatTriggerPayload(QString const& level, int stal
 
 double PsiMemoryMonitor::parseSomeAvg10(QByteArray const& pressureContent)
 {
+    return parseAvg10(pressureContent, QByteArrayLiteral("some"));
+}
+
+double PsiMemoryMonitor::parseFullAvg10(QByteArray const& pressureContent)
+{
+    return parseAvg10(pressureContent, QByteArrayLiteral("full"));
+}
+
+bool PsiMemoryMonitor::parseMemInfo(QByteArray const& meminfo, quint64& availableBytes, quint64& totalBytes)
+{
+    availableBytes = 0;
+    totalBytes = 0;
+    bool haveTotal = false;
+    bool haveAvailable = false;
+    for (QByteArray const& rawLine : meminfo.split('\n')) {
+        QList<QByteArray> const parts = rawLine.simplified().split(' ');
+        if (parts.size() < 2)
+            continue;
+        bool ok = false;
+        quint64 const kb = parts.at(1).toULongLong(&ok);
+        if (!ok)
+            continue;
+        if (parts.at(0) == "MemTotal:") {
+            totalBytes = kb * 1024;
+            haveTotal = true;
+        } else if (parts.at(0) == "MemAvailable:") {
+            availableBytes = kb * 1024;
+            haveAvailable = true;
+        }
+    }
+    if (!haveAvailable)
+        availableBytes = totalBytes;
+    return haveTotal;
+}
+
+PressureSample PsiMemoryMonitor::sample() const
+{
+    if (m_sampleForTesting)
+        return m_sampleForTesting();
+    PressureSample out;
+    QFile psi(QString::fromLatin1(kPsiMemoryPath));
+    if (psi.open(QIODevice::ReadOnly)) {
+        QByteArray const content = psi.read(512);
+        out.someAvg10 = parseSomeAvg10(content);
+        out.fullAvg10 = parseFullAvg10(content);
+    }
+    QFile meminfo(QStringLiteral("/proc/meminfo"));
+    if (meminfo.open(QIODevice::ReadOnly))
+        parseMemInfo(meminfo.read(8192), out.memAvailableBytes, out.memTotalBytes);
+    return out;
+}
+
+void PsiMemoryMonitor::setSampleProviderForTesting(std::function<PressureSample()> provider)
+{
+    m_sampleForTesting = std::move(provider);
+}
+
+double PsiMemoryMonitor::parseAvg10(QByteArray const& pressureContent, QByteArray const& kind)
+{
     QList<QByteArray> const lines = pressureContent.split('\n');
     for (QByteArray const& rawLine : lines) {
         QByteArray const line = rawLine.trimmed();
-        if (!line.startsWith("some "))
+        if (!line.startsWith(kind + ' '))
             continue;
         QList<QByteArray> const parts = line.split(' ');
         for (QByteArray const& token : parts) {

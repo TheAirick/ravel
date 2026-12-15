@@ -3,6 +3,7 @@
 #include "BackingStoreRelease.h"
 #include "DmaBufTextureImporter.h"
 #include "ViewportResizeCoalescer.h"
+#include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardSnapshot.h"
 
 #include <AK/Function.h>
@@ -51,6 +52,26 @@ namespace Ravel {
 class RavelPageView;
 class RavelWebViewRootNode;
 class WaylandPageSurface;
+
+class RavelWebViewItem;
+
+// RAV-48: every live RavelWebViewItem, so the lifecycle engine can keep web views that aren't tabs
+// (Peek, and any future one) awake: their renderer may be one a hidden, frozen tab also uses.
+class RavelWebViewRegistry : public QObject {
+    Q_OBJECT
+
+public:
+    static RavelWebViewRegistry* instance();
+    QList<RavelWebViewItem*> views() const { return m_views; }
+
+signals:
+    // After QML set the view's properties (tabId tells a tab's view from the others).
+    void viewAdded(Ravel::RavelWebViewItem* view);
+
+private:
+    friend class RavelWebViewItem;
+    QList<RavelWebViewItem*> m_views;
+};
 
 class RavelWebViewItem : public QQuickItem {
     Q_OBJECT
@@ -167,6 +188,22 @@ public:
     Q_INVOKABLE void recreatePageView();
     qint64 webContentPid() const { return m_webContentPid; }
     bool hasLivePageView() const { return m_pageView != nullptr; }
+    // RAV-48: every process hosting a page of this tab (the top-level document's renderer plus the
+    // renderers of its cross-site iframes), via upstream CanonicalTraversable::for_each_hosting_page.
+    QList<qint64> hostingPids() const { return m_hostingPids; }
+    // The same set, collected from upstream right now (UI-side, no IPC, no signal). Upstream
+    // reports no event when a page gains a frame after it finished loading, so the lifecycle
+    // engine never freezes or thaws from the cached hostingPids().
+    QList<qint64> collectHostingPids() const;
+    // RAV-48: Ravel-side reasons not to unload automatically, which upstream doesn't report:
+    // files chosen in a file input (an unload can't bring them back) and a page that is the
+    // result of a POST (reloading it with GET would lose it).
+    bool hasSelectedFiles() const { return m_filesSelected; }
+    bool showsPostResult() const;
+    // Upstream's view of what keeps this tab from being unloaded (Ravel::DiscardBlocker bits).
+    quint32 discardBlockers(DiscardReason reason) const;
+    // Whether unloading this tab would let at least one process exit (so memory really comes back).
+    bool discardingEndsAProcess() const;
     Q_INVOKABLE void unloadPageView();
     void captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs = 250);
     void applyDiscardSnapshot(DiscardSnapshot const& snapshot);
@@ -323,6 +360,12 @@ signals:
     void agentFrameReady();
     void privateSessionChanged();
     void webContentPidChanged();
+    // The set of processes hosting this tab's pages changed (process swap on cross-site navigation,
+    // a new cross-site iframe process, a crash).
+    void processSetChanged();
+    // Emitted (synchronously) right before Ravel asks the page to load, reload or go back or
+    // forward, so a sleeping tab is woken before the request reaches its renderer.
+    void aboutToNavigate();
     void zoomLevelChanged();
     void zoomChangedByUser(double zoomLevel);
     void findInPageChanged();
@@ -398,6 +441,7 @@ private:
     void closeActiveFileDialog();
     void dispatchNextJsEvaluation();
     void updateWebContentPid();
+    bool refreshHostingPids();
     void resetFindState();
     void setZoomLevelInternal(double zoom, bool notifyUser);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
@@ -524,6 +568,8 @@ private:
     std::deque<std::function<void(QImage)>> m_pendingScreenshots;
     quint64 m_activeScreenshotRequestId { 0 };
     qint64 m_webContentPid { 0 };
+    QList<qint64> m_hostingPids;
+    bool m_filesSelected { false };
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };
     bool m_resizeThrottleActive { false };
