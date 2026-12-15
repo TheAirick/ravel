@@ -9,12 +9,13 @@ pub mod protocol;
 pub use config::{
     host_matches_automation_allowlist, normalize_automation_domain, normalize_boost_domain,
     normalize_fallback_domain_pattern, normalize_space_automation_key, normalize_vim_hint_chars,
-    sanitize_vim_hint_chars, slugify_space_name, validate_auth_http_url, AutomationConfig,
-    AutomationLogins, AutomationTrust, BoostsConfig, ChromeConfig, ChromeMode, ConfigError,
-    ConfigSource, EffectiveSpaceAutomation, EssentialGlowMode, FallbackConfig, LinkOpenPosition,
-    LoadedConfig, PaletteConfig, PaletteProviderMode, RavelConfig, ReaderConfig, ReaderFont,
-    ReaderTheme, SidebarPosition, SpaceAutomationConfig, ThemeConfig, ThemeMode, VimConfig,
-    WorkspacesConfig, DEFAULT_VIM_HINT_CHARS,
+    sanitize_vim_hint_chars, slugify_space_name, validate_auth_http_url, AppIconVariant,
+    AppearanceConfig, AutomationConfig, AutomationLogins, AutomationTrust, BoostsConfig,
+    ChromeConfig, ChromeMode, ConfigError, ConfigSource, EffectiveSpaceAutomation,
+    EssentialGlowMode, FallbackConfig, LinkOpenPosition, LoadedConfig, PaletteConfig,
+    PaletteProviderMode, RavelConfig, ReaderConfig, ReaderFont, ReaderTheme, SidebarPosition,
+    SpaceAutomationConfig, ThemeConfig, ThemeMode, VimConfig, WorkspacesConfig,
+    DEFAULT_VIM_HINT_CHARS,
 };
 pub use launchers::{
     discover_launchers, discover_launchers_in_dirs, launcher_adapter_snippet,

@@ -54,7 +54,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Qml Quick QuickControls2 ShaderTools Sql)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Qml Quick QuickControls2 ShaderTools Sql Svg)
 find_package(Qt6 QUIET COMPONENTS DBus WaylandClient)
 find_package(PkgConfig QUIET)
 find_package(Vulkan QUIET)
@@ -252,6 +252,7 @@ foreach(_comp
     AnimatedSoundIcon.qml
     AnimatedSparkleIcon.qml
     AnimatedThemeIcon.qml
+    AppIconPicker.qml
     ArchiveDrawer.qml
     ArchiveNoticeRow.qml
     AutofillPopup.qml
@@ -359,6 +360,20 @@ set_source_files_properties(qml/icons/ravel-256.png
         QT_RESOURCE_ALIAS icons/ravel-256.png
 )
 
+foreach(_variant_png
+    ravel-vapor-64.png
+    ravel-vapor-256.png
+    ravel-slate-64.png
+    ravel-slate-256.png
+    ravel-indigo-64.png
+    ravel-indigo-256.png
+)
+    set_source_files_properties("qml/icons/variants/${_variant_png}"
+        PROPERTIES
+            QT_RESOURCE_ALIAS "icons/variants/${_variant_png}"
+    )
+endforeach()
+
 set_source_files_properties(qml/icons/wonder/WonderPaths.js
     PROPERTIES
         QT_RESOURCE_ALIAS icons/wonder/WonderPaths.js
@@ -414,6 +429,10 @@ qt_add_qml_module(ravel-shell
         src/actions/ContextActionsManager.cpp
         src/boosts/BoostsManager.h
         src/boosts/BoostsManager.cpp
+        src/config/AppIconManager.h
+        src/config/AppIconManager.cpp
+        src/config/AppIconOverride.h
+        src/config/AppIconOverride.cpp
         src/config/BrowserDiscovery.h
         src/config/BrowserDiscovery.cpp
         src/config/ChromeResolver.h
@@ -527,6 +546,7 @@ qt_add_qml_module(ravel-shell
         qml/components/AnimatedSoundIcon.qml
         qml/components/AnimatedSparkleIcon.qml
         qml/components/AnimatedThemeIcon.qml
+        qml/components/AppIconPicker.qml
         qml/components/ArchiveDrawer.qml
         qml/components/ArchiveNoticeRow.qml
         qml/components/AutofillPopup.qml
@@ -609,6 +629,12 @@ qt_add_qml_module(ravel-shell
         qml/icons/ravel.svg
         qml/icons/ravel-64.png
         qml/icons/ravel-256.png
+        qml/icons/variants/ravel-vapor-64.png
+        qml/icons/variants/ravel-vapor-256.png
+        qml/icons/variants/ravel-slate-64.png
+        qml/icons/variants/ravel-slate-256.png
+        qml/icons/variants/ravel-indigo-64.png
+        qml/icons/variants/ravel-indigo-256.png
         qml/icons/wonder/WonderPaths.js
         qml/components/PopoutGeometry.js
         qml/components/ReaderPalette.js
@@ -662,6 +688,7 @@ target_link_libraries(ravel-shell PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Sql
+    Qt6::Svg
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -693,8 +720,12 @@ if(RAVEL_HAS_EXT_BACKGROUND_EFFECT)
     target_compile_definitions(ravel-shell PRIVATE RAVEL_HAS_EXT_BACKGROUND_EFFECT=1)
 endif()
 
-set_property(TARGET ravel-shell APPEND PROPERTY INSTALL_RPATH "${RAVEL_LADYBIRD_LIB_DIR}")
-set_property(TARGET ravel-shell PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
+set_property(TARGET ravel-shell APPEND PROPERTY INSTALL_RPATH "${_ravel_ladybird_runtime_lib}")
+if(RAVEL_LADYBIRD_RUNTIME_PREFIX)
+    set_property(TARGET ravel-shell PROPERTY INSTALL_RPATH_USE_LINK_PATH FALSE)
+else()
+    set_property(TARGET ravel-shell PROPERTY INSTALL_RPATH_USE_LINK_PATH TRUE)
+endif()
 
 install(TARGETS ravel-shell
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
@@ -752,6 +783,10 @@ add_executable(ravel-presentation-tests
     src/actions/ContextActionsManager.cpp
     src/boosts/BoostsManager.h
     src/boosts/BoostsManager.cpp
+    src/config/AppIconManager.h
+    src/config/AppIconManager.cpp
+    src/config/AppIconOverride.h
+    src/config/AppIconOverride.cpp
     src/config/BrowserDiscovery.h
     src/config/BrowserDiscovery.cpp
     src/config/ChromeResolver.h
@@ -882,6 +917,12 @@ qt_add_resources(ravel-presentation-tests "ravel_presentation_icons"
         qml/icons/ravel.svg
         qml/icons/ravel-64.png
         qml/icons/ravel-256.png
+        qml/icons/variants/ravel-vapor-64.png
+        qml/icons/variants/ravel-vapor-256.png
+        qml/icons/variants/ravel-slate-64.png
+        qml/icons/variants/ravel-slate-256.png
+        qml/icons/variants/ravel-indigo-64.png
+        qml/icons/variants/ravel-indigo-256.png
 )
 
 target_include_directories(ravel-presentation-tests PRIVATE
@@ -930,6 +971,7 @@ target_link_libraries(ravel-presentation-tests PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Sql
+    Qt6::Svg
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1116,6 +1158,7 @@ target_link_libraries(ravel-tabmodel-tests PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Sql
+    Qt6::Svg
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1370,6 +1413,7 @@ target_link_libraries(ravel-lifecycle-tests PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Sql
+    Qt6::Svg
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1514,6 +1558,7 @@ target_link_libraries(ravel-palette-tests PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Sql
+    Qt6::Svg
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1786,6 +1831,7 @@ target_link_libraries(ravel-essentials-tests PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Sql
+    Qt6::Svg
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -1883,6 +1929,10 @@ add_executable(ravel-boosts-vim-tests
     tests/test_boosts_vim.cpp
     src/boosts/BoostsManager.h
     src/boosts/BoostsManager.cpp
+    src/config/AppIconManager.h
+    src/config/AppIconManager.cpp
+    src/config/AppIconOverride.h
+    src/config/AppIconOverride.cpp
     src/config/BrowserDiscovery.h
     src/config/BrowserDiscovery.cpp
     src/config/ConfigTomlEditor.h
@@ -1980,6 +2030,7 @@ target_link_libraries(ravel-boosts-vim-tests PRIVATE
     Qt6::Quick
     Qt6::QuickControls2
     Qt6::Sql
+    Qt6::Svg
     Ravel::Ladybird
     ravel-shaders
     ${RAVEL_WAYLAND_LINK_LIBS}
@@ -2081,4 +2132,27 @@ target_link_libraries(ravel-reader-tests PRIVATE
 )
 
 add_test(NAME ravel-reader-tests COMMAND ravel-reader-tests)
+
+add_executable(ravel-app-icon-tests
+    tests/test_app_icon.cpp
+    src/config/AppIconOverride.h
+    src/config/AppIconOverride.cpp
+)
+
+target_include_directories(ravel-app-icon-tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/config"
+)
+
+target_compile_options(ravel-app-icon-tests PRIVATE
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(ravel-app-icon-tests PRIVATE
+    Qt6::Core
+    Qt6::Gui
+)
+
+add_test(NAME ravel-app-icon-tests COMMAND ravel-app-icon-tests)
 endif()

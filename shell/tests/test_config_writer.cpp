@@ -235,6 +235,8 @@ void testGoldenFixtureParity()
     cfg.setThemeGlassOpacity(0.72);
     cfg.setThemeGlassTint(QStringLiteral("#161B26"));
     cfg.setThemeMode(QStringLiteral("light"));
+    cfg.setAppIcon(QStringLiteral("slate"));
+    cfg.setAppIconDesktop(false);
     cfg.setSearchEngine(QStringLiteral("kagi"));
     expect(cfg.setSearchCustomUrl(QStringLiteral("https://kagi.com/search?q=%s")),
         QStringLiteral("valid custom search URL accepted"));
@@ -312,6 +314,8 @@ void testGoldenFixtureParity()
     expect(parsed.chromeMode() == QStringLiteral("none"), QStringLiteral("golden chromeMode"));
     expect(parsed.density() == QStringLiteral("compact"), QStringLiteral("golden density"));
     expect(parsed.themeMode() == QStringLiteral("light"), QStringLiteral("golden themeMode"));
+    expect(parsed.appIcon() == QStringLiteral("slate"), QStringLiteral("golden appIcon"));
+    expect(!parsed.appIconDesktop(), QStringLiteral("golden appIconDesktop"));
     expect(parsed.searchEngine() == QStringLiteral("kagi"), QStringLiteral("golden searchEngine"));
     expect(parsed.searchCustomUrl() == QStringLiteral("https://kagi.com/search?q=%s"), QStringLiteral("golden searchCustomUrl"));
     expect(parsed.searchEngineDisplayName() == QStringLiteral("Kagi"), QStringLiteral("golden searchEngineDisplayName"));
@@ -1180,6 +1184,54 @@ void testReaderConfig()
         QStringLiteral("resetCategory(reader) removes keys from file, got:\n%1").arg(afterReset));
 }
 
+void testAppearanceStrictness()
+{
+    RavelConfig defCfg(false);
+    expect(defCfg.appIcon() == QStringLiteral("carbon"), QStringLiteral("default appIcon is carbon"));
+    expect(defCfg.appIconDesktop(), QStringLiteral("default appIconDesktop is true"));
+    expect(defCfg.appIconVariants()
+            == QStringList { QStringLiteral("carbon"), QStringLiteral("vapor"), QStringLiteral("slate"), QStringLiteral("indigo") },
+        QStringLiteral("appIconVariants lists all 4 variants"));
+
+    RavelConfig badCfg(false);
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[appearance]\napp_icon = \"Vapor\"\n")),
+        QStringLiteral("rejects uppercase appearance.app_icon"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[appearance]\napp_icon = \"neon\"\n")),
+        QStringLiteral("rejects unknown appearance.app_icon"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[appearance]\napp_icon = vapor\n")),
+        QStringLiteral("rejects unquoted appearance.app_icon"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[appearance]\napp_icon_desktop = \"yes\"\n")),
+        QStringLiteral("rejects non-bool appearance.app_icon_desktop"));
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[appearance]\nicon = \"x\"\n")),
+        QStringLiteral("rejects unknown field in [appearance]"));
+
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid for appearance test"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+
+    cfg.setAppIcon(QStringLiteral("vapor"));
+    cfg.setAppIconDesktop(false);
+    cfg.flushPendingWrites();
+    expect(cfg.appIcon() == QStringLiteral("vapor"), QStringLiteral("setAppIcon updates state"));
+    expect(!cfg.appIconDesktop(), QStringLiteral("setAppIconDesktop updates state"));
+
+    cfg.resetKey(QStringLiteral("appearance"), QStringLiteral("app_icon"));
+    expect(cfg.appIcon() == QStringLiteral("carbon"), QStringLiteral("resetKey(appearance, app_icon) restores carbon"));
+    cfg.resetKey(QStringLiteral("appearance"), QStringLiteral("app_icon_desktop"));
+    expect(cfg.appIconDesktop(), QStringLiteral("resetKey(appearance, app_icon_desktop) restores true"));
+
+    cfg.setAppIcon(QStringLiteral("indigo"));
+    cfg.setAppIconDesktop(false);
+    cfg.resetCategory(QStringLiteral("appearance"));
+    cfg.flushPendingWrites();
+    expect(cfg.appIcon() == QStringLiteral("carbon"), QStringLiteral("resetCategory(appearance) restores appIcon"));
+    expect(cfg.appIconDesktop(), QStringLiteral("resetCategory(appearance) restores appIconDesktop"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1198,6 +1250,7 @@ int main(int argc, char** argv)
     testTabHoverCardsConfig();
     testSpaceLoginsConfig();
     testReaderConfig();
+    testAppearanceStrictness();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

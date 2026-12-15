@@ -2429,6 +2429,48 @@ void RavelConfig::setMotionMode(QString const& mode)
         [mode](ConfigState& s) { s.motionMode = mode; });
 }
 
+bool RavelConfig::isValidAppIcon(QString const& variant)
+{
+    return variant == QStringLiteral("carbon")
+        || variant == QStringLiteral("vapor")
+        || variant == QStringLiteral("slate")
+        || variant == QStringLiteral("indigo");
+}
+
+QStringList RavelConfig::appIconVariants()
+{
+    return {
+        QStringLiteral("carbon"),
+        QStringLiteral("vapor"),
+        QStringLiteral("slate"),
+        QStringLiteral("indigo"),
+    };
+}
+
+void RavelConfig::setAppIcon(QString const& variant)
+{
+    if (!isValidAppIcon(variant))
+        return;
+    if (m_state.appIcon == variant)
+        return;
+    commitSetting(
+        QStringLiteral("appearance"),
+        QStringLiteral("app_icon"),
+        ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(variant)),
+        [variant](ConfigState& s) { s.appIcon = variant; });
+}
+
+void RavelConfig::setAppIconDesktop(bool enabled)
+{
+    if (m_state.appIconDesktop == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("appearance"),
+        QStringLiteral("app_icon_desktop"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.appIconDesktop = enabled; });
+}
+
 void RavelConfig::setMediaAutoPip(bool enabled)
 {
     if (m_state.mediaAutoPip == enabled)
@@ -3448,6 +3490,17 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         return false;
     }
+    if (section == QStringLiteral("appearance")) {
+        if (key == QStringLiteral("app_icon")) {
+            s.appIcon = QStringLiteral("carbon");
+            return true;
+        }
+        if (key == QStringLiteral("app_icon_desktop")) {
+            s.appIconDesktop = true;
+            return true;
+        }
+        return false;
+    }
     if (section == QStringLiteral("search")) {
         if (key == QStringLiteral("engine")) {
             s.searchEngine = QStringLiteral("duckduckgo");
@@ -3740,6 +3793,8 @@ void RavelConfig::resetCategory(QString const& category)
             { QStringLiteral("sidebar"), QStringLiteral("side") },
             { QStringLiteral("sidebar"), QStringLiteral("density") },
             { QStringLiteral("motion"), QStringLiteral("mode") },
+            { QStringLiteral("appearance"), QStringLiteral("app_icon") },
+            { QStringLiteral("appearance"), QStringLiteral("app_icon_desktop") },
         };
     } else if (category == QStringLiteral("tabs")) {
         keys = {
@@ -4655,6 +4710,25 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         policy.logins = v;
                 } else {
                     fail(QStringLiteral("unknown field '%1' in [%2]").arg(key, section));
+                }
+                return;
+            }
+
+            if (section == QStringLiteral("appearance")) {
+                if (key == QStringLiteral("app_icon")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v) || !isValidAppIcon(v))
+                        fail(QStringLiteral("invalid appearance.app_icon '%1'").arg(unquote_toml_string(rawValue)));
+                    else
+                        target.appIcon = v;
+                } else if (key == QStringLiteral("app_icon_desktop")) {
+                    bool b = true;
+                    if (!parse_toml_bool(rawValue, b))
+                        fail(QStringLiteral("appearance.app_icon_desktop must be a boolean"));
+                    else
+                        target.appIconDesktop = b;
+                } else {
+                    fail(QStringLiteral("unknown field '%1' in [appearance]").arg(key));
                 }
                 return;
             }

@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Copyright 2026 Ravel Contributors -->
+<component type="desktop-application">
+  <id>com.ravelbrowser.ravel</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>BSD-2-Clause</project_license>
+
+  <name>Ravel</name>
+  <summary>A calm, keyboard-friendly web browser composed for Linux</summary>
+
+  <developer id="com.ravelbrowser">
+    <name>Ravel Contributors</name>
+  </developer>
+
+  <description>
+    <p>
+      Ravel is a standalone, open-source web browser for Linux desktops. It runs on the
+      independent Ladybird engine, pinned to an upstream release and never forked.
+    </p>
+    <p>Highlights:</p>
+    <ul>
+      <li>A vertical sidebar with Spaces, Essentials, Pinned Tabs, folders and tile grids</li>
+      <li>Split View, Reader Mode and Zero-Chrome for distraction-free reading</li>
+      <li>One-click import of bookmarks and pinned tabs from other browsers</li>
+      <li>Idle tabs freeze and unload on their own to save memory</li>
+      <li>Password autofill from the desktop Secret Service</li>
+      <li>Per-site styles (Boosts) and keyboard link hints</li>
+      <li>No telemetry, no required accounts, and no built-in AI; local automation is off unless you turn it on</li>
+    </ul>
+  </description>
+
+  <launchable type="desktop-id">com.ravelbrowser.ravel.desktop</launchable>
+
+  <url type="homepage">https://ravelbrowser.com</url>
+
+  <categories>
+    <category>Network</category>
+    <category>WebBrowser</category>
+  </categories>
+
+  <keywords>
+    <keyword>browser</keyword>
+    <keyword>web</keyword>
+    <keyword>internet</keyword>
+    <keyword>sidebar</keyword>
+    <keyword>Ladybird</keyword>
+  </keywords>
+
+  <provides>
+    <binary>ravel-shell</binary>
+    <binary>ravel</binary>
+    <binary>raveld</binary>
+  </provides>
+
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#d9dce3</color>
+    <color type="primary" scheme_preference="dark">#2b2c31</color>
+  </branding>
+
+  <content_rating type="oars-1.1">
+    <content_attribute id="social-info">mild</content_attribute>
+  </content_rating>
+
+  <releases>
+    <release version="0.1.0" type="development" date="2026-12-14">
+      <description>
+        <p>First public preview.</p>
+      </description>
+    </release>
+  </releases>
+</component>

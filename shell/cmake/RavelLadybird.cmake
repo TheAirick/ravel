@@ -24,6 +24,16 @@ set(RAVEL_LADYBIRD_INCLUDE_DIR "${RAVEL_LADYBIRD_SDK_DIR}/include")
 set(RAVEL_LADYBIRD_LIB_DIR "${RAVEL_LADYBIRD_SDK_DIR}/lib")
 set(RAVEL_LADYBIRD_LIBEXEC_DIR "${RAVEL_LADYBIRD_SDK_DIR}/libexec")
 
+set(RAVEL_LADYBIRD_RUNTIME_PREFIX "" CACHE PATH
+    "Final install prefix of the Ladybird engine when the SDK is staged elsewhere (distro packages). Empty = the SDK dir.")
+if(RAVEL_LADYBIRD_RUNTIME_PREFIX)
+    set(_ravel_ladybird_runtime_lib "${RAVEL_LADYBIRD_RUNTIME_PREFIX}/lib")
+    set(_ravel_ladybird_runtime_libexec "${RAVEL_LADYBIRD_RUNTIME_PREFIX}/libexec")
+else()
+    set(_ravel_ladybird_runtime_lib "${RAVEL_LADYBIRD_LIB_DIR}")
+    set(_ravel_ladybird_runtime_libexec "${RAVEL_LADYBIRD_LIBEXEC_DIR}")
+endif()
+
 set(_ravel_ladybird_libs
     lagom-webview
     lagom-webcommon
@@ -65,14 +75,15 @@ if(NOT TARGET Ravel::Ladybird)
     )
 
     target_link_options(Ravel::Ladybird INTERFACE
-        "-Wl,-rpath,${RAVEL_LADYBIRD_LIB_DIR}"
+        "-Wl,-rpath,${_ravel_ladybird_runtime_lib}"
+        "-Wl,-rpath-link,${RAVEL_LADYBIRD_LIB_DIR}"
     )
 
     set(_ravel_ladybird_compile_defs
         # Match Linux liblagom-gfx.so ABI for Gfx::SharedImage / Gfx::SharedImageBuffer / VulkanContext layout.
         USE_VULKAN=1
         USE_VULKAN_DMABUF_IMAGES=1
-        "RAVEL_DEFAULT_LADYBIRD_LIBEXEC_DIR=\"${RAVEL_LADYBIRD_LIBEXEC_DIR}\""
+        "RAVEL_DEFAULT_LADYBIRD_LIBEXEC_DIR=\"${_ravel_ladybird_runtime_libexec}\""
     )
 
     # Propagate ABI-affecting interface definitions exported by upstream ladybirdTargets.cmake

@@ -27,6 +27,10 @@ glass_tint = "#181926"
 font_family = "Inter"
 include = ""
 
+[appearance]
+app_icon = "indigo"
+app_icon_desktop = false
+
 [tabs]
 collapsed_group_shows = "active"
 archive_after = "24h"

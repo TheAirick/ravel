@@ -810,6 +810,8 @@ family = "Inter Variable"
             && cfg.glassColor() == QColor(QStringLiteral("#181926"))
             && cfg.fontFamily() == QStringLiteral("Inter"),
         "shared fixture parses [theme] mode, accent, glass_opacity, glass_tint, font_family");
+    check(cfg.appIcon() == QStringLiteral("indigo") && !cfg.appIconDesktop(),
+        "shared fixture parses [appearance] app_icon and app_icon_desktop");
     check(cfg.essentialGlow() == QStringLiteral("os-theme")
             && cfg.linkOpenPosition() == QStringLiteral("below-active")
             && cfg.inheritFolder(),

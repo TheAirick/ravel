@@ -1,0 +1,118 @@
+# Ravel Flatpak manifest (local and CI builds; not yet submitted to Flathub).
+#
+# Build from a Ravel checkout:
+#   flatpak-builder --user --install --force-clean build-flatpak \
+#     packaging/flatpak/com.ravelbrowser.ravel.yml
+#
+# The upstream Ladybird engine modules come from upstream's own pinned manifest
+# (Meta/CMake/flatpak/org.ladybird.Ladybird.json at the pins/ladybird.json rev), vendored by
+# packaging/flatpak/sync-ladybird-modules.py. Every source is pinned by commit or sha256, so the
+# build needs no network access. Re-run the sync script whenever pins/ladybird.json changes.
+app-id: com.ravelbrowser.ravel
+runtime: org.kde.Platform
+# Must match the runtime in the vendored upstream manifest (ladybird/PIN).
+runtime-version: '6.10'
+sdk: org.kde.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.llvm20
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: ravel-shell
+rename-icon: ravel
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=xdg-download
+  # Opt-in automation socket ($XDG_RUNTIME_DIR/ravel/socket), shared with a host `ravel` CLI.
+  - --filesystem=xdg-run/ravel:create
+  # Media keys and desktop media controls.
+  - --own-name=org.mpris.MediaPlayer2.ravel
+  - --own-name=org.mpris.MediaPlayer2.ravel.*
+  # Secret Service password autofill ([credentials] provider = "secret-service").
+  - --talk-name=org.freedesktop.secrets
+  # Import from Browser (read-only).
+  - --filesystem=~/.mozilla/firefox:ro
+  - --filesystem=xdg-config/chromium:ro
+  - --filesystem=xdg-config/google-chrome:ro
+  - --filesystem=xdg-config/BraveSoftware:ro
+  - --filesystem=xdg-config/vivaldi:ro
+  - --filesystem=xdg-config/net.imput.helium:ro
+  - --filesystem=xdg-config/ardia:ro
+  - --filesystem=xdg-data/ardia-gpui:ro
+cleanup:
+  - /include
+  - /lib/cmake
+  - /lib/pkgconfig
+  - /share/aclocal
+  - /share/cmake
+  - /share/doc
+  - /share/man
+  - '*.a'
+modules:
+  - ladybird/Meta/CMake/flatpak/ladybird-engine.json
+
+  - name: ravel-rust
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/ravel-rust/cargo
+        CARGO_NET_OFFLINE: 'true'
+    build-commands:
+      - cargo build --release --locked --offline -p raveld -p ravel-cli
+      - install -Dm755 target/release/raveld /app/bin/raveld
+      - install -Dm755 target/release/ravel /app/bin/ravel
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - build
+          - target
+          - result
+          - build-flatpak
+          - .flatpak-builder
+      - ravel-cargo-sources.json
+
+  - name: ravel-shell
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/llvm20/bin
+      prepend-ld-library-path: /usr/lib/sdk/llvm20/lib
+      ldflags: -Wl,-rpath-link,/app/lib
+    build-commands:
+      # Build-time SDK overlay over the engine installed in /app (same steps as flake.nix).
+      - bash packaging/scripts/make-ladybird-sdk.sh /app ladybird-src "$PWD/ladybird-sdk"
+      - >-
+        cmake -S shell -B build-shell -G Ninja
+        -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_INSTALL_PREFIX=/app
+        -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+        -DRAVEL_LADYBIRD_SDK_DIR="$PWD/ladybird-sdk"
+        -DRAVEL_LADYBIRD_RUNTIME_PREFIX=/app
+        -DRAVEL_BUILD_TESTS=OFF
+        -DRAVEL_EMBED_DEV_QT_PATHS=OFF
+      - cmake --build build-shell
+      - cmake --install build-shell
+      - install -Dm644 packaging/com.ravelbrowser.ravel.desktop /app/share/applications/com.ravelbrowser.ravel.desktop
+      - install -Dm644 packaging/flatpak/com.ravelbrowser.ravel.metainfo.xml /app/share/metainfo/com.ravelbrowser.ravel.metainfo.xml
+      - install -Dm644 packaging/ravel.svg /app/share/icons/hicolor/scalable/apps/ravel.svg
+      - for s in 64 128 256 512; do install -Dm644 packaging/icons/hicolor/${s}x${s}/apps/ravel.png /app/share/icons/hicolor/${s}x${s}/apps/ravel.png; done
+      - for v in carbon vapor slate indigo; do install -Dm644 packaging/icons/variants/ravel-$v.png /app/share/ravel/icons/ravel-$v.png; done
+    sources:
+      - type: dir
+        path: ../..
+        skip:
+          - build
+          - target
+          - result
+          - build-flatpak
+          - .flatpak-builder
+      # Same pinned engine commit as the ladybird-engine module (pins/ladybird.json); used only
+      # for the four RequestServer headers and the LibURL cbindgen inputs of the SDK overlay.
+      - type: git
+        url: https://github.com/LadybirdBrowser/ladybird.git
+        commit: 518646bc0c1478e015cda0a8218e570f20b9a789
+        dest: ladybird-src

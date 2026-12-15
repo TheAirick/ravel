@@ -140,6 +140,38 @@ Column {
         }
     }
 
+    // ---- App Icon group ----
+    SettingsCard {
+        objectName: "settingsCard_app_icon"
+        groupTitle: qsTr("App Icon")
+
+        AppIconPicker {
+            objectName: "settingsControl_appearance_app_icon"
+            width: parent.width
+            enabled: appearanceRoot.controlsEnabled
+            currentValue: RavelConfig.appIcon
+            onActivated: function(v) { RavelConfig.setAppIcon(String(v)) }
+        }
+
+        SettingsRow {
+            objectName: "settingsRow_appearance_app_icon_desktop"
+            title: qsTr("Use in Dock and App Launcher")
+            subtitle: qsTr("Shows this icon outside Ravel too. Switching back to Carbon restores the default.")
+            caption: AppIconManager.desktopStatusText
+            stacked: appearanceRoot.stacked
+            clickableRow: true
+            rowEnabled: appearanceRoot.controlsEnabled && AppIconManager.desktopStatus !== "unavailable-flatpak"
+            onRowClicked: RavelConfig.setAppIconDesktop(!RavelConfig.appIconDesktop)
+
+            SettingsToggle {
+                objectName: "settingsControl_appearance_app_icon_desktop"
+                enabled: appearanceRoot.controlsEnabled && AppIconManager.desktopStatus !== "unavailable-flatpak"
+                currentValue: RavelConfig.appIconDesktop
+                onActivated: function(v) { RavelConfig.setAppIconDesktop(Boolean(v)) }
+            }
+        }
+    }
+
     // ---- Glass group ----
     SettingsCard {
         groupTitle: qsTr("Glass")

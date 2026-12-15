@@ -49,6 +49,10 @@ class RavelConfig : public QObject {
     Q_PROPERTY(qreal workspaceTintAlpha READ workspaceTintAlpha NOTIFY configChanged)
     Q_PROPERTY(QString fontFamily READ fontFamily NOTIFY configChanged)
 
+    Q_PROPERTY(QString appIcon READ appIcon WRITE setAppIcon NOTIFY configChanged)
+    Q_PROPERTY(bool appIconDesktop READ appIconDesktop WRITE setAppIconDesktop NOTIFY configChanged)
+    Q_PROPERTY(QStringList appIconVariants READ appIconVariants CONSTANT)
+
     Q_PROPERTY(QString searchEngine READ searchEngine WRITE setSearchEngine NOTIFY configChanged)
     Q_PROPERTY(QString searchCustomUrl READ searchCustomUrl WRITE setSearchCustomUrl NOTIFY configChanged)
     Q_PROPERTY(QString searchEngineDisplayName READ searchEngineDisplayName NOTIFY configChanged)
@@ -173,6 +177,7 @@ public:
     static bool isValidAutomationTrust(QString const& trust);
     static bool isValidLoginsMode(QString const& mode);
     static bool isValidSearchEngine(QString const& engine);
+    static bool isValidAppIcon(QString const& variant);
     static bool isValidSearchCustomUrl(QString const& url, QString* outError = nullptr);
     static QString searchEngineDisplayNameFor(QString const& engine);
     static QString searchTemplateForEngine(QString const& engine, QString const& customUrl = QString());
@@ -245,6 +250,12 @@ public:
     QColor danger() const { return m_state.danger; }
     qreal workspaceTintAlpha() const { return m_state.workspaceTintAlpha; }
     QString fontFamily() const { return m_state.fontFamily; }
+
+    QString appIcon() const { return m_state.appIcon; }
+    Q_INVOKABLE void setAppIcon(QString const& variant);
+    bool appIconDesktop() const { return m_state.appIconDesktop; }
+    Q_INVOKABLE void setAppIconDesktop(bool enabled);
+    static QStringList appIconVariants();
 
     QString searchEngine() const { return m_state.searchEngine; }
     Q_INVOKABLE void setSearchEngine(QString const& engine);
@@ -465,6 +476,9 @@ private:
         bool themeGlassTintExplicitInConfig { false };
         QString themeFontFamily;
         QString themeInclude;
+
+        QString appIcon { QStringLiteral("carbon") };
+        bool appIconDesktop { true };
 
         bool darkMode { true };
         QString glassMode { QStringLiteral("auto") };
