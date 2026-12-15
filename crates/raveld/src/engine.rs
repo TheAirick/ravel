@@ -33,6 +33,15 @@ pub struct HeadlessReadOutput {
     pub markdown: String,
 }
 
+/// Result of a public-web headless read (`--headless-public-read`, RAV-49).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadlessPublicReadOutput {
+    pub url: String,
+    pub title: String,
+    pub markdown: String,
+    pub hidden_text_filtered: u32,
+}
+
 /// Result of a headless snapshot (`--headless-snapshot`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeadlessSnapshotOutput {
@@ -60,6 +69,12 @@ pub enum EngineError {
     Execution(String),
     #[error("ravel-shell returned invalid JSON output: {0}")]
     InvalidOutput(String),
+    /// The public-web guard refused the URL or a redirect hop (RAV-49).
+    #[error("{message}")]
+    Blocked { reason: String, message: String },
+    /// The installed `ravel-shell` is too old for the requested headless mode.
+    #[error("{0}")]
+    Unsupported(String),
 }
 
 /// Thread-safe registry of active in-flight headless process group IDs (`pgid`).
@@ -279,6 +294,15 @@ impl ShellEngineBridge {
     }
 
     fn run_headless_json(&self, flag: &str, url: &str) -> Result<serde_json::Value, EngineError> {
+        self.run_headless_json_with_env(flag, url, &[])
+    }
+
+    fn run_headless_json_with_env(
+        &self,
+        flag: &str,
+        url: &str,
+        extra_env: &[(&str, &str)],
+    ) -> Result<serde_json::Value, EngineError> {
         if self.active_pgids.is_shutting_down() {
             return Err(EngineError::ShuttingDown);
         }
@@ -288,6 +312,7 @@ impl ShellEngineBridge {
         let mut cmd = Command::new(&shell_bin);
         cmd.arg(flag)
             .arg(url)
+            .envs(extra_env.iter().copied())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -387,6 +412,20 @@ impl ShellEngineBridge {
             if value.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
                 return Ok(value);
             }
+            if value.get("blocked").and_then(serde_json::Value::as_bool) == Some(true) {
+                return Err(EngineError::Blocked {
+                    reason: value
+                        .get("reason")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("not_public")
+                        .to_owned(),
+                    message: value
+                        .get("error")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("blocked by the public web guard")
+                        .to_owned(),
+                });
+            }
             let msg = value
                 .get("error")
                 .and_then(serde_json::Value::as_str)
@@ -396,6 +435,12 @@ impl ShellEngineBridge {
 
         if !status.success() {
             let detail = stderr_str.trim();
+            if detail.contains("Unknown option") && detail.contains(flag.trim_start_matches('-')) {
+                return Err(EngineError::Unsupported(format!(
+                    "the installed ravel-shell ({}) does not support {flag}; update Ravel",
+                    shell_bin.display()
+                )));
+            }
             if detail.is_empty() {
                 return Err(EngineError::Execution(format!(
                     "ravel-shell exited with {status} without JSON output"
@@ -410,6 +455,39 @@ impl ShellEngineBridge {
             "expected JSON object from ravel-shell, got: {}",
             stdout_str.trim()
         )))
+    }
+}
+
+impl ShellEngineBridge {
+    /// RAV-49: reads a PUBLIC `http(s)` page in a fresh, signed-out, throwaway profile via
+    /// `ravel-shell --headless-public-read`, which refuses local/private hosts on the first URL
+    /// and on every redirect hop. Never touches a running browser or its sessions.
+    pub fn headless_public_read(&self, url: &str) -> Result<HeadlessPublicReadOutput, EngineError> {
+        #[derive(Deserialize)]
+        struct RawPublicRead {
+            url: String,
+            #[serde(default)]
+            title: String,
+            #[serde(default)]
+            markdown: String,
+            #[serde(default)]
+            hidden_text_filtered: u32,
+        }
+
+        // `offscreen` guarantees an older shell that does not know the flag can never open a window.
+        let value = self.run_headless_json_with_env(
+            "--headless-public-read",
+            url,
+            &[("QT_QPA_PLATFORM", "offscreen")],
+        )?;
+        let parsed: RawPublicRead = serde_json::from_value(value)
+            .map_err(|err| EngineError::InvalidOutput(err.to_string()))?;
+        Ok(HeadlessPublicReadOutput {
+            url: parsed.url,
+            title: parsed.title,
+            markdown: parsed.markdown,
+            hidden_text_filtered: parsed.hidden_text_filtered,
+        })
     }
 }
 
@@ -522,6 +600,20 @@ pub fn resolve_shell_binary_default() -> Result<PathBuf, EngineError> {
                 "RAVEL_SHELL_BIN='{}' does not exist or is not executable",
                 candidate.display()
             )));
+        }
+    }
+
+    // Sibling of the path we were launched by (e.g. a gc-root or profile `bin/ravel` symlink),
+    // so `.../bin/ravel` always pairs with the `.../bin/ravel-shell` it was installed with.
+    if let Some(arg0) = env::args_os().next() {
+        let launched = PathBuf::from(arg0);
+        if launched.components().count() > 1 {
+            if let Some(dir) = launched.parent() {
+                let sibling = dir.join("ravel-shell");
+                if is_executable_file(&sibling) {
+                    return Ok(sibling);
+                }
+            }
         }
     }
 
