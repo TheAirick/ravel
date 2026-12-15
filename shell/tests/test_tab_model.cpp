@@ -5663,6 +5663,49 @@ void test_rav47_review_probes_and_undo_safety()
                 && tm.activeTabId() == pAnchor,
             "RAV-47 I-3: splitTabs in non-active Space never moves activeTabId out of active Space");
     }
+
+    // Probe B2: Move folder F from Personal -> Work, add a new tab inside F in Work, then Undo -> refused (no cross-Space dangling groupId).
+    {
+        tm.switchWorkspace(personalWs);
+        QString const fB2 = tm.createGroup(QStringLiteral("FolderB2"), true, QColor(QStringLiteral("#7AA2F7")));
+        int const fB2Tab = tm.createTabInGroup(fB2, QStringLiteral("https://fb2-orig.example.com"), false);
+        check(tm.moveGroupToWorkspace(fB2, workWs).value(QStringLiteral("ok")).toBool()
+                && tm.groupById(fB2)->workspaceId == workWs
+                && tm.tabById(fB2Tab)->workspaceId == workWs,
+            "RAV-47 Probe B2: move folder Personal -> Work succeeds");
+        int const newTabInF = tm.createTabInGroup(fB2, QStringLiteral("https://fb2-added.example.com"), false);
+        check(tm.tabById(newTabInF)->workspaceId == workWs && tm.tabById(newTabInF)->groupId == fB2,
+            "RAV-47 Probe B2: new tab created inside moved folder in Work");
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.groupById(fB2)->workspaceId == workWs
+                && tm.tabById(fB2Tab)->workspaceId == workWs
+                && tm.tabById(newTabInF)->workspaceId == workWs
+                && tm.tabById(newTabInF)->groupId == fB2,
+            "RAV-47 Probe B2: undo refused after adding tab to moved folder (no cross-Space dangling groupId)");
+    }
+
+    // Probe B3: Move folder F from Personal -> Work, add a new subfolder under F in Work, then Undo -> refused (no cross-Space dangling parentGroupId).
+    {
+        tm.switchWorkspace(personalWs);
+        QString const fB3 = tm.createGroup(QStringLiteral("FolderB3"), true, QColor(QStringLiteral("#9ECE6A")));
+        int const fB3Tab = tm.createTabInGroup(fB3, QStringLiteral("https://fb3-orig.example.com"), false);
+        check(tm.moveGroupToWorkspace(fB3, workWs).value(QStringLiteral("ok")).toBool()
+                && tm.groupById(fB3)->workspaceId == workWs
+                && tm.tabById(fB3Tab)->workspaceId == workWs,
+            "RAV-47 Probe B3: move folder Personal -> Work succeeds");
+        tm.switchWorkspace(workWs);
+        QString const subB3 = tm.createGroup(QStringLiteral("SubB3"), true, QColor(QStringLiteral("#BB9AF7")), fB3);
+        tm.switchWorkspace(personalWs);
+        check(!subB3.isEmpty()
+                && tm.groupById(subB3)->workspaceId == workWs
+                && tm.groupById(subB3)->parentGroupId == fB3,
+            "RAV-47 Probe B3: new subfolder created under moved folder in Work");
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.groupById(fB3)->workspaceId == workWs
+                && tm.groupById(fB3)->workspaceId == tm.groupById(subB3)->workspaceId
+                && tm.groupById(subB3)->parentGroupId == fB3,
+            "RAV-47 Probe B3: undo refused after adding subfolder under moved folder (no cross-Space dangling parentGroupId)");
+    }
 }
 
 int main(int argc, char* argv[])

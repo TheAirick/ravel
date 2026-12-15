@@ -4655,12 +4655,18 @@ bool TabManager::undoLastWorkspaceMove()
         return false;
     }
 
+    QSet<int> snapTabIds;
+    for (auto const& ut : m_workspaceMoveUndo.tabs)
+        snapTabIds.insert(ut.tabId);
     QSet<QString> snapGroupIds;
     for (auto const& ug : m_workspaceMoveUndo.groups)
         snapGroupIds.insert(ug.groupId);
     QSet<QString> snapSplitIds;
     for (auto const& usg : m_workspaceMoveUndo.splits)
         snapSplitIds.insert(usg.splitGroupId);
+    QSet<QString> snapStackIds;
+    for (auto const& us : m_workspaceMoveUndo.stacks)
+        snapStackIds.insert(us.entry.id);
 
     // I-1: Validate all snapshot entities still exist AND match their post-move fingerprints.
     for (auto const& ut : m_workspaceMoveUndo.tabs) {
@@ -4747,6 +4753,47 @@ bool TabManager::undoLastWorkspaceMove()
             && !m_essentialSlots.contains(sib.tempStandaloneEssentialKey)) {
             dismissWorkspaceMoveUndo();
             return false;
+        }
+    }
+
+    // Probes B2/B3: Refuse undo if any non-snapshot tab, subgroup, split group, or stack
+    // now references a moved folder ID or moved tab ID (prevents cross-Space dangling refs).
+    if (!snapGroupIds.isEmpty()) {
+        for (auto const& tab : m_tabs) {
+            if (!snapTabIds.contains(tab.id) && !tab.groupId.isEmpty() && snapGroupIds.contains(tab.groupId)) {
+                dismissWorkspaceMoveUndo();
+                return false;
+            }
+        }
+        for (auto const& grp : m_groups) {
+            if (!snapGroupIds.contains(grp.id) && !grp.parentGroupId.isEmpty() && snapGroupIds.contains(grp.parentGroupId)) {
+                dismissWorkspaceMoveUndo();
+                return false;
+            }
+        }
+    }
+    for (auto const& sg : m_splitGroups) {
+        if (snapSplitIds.contains(sg.id))
+            continue;
+        if (!sg.groupId.isEmpty() && snapGroupIds.contains(sg.groupId)) {
+            dismissWorkspaceMoveUndo();
+            return false;
+        }
+        for (int pid : sg.paneTabIds) {
+            if (snapTabIds.contains(pid)) {
+                dismissWorkspaceMoveUndo();
+                return false;
+            }
+        }
+    }
+    for (auto const& st : m_stacks) {
+        if (snapStackIds.contains(st.id))
+            continue;
+        for (int mid : st.memberTabIds) {
+            if (snapTabIds.contains(mid)) {
+                dismissWorkspaceMoveUndo();
+                return false;
+            }
         }
     }
 
