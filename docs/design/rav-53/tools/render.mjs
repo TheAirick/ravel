@@ -9,7 +9,8 @@
 //   clips/NN-name-slow.mp4  quarter speed, one loop, 60 fps
 // Nothing is shown on screen and no input is sent anywhere.
 //
-// Run inside: nix shell nixpkgs#chromium nixpkgs#ffmpeg --command node tools/render.mjs [01 02 ...]
+// Run inside: nix shell nixpkgs#chromium nixpkgs#ffmpeg --command node tools/render.mjs [01 04a ...] [--keep DIR]
+// --keep DIR leaves each mockup's PNG frames in DIR/NN-name/{real,slow} (used by tools/compare.mjs).
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync, mkdirSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,8 +21,11 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "..");
 const clips = join(root, "clips");
 mkdirSync(clips, { recursive: true });
-const only = process.argv.slice(2);
-const pages = readdirSync(root).filter((f) => /^\d\d-.*\.html$/.test(f) && (only.length === 0 || only.includes(f.slice(0, 2)))).sort();
+const argv = process.argv.slice(2);
+const keepAt = argv.indexOf("--keep");
+const keep = keepAt >= 0 ? resolve(argv[keepAt + 1]) : null;
+const only = argv.filter((a, i) => keepAt < 0 || (i !== keepAt && i !== keepAt + 1));
+const pages = readdirSync(root).filter((f) => /^\d\d[a-z]?-.*\.html$/.test(f) && (only.length === 0 || only.includes(f.split("-")[0]))).sort();
 const SAMPLE_HZ = 240;
 
 const profile = mkdtempSync(join(tmpdir(), "rav53-chromium-"));
@@ -80,7 +84,8 @@ try {
     await cdp.send("Runtime.evaluate", { expression: "document.fonts.ready.then(() => true)", awaitPromise: true });
     const { result } = await cdp.send("Runtime.evaluate", { expression: "window.__period", returnByValue: true });
     const period = result.value;
-    const frames = mkdtempSync(join(tmpdir(), `rav53-${name}-`));
+    const frames = keep ? join(keep, name) : mkdtempSync(join(tmpdir(), `rav53-${name}-`));
+    if (keep) { rmSync(frames, { recursive: true, force: true }); mkdirSync(frames, { recursive: true }); }
     const n = Math.round((period * SAMPLE_HZ) / 1000);
     for (const [speed, label] of [["slow", "¼× slow-mo"], ["real", "1×"]]) {
       await cdp.send("Runtime.evaluate", { expression: `window.__setSpeed(${JSON.stringify(label)})` });
@@ -99,7 +104,7 @@ try {
     ffmpeg(["-stream_loop", "1", "-framerate", "60", "-i", real, "-c:v", "libx264", "-preset", "slow", "-crf", "20", "-pix_fmt", "yuv420p", "-movflags", "+faststart", join(clips, `${name}.mp4`)]);
     ffmpeg(["-framerate", "60", "-i", slow, "-c:v", "libx264", "-preset", "slow", "-crf", "22", "-pix_fmt", "yuv420p", "-movflags", "+faststart", join(clips, `${name}-slow.mp4`)]);
     ffmpeg(["-framerate", "60", "-i", real, "-vf", "fps=50,scale=880:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle", "-loop", "0", join(clips, `${name}.gif`)]);
-    rmSync(frames, { recursive: true, force: true });
+    if (!keep) rmSync(frames, { recursive: true, force: true });
     console.log(`${name}: ${period} ms loop -> clips/${name}.{mp4,gif} + ${name}-slow.mp4`);
   }
   cdp.close();
