@@ -31,6 +31,11 @@ renders in `docs/design/rav-53/clips/`: `NN-*.gif` (real speed, loops), `NN-*.mp
 and `NN-*-slow.mp4` (quarter speed, to see a 165 ms glide). Press `R` in a mockup to see its
 reduced-motion version and Space to pause.
 
+**Decisions (Erik, 15 Dec 2026).** Q1, Q2, Q3, Q5, Q6 and Q8 are settled as recommended. Q4 became
+an adjustable **Bounce** setting (None / Subtle / Playful, default Subtle; §4.1). **Q7, the Space
+switch style, is pending Erik**: he wants to compare the short page slide (A) and an Arc-style
+full-width pager (B) side by side first (§4.2, clips `clips/04ab-space-compare*.{gif,mp4}`). See §7.
+
 ---
 
 ## 0. The top 10 in one line each
@@ -40,7 +45,7 @@ reduced-motion version and Space to pause.
 | 1 | Active tab pill glides | The highlight slides to the tab you picked in 165 ms instead of jumping. | `clips/01-active-pill-glide.gif` |
 | 2 | Rows and tiles press on a spring | Rows sink slightly when pressed and spring back, and the tab opens on the press. | `clips/02-press-spring.gif` |
 | 3 | Sidebar hides and comes back quickly | Docked hide/show drops from 220/260 ms to 160 ms; the hover sidebar springs out and slips away in 110 ms. | `clips/03-sidebar-hide-show.gif` |
-| 4 | Spaces slide like pages | Switching Space slides the list sideways and blends the colour; Essentials stay still. | `clips/04-space-slide.gif` |
+| 4 | Spaces slide like pages | Switching Space slides the list sideways and blends the colour; Essentials stay still. **Style pending Erik (Q7):** A short slide or B Arc pager. | `clips/04-space-slide.gif`, `clips/04ab-space-compare.gif` |
 | 5 | Folders open with a cascade | Rows below glide out of the way and the folder's tabs drop in one after another. | `clips/05-folder-open.gif` |
 | 6 | Tabs grow in and fold away | New tabs open a gap and fade in; closed tabs slide out and the gap folds shut. | `clips/06-row-grow-fold.gif` |
 | 7 | Command palette arrives, selection glides | The palette eases in, results cascade, the highlight glides, and Tab gives a little dip. | `clips/07-command-palette.gif` |
@@ -278,20 +283,24 @@ token (new ones in §4). "Frame risk" is about the 2 ms GUI-thread budget per fr
 - **What changes:** Ctrl+Shift+S feels snappy, and the hover sidebar pops out with a tiny
   landing instead of drifting.
 - **Spec:** docked collapse **and** expand: `Motion.sidebarDock` **160 ms** on
-  `Motion.slideCurve [0.25, 1, 0.5, 1]` (Wren). Arc's 85 ms is faster still; that is open
-  question Q2. Hover reveal: `Motion.springReveal` (0.2 s, ζ 0.8 → **268 ms**, lands about 4 px
-  past and settles, like Arc's floating sidebar). Hover hide: `Motion.sidebarHide` **110 ms** on
+  `Motion.slideCurve [0.25, 1, 0.5, 1]` (Wren). Arc's 85 ms is faster still; 160 ms was
+  decided (Q2). Hover reveal: `Motion.springReveal` (Subtle: 0.2 s, ζ 0.8 → **268 ms**, lands
+  about 4 px past and settles, like Arc's floating sidebar; None and Playful in §4.1). Hover hide: `Motion.sidebarHide` **110 ms** on
   `Motion.hideCurve [0.14, 0, 0.53, 1]` after the existing 250 ms grace. The canvas edge and
   `AnimatedSidebarIcon` follow the same timing.
 - **Reduced motion:** the sidebar and page edge jump; the floating card fades 120 ms.
 - **Frame risk:** medium, as today: the canvas frame animates on the GUI thread. The resize-once
   policy (RAV-4 §1.6) stays. The reveal swing overshoots, so the floating card draws 8 px of
-  extra glass off its left edge to hide the gap during the swing (Cra hit this, `FloatingSidebarGeometry.margin`).
+  extra glass off its left edge (14 px when Bounce is Playful) to hide the gap during the swing (Cra hit this, `FloatingSidebarGeometry.margin`).
 
-### 4. Spaces slide like pages · M · mockup 04
+### 4. Spaces slide like pages · M · mockup 04 · style pending Erik (Q7)
 
 - **What changes:** changing Space feels like moving to the next page, with the colour following
   along. Today the list just swaps.
+- **Pending:** the spec below is style **A** (short page slide). Style **B** (Arc's full-width
+  pager) is specified in §4.2, and the A/B comparison clips are listed there. Batch 3 builds
+  whichever Erik picks. Both styles share the swipe spec, the tint, the dot and the frame-budget
+  plan below.
 - **What moves:** the outgoing Space's list (a `ShaderEffectSource` snapshot, `live: false`) and
   the incoming list, side by side on a strip, `sidebarWidth + 24` apart. The window tint. The dot
   pill (already animated). Essentials don't move, since they belong to the profile.
@@ -388,7 +397,7 @@ token (new ones in §4). "Frame risk" is about the 2 ms GUI-thread budget per fr
   than a `width` animation. The breathing loop runs only while the window is focused and visible,
   never under reduced motion, and isn't motion-scaled (Cra #1068: idle loops cost power).
 
-### 10. Peek grows out of the link · A: S now, B: L later · mockup 10
+### 10. Peek grows out of the link · A: S now, B: L later (decided, Q5) · mockup 10
 
 - **What changes:** a Peek visibly comes from the link you clicked and goes back into it, so you
   always know what it is and where it came from.
@@ -397,7 +406,8 @@ token (new ones in §4). "Frame risk" is about the 2 ms GUI-thread budget per fr
   then the card goes from scale 0.94 and opacity 0 to 1 in **180 ms** emil; the side buttons pop
   on `Motion.springPop` (0.32 s, ζ 0.7) from 0.4, **50 ms** apart. Close: 130 ms easeIn to 0.96
   and fade, then unmap.
-- **Step B (with an in-window Peek for Shift-click and pinned-tab links; new issue):** Arc's
+- **Step B (with an in-window Peek for Shift-click and pinned-tab links; to be filed as its own
+  NullBee issue, not part of RAV-53):** Arc's
   numbers via Cra. Frame from the link's rect to the card (inset 5.5 % per side, min 16 px, plus
   48 px on the right for the buttons): centre and width **205 ms** outCubic from +16 ms; height
   **210 ms** outCubic from +28 ms. A picture of the link fills the frame and fades over 75 ms.
@@ -414,8 +424,8 @@ token (new ones in §4). "Frame risk" is about the 2 ms GUI-thread budget per fr
 
 - **Spec:** on a download started by a click, a 22 px accent badge with the download glyph pops at
   the pointer (0.6 → 1.1 → 1, 220 ms `popCurve`), then flies to the Downloads button on a parabola
-  (x linear; y peaks 90 px above the start; `PathAnimation` on a `PathQuad`), **420 ms** total
-  (Ardia 400; Arc's 1.1 s is too long for every day). Over the last 160 ms it shrinks to 0.45 on
+  (x linear; y peaks 90 px above the start; `PathAnimation` on a `PathQuad`), **400 ms** total
+  (decided, Q6; Ardia's 400; Arc's 1.1 s is too long for every day). Over the last 160 ms it shrinks to 0.45 on
   `[0.3, 0, 1, 1]` (Wren's "taken in"). On landing, a ring around the button grows 1 → 1.8× and
   fades over 450 ms emil, and `AnimatedDownloadIcon.pulse()` fires. With the sidebar hidden, fly
   to the collapsed edge pill.
@@ -435,8 +445,9 @@ token (new ones in §4). "Frame risk" is about the 2 ms GUI-thread budget per fr
 ### 13. Toasts arrive on a spring · S
 
 - **Spec:** `ToastBanner`/`FullscreenToast`: y +8 → 0 and scale 0.96 → 1 on `springPop`
-  (477 ms), opacity 100 ms emil; leave 120 ms `leaveCurve` to 0.98. A repeated toast "jumps"
-  1 → 1.04 → 1 on `springPop` (Wren's `JUMP`).
+  (Subtle: 477 ms), opacity 100 ms emil; leave 120 ms `leaveCurve` to 0.98. A repeated toast
+  "jumps" to `Motion.jumpScale` and back (Wren's `JUMP`): 1.04 on `springPop` for Subtle, 1.07 for
+  Playful; for None, 1.03 up and back as two 90 ms emil tweens, which never overshoot.
 - **Reduced motion:** fade only. **Frame risk:** none.
 
 ### 14. Reveal the active row · S
@@ -485,10 +496,13 @@ token (new ones in §4). "Frame risk" is about the 2 ms GUI-thread budget per fr
 Additions only; every existing token keeps its name and value except where noted.
 
 ```qml
-// ---- RAV-53 motion modes ----
-// "full": everything. "reduced": fades and colour changes only (≤ 150 ms), no movement,
-// scale or springs. "off": everything instant. The desktop can force "reduced" (below).
-readonly property string mode: RavelConfig.motionMode
+// ---- RAV-53 motion modes (Q1, decided) ----
+// config.toml motion.mode: "system" (new default: follow the desktop), "full", "reduced", or "off" (file only).
+// RavelConfig resolves "system" to "full" or "reduced" from the desktop setting (notes below) and
+// exposes the result as effectiveMotionMode; it updates live when the desktop setting changes.
+// "full": everything. "reduced": fades and colour changes only (≤ 150 ms), no movement, scale or
+// springs. "off": everything instant.
+readonly property string mode: RavelConfig.effectiveMotionMode    // "full" | "reduced" | "off"
 readonly property bool reducedMotion: mode !== "full"        // unchanged meaning: no movement
 readonly property bool fadesAllowed: mode !== "off"
 function ms(d)   { return mode === "full" ? Math.round(d) : 0 }                       // movement (unchanged behaviour)
@@ -503,20 +517,45 @@ readonly property var leaveCurve:  [0.0, 0.0, 0.58, 1.0, 1.0, 1.0]    // fades t
 readonly property var outCubicCurve: [0.215, 0.61, 0.355, 1.0, 1.0, 1.0]
 readonly property var peekCloseCurve: [0.25, 0.25, 0.5, 1.0, 1.0, 1.0] // Arc's near-linear way back
 
-// ---- RAV-53 springs, as exact multi-segment BezierSpline curves ----
-// Generated by docs/design/rav-53/tools/spring-bezier.mjs (error ≤ 0.22 % of travel), so springs
-// run on Animators (render thread) instead of QML's GUI-thread SpringAnimation.
-// Critically damped springs share one normalized shape; only the duration changes
-// (duration = 1.348 × response).
-readonly property var criticalCurve: [0.012,0,0.0239,0.0151,0.0359,0.0379,0.0602,0.0842,0.0845,0.1603,0.1088,0.236,0.1419,0.339,0.1751,0.4421,0.2082,0.5269,0.2487,0.6309,0.2893,0.7099,0.3299,0.7686,0.3771,0.8368,0.4242,0.879,0.4714,0.9083,0.5246,0.9414,0.5779,0.9585,0.6311,0.9699,0.6899,0.9826,0.7488,0.9881,0.8076,0.9917,0.8718,0.9956,0.9359,1,1,1]
+// ---- RAV-53 spring shapes, as exact multi-segment BezierSpline curves ----
+// Generated by docs/design/rav-53/tools/spring-bezier.mjs (error ≤ 0.4 % of travel), so springs run on
+// Animators (render thread) instead of QML's GUI-thread SpringAnimation. A spring's normalized shape
+// depends only on its damping ratio ζ; its response only sets the duration. So six shapes cover
+// every spring below, and each spring token is a (duration, shape) pair.
+readonly property var criticalCurve: [0.012,0,0.0239,0.0151,0.0359,0.0379,0.0602,0.0842,0.0845,0.1603,0.1088,0.236,0.1419,0.339,0.1751,0.4421,0.2082,0.5269,0.2487,0.6309,0.2893,0.7099,0.3299,0.7686,0.3771,0.8368,0.4242,0.879,0.4714,0.9083,0.5246,0.9414,0.5779,0.9585,0.6311,0.9699,0.6899,0.9826,0.7488,0.9881,0.8076,0.9917,0.8718,0.9956,0.9359,1,1,1]   // ζ 1.0: no overshoot
+readonly property var zeta080Curve: [0.012,0,0.0239,0.015,0.0359,0.0387,0.0602,0.0869,0.0845,0.1695,0.1088,0.255,0.1419,0.3715,0.1751,0.4929,0.2082,0.5922,0.2487,0.7137,0.2893,0.8042,0.3299,0.8657,0.3771,0.9373,0.4242,0.9724,0.4714,0.9916,0.5246,1.0133,0.5779,1.0156,0.6311,1.0151,0.6899,1.0146,0.7488,1.0102,0.8076,1.0073,0.8718,1.0041,0.9359,1,1,1]    // 1.5 % past
+readonly property var zeta072Curve: [0.012,0,0.0239,0.0178,0.0359,0.0458,0.0602,0.1029,0.0845,0.2008,0.1088,0.3003,0.1419,0.4361,0.1751,0.5742,0.2082,0.6816,0.2487,0.8131,0.2893,0.9013,0.3299,0.9542,0.3771,1.0156,0.4242,1.0332,0.4714,1.0374,0.5246,1.0422,0.5779,1.031,0.6311,1.0226,0.6899,1.0134,0.7488,1.0062,0.8076,1.0027,0.8718,0.9989,0.9359,1,1,1]    // 3.8 % past
+readonly property var zeta070Curve: [0.012,0,0.0239,0.0186,0.0359,0.0481,0.0602,0.1079,0.0845,0.2105,0.1088,0.3143,0.1419,0.4558,0.1751,0.5986,0.2082,0.7078,0.2487,0.8415,0.2893,0.9279,0.3299,0.9773,0.3771,1.0347,0.4242,1.0462,0.4714,1.046,0.5246,1.0457,0.5779,1.0312,0.6311,1.0214,0.6899,1.0105,0.7488,1.0036,0.8076,1.0006,0.8718,0.9974,0.9359,1,1,1]    // 4.6 % past
+readonly property var zeta055Curve: [0.012,0,0.0239,0.0289,0.0359,0.0741,0.0602,0.166,0.0845,0.3219,0.1088,0.4688,0.1419,0.6691,0.1751,0.8489,0.2082,0.9585,0.2487,1.0928,0.2893,1.1302,0.3299,1.126,0.3771,1.1211,0.4242,1.0705,0.4714,1.0386,0.5246,1.0026,0.5779,0.9864,0.6311,0.9843,0.6899,0.9821,0.7488,0.9915,0.8076,0.9962,0.8718,1.0013,0.9359,1,1,1]    // 12.6 % past
+readonly property var zeta045Curve: [0.012,0,0.0239,0.0425,0.0359,0.1079,0.0602,0.2407,0.0845,0.462,0.1088,0.6502,0.1419,0.9068,0.1751,1.0932,0.2082,1.1635,0.2487,1.2496,0.2893,1.1862,0.3299,1.1195,0.3771,1.042,0.4242,0.9751,0.4714,0.9617,0.5246,0.9467,0.5779,0.9766,0.6311,0.992,0.6899,1.0091,0.7488,1.0102,0.8076,1.0065,0.8718,1.0025,0.9359,1,1,1]    // 20.5 % past
+
+// Springs that never bounce, at every Bounce level (a press, a page move or a list move that
+// overshoots reads as a wobble, not as life):
 readonly property int springPress:  ms(162)   // response 0.12 s, ζ 1.0, on criticalCurve (Ardia PRESS)
-readonly property int springSpace:  ms(310)   // response 0.23 s, ζ 1.0, on criticalCurve (Wren space pick)
-readonly property int springRelease: ms(518)  // response 0.28 s, ζ 0.55 (Ardia RELEASE)
-readonly property var springReleaseCurve: [0.012,0,0.0239,0.0289,0.0359,0.0741,0.0602,0.166,0.0845,0.3219,0.1088,0.4688,0.1419,0.6691,0.1751,0.8489,0.2082,0.9585,0.2487,1.0928,0.2893,1.1302,0.3299,1.126,0.3771,1.1211,0.4242,1.0705,0.4714,1.0386,0.5246,1.0026,0.5779,0.9864,0.6311,0.9843,0.6899,0.9821,0.7488,0.9915,0.8076,0.9962,0.8718,1.0013,0.9359,1,1,1]
-readonly property int springPop: ms(477)      // response 0.32 s, ζ 0.7 (Wren Peek buttons; toasts)
-readonly property var springPopCurve: [0.012,0,0.0239,0.0186,0.0359,0.0481,0.0602,0.1079,0.0845,0.2105,0.1088,0.3143,0.1419,0.4558,0.1751,0.5986,0.2082,0.7078,0.2487,0.8415,0.2893,0.9279,0.3299,0.9773,0.3771,1.0347,0.4242,1.0462,0.4714,1.046,0.5246,1.0457,0.5779,1.0312,0.6311,1.0214,0.6899,1.0105,0.7488,1.0036,0.8076,1.0006,0.8718,0.9974,0.9359,1,1,1]
-readonly property int springReveal: ms(268)   // response 0.2 s, ζ 0.8 (Arc floating sidebar, ~1.5 % past)
-readonly property var springRevealCurve: [0.012,0,0.0239,0.015,0.0359,0.0387,0.0602,0.0869,0.0845,0.1695,0.1088,0.255,0.1419,0.3715,0.1751,0.4929,0.2082,0.5922,0.2487,0.7137,0.2893,0.8042,0.3299,0.8657,0.3771,0.9373,0.4242,0.9724,0.4714,0.9916,0.5246,1.0133,0.5779,1.0156,0.6311,1.0151,0.6899,1.0146,0.7488,1.0102,0.8076,1.0073,0.8718,1.0041,0.9359,1,1,1]
+readonly property int springSpace:  ms(310)   // response 0.23 s, ζ 1.0, on criticalCurve (Wren; style A)
+readonly property int springPager:  ms(277)   // response 0.205 s, ζ 1.0, on criticalCurve (Arc; style B, §4.2)
+
+// ---- RAV-53 Bounce (Q4, decided: adjustable; §4.1) ----
+// config.toml motion.bounce: "none" | "subtle" (default) | "playful". Every token below is a binding,
+// so changing the setting takes effect on the next animation that starts, with no restart.
+// Reduced/Off motion ignore it (no springs at all there).
+readonly property string bounce: RavelConfig.motionBounce
+readonly property var bounceSets: ({
+    //            release (ms, shape)            pop (ms, shape)              reveal (ms, shape)            icon pop curve                    jump  reveal margin
+    none:    { release: 297, releaseCurve: criticalCurve, pop: 378, popShape: criticalCurve, reveal: 243, revealCurve: criticalCurve, iconPop: [0.22, 1.0, 0.36, 1.0, 1.0, 1.0], jumpScale: 1.03, revealMarginPx: 0 },
+    subtle:  { release: 518, releaseCurve: zeta055Curve,  pop: 477, popShape: zeta070Curve,  reveal: 268, revealCurve: zeta080Curve,  iconPop: [0.34, 1.56, 0.64, 1.0, 1.0, 1.0], jumpScale: 1.04, revealMarginPx: 8 },
+    playful: { release: 716, releaseCurve: zeta045Curve,  pop: 666, popShape: zeta055Curve,  reveal: 320, revealCurve: zeta072Curve,  iconPop: [0.34, 1.75, 0.64, 1.0, 1.0, 1.0], jumpScale: 1.07, revealMarginPx: 14 }
+})
+readonly property var _bounce: bounceSets[bounce] || bounceSets.subtle
+readonly property int springRelease: ms(_bounce.release)          // release after a press
+readonly property var springReleaseCurve: _bounce.releaseCurve
+readonly property int springPop: ms(_bounce.pop)                  // toasts, Peek buttons, frost dot, wake
+readonly property var springPopCurve: _bounce.popShape
+readonly property int springReveal: ms(_bounce.reveal)            // hover sidebar reveal
+readonly property var springRevealCurve: _bounce.revealCurve
+readonly property var popCurve: _bounce.iconPop                   // EXISTING token (icons, drop pops, Space dot, copy check), now follows Bounce
+readonly property real jumpScale: _bounce.jumpScale               // repeated toast
+readonly property int revealMarginPx: _bounce.revealMarginPx      // extra glass behind the reveal's swing
 
 // ---- RAV-53 durations ----
 readonly property int pillGlide: ms(165)        // active tab pill (Ardia GLIDE_MS)
@@ -549,7 +588,7 @@ readonly property int peekGrowHeight: ms(210)
 readonly property int peekHeightLag: ms(12)
 readonly property int peekVeil: ms(180)
 readonly property int peekShrink: ms(160)
-readonly property int flight: ms(420)
+readonly property int flight: ms(400)          // Q6, decided
 readonly property int flightTakenIn: ms(160)
 readonly property int ripple: ms(450)
 readonly property int reducedFade: 120          // what reduced mode uses instead of a movement
@@ -567,12 +606,137 @@ Notes:
   `Main.qml` need no structural change.
 - Existing fade-type tokens (`hoverIn/Out`, `iconFadeIn/Out`, `popoutIn/Out` opacity parts) can
   move to `fade()` one component at a time; nothing changes until a component opts in.
-- **Desktop setting:** read `org.gnome.desktop.interface enable-animations` through the XDG
-  Settings portal and `[KDE] AnimationDurationFactor` from `kdeglobals`. `false` or `0` forces
-  `"reduced"` unless the user picked a mode explicitly in `config.toml`. This is plain XDG/KDE
-  plumbing, no distro coupling.
+- **Desktop setting (Q1, decided):** with `motion.mode = "system"` (the new default), read
+  `org.gnome.desktop.interface enable-animations` through the XDG Settings portal
+  (`org.freedesktop.portal.Settings`, live via `SettingChanged`) and `[KDE] AnimationDurationFactor`
+  from `kdeglobals` (live via the file watcher). `false` or `0` gives `"reduced"`, anything else
+  `"full"`; with neither available, `"full"`. An explicit `"full"`, `"reduced"` or `"off"` in
+  `config.toml` wins. Existing configs that say `mode = "full"` keep Full, because the user (or the
+  old default writer) chose it; only a missing key means System. This is plain XDG/KDE plumbing,
+  no distro coupling.
 - QML's `SpringAnimation` (GUI thread) stays only for things a finger is driving (swipe release),
   where the start velocity matters.
+
+### 4.1 Bounce setting (Q4, decided: adjustable)
+
+Erik's decision: bounce is a setting with three levels, **None / Subtle / Playful**, default
+**Subtle**. It is driven by the `Motion.qml` spring tokens above, so it changes live with no restart.
+Reduced motion still means fades only, whatever Bounce says.
+
+**Config.** `config.toml`:
+
+```toml
+[motion]
+mode = "system"     # "system" | "full" | "reduced" ("off" is accepted in the file only)
+bounce = "subtle"   # "none" | "subtle" | "playful"
+```
+
+An invalid value fails config validation like `motion.mode` does today
+(`invalid motion.bounce 'x'`, `RavelConfig.cpp` next to the `motion.mode` check) and the shell keeps
+`"subtle"`. `RavelConfig` gets `motionBounce` (property + `motionBounceChanged`) and
+`setMotionBounce(QString)`, written through `ConfigTomlEditor` like `setMotionMode`, plus
+`effectiveMotionMode` for Q1. The Rust schema must change in the same batch, because
+`MotionConfig` is `deny_unknown_fields` and raveld/ravel-cli would otherwise reject a config with
+`bounce` in it: in `crates/ravel-ipc/src/config.rs`, `MotionMode` gains `System` as the new
+`#[default]`, a new `MotionBounce { None, Subtle (default), Playful }` field joins `MotionConfig`,
+and the known-keys table becomes `("motion", &["mode", "bounce"])`, with parse tests for both.
+
+**Settings (RAV-51 layout).** Settings › Appearance › **Motion** card, which today holds one row.
+It becomes two rows; Bounce sits directly under Motion:
+
+| Row | Control | Copy | TOML |
+|---|---|---|---|
+| Motion | `SettingsSegmented`: **System · Full · Reduced** | Title "Motion". Subtitle "Turn animations down." When System is selected the subtitle reads "Following your desktop: Full." or "Following your desktop: Reduced." | `motion.mode` |
+| Bounce | `SettingsSegmented`: **None · Subtle · Playful** | Title "Bounce". Subtitle "How much things spring as they settle." When motion is reduced (picked, or from the desktop): the row is disabled (`rowEnabled: false`), keeps showing the saved choice, and the subtitle reads "Off while motion is reduced." | `motion.bounce` |
+
+- The Motion row's segmented control gains **System** first, the same pattern as Theme
+  (System / Dark / Light). A file value of `"off"` still displays as Reduced and is never
+  overwritten unless clicked (RAV-51 §2.6 A).
+- The Motion row loses `showDivider: false`; the Bounce row gets it (last row in the card).
+- Object names: `settingsRow_motion_bounce`, `settingsControl_motion_bounce`.
+- Search index (`SettingsIndex.js`), next to `motion_mode`:
+  `{ id: "motion_bounce", page: "appearance", card: "Motion", title: "Bounce",
+  desc: "How much things spring as they settle.", keywords: ["spring", "overshoot", "wobble",
+  "playful", "animation"], key: "motion.bounce", kind: "segmented" }`, with
+  `case "motion_bounce": return labelFor(cfg.motionBounce, [])`.
+- Picking a level gives instant feedback on the control itself: the segmented thumb slides on
+  `Motion.quick` as today, then gives one `popCurve` pop (1 → 1.04 → 1), which uses the level just
+  picked, so you feel the difference immediately. (None: no pop.)
+
+**What each level does.** Only the bounce-driven tokens change; durations of glides, list moves,
+the sidebar dock, Space switches and fades are the same at every level.
+
+| Token | None | Subtle (default) | Playful |
+|---|---|---|---|
+| `springRelease` (rows and tiles let go) | response 0.22 s, ζ 1.0 → 297 ms, no swing | 0.28 s, ζ 0.55 → 518 ms, swings 12.6 % of the 1.5 % press (≈0.2 % of a row) | 0.32 s, ζ 0.45 → 716 ms, swings 20.5 % (≈0.3 %) |
+| `springPop` (toasts, Peek buttons, frost dot, tab wake) | 0.28 s, ζ 1.0 → 378 ms | 0.32 s, ζ 0.7 → 477 ms, 4.6 % past (Peek buttons from 0.4 peak at 1.028) | 0.36 s, ζ 0.55 → 666 ms, 12.6 % past (peak 1.076) |
+| `springReveal` (hover sidebar) | 0.18 s, ζ 1.0 → 243 ms, lands exactly | 0.2 s, ζ 0.8 → 268 ms, ≈4 px past (Arc) | 0.22 s, ζ 0.72 → 320 ms, ≈11 px past |
+| `popCurve` (icons, drop pops, Space dot, copy check) | `[0.22, 1, 0.36, 1]`, no overshoot | `[0.34, 1.56, 0.64, 1]` (today's), peak 1.098 | `[0.34, 1.75, 0.64, 1]`, peak 1.16 |
+| `jumpScale` (repeated toast) | 1.03 as two 90 ms tweens | 1.04 on `springPop` | 1.07 on `springPop` |
+| `revealMarginPx` (glass behind the reveal's swing) | 0 | 8 | 14 |
+| Never bounce, any level | `springPress`, `springSpace`, `springPager`, `pillGlide`, `listMove`, `travel`, `sidebarDock`, `selectionGlide`, all fades | same | same |
+
+None is "everything settles exactly where it lands", not "everything is slower": its springs are a
+little shorter than Subtle's because they have no swing to wait out. Playful stays within the
+2 ms budget: it changes curves and durations, not the number of animated items.
+
+**Live switching.** Every bounce token is a QML binding on `RavelConfig.motionBounce`.
+`Behavior`/`Transition` animations read `duration` and `easing.bezierCurve` when they start, so the
+next animation uses the new level, and one already running finishes on the old one. The Animators
+keep running on the render thread either way. No component needs to listen for the change.
+
+**Checks (batch 1).** `--verify-settings` gains: picking each Bounce segment writes
+`motion.bounce`, and `Motion.springPop`, `Motion.springPopCurve` and `Motion.popCurve` change
+without a restart; with motion Reduced the row is disabled and shows "Off while motion is reduced.";
+an invalid file value keeps Subtle and reports the error. `--verify-motion` runs the `row-press`,
+`sidebar-reveal` and `toast` scenarios at all three levels, and their curve checks use the level's
+tokens.
+
+### 4.2 Space switch: A or B (Q7, pending Erik)
+
+Erik wants to see both before choosing. Both are rendered from **one scenario**
+(`docs/design/rav-53/lib/space-switch.js`): the same three Spaces, the same picks at the same times
+(Space 1 → 2 at 0.65 s, 2 → 3 at 1.7 s, then a jump 3 → 1 at 2.75 s), Essentials still, and the tint,
+dot and page following the same spring as the lists. Only the motion differs.
+
+| | **A. Short page slide** (proposed) | **B. Arc-style full-width pager** |
+|---|---|---|
+| Layout | Lists on a strip, 292 + 24 px apart | Every Space is a page the sidebar's width (292 px), edge to edge, clipped at the sidebar's edges |
+| Travel per pick | The new Space starts 47.5 % of a page away (≈150 px) | One whole page per Space: 292 px to a neighbour, 584 px for a jump across one |
+| Jump 3 → 1 | Same short slide; Space 2 never shows | Slides through Space 2 |
+| Fade | Lists fade by distance (old gone by 87 % of the way) | None: pages are opaque and simply move |
+| Spring | Critically damped, response 0.23 s → 310 ms (`springSpace`) | Arc's: critically damped, response 0.205 s (ω ≈ 30.6 rad/s) → 277 ms (`springPager`) |
+| Feel | ≈95 % there at 170 ms, short trip | 81 % at 100 ms, ≈97 % at 170 ms, 99 % at 220 ms: a long trip that's mostly over in 4–5 frames at 60 Hz |
+| Essentials | Still | Still (same profile). In Arc they slide with the page only when the next Space is on another profile; Ravel's Essentials belong to the profile too, so the same rule applies |
+| Tint, dot | Same spring as the lists | Same spring as the strip (Arc's tint settles on the strip's spring) |
+| Reduced motion | 120 ms cross-fade | 120 ms cross-fade |
+| Swipe | Neighbour shown at the short offset, then the same glide | Neighbour shown a full page away, 1:1, rubber band at the ends, settle on `springPager` from the finger speed (this is exactly what Arc does) |
+| Frame cost | One snapshot + one live list | One snapshot per page passed through (a jump across one Space snapshots it too), else the same |
+
+**How B was measured** (from Cra, `docs/arc-reverse-engineering.md` and its code, read at
+`69e7793`): Arc's pager is one horizontal group of sidebar-wide pages ("3 × 347 pt pager",
+"568pt-wide pager group" for two Spaces). Arc's settle is a critically damped spring at
+ω ≈ 30.6 rad/s, i.e. SwiftUI response 0.205 s, "within 1 % of its travel in about 0.2 s"
+(`Packages/CraCore/Sources/CraCore/LibrarySwipe.swift:13-22`); Cra's test requires within 1 % by
+0.22 s and not before 0.15 s (`Packages/CraCore/Tests/CraCoreTests/LibrarySwipeTests.swift:174`).
+Screen recordings show ≈0.17 s of visible motion in 4 distinct frames ("Animation timing, Arc vs
+Cra"). "Personal → Side (same profile): header and list slide, the tiles stay still in every
+frame. Side → Work (other profile): the tiles slide out with the page" ("Favorites per profile",
+Arc 1.171). The window tint settles on the same spring (`LibrarySwipeTests.swift:272-276`).
+A jump passes through the pages in between (Cra's `SpacePagerView.settle` starts from
+`(shown − index) × width`).
+
+**Clips** (`docs/design/rav-53/clips/`):
+
+| What | Real speed | Quarter speed |
+|---|---|---|
+| **A and B side by side**, labelled | `04ab-space-compare.gif`, `04ab-space-compare.mp4` | `04ab-space-compare-slow.mp4` (full frames), `04ab-space-compare-slow.gif` (sidebar halves) |
+| A alone | `04a-space-short-slide.gif`, `.mp4` | `04a-space-short-slide-slow.mp4` |
+| B alone | `04b-space-full-pager.gif`, `.mp4` | `04b-space-full-pager-slow.mp4` |
+
+Mockups: `04a-space-short-slide.html`, `04b-space-full-pager.html` (`R` shows reduced motion).
+Whichever Erik picks, batch 3 builds it; if he picks B, `springSpace` and `spaceSlideTravel`
+are dropped and `springPager` is used for picks and swipes.
 
 ---
 
@@ -630,10 +794,12 @@ On real hardware (optional, by hand): `QSG_RENDER_TIMING=1` and
 Each batch is one branch (`rav-53-<slug>`), built and checked with the full AGENTS.md suite, then
 reviewed by someone else.
 
-### Batch 1: foundations and quick wins (items 1, 2, 3, 13)
+### Batch 1: foundations and quick wins (items 1, 2, 3, 13, the Bounce setting)
 
-- **Files:** `shell/qml/Motion.qml` (tokens, `fade()`, modes); `shell/src/config/RavelConfig.{h,cpp}`
-  (desktop reduce-animations lookup); new `shell/src/motion/MotionHarness.{h,cpp}` and
+- **Files:** `shell/qml/Motion.qml` (tokens, `fade()`, modes, bounce sets); `shell/src/config/RavelConfig.{h,cpp}`
+  and `ConfigTomlEditor.cpp` (`motion.mode = "system"`, desktop reduce-animations lookup,
+  `motion.bounce`); `crates/ravel-ipc/src/config.rs` (`MotionMode::System`, `MotionBounce`);
+  `SettingsAppearance.qml` and `SettingsIndex.js` (System segment, Bounce row, §4.1); new `shell/src/motion/MotionHarness.{h,cpp}` and
   `FixedStepAnimationDriver.{h,cpp}`; `shell/src/main.cpp` (`--record-motion`, `--verify-motion`);
   `shell/CMakeLists.txt`; `SidebarList.qml` (shared active pill); `TabRow.qml`, `SplitTabRow.qml`,
   `NewTabRow.qml`, `EssentialTile.qml`, `FolderTile.qml` (press springs, switch on press);
@@ -642,7 +808,9 @@ reviewed by someone else.
 - **Done when:** all AGENTS.md checks pass; `--verify-motion` passes for scenarios `pill-glide`,
   `row-press`, `sidebar-dock`, `sidebar-reveal`, `toast` (p95 ≤ 2 ms, max ≤ 4 ms, also with 200
   tabs); curve checks pass; `--record-motion` clips of the four items are attached to RAV-53;
-  with `motion.mode = "reduced"` only fades remain and with `"off"` nothing moves; Erik signs off.
+  with `motion.mode = "reduced"` only fades remain and with `"off"` nothing moves; the Bounce
+  checks in §4.1 pass at all three levels and switching level needs no restart;
+  `cargo test --workspace` passes with the new `[motion]` keys; Erik signs off.
 
 ### Batch 2: lists that move (items 5, 6, 8, 12, 14)
 
@@ -655,6 +823,8 @@ reviewed by someone else.
   `--verify-tile-folders` and `--verify-essentials` still pass.
 
 ### Batch 3: Spaces and the palette (items 4, 7, 16)
+
+**Blocked on Q7:** item 4 is built in the style Erik picks (A or B, §4.2).
 
 - **Files:** `Sidebar.qml` (strip, swipe with neighbour, velocity), `SidebarList.qml` or a new
   `SpaceStrip.qml`; `SpaceSwitcher.qml`; `Theme.qml` (tint timing); `CommandPalette.qml`,
@@ -673,53 +843,38 @@ reviewed by someone else.
 - **Done when:** scenarios `load-waiting`, `load-progress`, `load-done`, `download-flight`,
   `peek-open`, `peek-close`, `split-add`, `tab-sleep`, `tab-wake`, `track-change` pass; loading
   loops stop when the window loses focus (checked in `--verify-motion`); `--verify-lifecycle` still
-  passes. Item 10B (in-window Peek that grows from the link) is filed as its own NullBee issue.
+  passes. Item 10B (in-window Peek that grows from the link) is not part of RAV-53; it needs its own
+  NullBee issue (Q5).
 
 ---
 
-## 7. Open questions for Erik
+## 7. Decisions and the open question
 
-**Q1. What should "Reduced motion" mean?**
-(a) Keep today's: everything instant, same as Off. (b) **Fades only**: no sliding, scaling or
-bouncing, but short fades (≤ 150 ms) stay so changes are still readable; Off stays instant.
-(c) (b), and also follow the desktop's "reduce animations" setting automatically.
-**Recommendation: (c).** It is what Wren and macOS do, and it respects the desktop setting.
+Erik answered on 15 Dec 2026.
 
-**Q2. How fast should the docked sidebar hide and show?**
-(a) Arc-fast: 85–110 ms. (b) **160 ms** with a strong ease-out. (c) Keep 220 / 260 ms.
-**Recommendation: (b).** Clearly snappier than today and still readable; (a) can be tried with a
-single token change once the recorder exists.
+| Q | Decision | Where it lands |
+|---|---|---|
+| Q1 Reduced motion | **Fades only, and follow the desktop setting.** Reduced = no sliding, scaling or springs; fades ≤ 150 ms stay. Off stays instant. New `motion.mode = "system"` default follows GNOME `enable-animations` / KDE `AnimationDurationFactor`. | §4 (modes, `fade()`, desktop note), §4.1 (System segment), batch 1 |
+| Q2 Sidebar speed | **160 ms** docked hide/show on `slideCurve`; hover reveal spring, hover hide 110 ms. | Item 3, `sidebarDock`, batch 1 |
+| Q3 Open on press | **Yes, for a plain single click.** Drags, Ctrl/Shift picks and double-click rename act on release; inside a split, wait for release. | Item 2, batch 1 |
+| Q4 Bounce | **Adjustable: Bounce = None / Subtle / Playful, default Subtle**, next to Motion in Settings › Appearance › Motion. Driven by the `Motion.qml` spring tokens, switches live. Reduced motion still forces fades only. | §4 (bounce sets), **§4.1 (full spec, tokens and copy)**, batch 1 |
+| Q5 Peek | **Step A now** (animate inside the existing Peek window); **step B** (in-window card that grows from the link) goes to its own NullBee issue. | Item 10, batch 4 |
+| Q6 Download flight | **On, 400 ms**, skipped under reduced motion. | Item 11, `flight`, batch 4 |
+| Q7 Space switch | **Pending Erik.** He wants to compare A (short page slide) and B (Arc-style full-width pager) first. | **§4.2** (both specs, Arc measurements, clips), batch 3 is blocked on it |
+| Q8 Palette entrance | **140 ms ease-in**, like every popover. | Item 7, batch 3 |
 
-**Q3. Should a click open a tab on the press or on the release?**
-(a) **On the press for a plain single click** (Arc): switching feels instant; drags, Ctrl/Shift
-picks and double-click rename still act on release; inside a split, wait for release (Cra learned
-this). (b) Keep on release.
-**Recommendation: (a).**
-
-**Q4. How much bounce?**
-(a) None (critically damped everywhere). (b) **Subtle**: press release swings 0.2 % of a row, the
-hover sidebar lands ~4 px past, toasts and Peek buttons overshoot ~5 %. (c) Playful (Wren's toast
-bounce 0.3–0.4).
-**Recommendation: (b).**
-
-**Q5. Peek: animate the current window only, or build an in-window Peek?**
-(a) Only step A: animate inside the existing Peek window. (b) **Step A now, and file step B**
-(an in-window Peek card that grows out of the link, for Shift-click and links from pinned tabs) as
-its own issue. (c) Replace the window Peek with the in-window card everywhere.
-**Recommendation: (b).** `xdg-open` links from other apps still need a window.
-
-**Q6. Download flight?**
-(a) **On, 420 ms.** (b) Arc's full 1.1 s arc. (c) Off; only the button ripple.
-**Recommendation: (a)**, and skipped under reduced motion.
-
-**Q7. Space switch style?**
-(a) **Short page slide** (47.5 % travel + fade, ~310 ms, Essentials still). (b) Full-width pager
-(Arc). (c) Cross-fade only.
-**Recommendation: (a).** It reads as paging without the long trip across the sidebar.
-
-**Q8. Command palette entrance?**
-(a) **140 ms ease-in**, the same as every popover. (b) Instant, as Arc.
-**Recommendation: (a).** Consistency with Ravel's other cards matters more than 140 ms.
+**Q7 (open). Space switch style: A or B?**
+Watch `docs/design/rav-53/clips/04ab-space-compare.gif` (A left, B right, real speed) and
+`04ab-space-compare-slow.mp4` (quarter speed). Both play the same three Spaces and the same picks,
+including a jump from Space 3 back to 1.
+(A) **Short page slide**: the picked Space comes ≈150 px and fades in, critically damped 310 ms;
+a jump never shows the Spaces in between.
+(B) **Arc's full-width pager**: whole sidebar-wide pages, 292 px per Space with no fade, on Arc's
+critically damped 0.205 s spring (≈97 % there by 170 ms); a jump slides through the Spaces in between.
+Both keep Essentials still and move the colour with the lists.
+**My recommendation is still A**: the short trip and fade read calmly even when jumping several
+Spaces, and swipes still feel like paging. B is the more literal "pages" model and is just as cheap
+to build, so choosing it costs nothing.
 
 ---
 
@@ -731,6 +886,9 @@ its own issue. (c) Replace the window Peek with the in-window card everywhere.
 | 02 | `docs/design/rav-53/02-press-spring.html` | `clips/02-press-spring.gif`, `.mp4`, `-slow.mp4` |
 | 03 | `docs/design/rav-53/03-sidebar-hide-show.html` | `clips/03-sidebar-hide-show.gif`, `.mp4`, `-slow.mp4` |
 | 04 | `docs/design/rav-53/04-space-slide.html` | `clips/04-space-slide.gif`, `.mp4`, `-slow.mp4` |
+| 04a | `docs/design/rav-53/04a-space-short-slide.html` (Q7 A) | `clips/04a-space-short-slide.gif`, `.mp4`, `-slow.mp4` |
+| 04b | `docs/design/rav-53/04b-space-full-pager.html` (Q7 B) | `clips/04b-space-full-pager.gif`, `.mp4`, `-slow.mp4` |
+| 04ab | A and B side by side | `clips/04ab-space-compare.gif`, `.mp4`, `-slow.mp4`, `-slow.gif` |
 | 05 | `docs/design/rav-53/05-folder-open.html` | `clips/05-folder-open.gif`, `.mp4`, `-slow.mp4` |
 | 06 | `docs/design/rav-53/06-row-grow-fold.html` | `clips/06-row-grow-fold.gif`, `.mp4`, `-slow.mp4` |
 | 07 | `docs/design/rav-53/07-command-palette.html` | `clips/07-command-palette.gif`, `.mp4`, `-slow.mp4` |
@@ -744,5 +902,8 @@ Re-render all clips (headless; nothing is shown on screen and no input is sent):
 cd docs/design/rav-53
 nix shell nixpkgs#chromium nixpkgs#ffmpeg --command node tools/render.mjs        # all
 nix shell nixpkgs#chromium nixpkgs#ffmpeg --command node tools/render.mjs 04 07  # some
+# Q7 side by side: keep the frames, then pair them (the frames dir is scratch; delete it after)
+K=$(mktemp -d); nix shell nixpkgs#chromium nixpkgs#ffmpeg --command sh -c \
+  "node tools/render.mjs 04a 04b --keep $K && node tools/compare.mjs $K 04a-space-short-slide 04b-space-full-pager 04ab-space-compare"; rm -rf "$K"
 node tools/spring-bezier.mjs 0.28 0.55                                            # a spring → BezierSpline
 ```
