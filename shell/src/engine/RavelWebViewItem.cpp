@@ -34,6 +34,9 @@
 #include <LibWebCommon/UIEvents/KeyCode.h>
 #include <LibWebCommon/UIEvents/MouseButton.h>
 #include <LibWebCommon/WebView/ConsoleOutput.h>
+#include <LibWebCommon/HTML/POSTResource.h>
+#include <LibWebView/CanonicalSessionHistoryEntry.h>
+#include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/ContextMenuRequest.h>
 #include <LibWebView/Utilities.h>
 #include <LibWebView/ViewImplementation.h>
@@ -474,6 +477,20 @@ public:
 
     ~RavelPageView() override = default;
 
+    // RAV-48 step 1: Ravel asks upstream which discard blockers apply, but upstream only answers
+    // for views that support discarding. Claiming support permanently would also let upstream's own
+    // TabDiscarder start discards behind Ravel's back (step 3 adopts that flow on purpose), so the
+    // view claims it only for the duration of Ravel's own synchronous question.
+    WebView::DiscardBlockers query_discard_blockers(WebView::ViewImplementation::DiscardReason reason) const
+    {
+        m_answering_discard_query = true;
+        auto const blockers = discard_blockers(reason, MonotonicTime::now());
+        m_answering_discard_query = false;
+        return blockers;
+    }
+
+    bool supports_discarding() const override { return m_answering_discard_query; }
+
     struct FrameSnapshot {
         QImage image;
         double device_pixel_ratio { 1.0 };
@@ -610,6 +627,7 @@ public:
     }
 
 private:
+    mutable bool m_answering_discard_query { false };
     static FrameSnapshot snapshot_from_bitmap(Gfx::Bitmap const& bitmap, Gfx::IntSize painted_size, double dpr)
     {
         int const copy_w = std::clamp(
@@ -1093,11 +1111,18 @@ void RavelWebViewItem::updateFaviconFromBitmap(Optional<Gfx::Bitmap const&> bitm
     emit faviconSourceChanged();
 }
 
+RavelWebViewRegistry* RavelWebViewRegistry::instance()
+{
+    static RavelWebViewRegistry* s_instance = new RavelWebViewRegistry;
+    return s_instance;
+}
+
 RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
     : QQuickItem(parent)
     , m_qtDmaBufLeaseTracker(std::make_shared<QtDmaBufLeaseTracker>())
     , m_renderState(std::make_shared<RenderSideState>())
 {
+    RavelWebViewRegistry::instance()->m_views.append(this);
     m_renderState->owner = this;
     setFlag(QQuickItem::ItemHasContents, true);
     setFlag(QQuickItem::ItemAcceptsInputMethod, true);
@@ -1232,6 +1257,7 @@ RavelWebViewItem::RavelWebViewItem(QQuickItem* parent)
 
 RavelWebViewItem::~RavelWebViewItem()
 {
+    RavelWebViewRegistry::instance()->m_views.removeAll(this);
     shutdown();
 }
 
@@ -1845,6 +1871,7 @@ void RavelWebViewItem::handleParentWindowCommitted()
 void RavelWebViewItem::componentComplete()
 {
     QQuickItem::componentComplete();
+    emit RavelWebViewRegistry::instance()->viewAdded(this);
     if (!m_deferredLoad)
         ensurePageView();
 }
@@ -1974,6 +2001,8 @@ void RavelWebViewItem::ensurePageView()
     };
 
     m_pageView->on_load_start = [this]() {
+        // A new document: files chosen on the previous one are gone (or were just submitted).
+        m_filesSelected = false;
         m_autofillFocusProbeTimer.stop();
         cancelPendingVimProbe(/*replayKeys=*/false);
         if (VimHintController::instance()->isActiveForView(this))
@@ -1992,6 +2021,8 @@ void RavelWebViewItem::ensurePageView()
             m_isLoading = loading;
             emit isLoadingChanged();
         }
+        // New cross-site iframe processes appear while a page loads.
+        refreshHostingPids();
         setLoadProgress(loading ? 0.0 : 1.0);
     };
 
@@ -2287,6 +2318,10 @@ void RavelWebViewItem::ensurePageView()
                 if (!created.is_error())
                     selected.append(created.release_value());
             }
+            // RAV-48: an automatic unload can't restore chosen files, so it waits until the page
+            // is left (DiscardBlocker::FileSelected).
+            if (!selected.is_empty())
+                safeThis->m_filesSelected = true;
             safeThis->m_pageView->file_picker_closed(move(selected));
         };
 
@@ -2423,6 +2458,9 @@ void RavelWebViewItem::loadUrl(QString const& url)
         return;
     }
 
+    emit aboutToNavigate();
+    if (!m_pageView)
+        return;
     m_showingStartPage = false;
     auto const normalized = qstring_from_ak_string(parsed->serialize());
     if (m_url != normalized) {
@@ -2440,6 +2478,9 @@ void RavelWebViewItem::loadHtml(QString const& html)
         return;
     }
 
+    emit aboutToNavigate();
+    if (!m_pageView)
+        return;
     m_showingStartPage = false;
     auto const utf8 = ak_byte_string_from_qstring(html);
     m_pageView->load_html(utf8.view());
@@ -2453,6 +2494,9 @@ void RavelWebViewItem::loadStartPage()
         return;
     }
 
+    emit aboutToNavigate();
+    if (!m_pageView)
+        return;
     m_showingStartPage = true;
     if (!m_url.isEmpty()) {
         m_url.clear();
@@ -2464,13 +2508,19 @@ void RavelWebViewItem::loadStartPage()
 
 void RavelWebViewItem::goBack()
 {
-    if (m_pageView && m_canGoBack)
+    if (!m_pageView || !m_canGoBack)
+        return;
+    emit aboutToNavigate();
+    if (m_pageView)
         m_pageView->traverse_the_history_by_delta(-1);
 }
 
 void RavelWebViewItem::goForward()
 {
-    if (m_pageView && m_canGoForward)
+    if (!m_pageView || !m_canGoForward)
+        return;
+    emit aboutToNavigate();
+    if (m_pageView)
         m_pageView->traverse_the_history_by_delta(1);
 }
 
@@ -2482,7 +2532,9 @@ void RavelWebViewItem::reload()
         loadStartPage();
         return;
     }
-    m_pageView->reload();
+    emit aboutToNavigate();
+    if (m_pageView)
+        m_pageView->reload();
 }
 
 void RavelWebViewItem::stopLoading()
@@ -3978,10 +4030,104 @@ void RavelWebViewItem::updateWebContentPid()
         if (raw > 1)
             nextPid = static_cast<qint64>(raw);
     }
-    if (m_webContentPid == nextPid)
-        return;
-    m_webContentPid = nextPid;
-    emit webContentPidChanged();
+    if (m_webContentPid != nextPid) {
+        m_webContentPid = nextPid;
+        emit webContentPidChanged();
+    }
+    refreshHostingPids();
+}
+
+bool RavelWebViewItem::refreshHostingPids()
+{
+    QList<qint64> next = collectHostingPids();
+    if (next == m_hostingPids)
+        return false;
+    m_hostingPids = std::move(next);
+    emit processSetChanged();
+    return true;
+}
+
+QList<qint64> RavelWebViewItem::collectHostingPids() const
+{
+    QList<qint64> next;
+    if (m_pageView && m_pageView->has_traversable()) {
+        m_pageView->traversable().for_each_hosting_page([&](WebView::WebContentPage& page) {
+            pid_t const pid = page.client().pid();
+            if (pid > 1 && !next.contains(static_cast<qint64>(pid)))
+                next.append(static_cast<qint64>(pid));
+        });
+        std::sort(next.begin(), next.end());
+    }
+    if (next.isEmpty() && m_webContentPid > 1)
+        next.append(m_webContentPid);
+    return next;
+}
+
+bool RavelWebViewItem::showsPostResult() const
+{
+    if (!m_pageView || !m_pageView->has_traversable())
+        return false;
+    auto const& entry = m_pageView->traversable().active_session_history_entry();
+    return entry && entry->document_state->resource.has<Web::HTML::POSTResource>();
+}
+
+quint32 RavelWebViewItem::discardBlockers(DiscardReason reason) const
+{
+    if (!m_pageView || !m_pageView->has_traversable())
+        return DiscardBlocker::NotATab;
+
+    using Upstream = WebView::DiscardBlockers;
+    WebView::ViewImplementation::DiscardReason upstreamReason = WebView::ViewImplementation::DiscardReason::Inactivity;
+    switch (reason) {
+    case DiscardReason::Inactivity:
+        upstreamReason = WebView::ViewImplementation::DiscardReason::Inactivity;
+        break;
+    case DiscardReason::MemoryPressure:
+        upstreamReason = WebView::ViewImplementation::DiscardReason::MemoryPressure;
+        break;
+    case DiscardReason::UserRequest:
+        upstreamReason = WebView::ViewImplementation::DiscardReason::UserRequest;
+        break;
+    }
+    Upstream const upstream = m_pageView->query_discard_blockers(upstreamReason);
+
+    static constexpr struct {
+        Upstream from;
+        quint32 to;
+    } kMap[] = {
+        { Upstream::NotATab, DiscardBlocker::NotATab },
+        { Upstream::NotRestorable, DiscardBlocker::NotRestorable },
+        { Upstream::Visible, DiscardBlocker::Visible },
+        { Upstream::Pinned, DiscardBlocker::Pinned },
+        { Upstream::CurrentTabOfWindow, DiscardBlocker::CurrentTabOfWindow },
+        { Upstream::Loading, DiscardBlocker::Loading },
+        { Upstream::Crashed, DiscardBlocker::Crashed },
+        { Upstream::PlayingAudio, DiscardBlocker::PlayingAudio },
+        { Upstream::RecentlyPlayedAudio, DiscardBlocker::RecentlyPlayedAudio },
+        { Upstream::CapturingAudio, DiscardBlocker::CapturingAudio },
+        { Upstream::UsingLocation, DiscardBlocker::UsingLocation },
+        { Upstream::OwnsAView, DiscardBlocker::OwnsAView },
+        { Upstream::DevToolsConnected, DiscardBlocker::DevToolsConnected },
+        { Upstream::UserEdits, DiscardBlocker::UserEdits },
+        { Upstream::AwaitingPermissionPrompt, DiscardBlocker::AwaitingPermissionPrompt },
+        { Upstream::ChangedTitleWhileHidden, DiscardBlocker::ChangedTitleWhileHidden },
+        { Upstream::ChangedFaviconWhileHidden, DiscardBlocker::ChangedFaviconWhileHidden },
+        { Upstream::MayShowNotifications, DiscardBlocker::MayShowNotifications },
+        { Upstream::CapturingVideo, DiscardBlocker::CapturingVideo },
+    };
+    quint32 out = DiscardBlocker::None;
+    for (auto const& entry : kMap) {
+        if (has_flag(upstream, entry.from))
+            out |= entry.to;
+    }
+    return out | DiscardBlocker::ravelSide(m_filesSelected, showsPostResult(), reason);
+}
+
+bool RavelWebViewItem::discardingEndsAProcess() const
+{
+    if (!m_pageView || !m_pageView->has_traversable())
+        return false;
+    return m_pageView->discarding_ends_a_process();
 }
 
 void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs)

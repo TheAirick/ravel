@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJSEngine>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUrl>
@@ -469,6 +470,61 @@ bool RavelConfig::isValidWebMode(QString const& mode)
 {
     return mode == QStringLiteral("allowed-only")
         || mode == QStringLiteral("public");
+}
+
+bool RavelConfig::isValidSleepLevel(QString const& level)
+{
+    // Exact, like the Rust parser (serde kebab-case).
+    QString const& v = level;
+    return v == QStringLiteral("always-awake") || v == QStringLiteral("doze") || v == QStringLiteral("freeze")
+        || v == QStringLiteral("unload");
+}
+
+bool RavelConfig::isValidSleepDuration(QString const& value)
+{
+    // Exact, like ravel_ipc::parse_sleep_duration_minutes and SleepPolicy::parseDuration:
+    // 1 to 6 digits, then m, h or d, from 1 minute to 7 days. No spaces.
+    static QRegularExpression const re(QStringLiteral("^([0-9]{1,6})([mhd])$"));
+    QRegularExpressionMatch const m = re.match(value);
+    if (!m.hasMatch())
+        return false;
+    qlonglong minutes = m.captured(1).toLongLong();
+    QChar const unit = m.captured(2).at(0);
+    if (unit == QLatin1Char('h'))
+        minutes *= 60;
+    else if (unit == QLatin1Char('d'))
+        minutes *= 24 * 60;
+    return minutes >= 1 && minutes <= 7 * 24 * 60;
+}
+
+QString RavelConfig::lifecycleKindSleep(QString const& kind) const
+{
+    if (kind == QStringLiteral("essentials"))
+        return m_state.lifecycleEssentialsSleep;
+    if (kind == QStringLiteral("pinned"))
+        return m_state.lifecyclePinnedSleep;
+    if (kind == QStringLiteral("today"))
+        return m_state.lifecycleTodaySleep;
+    return {};
+}
+
+QString RavelConfig::lifecycleKindUnloadAfter(QString const& kind) const
+{
+    if (kind == QStringLiteral("essentials"))
+        return m_state.lifecycleEssentialsUnloadAfter;
+    if (kind == QStringLiteral("pinned"))
+        return m_state.lifecyclePinnedUnloadAfter;
+    if (kind == QStringLiteral("today"))
+        return m_state.lifecycleTodayUnloadAfter;
+    return {};
+}
+
+bool RavelConfig::lifecycleExemptPinnedMigrated() const
+{
+    // The new tables win over the legacy key; with both pinned and Essentials set explicitly,
+    // exempt_pinned no longer changes anything.
+    return m_state.lifecycleExemptPinnedExplicit && m_state.lifecycleExemptPinned
+        && (m_state.lifecyclePinnedSleep.isEmpty() || m_state.lifecycleEssentialsSleep.isEmpty());
 }
 
 QString RavelConfig::normalizeSpaceAutomationKey(QString const& raw, bool* ok)
@@ -2059,7 +2115,10 @@ void RavelConfig::setLifecycleDiscardAfter(QString const& value)
         QStringLiteral("lifecycle"),
         QStringLiteral("discard_after"),
         ConfigTomlValue::fromLiteral(TomlLite::formatTomlString(value)),
-        [value](ConfigState& s) { s.lifecycleDiscardAfter = value; });
+        [value](ConfigState& s) {
+            s.lifecycleDiscardAfter = value;
+            s.lifecycleDiscardAfterExplicit = true;
+        });
 }
 
 void RavelConfig::setLifecyclePsiDiscard(bool enabled)
@@ -2107,7 +2166,10 @@ void RavelConfig::setLifecycleExemptPinned(bool exempt)
         QStringLiteral("lifecycle"),
         QStringLiteral("exempt_pinned"),
         ConfigTomlValue::fromLiteral(exempt ? QStringLiteral("true") : QStringLiteral("false")),
-        [exempt](ConfigState& s) { s.lifecycleExemptPinned = exempt; });
+        [exempt](ConfigState& s) {
+            s.lifecycleExemptPinned = exempt;
+            s.lifecycleExemptPinnedExplicit = true;
+        });
 }
 
 void RavelConfig::setLifecycleExemptAudio(bool exempt)
@@ -3662,6 +3724,7 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         if (key == QStringLiteral("discard_after")) {
             s.lifecycleDiscardAfter = QStringLiteral("30m");
+            s.lifecycleDiscardAfterExplicit = false;
             return true;
         }
         if (key == QStringLiteral("psi_discard")) {
@@ -3678,6 +3741,11 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
         }
         if (key == QStringLiteral("exempt_pinned")) {
             s.lifecycleExemptPinned = true;
+            s.lifecycleExemptPinnedExplicit = false;
+            return true;
+        }
+        if (key == QStringLiteral("notifications_doze")) {
+            s.lifecycleNotificationsDoze = true;
             return true;
         }
         if (key == QStringLiteral("exempt_audio")) {
@@ -4436,6 +4504,7 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("invalid lifecycle.discard_after '%1'").arg(unquote_toml_string(rawValue)));
                     } else {
                         target.lifecycleDiscardAfter = v;
+                        target.lifecycleDiscardAfterExplicit = true;
                     }
                 } else if (key == QStringLiteral("psi_discard")) {
                     bool enabled = true;
@@ -4462,16 +4531,58 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                     bool exempt = true;
                     if (!parse_toml_bool(rawValue, exempt))
                         fail(QStringLiteral("lifecycle.exempt_pinned must be a boolean"));
-                    else
+                    else {
                         target.lifecycleExemptPinned = exempt;
+                        target.lifecycleExemptPinnedExplicit = true;
+                    }
                 } else if (key == QStringLiteral("exempt_audio")) {
                     bool exempt = true;
                     if (!parse_toml_bool(rawValue, exempt))
                         fail(QStringLiteral("lifecycle.exempt_audio must be a boolean"));
                     else
                         target.lifecycleExemptAudio = exempt;
+                } else if (key == QStringLiteral("notifications_doze")) {
+                    bool doze = true;
+                    if (!parse_toml_bool(rawValue, doze))
+                        fail(QStringLiteral("lifecycle.notifications_doze must be a boolean"));
+                    else
+                        target.lifecycleNotificationsDoze = doze;
                 } else {
                     unknown(QStringLiteral("lifecycle.") + key);
+                }
+                return;
+            }
+
+            // RAV-48: [lifecycle.essentials], [lifecycle.pinned] (pinned and folder tabs), [lifecycle.today].
+            if (section == QStringLiteral("lifecycle.essentials") || section == QStringLiteral("lifecycle.pinned")
+                || section == QStringLiteral("lifecycle.today")) {
+                QString* sleepField = &target.lifecycleTodaySleep;
+                QString* unloadField = &target.lifecycleTodayUnloadAfter;
+                if (section == QStringLiteral("lifecycle.essentials")) {
+                    sleepField = &target.lifecycleEssentialsSleep;
+                    unloadField = &target.lifecycleEssentialsUnloadAfter;
+                } else if (section == QStringLiteral("lifecycle.pinned")) {
+                    sleepField = &target.lifecyclePinnedSleep;
+                    unloadField = &target.lifecyclePinnedUnloadAfter;
+                }
+                if (key == QStringLiteral("sleep")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v))
+                        fail(QStringLiteral("%1.sleep must be a string (\"always-awake\", \"doze\", \"freeze\" or \"unload\")").arg(section));
+                    else if (!isValidSleepLevel(v))
+                        unknown(section + QStringLiteral(".sleep")); // a newer level: keep the default
+                    else
+                        *sleepField = v;
+                } else if (key == QStringLiteral("unload_after")) {
+                    QString v;
+                    if (!parse_quoted_toml_string(rawValue, v))
+                        fail(QStringLiteral("%1.unload_after must be a string (\"<n>m\", \"<n>h\" or \"<n>d\")").arg(section));
+                    else if (!isValidSleepDuration(v))
+                        unknown(section + QStringLiteral(".unload_after")); // a newer form ("never", "30s"): keep the default
+                    else
+                        *unloadField = v;
+                } else {
+                    unknown(section + QLatin1Char('.') + key);
                 }
                 return;
             }

@@ -83,6 +83,9 @@ class RavelConfig : public QObject {
     Q_PROPERTY(int lifecyclePsiStallMs READ lifecyclePsiStallMs WRITE setLifecyclePsiStallMs NOTIFY configChanged)
     Q_PROPERTY(bool lifecycleExemptPinned READ lifecycleExemptPinned WRITE setLifecycleExemptPinned NOTIFY configChanged)
     Q_PROPERTY(bool lifecycleExemptAudio READ lifecycleExemptAudio WRITE setLifecycleExemptAudio NOTIFY configChanged)
+    // RAV-48: true when an explicit `exempt_pinned = true` is being treated as "pinned tabs and
+    // Essentials freeze" (design §3.2); Settings shows a one-time note about it (step 4).
+    Q_PROPERTY(bool lifecycleExemptPinnedMigrated READ lifecycleExemptPinnedMigrated NOTIFY configChanged)
 
     Q_PROPERTY(bool paletteEnabled READ paletteEnabled WRITE setPaletteEnabled NOTIFY configChanged)
     Q_PROPERTY(QString paletteProvider READ paletteProvider WRITE setPaletteProvider NOTIFY configChanged)
@@ -324,6 +327,19 @@ public:
     Q_INVOKABLE void setLifecycleExemptPinned(bool exempt);
     bool lifecycleExemptAudio() const { return m_state.lifecycleExemptAudio; }
     Q_INVOKABLE void setLifecycleExemptAudio(bool exempt);
+    // RAV-48 sleep levels: `[lifecycle] notifications_doze` and the per-kind tables
+    // `[lifecycle.essentials|pinned|today]` with `sleep` and `unload_after`. Empty = not set
+    // (the built-in default applies). `kind` is "essentials", "pinned" or "today".
+    bool lifecycleNotificationsDoze() const { return m_state.lifecycleNotificationsDoze; }
+    Q_INVOKABLE QString lifecycleKindSleep(QString const& kind) const;
+    Q_INVOKABLE QString lifecycleKindUnloadAfter(QString const& kind) const;
+    // Whether config.toml itself sets the legacy keys (only explicit values are migrated).
+    bool lifecycleExemptPinnedExplicit() const { return m_state.lifecycleExemptPinnedExplicit; }
+    bool lifecycleDiscardAfterExplicit() const { return m_state.lifecycleDiscardAfterExplicit; }
+    bool lifecycleExemptPinnedMigrated() const;
+    static bool isValidSleepLevel(QString const& level);
+    // "<n>m" | "<n>h" | "<n>d" between 1 minute and 7 days.
+    static bool isValidSleepDuration(QString const& value);
 
     bool paletteEnabled() const { return m_state.paletteEnabled; }
     Q_INVOKABLE void setPaletteEnabled(bool enabled);
@@ -557,6 +573,15 @@ private:
         int lifecyclePsiStallMs { 100 };
         bool lifecycleExemptPinned { true };
         bool lifecycleExemptAudio { true };
+        bool lifecycleExemptPinnedExplicit { false };
+        bool lifecycleDiscardAfterExplicit { false };
+        bool lifecycleNotificationsDoze { true };
+        QString lifecycleEssentialsSleep;
+        QString lifecycleEssentialsUnloadAfter;
+        QString lifecyclePinnedSleep;
+        QString lifecyclePinnedUnloadAfter;
+        QString lifecycleTodaySleep;
+        QString lifecycleTodayUnloadAfter;
 
         bool paletteEnabled { true };
         QString paletteProvider { QStringLiteral("builtin") };

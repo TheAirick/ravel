@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lifecycle/DiscardSnapshot.h"
+#include "lifecycle/SleepPolicy.h"
 
 #include "credentials/CredentialManager.h"
 #include "credentials/CredentialTypes.h"
@@ -70,6 +71,10 @@ struct TabGroupEntry {
     QString parentGroupId;
     QString workspaceId { QStringLiteral("default") };
     QString viewMode { QStringLiteral("list") }; // RAV-43: "list" | "grid"
+    // RAV-48: the folder's sleep level ("" = use default) and Unload-after time ("" = kind's time).
+    // Stored with the folder in session.json so it follows renames, moves and restarts.
+    QString sleepLevel;
+    QString sleepUnloadAfter;
 };
 
 // RAV-43: strict normalizer shared by the invokable and session restore.
@@ -96,6 +101,8 @@ enum class LifecycleState {
     Awake,
     Frozen,
     Discarded,
+    // RAV-48: running in its own scope at low CPU priority, memory squeezed (sleep level Doze).
+    Dozing,
 };
 
 inline QString lifecycleStateToString(LifecycleState state)
@@ -109,6 +116,8 @@ inline QString lifecycleStateToString(LifecycleState state)
         return QStringLiteral("frozen");
     case LifecycleState::Discarded:
         return QStringLiteral("discarded");
+    case LifecycleState::Dozing:
+        return QStringLiteral("dozing");
     }
     return QStringLiteral("awake");
 }
@@ -160,6 +169,9 @@ struct TabEntry {
     qint64 lastActiveMs { 0 };
     bool isEssential { false };
     bool isPinned { false };
+    // RAV-48: the tab's own sleep level ("" = use default) and Unload-after time (session.json).
+    QString sleepLevel;
+    QString sleepUnloadAfter;
     QString stackId;
     QString splitGroupId;
     QString groupId;
@@ -436,6 +448,16 @@ public:
     Q_INVOKABLE void clearAgentTakeOver(int tabId);
     Q_INVOKABLE void clearAllAgentStates();
     Q_INVOKABLE QString tabLifecycleState(int tabId) const;
+    // RAV-48 sleep levels. `level` is "always-awake" | "doze" | "freeze" | "unload", or "" to use
+    // the default; `unloadAfter` is "<n>m|h|d" (1 minute to 7 days), only used with "unload".
+    Q_INVOKABLE bool setTabSleepLevel(int tabId, QString const& level, QString const& unloadAfter = QString());
+    Q_INVOKABLE QString tabSleepLevel(int tabId) const;
+    Q_INVOKABLE QString tabSleepUnloadAfter(int tabId) const;
+    Q_INVOKABLE bool setGroupSleepLevel(QString const& groupId, QString const& level, QString const& unloadAfter = QString());
+    Q_INVOKABLE QString groupSleepLevel(QString const& groupId) const;
+    Q_INVOKABLE QString groupSleepUnloadAfter(QString const& groupId) const;
+    // Everything SleepPolicy needs to know about a tab, except the notification flag and rules.
+    SleepFacts sleepFactsForTab(int tabId) const;
     void setTabLifecycleState(int tabId, LifecycleState state);
     bool discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot);
     void setBeforeTabWakeCallback(std::function<void(int tabId)> callback);
@@ -451,6 +473,9 @@ public:
     Q_INVOKABLE void setTabFaviconForTesting(int tabId, QString const& faviconSource, QColor const& themeColor = QColor());
     Q_INVOKABLE void setTabLastActiveMsForTesting(int tabId, qint64 lastActiveMs);
     Q_INVOKABLE void setTabLastActivatedMsForTesting(int tabId, qint64 lastActivatedMs);
+    // RAV-48 "Wake now": a woken tab starts its hidden timer again, so it isn't put back to sleep
+    // on the next sweep.
+    void restartTabIdleTimer(int tabId, qint64 nowMs);
     Q_INVOKABLE void setConfigForTesting(Ravel::RavelConfig* cfg);
 
     // Essentials & Stacks (§2.5, §3.1–§3.6)
@@ -691,6 +716,7 @@ signals:
     void tabWebViewAttached(int tabId, Ravel::RavelWebViewItem* view);
     void tabWebViewDetaching(int tabId);
     void tabLifecycleStateChanged(int tabId, QString const& state);
+    void sleepLevelsChanged();
     void tabAgentActiveChanged(int tabId, bool active);
     void tabAgentPausedChanged(int tabId, bool paused);
     void tabAgentTakenOver(int tabId);
