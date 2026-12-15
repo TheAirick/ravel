@@ -1,47 +1,130 @@
+<div align="center">
+
+<img src="packaging/icons/hicolor/256x256/apps/ravel.png" alt="Ravel — Carbon Void Logo" width="128" />
+
 # Ravel
 
-> **Composed for Linux.** — [ravelbrowser.com](https://ravelbrowser.com)
+**Composed for Linux** — *Native Ladybird-powered, Arc/Ardia-crafted, endlessly riceable, and Unix-scriptable.*
 
-Ravel is a standalone, open-source web browser for Linux. It runs on the upstream
-[Ladybird](https://ladybird.org) engine (pinned, never forked), with a Qt Quick shell built for
-Wayland desktops and a small Rust core. It works the same on NixOS, Arch, Omarchy, Hyprland,
-GNOME, KDE and Fedora. No telemetry, no required accounts, no built-in AI.
+<p>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-BSD--2--Clause-2b303b?style=flat-square" alt="License: BSD-2-Clause" /></a>
+  <a href="#install"><img src="https://img.shields.io/badge/nix-flake-5277c3?style=flat-square&logo=nixos&logoColor=white" alt="Nix Flake" /></a>
+  <a href="docs/VISION.md"><img src="https://img.shields.io/badge/desktop-Wayland%20%2F%20Linux-2b303b?style=flat-square&logo=linux&logoColor=white" alt="Wayland / Linux" /></a>
+  <a href="docs/LADYBIRD_PIN.md"><img src="https://img.shields.io/badge/engine-Ladybird%20(pinned)-2b303b?style=flat-square" alt="Engine: Pinned Upstream Ladybird" /></a>
+</p>
 
-See [docs/VISION.md](docs/VISION.md) for the full architecture and roadmap, and [docs/LADYBIRD_PIN.md](docs/LADYBIRD_PIN.md) for the pinned upstream Ladybird engine details.
+<p>
+  <a href="https://ravelbrowser.com">Website</a> •
+  <a href="#visual-tour">Visual Tour</a> •
+  <a href="#features">Features</a> •
+  <a href="#install">Install</a> •
+  <a href="#architecture--development">Architecture</a>
+</p>
+
+<br />
+
+<img src="docs/screenshots/hero-workspace.png" alt="Ravel browser showing translucent Wayland glass sidebar with Stacked Essentials, Tile-Grid Folder, two-tone URL pill, Space dots, and a live Ladybird-rendered page" width="100%" />
+
+</div>
+
+---
+
+## Why Ravel?
+
+Ravel is a standalone, distro-agnostic open-source web browser built for Linux desktops — NixOS, Arch, Omarchy, Hyprland, Fedora, GNOME, and KDE alike.
+
+- **Zero Chromium bloat, never forked** — Runs on the independent upstream [Ladybird](https://ladybird.org) engine (`LibWebView` / `LibWeb` / `LibJS`), pinned cleanly in `pins/ladybird.json` and `flake.nix` so engine updates stay effortless.
+- **120fps Arc & Ardia craft on Wayland** — Native Qt 6 Quick / QML shell framing a rounded inset web canvas with translucent glass, Spaces, Stacked Essentials, Tile-Grid Folders, Split View, and Native Reader Mode.
+- **Linux-first superpowers** — Two-stage `cgroup.freeze` + PSI tab resting, auto-detected external launchers, native password managers (zero browser extensions), hot-reloading `config.toml` + custom QML ricing, and 1-click browser import.
+- **Unix-scriptable first, AI strictly opt-in** — Zero telemetry, zero required cloud accounts, and zero forced AI UI. Local Unix socket control, `ravel` CLI, `ravel mcp`, and background agent tabs sit behind a hard kill switch (`automation.enabled = false` by default).
+
+---
+
+## Visual Tour
+
+### Native Reader Mode (`Ctrl+Alt+R`)
+Distraction-free book typography rendered natively in Qt Quick without reloading or mutating the underlying page, complete with instant Dark / Light / Sepia / Match themes, font and measure controls, and an active book badge in the URL pill.
+
+<img src="docs/screenshots/reader-mode.png" alt="Ravel Native Reader Mode showing serif typography, floating reading toolbar, and active book badge in the URL pill" width="100%" />
+
+### Side-by-Side Space Organizer (`Ctrl+Shift+O`)
+Open a second Space right beside your active sidebar to drag tabs and folders between Workspaces, complete with Shared ↔ Sandboxed session-boundary confirmation and one-click Undo.
+
+<img src="docs/screenshots/space-organizer.png" alt="Ravel Side-by-Side Dual-Sidebar Space Organizer showing Workspace and Research Spaces side by side" width="100%" />
+
+### Native In-Tab Settings & Live App Icon Picker
+Fast, keyboard-friendly `ravel://settings` backed directly by `~/.config/ravel/config.toml` — switch themes, accents, glass opacity, Zero-Chrome layout, and app icons live with zero restarts.
+
+<img src="docs/screenshots/settings-appearance.png" alt="Ravel in-tab Settings Appearance panel showing theme swatches, glass controls, and 4-variant App Icon Picker" width="100%" />
 
 ---
 
 ## Features
 
-- **Sidebar that stays organized** — Spaces, Essentials, Pinned Tabs, Stacked Tabs, folders that
-  open as tile grids, Split View, Reader Mode, and Zero-Chrome when you just want the page.
-- **Site Controls and tab hover pop-outs** — permissions, Boosts and media at a glance.
-- **Import from Browser in one click** — bookmarks, pinned tabs and folders from Firefox, Chrome,
-  Chromium, Brave, Vivaldi, Helium and Ardia (read-only; you can undo the import).
-- **Tabs that rest** — idle tabs freeze, then unload under memory pressure (cgroup freezer + PSI).
-- **Password autofill** — 1Password, the desktop Secret Service, Bitwarden, KeePassXC or pass.
-- **Make sites yours** — per-site Boosts (CSS, opt-in scripts) and keyboard link hints.
-- **App icon** — Carbon, Vapor, Slate or Indigo, also in your dock and app launcher.
-- **Opt-in agent protocol** — off by default. When enabled: a local socket, the `ravel` CLI,
-  `ravel mcp`, and background tabs in an agent-allowed Space that never steal focus.
+### Arc & Ardia Craft
+- **Translucent Wayland Glass Sidebar** — GPU-composited glass chrome framing a rounded inset web canvas, collapsible on either side of the window.
+- **Spaces (Workspaces)** — Isolated browsing Spaces with per-Space accents, custom icons or minimal bottom Space dots, hover tooltips, and right-click editing.
+- **Stacked Essentials** — Compact icon tiles pinned across all Spaces; drag tiles together to create stacked groups with clean dropdown pickers.
+- **Tile-Grid Folders** — Toggle any pinned folder between a classic vertical list and a 3-column icon tile grid.
+- **Side-by-Side Space Organizer (`Ctrl+Shift+O`)** — Dual-sidebar Space organizer, right-click *Move to Space*, Space-dot drag-and-drop, Shared ↔ Sandboxed boundary confirmation, and one-click Undo.
+- **Split View** — Side-by-side multi-pane browsing with resizable ratios inside any Space.
+- **Mini Ravel / Little Arc Wayland Peek** — Lightweight floating peek window for `xdg-open` links from external apps, promotable into a full tab in one click.
+- **Two-Tone URL Pill & Site Controls Pop-Out** — Clean host/path hierarchy paired with a sidebar-adjacent pop-out for per-site tools, Reader Mode, Boosts, zoom, and fallback rules.
+- **Native Reader Mode (`Ctrl+Alt+R`)** — Instant, sanitized distraction-free reading surface with theme, font, size, and column-width controls.
+- **Mini Media Player (MPRIS) & Toggleable Auto-PiP** — Sidebar media controls wired to desktop MPRIS plus optional Auto Picture-in-Picture with smart filtering that ignores ads, tiny embeds, and muted videos.
+
+### Linux-Native Superpowers
+- **2-Stage Tab Freezing** — Freezes idle background tab processes via Linux `cgroup.freeze` (0% CPU, instant wake), then unloads dormant views to 0 RAM under Linux PSI memory pressure.
+- **External Linux Palette Auto-Detect** — Automatically detects and integrates with Runic Palette, Walker / Omarchy, Fuzzel, Rofi, Vicinae, and KRunner, disabling the built-in command bar when an external launcher is chosen.
+- **1-Click Browser Importer** — Read-only, single-transaction unloaded import with Undo from Ardia (`session.json` Essentials, Pinned Folders, and Tabs), Chromium, Helium, Brave, Chrome, Vivaldi, Firefox, Zen, and `bookmarks.html`.
+- **Native Credential Providers** — Autofill directly from 1Password (`op`), desktop Secret Service (`org.freedesktop.secrets`), KeePassXC, Bitwarden, or `pass` — no browser extensions required.
+- **Declarative "Send To Anything" Right-Click Actions** — Define custom context-menu actions (e.g., *Play in mpv*, *Save to notes*) in TOML.
+- **Per-Site Boosts & Vim Hint Navigation** — Custom per-domain CSS (plus opt-in scripts) and keyboard link hints for mouse-free browsing.
+- **Per-Domain Fallback Escape Hatch** — Hand off DRM or alpha edge-case domains to a chosen secondary browser manually or automatically.
+- **Zero-Chrome & Dotfiles Ricing** — Hide all browser chrome on demand, edit hot-reloading `config.toml` / `theme.toml` / custom QML overrides, and manage everything declaratively in dotfiles or Home-Manager.
+- **Symlink-Aware Native Updates** — Detects both in-place binary updates and atomic `/nix/store` symlink switches cleanly.
+
+### Unix-Scriptable First, AI Opt-In
+- **Off by Default (`automation.enabled = false`)** — Zero background daemons, zero listeners, and zero forced AI UI unless you explicitly opt in.
+- **Local Unix Socket, CLI & MCP** — Talk to Ravel over `$XDG_RUNTIME_DIR/ravel/socket` (`0700` dir / `0600` socket) via the `ravel` CLI or `ravel mcp` (15 MCP tools for reading, snapshotting, interacting, and managing tabs).
+- **Simultaneous Background Agent Space** — Run offscreen live agent tabs with zero focus or Space theft:
+  - Toggleable **Dedicated Automation Space** (ON/OFF)
+  - Per-Space **Sandboxed vs. Shared** login controls and strict **domain allowlists**
+  - **Live Peek** with instant **Pause** and **Take Over** controls
+  - True live-tab DOM reads with **prompt-injection guardrails** (hidden-text filtering and random-nonce content fencing)
+
+---
+
+## Selectable App Icons
+
+Ravel ships four folded-ribbon **"R"** icon variants — switchable live in **Settings → Appearance** (or `[appearance] app_icon` in `config.toml`), with optional XDG `hicolor` integration for your dock and app launcher:
+
+<div align="center">
+
+| <img src="packaging/icons/variants/ravel-carbon.png" alt="Carbon Void" width="96" /> | <img src="packaging/icons/variants/ravel-vapor.png" alt="Vapor Cut-Out" width="96" /> | <img src="packaging/icons/variants/ravel-slate.png" alt="Aero Slate" width="96" /> | <img src="packaging/icons/variants/ravel-indigo.png" alt="Platinum Indigo" width="96" /> |
+| :---: | :---: | :---: | :---: |
+| **Carbon Void** *(default)* | **Vapor Cut-Out** | **Aero Slate** | **Platinum Indigo** |
+| `carbon` | `vapor` | `slate` | `indigo` |
+
+</div>
 
 ---
 
 ## Install
 
-### NixOS (flake)
+### NixOS (Flake)
 
-Run directly without installing:
+Try Ravel directly without installing:
 
 ```sh
-nix run github:<owner>/ravel
+nix run github:TheAirick/ravel
 ```
 
-Or add the flake input and install the package:
+Or add Ravel to your NixOS configuration:
 
 ```nix
 # flake.nix
-inputs.ravel.url = "github:<owner>/ravel";
+inputs.ravel.url = "github:TheAirick/ravel";
 
 # configuration.nix
 environment.systemPackages = [ inputs.ravel.packages.${pkgs.system}.ravel ];
@@ -59,127 +142,110 @@ programs.ravel = {
   settings = {
     theme = { mode = "dark"; accent = "#7AA2F7"; };
     sidebar = { side = "left"; density = "compact"; };
+    lifecycle = { enabled = true; freeze_after = "5m"; };
+    automation.enabled = false;
   };
 };
 ```
 
-### Arch Linux / Omarchy (preview)
+### Arch Linux / AUR & Omarchy *(preview)*
 
-Builds Ravel and its pinned upstream Ladybird engine from source (requires network access during `build()` for upstream's vcpkg step):
+Builds Ravel and its pinned upstream Ladybird engine privately under `/usr/lib/ravel/ladybird` (requires network access during `build()` for upstream's `vcpkg` step):
 
 ```sh
-./packaging/omarchy/install.sh
-# or add --default-browser, or build directly with:
+git clone https://github.com/TheAirick/ravel.git
+cd ravel
+./packaging/omarchy/install.sh              # or add --default-browser
+# Or build directly with makepkg:
 cd packaging/aur && makepkg -si
 ```
 
-### Flatpak (preview)
+### Flatpak *(preview)*
+
+Offline, pinned build using vendored Ladybird and Rust crate sources:
 
 ```sh
 flatpak-builder --user --install --force-clean build-flatpak \
   packaging/flatpak/com.ravelbrowser.ravel.yml
 ```
 
-See [packaging/README.md](packaging/README.md) for details, Home-Manager options, app icon platform notes, and the honest status of each format.
+See [packaging/README.md](packaging/README.md) for all Home-Manager options, app icon platform notes, and packaging status.
 
 ---
 
-## Repository Layout
+## Configuration & Opt-In CLI
+
+Ravel reads optional configuration from `~/.config/ravel/config.toml` (hot-reloaded live) and keeps local automation disabled by default:
+
+```toml
+[theme]
+mode = "dark"
+accent = "#7AA2F7"
+
+[automation]
+enabled = false # flip to true to enable $XDG_RUNTIME_DIR/ravel/socket
+```
+
+When opted in (or started for one session with `raveld --enable-automation`), drive Ravel from any shell or script:
+
+```sh
+ravel status
+ravel open https://example.com --visible
+ravel tabs --json
+ravel read --tab tab_1
+ravel snapshot --tab tab_1
+ravel mcp                     # stdio MCP server (15 tools)
+```
+
+---
+
+## Architecture & Development
+
+Ravel keeps three layers cleanly decoupled:
+
+1. **Engine (Pinned Upstream Ladybird)** — `LibWebView` / `LibWeb` / `LibJS` built from the exact upstream commit in [`pins/ladybird.json`](pins/ladybird.json) (never forked; see [`docs/LADYBIRD_PIN.md`](docs/LADYBIRD_PIN.md)).
+2. **Wayland Shell (`shell/`)** — Native Qt 6 Quick / QML interface (`ravel-shell`) handling Spaces, Sidebar, Reader Mode, Space Organizer, Settings, Media/MPRIS, Credential Providers, and `cgroup.freeze` / PSI tab lifecycle.
+3. **Rust Core (`crates/`)** — `ravel-ipc` (versioned Unix socket protocol & config schema), `raveld` (opt-in local daemon), and `ravel-cli` (`ravel` CLI & `ravel mcp`).
 
 ```text
 .
-├── Cargo.toml                 # Rust workspace (ravel-ipc, raveld, ravel-cli)
+├── Cargo.toml                  # Rust workspace (ravel-ipc, raveld, ravel-cli)
 ├── crates/
-│   ├── ravel-ipc/             # Versioned IPC protocol, socket paths, config schema
-│   ├── raveld/                # Core browser daemon (config, state, lifecycle)
-│   └── ravel-cli/             # CLI client (status, open, read, snapshot, mcp)
-├── shell/                     # Qt Quick / QML Wayland shell (ravel-shell)
-├── packaging/                 # Nix Home-Manager module, AUR, Omarchy, Flatpak, icons & AppStream
-├── pins/
-│   └── ladybird.json          # Canonical pinned upstream Ladybird metadata
-├── scripts/
-│   └── verify-ladybird-pin.sh # Verifies pinned Ladybird libraries, headers & helpers
-├── docs/
-│   ├── VISION.md              # Product vision & technical architecture
-│   └── LADYBIRD_PIN.md        # Upstream Ladybird pin & RAV-2 embedding guide
-├── AGENTS.md                  # Engineering guardrails & workflow for agents
-└── flake.nix                  # Reproducible Nix dev shell, packages & Home-Manager module
+│   ├── ravel-ipc/              # Versioned IPC protocol, socket paths, config schema
+│   ├── raveld/                 # Core browser daemon (config, state, lifecycle)
+│   └── ravel-cli/              # CLI & stdio MCP server (status, open, read, snapshot, mcp)
+├── shell/                      # Qt 6 Quick / QML Wayland shell (ravel-shell)
+├── packaging/                  # Home-Manager module, AUR, Omarchy, Flatpak, icons & AppStream
+├── pins/ladybird.json          # Canonical pinned upstream Ladybird metadata
+├── scripts/                    # Pin verification & build helpers
+├── docs/                       # Vision, Ladybird pin guide, and screenshots
+└── flake.nix                   # Reproducible Nix dev shell, packages & Home-Manager module
 ```
 
----
-
-## Quick Start (Nix Dev Shell)
-
-Enter the reproducible development shell (Rust toolchain, Qt 6 + QML + Wayland, CMake/Ninja, and the pinned Ladybird SDK/runtime):
+### Build & Test in the Nix Dev Shell
 
 ```sh
 nix develop
-```
 
-### Rust Core Workspace
-
-```sh
+# Rust core
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-```
 
-### Qt Quick / QML Shell
-
-```sh
+# Qt Quick / QML shell
 cmake -S shell -B build/shell -G Ninja
 cmake --build build/shell
+ctest --test-dir build/shell --output-on-failure
 QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
-```
 
-### Verify Pinned Upstream Ladybird
-
-```sh
+# Verify pinned upstream Ladybird engine
 ./scripts/verify-ladybird-pin.sh
 ```
 
-See [AGENTS.md](AGENTS.md) §4 for the full verification suite.
+See [docs/VISION.md](docs/VISION.md) for the full product architecture and [AGENTS.md](AGENTS.md) for the full headless verification suite.
 
 ---
 
-## Configuration & Privacy Defaults
+## License
 
-Ravel reads optional user configuration from `~/.config/ravel/config.toml` and resolves its local IPC socket under `$XDG_RUNTIME_DIR/ravel/socket`.
-
-By default:
-- `automation.enabled = false` (local socket automation and agent control are off until explicitly enabled).
-- No telemetry, no crash auto-upload, and no required cloud accounts.
-
-Check your resolved configuration or socket path:
-
-```sh
-cargo run -p raveld -- --check-config
-cargo run -p raveld -- --print-socket-path
-cargo run -p ravel-cli -- status
-```
-
-### Opt-In Local Control Socket & Starter CLI
-
-To opt in to the local Unix socket (`$XDG_RUNTIME_DIR/ravel/socket`, permissions `0700` dir / `0600` socket), add to `~/.config/ravel/config.toml`:
-
-```toml
-[automation]
-enabled = true
-```
-
-Or start `raveld` for a single session without editing your config:
-
-```sh
-# Terminal 1: start the local daemon
-cargo run -p raveld -- --enable-automation
-
-# Terminal 2: drive Ravel over the Unix socket
-cargo run -p ravel-cli -- status
-cargo run -p ravel-cli -- open https://example.com
-cargo run -p ravel-cli -- read --tab tab_1
-cargo run -p ravel-cli -- snapshot --tab tab_1
-cargo run -p ravel-cli -- tabs
-cargo run -p ravel-cli -- close tab_1
-```
-
-Pass `--visible` to `ravel open` to launch a live `ravel-shell` window, or `--json` to any `ravel` subcommand for structured NDJSON/JSON output.
+Ravel is open-source software licensed under the [BSD 2-Clause License](LICENSE).

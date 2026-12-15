@@ -6,7 +6,7 @@
 # under /usr/lib/ravel/ladybird and does not conflict with an Arch `ladybird` package.
 #
 # In-tree test build:  cd packaging/aur && makepkg -si
-# Published AUR build: set _ravel_git to the public repository URL and default _ravel_git_ref to tag=v${pkgver}.
+# Published AUR build: set _ravel_git to https://github.com/TheAirick/ravel.git (or pass RAVEL_GIT_URL) and default _ravel_git_ref to tag=v${pkgver}.
 
 pkgname=ravel
 pkgver=0.1.0
