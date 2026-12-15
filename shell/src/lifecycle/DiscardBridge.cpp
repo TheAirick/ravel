@@ -3,6 +3,8 @@
 #include "engine/StringUtils.h"
 
 #include <LibURL/Parser.h>
+#include <LibWebCommon/HTML/POSTResource.h>
+#include <LibWebCommon/HTML/SessionHistoryEntryDescriptor.h>
 #include <LibWebView/CanonicalTraversable.h>
 #include <LibWebView/DiscardBlockers.h>
 #include <LibWebView/SessionHistory.h>
@@ -48,6 +50,23 @@ std::optional<size_t> currentEntryIndex(WebView::SessionHistorySnapshot const& h
     return index;
 }
 
+// Back/forward entries reached by a form POST keep the form's body, so going Back to one after a
+// restore would send the form again. Each such entry (frames included) is loaded by its address
+// instead. Returns how many bodies were dropped.
+int dropPostBodies(Vector<Web::HTML::SessionHistoryEntryDescriptor>& entries)
+{
+    int dropped = 0;
+    for (auto& entry : entries) {
+        if (entry.document_state.resource.has<Web::HTML::POSTResource>()) {
+            entry.document_state.resource = Empty {};
+            ++dropped;
+        }
+        for (auto& nested : entry.document_state.nested_histories)
+            dropped += dropPostBodies(nested.entries);
+    }
+    return dropped;
+}
+
 // The time-URL fallback may only change the query or the fragment of the page it resumes.
 bool sameDocumentAddress(QUrl const& a, QUrl const& b)
 {
@@ -65,6 +84,8 @@ struct KeptDiscardState {
     std::optional<quint64> stateId;
     // Back/forward list, history.state, Navigation API state, viewport scroll per entry.
     std::optional<WebView::SessionHistorySnapshot> history;
+    // Form bodies dropped from back/forward entries (dropPostBodies).
+    int droppedPostBodies { 0 };
     bool stateConsumed { false };
 
     KeptDiscardState() { ++s_liveKeptStates; }
@@ -192,8 +213,10 @@ bool DiscardBridge::keepState(DiscardSnapshot& snapshot, bool keepHistory, bool 
         return false;
     auto kept = std::make_shared<KeptDiscardState>();
     kept->stateId = static_cast<quint64>(*id);
-    if (keepHistory)
+    if (keepHistory) {
         kept->history = m_view.session_history_snapshot();
+        kept->droppedPostBodies = dropPostBodies(kept->history->entries);
+    }
     snapshot.kept = std::move(kept);
     return true;
 }
@@ -248,6 +271,11 @@ bool keptStateHasStorage(KeptDiscardState const* kept)
 bool keptStateHasHistory(KeptDiscardState const* kept)
 {
     return kept && kept->history.has_value();
+}
+
+int keptStateDroppedPostBodies(KeptDiscardState const* kept)
+{
+    return kept ? kept->droppedPostBodies : 0;
 }
 
 }

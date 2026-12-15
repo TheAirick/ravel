@@ -88,5 +88,7 @@ private:
 // What a kept state still holds (null-safe; for the verify modes and the hover meter).
 bool keptStateHasStorage(KeptDiscardState const* kept);
 bool keptStateHasHistory(KeptDiscardState const* kept);
+// How many form bodies were dropped from its back/forward entries (they load by address instead).
+int keptStateDroppedPostBodies(KeptDiscardState const* kept);
 
 }
