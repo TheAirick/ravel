@@ -2016,6 +2016,84 @@ void test_rav56_folder_kind_and_active_tab()
 
 }
 
+// RAV-56 note 11 (found by the ravel-known-bugs-tests structure fuzzer).
+void test_rav56_stack_moves_and_off_screen_tabs()
+{
+    // Re-foldering one member of a Pinned stack moves the whole stack.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.createTab(QStringLiteral("https://start.example/"), true);
+        QString const a = m.createGroup(QStringLiteral("A"), /*isPinned=*/true);
+        QString const b = m.createGroup(QStringLiteral("B"), /*isPinned=*/true);
+        int const t1 = m.createTabInGroup(a, QStringLiteral("https://one.example/"), false);
+        int const t2 = m.createTabInGroup(a, QStringLiteral("https://two.example/"), false);
+        QString const stack = m.stackTabs(t1, t2);
+        m.setTabGroup(t2, b);
+        auto const* x = m.tabById(t1);
+        auto const* y = m.tabById(t2);
+        check(!stack.isEmpty() && x && y && x->groupId == b && y->groupId == b && x->stackId == stack && y->stackId == stack,
+            "RAV-56: setTabGroup on one member of a Pinned stack moves the whole stack to the folder");
+        m.setTabGroup(t1, QString());
+        check(m.tabById(t1)->groupId.isEmpty() && m.tabById(t2)->groupId.isEmpty() && m.tabById(t2)->stackId == stack,
+            "RAV-56: taking one stack member out of its folder takes the whole stack out");
+    }
+
+    // Clearing the folder of an Essential stack member leaves the stack and its slot alone.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        m.createTab(QStringLiteral("https://start.example/"), true);
+        int const e1 = m.createTab(QStringLiteral("https://e1.example/"), false);
+        int const e2 = m.createTab(QStringLiteral("https://e2.example/"), false);
+        m.setTabEssential(e1, true);
+        m.setTabEssential(e2, true);
+        QString const stack = m.stackTabs(e1, e2);
+        QStringList const slotsBefore = m.essentialSlots();
+        m.setTabGroup(e1, QString());
+        check(!stack.isEmpty() && m.tabById(e1)->stackId == stack && m.tabById(e1)->isEssential && m.essentialSlots() == slotsBefore,
+            "RAV-56: setTabGroup(essential, \"\") keeps an Essential stack member in its stack and slot");
+    }
+
+    // Duplicating or adding a folder tab in a Space that isn't on screen doesn't steal focus.
+    {
+        Ravel::TabManager m;
+        m.setAutoSaveEnabled(false);
+        int const home = m.createTab(QStringLiteral("https://home.example/"), true);
+        QString const work = m.createWorkspace(QStringLiteral("Work"));
+        m.switchWorkspace(work);
+        int const workTab = m.createTab(QStringLiteral("https://work.example/"), true);
+        QString const workFolder = m.createGroup(QStringLiteral("W"), false);
+        m.switchWorkspace(QStringLiteral("default"));
+        int const copy = m.duplicateTab(workTab);
+        check(copy > 0 && copy != workTab && m.activeTabId() == home && m.activeWorkspaceId() == QStringLiteral("default"),
+            "RAV-56: duplicating a tab in another Space keeps the active tab on screen");
+        int const inFolder = m.createTabInGroup(workFolder, QStringLiteral("https://folder.example/"), true);
+        check(inFolder > 0 && m.activeTabId() == home && m.workspaceById(work)->lastActiveTabId == inFolder,
+            "RAV-56: a new tab in another Space's folder waits there as that Space's tab instead of becoming active");
+
+        // Demoting the active Essential into a Space that isn't on screen picks a new active tab
+        // on screen (the demoted tab waits in its new Space).
+        int const ess = m.createTab(QStringLiteral("https://essential.example/"), true);
+        m.setTabEssential(ess, true);
+        m.activateTab(ess);
+        bool const moved = m.reorderTabRelative(ess, workTab, false);
+        auto const* nowActive = m.tabById(m.activeTabId());
+        check(moved && !m.tabById(ess)->isEssential && m.tabById(ess)->workspaceId == work && nowActive
+                && m.activeTabId() != ess && (nowActive->isEssential || nowActive->workspaceId == m.activeWorkspaceId()),
+            "RAV-56: demoting the active Essential into a Space that isn't on screen keeps the active tab on screen");
+
+        int const ess2 = m.createTab(QStringLiteral("https://essential-two.example/"), true);
+        m.setTabEssential(ess2, true);
+        m.activateTab(ess2);
+        m.setTabGroup(ess2, workFolder);
+        auto const* afterFolder = m.tabById(m.activeTabId());
+        check(m.tabById(ess2)->groupId == workFolder && m.tabById(ess2)->workspaceId == work && afterFolder
+                && m.activeTabId() != ess2 && (afterFolder->isEssential || afterFolder->workspaceId == m.activeWorkspaceId()),
+            "RAV-56: putting the active Essential into another Space's folder keeps the active tab on screen");
+    }
+}
+
 void test_html5_fullscreen_tab_lifecycle()
 {
     Ravel::TabManager mgr;
@@ -6055,6 +6133,7 @@ int main(int argc, char* argv[])
     test_chrome_resolver();
     test_session_persistence_and_lazy_restore();
     test_rav56_folder_kind_and_active_tab();
+    test_rav56_stack_moves_and_off_screen_tabs();
     test_html5_fullscreen_tab_lifecycle();
     test_media_controller_mpris_and_pip_geometry();
     test_split_view_model_and_persistence();
