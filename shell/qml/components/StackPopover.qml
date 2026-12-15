@@ -30,6 +30,7 @@ Popup {
     signal memberDragOutStarted(int tabId, string stackId, string title, string faviconSource, real globalX, real globalY)
     signal memberDragOutMoved(real globalX, real globalY)
     signal memberDragOutEnded(real globalX, real globalY)
+    signal moveSpaceRequested(string kind, string id, string workspaceId, Item anchorItem, var options)
 
     popupType: Popup.Item
     modal: false
@@ -562,12 +563,35 @@ Popup {
                                 stackPopover.tabManager.closeTab(memberRow.rowTabId)
                         } else if (mouse.button === Qt.RightButton) {
                             rowContextMenu.targetTabId = memberRow.rowTabId
-                            rowContextMenu.menuItems = [
+                            rowContextMenu.targetAnchor = memberRow
+                            var mItems = [
                                 { id: "open", label: qsTr("Open") },
-                                { id: "unstack", label: qsTr("Remove from stack"), shortcut: "Ctrl+Shift+U" },
-                                { separator: true },
-                                { id: "close", label: qsTr("Close tab"), destructive: true }
+                                { id: "unstack", label: qsTr("Remove from stack"), shortcut: "Ctrl+Shift+U" }
                             ]
+                            if (stackPopover.tabManager) {
+                                var mDests = stackPopover.tabManager.moveDestinationsFor("tab", String(memberRow.rowTabId))
+                                if (mDests && mDests.length > 0) {
+                                    var mSub = []
+                                    for (var mi = 0; mi < mDests.length; ++mi) {
+                                        var md = mDests[mi]
+                                        var mBlocked = String(md.blockedReason || "").length > 0
+                                        mSub.push({
+                                            id: "move-space:" + md.workspaceId,
+                                            label: md.name,
+                                            dotColor: md.accent,
+                                            icon: (md.icon && String(md.icon).length > 0) ? String(md.icon) : undefined,
+                                            enabled: !mBlocked,
+                                            shortcut: mBlocked
+                                                ? qsTr("Assistant busy")
+                                                : (md.needsConfirm ? (md.isSandboxed ? qsTr("Sandboxed") : qsTr("Shared")) : "")
+                                        })
+                                    }
+                                    mItems.push({ id: "move-member-space", label: qsTr("Move this tab to Space"), submenu: mSub })
+                                }
+                            }
+                            mItems.push({ separator: true })
+                            mItems.push({ id: "close", label: qsTr("Close tab"), destructive: true })
+                            rowContextMenu.menuItems = mItems
                             rowContextMenu.openAt(memberRow, mouse.x, mouse.y)
                         } else if (mouse.button === Qt.LeftButton) {
                             var tid = memberRow.rowTabId
@@ -705,6 +729,7 @@ Popup {
         z: 130
         hostPopupItem: keyScope
         property int targetTabId: -1
+        property Item targetAnchor: null
         onClosed: {
             var dismissedOutside = !closedByAction && !closedByEscape && !closedInternally
             closedInternally = false
@@ -723,6 +748,12 @@ Popup {
                 stackPopover.memberActivated(tid)
             } else if (actionId === "unstack") {
                 stackPopover.tabManager.unstackTab(targetTabId)
+            } else if (actionId.indexOf("move-space:") === 0) {
+                var moveTid = targetTabId
+                var moveWs = actionId.slice("move-space:".length)
+                var moveAnchor = stackPopover.lastAnchorItem || targetAnchor
+                stackPopover.close()
+                stackPopover.moveSpaceRequested("tab", String(moveTid), moveWs, moveAnchor, { _unstackBeforeMove: true })
             } else if (actionId === "close") {
                 stackPopover.tabManager.closeTab(targetTabId)
             }

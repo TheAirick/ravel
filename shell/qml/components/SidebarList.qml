@@ -9,13 +9,20 @@ Item {
     id: sidebarList
 
     property var tabManager: null
+    property string workspaceId: ""
+    property bool organizerMode: false
+    property string modelObjectName: "sidebarListModel"
     property string newTabPosition: RavelConfig.newTabPosition
     property string renamingGroupId: ""
     property string lastFocusedGroupId: ""
     property int draggingTabId: -1
     property string draggingStackId: ""
     property string draggingSplitGroupId: ""
+    property string draggingGroupId: ""
     property string dropTargetRowKey: ""
+    property string dropInsertEdge: "" // "" | "top" | "bottom" (reorder line for cross-Space / edge drops)
+    property bool dropBlocked: false
+    property color accentOverride: "transparent"
     property string splitDropTargetRowKey: ""
     property bool splitDropInsertLeft: false
     // Whole-folder drag container highlight & live child displacement (RAV-32)
@@ -50,6 +57,10 @@ Item {
     readonly property bool listOverflows: height > 0
         && (estimatedContentHeight + Theme.rowH + Theme.rowGap) > height
     readonly property int rowCount: listModel.count
+    readonly property bool workspaceMissing: listModel.workspaceMissing
+    readonly property color effectiveAccent: (accentOverride !== undefined && accentOverride.a > 0.01)
+        ? accentOverride
+        : Theme.workspaceAccent
     readonly property bool dragSuppressHover: dragTargetFolderId.length > 0
         || splitDropTargetRowKey.length > 0
         || dropTargetRowKey.length > 0
@@ -61,10 +72,12 @@ Item {
     signal closeStackPopoverRequested()
     signal openArchiveDrawerRequested()
     signal moveSettingsToPeekRequested(int tabId)
+    signal moveSpaceRequested(string kind, string id, string workspaceId, Item anchorItem, var options)
     signal rowDragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
     signal tileDragStarted(int tabId, bool isPinned, bool isStack, string stackId, string title, string faviconSource, real globalX, real globalY)
     signal splitRowDragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
     signal splitTileDragStarted(string splitGroupId, int leadTabId, bool isPinned, string title, string faviconSource, real globalX, real globalY)
+    signal groupDragStarted(string groupId, bool isPinned, string title, color groupColor, int childCount, real globalX, real globalY)
     signal rowDragMoved(real globalX, real globalY)
     signal rowDragEnded(real globalX, real globalY)
     signal rowHoverChanged(Item rowItem, bool isNowHovered)
@@ -73,6 +86,26 @@ Item {
 
     function bumpLayoutRevision() {
         _layoutRevision += 1
+    }
+
+    function activateFromRow(tabId) {
+        if (!sidebarList.tabManager)
+            return
+        if (sidebarList.organizerMode)
+            sidebarList.tabManager.openTabInSpace(tabId)
+        else
+            sidebarList.tabManager.activateTab(tabId)
+        sidebarList.focusWebViewRequested()
+    }
+
+    function activateStackFromRow(stackId) {
+        if (!sidebarList.tabManager)
+            return
+        if (sidebarList.organizerMode)
+            sidebarList.tabManager.openStackInSpace(stackId)
+        else
+            sidebarList.tabManager.activateStack(stackId)
+        sidebarList.focusWebViewRequested()
     }
 
     onDragTargetFolderIdChanged: bumpLayoutRevision()
@@ -143,6 +176,57 @@ Item {
     function rowItemForGroup(groupId) {
         var idx = listModel.rowIndexForGroup(groupId)
         return idx >= 0 ? listView.itemAtIndex(idx) : null
+    }
+
+    function rowItemForKey(rowKey) {
+        if (!rowKey || rowKey.length === 0)
+            return null
+        for (var i = 0; i < listModel.count; ++i) {
+            var mi = listModel.index(i, 0)
+            if (String(listModel.data(mi, SidebarListModel.RowKeyRole) || "") === rowKey)
+                return listView.itemAtIndex(i)
+        }
+        return null
+    }
+
+    function buildMoveSpaceSubmenu(kind, id, actionPrefix) {
+        if (!sidebarList.tabManager)
+            return []
+        var dests = sidebarList.tabManager.moveDestinationsFor(kind, String(id))
+        if (!dests || dests.length === 0)
+            return []
+        var prefix = actionPrefix || "move-space:"
+        var out = []
+        for (var i = 0; i < dests.length; ++i) {
+            var d = dests[i]
+            var blocked = String(d.blockedReason || "").length > 0
+            out.push({
+                id: prefix + d.workspaceId,
+                label: d.name,
+                dotColor: d.accent,
+                icon: (d.icon && String(d.icon).length > 0) ? String(d.icon) : undefined,
+                enabled: !blocked,
+                shortcut: blocked
+                    ? qsTr("Assistant busy")
+                    : (d.needsConfirm ? (d.isSandboxed ? qsTr("Sandboxed") : qsTr("Shared")) : "")
+            })
+        }
+        return out
+    }
+
+    function requestMove(kind, id, wsId, anchorItem, options) {
+        sidebarList.moveSpaceRequested(String(kind), String(id), String(wsId), anchorItem || sidebarList, options || ({}))
+    }
+
+    function closeContextMenus() {
+        if (tabContextMenu.visible)
+            tabContextMenu.close()
+        if (splitContextMenu.visible)
+            splitContextMenu.close()
+        if (groupContextMenu.visible)
+            groupContextMenu.close()
+        if (todayMenu.visible)
+            todayMenu.close()
     }
 
     function rowItemForTileGrid(groupId) {
@@ -818,13 +902,17 @@ Item {
             tabContextMenu.targetPinned = true
             tabContextMenu.targetStackId = stackId
             tabContextMenu.targetAnchor = anchorItem
-            tabContextMenu.menuItems = [
+            var stackItems = [
                 { id: "open-stack", label: qsTr("Show stacked tabs") },
                 { id: "rename-stack", label: qsTr("Rename stack…"), shortcut: "F2" },
-                { id: "unstack-all", label: qsTr("Unstack all") },
-                { separator: true },
-                { id: "close-stack", label: qsTr("Close all tabs in stack"), destructive: true }
+                { id: "unstack-all", label: qsTr("Unstack all") }
             ]
+            var stackMoveSub = buildMoveSpaceSubmenu("stack", stackId, "move-stack-space:")
+            if (stackMoveSub.length > 0)
+                stackItems.push({ id: "move-space", label: qsTr("Move stack to Space"), submenu: stackMoveSub })
+            stackItems.push({ separator: true })
+            stackItems.push({ id: "close-stack", label: qsTr("Close all tabs in stack"), destructive: true })
+            tabContextMenu.menuItems = stackItems
             tabContextMenu.openAt(anchorItem, localX, localY)
             return
         }
@@ -841,7 +929,7 @@ Item {
 
         var isInternalRow = rowUrl.toLowerCase().indexOf("ravel://") === 0
         var items = []
-        if (!isStackedRow) {
+        if (!sidebarList.organizerMode && !isStackedRow) {
             items.push({ id: "split-new", label: qsTr("Split View with new tab"), shortcut: "Ctrl+Alt+S" })
             if (RavelConfig.peekEnabled) {
                 if (isInternalRow)
@@ -868,7 +956,11 @@ Item {
         items.push({ id: "pin", label: isPinned ? qsTr("Unpin tab") : qsTr("Pin tab") })
         items.push({ id: "new-group", label: qsTr("Add to new group"), shortcut: "Ctrl+G" })
 
-        var groups = sidebarList.tabManager.groupsForPicker()
+        var moveSpaceSub = buildMoveSpaceSubmenu("tab", tabId, "move-space:")
+        if (moveSpaceSub.length > 0)
+            items.push({ id: "move-space", label: qsTr("Move to Space"), submenu: moveSpaceSub })
+
+        var groups = sidebarList.tabManager.groupsForPicker(sidebarList.workspaceId)
         var moveChoices = []
         for (var i = 0; i < groups.length; ++i) {
             var g = groups[i]
@@ -891,19 +983,19 @@ Item {
         if (currentGroupId.length > 0)
             items.push({ id: "remove-from-group", label: qsTr("Remove from group") })
 
-        if (!isInternalRow) {
+        if (!sidebarList.organizerMode && !isInternalRow) {
             items.push({ separator: true })
             items.push({ id: "duplicate", label: qsTr("Duplicate tab") })
             items.push({ id: "mute", label: isMuted ? qsTr("Unmute tab") : qsTr("Mute tab") })
         }
         items.push({ separator: true })
-        if (!isStackedRow && isLoadedRow && !isInternalRow && !isActiveRow) {
+        if (!sidebarList.organizerMode && !isStackedRow && isLoadedRow && !isInternalRow && !isActiveRow) {
             if (rowLifecycleState === "frozen")
                 items.push({ id: "thaw", label: qsTr("Resume Tab") })
             else if (TabLifecycleManager.canFreezeTab(tabId))
                 items.push({ id: "freeze", label: qsTr("Pause Tab") })
         }
-        if (RavelConfig.automationEnabled && !isStackedRow && !isInternalRow && isAgentTakenOverRow)
+        if (!sidebarList.organizerMode && RavelConfig.automationEnabled && !isStackedRow && !isInternalRow && isAgentTakenOverRow)
             items.push({ id: "allow-agent-again", label: qsTr("Allow assistant on this tab again") })
         if (!isStackedRow && isLoadedRow && !isInternalRow)
             items.push({ id: "unload", label: qsTr("Unload tab") })
@@ -936,11 +1028,22 @@ Item {
         }
 
         var items = []
-        if (paneCount < 3)
+        if (!sidebarList.organizerMode && paneCount < 3)
             items.push({ id: "split-new", label: qsTr("Split with new tab"), shortcut: "Ctrl+Alt+S" })
-        items.push({ id: "swap-panes", label: qsTr("Swap panes") })
-        items.push({ id: "reset-ratios", label: qsTr("Reset pane widths") })
-        items.push({ separator: true })
+        if (!sidebarList.organizerMode) {
+            items.push({ id: "swap-panes", label: qsTr("Swap panes") })
+            items.push({ id: "reset-ratios", label: qsTr("Reset pane widths") })
+            items.push({ separator: true })
+        }
+        var splitMoveSub = buildMoveSpaceSubmenu("split", splitGroupId, "move-split-space:")
+        if (splitMoveSub.length > 0) {
+            items.push({ id: "move-split-space", label: qsTr("Move split to Space"), submenu: splitMoveSub })
+            if (paneTabId >= 0) {
+                var paneMoveSub = buildMoveSpaceSubmenu("split", splitGroupId, "move-pane-space:")
+                items.push({ id: "move-pane-space", label: qsTr("Move this pane to Space"), submenu: paneMoveSub })
+            }
+            items.push({ separator: true })
+        }
         items.push({ id: "unsplit-pane", label: qsTr("Unsplit this tab") })
         if (paneLoaded)
             items.push({ id: "unload-pane", label: qsTr("Unload this pane") })
@@ -952,6 +1055,7 @@ Item {
         splitContextMenu.targetPaneTabId = paneTabId
         splitContextMenu.targetPaneIndex = paneIndex
         splitContextMenu.targetPaneCount = paneCount
+        splitContextMenu.targetAnchor = anchorItem
         splitContextMenu.menuItems = items
         splitContextMenu.openAt(anchorItem, localX, localY)
     }
@@ -988,19 +1092,25 @@ Item {
                 ],
                 activeColor: activeColor
             },
-            { separator: true },
-            { id: "new-tab-in-group", label: qsTr("New tab in group") },
-            {
-                id: "toggle-view-mode",
-                label: viewMode === "grid" ? qsTr("Switch to List View") : qsTr("Switch to Tile Grid")
-            },
-            { id: "pin-group", label: isPinned ? qsTr("Unpin group") : qsTr("Pin group") },
-            { separator: true },
-            { id: "close-group", label: qsTr("Close group"), destructive: true }
+            { separator: true }
         ]
+        if (!sidebarList.organizerMode)
+            items.push({ id: "new-tab-in-group", label: qsTr("New tab in group") })
+        items.push({
+            id: "toggle-view-mode",
+            label: viewMode === "grid" ? qsTr("Switch to List View") : qsTr("Switch to Tile Grid")
+        })
+        items.push({ id: "pin-group", label: isPinned ? qsTr("Unpin group") : qsTr("Pin group") })
+        var grpMoveSub = buildMoveSpaceSubmenu("group", groupId, "move-group-space:")
+        if (grpMoveSub.length > 0)
+            items.push({ id: "move-space", label: qsTr("Move folder to Space"), submenu: grpMoveSub })
+        items.push({ separator: true })
+        items.push({ id: "close-group", label: qsTr("Close group"), destructive: true })
 
         groupContextMenu.targetGroupId = groupId
         groupContextMenu.targetPinned = isPinned
+        groupContextMenu.targetTitle = groupTitleById(groupId)
+        groupContextMenu.targetAnchor = anchorItem
         groupContextMenu.menuItems = items
         groupContextMenu.openAt(anchorItem, localX, localY)
     }
@@ -1073,8 +1183,9 @@ Item {
 
     SidebarListModel {
         id: listModel
-        objectName: "sidebarListModel"
+        objectName: sidebarList.modelObjectName
         tabManager: sidebarList.tabManager
+        workspaceId: sidebarList.workspaceId
     }
 
     Connections {
@@ -1145,11 +1256,11 @@ Item {
             height: bounds.valid ? Math.max(Theme.rowH, bounds.bottom - bounds.top) : Theme.rowH
             radius: 10
             color: isDragTarget
-                ? Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.11 : 0.09)
+                ? Theme.withA(sidebarList.dropBlocked ? Theme.ink : sidebarList.effectiveAccent, Theme.dark ? 0.11 : 0.09)
                 : (Theme.dark ? Qt.rgba(1, 1, 1, 0.05) : Qt.rgba(0, 0, 0, 0.045))
             border.width: isDragTarget ? 1.5 : 1
             border.color: isDragTarget
-                ? Theme.withA(Theme.workspaceAccent, 0.80)
+                ? (sidebarList.dropBlocked ? Theme.inkA(0.25) : Theme.withA(sidebarList.effectiveAccent, 0.80))
                 : (Theme.dark ? Qt.rgba(1, 1, 1, 0.085) : Qt.rgba(0, 0, 0, 0.08))
             opacity: bounds.valid ? 1.0 : 0.0
             visible: opacity > 0.001
@@ -1214,9 +1325,9 @@ Item {
             width: Math.max(20, listView.width - 20)
             height: Theme.rowH
             radius: Theme.radiusRow
-            color: Theme.withA(Theme.workspaceAccent, Theme.dark ? 0.12 : 0.10)
+            color: Theme.withA(sidebarList.dropBlocked ? Theme.ink : sidebarList.effectiveAccent, Theme.dark ? 0.12 : 0.10)
             border.width: 1
-            border.color: Theme.withA(Theme.workspaceAccent, 0.48)
+            border.color: sidebarList.dropBlocked ? Theme.inkA(0.25) : Theme.withA(sidebarList.effectiveAccent, 0.48)
             opacity: activeGap ? 1.0 : 0.0
             visible: opacity > 0.001
 
@@ -1237,6 +1348,27 @@ Item {
                     easing.bezierCurve: Motion.emilEaseOut
                 }
             }
+        }
+
+        // Crisp 2px horizontal reorder / cross-Space insertion line (RAV-47 §4.6)
+        Rectangle {
+            id: reorderDropLine
+            objectName: "reorderDropLine"
+            parent: listView.contentItem
+            z: 20
+            enabled: false
+            readonly property Item targetRow: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropInsertEdge.length > 0)
+                ? sidebarList.rowItemForKey(sidebarList.dropTargetRowKey)
+                : null
+            visible: targetRow !== null
+            x: 6
+            width: Math.max(20, listView.width - 12)
+            height: 2
+            radius: 1
+            y: targetRow
+                ? Math.round(sidebarList.dropInsertEdge === "bottom" ? (targetRow.y + targetRow.height + 1) : (targetRow.y - 2))
+                : 0
+            color: sidebarList.dropBlocked ? Theme.inkA(0.25) : sidebarList.effectiveAccent
         }
 
         // Double-click empty list space below the last tab opens a new tab (§2.9)
@@ -1313,7 +1445,7 @@ Item {
 
                     width: listView.width
                     tabManager: sidebarList.tabManager
-                    dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey
+                    dropTargetActive: sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0
                     splitDropTargetActive: sidebarList.splitDropTargetRowKey.length > 0 && sidebarList.splitDropTargetRowKey === rowKey
                     splitDropInsertLeft: sidebarList.splitDropInsertLeft
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
@@ -1327,9 +1459,7 @@ Item {
                     }
                     onPressedForHoverCard: sidebarList.rowPressed()
                     onActivateRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.activateTab(id)
-                        sidebarList.focusWebViewRequested()
+                        sidebarList.activateFromRow(id)
                     }
                     onUnloadRequested: function(id) {
                         if (sidebarList.tabManager)
@@ -1391,9 +1521,7 @@ Item {
                         sidebarList.setRowHovered(splitDelegate.rowKey, splitDelegate.index, splitDelegate, isNowHovered)
                     }
                     onActivatePaneRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.activateTab(id)
-                        sidebarList.focusWebViewRequested()
+                        sidebarList.activateFromRow(id)
                     }
                     onUnloadPaneRequested: function(id) {
                         if (sidebarList.tabManager)
@@ -1436,13 +1564,24 @@ Item {
                     required activeInGroup
 
                     width: listView.width
-                    dropTargetActive: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey)
+                    dropTargetActive: (sidebarList.dropTargetRowKey.length > 0 && sidebarList.dropTargetRowKey === rowKey && sidebarList.dropInsertEdge.length === 0)
                         || (sidebarList.dragTargetFolderId.length > 0 && sidebarList.dragTargetFolderId === groupId)
                     dragDisplacementY: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
                     suppressHoverHighlight: sidebarList.dragSuppressHover
+                    isBeingDragged: sidebarList.draggingGroupId.length > 0 && sidebarList.draggingGroupId === groupId
+                    accentOverride: sidebarList.accentOverride
 
                     onHoverStateChanged: function(isNowHovered) {
                         sidebarList.setRowHovered(groupDelegate.rowKey, groupDelegate.index, groupDelegate, isNowHovered)
+                    }
+                    onGroupDragStarted: function(gid, pinned, ttl, gColor, count, gx, gy) {
+                        sidebarList.groupDragStarted(gid, pinned, ttl, gColor, count, gx, gy)
+                    }
+                    onGroupDragMoved: function(gx, gy) {
+                        sidebarList.rowDragMoved(gx, gy)
+                    }
+                    onGroupDragEnded: function(gx, gy) {
+                        sidebarList.rowDragEnded(gx, gy)
                     }
 
                     Connections {
@@ -1505,6 +1644,7 @@ Item {
 
                     width: listView.width
                     tabManager: sidebarList.tabManager
+                    workspaceId: sidebarList.workspaceId
                     gridRowIndex: index
                     folderName: title
                     morphFromHeight: sidebarList.morphGroupId === groupId ? sidebarList.morphFromHeight : 0
@@ -1526,14 +1666,10 @@ Item {
                     }
                     onTilePressedForHoverCard: sidebarList.rowPressed()
                     onActivateTabRequested: function(id) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.activateTab(id)
-                        sidebarList.focusWebViewRequested()
+                        sidebarList.activateFromRow(id)
                     }
                     onActivateStackRequested: function(sid) {
-                        if (sidebarList.tabManager)
-                            sidebarList.tabManager.activateStack(sid)
-                        sidebarList.focusWebViewRequested()
+                        sidebarList.activateStackFromRow(sid)
                     }
                     onOpenStackPopoverRequested: function(sid, sname, anchor) {
                         sidebarList.openStackPopoverRequested(sid, sname, anchor)
@@ -1582,9 +1718,9 @@ Item {
                     objectName: "sectionDivider"
                     required property int index
                     width: listView.width
-                    pinnedCollapsed: sidebarList.tabManager ? sidebarList.tabManager.pinnedCollapsed : false
-                    pinnedCount: sidebarList.tabManager ? sidebarList.tabManager.pinnedCount : 0
-                    todayCount: sidebarList.tabManager ? sidebarList.tabManager.todayCount : 0
+                    pinnedCollapsed: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCollapsed : false
+                    pinnedCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.pinnedCount : 0
+                    todayCount: (!sidebarList.organizerMode && sidebarList.tabManager) ? sidebarList.tabManager.todayCount : 0
                     transform: Translate {
                         y: sidebarList.displacementForRowIndex(index, sidebarList._layoutRevision)
                         Behavior on y {
@@ -1640,7 +1776,7 @@ Item {
         // Inline bottom "+ New Tab" row when list does not overflow (Mac Ardia §2.9)
         footer: Item {
             width: listView.width
-            height: (sidebarList.newTabPosition === "bottom" && !sidebarList.listOverflows)
+            height: (!sidebarList.organizerMode && sidebarList.newTabPosition === "bottom" && !sidebarList.listOverflows)
                 ? (Theme.rowH + Theme.rowGap)
                 : 0
             visible: height > 0
@@ -1673,7 +1809,7 @@ Item {
     NewTabRow {
         id: stickyBottomNewTabRow
         objectName: "newTabRowSticky"
-        visible: sidebarList.newTabPosition === "bottom" && sidebarList.listOverflows
+        visible: !sidebarList.organizerMode && sidebarList.newTabPosition === "bottom" && sidebarList.listOverflows
         todayMenuOpen: todayMenu.visible
         anchors.left: parent.left
         anchors.right: parent.right
@@ -1709,6 +1845,10 @@ Item {
                 sidebarList.tabManager.unstackAll(targetStackId)
                 return
             }
+            if (actionId.indexOf("move-stack-space:") === 0 && targetStackId.length > 0) {
+                sidebarList.requestMove("stack", targetStackId, actionId.slice("move-stack-space:".length), targetAnchor, {})
+                return
+            }
             if (actionId === "close-stack" && targetStackId.length > 0) {
                 sidebarList.tabManager.closeStack(targetStackId)
                 return
@@ -1733,6 +1873,8 @@ Item {
                 var gid = sidebarList.tabManager.addTabToNewGroup(targetTabId)
                 if (gid.length > 0)
                     sidebarList.lastFocusedGroupId = gid
+            } else if (actionId.indexOf("move-space:") === 0) {
+                sidebarList.requestMove("tab", String(targetTabId), actionId.slice("move-space:".length), targetAnchor, {})
             } else if (actionId.startsWith("move:")) {
                 sidebarList.tabManager.setTabGroup(targetTabId, actionId.slice(5))
             } else if (actionId === "remove-from-group") {
@@ -1763,12 +1905,17 @@ Item {
         property int targetPaneTabId: -1
         property int targetPaneIndex: 0
         property int targetPaneCount: 2
+        property Item targetAnchor: null
 
         onMenuItemTriggered: function(actionId) {
             if (!sidebarList.tabManager || targetSplitGroupId.length === 0)
                 return
             if (actionId === "split-new" && targetPaneTabId >= 0) {
                 sidebarList.tabManager.createSplitWithNewTab(targetPaneTabId)
+            } else if (actionId.indexOf("move-split-space:") === 0) {
+                sidebarList.requestMove("split", targetSplitGroupId, actionId.slice("move-split-space:".length), targetAnchor, {})
+            } else if (actionId.indexOf("move-pane-space:") === 0 && targetPaneTabId >= 0) {
+                sidebarList.requestMove("tab", String(targetPaneTabId), actionId.slice("move-pane-space:".length), targetAnchor, { _unsplitBeforeMove: true })
             } else if (actionId === "swap-panes") {
                 var n = Math.max(2, targetPaneCount)
                 var a = Math.max(0, Math.min(n - 1, targetPaneIndex))
@@ -1794,6 +1941,8 @@ Item {
         objectName: "groupContextMenu"
         property string targetGroupId: ""
         property bool targetPinned: false
+        property string targetTitle: ""
+        property Item targetAnchor: null
 
         onSwatchSelected: function(swatchColor) {
             if (sidebarList.tabManager && targetGroupId.length > 0)
@@ -1812,6 +1961,8 @@ Item {
                 sidebarList.toggleGroupViewMode(targetGroupId)
             } else if (actionId === "pin-group") {
                 sidebarList.tabManager.setGroupPinned(targetGroupId, !targetPinned)
+            } else if (actionId.indexOf("move-group-space:") === 0) {
+                sidebarList.requestMove("group", targetGroupId, actionId.slice("move-group-space:".length), targetAnchor, { _folderTitle: targetTitle })
             } else if (actionId === "close-group") {
                 sidebarList.tabManager.closeGroup(targetGroupId)
             }

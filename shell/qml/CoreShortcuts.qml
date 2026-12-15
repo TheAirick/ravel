@@ -214,6 +214,14 @@ Item {
     Shortcut { sequence: "Alt+8"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(7) }
     Shortcut { sequence: "Alt+9"; onActivated: shortcutsRoot.tabManager.switchWorkspaceByIndex(8) }
 
+    // Side-by-side Space Organizer toggle (RAV-47 §4.1)
+    Shortcut {
+        sequence: "Ctrl+Shift+O"
+        context: Qt.WindowShortcut
+        enabled: !shortcutsRoot.targetRoot.isZeroChrome && !shortcutsRoot.targetRoot.isHtmlFullscreen
+        onActivated: shortcutsRoot.targetRoot.toggleOrganizer()
+    }
+
     // Escape: cancel active drag, dismiss zero-chrome command bar, or dismiss floating peek
     Shortcut {
         sequence: "Escape"

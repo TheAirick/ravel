@@ -74,6 +74,9 @@ class SidebarListModel : public QAbstractListModel {
     Q_PROPERTY(int count READ rowCount NOTIFY countChanged)
     Q_PROPERTY(QString scopeGroupId READ scopeGroupId WRITE setScopeGroupId NOTIFY scopeChanged)
     Q_PROPERTY(bool scopePeekOnly READ scopePeekOnly WRITE setScopePeekOnly NOTIFY scopeChanged)
+    Q_PROPERTY(QString workspaceId READ workspaceId WRITE setWorkspaceId NOTIFY workspaceIdChanged)
+    Q_PROPERTY(QString effectiveWorkspaceId READ effectiveWorkspaceId NOTIFY workspaceIdChanged)
+    Q_PROPERTY(bool workspaceMissing READ workspaceMissing NOTIFY workspaceIdChanged)
     Q_PROPERTY(int tileLineCount READ tileLineCount NOTIFY tileLayoutChanged)
     Q_PROPERTY(int tileGridCount READ tileGridCount NOTIFY tileLayoutChanged)
 
@@ -119,7 +122,7 @@ public:
     Q_ENUM(Roles)
 
     explicit SidebarListModel(QObject* parent = nullptr);
-    ~SidebarListModel() override = default;
+    ~SidebarListModel() override;
 
     int rowCount(QModelIndex const& parent = QModelIndex()) const override;
     QVariant data(QModelIndex const& index, int role = Qt::DisplayRole) const override;
@@ -136,6 +139,11 @@ public:
 
     bool scopePeekOnly() const { return m_scopePeekOnly; }
     void setScopePeekOnly(bool peekOnly);
+
+    QString workspaceId() const { return m_workspaceId; }
+    void setWorkspaceId(QString const& workspaceId);
+    QString effectiveWorkspaceId() const;
+    bool workspaceMissing() const { return m_workspaceMissing; }
 
     int tileLineCount() const { return m_tileLineCount; }
     int tileGridCount() const { return m_tileGridCount; }
@@ -154,6 +162,7 @@ signals:
     void configChanged();
     void countChanged();
     void scopeChanged();
+    void workspaceIdChanged();
     void tileLayoutChanged();
 
 private:
@@ -161,17 +170,21 @@ private:
     void rebuildRows();
     void applyDiff(QVector<SidebarRow> const& nextRows);
     void updateTileLayoutMetrics();
+    void updateWorkspaceConnections();
     static QList<int> changedRolesBetween(SidebarRow const& a, SidebarRow const& b);
 
     QPointer<TabManager> m_tabManager;
     QPointer<RavelConfig> m_config;
     QMetaObject::Connection m_tabStructureConn;
     QMetaObject::Connection m_workspaceConn;
+    QMetaObject::Connection m_workspacesConn;
     QMetaObject::Connection m_archiveNoticeConn;
     QMetaObject::Connection m_configConn;
     qint64 m_archiveClockOverrideMs { -1 };
     QString m_scopeGroupId;
     bool m_scopePeekOnly { false };
+    QString m_workspaceId;
+    bool m_workspaceMissing { false };
     int m_tileLineCount { 0 };
     int m_tileGridCount { 0 };
     QVector<SidebarRow> m_rows;

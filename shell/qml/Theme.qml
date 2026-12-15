@@ -149,6 +149,9 @@ QtObject {
     readonly property int rowGap: pick(2, 3, 4)
     readonly property int dividerBlockH: pick(13, 17, 21)
     readonly property int bottomStripH: pick(26, 28, 32)
+    readonly property int spaceDotDropSlop: pick(4, 5, 6)
+    readonly property int organizerWidth: pick(232, 248, 264)
+    readonly property int organizerMinCanvasWidth: 420
     readonly property int favicon: 16
     readonly property int radiusControl: pick(8, 10, 12)
     readonly property int radiusRow: pick(7, 8, 9)

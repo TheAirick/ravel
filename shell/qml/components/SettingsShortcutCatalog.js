@@ -201,6 +201,11 @@ function shortcutGroups(config) {
                         "Alt+1", "Alt+2", "Alt+3", "Alt+4", "Alt+5",
                         "Alt+6", "Alt+7", "Alt+8", "Alt+9"
                     ]
+                },
+                {
+                    label: "Organize Spaces",
+                    sequences: ["Ctrl+Shift+O"],
+                    covered: ["Ctrl+Shift+O"]
                 }
             ]
         },

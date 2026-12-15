@@ -11,6 +11,7 @@ Item {
     property bool canGoForward: false
     property bool isLoading: false
     property bool sidebarCollapsed: false
+    property bool organizerOpen: false
     property string windowControlsSide: RavelConfig.effectiveWindowControls
     property var targetWindow: null
 
@@ -25,6 +26,7 @@ Item {
     signal commandPaletteRequested()
     signal miniRavelRequested()
     signal newSpaceRequested()
+    signal toggleOrganizerRequested()
     signal archiveRequested()
     signal historyRequested()
     signal downloadsRequested()
@@ -65,6 +67,14 @@ Item {
             items.push({ id: "mini-ravel", label: qsTr("Open Mini Ravel"), shortcut: "Ctrl+Shift+L" })
         }
         items.push({ id: "new-space", label: qsTr("New Space") })
+        if (RavelConfig.chromeMode !== "none") {
+            items.push({
+                id: "organize-spaces",
+                label: qsTr("Organize Spaces"),
+                shortcut: "Ctrl+Shift+O",
+                checked: utilityRow.organizerOpen
+            })
+        }
         items.push({ separator: true })
         items.push({ id: "archive", label: qsTr("Archive") })
         items.push({ id: "history", label: qsTr("History"), shortcut: "Ctrl+H" })
@@ -292,6 +302,8 @@ Item {
                 utilityRow.miniRavelRequested()
             } else if (actionId === "new-space") {
                 utilityRow.newSpaceRequested()
+            } else if (actionId === "organize-spaces") {
+                utilityRow.toggleOrganizerRequested()
             } else if (actionId === "archive") {
                 utilityRow.archiveRequested()
             } else if (actionId === "history") {

@@ -46,6 +46,10 @@ QVariant WorkspacesModel::data(QModelIndex const& index, int role) const
         return row.agentBusy;
     case AttentionRole:
         return row.needsAttention;
+    case IsSandboxedRole:
+        return row.isSandboxed;
+    case IsAutomationRole:
+        return row.isAutomation;
     default:
         return {};
     }
@@ -63,6 +67,8 @@ QHash<int, QByteArray> WorkspacesModel::roleNames() const
         { ProfileKeyRole, QByteArrayLiteral("profileKey") },
         { AgentBusyRole, QByteArrayLiteral("agentBusy") },
         { AttentionRole, QByteArrayLiteral("needsAttention") },
+        { IsSandboxedRole, QByteArrayLiteral("isSandboxed") },
+        { IsAutomationRole, QByteArrayLiteral("isAutomation") },
     };
 }
 
@@ -163,6 +169,8 @@ void WorkspacesModel::rebuildRows()
             row.isActive = (ws.id == activeId);
             row.tabCount = m_tabManager->workspaceTabCount(ws.id);
             row.profileKey = ws.profileKey;
+            row.isSandboxed = m_tabManager->isWorkspaceSandboxed(ws.id);
+            row.isAutomation = m_tabManager->isAutomationWorkspace(ws.id);
             if (automationOn) {
                 for (TabEntry const& t : m_tabManager->tabs()) {
                     if (t.workspaceId == ws.id && t.agentActive && !t.agentPaused) {

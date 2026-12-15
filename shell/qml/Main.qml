@@ -376,7 +376,24 @@ Window {
         if (dom.length === 0)
             return
         actionToast.pendingPrimaryAction = "open-boost:" + dom
+        actionToast.pendingSecondaryAction = ""
         actionToast.showToast(qsTr("Created boost %1").arg(dom), true, qsTr("Open"), "", "check")
+    }
+
+    function showActionToast(message, isInfo) {
+        var msg = String(message || "").trim()
+        if (msg.length === 0)
+            return
+        actionToast.pendingPrimaryAction = ""
+        actionToast.pendingSecondaryAction = ""
+        actionToast.showToast(msg, Boolean(isInfo), "", "", "")
+    }
+
+    function _elideToastTitle(raw, maxLen) {
+        var s = String(raw || "").trim()
+        if (s.length <= maxLen)
+            return s
+        return s.slice(0, Math.max(1, maxLen - 1)) + "\u2026"
     }
 
     function openExternalUrlInMainWindow(url) {
@@ -608,6 +625,19 @@ Window {
             chromeHost.renameFocusedSidebarGroup()
     }
 
+    function toggleOrganizer() {
+        if (chromeHost && chromeHost.toggleOrganizer)
+            chromeHost.toggleOrganizer()
+    }
+
+    function openActiveTabMoveMenu() {
+        if (chromeHost && chromeHost.sidebarItem && chromeHost.sidebarItem.openActiveTabMoveMenu) {
+            if (root.sidebarCollapsed && !root.sidebarPeeking && chromeHost.openSidebarPeek)
+                chromeHost.openSidebarPeek(false)
+            chromeHost.sidebarItem.openActiveTabMoveMenu()
+        }
+    }
+
     function hasEscapeAction() {
         if (onboardingWizard.isOpen)
             return true
@@ -632,6 +662,10 @@ Window {
         if (chromeHost.sidebarSiteControlsOpen)
             return true
         if (chromeHost.sidebarDragActive)
+            return true
+        if (chromeHost.organizerHasOpenOverlay)
+            return true
+        if (chromeHost.organizerOpen)
             return true
         if (tabManager.activeReaderOn
                 && !chromeHost.sidebarUrlBarFocused
@@ -692,6 +726,14 @@ Window {
             chromeHost.cancelActiveSidebarDrag()
             return
         }
+        if (chromeHost.organizerHasOpenOverlay) {
+            chromeHost.closeOrganizerPopovers()
+            return
+        }
+        if (chromeHost.organizerOpen) {
+            chromeHost.closeOrganizer(false)
+            return
+        }
         if (tabManager.activeReaderOn
                 && !chromeHost.sidebarUrlBarFocused
                 && root.isItemInside(root.activeFocusItem, webCanvas)) {
@@ -727,6 +769,34 @@ Window {
         }
         onInternalPageErrorToast: function(message) {
             chromeToast.showMessage(message)
+        }
+        onTabsMovedToWorkspace: function(workspaceId, tabIds, title, crossedBoundary) {
+            var destName = tabManager.workspaceNameForId(workspaceId) || workspaceId
+            var isFolder = (tabManager.lastWorkspaceMoveKind === "group")
+            var count = (tabIds && tabIds.length !== undefined) ? Number(tabIds.length) : 0
+            var leadId = count > 0 ? Number(tabIds[0]) : -1
+            var line1 = ""
+            if (isFolder) {
+                line1 = qsTr("Moved folder \u201C%1\u201D to %2").arg(root._elideToastTitle(title || qsTr("Folder"), 32)).arg(destName)
+            } else if (count > 1) {
+                line1 = qsTr("Moved %n tabs to %1", "", count).arg(destName)
+            } else {
+                line1 = qsTr("Moved \u201C%1\u201D to %2").arg(root._elideToastTitle(title || qsTr("Tab"), 32)).arg(destName)
+            }
+            var fullMsg = crossedBoundary
+                ? (line1 + "\n" + qsTr("It will reopen without the old Space's cookies."))
+                : line1
+            actionToast.pendingPrimaryAction = "undo-space-move"
+            actionToast.pendingSecondaryAction = "go-space-move:" + workspaceId + ":" + leadId
+            actionToast.showToast(fullMsg, true, qsTr("Undo"), qsTr("Go"), "")
+        }
+        onSessionBoundaryUnloaded: function(tabId, fromSandboxed) {
+            actionToast.pendingPrimaryAction = ""
+            actionToast.pendingSecondaryAction = ""
+            var msg = fromSandboxed
+                ? qsTr("Opened from a Sandboxed Space \u2014 reopens without its cookies when you click it.")
+                : qsTr("Moved to a Sandboxed Space \u2014 reopens without your saved logins when you click it.")
+            actionToast.showToast(msg, true, "", "", "")
         }
         onActiveTabChanged: {
             Qt.callLater(function() {
@@ -1250,7 +1320,16 @@ Window {
         id: actionToast
         objectName: "actionToastBanner"
         property string pendingPrimaryAction: ""
+        property string pendingSecondaryAction: ""
         z: 206
+        onShowingChanged: {
+            if (!showing && pendingPrimaryAction === "undo-space-move") {
+                pendingPrimaryAction = ""
+                pendingSecondaryAction = ""
+                if (tabManager)
+                    tabManager.dismissWorkspaceMoveUndo()
+            }
+        }
         onPrimaryActionClicked: {
             if (pendingPrimaryAction === "reset-zoom") {
                 pendingPrimaryAction = ""
@@ -1259,6 +1338,28 @@ Window {
                 var boostDomain = pendingPrimaryAction.slice("open-boost:".length)
                 pendingPrimaryAction = ""
                 BoostsManager.openBoostFile(boostDomain)
+            } else if (pendingPrimaryAction === "undo-space-move") {
+                pendingPrimaryAction = ""
+                pendingSecondaryAction = ""
+                if (tabManager)
+                    tabManager.undoLastWorkspaceMove()
+                actionToast.dismiss()
+            }
+        }
+        onSecondaryActionClicked: {
+            if (pendingSecondaryAction.indexOf("go-space-move:") === 0) {
+                var payload = pendingSecondaryAction.slice("go-space-move:".length)
+                var sepIdx = payload.lastIndexOf(":")
+                var targetWs = sepIdx >= 0 ? payload.slice(0, sepIdx) : payload
+                var leadTid = sepIdx >= 0 ? Number(payload.slice(sepIdx + 1)) : -1
+                pendingPrimaryAction = ""
+                pendingSecondaryAction = ""
+                if (tabManager) {
+                    tabManager.switchWorkspace(targetWs)
+                    if (leadTid >= 0)
+                        tabManager.openTabInSpace(leadTid)
+                }
+                actionToast.dismiss()
             }
         }
     }
@@ -1342,6 +1443,12 @@ Window {
             var newId = tabManager.createWorkspace(qsTr("Space %1").arg(nextNum))
             if (newId && newId.length > 0)
                 tabManager.switchWorkspace(newId)
+        }
+        function onOrganizeSpacesRequested() {
+            root.toggleOrganizer()
+        }
+        function onMoveActiveTabToSpaceRequested() {
+            root.openActiveTabMoveMenu()
         }
         function onOpenFallbackRequested() {
             root.openActiveTabInFallback()

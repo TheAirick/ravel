@@ -28,6 +28,7 @@ Item {
     signal essentialDragStarted(int slotIndex, int tabId, string stackId, bool isStack, string title, string faviconSource, real globalX, real globalY)
     signal essentialDragMoved(real globalX, real globalY)
     signal essentialDragEnded(real globalX, real globalY)
+    signal moveSpaceRequested(string kind, string id, string workspaceId, Item anchorItem, var options)
 
     visible: count > 0
     implicitHeight: count > 0 ? (rows * tileH + Math.max(0, rows - 1) * tileGap) : 0
@@ -79,6 +80,27 @@ Item {
             items.push({ id: "close-stack", label: qsTr("Close all tabs in stack"), destructive: true })
         } else {
             items.push({ id: "remove-essential", label: qsTr("Remove from Essentials") })
+            if (gridRoot.tabManager && slotTabId >= 0) {
+                var dests = gridRoot.tabManager.moveDestinationsFor("tab", String(slotTabId))
+                if (dests && dests.length > 0) {
+                    var sub = []
+                    for (var i = 0; i < dests.length; ++i) {
+                        var d = dests[i]
+                        var blocked = String(d.blockedReason || "").length > 0
+                        sub.push({
+                            id: "move-space:" + d.workspaceId,
+                            label: d.name,
+                            dotColor: d.accent,
+                            icon: (d.icon && String(d.icon).length > 0) ? String(d.icon) : undefined,
+                            enabled: !blocked,
+                            shortcut: blocked
+                                ? qsTr("Assistant busy")
+                                : (d.needsConfirm ? (d.isSandboxed ? qsTr("Sandboxed") : qsTr("Shared")) : "")
+                        })
+                    }
+                    items.push({ id: "move-space", label: qsTr("Move to Space"), submenu: sub })
+                }
+            }
             items.push({ separator: true })
             items.push({ id: "close-tab", label: qsTr("Close tab"), destructive: true })
         }
@@ -220,6 +242,13 @@ Item {
                 gridRoot.tabManager.closeStack(targetStackId)
             } else if (actionId === "remove-essential" && targetTabId >= 0) {
                 gridRoot.tabManager.setTabEssential(targetTabId, false)
+            } else if (actionId.indexOf("move-space:") === 0 && targetTabId >= 0) {
+                gridRoot.moveSpaceRequested(
+                    "tab",
+                    String(targetTabId),
+                    actionId.slice("move-space:".length),
+                    targetAnchorTile,
+                    { section: "today" })
             } else if (actionId === "close-tab" && targetTabId >= 0) {
                 gridRoot.tabManager.closeTab(targetTabId)
             }

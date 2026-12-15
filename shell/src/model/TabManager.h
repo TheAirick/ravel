@@ -229,6 +229,8 @@ class TabManager : public QAbstractListModel {
     Q_PROPERTY(QString tidyNoticeText READ tidyNoticeText NOTIFY tidyNoticeChanged)
     Q_PROPERTY(bool hasTidyUndo READ hasTidyUndo NOTIFY tidyNoticeChanged)
     Q_PROPERTY(int closedTabCount READ closedTabCount NOTIFY closedTabsChanged)
+    Q_PROPERTY(bool hasWorkspaceMoveUndo READ hasWorkspaceMoveUndo NOTIFY workspaceMoveUndoChanged)
+    Q_PROPERTY(QString lastWorkspaceMoveKind READ lastWorkspaceMoveKind NOTIFY workspaceMoveUndoChanged)
 
 public:
     static constexpr int kMaxStackMembers = 12;
@@ -330,6 +332,12 @@ public:
     Q_INVOKABLE bool isTabInSandboxedSpace(int tabId) const;
     Q_INVOKABLE bool hasAnySandboxedSpace() const;
     Q_INVOKABLE void clearSandbox();
+
+    // Session-jar boundary helpers (RAV-47 §2.1)
+    enum class SessionJar { Shared, Sandbox };
+    Q_INVOKABLE QString sessionJarForWorkspace(QString const& workspaceId) const;
+    SessionJar jarFor(QString const& workspaceId, bool essential) const;
+    SessionJar jarForTab(TabEntry const& t) const;
     Q_INVOKABLE int workspaceCount() const { return static_cast<int>(m_workspaces.size()); }
     int activeWorkspaceIndex() const;
     int lastArchivedCount() const { return static_cast<int>(m_lastArchivedIds.size()); }
@@ -448,12 +456,30 @@ public:
     Q_INVOKABLE bool reorderEssentialSlot(int fromSlotIndex, int toSlotIndex);
 
     // Drag-and-drop moves & reordering (§3.6)
-    Q_INVOKABLE bool moveTabToPinned(int tabId, int targetIndex = -1);
-    Q_INVOKABLE bool moveTabToToday(int tabId, int targetIndex = -1);
+    Q_INVOKABLE bool moveTabToPinned(int tabId, int targetIndex = -1, QString const& workspaceId = QString());
+    Q_INVOKABLE bool moveTabToToday(int tabId, int targetIndex = -1, QString const& workspaceId = QString());
     Q_INVOKABLE bool moveTabIntoGroup(int tabId, QString const& groupId);
     Q_INVOKABLE bool moveStackIntoGroup(QString const& stackId, QString const& groupId);
     Q_INVOKABLE bool reorderTabRelative(int draggedTabId, int targetTabId, bool insertAfter);
     Q_INVOKABLE bool reorderStackRelative(QString const& draggedStackId, int targetTabId, bool insertAfter);
+
+    // Spaces: moving tabs & folders (RAV-47 §2.2)
+    Q_INVOKABLE QVariantMap checkMoveToWorkspace(QString const& kind, QString const& id, QString const& workspaceId) const;
+    Q_INVOKABLE QVariantMap moveTabToWorkspace(int tabId, QString const& workspaceId, QVariantMap const& options = {});
+    Q_INVOKABLE QVariantMap moveStackToWorkspace(QString const& stackId, QString const& workspaceId, QVariantMap const& options = {});
+    Q_INVOKABLE QVariantMap moveSplitGroupToWorkspace(QString const& splitGroupId, QString const& workspaceId, QVariantMap const& options = {});
+    Q_INVOKABLE QVariantMap moveGroupToWorkspace(QString const& groupId, QString const& workspaceId, QVariantMap const& options = {});
+    Q_INVOKABLE bool openTabInSpace(int tabId);
+    Q_INVOKABLE bool openStackInSpace(QString const& stackId);
+    Q_INVOKABLE QVariantList moveDestinationsFor(QString const& kind, QString const& id) const;
+    Q_INVOKABLE bool undoLastWorkspaceMove();
+    Q_INVOKABLE void dismissWorkspaceMoveUndo();
+    bool hasWorkspaceMoveUndo() const { return m_workspaceMoveUndo.valid; }
+    QString lastWorkspaceMoveKind() const { return m_lastWorkspaceMoveKind; }
+    Q_INVOKABLE QString groupWorkspaceId(QString const& groupId) const;
+    Q_INVOKABLE QString workspaceNameForId(QString const& workspaceId) const;
+    Q_INVOKABLE QColor workspaceAccentForId(QString const& workspaceId) const;
+    Q_INVOKABLE int nonAutomationWorkspaceCount() const;
 
     // Multi-Pane Split View (RAV-29)
     Q_INVOKABLE QString splitTabs(int targetTabId, int draggedTabId, bool insertBefore = false, bool activate = true);
@@ -526,7 +552,7 @@ public:
     Q_INVOKABLE bool setGroupPinned(QString const& groupId, bool pinned);
     Q_INVOKABLE bool closeGroup(QString const& groupId);
     Q_INVOKABLE QString addTabToNewGroup(int tabId, QString const& name = QString());
-    Q_INVOKABLE QVariantList groupsForPicker() const;
+    Q_INVOKABLE QVariantList groupsForPicker(QString const& workspaceId = QString()) const;
 
     // Today section utilities (§2.8–§2.9)
     Q_INVOKABLE int clearTodayTabs();
@@ -650,6 +676,9 @@ signals:
     void readerFocusRequested(int tabId);
     void readerUnavailable(int tabId, QString const& reason);
     void readerExited(int tabId, QString const& cause);
+    void tabsMovedToWorkspace(QString const& workspaceId, QVariantList const& tabIds, QString const& title, bool crossedBoundary);
+    void workspaceMoveUndoChanged();
+    void sessionBoundaryUnloaded(int tabId, bool fromSandboxed);
 
 private:
     struct CreateTabOptions {
@@ -709,6 +738,105 @@ private:
     static QVector<qreal> normalizeSplitRatios(QVector<qreal> const& ratios, int count);
     void removeEssentialSlotKey(QString const& slotKey);
     int pickFallbackTabIdForWorkspace(QString const& workspaceId) const;
+    int pickFallbackTabIdForWorkspace(QString const& workspaceId, QSet<int> const& exclude) const;
+    void unloadForSessionBoundary(int tabId);
+    bool sameSpaceOrEssentialSource(TabEntry const& dragged, QString const& targetWs) const;
+    QString createGroupInWorkspace(
+        QString const& name,
+        bool isPinned,
+        QColor const& color,
+        QString const& parentGroupId,
+        QString const& workspaceId);
+
+    struct MoveUnit {
+        QVector<int> tabIds;
+        QStringList groupIds;
+        QStringList stackIds;
+        QStringList splitGroupIds;
+        QString sourceWorkspaceId;
+        QString leadGroupId;
+        QString kind;
+        bool sourceEssential { false };
+        bool isPinned { false };
+        bool isGroupMove { false };
+    };
+    MoveUnit collectMoveUnit(QString const& kind, QString const& id) const;
+    QVariantMap validateMoveToWorkspace(MoveUnit const& unit, QString const& dest, QVariantMap const& options, bool preflightOnly) const;
+    QVariantMap applyWorkspaceMove(MoveUnit const& unit, QString const& dest, QVariantMap const& options);
+
+    struct WorkspaceMoveUndoTab {
+        int tabId { -1 };
+        QString workspaceId;
+        bool isPinned { false };
+        QString groupId;
+        QString stackId;
+        QString splitGroupId;
+        bool isEssential { false };
+        int essentialSlotIndex { -1 };
+        QString essentialSlotKey;
+        int row { -1 };
+        // Post-move fingerprint (I-1: refuse undo if mutated since move)
+        QString postWorkspaceId;
+        bool postIsPinned { false };
+        QString postGroupId;
+        QString postStackId;
+        QString postSplitGroupId;
+        bool postIsEssential { false };
+    };
+    struct WorkspaceMoveUndoGroup {
+        QString groupId;
+        QString workspaceId;
+        QString parentGroupId;
+        bool isPinned { false };
+        int groupIndex { -1 };
+        // Post-move fingerprint (I-1)
+        QString postWorkspaceId;
+        QString postParentGroupId;
+        bool postIsPinned { false };
+    };
+    struct WorkspaceMoveUndoStack {
+        TabStackEntry entry;
+        // Post-move fingerprint (I-1)
+        bool existedPostMove { true };
+        QString postWorkspaceId;
+        QVector<int> postMemberTabIds;
+    };
+    struct WorkspaceMoveUndoStackSibling {
+        int tabId { -1 };
+        QString prevStackId;
+        QString postWorkspaceId;
+        bool postIsPinned { false };
+        QString postGroupId;
+        QString postStackId;
+        QString postSplitGroupId;
+        bool postIsEssential { false };
+        QString tempStandaloneEssentialKey;
+    };
+    struct WorkspaceMoveUndoSplit {
+        QString splitGroupId;
+        QString workspaceId;
+        bool isPinned { false };
+        QString groupId;
+        // Post-move fingerprint (I-1)
+        QString postWorkspaceId;
+        bool postIsPinned { false };
+        QString postGroupId;
+        QVector<int> postPaneTabIds;
+    };
+    struct WorkspaceMoveUndoState {
+        bool valid { false };
+        QString sourceWorkspaceId;
+        int sourcePrevLastActiveTabId { -1 };
+        QString destWorkspaceId;
+        int destPrevLastActiveTabId { -1 };
+        bool crossedBoundary { false };
+        QVector<WorkspaceMoveUndoTab> tabs;
+        QVector<WorkspaceMoveUndoGroup> groups;
+        QVector<WorkspaceMoveUndoStack> stacks;
+        QVector<WorkspaceMoveUndoStackSibling> stackSiblings;
+        QVector<WorkspaceMoveUndoSplit> splits;
+        QHash<QString, QString> archivedPrevWorkspace;
+    };
     QVector<int> visibleTabOrderForActiveWorkspace() const;
     void connectConfigSignals();
     void scheduleSessionSave();
@@ -771,6 +899,8 @@ private:
     QStringList m_lastArchivedIds;
     QString m_lastArchiveReason { QStringLiteral("archived") };
     TidyUndoState m_tidyUndoState;
+    WorkspaceMoveUndoState m_workspaceMoveUndo;
+    QString m_lastWorkspaceMoveKind;
     QVector<ImportBatchRecord> m_importBatches;
     int m_nextImportBatchId { 1 };
     int m_nextTabId { 1 };

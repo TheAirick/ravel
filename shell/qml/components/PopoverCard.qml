@@ -687,6 +687,7 @@ Popup {
                             }
                             width: Math.max(0, parent.width - x - (submenuChevron.visible ? 26 : (shortcutLabel.visible ? (shortcutLabel.implicitWidth + 18) : (checkMark.visible ? 26 : 10))))
                             text: menuEntry.modelData.label ? String(menuEntry.modelData.label) : ""
+                            textFormat: Text.PlainText
                             color: !menuEntry.isEnabled
                                 ? Theme.textDisabled
                                 : (menuEntry.isDestructive ? Theme.danger : Theme.textPrimary)
@@ -715,6 +716,7 @@ Popup {
                             anchors.right: parent.right
                             anchors.rightMargin: 10
                             text: menuEntry.modelData.shortcut ? String(menuEntry.modelData.shortcut) : ""
+                            textFormat: Text.PlainText
                             color: Theme.textTertiary
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontSmall
@@ -919,6 +921,7 @@ Popup {
                             x: 10
                             width: Math.max(0, parent.width - x - 24)
                             text: subRow.modelData.label ? String(subRow.modelData.label) : ""
+                            textFormat: Text.PlainText
                             color: subRow.isEnabled ? Theme.textPrimary : Theme.textDisabled
                             font.family: Theme.fontFamily
                             font.pixelSize: Theme.fontBody - 1

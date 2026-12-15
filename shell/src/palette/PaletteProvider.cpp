@@ -34,6 +34,8 @@ constexpr ActionSpec kAllowedActions[] = {
     { "site-controls", "Site Controls", "Open tools and per-site settings for this page", "" },
     { "reader-mode", "Reader Mode", "Read this page in a clean, distraction-free view", "Ctrl+Alt+R" },
     { "new-space", "New Space", "Create a fresh Space for tabs", "" },
+    { "organize-spaces", "Organize Spaces", "Show a second Space beside your sidebar to move tabs and folders", "Ctrl+Shift+O" },
+    { "move-tab-to-space", "Move tab to Space…", "Move the current tab to another Space", "" },
     { "open-archive", "Open Archive", "Browse and restore archived tabs", "" },
     { "pause-idle-tabs", "Pause Idle Background Tabs", "Freeze eligible background tabs to save CPU", "" },
 };
@@ -875,6 +877,26 @@ QVariantMap PaletteProvider::execute(QString const& itemId)
                 trimmed,
                 target,
                 ok ? QStringLiteral("Created Space '%1'").arg(spaceName) : QStringLiteral("Failed to create Space"));
+        }
+        if (target == QStringLiteral("organize-spaces")) {
+            if (receivers(SIGNAL(organizeSpacesRequested())) > 0) {
+                emit organizeSpacesRequested();
+                emit raiseMainWindowRequested();
+                return makeExecResult(true, trimmed, target, QStringLiteral("Toggled Space Organizer"));
+            }
+            return makeExecResult(false, trimmed, target, QStringLiteral("Organizer unavailable"));
+        }
+        if (target == QStringLiteral("move-tab-to-space")) {
+            if (!m_tabManager || m_tabManager->activeTabId() < 0)
+                return makeExecResult(false, trimmed, target, QStringLiteral("No active tab to move"));
+            if (m_tabManager->moveDestinationsFor(QStringLiteral("tab"), QString::number(m_tabManager->activeTabId())).isEmpty())
+                return makeExecResult(false, trimmed, target, QStringLiteral("No other Space available"));
+            if (receivers(SIGNAL(moveActiveTabToSpaceRequested())) > 0) {
+                emit moveActiveTabToSpaceRequested();
+                emit raiseMainWindowRequested();
+                return makeExecResult(true, trimmed, target, QStringLiteral("Choose destination Space"));
+            }
+            return makeExecResult(false, trimmed, target, QStringLiteral("Organizer unavailable"));
         }
         if (target == QStringLiteral("open-archive")) {
             emit openArchiveRequested();

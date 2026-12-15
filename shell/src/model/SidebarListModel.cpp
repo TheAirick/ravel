@@ -15,6 +15,20 @@ SidebarListModel::SidebarListModel(QObject* parent)
     setConfig(RavelConfig::instance());
 }
 
+SidebarListModel::~SidebarListModel()
+{
+    if (m_tabStructureConn)
+        QObject::disconnect(m_tabStructureConn);
+    if (m_workspaceConn)
+        QObject::disconnect(m_workspaceConn);
+    if (m_workspacesConn)
+        QObject::disconnect(m_workspacesConn);
+    if (m_archiveNoticeConn)
+        QObject::disconnect(m_archiveNoticeConn);
+    if (m_configConn)
+        QObject::disconnect(m_configConn);
+}
+
 int SidebarListModel::rowCount(QModelIndex const& parent) const
 {
     if (parent.isValid())
@@ -163,6 +177,10 @@ void SidebarListModel::setTabManager(TabManager* manager)
         QObject::disconnect(m_workspaceConn);
         m_workspaceConn = {};
     }
+    if (m_workspacesConn) {
+        QObject::disconnect(m_workspacesConn);
+        m_workspacesConn = {};
+    }
     if (m_archiveNoticeConn) {
         QObject::disconnect(m_archiveNoticeConn);
         m_archiveNoticeConn = {};
@@ -175,20 +193,65 @@ void SidebarListModel::setTabManager(TabManager* manager)
             &TabManager::structureChanged,
             this,
             &SidebarListModel::rebuildRows);
-        m_workspaceConn = QObject::connect(
-            m_tabManager,
-            &TabManager::activeWorkspaceChanged,
-            this,
-            &SidebarListModel::rebuildRows);
         m_archiveNoticeConn = QObject::connect(
             m_tabManager,
             &TabManager::archiveNoticeChanged,
             this,
             &SidebarListModel::rebuildRows);
+        updateWorkspaceConnections();
     }
 
     emit tabManagerChanged();
+    emit workspaceIdChanged();
     rebuildRows();
+}
+
+void SidebarListModel::updateWorkspaceConnections()
+{
+    if (m_workspaceConn) {
+        QObject::disconnect(m_workspaceConn);
+        m_workspaceConn = {};
+    }
+    if (m_workspacesConn) {
+        QObject::disconnect(m_workspacesConn);
+        m_workspacesConn = {};
+    }
+    if (!m_tabManager)
+        return;
+
+    if (m_workspaceId.isEmpty()) {
+        m_workspaceConn = QObject::connect(
+            m_tabManager,
+            &TabManager::activeWorkspaceChanged,
+            this,
+            [this]() {
+                emit workspaceIdChanged();
+                rebuildRows();
+            });
+    } else {
+        m_workspacesConn = QObject::connect(
+            m_tabManager,
+            &TabManager::workspacesChanged,
+            this,
+            &SidebarListModel::rebuildRows);
+    }
+}
+
+void SidebarListModel::setWorkspaceId(QString const& workspaceId)
+{
+    if (m_workspaceId == workspaceId)
+        return;
+    m_workspaceId = workspaceId;
+    updateWorkspaceConnections();
+    emit workspaceIdChanged();
+    rebuildRows();
+}
+
+QString SidebarListModel::effectiveWorkspaceId() const
+{
+    if (!m_workspaceId.isEmpty())
+        return m_workspaceId;
+    return m_tabManager ? m_tabManager->currentWorkspaceId() : QString();
 }
 
 void SidebarListModel::setConfig(RavelConfig* cfg)
@@ -318,7 +381,10 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
     if (!m_tabManager)
         return rows;
 
-    QString const workspaceId = m_tabManager->currentWorkspaceId();
+    bool const explicitMode = !m_workspaceId.isEmpty();
+    QString const workspaceId = effectiveWorkspaceId();
+    if (explicitMode && m_tabManager->workspaceById(workspaceId) == nullptr)
+        return rows;
     QString const collapsedMode = m_config
         ? m_config->collapsedGroupShows()
         : QStringLiteral("active");
@@ -814,8 +880,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         }
     };
 
-    // 1. Pinned section (hidden when pinnedCollapsed is true)
-    if (!m_tabManager->pinnedCollapsed())
+    // 1. Pinned section (hidden when pinnedCollapsed is true; explicit mode always shows Pinned)
+    if (explicitMode || !m_tabManager->pinnedCollapsed())
         emitSection(/*pinnedSection=*/true);
 
     // 2. Divider row (ALWAYS present as drop zone & hover control bar)
@@ -826,8 +892,8 @@ QVector<SidebarRow> SidebarListModel::buildRows() const
         rows.append(divider);
     }
 
-    // 3. Optional top "+ New Tab" row directly below divider when sidebar.new_tab_position == "top"
-    if (newTabPos == QStringLiteral("top")) {
+    // 3. Optional top "+ New Tab" row directly below divider when sidebar.new_tab_position == "top" (omitted in explicit mode)
+    if (!explicitMode && newTabPos == QStringLiteral("top")) {
         SidebarRow newTab;
         newTab.kind = QStringLiteral("newTab");
         newTab.rowKey = QStringLiteral("newTab");
@@ -935,6 +1001,12 @@ void SidebarListModel::updateTileLayoutMetrics()
 
 void SidebarListModel::rebuildRows()
 {
+    bool const nextMissing = !m_workspaceId.isEmpty()
+        && (!m_tabManager || m_tabManager->workspaceById(m_workspaceId) == nullptr);
+    if (m_workspaceMissing != nextMissing) {
+        m_workspaceMissing = nextMissing;
+        emit workspaceIdChanged();
+    }
     applyDiff(buildRows());
 }
 

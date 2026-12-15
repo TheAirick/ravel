@@ -4989,6 +4989,725 @@ static void test_rav46_ardia_native_import_and_undo()
         "RAV-46: surviving Essential holds a live Space workspaceId after target Space deletion");
 }
 
+void test_workspace_moves_and_session_boundary()
+{
+    Ravel::RavelConfig cfg(false);
+    struct ProbeTabManager : Ravel::TabManager {
+        using QObject::receivers;
+    };
+    ProbeTabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    Ravel::WorkspacesModel wsModel;
+    wsModel.setTabManager(&tm);
+
+    QString const personalWs = QStringLiteral("default");
+    QString const workWs = tm.createWorkspace(QStringLiteral("Work"), QStringLiteral("W"), QColor(QStringLiteral("#9ECE6A")));
+    QString const researchWs = tm.createWorkspace(QStringLiteral("Research"), QStringLiteral("R"), QColor(QStringLiteral("#F7768E")));
+    QString const research2Ws = tm.createWorkspace(QStringLiteral("Research2"), QStringLiteral("2"), QColor(QStringLiteral("#BB9AF7")));
+    cfg.setSpaceLoginsMode(researchWs, QStringLiteral("sandboxed"));
+    cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("sandboxed"));
+    QString const autoWs = tm.ensureAutomationSpace();
+
+    // Verify WorkspacesModel IsSandboxedRole / IsAutomationRole
+    bool sawResearchSandboxed = false;
+    bool sawAutoFlag = false;
+    for (int i = 0; i < wsModel.rowCount(); ++i) {
+        QModelIndex const idx = wsModel.index(i, 0);
+        QString const wid = wsModel.data(idx, Ravel::WorkspacesModel::WorkspaceIdRole).toString();
+        bool const sb = wsModel.data(idx, Ravel::WorkspacesModel::IsSandboxedRole).toBool();
+        bool const isAuto = wsModel.data(idx, Ravel::WorkspacesModel::IsAutomationRole).toBool();
+        if (wid == researchWs && sb && !isAuto)
+            sawResearchSandboxed = true;
+        if (wid == autoWs && isAuto)
+            sawAutoFlag = true;
+    }
+    check(sawResearchSandboxed && sawAutoFlag, "RAV-47: WorkspacesModel exposes isSandboxed and isAutomation roles");
+
+    // 1. Shared->Shared tab move: ok, workspaceId updated, placed after dest's last same-section row,
+    //    source lastActiveTabId reset if needed, crossedBoundary=false, isLoaded unchanged.
+    int const p1 = tm.createTab(QStringLiteral("https://p1.example.com"), true);
+    int const p2 = tm.createTab(QStringLiteral("https://p2.example.com"), false);
+    int const w1 = tm.createTabInWorkspace(workWs, QStringLiteral("https://w1.example.com"), false);
+    check(tm.tabById(p2)->isLoaded, "RAV-47(1): p2 starts loaded");
+    QVariantMap const r1 = tm.moveTabToWorkspace(p2, workWs);
+    check(r1.value(QStringLiteral("ok")).toBool()
+            && r1.value(QStringLiteral("code")).toString() == QStringLiteral("ok")
+            && !r1.value(QStringLiteral("crossedBoundary")).toBool()
+            && tm.tabById(p2)->workspaceId == workWs
+            && tm.tabById(p2)->isLoaded
+            && tm.indexOfTab(p2) > tm.indexOfTab(w1),
+        "RAV-47(1): Shared->Shared tab move preserves loaded state and places after dest last same-section row");
+
+    // 2. Moving active tab: active becomes source Space fallback, activeWorkspaceId unchanged, dest.lastActiveTabId == moved.
+    int const p3 = tm.createTab(QStringLiteral("https://p3.example.com"), false);
+    tm.activateTab(p1);
+    check(tm.activeTabId() == p1 && tm.activeWorkspaceId() == personalWs, "RAV-47(2): p1 active in Personal");
+    QVariantMap const r2 = tm.moveTabToWorkspace(p1, workWs);
+    check(r2.value(QStringLiteral("ok")).toBool()
+            && tm.activeWorkspaceId() == personalWs
+            && tm.activeTabId() == p3
+            && tm.workspaceById(workWs)->lastActiveTabId == p1
+            && tm.workspaceById(personalWs)->lastActiveTabId == p3,
+        "RAV-47(2): moving active tab activates source fallback and updates dest lastActiveTabId");
+
+    // 3. Moving the last tab of the active Space spawns a fresh start-page tab in active Space.
+    QVariantMap const r3 = tm.moveTabToWorkspace(p3, workWs);
+    check(r3.value(QStringLiteral("ok")).toBool()
+            && tm.activeWorkspaceId() == personalWs
+            && tm.activeTabId() > 0
+            && tm.activeTabId() != p3
+            && tm.tabById(tm.activeTabId())->workspaceId == personalWs,
+        "RAV-47(3): moving last tab of active Space spawns a fresh tab in active Space");
+
+    // 4. Pinned stack via moveStackToWorkspace: all members moved, workspaceId==dest, stack intact, contiguous.
+    int const st1 = tm.createTab(QStringLiteral("https://st1.example.com"), false);
+    int const st2 = tm.createTab(QStringLiteral("https://st2.example.com"), false);
+    tm.setTabPinned(st1, true);
+    tm.setTabPinned(st2, true);
+    QString const stackId = tm.stackTabs(st1, st2);
+    check(!stackId.isEmpty(), "RAV-47(4): created pinned stack");
+    QVariantMap const r4 = tm.moveStackToWorkspace(stackId, workWs);
+    auto const* movedStack = tm.stackById(stackId);
+    check(r4.value(QStringLiteral("ok")).toBool()
+            && movedStack != nullptr
+            && movedStack->workspaceId == workWs
+            && movedStack->memberTabIds == QVector<int>({ st1, st2 })
+            && tm.tabById(st1)->workspaceId == workWs
+            && tm.tabById(st2)->workspaceId == workWs
+            && std::abs(tm.indexOfTab(st1) - tm.indexOfTab(st2)) == 1,
+        "RAV-47(4): moveStackToWorkspace preserves stack, member order, and contiguous rows");
+
+    // 5. Split pane moved via moveTabToWorkspace carries whole split, keeps ratios, emits activeTabStateChanged if active.
+    int const sp1 = tm.createTab(QStringLiteral("https://sp1.example.com"), true);
+    int const sp2 = tm.createTab(QStringLiteral("https://sp2.example.com"), false);
+    QString const splitId = tm.splitTabs(sp1, sp2);
+    tm.setSplitPaneRatios(splitId, { 0.35, 0.65 });
+    int activeStateCount = 0;
+    auto splitConn = QObject::connect(&tm, &Ravel::TabManager::activeTabStateChanged, &tm, [&]() { ++activeStateCount; });
+    QVariantMap const r5 = tm.moveTabToWorkspace(sp1, workWs);
+    QObject::disconnect(splitConn);
+    auto const* movedSg = tm.splitGroupById(splitId);
+    check(r5.value(QStringLiteral("ok")).toBool()
+            && movedSg != nullptr
+            && movedSg->workspaceId == workWs
+            && tm.tabById(sp1)->workspaceId == workWs
+            && tm.tabById(sp2)->workspaceId == workWs
+            && movedSg->paneRatios.size() == 2
+            && std::abs(movedSg->paneRatios.at(0) - 0.35) < 0.02
+            && activeStateCount > 0,
+        "RAV-47(5): moving one split pane moves whole split with ratios and emits activeTabStateChanged");
+
+    // 6. Folder (grid, collapsed, coloured, with subfolder, stack and split inside) moves intact.
+    QString const parentGrp = tm.createGroup(QStringLiteral("Projects"), true, QColor(QStringLiteral("#7AA2F7")));
+    tm.setGroupViewMode(parentGrp, QStringLiteral("grid"));
+    tm.setGroupExpanded(parentGrp, false);
+    QString const childGrp = tm.createGroup(QStringLiteral("Sub"), true, QColor(QStringLiteral("#BB9AF7")), parentGrp);
+    int const gf1 = tm.createTabInGroup(parentGrp, QStringLiteral("https://gf1.example.com"), false);
+    int const gf2 = tm.createTabInGroup(parentGrp, QStringLiteral("https://gf2.example.com"), false);
+    QString const grpStack = tm.stackTabs(gf1, gf2);
+    int const gsp1 = tm.createTabInGroup(childGrp, QStringLiteral("https://gsp1.example.com"), false);
+    int const gsp2 = tm.createTabInGroup(childGrp, QStringLiteral("https://gsp2.example.com"), false);
+    QString const grpSplit = tm.splitTabs(gsp1, gsp2);
+    // 17. Also seed an archived tab and closed tab inside parentGrp before moving!
+    int const archSeed = tm.createTab(QStringLiteral("https://arch-seed.example.com"), false);
+    QString const todayGrp = tm.createGroup(QStringLiteral("Reading"), false);
+    tm.setTabGroup(archSeed, todayGrp);
+    tm.setTabLastActiveMsForTesting(archSeed, QDateTime::currentMSecsSinceEpoch() - 48LL * 3600LL * 1000LL);
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"12h\"\n"));
+    check(tm.runAutoArchivePass() >= 1, "RAV-47(17): seeded archived tab in Reading folder");
+    cfg.loadFromTomlStrings(QStringLiteral("[tabs]\narchive_after = \"never\"\n"));
+    // Re-apply sandboxed Space modes after loadFromTomlStrings reset in-memory config.
+    cfg.setSpaceLoginsMode(researchWs, QStringLiteral("sandboxed"));
+    cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("sandboxed"));
+
+    QVariantMap const r6 = tm.moveGroupToWorkspace(parentGrp, workWs);
+    auto const* movedParent = tm.groupById(parentGrp);
+    auto const* movedChild = tm.groupById(childGrp);
+    check(r6.value(QStringLiteral("ok")).toBool()
+            && movedParent && movedParent->workspaceId == workWs
+            && movedParent->viewMode == QStringLiteral("grid")
+            && !movedParent->isExpanded
+            && movedParent->color == QColor(QStringLiteral("#7AA2F7"))
+            && movedParent->name == QStringLiteral("Projects")
+            && movedChild && movedChild->workspaceId == workWs
+            && movedChild->parentGroupId == parentGrp
+            && tm.stackById(grpStack)->workspaceId == workWs
+            && tm.splitGroupById(grpSplit)->workspaceId == workWs
+            && tm.tabById(gf1)->workspaceId == workWs
+            && tm.tabById(gsp2)->workspaceId == workWs,
+        "RAV-47(6): folder move carries subfolder, stack, split and preserves grid/collapsed/color/name/ids");
+
+    // 17 cont: move Reading folder and verify archived entry follows it to workWs
+    QVariantMap const r17 = tm.moveGroupToWorkspace(todayGrp, workWs);
+    bool archivedFollowed = false;
+    for (QVariant const& v : tm.archivedTabs()) {
+        QVariantMap const m = v.toMap();
+        if (m.value(QStringLiteral("url")).toString() == QStringLiteral("https://arch-seed.example.com")
+            && m.value(QStringLiteral("workspaceId")).toString() == workWs) {
+            archivedFollowed = true;
+        }
+    }
+    check(r17.value(QStringLiteral("ok")).toBool() && archivedFollowed,
+        "RAV-47(17): archived tabs in moved folder follow it to destination Space");
+
+    // 7. Child folder moved alone becomes top-level in dest.
+    QVariantMap const r7 = tm.moveGroupToWorkspace(childGrp, personalWs);
+    check(r7.value(QStringLiteral("ok")).toBool()
+            && tm.groupById(childGrp)->workspaceId == personalWs
+            && tm.groupById(childGrp)->parentGroupId.isEmpty(),
+        "RAV-47(7): child folder moved alone becomes top-level in dest");
+
+    // 8. Empty folder moves.
+    QString const emptyGrp = tm.createGroup(QStringLiteral("EmptyFolder"), true);
+    QVariantMap const r8 = tm.moveGroupToWorkspace(emptyGrp, workWs);
+    check(r8.value(QStringLiteral("ok")).toBool()
+            && tm.groupById(emptyGrp)->workspaceId == workWs,
+        "RAV-47(8): empty folder moves cleanly");
+
+    // 9. Shared->Sandboxed without confirm: needs-confirm and zero mutation.
+    int const sbCandidate = tm.createTab(QStringLiteral("https://secret.example.com/magic?token=1"), false);
+    QJsonObject const snapBefore = tm.serializeSessionToJson();
+    QVariantMap const r9 = tm.moveTabToWorkspace(sbCandidate, researchWs);
+    QJsonObject const snapAfter = tm.serializeSessionToJson();
+    check(!r9.value(QStringLiteral("ok")).toBool()
+            && r9.value(QStringLiteral("code")).toString() == QStringLiteral("needs-confirm")
+            && r9.value(QStringLiteral("crossedBoundary")).toBool()
+            && snapBefore == snapAfter,
+        "RAV-47(9): Shared->Sandboxed without confirm returns needs-confirm with zero mutation");
+
+    // 10. Shared->Sandboxed with confirmBoundary: ok, crossedBoundary, unloaded, explicitlyUnloaded==false,
+    //     lifecycleState==discarded, initialUrl==url, discardSnapshot cleared, readerState==off, WorkspaceSandboxedRole==true.
+    tm.setReaderExtractHookForTesting([](int, std::function<void(QString)> cb) {
+        cb(QStringLiteral("{\"v\":1,\"ok\":true,\"title\":\"Sec\",\"site\":\"Example\",\"blocks\":["
+                          "{\"t\":\"p\",\"r\":[{\"x\":\"")
+            + QString(200, QLatin1Char('a'))
+            + QStringLiteral("\"}]},{\"t\":\"p\",\"r\":[{\"x\":\"")
+            + QString(200, QLatin1Char('b'))
+            + QStringLiteral("\"}]},{\"t\":\"p\",\"r\":[{\"x\":\"")
+            + QString(200, QLatin1Char('c'))
+            + QStringLiteral("\"}]}]}"));
+    });
+    tm.activateTab(sbCandidate);
+    tm.toggleReaderMode(sbCandidate);
+    check(tm.tabById(sbCandidate)->readerState == QStringLiteral("on"), "RAV-47(10): reader on before crossing");
+    // Also test DiscardSnapshot clear on a second crossing tab
+    int const sbSnapTab = tm.createTab(QStringLiteral("https://form.example.com"), false);
+    Ravel::DiscardSnapshot dsnap;
+    dsnap.valid = true;
+    dsnap.url = QStringLiteral("https://form.example.com");
+    dsnap.scrollY = 420;
+    tm.discardTabWithSnapshot(sbSnapTab, dsnap);
+    check(tm.tabById(sbSnapTab)->discardSnapshot.has_value(), "RAV-47(10): discardSnapshot present before crossing");
+
+    QVariantMap const r10 = tm.moveTabToWorkspace(sbCandidate, researchWs, { { QStringLiteral("confirmBoundary"), true } });
+    int const sbRow = tm.indexOfTab(sbCandidate);
+    auto const* movedSb = tm.tabById(sbCandidate);
+    check(r10.value(QStringLiteral("ok")).toBool()
+            && r10.value(QStringLiteral("crossedBoundary")).toBool()
+            && movedSb->workspaceId == researchWs
+            && !movedSb->isLoaded
+            && !movedSb->explicitlyUnloaded
+            && tm.tabLifecycleState(sbCandidate) == QStringLiteral("discarded")
+            && movedSb->initialUrl == QStringLiteral("https://secret.example.com/magic?token=1")
+            && movedSb->readerState == QStringLiteral("off")
+            && tm.data(tm.index(sbRow, 0), Ravel::TabManager::WorkspaceSandboxedRole).toBool(),
+        "RAV-47(10): Shared->Sandboxed with confirm unloads tab cleanly, clears reader, sets WorkspaceSandboxedRole");
+
+    tm.moveTabToWorkspace(sbSnapTab, researchWs, { { QStringLiteral("confirmBoundary"), true } });
+    check(!tm.tabById(sbSnapTab)->discardSnapshot.has_value(),
+        "RAV-47(10b): crossing jar clears in-memory DiscardSnapshot (B5)");
+    tm.setReaderExtractHookForTesting({});
+
+    // 11. Sandboxed->Sandboxed: no confirm, stays loaded (same private jar).
+    int const sbLoaded = tm.createTabInWorkspace(researchWs, QStringLiteral("https://sb.example.com"), false);
+    check(tm.tabById(sbLoaded)->isLoaded, "RAV-47(11): sbLoaded starts loaded");
+    QVariantMap const r11 = tm.moveTabToWorkspace(sbLoaded, research2Ws);
+    check(r11.value(QStringLiteral("ok")).toBool()
+            && !r11.value(QStringLiteral("crossedBoundary")).toBool()
+            && tm.tabById(sbLoaded)->workspaceId == research2Ws
+            && tm.tabById(sbLoaded)->isLoaded,
+        "RAV-47(11): Sandboxed->Sandboxed moves live without confirm");
+
+    // 12. Essential -> Sandboxed Space via moveTabToWorkspace: needs-confirm; with confirm: demoted & unloaded.
+    int const ess1 = tm.createTab(QStringLiteral("https://ess1.example.com"), false);
+    tm.setTabEssential(ess1, true);
+    QVariantMap const r12NoConfirm = tm.moveTabToWorkspace(ess1, researchWs);
+    check(!r12NoConfirm.value(QStringLiteral("ok")).toBool()
+            && r12NoConfirm.value(QStringLiteral("code")).toString() == QStringLiteral("needs-confirm")
+            && tm.tabById(ess1)->isEssential,
+        "RAV-47(12a): Essential -> Sandboxed via moveTabToWorkspace requires confirm");
+    QVariantMap const r12Confirm = tm.moveTabToWorkspace(ess1, researchWs, { { QStringLiteral("confirmBoundary"), true } });
+    check(r12Confirm.value(QStringLiteral("ok")).toBool()
+            && !tm.tabById(ess1)->isEssential
+            && !tm.tabById(ess1)->isLoaded
+            && tm.tabById(ess1)->workspaceId == researchWs
+            && !tm.essentialSlots().contains(QStringLiteral("tab:%1").arg(ess1)),
+        "RAV-47(12b): confirmed Essential -> Sandboxed demotes, removes slot, and unloads");
+
+    // 13. B6: setTabEssential(true) from Sandboxed Space unloads tab & WorkspaceSandboxedRole=false;
+    //         demoting Essential while active Space is Sandboxed unloads tab.
+    int const sbToEss = tm.createTabInWorkspace(researchWs, QStringLiteral("https://sb-to-ess.example.com"), false);
+    check(tm.tabById(sbToEss)->isLoaded, "RAV-47(13a): sbToEss starts loaded");
+    tm.setTabEssential(sbToEss, true);
+    check(tm.tabById(sbToEss)->isEssential
+            && !tm.tabById(sbToEss)->isLoaded
+            && !tm.data(tm.index(tm.indexOfTab(sbToEss), 0), Ravel::TabManager::WorkspaceSandboxedRole).toBool(),
+        "RAV-47(13a): B6 promote Sandboxed -> Essential unloads tab and clears WorkspaceSandboxedRole");
+
+    int const essToSb = tm.createTab(QStringLiteral("https://ess-to-sb.example.com"), false);
+    tm.setTabEssential(essToSb, true);
+    tm.switchWorkspace(researchWs);
+    check(tm.tabById(essToSb)->isLoaded, "RAV-47(13b): essToSb starts loaded");
+    tm.setTabEssential(essToSb, false);
+    check(!tm.tabById(essToSb)->isEssential
+            && tm.tabById(essToSb)->workspaceId == researchWs
+            && !tm.tabById(essToSb)->isLoaded,
+        "RAV-47(13b): B6 demote Essential into Sandboxed Space unloads tab");
+    tm.switchWorkspace(personalWs);
+
+    // 14. automation-destination refused; moving OUT of Automation allowed.
+    int const pAutoTest = tm.createTab(QStringLiteral("https://auto-guard.example.com"), false);
+    QVariantMap const r14In = tm.moveTabToWorkspace(pAutoTest, autoWs);
+    check(!r14In.value(QStringLiteral("ok")).toBool()
+            && r14In.value(QStringLiteral("code")).toString() == QStringLiteral("automation-destination"),
+        "RAV-47(14a): moving into Automation Space is refused");
+    int const fromAutoTab = tm.createTabInWorkspace(autoWs, QStringLiteral("https://rescue.example.com"), false);
+    QVariantMap const r14Out = tm.moveTabToWorkspace(fromAutoTab, workWs, { { QStringLiteral("confirmBoundary"), true } });
+    check(r14Out.value(QStringLiteral("ok")).toBool()
+            && tm.tabById(fromAutoTab)->workspaceId == workWs,
+        "RAV-47(14b): moving out of Automation Space is allowed");
+
+    // 15. assistant-active refused; allowed after takeOverAgentTab.
+    cfg.setAutomationEnabled(true);
+    int const agentTab = tm.createTab(QStringLiteral("https://agent.example.com"), false);
+    tm.setTabAgentActive(agentTab, true);
+    QVariantMap const r15Blocked = tm.moveTabToWorkspace(agentTab, workWs);
+    check(!r15Blocked.value(QStringLiteral("ok")).toBool()
+            && r15Blocked.value(QStringLiteral("code")).toString() == QStringLiteral("assistant-active"),
+        "RAV-47(15a): assistant-active tab is refused");
+    tm.takeOverAgentTab(agentTab);
+    QVariantMap const r15Allowed = tm.moveTabToWorkspace(agentTab, workWs);
+    check(r15Allowed.value(QStringLiteral("ok")).toBool()
+            && tm.tabById(agentTab)->workspaceId == workWs,
+        "RAV-47(15b): after takeOverAgentTab move is allowed");
+    cfg.setAutomationEnabled(false);
+
+    // 16. undoLastWorkspaceMove restores Space, section, group, row order, Essential slot index;
+    //     hasWorkspaceMoveUndo goes false; undo after closing moved tab returns false.
+    int const essUndo = tm.createTab(QStringLiteral("https://ess-undo.example.com"), false);
+    tm.setTabEssential(essUndo, true);
+    int const essSlotBefore = tm.essentialSlots().indexOf(QStringLiteral("tab:%1").arg(essUndo));
+    int const essRowBefore = tm.indexOfTab(essUndo);
+    QVariantMap const r16Move = tm.moveTabToWorkspace(essUndo, workWs);
+    check(r16Move.value(QStringLiteral("ok")).toBool() && tm.hasWorkspaceMoveUndo(),
+        "RAV-47(16a): move sets hasWorkspaceMoveUndo");
+    check(tm.undoLastWorkspaceMove()
+            && !tm.hasWorkspaceMoveUndo()
+            && tm.tabById(essUndo)->isEssential
+            && tm.essentialSlots().indexOf(QStringLiteral("tab:%1").arg(essUndo)) == essSlotBefore
+            && tm.indexOfTab(essUndo) == essRowBefore,
+        "RAV-47(16b): undoLastWorkspaceMove restores Essential slot index and row");
+
+    int const closeUndoTab = tm.createTab(QStringLiteral("https://close-undo.example.com"), false);
+    tm.moveTabToWorkspace(closeUndoTab, workWs);
+    tm.closeTab(closeUndoTab);
+    check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo(),
+        "RAV-47(16c): undo after moved tab was closed returns false and clears undo");
+
+    // 18. Session round-trip preserves moved Space/group/stack/split assignments.
+    QJsonObject const exported = tm.serializeSessionToJson();
+    Ravel::TabManager restored;
+    restored.setConfigForTesting(&cfg);
+    check(restored.restoreSessionFromJson(exported)
+            && restored.groupById(parentGrp) != nullptr
+            && restored.groupById(parentGrp)->workspaceId == workWs
+            && restored.groupById(parentGrp)->viewMode == QStringLiteral("grid")
+            && restored.stackById(stackId) != nullptr
+            && restored.stackById(stackId)->workspaceId == workWs
+            && restored.splitGroupById(splitId) != nullptr
+            && restored.splitGroupById(splitId)->workspaceId == workWs,
+        "RAV-47(18): session serialize/restore round-trips moved Spaces, groups, stacks, and splits");
+}
+
+void test_cross_space_mutators_refuse()
+{
+    Ravel::RavelConfig cfg(false);
+    struct ProbeTabManager : Ravel::TabManager {
+        using QObject::receivers;
+    };
+    ProbeTabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    QString const space1 = QStringLiteral("default");
+    QString const space2 = tm.createWorkspace(QStringLiteral("Work"));
+    cfg.setSpaceLoginsMode(space2, QStringLiteral("sandboxed"));
+
+    int const tabA = tm.createTab(QStringLiteral("https://a.example.com"), true);
+    int const tabA2 = tm.createTab(QStringLiteral("https://a2.example.com"), false);
+    QString const splitInSpace1 = tm.splitTabs(tabA, tabA2);
+
+    tm.switchWorkspace(space2);
+    int const tabB = tm.activeTabId();
+    QString const groupInSpace2 = tm.createGroup(QStringLiteral("WorkFolder"), true);
+    tm.switchWorkspace(space1);
+
+    int const tabC = tm.createTab(QStringLiteral("https://c.example.com"), false);
+
+    // Every cross-Space mutator must refuse and leave Space 1 intact.
+    check(!tm.reorderTabRelative(tabC, tabB, true) && tm.tabById(tabC)->workspaceId == space1,
+        "RAV-47 mutator guard: reorderTabRelative refuses cross-Space");
+    tm.setTabGroup(tabC, groupInSpace2);
+    check(tm.tabById(tabC)->workspaceId == space1 && tm.tabById(tabC)->groupId.isEmpty(),
+        "RAV-47 mutator guard: setTabGroup refuses cross-Space");
+    check(!tm.moveTabIntoGroup(tabC, groupInSpace2) && tm.tabById(tabC)->workspaceId == space1,
+        "RAV-47 mutator guard: moveTabIntoGroup refuses cross-Space");
+    check(tm.splitTabs(tabB, tabC).isEmpty() && tm.tabById(tabC)->workspaceId == space1,
+        "RAV-47 mutator guard: splitTabs refuses cross-Space");
+    check(!tm.reorderSplitGroupRelative(splitInSpace1, tabB, true)
+            && tm.splitGroupById(splitInSpace1)->workspaceId == space1
+            && tm.tabById(tabA)->workspaceId == space1,
+        "RAV-47 mutator guard: reorderSplitGroupRelative refuses cross-Space");
+    check(!tm.setSplitGroupFolder(splitInSpace1, groupInSpace2)
+            && tm.splitGroupById(splitInSpace1)->workspaceId == space1,
+        "RAV-47 mutator guard: setSplitGroupFolder refuses cross-Space");
+
+    // moveTabToToday on tabB (in space2) while space1 is active keeps it in space2!
+    tm.setTabPinned(tabB, true);
+    check(tm.moveTabToToday(tabB) && tm.tabById(tabB)->workspaceId == space2 && !tm.tabById(tabB)->isPinned,
+        "RAV-47 mutator guard: moveTabToToday keeps non-Essential tab in its own Space");
+
+    // Essential demote via reorderTabRelative(essential, tabB) still works, lands in space2, and unloads (B6)!
+    int const ess = tm.createTab(QStringLiteral("https://ess-demote.example.com"), false);
+    tm.setTabEssential(ess, true);
+    check(tm.tabById(ess)->isLoaded, "RAV-47 mutator guard: Essential starts loaded");
+    check(tm.reorderTabRelative(ess, tabB, true)
+            && !tm.tabById(ess)->isEssential
+            && tm.tabById(ess)->workspaceId == space2
+            && !tm.tabById(ess)->isLoaded,
+        "RAV-47 mutator guard: Essential demote via reorderTabRelative lands in space2 and unloads on Sandboxed jar (B6)");
+}
+
+void test_sidebar_list_model_workspace_targeting()
+{
+    Ravel::RavelConfig cfg(false);
+    cfg.loadFromTomlStrings(QStringLiteral("[sidebar]\nnew_tab_position = \"top\"\n"));
+
+    struct ProbeTabManager : Ravel::TabManager {
+        using QObject::receivers;
+    };
+    ProbeTabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    QString const space1 = QStringLiteral("default");
+    QString const space2 = tm.createWorkspace(QStringLiteral("Work"));
+
+    int const s1Tab = tm.createTab(QStringLiteral("https://s1.example.com"), true);
+    int const s1Pin = tm.createTab(QStringLiteral("https://s1pin.example.com"), false);
+    tm.setTabPinned(s1Pin, true);
+
+    tm.switchWorkspace(space2);
+    int const s2Tab = tm.activeTabId();
+    QString const s2GridGrp = tm.createGroup(QStringLiteral("WorkGrid"), true);
+    tm.setGroupViewMode(s2GridGrp, QStringLiteral("grid"));
+    int const s2GridTab1 = tm.createTabInGroup(s2GridGrp, QStringLiteral("https://wg1.example.com"), false);
+    int const s2GridTab2 = tm.createTabInGroup(s2GridGrp, QStringLiteral("https://wg2.example.com"), false);
+    tm.switchWorkspace(space1);
+
+    // Collapse pinned globally in Space 1.
+    tm.setPinnedCollapsed(true);
+
+    // 1. Default model follows active Space; explicit model shows Space 2 while Space 1 is active.
+    Ravel::SidebarListModel mainModel;
+    mainModel.setConfig(&cfg);
+    mainModel.setTabManager(&tm);
+
+    int const baselineStructureReceivers = tm.receivers(SIGNAL(structureChanged()));
+
+    {
+        Ravel::SidebarListModel explicitModel;
+        explicitModel.setConfig(&cfg);
+        explicitModel.setTabManager(&tm);
+        explicitModel.setWorkspaceId(space2);
+
+        check(mainModel.effectiveWorkspaceId() == space1
+                && mainModel.rowIndexForTab(s1Tab) >= 0
+                && mainModel.rowIndexForTab(s2Tab) == -1
+                && explicitModel.effectiveWorkspaceId() == space2
+                && !explicitModel.workspaceMissing()
+                && explicitModel.rowIndexForTab(s2Tab) >= 0
+                && explicitModel.rowIndexForTab(s1Tab) == -1,
+            "RAV-47 SidebarListModel: default follows active Space while explicit targets Space 2");
+
+        // 2. Explicit model ignores pinnedCollapsed, has no newTab rows, and DOES have a divider.
+        bool explicitHasNewTab = false;
+        bool explicitHasDivider = false;
+        bool explicitHasPinnedGroup = false;
+        for (int i = 0; i < explicitModel.rowCount(); ++i) {
+            auto const* row = explicitModel.rowAt(i);
+            if (row->kind == QStringLiteral("newTab"))
+                explicitHasNewTab = true;
+            if (row->kind == QStringLiteral("divider"))
+                explicitHasDivider = true;
+            if (row->kind == QStringLiteral("group") && row->groupId == s2GridGrp)
+                explicitHasPinnedGroup = true;
+        }
+        bool mainHasNewTab = false;
+        for (int i = 0; i < mainModel.rowCount(); ++i) {
+            if (mainModel.rowAt(i)->kind == QStringLiteral("newTab"))
+                mainHasNewTab = true;
+        }
+        check(mainHasNewTab && !explicitHasNewTab && explicitHasDivider && explicitHasPinnedGroup,
+            "RAV-47 SidebarListModel: explicit mode ignores pinnedCollapsed, omits newTab, keeps divider");
+
+        // 3. Scoped explicit model yields tiles for Space 2 grid folder while Space 1 is active.
+        Ravel::SidebarListModel scopedModel;
+        scopedModel.setConfig(&cfg);
+        scopedModel.setTabManager(&tm);
+        scopedModel.setWorkspaceId(space2);
+        scopedModel.setScopeGroupId(s2GridGrp);
+        check(scopedModel.rowCount() == 2
+                && scopedModel.rowIndexForTab(s2GridTab1) >= 0
+                && scopedModel.rowIndexForTab(s2GridTab2) >= 0,
+            "RAV-47 SidebarListModel: scoped explicit model yields Space 2 grid folder tiles");
+
+        // 4. After a move, both models diff cleanly (rowsRemoved / rowsInserted, ZERO modelReset).
+        int mainRemoved = 0, mainReset = 0, expInserted = 0, expReset = 0;
+        QObject::connect(&mainModel, &QAbstractItemModel::rowsRemoved, &mainModel, [&]() { ++mainRemoved; });
+        QObject::connect(&mainModel, &QAbstractItemModel::modelReset, &mainModel, [&]() { ++mainReset; });
+        QObject::connect(&explicitModel, &QAbstractItemModel::rowsInserted, &explicitModel, [&]() { ++expInserted; });
+        QObject::connect(&explicitModel, &QAbstractItemModel::modelReset, &explicitModel, [&]() { ++expReset; });
+
+        int const moveCandidate = tm.createTab(QStringLiteral("https://diff-move.example.com"), false);
+        mainRemoved = 0;
+        mainReset = 0;
+        expInserted = 0;
+        expReset = 0;
+        QVariantMap const mres = tm.moveTabToWorkspace(moveCandidate, space2);
+        check(mres.value(QStringLiteral("ok")).toBool()
+                && mainRemoved >= 1 && mainReset == 0
+                && expInserted >= 1 && expReset == 0
+                && mainModel.rowIndexForTab(moveCandidate) == -1
+                && explicitModel.rowIndexForTab(moveCandidate) >= 0,
+            "RAV-47 SidebarListModel: cross-Space move diffs both models with zero modelReset");
+
+        // 5. Deleting space2 sets workspaceMissing=true and rowCount==0.
+        tm.deleteWorkspace(space2);
+        check(explicitModel.workspaceMissing() && explicitModel.rowCount() == 0,
+            "RAV-47 SidebarListModel: deleting targeted Space sets workspaceMissing=true and rowCount=0");
+    }
+
+    // 6. Destroyed explicit models leave zero dangling connections on TabManager.
+    check(tm.receivers(SIGNAL(structureChanged())) == baselineStructureReceivers,
+        "RAV-47 SidebarListModel: destroyed explicit models return structureChanged receivers to baseline");
+}
+
+void test_rav47_review_probes_and_undo_safety()
+{
+    Ravel::RavelConfig cfg(false);
+    Ravel::TabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    QString const personalWs = QStringLiteral("default");
+    QString const workWs = tm.createWorkspace(QStringLiteral("Work"));
+    QString const researchWs = tm.createWorkspace(QStringLiteral("Research"));
+    QString const research2Ws = tm.createWorkspace(QStringLiteral("Research2"));
+    cfg.setSpaceLoginsMode(researchWs, QStringLiteral("sandboxed"));
+    cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("sandboxed"));
+
+    int const pAnchor = tm.createTab(QStringLiteral("https://personal-anchor.example.com"), true);
+    int const wPeer = tm.createTabInWorkspace(workWs, QStringLiteral("https://work-peer.example.com"), false);
+
+    // Probe B (I-1): split made after move -> undo must refuse without leaving dangling cross-Space split.
+    {
+        int const tB = tm.createTab(QStringLiteral("https://probe-b.example.com"), false);
+        check(tm.moveTabToWorkspace(tB, workWs).value(QStringLiteral("ok")).toBool(),
+            "RAV-47 Probe B: move Personal -> Work succeeds");
+        QString const sgId = tm.splitTabs(wPeer, tB, false, false);
+        check(!sgId.isEmpty() && tm.tabById(tB)->splitGroupId == sgId,
+            "RAV-47 Probe B: post-move split created in Work");
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.tabById(tB)->workspaceId == workWs
+                && tm.tabById(tB)->splitGroupId == sgId
+                && tm.splitGroupById(sgId) != nullptr
+                && tm.splitGroupById(sgId)->workspaceId == workWs,
+            "RAV-47 Probe B: undo refuses after post-move split and preserves valid Work split");
+        tm.unsplitTab(tB);
+    }
+
+    // Probe C (I-1): made Essential after move -> undo must refuse and closing tab leaves no stale Essential slot.
+    {
+        int const tC = tm.createTab(QStringLiteral("https://probe-c.example.com"), false);
+        check(tm.moveTabToWorkspace(tC, workWs).value(QStringLiteral("ok")).toBool(),
+            "RAV-47 Probe C: move Personal -> Work succeeds");
+        tm.setTabEssential(tC, true);
+        check(tm.tabById(tC)->isEssential, "RAV-47 Probe C: tab promoted to Essential after move");
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.tabById(tC)->isEssential,
+            "RAV-47 Probe C: undo refuses after post-move Essential promotion");
+        tm.closeTab(tC);
+        QString const staleKey = QStringLiteral("tab:%1").arg(tC);
+        check(!tm.essentialSlots().contains(staleKey),
+            "RAV-47 Probe C: closing tab leaves zero stale Essential slot entry");
+    }
+
+    // Probe D (B-1): Sandboxed -> Sandboxed -> Essential -> loaded in Shared -> Undo must NEVER flip live view across jars;
+    // AND Sandboxed -> Sandboxed -> destination switched to Shared & loaded -> Undo MUST unload before flipping back to Sandboxed.
+    {
+        int const tD1 = tm.createTabInWorkspace(researchWs, QStringLiteral("https://probe-d1.example.com"), false);
+        tm.setTabLoaded(tD1, true);
+        check(tm.moveTabToWorkspace(tD1, research2Ws).value(QStringLiteral("ok")).toBool()
+                && tm.tabById(tD1)->isLoaded,
+            "RAV-47 Probe D1: Sandboxed -> Sandboxed stays loaded (crossedBoundary=false)");
+        tm.setTabEssential(tD1, true);
+        check(!tm.tabById(tD1)->isLoaded && tm.tabById(tD1)->isEssential,
+            "RAV-47 Probe D1: promote to Essential unloads across Sandboxed -> Shared (B6)");
+        tm.setTabLoaded(tD1, true);
+        check(tm.tabById(tD1)->isLoaded, "RAV-47 Probe D1: Essential tab reloaded in Shared jar");
+        check(!tm.undoLastWorkspaceMove() && tm.tabById(tD1)->isEssential,
+            "RAV-47 Probe D1: undo refuses mutated Essential tab (never flips live Shared view to Sandboxed)");
+        tm.closeTab(tD1);
+
+        int const tD2 = tm.createTabInWorkspace(researchWs, QStringLiteral("https://probe-d2.example.com"), false);
+        tm.setTabLoaded(tD2, true);
+        check(tm.moveTabToWorkspace(tD2, research2Ws).value(QStringLiteral("ok")).toBool()
+                && tm.tabById(tD2)->isLoaded,
+            "RAV-47 Probe D2: Research -> Research2 stays loaded (crossedBoundary=false)");
+        // Switch Research2 to Shared so tD2 is now live in the Shared cookie jar while structural fingerprint still matches.
+        cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("shared"));
+        check(tm.undoLastWorkspaceMove()
+                && tm.tabById(tD2)->workspaceId == researchWs
+                && tm.isWorkspaceSandboxed(tm.tabById(tD2)->workspaceId)
+                && !tm.tabById(tD2)->isLoaded
+                && tm.tabById(tD2)->lifecycleState == Ravel::LifecycleState::Discarded
+                && !tm.tabById(tD2)->explicitlyUnloaded,
+            "RAV-47 Probe D2 (B-1): undo compares current jar vs restored jar and unloads loaded Shared tab before flipping back to Sandboxed");
+        cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("sandboxed"));
+    }
+
+    // Probe E (I-1): moving 1 member out of a 2-member Essential stack dissolves the stack;
+    // Undo must cleanly restore stack + remaining sibling stackId + remove temporary standalone tab: slot.
+    {
+        int const e1 = tm.createTab(QStringLiteral("https://ess-e1.example.com"), false);
+        int const e2 = tm.createTab(QStringLiteral("https://ess-e2.example.com"), false);
+        tm.setTabEssential(e1, true);
+        tm.setTabEssential(e2, true);
+        QString const stId = tm.stackTabs(e1, e2);
+        QString const stackSlotKey = QStringLiteral("stack:%1").arg(stId);
+        QString const e2StandaloneKey = QStringLiteral("tab:%1").arg(e2);
+        int const slotsBefore = static_cast<int>(tm.essentialSlots().size());
+        check(!stId.isEmpty()
+                && tm.essentialSlots().contains(stackSlotKey)
+                && !tm.essentialSlots().contains(e2StandaloneKey),
+            "RAV-47 Probe E: 2-member Essential stack created with single stack: slot");
+
+        check(tm.moveTabToWorkspace(e1, workWs).value(QStringLiteral("ok")).toBool()
+                && tm.stackById(stId) == nullptr
+                && tm.tabById(e2)->stackId.isEmpty()
+                && tm.essentialSlots().contains(e2StandaloneKey),
+            "RAV-47 Probe E: moving e1 out dissolves 2-member stack and replaces slot with standalone tab:e2");
+
+        check(tm.undoLastWorkspaceMove()
+                && tm.tabById(e1)->isEssential
+                && tm.tabById(e1)->stackId == stId
+                && tm.tabById(e2)->isEssential
+                && tm.tabById(e2)->stackId == stId
+                && tm.stackById(stId) != nullptr
+                && tm.stackById(stId)->memberTabIds.size() == 2
+                && tm.essentialSlots().contains(stackSlotKey)
+                && !tm.essentialSlots().contains(e2StandaloneKey)
+                && static_cast<int>(tm.essentialSlots().size()) == slotsBefore,
+            "RAV-47 Probe E: undo restores Essential stack, sibling stackId, and removes temporary standalone tab: slot without duplicate");
+
+        // Probe E2: if remaining sibling was mutated post-move, undo must refuse cleanly.
+        check(tm.moveTabToWorkspace(e1, workWs).value(QStringLiteral("ok")).toBool(),
+            "RAV-47 Probe E2: second move out succeeds");
+        tm.setTabEssential(e2, false);
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.tabById(e1)->workspaceId == workWs
+                && tm.stackById(stId) == nullptr,
+            "RAV-47 Probe E2: undo refuses when dissolved stack sibling mutated post-move");
+    }
+
+    // Probe F (I-2): deleting source Space after move invalidates undo and never orphans tabs.
+    {
+        QString const spaceX = tm.createWorkspace(QStringLiteral("TempSpaceX"));
+        int const tF = tm.createTabInWorkspace(spaceX, QStringLiteral("https://probe-f.example.com"), false);
+        check(tm.moveTabToWorkspace(tF, workWs).value(QStringLiteral("ok")).toBool()
+                && tm.hasWorkspaceMoveUndo(),
+            "RAV-47 Probe F: move SpaceX -> Work records undo");
+        check(tm.deleteWorkspace(spaceX), "RAV-47 Probe F: deleteWorkspace(SpaceX) succeeds");
+        check(!tm.hasWorkspaceMoveUndo()
+                && !tm.undoLastWorkspaceMove()
+                && tm.tabById(tF) != nullptr
+                && tm.tabById(tF)->workspaceId == workWs,
+            "RAV-47 Probe F: deleting SpaceX dismisses undo and keeps tF live in Work (zero orphaned tabs)");
+    }
+
+    // I-3: Split creation inside a non-active Space (organizer column) must NEVER activate a tab in the other Space.
+    {
+        tm.switchWorkspace(personalWs);
+        tm.activateTab(pAnchor);
+        int const wS1 = tm.createTabInWorkspace(workWs, QStringLiteral("https://work-s1.example.com"), false);
+        int const wS2 = tm.createTabInWorkspace(workWs, QStringLiteral("https://work-s2.example.com"), false);
+        int const wS3 = tm.createTabInWorkspace(workWs, QStringLiteral("https://work-s3.example.com"), false);
+        QString const splitInWork = tm.splitTabs(wS1, wS2, false, /*activate=*/false);
+        check(!splitInWork.isEmpty()
+                && tm.activeWorkspaceId() == personalWs
+                && tm.activeTabId() == pAnchor,
+            "RAV-47 I-3: splitTabs(..., activate=false) in non-active Work Space keeps activeTabId in Personal");
+        // Even if activate=true is passed directly for a non-active Space, invariant keeps activeTabId in active Space!
+        QString const splitInWork3 = tm.splitTabs(wS1, wS3, false, /*activate=*/true);
+        check(splitInWork3 == splitInWork
+                && tm.activeWorkspaceId() == personalWs
+                && tm.activeTabId() == pAnchor,
+            "RAV-47 I-3: splitTabs in non-active Space never moves activeTabId out of active Space");
+    }
+
+    // Probe B2: Move folder F from Personal -> Work, add a new tab inside F in Work, then Undo -> refused (no cross-Space dangling groupId).
+    {
+        tm.switchWorkspace(personalWs);
+        QString const fB2 = tm.createGroup(QStringLiteral("FolderB2"), true, QColor(QStringLiteral("#7AA2F7")));
+        int const fB2Tab = tm.createTabInGroup(fB2, QStringLiteral("https://fb2-orig.example.com"), false);
+        check(tm.moveGroupToWorkspace(fB2, workWs).value(QStringLiteral("ok")).toBool()
+                && tm.groupById(fB2)->workspaceId == workWs
+                && tm.tabById(fB2Tab)->workspaceId == workWs,
+            "RAV-47 Probe B2: move folder Personal -> Work succeeds");
+        int const newTabInF = tm.createTabInGroup(fB2, QStringLiteral("https://fb2-added.example.com"), false);
+        check(tm.tabById(newTabInF)->workspaceId == workWs && tm.tabById(newTabInF)->groupId == fB2,
+            "RAV-47 Probe B2: new tab created inside moved folder in Work");
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.groupById(fB2)->workspaceId == workWs
+                && tm.tabById(fB2Tab)->workspaceId == workWs
+                && tm.tabById(newTabInF)->workspaceId == workWs
+                && tm.tabById(newTabInF)->groupId == fB2,
+            "RAV-47 Probe B2: undo refused after adding tab to moved folder (no cross-Space dangling groupId)");
+    }
+
+    // Probe B3: Move folder F from Personal -> Work, add a new subfolder under F in Work, then Undo -> refused (no cross-Space dangling parentGroupId).
+    {
+        tm.switchWorkspace(personalWs);
+        QString const fB3 = tm.createGroup(QStringLiteral("FolderB3"), true, QColor(QStringLiteral("#9ECE6A")));
+        int const fB3Tab = tm.createTabInGroup(fB3, QStringLiteral("https://fb3-orig.example.com"), false);
+        check(tm.moveGroupToWorkspace(fB3, workWs).value(QStringLiteral("ok")).toBool()
+                && tm.groupById(fB3)->workspaceId == workWs
+                && tm.tabById(fB3Tab)->workspaceId == workWs,
+            "RAV-47 Probe B3: move folder Personal -> Work succeeds");
+        tm.switchWorkspace(workWs);
+        QString const subB3 = tm.createGroup(QStringLiteral("SubB3"), true, QColor(QStringLiteral("#BB9AF7")), fB3);
+        tm.switchWorkspace(personalWs);
+        check(!subB3.isEmpty()
+                && tm.groupById(subB3)->workspaceId == workWs
+                && tm.groupById(subB3)->parentGroupId == fB3,
+            "RAV-47 Probe B3: new subfolder created under moved folder in Work");
+        check(!tm.undoLastWorkspaceMove() && !tm.hasWorkspaceMoveUndo()
+                && tm.groupById(fB3)->workspaceId == workWs
+                && tm.groupById(fB3)->workspaceId == tm.groupById(subB3)->workspaceId
+                && tm.groupById(subB3)->parentGroupId == fB3,
+            "RAV-47 Probe B3: undo refused after adding subfolder under moved folder (no cross-Space dangling parentGroupId)");
+    }
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -5023,6 +5742,10 @@ int main(int argc, char* argv[])
     test_rav44_deferred_batch_import();
     test_rav45_reader_mode_state_machine();
     test_rav46_ardia_native_import_and_undo();
+    test_workspace_moves_and_session_boundary();
+    test_cross_space_mutators_refuse();
+    test_sidebar_list_model_workspace_targeting();
+    test_rav47_review_probes_and_undo_safety();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

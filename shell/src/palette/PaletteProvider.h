@@ -127,6 +127,8 @@ signals:
     void toggleSidebarRequested();
     void openArchiveRequested();
     void newSpaceRequested();
+    void organizeSpacesRequested();
+    void moveActiveTabToSpaceRequested();
     void openFallbackRequested();
     void openSiteControlsRequested();
     void raiseMainWindowRequested();
