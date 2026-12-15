@@ -14,6 +14,19 @@ enum class DiscardReason : int {
     UserRequest = 2,
 };
 
+// How the save before an unload went (RavelWebViewItem::beginDiscard).
+enum class DiscardPreparation : int {
+    // No page, Ravel's start page or an empty address: nothing to keep, unload it as it is.
+    NothingToSave = 0,
+    // Upstream said go (its pages saved their history) and the page answered Ravel's capture.
+    Ready = 1,
+    // Upstream never said go: the tab was shown meanwhile, or its pages took too long.
+    NotReady = 2,
+    // Upstream said go, but the page didn't answer Ravel's capture in time, so typed text and
+    // files waiting to upload are unknown.
+    CaptureTimedOut = 3,
+};
+
 // Ravel-side copy of upstream WebView::DiscardBlockers (LibWebView/DiscardBlockers.h). The bits are
 // translated name by name in RavelWebViewItem::discardBlockers(), so an upstream reorder can't
 // silently change their meaning and a removed blocker is a compile error there.

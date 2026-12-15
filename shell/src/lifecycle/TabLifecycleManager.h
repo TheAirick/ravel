@@ -153,6 +153,8 @@ public:
     bool discardingEndsAProcessForTab(int tabId) const;
     // Last relevant blockers that kept an automatic unload from happening (0 = none).
     quint32 lastDiscardBlockers(int tabId) const { return m_lastDiscardBlockers.value(tabId, 0); }
+    // How the last unload request of a tab was prepared (DiscardPreparation), or -1.
+    int lastDiscardPreparation(int tabId) const { return m_lastDiscardPreparation.value(tabId, -1); }
     // When the last declined automatic unload of a tab may be tried again (0 = no back-off).
     qint64 discardRetryAfterMs(int tabId) const { return m_discardRetryAfterMs.value(tabId, 0); }
     bool isDiscardInFlight(int tabId) const { return m_discardInFlightTabs.contains(tabId); }
@@ -217,7 +219,7 @@ private:
     bool compressFrozen(int tabId, qint64 now, bool force = false);
     void enforceLevelsNow();
     void discardTabAsync(int tabId, DiscardReason reason);
-    void finishDiscard(int tabId, DiscardReason reason, bool upstreamReady, DiscardSnapshot snapshot);
+    void finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot);
     // A declined automatic unload: the tab stays loaded, is frozen again if its level says so,
     // and isn't tried again for kDiscardDeclinedRetryMs.
     void declineDiscard(int tabId, DiscardReason reason, quint32 why);
@@ -231,6 +233,7 @@ private:
     QVector<QMetaObject::Connection> m_managerConns;
     QHash<int, QVector<QMetaObject::Connection>> m_webViewPidConns;
     QHash<int, quint32> m_lastDiscardBlockers;
+    QHash<int, int> m_lastDiscardPreparation;
     std::function<quint32(int, DiscardReason)> m_discardBlockersForTesting;
     std::function<bool(int)> m_endsAProcessForTesting;
 

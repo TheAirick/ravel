@@ -177,6 +177,7 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 m_discardInFlightSinceMs.remove(tabId);
                 m_discardRetryAfterMs.remove(tabId);
                 m_lastDiscardBlockers.remove(tabId);
+                m_lastDiscardPreparation.remove(tabId);
                 m_sleepRuntime.remove(tabId);
                 recomputeStats();
             }));
@@ -193,6 +194,7 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
                 m_discardInFlightSinceMs.remove(tabId);
                 m_discardRetryAfterMs.remove(tabId);
                 m_lastDiscardBlockers.remove(tabId);
+                m_lastDiscardPreparation.remove(tabId);
                 m_sleepRuntime.remove(tabId);
                 recomputeStats();
             }));
@@ -1278,7 +1280,7 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
     thawTabSync(tabId);
 
     if (!tab->webView || !tab->webView->hasLivePageView()) {
-        finishDiscard(tabId, reason, /*upstreamReady=*/false, DiscardSnapshot {});
+        finishDiscard(tabId, reason, DiscardPreparation::NothingToSave, DiscardSnapshot {});
         return;
     }
 
@@ -1287,26 +1289,28 @@ void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
     m_discardInFlightTabs.insert(tabId);
     m_discardInFlightSinceMs.insert(tabId, currentTimeMs());
     QPointer<RavelWebViewItem> view = tab->webView;
-    view->beginDiscard(reason, [this, tabId, reason, view](bool upstreamReady, DiscardSnapshot snap) {
+    view->beginDiscard(reason, [this, tabId, reason, view](DiscardPreparation preparation, DiscardSnapshot snap) {
         if (!m_discardInFlightTabs.contains(tabId)) {
             // Cancelled meanwhile (the tab was closed, woken or unloaded another way).
-            if (upstreamReady && view)
+            if (view && (preparation == DiscardPreparation::Ready || preparation == DiscardPreparation::CaptureTimedOut))
                 view->declineDiscard();
             return;
         }
-        finishDiscard(tabId, reason, upstreamReady, std::move(snap));
+        finishDiscard(tabId, reason, preparation, std::move(snap));
     });
 }
 
-void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, bool upstreamReady, DiscardSnapshot snapshot)
+void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, DiscardPreparation preparation, DiscardSnapshot snapshot)
 {
     m_discardInFlightTabs.remove(tabId);
     m_discardInFlightSinceMs.remove(tabId);
+    m_lastDiscardPreparation.insert(tabId, static_cast<int>(preparation));
     if (!m_tabManager)
         return;
     auto const* cur = m_tabManager->tabById(tabId);
     RavelWebViewItem* view = cur ? cur->webView.data() : nullptr;
     bool const automatic = reason != DiscardReason::UserRequest;
+    bool const upstreamReady = preparation == DiscardPreparation::Ready || preparation == DiscardPreparation::CaptureTimedOut;
 
     // Re-check full exemptions right before teardown: a tab that started playing audio, became
     // visible, entered PiP or became agent-active while its state was saved is spared (and not
@@ -1318,8 +1322,10 @@ void TabLifecycleManager::finishDiscard(int tabId, DiscardReason reason, bool up
     }
 
     if (automatic) {
-        // Upstream never said go (the tab was shown meanwhile, or its pages took too long).
-        if (view && view->hasLivePageView() && !upstreamReady) {
+        // Upstream never said go (the tab was shown meanwhile, or its pages took too long), or the
+        // page didn't answer Ravel's capture, so typed text and files waiting to upload are
+        // unknown: keep it. A tab with nothing to save (no page, the start page) just unloads.
+        if (preparation == DiscardPreparation::NotReady || preparation == DiscardPreparation::CaptureTimedOut) {
             declineDiscard(tabId, reason, DiscardBlocker::StateNotKept);
             return;
         }

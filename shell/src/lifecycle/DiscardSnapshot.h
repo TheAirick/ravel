@@ -62,6 +62,8 @@ struct DiscardSnapshot {
     QVector<CapturedMedia> media;
     // A file input on the page holds chosen or dropped files (an upload not sent yet). Chosen files
     // can't come back, so an automatic unload waits (DiscardBlocker::FileSelected). Memory only.
+    // The page didn't answer the capture script in time (this snapshot has the address only).
+    bool captureTimedOut { false };
     bool filesPending { false };
     bool valid { false };
     // Set when the snapshot came from session.json after a restart (no fields, no upstream state).

@@ -4125,10 +4125,10 @@ void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot
         if (*completed)
             return;
         *completed = true;
-        std::cerr << "ravel-shell: smart resume: the page didn't answer within " << clampedTimeout
-                  << " ms; unloading with its address only\n";
+        std::cerr << "ravel-shell: smart resume: the page didn't answer within " << clampedTimeout << " ms\n";
         DiscardSnapshot fallback;
         fallback.url = capturedUrl;
+        fallback.captureTimedOut = true;
         (*cb)(std::move(fallback));
     });
 
@@ -4149,7 +4149,7 @@ void RavelWebViewItem::applyDiscardSnapshot(DiscardSnapshot const& snapshot)
 
 void RavelWebViewItem::beginDiscard(
     DiscardReason reason,
-    std::function<void(bool upstreamReady, DiscardSnapshot snapshot)> callback,
+    std::function<void(DiscardPreparation preparation, DiscardSnapshot snapshot)> callback,
     int timeoutMs)
 {
     if (!callback)
@@ -4164,11 +4164,11 @@ void RavelWebViewItem::beginDiscard(
 
     bool const hasPage = m_pageView && m_pageView->has_traversable() && !m_showingStartPage && !m_url.isEmpty();
     if (!hasPage) {
+        // Nothing the user would miss: the tab unloads as it is, without asking upstream.
         m_discardPhase = DiscardPhase::Capturing;
-        captureDiscardSnapshot([safeThis, generation](DiscardSnapshot snap) {
-            if (safeThis && safeThis->m_discardGeneration == generation)
-                safeThis->finishDiscardRequest(false, std::move(snap));
-        });
+        DiscardSnapshot nothing;
+        nothing.url = m_url;
+        finishDiscardRequest(DiscardPreparation::NothingToSave, std::move(nothing));
         return;
     }
 
@@ -4183,7 +4183,7 @@ void RavelWebViewItem::beginDiscard(
         m_discardPhase = DiscardPhase::Capturing;
         captureDiscardSnapshot([safeThis, generation](DiscardSnapshot snap) {
             if (safeThis && safeThis->m_discardGeneration == generation)
-                safeThis->finishDiscardRequest(false, std::move(snap));
+                safeThis->finishDiscardRequest(DiscardPreparation::NotReady, std::move(snap));
         });
         return;
     }
@@ -4200,7 +4200,7 @@ void RavelWebViewItem::beginDiscard(
         safeThis->m_discardPhase = DiscardPhase::Capturing;
         safeThis->captureDiscardSnapshot([safeThis, generation](DiscardSnapshot snap) {
             if (safeThis && safeThis->m_discardGeneration == generation)
-                safeThis->finishDiscardRequest(false, std::move(snap));
+                safeThis->finishDiscardRequest(DiscardPreparation::NotReady, std::move(snap));
         }, kDiscardCaptureTimeoutMs);
     });
 }
@@ -4215,24 +4215,30 @@ void RavelWebViewItem::handleUpstreamReadyToDiscard()
     // Called from inside upstream's did_request_discard(): the capture script (and the caller's
     // decision, which may drop this view) run on later event-loop turns.
     captureDiscardSnapshot([safeThis, generation](DiscardSnapshot snap) {
-        if (safeThis && safeThis->m_discardGeneration == generation)
-            safeThis->finishDiscardRequest(true, std::move(snap));
+        if (safeThis && safeThis->m_discardGeneration == generation) {
+            DiscardPreparation const preparation = snap.captureTimedOut ? DiscardPreparation::CaptureTimedOut : DiscardPreparation::Ready;
+            safeThis->finishDiscardRequest(preparation, std::move(snap));
+        }
     }, kDiscardCaptureTimeoutMs);
 }
 
-void RavelWebViewItem::finishDiscardRequest(bool upstreamReady, DiscardSnapshot snapshot)
+void RavelWebViewItem::finishDiscardRequest(DiscardPreparation preparation, DiscardSnapshot snapshot)
 {
     if (m_discardPhase != DiscardPhase::Capturing)
         return;
-    bool const stillPending = upstreamReady && m_pageView && m_pageView->discard_bridge().requestPending();
+    bool const upstreamSaidGo = preparation == DiscardPreparation::Ready || preparation == DiscardPreparation::CaptureTimedOut;
+    bool const stillPending = upstreamSaidGo && m_pageView && m_pageView->discard_bridge().requestPending();
+    // Upstream's go-ahead lapsed meanwhile (the tab was shown): it counts as never given.
+    if (upstreamSaidGo && !stillPending)
+        preparation = DiscardPreparation::NotReady;
     m_discardPhase = stillPending ? DiscardPhase::AwaitingDecision : DiscardPhase::Idle;
     auto callback = std::move(m_discardCallback);
     m_discardCallback = nullptr;
     if (!callback)
         return;
     // Never let the caller tear this view down from inside a LibWebView callback.
-    QTimer::singleShot(0, QCoreApplication::instance(), [callback = std::move(callback), stillPending, snapshot = std::move(snapshot)]() mutable {
-        callback(stillPending, std::move(snapshot));
+    QTimer::singleShot(0, QCoreApplication::instance(), [callback = std::move(callback), preparation, snapshot = std::move(snapshot)]() mutable {
+        callback(preparation, std::move(snapshot));
     });
 }
 

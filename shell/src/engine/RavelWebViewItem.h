@@ -210,15 +210,15 @@ public:
 
     // RAV-48 step 3 (smart resume): upstream's unload flow, through DiscardBridge (design §5.1).
     // The pages save where the user was into the tab's session history, then Ravel's capture
-    // script runs. `callback` runs once, on a later event-loop turn, with upstreamReady = false
-    // when upstream never asked to go ahead (the tab became visible, the view went away, or it
-    // took longer than timeoutMs); the snapshot is Ravel's own capture either way. The caller then
-    // calls keepDiscardState() and drops the view, or declineDiscard().
+    // script runs. `callback` runs once, on a later event-loop turn, with how that went
+    // (DiscardPreparation: nothing to save, ready, upstream never said go within timeoutMs, or the
+    // capture timed out); the snapshot is Ravel's own capture. The caller then calls
+    // keepDiscardState() and drops the view, or declineDiscard().
     static constexpr int kDiscardRequestTimeoutMs = 2500;
     static constexpr int kDiscardCaptureTimeoutMs = 1000;
     void beginDiscard(
         DiscardReason reason,
-        std::function<void(bool upstreamReady, DiscardSnapshot snapshot)> callback,
+        std::function<void(DiscardPreparation preparation, DiscardSnapshot snapshot)> callback,
         int timeoutMs = kDiscardRequestTimeoutMs);
     bool discardRequestPending() const { return m_discardPhase != DiscardPhase::Idle; }
     // Upstream keeps the tab's sessionStorage, mute state and history (snapshot.kept). False when
@@ -603,10 +603,10 @@ private:
         AwaitingDecision,
     };
     void handleUpstreamReadyToDiscard();
-    void finishDiscardRequest(bool upstreamReady, DiscardSnapshot snapshot);
+    void finishDiscardRequest(DiscardPreparation preparation, DiscardSnapshot snapshot);
     DiscardPhase m_discardPhase { DiscardPhase::Idle };
     quint64 m_discardGeneration { 0 };
-    std::function<void(bool, DiscardSnapshot)> m_discardCallback;
+    std::function<void(DiscardPreparation, DiscardSnapshot)> m_discardCallback;
     std::shared_ptr<KeptDiscardState> m_pendingRestore;
     QString m_pendingRestorePageUrl;
     QString m_pendingRestoreResumeUrl;
