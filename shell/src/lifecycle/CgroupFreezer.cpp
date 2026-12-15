@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 #include <QTimer>
 
 #if defined(RAVEL_HAS_QT_DBUS)
@@ -21,6 +22,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <iostream>
+#include <limits>
 #include <poll.h>
 #include <signal.h>
 #include <sys/syscall.h>
@@ -268,6 +270,117 @@ bool CgroupFreezer::parseCgroupEventsFrozen(QByteArray const& eventsContent)
             return false;
     }
     return false;
+}
+
+bool CgroupFreezer::parseCgroupEventsPopulated(QByteArray const& eventsContent)
+{
+    for (QByteArray const& rawLine : eventsContent.split('\n')) {
+        QByteArray const line = rawLine.trimmed();
+        if (line == "populated 0")
+            return false;
+        if (line == "populated 1")
+            return true;
+    }
+    return true; // unknown: treat as in use
+}
+
+bool CgroupFreezer::parseScopeUnitName(QString const& name, pid_t& shellPid, int& tabId)
+{
+    static QRegularExpression const re(QStringLiteral("^ravel-tab-([0-9]{1,10})-([0-9]{1,10})\\.scope$"));
+    QRegularExpressionMatch const m = re.match(name);
+    if (!m.hasMatch())
+        return false;
+    bool okPid = false;
+    bool okTab = false;
+    qlonglong const pid = m.captured(1).toLongLong(&okPid);
+    qlonglong const tab = m.captured(2).toLongLong(&okTab);
+    if (!okPid || !okTab || pid <= 1 || pid > std::numeric_limits<pid_t>::max() || tab < 0 || tab > std::numeric_limits<int>::max())
+        return false;
+    shellPid = static_cast<pid_t>(pid);
+    tabId = static_cast<int>(tab);
+    return true;
+}
+
+QStringList CgroupFreezer::staleScopeUnitsToStop(QString const& appSliceDir, pid_t selfShellPid,
+    std::function<bool(pid_t)> const& isProcessAlive)
+{
+    QStringList out;
+    QDir const slice(appSliceDir);
+    if (appSliceDir.isEmpty() || !slice.exists())
+        return out;
+    QStringList const entries = slice.entryList({ QStringLiteral("ravel-tab-*.scope") }, QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name);
+    for (QString const& name : entries) {
+        pid_t shellPid = 0;
+        int tabId = -1;
+        if (!parseScopeUnitName(name, shellPid, tabId))
+            continue;
+        // A running shell (this one, or the one the user has open) owns its scopes.
+        if (shellPid == selfShellPid || !isProcessAlive || isProcessAlive(shellPid))
+            continue;
+        QByteArray const events = readSmallProcOrSysFile(slice.filePath(name) + QStringLiteral("/cgroup.events"));
+        if (events.isEmpty() || parseCgroupEventsPopulated(events))
+            continue; // still has processes: never stop (that would kill them)
+        out.append(name);
+    }
+    return out;
+}
+
+void CgroupFreezer::stopStaleScopeUnitsOnce()
+{
+    if (m_staleScopesSwept || m_backendKind != Backend::Systemd)
+        return;
+    m_staleScopesSwept = true;
+#if defined(RAVEL_HAS_QT_DBUS)
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return;
+    uid_t const uid = ::getuid();
+    QString const appSlice = m_cgroupRoot + QStringLiteral("/user.slice/user-%1.slice/user@%1.service/app.slice").arg(uid);
+    auto alive = [](pid_t pid) { return ::kill(pid, 0) == 0 || errno == EPERM; };
+    for (QString const& name : staleScopeUnitsToStop(appSlice, m_shellPid, alive)) {
+        QDBusMessage msg = QDBusMessage::createMethodCall(
+            QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
+            QString::fromLatin1(kSystemdManagerIface), QStringLiteral("StopUnit"));
+        msg << name << QStringLiteral("fail");
+        bus.asyncCall(msg, 2000);
+    }
+#endif
+}
+
+void CgroupFreezer::releaseScopeUnit(ScopeRecord& rec, bool blocking)
+{
+    if (rec.released || !rec.created || m_backendKind != Backend::Systemd)
+        return;
+    rec.released = true;
+#if defined(RAVEL_HAS_QT_DBUS)
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    if (!bus.isConnected())
+        return;
+    // Only an empty scope is stopped: stopping a scope kills what is inside it.
+    bool empty = false;
+    if (QString const events = scopeFilePath(rec, QStringLiteral("cgroup.events")); !events.isEmpty()) {
+        QByteArray const content = readSmallProcOrSysFile(events);
+        empty = !content.isEmpty() && !parseCgroupEventsPopulated(content);
+    }
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kSystemdService), QString::fromLatin1(kSystemdPath),
+        QString::fromLatin1(kSystemdManagerIface), empty ? QStringLiteral("StopUnit") : QStringLiteral("AbandonScope"));
+    msg << rec.name;
+    if (empty)
+        msg << QStringLiteral("fail");
+    if (blocking)
+        bus.call(msg, QDBus::Block, 300);
+    else
+        bus.asyncCall(msg, 2000);
+#else
+    Q_UNUSED(blocking);
+#endif
+}
+
+void CgroupFreezer::releaseAllScopes()
+{
+    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it)
+        releaseScopeUnit(it.value(), /*blocking=*/true);
 }
 
 pid_t CgroupFreezer::parsePpidFromProcStat(QByteArray const& procStatContent)
@@ -569,8 +682,10 @@ void CgroupFreezer::dissociateTab(int tabId)
         prunePidIfUnused(pid);
     }
 
-    if (auto it = m_scopes.find(tabId); it != m_scopes.end() && it->members.isEmpty() && it->attachInFlight.isEmpty())
+    if (auto it = m_scopes.find(tabId); it != m_scopes.end() && it->members.isEmpty() && it->attachInFlight.isEmpty()) {
+        releaseScopeUnit(it.value(), /*blocking=*/false);
         m_scopes.erase(it);
+    }
 
     reconcile();
 }
@@ -1078,9 +1193,11 @@ void CgroupFreezer::startTransientScopeAsync(int tabId, QSet<pid_t> const& pidsI
     }
 
     registerSystemdDbusTypesOnce();
+    stopStaleScopeUnitsOnce();
 
     ScopeRecord& rec = it.value();
     rec.creationInFlight = true;
+    rec.released = false;
     rec.resolveRetries = 0;
 
     QList<quint32> pidList;

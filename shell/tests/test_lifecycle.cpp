@@ -1523,6 +1523,34 @@ void testSessionRoundTripOfSleepLevels()
     expect(!restoredGroup.isEmpty() && restored.groupSleepLevel(restoredGroup) == QStringLiteral("always-awake"),
         QStringLiteral("folder level survives a restart"));
 }
+
+void testStaleScopeUnitsAreFoundSafely()
+{
+    pid_t shellPid = 0;
+    int tabId = -1;
+    expect(CgroupFreezer::parseScopeUnitName(QStringLiteral("ravel-tab-4242-17.scope"), shellPid, tabId) && shellPid == 4242 && tabId == 17,
+        QStringLiteral("scope unit names parse"));
+    for (char const* bad : { "ravel-tab-4242.scope", "ravel-tab-1-3.scope", "ravel-tab-x-3.scope", "app-ravel-tab-4242-1.scope", "ravel-tab-4242-1.service" })
+        expect(!CgroupFreezer::parseScopeUnitName(QString::fromLatin1(bad), shellPid, tabId), QStringLiteral("reject unit name %1").arg(QString::fromLatin1(bad)));
+    expect(!CgroupFreezer::parseCgroupEventsPopulated("populated 0\nfrozen 0\n") && CgroupFreezer::parseCgroupEventsPopulated("populated 1\nfrozen 1\n"),
+        QStringLiteral("cgroup.events populated parses"));
+
+    QTemporaryDir slice;
+    auto makeScope = [&](QString const& name, bool populated) {
+        QDir(slice.path()).mkpath(name);
+        writeFileBytes(slice.path() + QLatin1Char('/') + name + QStringLiteral("/cgroup.events"),
+            populated ? QByteArray("populated 1\nfrozen 0\n") : QByteArray("populated 0\nfrozen 0\n"));
+    };
+    makeScope(QStringLiteral("ravel-tab-1000-1.scope"), false); // this shell
+    makeScope(QStringLiteral("ravel-tab-2000-4.scope"), false); // another running shell (the user's browser)
+    makeScope(QStringLiteral("ravel-tab-3000-7.scope"), false); // dead shell, empty: stop
+    makeScope(QStringLiteral("ravel-tab-3000-8.scope"), true); // dead shell, processes left: keep
+    makeScope(QStringLiteral("app-something.scope"), false); // not ours
+    QSet<pid_t> const alive { 1000, 2000 };
+    QStringList const toStop = CgroupFreezer::staleScopeUnitsToStop(slice.path(), 1000, [&](pid_t pid) { return alive.contains(pid); });
+    expect(toStop == QStringList { QStringLiteral("ravel-tab-3000-7.scope") },
+        QStringLiteral("only empty scopes of shells that are gone are stopped (got %1)").arg(toStop.join(QLatin1Char(','))));
+}
 }
 
 int main(int argc, char** argv)
@@ -1550,6 +1578,7 @@ int main(int argc, char** argv)
     testPsiStormUnloadsCalmly();
     testFreezeTabsUnloadOnlyAsLastResort();
     testSessionRoundTripOfSleepLevels();
+    testStaleScopeUnitsAreFoundSafely();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

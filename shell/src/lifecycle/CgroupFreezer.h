@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 
 #include <algorithm>
 #include <functional>
@@ -122,6 +123,18 @@ public:
     int appliedCpuWeight(int tabId) const;
     static QHash<QString, quint64> parseMemoryStat(QByteArray const& content);
 
+    // ---- RAV-48: scope unit hygiene ----
+    // systemd can miss that a scope went empty when its processes were moved out (not exited),
+    // leaving an empty "running" unit behind. At shutdown every scope this shell made is handed
+    // back: empty ones are stopped (nothing in them to kill), the rest abandoned.
+    void releaseAllScopes();
+    // Empty scopes left by Ravel shells that are no longer running (crashes): the unit names to
+    // stop. Scopes of any running process's shell, and scopes with processes, are never listed.
+    static QStringList staleScopeUnitsToStop(QString const& appSliceDir, pid_t selfShellPid,
+        std::function<bool(pid_t)> const& isProcessAlive);
+    static bool parseScopeUnitName(QString const& name, pid_t& shellPid, int& tabId);
+    static bool parseCgroupEventsPopulated(QByteArray const& eventsContent);
+
     // ---- Pure testable helpers ----
     static QString expectedScopeName(pid_t shellPid, int tabId);
     static QString parseCgroupV2RelativePath(QByteArray const& procCgroupContent);
@@ -165,7 +178,11 @@ private:
         int resolveRetries { 0 };
         int cpuWeight { kDefaultCpuWeight }; // last weight applied
         bool cpuWeightViaSystemd { false }; // cpu.weight not writable: use SetUnitProperties
+        bool released { false }; // handed back to systemd (stopped or abandoned)
     };
+
+    void releaseScopeUnit(ScopeRecord& rec, bool blocking);
+    void stopStaleScopeUnitsOnce();
 
     void probeBackend();
     void markBackendUnavailableOnce(QString const& reason);
@@ -219,6 +236,7 @@ private:
     QHash<int, bool> m_lastTabFrozen;
     QHash<pid_t, bool> m_lastPidFrozen;
     bool m_inReconcile { false };
+    bool m_staleScopesSwept { false };
     bool m_reconcileAgain { false };
 
     TestBackendHooks m_testHooks;

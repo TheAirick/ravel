@@ -1085,6 +1085,8 @@ void TabLifecycleManager::thawAllAndShutdown()
     m_sweepTimer.stop();
     m_psiMonitor.disarm();
     m_freezer.thawAll();
+    // RAV-48: hand every tab scope back to systemd so none is left behind as an empty unit.
+    m_freezer.releaseAllScopes();
     m_discardInFlightTabs.clear();
 }
 
