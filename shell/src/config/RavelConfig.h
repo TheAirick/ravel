@@ -135,6 +135,8 @@ class RavelConfig : public QObject {
 
     // Opt-in local automation & per-Space access policy (RAV-37)
     Q_PROPERTY(bool automationEnabled READ automationEnabled WRITE setAutomationEnabled NOTIFY configChanged)
+    Q_PROPERTY(bool automationSpaceEnabled READ automationSpaceEnabled WRITE setAutomationSpaceEnabled NOTIFY configChanged)
+    Q_PROPERTY(bool automationSpaceEffectiveEnabled READ automationSpaceEffectiveEnabled NOTIFY configChanged)
     Q_PROPERTY(QString automationDefaultTrust READ automationDefaultTrust WRITE setAutomationDefaultTrust NOTIFY configChanged)
     Q_PROPERTY(bool automationAllowAgentAuth READ automationAllowAgentAuth NOTIFY configChanged)
     Q_PROPERTY(int automationRevision READ automationRevision NOTIFY configChanged)
@@ -405,6 +407,9 @@ public:
 
     bool automationEnabled() const { return m_state.automationEnabled; }
     Q_INVOKABLE void setAutomationEnabled(bool enabled);
+    bool automationSpaceEnabled() const { return m_state.automationSpaceEnabled; }
+    Q_INVOKABLE void setAutomationSpaceEnabled(bool enabled);
+    bool automationSpaceEffectiveEnabled() const { return m_state.automationEnabled && m_state.automationSpaceEnabled; }
     QString automationDefaultTrust() const { return m_state.automationDefaultTrust; }
     Q_INVOKABLE void setAutomationDefaultTrust(QString const& trust);
     bool automationAllowAgentAuth() const { return m_state.automationAllowAgentAuth; }
@@ -588,6 +593,7 @@ private:
         double readerLineHeight { 1.65 };
 
         bool automationEnabled { false };
+        bool automationSpaceEnabled { true };
         QString automationDefaultTrust { QStringLiteral("off") };
         bool automationAllowAgentAuth { false };
         QMap<QString, SpaceAutomationPolicy> automationSpaces;

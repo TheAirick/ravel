@@ -253,6 +253,18 @@ bool AuthReadPolicy::isAllowedAutomationKey(QString const& keyName)
     return kKeys.contains(keyName);
 }
 
+bool AuthReadPolicy::isAutomationSpaceIdentifier(QString const& spaceId, QString const& spaceName)
+{
+    QString const idTrim = spaceId.trimmed();
+    QString const nameTrim = spaceName.trimmed();
+    if (idTrim.compare(QStringLiteral("automation"), Qt::CaseInsensitive) == 0
+        || nameTrim.compare(QStringLiteral("Automation"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    return RavelConfig::slugifySpaceName(idTrim) == QStringLiteral("automation")
+        || RavelConfig::slugifySpaceName(nameTrim) == QStringLiteral("automation");
+}
+
 PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
     RavelConfig const* config,
     bool spaceFound,
@@ -267,6 +279,13 @@ PolicyDecision AuthReadPolicy::evaluateLiveTabPolicy(
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("automation_disabled");
         dec.message = QStringLiteral("Local automation is disabled (automation.enabled = false).");
+        return dec;
+    }
+
+    if (!config->automationSpaceEnabled() && isAutomationSpaceIdentifier(spaceId, spaceName)) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("automation_space_disabled");
+        dec.message = QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false).");
         return dec;
     }
 
@@ -376,6 +395,13 @@ PolicyDecision AuthReadPolicy::evaluateSpaceReadPolicy(
         return dec;
     }
 
+    if (!config->automationSpaceEnabled() && isAutomationSpaceIdentifier(spaceId, spaceName)) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("automation_space_disabled");
+        dec.message = QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false).");
+        return dec;
+    }
+
     if (!spaceFound) {
         dec.status = QStringLiteral("error");
         dec.reason = QStringLiteral("space_not_found");
@@ -425,6 +451,13 @@ PolicyDecision AuthReadPolicy::evaluateSpaceMutationPolicy(
         dec.status = QStringLiteral("denied");
         dec.reason = QStringLiteral("automation_disabled");
         dec.message = QStringLiteral("Local automation is disabled (automation.enabled = false).");
+        return dec;
+    }
+
+    if (!config->automationSpaceEnabled() && isAutomationSpaceIdentifier(spaceId, spaceName)) {
+        dec.status = QStringLiteral("denied");
+        dec.reason = QStringLiteral("automation_space_disabled");
+        dec.message = QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false).");
         return dec;
     }
 

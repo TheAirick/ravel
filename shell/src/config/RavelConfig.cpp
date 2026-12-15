@@ -3063,6 +3063,17 @@ void RavelConfig::setAutomationEnabled(bool enabled)
         [enabled](ConfigState& s) { s.automationEnabled = enabled; });
 }
 
+void RavelConfig::setAutomationSpaceEnabled(bool enabled)
+{
+    if (m_state.automationSpaceEnabled == enabled)
+        return;
+    commitSetting(
+        QStringLiteral("automation"),
+        QStringLiteral("automation_space_enabled"),
+        ConfigTomlValue::fromLiteral(enabled ? QStringLiteral("true") : QStringLiteral("false")),
+        [enabled](ConfigState& s) { s.automationSpaceEnabled = enabled; });
+}
+
 void RavelConfig::setAutomationDefaultTrust(QString const& trust)
 {
     if (!isValidAutomationTrust(trust))
@@ -3730,6 +3741,10 @@ bool RavelConfig::resetKeyInState(ConfigState& s, QString const& section, QStrin
             s.automationEnabled = false;
             return true;
         }
+        if (key == QStringLiteral("automation_space_enabled")) {
+            s.automationSpaceEnabled = true;
+            return true;
+        }
         if (key == QStringLiteral("default_trust")) {
             s.automationDefaultTrust = QStringLiteral("off");
             return true;
@@ -3894,6 +3909,7 @@ void RavelConfig::resetCategory(QString const& category)
     } else if (category == QStringLiteral("automation")) {
         keys = {
             { QStringLiteral("automation"), QStringLiteral("enabled") },
+            { QStringLiteral("automation"), QStringLiteral("automation_space_enabled") },
             { QStringLiteral("automation"), QStringLiteral("default_trust") },
             { QStringLiteral("automation"), QStringLiteral("allow_agent_auth") },
         };
@@ -4644,6 +4660,12 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         fail(QStringLiteral("automation.enabled must be a boolean"));
                     else
                         target.automationEnabled = b;
+                } else if (key == QStringLiteral("automation_space_enabled")) {
+                    bool b = true;
+                    if (!parse_toml_bool(rawValue, b))
+                        fail(QStringLiteral("automation.automation_space_enabled must be a boolean"));
+                    else
+                        target.automationSpaceEnabled = b;
                 } else if (key == QStringLiteral("allow_agent_auth")) {
                     bool b = false;
                     if (!parse_toml_bool(rawValue, b))

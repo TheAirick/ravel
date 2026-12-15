@@ -781,6 +781,20 @@ void AgentBridgeService::setConfig(RavelConfig* config)
             if (!m_config || !m_config->automationEnabled()) {
                 cancelAll();
                 clearAllAgentTimers();
+            } else if (!m_config->automationSpaceEnabled() && m_tabManager) {
+                QVector<int> autoTabIds;
+                for (TabEntry const& t : m_tabManager->tabs()) {
+                    if (!t.isEssential && m_tabManager->isAutomationWorkspace(t.workspaceId))
+                        autoTabIds.append(t.id);
+                }
+                for (int tid : autoTabIds) {
+                    clearTabAgentTimer(tid);
+                    cancelOpsForTab(
+                        tid,
+                        QStringLiteral("automation_space_disabled"),
+                        QStringLiteral("The dedicated Automation Space was turned off."),
+                        false);
+                }
             }
             syncConsoleCaptureAllTabs();
         });
@@ -892,6 +906,7 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
     auto const* ws = m_tabManager->workspaceById(tab->workspaceId);
     QString const wsName = ws ? ws->name : tab->workspaceId;
     bool const allowed = cfg && cfg->automationEnabled()
+        && !(m_tabManager->isAutomationWorkspace(tab->workspaceId) && !cfg->automationSpaceEnabled())
         && cfg->spaceAutomationTrust(tab->workspaceId, wsName) != QStringLiteral("off");
     if (!allowed) {
         view->setConsoleOriginValidator({});
@@ -906,6 +921,8 @@ void AgentBridgeService::syncConsoleCaptureForTab(int tabId)
             return false;
         RavelConfig* c = safeThis->effectiveConfig();
         if (!c || !c->automationEnabled())
+            return false;
+        if (!c->automationSpaceEnabled() && AuthReadPolicy::isAutomationSpaceIdentifier(spaceId, wsName))
             return false;
         if (c->spaceAutomationTrust(spaceId, wsName) == QStringLiteral("off"))
             return false;
@@ -1171,6 +1188,13 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         if (auto const* ws = m_tabManager->workspaceById(spaceIdParam)) {
             resolvedSpaceId = ws->id;
             resolvedSpaceName = ws->name;
+        } else if (!cfg->automationSpaceEnabled() && AuthReadPolicy::isAutomationSpaceIdentifier(spaceIdParam)) {
+            out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("automation_space_disabled"),
+                QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                spaceIdParam);
+            return out;
         } else {
             out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"),
@@ -1181,6 +1205,14 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
         }
     } else if (!spaceQuery.isEmpty()) {
         if (!resolveSpace(spaceQuery, resolvedSpaceId, resolvedSpaceName)) {
+            if (!cfg->automationSpaceEnabled() && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)) {
+                out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("automation_space_disabled"),
+                    QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                    spaceQuery);
+                return out;
+            }
             out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"),
                 QStringLiteral("space_not_found"),
@@ -1188,6 +1220,17 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
                 spaceQuery);
             return out;
         }
+    }
+
+    if (!cfg->automationSpaceEnabled()
+        && !resolvedSpaceId.isEmpty()
+        && m_tabManager->isAutomationWorkspace(resolvedSpaceId)) {
+        out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            resolvedSpaceName);
+        return out;
     }
 
     TabEntry const* tab = nullptr;
@@ -1229,6 +1272,14 @@ AgentBridgeService::ResolvedTarget AgentBridgeService::resolveTargetTab(
             if (requireFullControl) {
                 // RAV-42 §1.4 G7: Mutating commands with no tab_id and no space resolve within
                 // the Automation Space — NEVER fall back to the user's active Space implicitly.
+                if (!cfg->automationSpaceEnabled()) {
+                    out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
+                        QStringLiteral("denied"),
+                        QStringLiteral("automation_space_disabled"),
+                        QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                        QStringLiteral("Automation"));
+                    return out;
+                }
                 if (!resolveSpace(QStringLiteral("automation"), resolvedSpaceId, resolvedSpaceName)) {
                     out.errorJson = AuthReadPolicy::buildDeniedOrErrorJson(
                         QStringLiteral("error"),
@@ -1599,11 +1650,27 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
     QString filterSpaceName;
     if (!spaceFilter.isEmpty()) {
         if (!resolveSpace(spaceFilter, filterSpaceId, filterSpaceName)) {
+            if (!cfg->automationSpaceEnabled() && AuthReadPolicy::isAutomationSpaceIdentifier(spaceFilter)) {
+                callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("automation_space_disabled"),
+                    QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                    spaceFilter));
+                return;
+            }
             callback(AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"),
                 QStringLiteral("space_not_found"),
                 QStringLiteral("The requested Space was not found."),
                 spaceFilter));
+            return;
+        }
+        if (!cfg->automationSpaceEnabled() && m_tabManager->isAutomationWorkspace(filterSpaceId)) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("automation_space_disabled"),
+                QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                filterSpaceName));
             return;
         }
         if (cfg->spaceAutomationTrust(filterSpaceId, filterSpaceName) == QStringLiteral("off")) {
@@ -1622,6 +1689,8 @@ void AgentBridgeService::handleTabs(QJsonObject const& cmdObj, CompletionCallbac
         if (!tab.internalPage.isEmpty() || tab.url.startsWith(QStringLiteral("ravel://"), Qt::CaseInsensitive))
             continue;
         if (!filterSpaceId.isEmpty() && tab.workspaceId != filterSpaceId)
+            continue;
+        if (!cfg->automationSpaceEnabled() && m_tabManager->isAutomationWorkspace(tab.workspaceId))
             continue;
         auto const* ws = m_tabManager->workspaceById(tab.workspaceId);
         QString const wsName = ws ? ws->name : tab.workspaceId;
@@ -1705,7 +1774,18 @@ void AgentBridgeService::handleOpenTab(QJsonObject const& cmdObj, CompletionCall
     QString const effectiveQuery = spaceQuery.isEmpty() ? QStringLiteral("automation") : spaceQuery;
     QString spaceId;
     QString spaceName;
-    if (!resolveSpace(effectiveQuery, spaceId, spaceName)) {
+    bool const resolved = resolveSpace(effectiveQuery, spaceId, spaceName);
+    if (!cfg->automationSpaceEnabled()
+        && ((resolved && m_tabManager->isAutomationWorkspace(spaceId))
+            || AuthReadPolicy::isAutomationSpaceIdentifier(effectiveQuery, spaceName))) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            resolved ? spaceName : (spaceQuery.isEmpty() ? QStringLiteral("Automation") : spaceQuery)));
+        return;
+    }
+    if (!resolved) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
             QStringLiteral("error"),
             QStringLiteral("space_not_found"),
@@ -1880,11 +1960,27 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
     QString filterSpaceName;
     if (!spaceQuery.isEmpty()) {
         if (!resolveSpace(spaceQuery, filterSpaceId, filterSpaceName)) {
+            if (!cfg->automationSpaceEnabled() && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)) {
+                callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("automation_space_disabled"),
+                    QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                    spaceQuery));
+                return;
+            }
             callback(AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"),
                 QStringLiteral("space_not_found"),
                 QStringLiteral("The requested Space was not found."),
                 spaceQuery));
+            return;
+        }
+        if (!cfg->automationSpaceEnabled() && m_tabManager->isAutomationWorkspace(filterSpaceId)) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("automation_space_disabled"),
+                QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                filterSpaceName));
             return;
         }
     }
@@ -1911,6 +2007,15 @@ void AgentBridgeService::handleCloseTab(QJsonObject const& cmdObj, CompletionCal
     QString const spaceId = tab->workspaceId;
     auto const* ws = m_tabManager->workspaceById(spaceId);
     QString const spaceName = ws ? ws->name : spaceId;
+
+    if (!cfg->automationSpaceEnabled() && m_tabManager->isAutomationWorkspace(spaceId)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            spaceName));
+        return;
+    }
 
     if (tab->isEssential) {
         callback(AuthReadPolicy::buildDeniedOrErrorJson(
@@ -3264,6 +3369,14 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
     QString spaceName;
     if (!spaceQuery.isEmpty()) {
         if (!resolveSpace(spaceQuery, spaceId, spaceName)) {
+            if (!cfg->automationSpaceEnabled() && AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery)) {
+                callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                    QStringLiteral("denied"),
+                    QStringLiteral("automation_space_disabled"),
+                    QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                    spaceQuery));
+                return;
+            }
             callback(AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"), QStringLiteral("space_not_found"), QStringLiteral("The requested Space was not found."), spaceQuery));
             return;
@@ -3279,6 +3392,14 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
         auto const* ws = m_tabManager->workspaceById(spaceId);
         spaceName = ws ? ws->name : spaceId;
     } else {
+        if (!cfg->automationSpaceEnabled()) {
+            callback(AuthReadPolicy::buildDeniedOrErrorJson(
+                QStringLiteral("denied"),
+                QStringLiteral("automation_space_disabled"),
+                QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+                QStringLiteral("Automation")));
+            return;
+        }
         if (!resolveSpace(QStringLiteral("automation"), spaceId, spaceName)) {
             callback(AuthReadPolicy::buildDeniedOrErrorJson(
                 QStringLiteral("error"),
@@ -3287,6 +3408,15 @@ void AgentBridgeService::handleSplit(QJsonObject const& cmdObj, CompletionCallba
                 QStringLiteral("Automation")));
             return;
         }
+    }
+
+    if (!cfg->automationSpaceEnabled() && m_tabManager->isAutomationWorkspace(spaceId)) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            spaceName));
+        return;
     }
 
     QString const rawUrl = cmdObj.value(QStringLiteral("url")).toString().trimmed();
@@ -3381,6 +3511,16 @@ void AgentBridgeService::handleSwitchSpace(QJsonObject const& cmdObj, Completion
     QString spaceId;
     QString spaceName;
     bool const found = resolveSpace(spaceQuery, spaceId, spaceName);
+    if (!cfg->automationSpaceEnabled()
+        && ((found && m_tabManager->isAutomationWorkspace(spaceId))
+            || AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery, spaceName))) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            found ? spaceName : spaceQuery));
+        return;
+    }
     PolicyDecision const dec = AuthReadPolicy::evaluateLiveTabPolicy(
         cfg, found, spaceId, spaceName, QString(), /*requireFullControl=*/true);
     if (!dec.allowed) {

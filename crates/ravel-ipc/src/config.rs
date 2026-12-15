@@ -593,7 +593,13 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
     ("workspaces", &["default_workspace"]),
     (
         "automation",
-        &["enabled", "default_trust", "allow_agent_auth", "spaces"],
+        &[
+            "enabled",
+            "automation_space_enabled",
+            "default_trust",
+            "allow_agent_auth",
+            "spaces",
+        ],
     ),
 ];
 
@@ -1017,6 +1023,12 @@ impl RavelConfig {
     #[must_use]
     pub fn is_agent_auth_effective(&self) -> bool {
         self.automation.enabled && self.automation.allow_agent_auth
+    }
+
+    /// Returns true only when both local automation and the dedicated Automation Space are enabled.
+    #[must_use]
+    pub fn is_automation_space_effective(&self) -> bool {
+        self.automation.enabled && self.automation.automation_space_enabled
     }
 
     /// Resolves the effective automation policy for a Space ID or display name.
@@ -1735,14 +1747,29 @@ impl Default for WorkspacesConfig {
 /// Local Unix socket and automation kill switch configuration.
 ///
 /// Defaults strictly to `enabled = false` (no socket, no agent access, zero AI UI).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// `automation_space_enabled` defaults to `true` so existing enabled automation setups
+/// keep their dedicated Automation Space until the user toggles it off in Settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AutomationConfig {
     pub enabled: bool,
+    pub automation_space_enabled: bool,
     pub default_trust: AutomationTrust,
     pub allow_agent_auth: bool,
     #[serde(default)]
     pub spaces: BTreeMap<String, SpaceAutomationConfig>,
+}
+
+impl Default for AutomationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            automation_space_enabled: true,
+            default_trust: AutomationTrust::Off,
+            allow_agent_auth: false,
+            spaces: BTreeMap::new(),
+        }
+    }
 }
 
 /// Per-Space automation access policy (`[automation.spaces.<space_id>]`).
@@ -3486,6 +3513,54 @@ mod tests {
         assert!(
             msg.contains("theme.bad key"),
             "clean key name preserved: {msg}"
+        );
+    }
+
+    #[test]
+    fn automation_space_enabled_defaults_roundtrips_and_validates() {
+        let def = RavelConfig::default();
+        assert!(!def.automation.enabled);
+        assert!(def.automation.automation_space_enabled);
+        assert!(!def.is_automation_space_effective());
+
+        let parsed_off = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = true
+            automation_space_enabled = false
+            "#,
+        )
+        .expect("parse automation_space_enabled = false");
+        assert!(parsed_off.automation.enabled);
+        assert!(!parsed_off.automation.automation_space_enabled);
+        assert!(!parsed_off.is_automation_space_effective());
+
+        let parsed_on = RavelConfig::from_toml_str(
+            r#"
+            [automation]
+            enabled = true
+            automation_space_enabled = true
+            "#,
+        )
+        .expect("parse automation_space_enabled = true");
+        assert!(parsed_on.automation.enabled);
+        assert!(parsed_on.automation.automation_space_enabled);
+        assert!(parsed_on.is_automation_space_effective());
+
+        let serialized = toml::to_string(&parsed_off).expect("serialize config");
+        assert!(serialized.contains("automation_space_enabled = false"));
+        let reparsed = RavelConfig::from_toml_str(&serialized).expect("reparse config");
+        assert!(!reparsed.automation.automation_space_enabled);
+
+        assert!(
+            RavelConfig::from_toml_str("[automation]\nautomation_space_enabled = \"no\"\n")
+                .is_err(),
+            "strict parser must reject non-bool automation_space_enabled"
+        );
+        assert!(
+            RavelConfig::from_toml_str_compat("[automation]\nautomation_space_enabled = 1\n")
+                .is_err(),
+            "compat parser must reject non-bool automation_space_enabled"
         );
     }
 }

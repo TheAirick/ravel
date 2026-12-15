@@ -165,9 +165,12 @@ void TabManager::connectConfigSignals()
         m_configSidebarCollapsedConn = {};
     }
     if (auto* cfg = effectiveConfig()) {
+        m_lastAutomationSpaceConfigEnabled = cfg->automationSpaceEnabled();
+        m_lastAutomationSpaceEffective = isAutomationSpaceEffectivelyEnabled();
         m_configChangedConn = QObject::connect(cfg, &RavelConfig::configChanged, this, [this]() {
             if (auto* curCfg = effectiveConfig(); !curCfg || !curCfg->automationEnabled())
                 clearAllAgentStates();
+            syncAutomationSpaceState(/*createdOnEnableTransition=*/true);
             // Emit WorkspaceSandboxedRole updates for any Space whose logins mode changed
             // so declarative privateSession bindings recreate views in the new jar (RAV-42 §2.2).
             QSet<QString> changedSpaces;
@@ -198,6 +201,56 @@ void TabManager::connectConfigSignals()
     }
 }
 
+void TabManager::syncAutomationSpaceState(bool createdOnEnableTransition)
+{
+    auto* cfg = effectiveConfig();
+    bool const nowCfgAutoSpace = cfg && cfg->automationSpaceEnabled();
+    bool const nowEffective = isAutomationSpaceEffectivelyEnabled();
+    bool const toggledAutoSpaceOn = createdOnEnableTransition
+        && nowEffective
+        && !m_lastAutomationSpaceConfigEnabled
+        && nowCfgAutoSpace;
+
+    m_lastAutomationSpaceConfigEnabled = nowCfgAutoSpace;
+    m_lastAutomationSpaceEffective = nowEffective;
+
+    if (!nowEffective) {
+        // If user is currently viewing the disabled/hidden Automation Space, switch cleanly
+        // to the first visible non-automation Space (e.g. Personal).
+        if (isAutomationWorkspace(m_currentWorkspaceId)) {
+            for (auto const& ws : m_workspaces) {
+                if (!isAutomationWorkspace(ws.id)) {
+                    switchWorkspace(ws.id);
+                    break;
+                }
+            }
+        }
+
+        // Unload background tabs in the Automation Space cleanly so it consumes zero
+        // background WebContent RAM while off, preserving tabs and config non-destructively.
+        QVector<int> autoTabIds;
+        for (auto const& tab : m_tabs) {
+            if (!tab.isEssential && isAutomationWorkspace(tab.workspaceId))
+                autoTabIds.append(tab.id);
+        }
+        for (int tid : autoTabIds) {
+            setTabAgentLive(tid, false);
+            setTabAgentActive(tid, false);
+            setTabAgentBusy(tid, false);
+            if (auto const* t = tabById(tid); t && t->isLoaded && t->internalPage.isEmpty())
+                unloadTab(tid);
+        }
+        for (auto const& ws : m_workspaces) {
+            if (isAutomationWorkspace(ws.id))
+                clearSpaceAttention(ws.id);
+        }
+        return;
+    }
+
+    if (toggledAutoSpaceOn)
+        ensureAutomationSpace();
+}
+
 TabManager::~TabManager()
 {
     m_sessionSaveTimer.stop();
@@ -224,6 +277,7 @@ void TabManager::setConfigForTesting(RavelConfig* cfg)
     m_configOverride = cfg;
     connectConfigSignals();
     migrateLegacySpaceAutomationKeys();
+    syncAutomationSpaceState(/*createdOnEnableTransition=*/false);
     emit activeWorkspaceChanged();
     emit structureChanged();
 }
@@ -945,7 +999,10 @@ bool TabManager::isTabInSandboxedSpace(int tabId) const
 
 bool TabManager::hasAnySandboxedSpace() const
 {
+    bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
     for (auto const& ws : m_workspaces) {
+        if (isAutomationWorkspace(ws.id) && !autoSpaceVisible)
+            continue;
         if (isWorkspaceSandboxed(ws.id))
             return true;
     }
@@ -5584,6 +5641,24 @@ bool TabManager::hasAutomationSpace() const
     return false;
 }
 
+bool TabManager::isAutomationSpaceEffectivelyEnabled() const
+{
+    auto* cfg = effectiveConfig();
+    return cfg && cfg->automationEnabled() && cfg->automationSpaceEnabled();
+}
+
+int TabManager::visibleWorkspaceCount() const
+{
+    bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
+    int count = 0;
+    for (WorkspaceEntry const& ws : m_workspaces) {
+        if (isAutomationWorkspace(ws.id) && !autoSpaceVisible)
+            continue;
+        ++count;
+    }
+    return count;
+}
+
 QString TabManager::ensureAutomationSpace()
 {
     for (WorkspaceEntry& ws : m_workspaces) {
@@ -5595,7 +5670,7 @@ QString TabManager::ensureAutomationSpace()
                 ws.icon.clear();
                 iconHealed = true;
             }
-            if (auto* cfg = effectiveConfig())
+            if (auto* cfg = effectiveConfig(); cfg && !cfg->rawSpaceAutomationPolicy(ws.id).has_value())
                 cfg->configureAutomationSpaceDefaults(ws.id);
             if (iconHealed) {
                 emit workspacesChanged();
@@ -5668,12 +5743,32 @@ bool TabManager::deleteWorkspace(QString const& id)
     if (wsIdx < 0)
         return false;
 
+    bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
+    QString fallbackVisibleId;
+    int remainingVisible = 0;
+    for (int i = 0; i < m_workspaces.size(); ++i) {
+        if (i == wsIdx)
+            continue;
+        WorkspaceEntry const& candidate = m_workspaces.at(i);
+        if (isAutomationWorkspace(candidate.id) && !autoSpaceVisible)
+            continue;
+        if (fallbackVisibleId.isEmpty())
+            fallbackVisibleId = candidate.id;
+        ++remainingVisible;
+    }
+    if (remainingVisible <= 0 && !isAutomationWorkspace(id))
+        return false;
+
     // I-2: Invalidate any pending workspace-move undo before deleting a Space.
     dismissWorkspaceMoveUndo();
 
     if (id == m_currentWorkspaceId) {
-        int const nextIdx = (wsIdx > 0) ? (wsIdx - 1) : 1;
-        switchWorkspace(m_workspaces.at(nextIdx).id);
+        if (!fallbackVisibleId.isEmpty()) {
+            switchWorkspace(fallbackVisibleId);
+        } else {
+            int const nextIdx = (wsIdx > 0) ? (wsIdx - 1) : 1;
+            switchWorkspace(m_workspaces.at(nextIdx).id);
+        }
     }
 
     // Reassign any surviving global Essential tabs/stacks that carried this workspaceId
@@ -5764,6 +5859,8 @@ bool TabManager::switchWorkspace(QString const& id)
 {
     if (id.isEmpty() || findWorkspaceIndexById(id) < 0)
         return false;
+    if (isAutomationWorkspace(id) && !isAutomationSpaceEffectivelyEnabled())
+        return false;
     if (m_currentWorkspaceId == id)
         return true;
 
@@ -5807,30 +5904,58 @@ bool TabManager::switchWorkspace(QString const& id)
 
 bool TabManager::switchWorkspaceByIndex(int index)
 {
-    if (index < 0 || index >= m_workspaces.size())
+    bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
+    QStringList visibleIds;
+    visibleIds.reserve(m_workspaces.size());
+    for (WorkspaceEntry const& ws : m_workspaces) {
+        if (isAutomationWorkspace(ws.id) && !autoSpaceVisible)
+            continue;
+        visibleIds.append(ws.id);
+    }
+    if (index < 0 || index >= visibleIds.size())
         return false;
-    return switchWorkspace(m_workspaces.at(index).id);
+    return switchWorkspace(visibleIds.at(index));
 }
 
 void TabManager::nextWorkspace()
 {
-    if (m_workspaces.size() <= 1)
+    bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
+    QStringList visibleIds;
+    visibleIds.reserve(m_workspaces.size());
+    for (WorkspaceEntry const& ws : m_workspaces) {
+        if (isAutomationWorkspace(ws.id) && !autoSpaceVisible)
+            continue;
+        visibleIds.append(ws.id);
+    }
+    if (visibleIds.size() <= 1)
         return;
-    int const idx = activeWorkspaceIndex();
-    if (idx < 0)
+    int const idx = static_cast<int>(visibleIds.indexOf(m_currentWorkspaceId));
+    if (idx < 0) {
+        switchWorkspace(visibleIds.first());
         return;
-    switchWorkspaceByIndex((idx + 1) % static_cast<int>(m_workspaces.size()));
+    }
+    switchWorkspace(visibleIds.at((idx + 1) % visibleIds.size()));
 }
 
 void TabManager::previousWorkspace()
 {
-    if (m_workspaces.size() <= 1)
+    bool const autoSpaceVisible = isAutomationSpaceEffectivelyEnabled();
+    QStringList visibleIds;
+    visibleIds.reserve(m_workspaces.size());
+    for (WorkspaceEntry const& ws : m_workspaces) {
+        if (isAutomationWorkspace(ws.id) && !autoSpaceVisible)
+            continue;
+        visibleIds.append(ws.id);
+    }
+    if (visibleIds.size() <= 1)
         return;
-    int const idx = activeWorkspaceIndex();
-    if (idx < 0)
+    int const idx = static_cast<int>(visibleIds.indexOf(m_currentWorkspaceId));
+    int const n = static_cast<int>(visibleIds.size());
+    if (idx < 0) {
+        switchWorkspace(visibleIds.first());
         return;
-    int const n = static_cast<int>(m_workspaces.size());
-    switchWorkspaceByIndex((idx - 1 + n) % n);
+    }
+    switchWorkspace(visibleIds.at((idx - 1 + n) % n));
 }
 
 // ============================================================================
@@ -8642,6 +8767,7 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
     endResetModel();
 
     migrateLegacySpaceAutomationKeys();
+    syncAutomationSpaceState(/*createdOnEnableTransition=*/false);
 
     if (auto* cfg = effectiveConfig()) {
         if (sidebarObj.contains(QStringLiteral("width")) && sidebarObj.value(QStringLiteral("width")).isDouble()) {

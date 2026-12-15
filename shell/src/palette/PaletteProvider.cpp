@@ -531,7 +531,10 @@ QVector<PaletteItemResult> PaletteProvider::searchItems(
     // 2. Spaces (Workspaces)
     if (m_tabManager && (normalizedKind == QStringLiteral("all") || normalizedKind == QStringLiteral("space"))) {
         QString const activeWsId = m_tabManager->activeWorkspaceId();
+        bool const autoSpaceVisible = m_tabManager->isAutomationSpaceEffectivelyEnabled();
         for (WorkspaceEntry const& ws : m_tabManager->workspaces()) {
+            if (m_tabManager->isAutomationWorkspace(ws.id) && !autoSpaceVisible)
+                continue;
             int const count = m_tabManager->workspaceTabCount(ws.id);
             QString const subtitle = (count == 0)
                 ? QStringLiteral("Empty Space")

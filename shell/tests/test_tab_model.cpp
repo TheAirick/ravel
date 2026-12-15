@@ -5009,7 +5009,17 @@ void test_workspace_moves_and_session_boundary()
     cfg.setSpaceLoginsMode(research2Ws, QStringLiteral("sandboxed"));
     QString const autoWs = tm.ensureAutomationSpace();
 
-    // Verify WorkspacesModel IsSandboxedRole / IsAutomationRole
+    // Verify WorkspacesModel hides Automation Space when automation.enabled == false
+    bool sawAutoWhileOff = false;
+    for (int i = 0; i < wsModel.rowCount(); ++i) {
+        QModelIndex const idx = wsModel.index(i, 0);
+        if (wsModel.data(idx, Ravel::WorkspacesModel::WorkspaceIdRole).toString() == autoWs)
+            sawAutoWhileOff = true;
+    }
+    check(!sawAutoWhileOff, "RAV-42: WorkspacesModel hides Automation Space while automation.enabled is false");
+
+    // Enable automation -> Automation Space appears in WorkspacesModel with IsAutomationRole
+    cfg.setAutomationEnabled(true);
     bool sawResearchSandboxed = false;
     bool sawAutoFlag = false;
     for (int i = 0; i < wsModel.rowCount(); ++i) {
@@ -5023,6 +5033,7 @@ void test_workspace_moves_and_session_boundary()
             sawAutoFlag = true;
     }
     check(sawResearchSandboxed && sawAutoFlag, "RAV-47: WorkspacesModel exposes isSandboxed and isAutomation roles");
+    cfg.setAutomationEnabled(false);
 
     // 1. Shared->Shared tab move: ok, workspaceId updated, placed after dest's last same-section row,
     //    source lastActiveTabId reset if needed, crossedBoundary=false, isLoaded unchanged.
@@ -5708,6 +5719,98 @@ void test_rav47_review_probes_and_undo_safety()
     }
 }
 
+void test_rav42_automation_space_toggle_and_non_destructive_hide()
+{
+    using Ravel::RavelConfig;
+    using Ravel::TabManager;
+    using Ravel::WorkspacesModel;
+
+    RavelConfig cfg(false);
+    TabManager tm;
+    tm.setConfigForTesting(&cfg);
+
+    WorkspacesModel wsModel;
+    wsModel.setTabManager(&tm);
+
+    auto modelHasSpace = [&](QString const& targetId) -> bool {
+        for (int i = 0; i < wsModel.rowCount(); ++i) {
+            if (wsModel.data(wsModel.index(i, 0), WorkspacesModel::WorkspaceIdRole).toString() == targetId)
+                return true;
+        }
+        return false;
+    };
+
+    QString const personalWs = QStringLiteral("default");
+    QString const workWs = tm.createWorkspace(QStringLiteral("Work"));
+    QString const autoWs = tm.ensureAutomationSpace();
+    cfg.setSpaceAutomationTrust(autoWs, QStringLiteral("full-control"));
+    cfg.addSpaceAutomationDomain(autoWs, QStringLiteral("example.com"));
+    cfg.setSpaceLoginsMode(autoWs, QStringLiteral("sandboxed"));
+
+    // 1. Master automation.enabled == false -> Automation Space hidden & cannot be switched to.
+    check(!modelHasSpace(autoWs) && !tm.switchWorkspace(autoWs) && tm.activeWorkspaceId() == personalWs,
+        "RAV-42 UX: Automation Space is hidden and unswitchable while automation.enabled=false");
+
+    // 2. Enable master automation -> Automation Space immediately visible & switchable; open background tab.
+    cfg.setAutomationEnabled(true);
+    check(modelHasSpace(autoWs) && tm.switchWorkspace(autoWs) && tm.activeWorkspaceId() == autoWs,
+        "RAV-42 UX: Automation Space appears and becomes switchable when enabled");
+    int const bgTab = tm.createAgentTab(autoWs, QStringLiteral("https://example.com/task"));
+    tm.setTabAgentActive(bgTab, true);
+    tm.setTabAgentLive(bgTab, true);
+    tm.setSpaceAttention(autoWs, QStringLiteral("login"));
+    check(tm.tabById(bgTab) && tm.tabById(bgTab)->isLoaded && tm.tabById(bgTab)->agentActive,
+        "RAV-42 UX: agent tab in Automation Space starts loaded and agentActive");
+
+    // 3. Toggle automation_space_enabled = false while viewing Automation Space:
+    //    - switches cleanly back to Personal (first visible non-automation Space)
+    //    - unloads Automation Space tab cleanly (0 background WebContent RAM)
+    //    - hides Automation Space from WorkspacesModel, blocks switchWorkspace, skips in next/prev
+    //    - preserves tab, trust, logins, and allowlist non-destructively!
+    cfg.setAutomationSpaceEnabled(false);
+    check(tm.activeWorkspaceId() == personalWs,
+        "RAV-42 UX: disabling Automation Space while viewing it switches cleanly to Personal");
+    check(!modelHasSpace(autoWs) && !tm.switchWorkspace(autoWs),
+        "RAV-42 UX: disabled Automation Space is hidden from WorkspacesModel and unswitchable");
+    check(tm.tabById(bgTab) != nullptr
+            && !tm.tabById(bgTab)->isLoaded
+            && !tm.tabById(bgTab)->agentActive
+            && !tm.tabById(bgTab)->agentLive
+            && !tm.spaceNeedsAttention(autoWs),
+        "RAV-42 UX: disabling Automation Space unloads tabs & clears agent/attention state non-destructively");
+    check(cfg.spaceAutomationTrust(autoWs) == QStringLiteral("full-control")
+            && cfg.spaceLoginsMode(autoWs) == QStringLiteral("sandboxed")
+            && cfg.spaceAutomationAllowedDomains(autoWs).contains(QStringLiteral("example.com")),
+        "RAV-42 UX: disabling Automation Space preserves trust, logins, and allowlist config");
+
+    // nextWorkspace / previousWorkspace cycle only between Personal and Work, skipping hidden Automation Space.
+    tm.nextWorkspace();
+    bool const skippedToWork = (tm.activeWorkspaceId() == workWs);
+    tm.nextWorkspace();
+    bool const wrappedToPersonal = (tm.activeWorkspaceId() == personalWs);
+    check(skippedToWork && wrappedToPersonal,
+        "RAV-42 UX: nextWorkspace skips hidden Automation Space");
+
+    // 4. Toggle automation_space_enabled back ON -> Automation Space reappears with preserved tabs & config!
+    cfg.setAutomationSpaceEnabled(true);
+    check(modelHasSpace(autoWs)
+            && tm.tabById(bgTab) != nullptr
+            && tm.tabById(bgTab)->workspaceId == autoWs
+            && cfg.spaceAutomationTrust(autoWs) == QStringLiteral("full-control")
+            && cfg.spaceLoginsMode(autoWs) == QStringLiteral("sandboxed")
+            && cfg.spaceAutomationAllowedDomains(autoWs).contains(QStringLiteral("example.com")),
+        "RAV-42 UX: toggling Automation Space back ON restores visibility, tabs, and config intact");
+
+    // 5. If Automation Space didn't exist yet and user toggles automation_space_enabled false -> true while enabled=true,
+    //    TabManager ensures it exists immediately.
+    tm.deleteWorkspace(autoWs);
+    check(!tm.hasAutomationSpace(), "RAV-42 UX: deleted Automation Space before re-create check");
+    cfg.setAutomationSpaceEnabled(false);
+    cfg.setAutomationSpaceEnabled(true);
+    check(tm.hasAutomationSpace() && modelHasSpace(QStringLiteral("automation")),
+        "RAV-42 UX: toggling automation_space_enabled back ON ensures Automation Space exists");
+}
+
 int main(int argc, char* argv[])
 {
     qputenv("QT_QPA_PLATFORM", "offscreen");
@@ -5746,6 +5849,7 @@ int main(int argc, char* argv[])
     test_cross_space_mutators_refuse();
     test_sidebar_list_model_workspace_targeting();
     test_rav47_review_probes_and_undo_safety();
+    test_rav42_automation_space_toggle_and_non_destructive_hide();
 
     if (failures > 0) {
         std::cerr << failures << " tabmodel/config test(s) failed\n";

@@ -1066,6 +1066,49 @@ void testPromptInjectionSanitizersAndUntrustedMeta()
         QStringLiteral("buildSuccessJson attaches untrusted metadata with hidden_text_filtered"));
 }
 
+void testDisabledAutomationSpacePolicyRefusal()
+{
+    RavelConfig cfg(false);
+    expect(cfg.loadFromTomlStrings(QStringLiteral(
+               "[automation]\n"
+               "enabled = true\n"
+               "automation_space_enabled = false\n"
+               "\n"
+               "[automation.spaces.automation]\n"
+               "trust = \"full-control\"\n"
+               "allow_agent_auth = true\n"
+               "allowed_domains = [\"example.com\"]\n"
+               "\n"
+               "[automation.spaces.work]\n"
+               "trust = \"read-only\"\n"
+               "allow_agent_auth = true\n"
+               "allowed_domains = [\"example.com\"]\n")),
+        QStringLiteral("load disabled Automation Space fixture"));
+
+    PolicyDecision const autoRead = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://example.com/a"));
+    expect(!autoRead.allowed && autoRead.status == QStringLiteral("denied")
+            && autoRead.reason == QStringLiteral("automation_space_disabled"),
+        QStringLiteral("evaluateSpaceReadPolicy refuses Automation Space when automation_space_enabled=false"));
+
+    PolicyDecision const autoLive = AuthReadPolicy::evaluateLiveTabPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("https://example.com/a"), true);
+    expect(!autoLive.allowed && autoLive.status == QStringLiteral("denied")
+            && autoLive.reason == QStringLiteral("automation_space_disabled"),
+        QStringLiteral("evaluateLiveTabPolicy refuses Automation Space when automation_space_enabled=false"));
+
+    PolicyDecision const autoMut = AuthReadPolicy::evaluateSpaceMutationPolicy(
+        &cfg, true, QStringLiteral("automation"), QStringLiteral("Automation"), QStringLiteral("click"));
+    expect(!autoMut.allowed && autoMut.status == QStringLiteral("denied")
+            && autoMut.reason == QStringLiteral("automation_space_disabled"),
+        QStringLiteral("evaluateSpaceMutationPolicy refuses Automation Space when automation_space_enabled=false"));
+
+    PolicyDecision const workRead = AuthReadPolicy::evaluateSpaceReadPolicy(
+        &cfg, true, QStringLiteral("work"), QStringLiteral("Work"), QStringLiteral("https://example.com/a"));
+    expect(workRead.allowed && workRead.status == QStringLiteral("ok"),
+        QStringLiteral("explicitly enabled Work Space remains allowed while Automation Space is disabled"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1083,6 +1126,7 @@ int main(int argc, char** argv)
     testRav11bLiveTabPolicyAndAgentBridgeDispatch();
     testSandboxedLoginsEffectiveAuthPolicy();
     testPromptInjectionSanitizersAndUntrustedMeta();
+    testDisabledAutomationSpacePolicyRefusal();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";

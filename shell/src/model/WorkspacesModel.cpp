@@ -159,8 +159,12 @@ void WorkspacesModel::rebuildRows()
         QString const activeId = m_tabManager->activeWorkspaceId();
         auto* cfg = m_tabManager->effectiveConfig();
         bool const automationOn = cfg && cfg->automationEnabled();
+        bool const automationSpaceVisible = m_tabManager->isAutomationSpaceEffectivelyEnabled();
         QColor const defaultAccent = cfg ? cfg->accent() : QColor(QStringLiteral("#7AA2F7"));
         for (auto const& ws : m_tabManager->workspaces()) {
+            bool const isAuto = m_tabManager->isAutomationWorkspace(ws.id);
+            if (isAuto && !automationSpaceVisible)
+                continue;
             WorkspaceRow row;
             row.workspaceId = ws.id;
             row.name = ws.name;
@@ -170,7 +174,7 @@ void WorkspacesModel::rebuildRows()
             row.tabCount = m_tabManager->workspaceTabCount(ws.id);
             row.profileKey = ws.profileKey;
             row.isSandboxed = m_tabManager->isWorkspaceSandboxed(ws.id);
-            row.isAutomation = m_tabManager->isAutomationWorkspace(ws.id);
+            row.isAutomation = isAuto;
             if (automationOn) {
                 for (TabEntry const& t : m_tabManager->tabs()) {
                     if (t.workspaceId == ws.id && t.agentActive && !t.agentPaused) {

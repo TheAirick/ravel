@@ -35,6 +35,7 @@ public:
     static bool isLoginOrSsoUrl(QString const& rawUrl);
     static bool isMutatingCommand(QString const& commandType);
     static bool isAllowedAutomationKey(QString const& keyName);
+    static bool isAutomationSpaceIdentifier(QString const& spaceId, QString const& spaceName = QString());
 
     static PolicyDecision evaluateLiveTabPolicy(
         RavelConfig const* config,

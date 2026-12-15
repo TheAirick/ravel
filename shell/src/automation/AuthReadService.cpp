@@ -573,6 +573,18 @@ void AuthReadService::startAuthRead(AuthReadRequestParams const& params, Complet
     QString profileKey;
     bool const found = resolveSpace(params.space, spaceId, spaceName, profileKey);
 
+    if (!cfg->automationSpaceEnabled()
+        && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
+            || AuthReadPolicy::isAutomationSpaceIdentifier(params.space, spaceName))) {
+        callback(AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            found ? spaceName : params.space,
+            params.url));
+        return;
+    }
+
     PolicyDecision const decision = AuthReadPolicy::evaluateSpaceReadPolicy(
         cfg, found, spaceId, spaceName, params.url);
     if (!decision.allowed) {
@@ -1630,6 +1642,17 @@ QJsonObject AuthReadService::handleOpenVisible(QString const& spaceQuery, QStrin
         found = resolveSpace(spaceQuery, spaceId, spaceName, profileKey);
     }
 
+    if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
+        && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
+            || AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery, spaceName))) {
+        return AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            found ? spaceName : spaceQuery,
+            rawUrl);
+    }
+
     // M4: Enforce global kill switch, Space trust != "off", allow_agent_auth == true,
     // strict HTTPS-or-loopback URL, and Space allowed_domains before opening any visible tab!
     PolicyDecision const decision = AuthReadPolicy::evaluateSpaceReadPolicy(
@@ -1673,6 +1696,16 @@ QJsonObject AuthReadService::handleSpaceAction(QString const& spaceQuery, QStrin
     QString spaceName;
     QString profileKey;
     bool const found = resolveSpace(spaceQuery, spaceId, spaceName, profileKey);
+
+    if (cfg && cfg->automationEnabled() && !cfg->automationSpaceEnabled()
+        && ((found && m_tabManager && m_tabManager->isAutomationWorkspace(spaceId))
+            || AuthReadPolicy::isAutomationSpaceIdentifier(spaceQuery, spaceName))) {
+        return AuthReadPolicy::buildDeniedOrErrorJson(
+            QStringLiteral("denied"),
+            QStringLiteral("automation_space_disabled"),
+            QStringLiteral("The dedicated Automation Space is turned off (automation.automation_space_enabled = false)."),
+            found ? spaceName : spaceQuery);
+    }
 
     PolicyDecision const dec = AuthReadPolicy::evaluateSpaceMutationPolicy(
         cfg, found, spaceId, spaceName, action);

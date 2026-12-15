@@ -1232,6 +1232,53 @@ void testAppearanceStrictness()
     expect(cfg.appIconDesktop(), QStringLiteral("resetCategory(appearance) restores appIconDesktop"));
 }
 
+void testAutomationSpaceEnabledConfig()
+{
+    RavelConfig defCfg(false);
+    expect(!defCfg.automationEnabled(), QStringLiteral("automation.enabled defaults to false"));
+    expect(defCfg.automationSpaceEnabled(), QStringLiteral("automation.automation_space_enabled defaults to true"));
+    expect(!defCfg.automationSpaceEffectiveEnabled(),
+        QStringLiteral("automationSpaceEffectiveEnabled is false while master automation.enabled is false"));
+
+    RavelConfig badCfg(false);
+    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[automation]\nautomation_space_enabled = \"no\"\n")),
+        QStringLiteral("non-bool automation.automation_space_enabled fails strictly"));
+
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid for automation_space_enabled test"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+
+    RavelConfig cfg(false);
+    cfg.loadFromPaths(cfgPath, themePath, false);
+    cfg.setPersistenceEnabled(true);
+    cfg.setAutomationEnabled(true);
+    expect(cfg.automationSpaceEffectiveEnabled(),
+        QStringLiteral("automationSpaceEffectiveEnabled is true when both flags are true"));
+    cfg.setAutomationSpaceEnabled(false);
+    cfg.flushPendingWrites();
+
+    expect(!cfg.automationSpaceEnabled(), QStringLiteral("setAutomationSpaceEnabled(false) updates state"));
+    expect(!cfg.automationSpaceEffectiveEnabled(),
+        QStringLiteral("automationSpaceEffectiveEnabled is false when automationSpaceEnabled is false"));
+
+    RavelConfig reloaded(false);
+    reloaded.loadFromPaths(cfgPath, themePath, false);
+    expect(reloaded.lastConfigValid(), QStringLiteral("reloaded automation_space_enabled config is valid"));
+    expect(reloaded.automationEnabled() && !reloaded.automationSpaceEnabled(),
+        QStringLiteral("automation_space_enabled = false round-trips from disk"));
+
+    cfg.resetKey(QStringLiteral("automation"), QStringLiteral("automation_space_enabled"));
+    expect(cfg.automationSpaceEnabled(),
+        QStringLiteral("resetKey(automation, automation_space_enabled) restores true"));
+
+    cfg.setAutomationSpaceEnabled(false);
+    cfg.resetCategory(QStringLiteral("automation"));
+    cfg.flushPendingWrites();
+    expect(!cfg.automationEnabled() && cfg.automationSpaceEnabled(),
+        QStringLiteral("resetCategory(automation) restores enabled=false and automation_space_enabled=true"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -1251,6 +1298,7 @@ int main(int argc, char** argv)
     testSpaceLoginsConfig();
     testReaderConfig();
     testAppearanceStrictness();
+    testAutomationSpaceEnabledConfig();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " config writer test(s) failed\n";

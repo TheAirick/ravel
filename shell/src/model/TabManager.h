@@ -523,6 +523,8 @@ public:
     void clearSpaceAttention(QString const& workspaceId);
     void setWorkspaceLastActiveTab(QString const& workspaceId, int tabId);
     bool hasAutomationSpace() const;
+    Q_INVOKABLE bool isAutomationSpaceEffectivelyEnabled() const;
+    Q_INVOKABLE int visibleWorkspaceCount() const;
     Q_INVOKABLE QString ensureAutomationSpace();
     Q_INVOKABLE void migrateLegacySpaceAutomationKeys();
 
@@ -839,6 +841,7 @@ private:
     };
     QVector<int> visibleTabOrderForActiveWorkspace() const;
     void connectConfigSignals();
+    void syncAutomationSpaceState(bool createdOnEnableTransition);
     void scheduleSessionSave();
     void notifyBeforeTabWake(int tabId);
     static QString tidyGroupNameForHost(QString const& normalizedHost);
@@ -928,6 +931,8 @@ private:
     bool m_autoSaveEnabled { false };
     bool m_restoringSession { false };
     QHash<QString, bool> m_lastWorkspaceSandboxed;
+    bool m_lastAutomationSpaceConfigEnabled { true };
+    bool m_lastAutomationSpaceEffective { false };
     QHash<QString, QString> m_spaceAttention;
     std::function<void(int tabId)> m_beforeTabWakeCallback;
     std::function<void(int tabId, std::function<void(QString)>)> m_readerExtractHook;
