@@ -1086,6 +1086,31 @@ evaluation with a cache), the `SleepPolicy` hook, new `SettingsRules.qml`, new
 or regexes (a documented subset and clear errors); rules that match too much (the "no match keys"
 error, the tester, and the "never applies" hint).
 
+**As built (Step 5):**
+- Both parsers are hand-written line-for-line ports of each other (`shell/src/rules/RulesFile.cpp`,
+  `crates/ravel-ipc/src/rules.rs`), not `TomlLite` and not a walk over `toml::Value`: neither gives
+  line numbers, and both accept more than the subset. Columns count characters (code points).
+  `cargo test -p ravel-ipc rules` and `ravel-rules-tests` read the same `tests/fixtures/rules/*.toml`
+  and `*.expected.json` (regenerate with `RAVEL_UPDATE_RULE_FIXTURES=1 cargo test -p ravel-ipc rules`,
+  then review the diff), plus `evaluate.json` for the winner per action.
+- A key set twice in one rule is a warning (the first one is used), not a TOML syntax error, so one
+  slip doesn't throw away the whole file.
+- Hot reload debounces 200 ms (not 250 ms) to keep the 300 ms promise with room to spare. A change
+  in an unrelated file in `~/.config/ravel/` (config.toml, theme.toml) doesn't reload anything:
+  the watcher compares each rules file's inode, size, time and mode first.
+- One toast per new problem ("rules.toml has a problem on line 12", or "can't be read (line 31)"
+  for a syntax error) and one when everything is clean again ("Rules fixed · 12 rules"), with a
+  **Show** button that opens Settings → Rules.
+- Rule levels reach the engine through `TabLifecycleManager::setSleepRuleProvider()`; `main.cpp`
+  connects it to `RulesManager::sleepRuleForTab()` and calls `TabLifecycleManager::rulesChanged()`
+  after each reload. Internal pages (`ravel://…`) are never matched.
+- The Q8 `run` model is `shell/src/rules/RuleApprovals.{h,cpp}`: the gate (automation, allow_run,
+  file ownership, Space trust, one-time approval, in that order), the approval id
+  (SHA-256 of the event and argv) and the 0600 `rule-approvals.json` store. Nothing calls a runner;
+  `run` stays Later.
+- `ravel rules check` exits 1 only when a file can't be read; warnings exit 0. `ravel rules test`
+  also takes `--folder` (repeatable), `--download` and `--file`; both honor `[rules] enabled`.
+
 ---
 
 ## 7. Open questions for Erik
