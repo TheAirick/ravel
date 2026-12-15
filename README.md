@@ -176,7 +176,7 @@ See [packaging/README.md](packaging/README.md) for all Home-Manager options, app
 
 ## Configuration & Opt-In CLI
 
-Ravel reads optional configuration from `~/.config/ravel/config.toml` (hot-reloaded live) and keeps local automation disabled by default:
+Ravel reads optional configuration from `~/.config/ravel/config.toml` (hot-reloaded live) and keeps local automation disabled by default. Settings an older build doesn't recognize (for example, written by a newer Ravel) are skipped with a warning in Settings and on stderr instead of breaking the file; `raveld --check-config` stays strict:
 
 ```toml
 [theme]

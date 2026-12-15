@@ -4890,7 +4890,7 @@ int main(int argc, char* argv[])
 
                 // ---- Step 10: Invalid config.toml -> danger banner, controls disabled, file untouched ----
                 if (settingsPage) {
-                    QByteArray const invalidBytes = "[nope]\nbad = 1\n";
+                    QByteArray const invalidBytes = "[sidebar]\nwidth = 9999\n";
                     writeTempFile(verifySandboxConfigPath, invalidBytes);
                     config->reload();
                     pumpMs(100);

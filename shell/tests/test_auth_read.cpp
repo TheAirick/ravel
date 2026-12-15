@@ -147,8 +147,9 @@ void testConfigParsingSavingAndParity()
         QStringLiteral("reject uppercase space key"));
     expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\ntrust = \"admin\"\n")),
         QStringLiteral("reject unknown trust tier"));
-    expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nunknown_key = true\n")),
-        QStringLiteral("reject unknown field in space table"));
+    expect(strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nunknown_key = true\n"))
+            && strict.configWarnings() == QStringList { QStringLiteral("automation.spaces.auto.unknown_key") },
+        QStringLiteral("unknown field in space table ignored with a warning (RAV-6)"));
     expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nallowed_domains = [\"*.netflix.com\"]\n")),
         QStringLiteral("reject wildcard domain in TOML"));
     expect(!strict.loadFromTomlStrings(QStringLiteral("[automation.spaces.auto]\nallowed_domains = [\"com\"]\n")),
@@ -1242,9 +1243,17 @@ void testRav49PublicWebPolicyAndConfig()
     expect(!cfg.spacePublicWebEffective(QStringLiteral("quiet")), QStringLiteral("trust off wins over web = public"));
     expect(!cfg.spacePublicWebEffective(QStringLiteral("work")), QStringLiteral("allowed-only Space has no public web"));
 
+    // Rust compat parity: a future web value is ignored (fail closed to allowed-only) with a warning;
+    // a wrong type is still an error.
+    RavelConfig future(false);
+    expect(future.loadFromTomlStrings(QStringLiteral("[automation]\nenabled = true\n[automation.spaces.automation]\ntrust = \"read-only\"\nweb = \"everything\"\n"))
+            && future.spaceWebMode(QStringLiteral("automation")) == QStringLiteral("allowed-only")
+            && !future.spacePublicWebEffective(QStringLiteral("automation"))
+            && future.configWarnings() == QStringList { QStringLiteral("automation.spaces.automation.web") },
+        QStringLiteral("unknown web value ignored and fails closed"));
     RavelConfig bad(false);
-    expect(!bad.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nweb = \"everything\"\n")),
-        QStringLiteral("unknown web value rejected (Rust strict parity)"));
+    expect(!bad.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nweb = true\n")),
+        QStringLiteral("non-string web value rejected"));
 
     // Signed-in reads stay gated by allowed_domains even with web = public.
     PolicyDecision const signedIn = AuthReadPolicy::evaluateSpaceReadPolicy(
@@ -1325,6 +1334,96 @@ void testRav49PublicWebPolicyAndConfig()
         QStringLiteral("Reset Automation clears web = public"));
 }
 
+void testRav6UnknownConfigKeysNeverInvalidate()
+{
+    // A config.toml written by a NEWER Ravel must never knock an older running browser back to
+    // defaults: every unknown section/key is skipped with a warning, known settings still apply.
+    QStringList const sections = {
+        QStringLiteral("chrome"), QStringLiteral("zero_chrome"), QStringLiteral("sidebar"),
+        QStringLiteral("window"), QStringLiteral("theme"), QStringLiteral("appearance"),
+        QStringLiteral("search"), QStringLiteral("tabs"), QStringLiteral("lifecycle"),
+        QStringLiteral("palette"), QStringLiteral("actions"), QStringLiteral("credentials"),
+        QStringLiteral("motion"), QStringLiteral("media"), QStringLiteral("peek"),
+        QStringLiteral("fallback"), QStringLiteral("keys"), QStringLiteral("boosts"),
+        QStringLiteral("vim"), QStringLiteral("reader"), QStringLiteral("workspaces"),
+        QStringLiteral("automation"), QStringLiteral("automation.spaces.automation"),
+    };
+    for (QString const& section : sections) {
+        RavelConfig cfg(false);
+        bool const ok = cfg.loadFromTomlStrings(QStringLiteral("[%1]\nzz_future_option = true\n").arg(section));
+        expect(ok && cfg.lastConfigValid(),
+            QStringLiteral("unknown key in [%1] does not invalidate config: %2").arg(section, cfg.lastConfigError()));
+        expect(cfg.configWarnings() == QStringList { section + QStringLiteral(".zz_future_option") },
+            QStringLiteral("unknown key in [%1] reported as warning").arg(section));
+    }
+
+    QTemporaryDir tmp;
+    expect(tmp.isValid(), QStringLiteral("temp dir valid (rav6)"));
+    QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
+    QString const themePath = tmp.filePath(QStringLiteral("theme.toml"));
+    auto writeFile = [&](QString const& text) {
+        QFile f(cfgPath);
+        expect(f.open(QIODevice::WriteOnly | QIODevice::Truncate), QStringLiteral("write rav6 config"));
+        f.write(text.toUtf8());
+    };
+    writeFile(QStringLiteral(
+        "future_schema_version = 2\n"
+        "[automation]\n"
+        "enabled = true\n"
+        "future_toggle = true\n"
+        "[automation.spaces.automation]\n"
+        "trust = \"full-control\"\n"
+        "allowed_domains = [\"netflix.com\"]\n"
+        "future_space_flag = \"v2\"\n"
+        "[reader]\n"
+        "font_size = 20\n"
+        "future_margin = 12\n"
+        "[future_feature]\n"
+        "foo = true\n"));
+
+    // Fresh start (no previous settings to fall back on) must still apply known settings.
+    RavelConfig cold(false);
+    cold.loadFromPaths(cfgPath, themePath, false);
+    expect(cold.lastConfigValid() && cold.configEditable(), QStringLiteral("cold start with newer keys stays valid and editable"));
+    expect(cold.automationEnabled(), QStringLiteral("cold start keeps automation.enabled = true (not defaults)"));
+    expect(cold.readerFontSize() == 20, QStringLiteral("cold start keeps reader.font_size"));
+    expect(cold.spaceAutomationTrust(QStringLiteral("automation")) == QStringLiteral("full-control"),
+        QStringLiteral("cold start keeps per-Space trust"));
+    QStringList expected = {
+        QStringLiteral("[future_feature]"),
+        QStringLiteral("automation.future_toggle"),
+        QStringLiteral("automation.spaces.automation.future_space_flag"),
+        QStringLiteral("future_schema_version"),
+        QStringLiteral("reader.future_margin"),
+    };
+    expected.sort();
+    expect(cold.configWarnings() == expected,
+        QStringLiteral("warnings list every ignored entry: %1").arg(cold.configWarnings().join(QStringLiteral(", "))));
+
+    // Hot reload: a newer key added while running is ignored, the edit next to it applies.
+    writeFile(QStringLiteral("[automation]\nenabled = true\n[reader]\nfont_size = 22\nzz_new = 1\n"));
+    cold.reload();
+    expect(cold.lastConfigValid() && cold.readerFontSize() == 22 && cold.automationEnabled(),
+        QStringLiteral("hot reload with a newer key applies known edits"));
+    expect(cold.configWarnings() == QStringList { QStringLiteral("reader.zz_new") },
+        QStringLiteral("hot reload refreshes warnings"));
+
+    // Saving from Settings preserves the unknown keys for the newer build.
+    cold.setPersistenceEnabled(true);
+    cold.setReaderFontSize(16);
+    cold.flushPendingWrites();
+    QFile f(cfgPath);
+    expect(f.open(QIODevice::ReadOnly), QStringLiteral("read rav6 config back"));
+    QString const back = QString::fromUtf8(f.readAll());
+    expect(back.contains(QStringLiteral("zz_new = 1")) && back.contains(QStringLiteral("font_size = 16")),
+        QStringLiteral("saving keeps unknown keys untouched: %1").arg(back));
+
+    // Real errors in known keys are still errors.
+    RavelConfig bad(false);
+    expect(!bad.loadFromTomlStrings(QStringLiteral("[reader]\nfont_size = 99\nzz_new = 1\n")),
+        QStringLiteral("out-of-range known key still invalid"));
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -1342,6 +1441,7 @@ int main(int argc, char** argv)
     testPromptInjectionSanitizersAndUntrustedMeta();
     testDisabledAutomationSpacePolicyRefusal();
     testRav49PublicWebPolicyAndConfig();
+    testRav6UnknownConfigKeysNeverInvalidate();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " ravel-auth-read-tests failure(s)\n";

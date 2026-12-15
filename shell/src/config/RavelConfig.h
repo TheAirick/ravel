@@ -149,6 +149,8 @@ class RavelConfig : public QObject {
     Q_PROPERTY(bool readOnlyConfig READ readOnlyConfig NOTIFY persistenceStateChanged)
     Q_PROPERTY(bool configEditable READ configEditable NOTIFY persistenceStateChanged)
     Q_PROPERTY(QString lastConfigError READ lastConfigError NOTIFY persistenceStateChanged)
+    // Unknown config.toml entries ignored on the last successful load ("reader.future_key", "[future]").
+    Q_PROPERTY(QStringList configWarnings READ configWarnings NOTIFY persistenceStateChanged)
     Q_PROPERTY(QString lastThemeError READ lastThemeError NOTIFY configChanged)
     Q_PROPERTY(QString themeFilePath READ themeFilePath NOTIFY configChanged)
     Q_PROPERTY(QVariantMap themeFileValues READ themeFileValues NOTIFY configChanged)
@@ -209,6 +211,7 @@ public:
 
     bool lastConfigValid() const { return m_lastConfigValid; }
     QString lastConfigError() const { return m_lastConfigError; }
+    QStringList configWarnings() const { return m_configWarnings; }
     QString lastThemeError() const { return m_lastThemeError; }
     QStringList watchedDirectoriesForTesting() const { return m_watcher.directories(); }
     QStringList watchedFilesForTesting() const { return m_watcher.files(); }
@@ -623,7 +626,9 @@ private:
     };
 
     static int defaultSidebarWidthForDensityValue(QString const& density);
-    static bool applyConfigToml(ConfigState& target, QString const& content, QString& errorOut);
+    // Unknown sections/keys are skipped and listed in `warningsOut` (forward compatibility).
+    static bool applyConfigToml(ConfigState& target, QString const& content, QString& errorOut, QStringList* warningsOut = nullptr);
+    void setConfigWarnings(QStringList warnings);
     static bool applyThemeToml(
         ConfigState& target,
         QString const& content,
@@ -659,6 +664,7 @@ private:
     bool m_lastConfigValid { true };
     bool m_lastConfigFileValid { true };
     QString m_lastConfigError;
+    QStringList m_configWarnings;
     QString m_lastThemeError;
 
     // Persistence state

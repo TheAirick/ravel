@@ -770,7 +770,7 @@ void testSelfWriteIgnoredAndExternalEditAndInvalidRecovery()
 
     // Invalid file -> configEditable == false, setter changes memory only, file unchanged;
     // after file is fixed, pending edit is flushed.
-    QByteArray const badBytes = "[nope]\nfoo = 1\n";
+    QByteArray const badBytes = "[sidebar]\nwidth = 9999\n";
     expect(writeTextFile(cfgPath, badBytes), QStringLiteral("write invalid config"));
     expect(waitUntil([&]() { return !cfg.configEditable(); }, 600),
         QStringLiteral("invalid file flips configEditable to false"));
@@ -957,8 +957,9 @@ void testSearchConfigAndAddressResolution()
         QStringLiteral("unknown search.engine rejected"));
     expect(!invalid.loadFromTomlStrings(QStringLiteral("[search]\ncustom_url = \"http://evil.com/?q=%s\"\n")),
         QStringLiteral("non-local http search.custom_url rejected"));
-    expect(!invalid.loadFromTomlStrings(QStringLiteral("[search]\nunknown = \"x\"\n")),
-        QStringLiteral("unknown field in [search] rejected"));
+    expect(invalid.loadFromTomlStrings(QStringLiteral("[search]\nunknown = \"x\"\n"))
+            && invalid.configWarnings() == QStringList { QStringLiteral("search.unknown") },
+        QStringLiteral("unknown field in [search] ignored with a warning (RAV-6)"));
 
     QTemporaryDir tmp;
     QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
@@ -1024,8 +1025,10 @@ void testSpaceLoginsConfig()
     RavelConfig badCfg(false);
     expect(!badCfg.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nlogins = \"private\"\n")),
         QStringLiteral("invalid logins value fails whole config strictly"));
-    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nlogin_mode = \"sandboxed\"\n")),
-        QStringLiteral("unknown field in automation.spaces fails strictly"));
+    expect(badCfg.loadFromTomlStrings(QStringLiteral("[automation.spaces.automation]\nlogin_mode = \"sandboxed\"\n"))
+            && badCfg.configWarnings() == QStringList { QStringLiteral("automation.spaces.automation.login_mode") }
+            && badCfg.spaceLoginsMode(QStringLiteral("automation")) == QStringLiteral("shared"),
+        QStringLiteral("unknown field in automation.spaces ignored with a warning (RAV-6)"));
 
     QTemporaryDir tmp;
     QString const cfgPath = tmp.filePath(QStringLiteral("config.toml"));
@@ -1102,8 +1105,6 @@ void testReaderConfig()
             QStringLiteral("reader.line_height must be between 1.4 and 2.0") },
         { QStringLiteral("[reader]\nline_height = inf\n"),
             QStringLiteral("reader.line_height must be between 1.4 and 2.0") },
-        { QStringLiteral("[reader]\nx = 1\n"),
-            QStringLiteral("unknown field 'x' in [reader]") },
     };
     for (BadCase const& c : badCases) {
         RavelConfig bad(false);
@@ -1202,8 +1203,9 @@ void testAppearanceStrictness()
         QStringLiteral("rejects unquoted appearance.app_icon"));
     expect(!badCfg.loadFromTomlStrings(QStringLiteral("[appearance]\napp_icon_desktop = \"yes\"\n")),
         QStringLiteral("rejects non-bool appearance.app_icon_desktop"));
-    expect(!badCfg.loadFromTomlStrings(QStringLiteral("[appearance]\nicon = \"x\"\n")),
-        QStringLiteral("rejects unknown field in [appearance]"));
+    expect(badCfg.loadFromTomlStrings(QStringLiteral("[appearance]\nicon = \"x\"\n"))
+            && badCfg.configWarnings() == QStringList { QStringLiteral("appearance.icon") },
+        QStringLiteral("ignores unknown field in [appearance] with a warning (RAV-6)"));
 
     QTemporaryDir tmp;
     expect(tmp.isValid(), QStringLiteral("temp dir valid for appearance test"));
