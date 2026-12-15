@@ -117,6 +117,58 @@ fn cli_status_accepts_forward_compatible_config_with_stderr_warning_only() {
 }
 
 #[test]
+fn cli_status_works_with_old_new_and_future_lifecycle_config() {
+    // RAV-48: `ravel status` with an old-style [lifecycle] section, with the new sleep tables,
+    // and with sleep settings from a future Ravel (warnings only).
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "[lifecycle]\nenabled = true\ndiscard_after = \"1h\"\nexempt_pinned = true\n",
+            &[],
+        ),
+        (
+            "[lifecycle]\nnotifications_doze = true\n\n[lifecycle.essentials]\nsleep = \"freeze\"\n\n[lifecycle.pinned]\nsleep = \"unload\"\nunload_after = \"2h\"\n\n[lifecycle.today]\nsleep = \"unload\"\nunload_after = \"30m\"\n",
+            &[],
+        ),
+        (
+            "[lifecycle.today]\nsleep = \"hibernate\"\nfuture_option = 1\n",
+            &["lifecycle.today.sleep", "lifecycle.today.future_option"],
+        ),
+    ];
+    for (toml, expected_warnings) in cases {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_path = dir.path().join("config.toml");
+        let socket_path = dir.path().join("ravel").join("socket");
+        fs::write(&config_path, toml).expect("write config");
+        let output = ProcessCommand::new(ravel_bin())
+            .arg("--config")
+            .arg(&config_path)
+            .arg("--socket")
+            .arg(&socket_path)
+            .arg("status")
+            .output()
+            .expect("run ravel status");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "ravel status must work with:\n{toml}\nstderr={stderr}"
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("automation.enabled: false"));
+        if expected_warnings.is_empty() {
+            assert!(
+                !stderr.contains("ignoring unknown config entries"),
+                "no warning expected for:\n{toml}\nstderr={stderr}"
+            );
+        }
+        for warning in expected_warnings {
+            assert!(
+                stderr.contains(warning),
+                "expected a warning naming {warning}; stderr={stderr}"
+            );
+        }
+    }
+}
+
+#[test]
 fn cli_rejects_invalid_toml_syntax_and_wrong_field_types_fast() {
     let dir = tempfile::tempdir().expect("tempdir");
 

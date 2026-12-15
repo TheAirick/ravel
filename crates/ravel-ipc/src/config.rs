@@ -555,6 +555,10 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
             "psi_stall_ms",
             "exempt_pinned",
             "exempt_audio",
+            "notifications_doze",
+            "essentials",
+            "pinned",
+            "today",
         ],
     ),
     (
@@ -610,6 +614,11 @@ const KNOWN_SPACE_AUTOMATION_FIELDS: &[&str] = &[
     "logins",
     "web",
 ];
+
+/// Tab-kind sleep tables under `[lifecycle]` (RAV-48) and their known fields and levels.
+const LIFECYCLE_KIND_TABLES: &[&str] = &["essentials", "pinned", "today"];
+const KNOWN_LIFECYCLE_KIND_FIELDS: &[&str] = &["sleep", "unload_after"];
+const KNOWN_SLEEP_LEVELS: &[&str] = &["always-awake", "doze", "freeze", "unload"];
 
 /// Known string values for `[automation.spaces.<id>] web`. Unknown future values are
 /// dropped (with a warning) by forward-compatible loading, which falls back to the
@@ -725,6 +734,34 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
             sub.remove(&field);
             let safe_field = sanitize_warning_single_line(&field);
             warnings.push(format!("{section}.{safe_field}"));
+        }
+
+        if section == "lifecycle" {
+            // RAV-48: `[lifecycle.essentials|pinned|today]`. A newer field, or a newer sleep level,
+            // is dropped with a warning so the kind keeps its default.
+            for &kind in LIFECYCLE_KIND_TABLES {
+                let Some(toml::Value::Table(kind_table)) = sub.get_mut(kind) else {
+                    continue;
+                };
+                let unknown_kind_fields: Vec<String> = kind_table
+                    .keys()
+                    .filter(|k| !KNOWN_LIFECYCLE_KIND_FIELDS.contains(&k.as_str()))
+                    .cloned()
+                    .collect();
+                for field in unknown_kind_fields {
+                    kind_table.remove(&field);
+                    let safe_field = sanitize_warning_single_line(&field);
+                    warnings.push(format!("lifecycle.{kind}.{safe_field}"));
+                }
+                let unknown_level = matches!(
+                    kind_table.get("sleep"),
+                    Some(toml::Value::String(v)) if !KNOWN_SLEEP_LEVELS.contains(&v.as_str())
+                );
+                if unknown_level {
+                    kind_table.remove("sleep");
+                    warnings.push(format!("lifecycle.{kind}.sleep"));
+                }
+            }
         }
 
         if section == "automation" {
@@ -912,6 +949,19 @@ impl RavelConfig {
                 "invalid lifecycle.discard_after '{}' (expected 5m, 15m, 30m, 1h, 2h, or never)",
                 self.lifecycle.discard_after
             )));
+        }
+        for (kind, table) in [
+            ("essentials", &self.lifecycle.essentials),
+            ("pinned", &self.lifecycle.pinned),
+            ("today", &self.lifecycle.today),
+        ] {
+            if let Some(unload_after) = table.as_ref().and_then(|t| t.unload_after.as_deref()) {
+                if parse_sleep_duration_minutes(unload_after).is_none() {
+                    return Err(ConfigError::Validation(format!(
+                        "invalid lifecycle.{kind}.unload_after '{unload_after}' (expected <n>m, <n>h or <n>d, from 1 minute to 7 days)"
+                    )));
+                }
+            }
         }
         if !(20..=500).contains(&self.lifecycle.psi_stall_ms) {
             return Err(ConfigError::Validation(
@@ -1392,6 +1442,17 @@ pub struct LifecycleConfig {
     pub psi_stall_ms: u16,
     pub exempt_pinned: bool,
     pub exempt_audio: bool,
+    /// Sites allowed to show notifications doze instead of freezing (RAV-48).
+    pub notifications_doze: bool,
+    /// `[lifecycle.essentials]`: Essentials (default: freeze, never unload).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub essentials: Option<SleepKindConfig>,
+    /// `[lifecycle.pinned]`: pinned tabs and tabs in folders (default: unload after 2h).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<SleepKindConfig>,
+    /// `[lifecycle.today]`: other tabs (default: unload after 30m).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub today: Option<SleepKindConfig>,
 }
 
 impl Default for LifecycleConfig {
@@ -1405,8 +1466,53 @@ impl Default for LifecycleConfig {
             psi_stall_ms: 100,
             exempt_pinned: true,
             exempt_audio: true,
+            notifications_doze: true,
+            essentials: None,
+            pinned: None,
+            today: None,
         }
     }
+}
+
+/// A tab kind's sleep default (`[lifecycle.essentials|pinned|today]`, RAV-48).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SleepKindConfig {
+    /// What Ravel may do to a hidden tab of this kind.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sleep: Option<SleepLevel>,
+    /// With `sleep = "unload"`: how long hidden before unloading (`<n>m|h|d`, 1 minute to 7 days).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unload_after: Option<String>,
+}
+
+/// Tab sleep levels (RAV-48), loosest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SleepLevel {
+    AlwaysAwake,
+    Doze,
+    Freeze,
+    Unload,
+}
+
+/// Minutes in a sleep duration (`<n>m`, `<n>h` or `<n>d`, from 1 minute to 7 days).
+#[must_use]
+pub fn parse_sleep_duration_minutes(value: &str) -> Option<u64> {
+    let value = value.trim();
+    let unit = value.chars().last()?;
+    let digits = &value[..value.len() - unit.len_utf8()];
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let n: u64 = digits.parse().ok()?;
+    let minutes = match unit {
+        'm' => n,
+        'h' => n.checked_mul(60)?,
+        'd' => n.checked_mul(24 * 60)?,
+        _ => return None,
+    };
+    (1..=7 * 24 * 60).contains(&minutes).then_some(minutes)
 }
 
 /// Linux PSI memory pressure threshold class (`[lifecycle] psi_level`).
@@ -3358,6 +3464,13 @@ mod tests {
                 web: Some(AutomationWeb::Public),
             },
         );
+        let kind = SleepKindConfig {
+            sleep: Some(SleepLevel::Unload),
+            unload_after: Some("2h".to_owned()),
+        };
+        full.lifecycle.essentials = Some(kind.clone());
+        full.lifecycle.pinned = Some(kind.clone());
+        full.lifecycle.today = Some(kind);
 
         let value = toml::Value::try_from(&full).expect("serialize full RavelConfig");
         let mut table = match value {
@@ -3388,6 +3501,20 @@ mod tests {
             assert_eq!(
                 actual_fields, expected_fields,
                 "KNOWN_SECTION_FIELDS fields for [{section}] drifted from struct definition"
+            );
+        }
+
+        for &kind in LIFECYCLE_KIND_TABLES {
+            let kind_sub = table["lifecycle"][kind]
+                .as_table()
+                .unwrap_or_else(|| panic!("lifecycle.{kind} must be a table"));
+            let mut expected: Vec<&str> = KNOWN_LIFECYCLE_KIND_FIELDS.to_vec();
+            expected.sort_unstable();
+            let mut actual: Vec<&str> = kind_sub.keys().map(String::as_str).collect();
+            actual.sort_unstable();
+            assert_eq!(
+                actual, expected,
+                "KNOWN_LIFECYCLE_KIND_FIELDS drifted from SleepKindConfig"
             );
         }
 
@@ -3711,6 +3838,110 @@ mod tests {
         assert!(
             RavelConfig::from_toml_str_compat("[automation.spaces.automation]\nweb = true\n")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn rav48_lifecycle_sleep_tables_parse_validate_and_default() {
+        let cfg = RavelConfig::default();
+        assert!(cfg.lifecycle.notifications_doze);
+        assert!(cfg.lifecycle.essentials.is_none());
+        assert!(cfg.lifecycle.pinned.is_none());
+        assert!(cfg.lifecycle.today.is_none());
+
+        let raw = r#"
+            [lifecycle]
+            notifications_doze = false
+
+            [lifecycle.essentials]
+            sleep = "doze"
+
+            [lifecycle.pinned]
+            sleep = "unload"
+            unload_after = "4h"
+
+            [lifecycle.today]
+            unload_after = "15m"
+        "#;
+        let cfg = RavelConfig::from_toml_str(raw).expect("strict parse of the new tables");
+        assert!(!cfg.lifecycle.notifications_doze);
+        assert_eq!(
+            cfg.lifecycle.essentials.as_ref().and_then(|t| t.sleep),
+            Some(SleepLevel::Doze)
+        );
+        let pinned = cfg.lifecycle.pinned.as_ref().expect("pinned table");
+        assert_eq!(pinned.sleep, Some(SleepLevel::Unload));
+        assert_eq!(pinned.unload_after.as_deref(), Some("4h"));
+        let today = cfg.lifecycle.today.as_ref().expect("today table");
+        assert_eq!(today.sleep, None);
+        assert_eq!(today.unload_after.as_deref(), Some("15m"));
+        let (compat, warnings) = RavelConfig::from_toml_str_compat(raw).expect("compat parse");
+        assert!(
+            warnings.is_empty(),
+            "no warnings for known tables: {warnings:?}"
+        );
+        assert_eq!(compat.lifecycle, cfg.lifecycle);
+
+        for bad in ["0m", "8d", "90s", "1.5h", "h", "", "-5m", "2w"] {
+            let raw = format!("[lifecycle.today]\nsleep = \"unload\"\nunload_after = \"{bad}\"\n");
+            assert!(
+                RavelConfig::from_toml_str(&raw).is_err(),
+                "unload_after '{bad}' must be rejected"
+            );
+        }
+        assert_eq!(parse_sleep_duration_minutes("1m"), Some(1));
+        assert_eq!(parse_sleep_duration_minutes("2h"), Some(120));
+        assert_eq!(parse_sleep_duration_minutes("7d"), Some(7 * 24 * 60));
+        assert_eq!(parse_sleep_duration_minutes("5\u{00e9}"), None);
+    }
+
+    #[test]
+    fn rav48_old_style_lifecycle_config_still_loads() {
+        let raw = r#"
+            [lifecycle]
+            enabled = true
+            discard_after = "1h"
+            exempt_pinned = true
+        "#;
+        let cfg = RavelConfig::from_toml_str(raw).expect("old-style config stays valid");
+        assert_eq!(cfg.lifecycle.discard_after, "1h");
+        assert!(cfg.lifecycle.exempt_pinned);
+        let (_, warnings) = RavelConfig::from_toml_str_compat(raw).expect("compat");
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn rav48_future_sleep_levels_and_fields_are_warnings_in_compat() {
+        let raw = r#"
+            [lifecycle.today]
+            sleep = "hibernate"
+            unload_after = "1h"
+            cpu_cap = 10
+
+            [lifecycle.pinned]
+            sleep = "freeze"
+        "#;
+        assert!(
+            RavelConfig::from_toml_str(raw).is_err(),
+            "the strict parser still rejects unknown levels and fields"
+        );
+        let (cfg, warnings) = RavelConfig::from_toml_str_compat(raw).expect("compat must load");
+        assert_eq!(
+            warnings,
+            vec![
+                "lifecycle.today.cpu_cap".to_owned(),
+                "lifecycle.today.sleep".to_owned()
+            ]
+        );
+        let today = cfg.lifecycle.today.as_ref().expect("today table kept");
+        assert_eq!(
+            today.sleep, None,
+            "an unknown level falls back to the default"
+        );
+        assert_eq!(today.unload_after.as_deref(), Some("1h"));
+        assert_eq!(
+            cfg.lifecycle.pinned.as_ref().and_then(|t| t.sleep),
+            Some(SleepLevel::Freeze)
         );
     }
 }

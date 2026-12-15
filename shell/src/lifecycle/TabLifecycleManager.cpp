@@ -748,16 +748,42 @@ SleepDefaults TabLifecycleManager::sleepDefaults() const
     if (m_sleepDefaultsForTesting)
         return *m_sleepDefaultsForTesting;
     SleepDefaults defaults;
-    if (auto* cfg = effectiveConfig()) {
-        // An explicit [lifecycle] discard_after keeps working as the Today tabs' unload time;
-        // "never" (no idle unloading) keeps them frozen instead.
+    auto* cfg = effectiveConfig();
+    if (!cfg)
+        return defaults;
+    defaults.notificationsDoze = cfg->lifecycleNotificationsDoze();
+
+    // Legacy keys (design §3.2), only when config.toml sets them itself: exempt_pinned = true
+    // means "keep pinned tabs and Essentials loaded" (Freeze); discard_after is the Today tabs'
+    // unload time, and "never" keeps them frozen.
+    if (cfg->lifecycleExemptPinnedExplicit() && cfg->lifecycleExemptPinned()) {
+        defaults.pinned = SleepSetting::of(SleepLevel::Freeze);
+        defaults.essentials = SleepSetting::of(SleepLevel::Freeze);
+    }
+    if (cfg->lifecycleDiscardAfterExplicit()) {
         QString const legacyDiscard = cfg->lifecycleDiscardAfter();
         qint64 const legacyDiscardMs = discardThresholdMs(legacyDiscard);
         if (legacyDiscardMs > 0)
-            defaults.today.unloadAfterMs = legacyDiscardMs;
+            defaults.today = SleepSetting::of(SleepLevel::Unload, legacyDiscardMs);
         else if (legacyDiscard == QStringLiteral("never"))
             defaults.today = SleepSetting::of(SleepLevel::Freeze);
     }
+
+    // [lifecycle.essentials|pinned|today] win over the legacy keys. `unload_after` alone changes
+    // only the time; with a level other than "unload" it is ignored.
+    auto applyKind = [&](QString const& kind, SleepSetting& setting) {
+        QString const level = cfg->lifecycleKindSleep(kind);
+        QString const unloadAfter = cfg->lifecycleKindUnloadAfter(kind);
+        if (auto const parsed = SleepPolicy::levelFromString(level))
+            setting.level = *parsed;
+        if (qint64 const ms = SleepPolicy::parseDuration(unloadAfter); ms > 0)
+            setting.unloadAfterMs = ms;
+        if (setting.level != SleepLevel::Unload)
+            setting.unloadAfterMs = 0; // 0 with Unload = the kind's built-in time
+    };
+    applyKind(QStringLiteral("essentials"), defaults.essentials);
+    applyKind(QStringLiteral("pinned"), defaults.pinned);
+    applyKind(QStringLiteral("today"), defaults.today);
     return defaults;
 }
 

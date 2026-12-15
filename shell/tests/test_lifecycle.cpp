@@ -16,6 +16,7 @@
 #include <QSet>
 #include <QTemporaryDir>
 
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <unistd.h>
@@ -1225,6 +1226,106 @@ void testLegacyDiscardAfterStillApplies()
         QStringLiteral("discard_after = never keeps Today tabs frozen, never unloaded"));
 }
 
+void testConfigSleepTablesAndMigration()
+{
+    auto kindTabs = [](LifecycleFixture& fx) {
+        int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+        int const essential = fx.tabs.createTab(QStringLiteral("https://mail.example"), false);
+        fx.tabs.setTabEssential(essential, true);
+        int const pinned = fx.tabs.createTab(QStringLiteral("https://docs.example"), false);
+        fx.tabs.setTabPinned(pinned, true);
+        int const today = fx.tabs.createTab(QStringLiteral("https://news.example"), false);
+        int const notifier = fx.tabs.createTab(QStringLiteral("https://chat.example"), false);
+        fx.tabs.activateTab(active);
+        fx.mgr.setDiscardSignalsForTesting(
+            [notifier](int tabId, DiscardReason reason) -> quint32 {
+                return (tabId == notifier && reason == DiscardReason::Inactivity) ? quint32(DiscardBlocker::MayShowNotifications) : quint32(DiscardBlocker::None);
+            },
+            [](int) { return true; });
+        return std::array<int, 4> { essential, pinned, today, notifier };
+    };
+
+    {
+        // The new tables and notifications_doze.
+        LifecycleFixture fx(QStringLiteral(
+            "[lifecycle]\n"
+            "notifications_doze = false\n"
+            "[lifecycle.essentials]\n"
+            "sleep = \"doze\"\n"
+            "[lifecycle.pinned]\n"
+            "unload_after = \"4h\"\n"
+            "[lifecycle.today]\n"
+            "sleep = \"freeze\"\n"
+            "unload_after = \"1h\"\n"));
+        expect(fx.cfg.lastConfigValid() && fx.cfg.configWarnings().isEmpty(), QStringLiteral("the new tables load without warnings"));
+        auto const [essential, pinned, today, notifier] = kindTabs(fx);
+        expect(fx.mgr.tabSleepLevel(essential) == QStringLiteral("doze") && fx.mgr.tabSleepSource(essential) == QStringLiteral("essentials"),
+            QStringLiteral("[lifecycle.essentials] sleep applies"));
+        expect(fx.mgr.tabSleepLevel(pinned) == QStringLiteral("unload") && fx.mgr.tabUnloadAfterMs(pinned) == 4 * kHour,
+            QStringLiteral("unload_after alone changes only the pinned time"));
+        expect(fx.mgr.tabSleepLevel(today) == QStringLiteral("freeze") && fx.mgr.tabUnloadAfterMs(today) == 0,
+            QStringLiteral("[lifecycle.today] sleep = freeze ignores unload_after"));
+        expect(fx.mgr.tabSleepLevel(notifier) == QStringLiteral("freeze"),
+            QStringLiteral("notifications_doze = false: a notifying site follows its kind"));
+        expect(!fx.cfg.lifecycleExemptPinnedMigrated(), QStringLiteral("no migration without exempt_pinned"));
+    }
+    {
+        // Explicit legacy keys migrate; the new tables win where both are set.
+        LifecycleFixture fx(QStringLiteral(
+            "[lifecycle]\n"
+            "exempt_pinned = true\n"
+            "discard_after = \"1h\"\n"
+            "[lifecycle.pinned]\n"
+            "sleep = \"unload\"\n"
+            "[lifecycle.today]\n"
+            "sleep = \"unload\"\n"));
+        auto const [essential, pinned, today, notifier] = kindTabs(fx);
+        Q_UNUSED(notifier);
+        expect(fx.mgr.tabSleepLevel(essential) == QStringLiteral("freeze"), QStringLiteral("explicit exempt_pinned = true: Essentials freeze"));
+        expect(fx.mgr.tabSleepLevel(pinned) == QStringLiteral("unload") && fx.mgr.tabUnloadAfterMs(pinned) == 2 * kHour,
+            QStringLiteral("[lifecycle.pinned] wins over exempt_pinned"));
+        expect(fx.mgr.tabUnloadAfterMs(today) == kHour, QStringLiteral("explicit discard_after stays the Today time under sleep = unload"));
+        expect(fx.cfg.lifecycleExemptPinnedMigrated(), QStringLiteral("migration flag set while exempt_pinned still changes something"));
+    }
+    {
+        // Defaults: exempt_pinned not written means the new defaults, not the old exemption.
+        LifecycleFixture fx(QStringLiteral("[lifecycle]\nenabled = true\n"));
+        auto const [essential, pinned, today, notifier] = kindTabs(fx);
+        expect(fx.mgr.tabSleepLevel(essential) == QStringLiteral("freeze") && fx.mgr.tabSleepLevel(pinned) == QStringLiteral("unload")
+                && fx.mgr.tabUnloadAfterMs(pinned) == 2 * kHour && fx.mgr.tabUnloadAfterMs(today) == 30 * kMin
+                && fx.mgr.tabSleepLevel(notifier) == QStringLiteral("doze"),
+            QStringLiteral("without lifecycle keys Erik's defaults apply"));
+    }
+    {
+        // A newer Ravel's level or field is skipped with a warning; the rest still loads.
+        LifecycleFixture fx(QStringLiteral(
+            "[lifecycle]\n"
+            "freeze_after = \"5m\"\n"
+            "[lifecycle.today]\n"
+            "sleep = \"hibernate\"\n"
+            "cpu_cap = 10\n"));
+        expect(fx.cfg.lastConfigValid() && fx.cfg.lifecycleFreezeAfter() == QStringLiteral("5m"),
+            QStringLiteral("unknown sleep settings never invalidate config.toml"));
+        expect(fx.cfg.configWarnings().contains(QStringLiteral("lifecycle.today.sleep"))
+                && fx.cfg.configWarnings().contains(QStringLiteral("lifecycle.today.cpu_cap")),
+            QStringLiteral("unknown level and field are listed as warnings (got %1)").arg(fx.cfg.configWarnings().join(QLatin1Char(','))));
+        auto const [essential, pinned, today, notifier] = kindTabs(fx);
+        Q_UNUSED(essential);
+        Q_UNUSED(pinned);
+        Q_UNUSED(notifier);
+        expect(fx.mgr.tabSleepLevel(today) == QStringLiteral("unload") && fx.mgr.tabUnloadAfterMs(today) == 30 * kMin,
+            QStringLiteral("an unknown level keeps the Today default"));
+    }
+    {
+        RavelConfig bad(false);
+        expect(!bad.loadFromTomlStrings(QStringLiteral("[lifecycle.pinned]\nsleep = \"unload\"\nunload_after = \"9d\"\n")),
+            QStringLiteral("an unload_after over 7 days is rejected"));
+        expect(RavelConfig::isValidSleepDuration(QStringLiteral("7d")) && !RavelConfig::isValidSleepDuration(QStringLiteral("0m"))
+                && !RavelConfig::isValidSleepDuration(QStringLiteral("90s")) && !RavelConfig::isValidSleepDuration(QStringLiteral("-5m")),
+            QStringLiteral("sleep durations validate"));
+    }
+}
+
 void testFrozenTabsCompressAfterAMinute()
 {
     LifecycleFixture fx(QStringLiteral(
@@ -1590,6 +1691,7 @@ int main(int argc, char** argv)
     testSleepPolicyResolverTable();
     testSleepLevelsOnSimulatedClock();
     testLegacyDiscardAfterStillApplies();
+    testConfigSleepTablesAndMigration();
     testFrozenTabsCompressAfterAMinute();
     testDozeSqueezesMemoryAndBacksOff();
     testPsiStormUnloadsCalmly();
