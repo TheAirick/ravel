@@ -506,6 +506,20 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   still frozen and wasn't woken in the last 5 minutes, write the scope's `memory.current` to
   `memory.reclaim` (fix #4). Frozen tasks don't need to run for this. Expected wake cost: under 5 ms
   to thaw, plus 50–300 ms of page-ins spread over the first seconds for a 100–250 MB tab.
+- **Where a tab's memory is charged (review fix):** cgroup v2 charges a page to the cgroup its process
+  was in when the page was allocated, and never moves the charge when the process moves. So Ravel
+  puts each renderer into its tab's scope as soon as it knows the process, even while the tab is
+  awake (the scope just isn't frozen then). `memory.reclaim` on the scope then reaches the tab's
+  memory; placed only at sleep time, the scope would hold almost nothing and compression would do
+  nothing. (`process_madvise(MADV_PAGEOUT)` works wherever memory is charged, but needs
+  `CAP_SYS_NICE`, so Ravel can't use it.) A process whose tab closes moves to another tab that still
+  uses it. Every `memory.reclaim` write runs on one worker thread, never the GUI thread, and a sweep
+  starts at most one compress or squeeze.
+- **Visible guard inputs (review fix):** Ladybird reports nothing when a visible page gains a frame
+  after it finished loading, or when the Peek window's page is put in an existing renderer. So the
+  process sets of what the user sees (visible tabs, and every web view that isn't a tab: Peek and any
+  later one) are collected fresh from upstream right before anything freezes, at every wake, and
+  every 0.5 s while anything is frozen. A process one of them uses is thawed within that poll.
 - **Unload after X:** behaves like Freeze, then at X hidden (measured from when it was hidden, not from
   when it froze) it asks Ladybird to discard it (§5). If a discard blocker says no, it stays frozen
   and the meter says why. The sweep retries every 15 s.
@@ -847,7 +861,8 @@ overrides the user's levels.
 | Anything inside **cross-origin iframes**: an embedded YouTube player on a blog, a payment form, a comments widget | **No** | Ravel's script can only read the top document and same-origin frames. Embedded players start from the beginning. |
 | Text in rich editors (`contenteditable`: Gmail compose, Google Docs, Notion, Discord's message box) | **No** | Not a form field. This is why Ladybird's `UserEdits` blocker stops automatic unloads of such tabs: they stay frozen until you're done. |
 | In-memory app state (an open dialog, a draft only in JS memory, an infinite-scroll feed past its first page, a player queue) | **No** | Gone with the process. Single-page apps that keep state in the URL, `history.state` or `sessionStorage` come back; others reload to their start screen. |
-| Pages reached by submitting a form (POST) | **Not unloaded automatically** | Reloading could submit the form again. These tabs are treated as "not restorable" and stay frozen; a manual unload asks first. |
+| Pages reached by submitting a form (POST) | **Not unloaded automatically** | Reloading could submit the form again, or GET a different page. Ravel sees the POST in the tab's current history entry (blocker `post-result`); such tabs stay frozen. A manual unload still works (asks first, Step 4). |
+| Files chosen in a file input (an upload not sent yet) | **Not unloaded automatically** | Chosen files can't be restored. Ravel notes the choice when the file picker returns files (blocker `file-selected`) until the page is left; the tab stays frozen. |
 | `file://` pages with granted permissions | Reloaded, permissions not kept | Upstream behaviour. |
 
 Resume data is in memory only today (the existing `DiscardSnapshot` rule). Whether the video

@@ -257,6 +257,31 @@ private:
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Lifecycle Plain</title>"
             "<style>html,body{margin:0;padding:24px;background:#0f172a;color:#e2e8f0}</style>"
             "</head><body><h1>Plain Tab</h1></body></html>";
+        // RAV-48 review #4: a page that holds ~160 MB of private, random (hard to compress) memory.
+        static constexpr char kLifecycleHeavyPage[] =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Lifecycle Heavy</title></head>"
+            "<body><h1>Heavy Tab</h1><script>"
+            "window.__heavy = []; window.__heavyReady = false;"
+            "setTimeout(() => {"
+            "  const chunk = 1 << 20;"
+            "  for (let i = 0; i < 160; ++i) {"
+            "    const a = new Uint8Array(chunk);"
+            "    for (let o = 0; o < chunk; o += 65536) crypto.getRandomValues(a.subarray(o, o + 65536));"
+            "    window.__heavy.push(a);"
+            "  }"
+            "  window.__heavyReady = true;"
+            "}, 300);"
+            "</script></body></html>";
+        // RAV-48 review #3: a file input at (0,0)-(200,60) inside a POST form, and the POST's result.
+        static constexpr char kLifecycleUploadPage[] =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Lifecycle Upload</title>"
+            "<style>html,body{margin:0;padding:0}#up{position:absolute;left:0;top:0;width:200px;height:60px}</style></head>"
+            "<body><form id=\"f\" method=\"post\" action=\"/lifecycle-post-result\" enctype=\"multipart/form-data\">"
+            "<input id=\"up\" name=\"up\" type=\"file\"><input type=\"hidden\" name=\"order\" value=\"42\">"
+            "</form></body></html>";
+        static constexpr char kLifecyclePostResultPage[] =
+            "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Order Received</title></head>"
+            "<body><h1>Order 42 received</h1></body></html>";
         static constexpr char kContextLinkedPage[] =
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Linked Destination</title>"
             "</head><body><h1>Linked Destination</h1><p>Opened in new tab.</p></body></html>";
@@ -954,6 +979,13 @@ private:
                         body = kLifecycleFormPage;
                     else if (req.contains("/lifecycle-plain"))
                         body = kLifecyclePlainPage;
+                    else if (req.contains("/lifecycle-heavy"))
+                        body = kLifecycleHeavyPage;
+                    // Before the upload page: the POST's Referer header names the upload page.
+                    else if (req.contains("/lifecycle-post-result"))
+                        body = kLifecyclePostResultPage;
+                    else if (req.contains("/lifecycle-upload"))
+                        body = kLifecycleUploadPage;
                     else if (req.contains("/theme-sync"))
                         body = kThemeSyncPage;
                     else if (req.contains("/video-1"))
@@ -1809,6 +1841,9 @@ int main(int argc, char* argv[])
         // lifecycle self-test get renderer processes of their own, not one shared with a visible tab.
         LoopbackVerifyHttpServer verifyLifecycleServerC;
         LoopbackVerifyHttpServer verifyLifecycleServerD;
+        // RAV-48 review #4: two more sites for the memory measurement (own renderers each).
+        LoopbackVerifyHttpServer verifyLifecycleServerE;
+        LoopbackVerifyHttpServer verifyLifecycleServerF;
         QString peekPage1Url;
         QString peekPage2Url;
         QString themeSyncUrl;
@@ -1817,6 +1852,10 @@ int main(int argc, char* argv[])
         QString lifecyclePlainUrl;
         QString lifecyclePlainUrlC;
         QString lifecyclePlainUrlD;
+        QString lifecycleHeavyUrlE;
+        QString lifecycleHeavyUrlF;
+        QString lifecycleUploadUrl;
+        QString lifecycleSameSiteUrlF;
         if (verifyPeek || verifyThemeSync || verifyLifecycle) {
             if (!verifyPeekHttpServer.start(INADDR_LOOPBACK) || verifyPeekHttpServer.port() == 0) {
                 std::cerr << "ravel-shell: verify loopback HTTP server failed to start\n";
@@ -1830,7 +1869,9 @@ int main(int argc, char* argv[])
                     return 1;
                 }
                 if (!verifyLifecycleServerC.start(0x7f000003u) || verifyLifecycleServerC.port() == 0
-                    || !verifyLifecycleServerD.start(0x7f000004u) || verifyLifecycleServerD.port() == 0) {
+                    || !verifyLifecycleServerD.start(0x7f000004u) || verifyLifecycleServerD.port() == 0
+                    || !verifyLifecycleServerE.start(0x7f000005u) || verifyLifecycleServerE.port() == 0
+                    || !verifyLifecycleServerF.start(0x7f000006u) || verifyLifecycleServerF.port() == 0) {
                     std::cerr << "ravel-shell: verify lifecycle extra loopback HTTP servers failed to start\n";
                     return 1;
                 }
@@ -1844,6 +1885,10 @@ int main(int argc, char* argv[])
             if (verifyLifecycle) {
                 lifecyclePlainUrlC = QStringLiteral("http://127.0.0.3:%1/lifecycle-plain").arg(verifyLifecycleServerC.port());
                 lifecyclePlainUrlD = QStringLiteral("http://127.0.0.4:%1/lifecycle-plain").arg(verifyLifecycleServerD.port());
+                lifecycleHeavyUrlE = QStringLiteral("http://127.0.0.5:%1/lifecycle-heavy").arg(verifyLifecycleServerE.port());
+                lifecycleHeavyUrlF = QStringLiteral("http://127.0.0.6:%1/lifecycle-heavy").arg(verifyLifecycleServerF.port());
+                lifecycleUploadUrl = QStringLiteral("http://127.0.0.5:%1/lifecycle-upload").arg(verifyLifecycleServerE.port());
+                lifecycleSameSiteUrlF = QStringLiteral("http://127.0.0.6:%1/lifecycle-plain").arg(verifyLifecycleServerF.port());
             }
         }
         if (verifyThemeSync) {
@@ -5956,6 +6001,209 @@ int main(int argc, char* argv[])
                 config->setLifecyclePsiDiscard(false);
                 config->flushPendingWrites();
 
+                // ---- Step 4b (RAV-48 review #4): a frozen tab really gives its memory back ----
+                // A tab holding ~160 MB of private memory is hidden, frozen and compressed; its
+                // renderer's RssAnon (/proc/<pid>/status) is read before and after. Done twice: with
+                // the renderer placed in its tab's scope from the start (Ravel now), and placed only
+                // when it sleeps (before this fix), where cgroup v2 leaves the memory charged to the
+                // shell's cgroup so memory.reclaim on the tab's scope can't reach it.
+                struct HeavyResult {
+                    bool ok { false };
+                    qint64 beforeKb { -1 };
+                    qint64 afterKb { -1 };
+                    qint64 scopeBytesBefore { -1 };
+                    QString detail;
+                };
+                auto rssAnonKb = [](QList<qint64> const& pids) -> qint64 {
+                    qint64 total = 0;
+                    for (qint64 pid : pids) {
+                        QFile f(QStringLiteral("/proc/%1/status").arg(pid));
+                        if (!f.open(QIODevice::ReadOnly))
+                            return -1;
+                        for (QByteArray const& line : f.readAll().split('\n')) {
+                            if (line.startsWith("RssAnon:"))
+                                total += line.mid(8).trimmed().split(' ').value(0).toLongLong();
+                        }
+                    }
+                    return total;
+                };
+                auto measureHeavyTab = [&](QString const& url, bool earlyPlacement) -> HeavyResult {
+                    HeavyResult r;
+                    auto& freezer = lifecycle->freezer();
+                    freezer.setEarlyPlacementEnabled(earlyPlacement);
+                    int const tid = tabMgr->createTab(url, true, -1, true);
+                    Ravel::RavelWebViewItem* view = nullptr;
+                    bool const loaded = pumpUntil([&]() {
+                        view = tabMgr->webViewForTab(tid);
+                        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-heavy"));
+                    }, 8000);
+                    bool const filled = loaded && pumpUntil([&]() {
+                        return evalJsSync(view, QStringLiteral("String(window.__heavyReady === true)")) == QStringLiteral("true");
+                    }, 20000);
+                    pid_t const mainPid = view ? static_cast<pid_t>(view->webContentPid()) : 0;
+                    bool const placedEarly = mainPid > 1 && freezer.scopeOwnerOfPid(mainPid) == tid;
+                    // Back to Tab B (active since Step 4), so Tab A stays hidden for Step 5.
+                    tabMgr->activateTab(tabB);
+                    pumpMs(200);
+                    if (!earlyPlacement) {
+                        // The old code put a tab's renderer in its scope only when the tab slept.
+                        freezer.setEarlyPlacementEnabled(true);
+                        pumpUntil([&]() { return freezer.scopeOwnerOfPid(mainPid) == tid; }, 3000);
+                    }
+                    QList<qint64> const pids = lifecycle->tabProcessIds(tid);
+                    r.beforeKb = rssAnonKb(pids);
+                    QString const scopeDir = freezer.cgroupDirForTab(tid);
+                    {
+                        QFile mf(scopeDir + QStringLiteral("/memory.current"));
+                        if (mf.open(QIODevice::ReadOnly))
+                            r.scopeBytesBefore = mf.readAll().trimmed().toLongLong();
+                    }
+                    tabMgr->setTabSleepLevel(tid, QStringLiteral("freeze"));
+                    lifecycle->sleepTabNow(tid);
+                    bool const frozen = pumpUntil([&]() { return freezer.isTabScopeFrozen(tid); }, 4000);
+                    // "Sleep now" again once the scope is frozen: freeze + compress (in the background).
+                    lifecycle->sleepTabNow(tid);
+                    bool const compressed = frozen && pumpUntil([&]() {
+                        return lifecycle->sleepRuntime(tid).compressed && freezer.reclaimsInFlight() == 0;
+                    }, 60000);
+                    pumpMs(300);
+                    r.afterKb = rssAnonKb(pids);
+                    r.ok = filled && frozen && compressed && r.beforeKb > 0 && r.afterKb >= 0
+                        && (earlyPlacement == placedEarly);
+                    r.detail = QStringLiteral("pids=%1 placedEarly=%2 frozen=%3 compressed=%4 scopeMemoryBefore=%5MB")
+                                   .arg(pids.size())
+                                   .arg(placedEarly ? "true" : "false", frozen ? "true" : "false", compressed ? "true" : "false")
+                                   .arg(r.scopeBytesBefore / (1024 * 1024));
+                    tabMgr->closeTab(tid);
+                    pumpMs(150);
+                    return r;
+                };
+                HeavyResult const late = measureHeavyTab(lifecycleHeavyUrlF, /*earlyPlacement=*/false);
+                HeavyResult const early = measureHeavyTab(lifecycleHeavyUrlE, /*earlyPlacement=*/true);
+                auto dropPct = [](HeavyResult const& r) {
+                    return r.beforeKb > 0 ? 100.0 * static_cast<double>(r.beforeKb - r.afterKb) / static_cast<double>(r.beforeKb) : 0.0;
+                };
+                bool const step4bOk = early.ok && late.ok && early.beforeKb >= 150 * 1024 && dropPct(early) >= 50.0;
+                reportStep(
+                    QStringLiteral("4b.frozen-tab-gives-memory-back"),
+                    step4bOk,
+                    QStringLiteral("now: RssAnon %1 MB -> %2 MB (-%3%) [%4]; placed only when asleep (old): RssAnon %5 MB -> %6 MB (-%7%) [%8]")
+                        .arg(early.beforeKb / 1024)
+                        .arg(early.afterKb / 1024)
+                        .arg(QString::number(dropPct(early), 'f', 0), early.detail)
+                        .arg(late.beforeKb / 1024)
+                        .arg(late.afterKb / 1024)
+                        .arg(QString::number(dropPct(late), 'f', 0), late.detail));
+
+                // ---- Step 4c (RAV-48 review #3): chosen files and a POST result keep a tab loaded ----
+                {
+                    using Ravel::DiscardBlocker::FileSelected;
+                    using Ravel::DiscardBlocker::PostResult;
+                    QTemporaryDir uploadDir;
+                    QString const uploadPath = uploadDir.filePath(QStringLiteral("ravel-lifecycle-upload.txt"));
+                    {
+                        QFile uf(uploadPath);
+                        if (uf.open(QIODevice::WriteOnly))
+                            uf.write("upload-probe\n");
+                    }
+                    int const tid = tabMgr->createTab(lifecycleUploadUrl, true, -1, true);
+                    Ravel::RavelWebViewItem* view = nullptr;
+                    bool const loaded = pumpUntil([&]() {
+                        view = tabMgr->webViewForTab(tid);
+                        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-upload"));
+                    }, 8000);
+                    auto blockers = [&](Ravel::DiscardReason reason) { return lifecycle->discardBlockersForTab(tid, reason); };
+                    quint32 const plainBlockers = loaded ? blockers(Ravel::DiscardReason::Inactivity) : 0xffffffffu;
+                    bool picked = false;
+                    if (loaded) {
+                        view->setFilePickerOverrideForTesting({ uploadPath });
+                        view->sendSyntheticClickForTesting(40.0, 30.0, Qt::LeftButton, Qt::NoModifier);
+                        picked = pumpUntil([&]() {
+                            return evalJsSync(view, QStringLiteral("String(document.getElementById('up').files.length)")) == QStringLiteral("1");
+                        }, 6000);
+                        view->clearFilePickerOverrideForTesting();
+                    }
+                    quint32 const fileBlockers = blockers(Ravel::DiscardReason::Inactivity);
+                    quint32 const fileUserBlockers = blockers(Ravel::DiscardReason::UserRequest);
+                    if (picked)
+                        view->runJavaScript(QStringLiteral("document.getElementById('f').submit();"));
+                    bool const posted = picked && pumpUntil([&]() {
+                        return !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-post-result"));
+                    }, 8000);
+                    quint32 const postBlockers = posted ? blockers(Ravel::DiscardReason::MemoryPressure) : 0;
+                    // Hidden for 3 hours: the sweep must keep it loaded; the user's own unload works.
+                    tabMgr->activateTab(tabB);
+                    pumpMs(100);
+                    tabMgr->setTabLastActivatedMsForTesting(tid, QDateTime::currentMSecsSinceEpoch() - 3LL * 60LL * 60LL * 1000LL);
+                    lifecycle->runLifecycleSweepNow();
+                    pumpMs(400);
+                    bool const keptLoaded = !tabMgr->isTabUnloaded(tid) && (lifecycle->lastDiscardBlockers(tid) & PostResult);
+                    lifecycle->discardTabNow(tid);
+                    bool const userUnloaded = pumpUntil([&]() { return tabMgr->isTabUnloaded(tid); }, 4000);
+                    tabMgr->closeTab(tid);
+                    pumpMs(100);
+                    bool const step4cOk = loaded && !(plainBlockers & (FileSelected | PostResult)) && picked
+                        && (fileBlockers & FileSelected) && !(fileUserBlockers & FileSelected)
+                        && posted && (postBlockers & PostResult) && !(postBlockers & FileSelected)
+                        && keptLoaded && userUnloaded;
+                    reportStep(
+                        QStringLiteral("4c.files-and-post-results-stay-loaded"),
+                        step4cOk,
+                        QStringLiteral("plain=[%1] afterPicking=[%2] userRequest=[%3] postResult=[%4] keptLoaded=%5 userUnload=%6")
+                            .arg(Ravel::DiscardBlocker::names(plainBlockers).join(QLatin1Char(',')),
+                                Ravel::DiscardBlocker::names(fileBlockers).join(QLatin1Char(',')),
+                                Ravel::DiscardBlocker::names(fileUserBlockers).join(QLatin1Char(',')),
+                                Ravel::DiscardBlocker::names(postBlockers).join(QLatin1Char(',')),
+                                keptLoaded ? QStringLiteral("true") : QStringLiteral("false"),
+                                userUnloaded ? QStringLiteral("true") : QStringLiteral("false")));
+                }
+
+                // ---- Step 4d (RAV-48 review #2): Peek on the same site as a frozen tab ----
+                // Upstream may put the Peek page in the frozen tab's renderer; the Peek view (not a
+                // tab) must count as visible, so that renderer wakes and the page loads.
+                {
+                    int const tid = tabMgr->createTab(lifecycleSameSiteUrlF, true, -1, true);
+                    Ravel::RavelWebViewItem* view = nullptr;
+                    bool const loaded = pumpUntil([&]() {
+                        view = tabMgr->webViewForTab(tid);
+                        return view && view->webContentPid() > 1 && !view->isLoading() && view->url().contains(QStringLiteral("/lifecycle-plain"));
+                    }, 8000);
+                    pid_t const tabPid = view ? static_cast<pid_t>(view->webContentPid()) : 0;
+                    tabMgr->activateTab(tabB);
+                    pumpMs(100);
+                    tabMgr->setTabSleepLevel(tid, QStringLiteral("freeze"));
+                    bool const frozen = loaded && lifecycle->freezeTabNow(tid) && pumpUntil([&]() {
+                        return lifecycle->freezer().isPidFrozen(tabPid);
+                    }, 4000);
+                    QMetaObject::invokeMethod(rootWindow, "openPeekWindow",
+                        Q_ARG(QVariant, QVariant(lifecycleSameSiteUrlF + QStringLiteral("?peek=1"))), Q_ARG(QVariant, QVariant(false)));
+                    Ravel::RavelWebViewItem* peekView = nullptr;
+                    bool const peekLoaded = pumpUntil([&]() {
+                        peekView = nullptr;
+                        for (auto* v : Ravel::RavelWebViewRegistry::instance()->views()) {
+                            if (v->tabId() < 0 && v->objectName() == QStringLiteral("peekWebView"))
+                                peekView = v;
+                        }
+                        return peekView && peekView->webContentPid() > 1 && !peekView->isLoading()
+                            && peekView->url().contains(QStringLiteral("peek=1"));
+                    }, 8000);
+                    pid_t const peekPid = peekView ? static_cast<pid_t>(peekView->webContentPid()) : 0;
+                    bool const peekRendererAwake = peekPid > 1 && !lifecycle->freezer().isPidFreezeRequested(peekPid);
+                    bool const peekCounted = !lifecycle->nonTabViewIds().isEmpty();
+                    QMetaObject::invokeMethod(rootWindow, "dismissPeekWindow");
+                    pumpMs(300);
+                    tabMgr->closeTab(tid);
+                    pumpMs(100);
+                    bool const step4dOk = frozen && peekLoaded && peekRendererAwake && peekCounted;
+                    reportStep(
+                        QStringLiteral("4d.peek-same-site-as-frozen-tab"),
+                        step4dOk,
+                        QStringLiteral("tabFrozen=%1 peekLoaded=%2 sharedRenderer=%3 peekRendererAwake=%4 peekCountedVisible=%5")
+                            .arg(frozen ? "true" : "false", peekLoaded ? "true" : "false",
+                                (peekPid > 1 && peekPid == tabPid) ? "true" : "false",
+                                peekRendererAwake ? "true" : "false", peekCounted ? "true" : "false"));
+                }
+
                 // ---- Step 5: Re-freeze Tab A right before exit + zero QML warnings + ~/.config/ravel untouched ----
                 // Re-read current WebContent PID of Tab A (it may have been reloaded if real host PSI fired in Step 4).
                 pumpUntil([&]() {
@@ -5989,7 +6237,7 @@ int main(int argc, char* argv[])
                     std::cerr << "ravel-shell: verify-lifecycle FAILED (" << lcFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-lifecycle OK (5/5 checks passed, sysfsThawMs="
+                    std::cout << "ravel-shell: verify-lifecycle OK (all steps passed, sysfsThawMs="
                               << QString::number(sysfsThawMs, 'f', 3).toStdString()
                               << ", cpuTicksDeltaFrozen=0, pidBTerminated=true, warnings=0)\n"
                               << std::flush;
