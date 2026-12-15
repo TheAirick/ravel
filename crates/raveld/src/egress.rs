@@ -202,6 +202,10 @@ impl BlockedEgress {
 /// At most this many distinct refused targets are kept per run (a hostile page can fire
 /// thousands of requests); every refusal is still counted.
 pub const MAX_RECORDED_BLOCKS: usize = 50;
+/// The most recent distinct refusals are also kept here, outside the cap, so a page that
+/// floods the filter and then sends its top-level navigation somewhere private is still
+/// reported as blocked.
+pub const MAX_RECENT_BLOCKS: usize = 16;
 /// At most this many targets are named in the stderr summary line.
 pub const MAX_LOGGED_BLOCKS: usize = 10;
 const MAX_LOGGED_HOST_LEN: usize = 253;
@@ -210,9 +214,10 @@ const MAX_LOGGED_HOST_LEN: usize = 253;
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EgressReport {
     /// Distinct refused targets (host, port, reason), first refusal first, capped at
-    /// [`MAX_RECORDED_BLOCKS`]. The top-level page is the engine's first request, so its
-    /// refusal is always kept.
+    /// [`MAX_RECORDED_BLOCKS`]. The page's first request is always among them.
     pub blocked: Vec<BlockedEgress>,
+    /// The last [`MAX_RECENT_BLOCKS`] distinct refusals, newest last, kept even past the cap.
+    pub recent: Vec<BlockedEgress>,
     /// Every refusal, including repeats and those past the cap.
     pub refused_total: u32,
     /// Refusals by policy (not counting DNS failures).
@@ -244,21 +249,24 @@ impl EgressReport {
         if reason != "dns_failed" {
             self.policy_refused_total = self.policy_refused_total.saturating_add(1);
         }
-        let host = sanitize_logged_host(host);
-        if self.blocked.len() >= MAX_RECORDED_BLOCKS
-            || self
-                .blocked
-                .iter()
-                .any(|b| b.port == port && b.reason == reason && b.host == host)
-        {
-            return;
-        }
-        self.blocked.push(BlockedEgress {
-            host,
+        let entry = BlockedEgress {
+            host: sanitize_logged_host(host),
             port,
             reason,
             message: message.to_owned(),
-        });
+        };
+        let same = |b: &BlockedEgress| {
+            b.port == entry.port && b.reason == entry.reason && b.host == entry.host
+        };
+        if let Some(pos) = self.recent.iter().position(same) {
+            self.recent.remove(pos);
+        } else if self.recent.len() >= MAX_RECENT_BLOCKS {
+            self.recent.remove(0);
+        }
+        self.recent.push(entry.clone());
+        if self.blocked.len() < MAX_RECORDED_BLOCKS && !self.blocked.iter().any(same) {
+            self.blocked.push(entry);
+        }
     }
 
     /// One bounded stderr line naming up to [`MAX_LOGGED_BLOCKS`] targets, or `None` when
@@ -297,6 +305,7 @@ impl EgressReport {
             .to_ascii_lowercase();
         self.blocked
             .iter()
+            .chain(self.recent.iter().rev())
             .find(|b| b.reason != "dns_failed" && b.port == port && b.host == host)
     }
 
@@ -1028,8 +1037,18 @@ mod tests {
             report.blocked_for_url("http://127.0.0.1/").is_some(),
             "the first (top-level) refusal is always kept"
         );
+        // ...and so is a refusal that arrives after the cap: a page that floods the filter and
+        // then navigates its top level to a private address is still reported as blocked.
+        assert!(report.blocked_for_url("http://10.99.0.1/").is_none());
+        report.record_refusal("10.99.0.1", 80, "not_public", "late top-level");
+        assert_eq!(report.blocked.len(), MAX_RECORDED_BLOCKS);
+        assert!(
+            report.blocked_for_url("http://10.99.0.1/").is_some(),
+            "a refusal past the cap is still found"
+        );
+        assert!(report.recent.len() <= MAX_RECENT_BLOCKS);
         let line = report.refusal_summary().expect("summary");
-        assert!(line.contains("refused 10003 request(s)"), "{line}");
+        assert!(line.contains("refused 10004 request(s)"), "{line}");
         assert!(
             line.contains("127.0.0.1:80 (not_public), 127.0.0.1:11434 (not_public)"),
             "{line}"
