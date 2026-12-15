@@ -1602,6 +1602,8 @@ void AuthReadService::finishJob(ActiveJob* job, QJsonObject const& result)
 
     if (cb) {
         QJsonObject finalResult = result;
+        if (finalResult.value(QStringLiteral("ok")).toBool(false) && !finalResult.contains(QStringLiteral("source")))
+            finalResult.insert(QStringLiteral("source"), QStringLiteral("auth_read"));
         if (!loginsMode.isEmpty() && !finalResult.contains(QStringLiteral("logins")))
             finalResult.insert(QStringLiteral("logins"), loginsMode);
         if (attentionRequested && !finalResult.contains(QStringLiteral("attention_requested")))

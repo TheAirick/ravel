@@ -1090,6 +1090,8 @@ mod tests {
                             reason: None,
                             message: None,
                             space: r.space,
+                            tab_id: None,
+                            source: Some("auth_read".to_owned()),
                             url: r.url.clone(),
                             final_url: r.url,
                             title: Some("Signed-In Dashboard".to_owned()),
@@ -1923,9 +1925,9 @@ allowed_domains = ["github.com"]
     }
 
     #[test]
-    fn rav42_daemon_routes_live_tab_read_to_automation_socket_and_enforces_pause() {
+    fn rav42_daemon_routes_live_tab_read_directly_and_refuses_space_read_without_auth() {
         use crate::server::{AutomationSocketTarget, PaletteSocketTarget};
-        use ravel_ipc::{AgentResponse, AuthReadResponse};
+        use ravel_ipc::AuthReadResponse;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -1956,65 +1958,37 @@ allowed_domains = ["github.com"]
                             .expect("line");
                         let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
                         let resp = match req.command {
-                            Command::Tabs(_) => ResponseEnvelope::ok(
-                                req.id,
-                                ResponsePayload::Agent(Box::new(AgentResponse {
-                                    ok: true,
-                                    status: "ok".to_owned(),
-                                    space: Some("Automation".to_owned()),
-                                    tabs: Some(vec![
-                                        serde_json::json!({
-                                            "tab_id": 5,
-                                            "space_id": "automation",
-                                            "space_name": "Automation",
-                                            "title": "Live Tab",
-                                            "url": "https://example.com/live",
-                                            "is_active": true,
-                                            "agent_paused": false
-                                        }),
-                                        serde_json::json!({
-                                            "tab_id": 7,
-                                            "space_id": "automation",
-                                            "space_name": "Automation",
-                                            "title": "Paused Tab",
-                                            "url": "https://example.com/paused",
-                                            "is_active": false,
-                                            "agent_paused": true
-                                        }),
-                                    ]),
-                                    ..AgentResponse::default()
-                                })),
-                            ),
                             Command::Read(r) => {
                                 read_hits_bg.fetch_add(1, Ordering::SeqCst);
-                                assert!(r.auth);
+                                assert!(
+                                    r.url.is_none(),
+                                    "live tab read must forward tab_id directly without re-fetching URL"
+                                );
+                                assert_eq!(r.tab_id.as_deref(), Some("5"));
+                                assert_eq!(r.space_id.as_deref(), Some("automation"));
                                 ResponseEnvelope::ok(
                                     req.id,
                                     ResponsePayload::AuthRead(Box::new(AuthReadResponse {
                                         ok: true,
                                         status: "ok".to_owned(),
-                                        reason: None,
-                                        message: None,
-                                        space: r.space,
-                                        url: r.url.clone(),
-                                        final_url: r.url,
+                                        space: Some("Automation".to_owned()),
+                                        tab_id: Some(5),
+                                        source: Some("live_tab".to_owned()),
+                                        url: Some("https://example.com/live".to_owned()),
+                                        final_url: Some("https://example.com/live".to_owned()),
                                         title: Some("Live Tab".to_owned()),
                                         fetched_at: Some("2026-12-14T00:00:00Z".to_owned()),
                                         markdown: Some("# Live Tab Content".to_owned()),
                                         text: Some("Live Tab Content".to_owned()),
-                                        embedded: None,
-                                        surfaced: None,
-                                        attention_requested: None,
-                                        truncated: None,
                                         logins: Some("sandboxed".to_owned()),
-                                        untrusted: None,
+                                        ..AuthReadResponse::default()
                                     })),
                                 )
                             }
                             _ => ResponseEnvelope::error(
                                 req.id,
                                 ravel_ipc::ErrorCode::InvalidRequest,
-                                "unexpected",
+                                "unexpected command (tabs must not be called)",
                             ),
                         };
                         write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
@@ -2056,7 +2030,7 @@ allowed_domains = ["github.com"]
         let sd = server.shutdown_handle();
         let handle = thread::spawn(move || server.run().expect("run daemon"));
 
-        // 1. Live tab read (`tab_id = "5"`, `space = "Automation"`, `auth = false`) succeeds via sandboxed Space.
+        // 1. Live tab read (`tab_id = "5"`, `space_id = "automation"`) forwards directly to automation.sock.
         let ok_resp = send_ipc(
             &daemon_sock,
             &RequestEnvelope::new(
@@ -2064,6 +2038,7 @@ allowed_domains = ["github.com"]
                 Command::Read(ReadRequest {
                     tab_id: Some("5".to_owned()),
                     space: Some("Automation".to_owned()),
+                    space_id: Some("automation".to_owned()),
                     auth: false,
                     ..Default::default()
                 }),
@@ -2074,34 +2049,37 @@ allowed_domains = ["github.com"]
                 payload: ResponsePayload::AuthRead(ar),
             } => {
                 assert!(ar.ok);
+                assert_eq!(ar.tab_id, Some(5));
+                assert_eq!(ar.source.as_deref(), Some("live_tab"));
                 assert_eq!(ar.markdown.as_deref(), Some("# Live Tab Content"));
             }
             other => panic!("expected ok AuthRead, got {other:?}"),
         }
         assert_eq!(read_hits.load(Ordering::SeqCst), 1);
 
-        // 2. Paused tab (`tab_id = "7"`) is denied without sending Command::Read.
-        let paused_resp = send_ipc(
+        // 2. F2: Non-auth Space URL read (auth=false, space="Automation", url=Some) MUST be refused
+        //    with auth_required without touching automation.sock!
+        let denied_no_auth = send_ipc(
             &daemon_sock,
             &RequestEnvelope::new(
                 2,
                 Command::Read(ReadRequest {
-                    tab_id: Some("7".to_owned()),
+                    url: Some("https://example.com/private".to_owned()),
                     space: Some("Automation".to_owned()),
                     auth: false,
                     ..Default::default()
                 }),
             ),
         );
-        match paused_resp.result {
+        match denied_no_auth.result {
             ResponseResult::Ok {
                 payload: ResponsePayload::AuthRead(ar),
             } => {
                 assert!(!ar.ok);
                 assert_eq!(ar.status, "denied");
-                assert_eq!(ar.reason.as_deref(), Some("paused_by_user"));
+                assert_eq!(ar.reason.as_deref(), Some("auth_required"));
             }
-            other => panic!("expected paused_by_user denial, got {other:?}"),
+            other => panic!("expected auth_required denial, got {other:?}"),
         }
         assert_eq!(read_hits.load(Ordering::SeqCst), 1);
 

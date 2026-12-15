@@ -612,7 +612,13 @@ fn dispatch_mcp_envelope(
 ) -> Result<ravel_ipc::ResponseEnvelope, CliError> {
     if let Some(custom) = socket_override {
         return match &envelope.command {
-            Command::Read(read_req) if read_req.url.is_none() => {
+            Command::Read(read_req)
+                if read_req.auth
+                    || read_req
+                        .tab_id
+                        .as_deref()
+                        .is_some_and(crate::is_live_tab_id) =>
+            {
                 crate::send_live_read_via_automation_socket(custom, envelope.id, read_req, config)
             }
             _ => send_request_raw(custom, envelope),
@@ -648,19 +654,34 @@ fn dispatch_mcp_envelope_with_paths_and_config(
     auto_sock: &Path,
     config: &RavelConfig,
 ) -> Result<ravel_ipc::ResponseEnvelope, CliError> {
+    let is_anonymous_read = matches!(
+        &envelope.command,
+        Command::Read(r) if !r.auth && r.tab_id.as_deref().is_none_or(|t| !crate::is_live_tab_id(t))
+    );
+
     if let Some(daemon_path) = daemon_sock {
         match send_request_raw(daemon_path, envelope) {
             Ok(resp) => return Ok(resp),
-            // Only fall back to automation.sock when raveld is not running/listening.
+            // Only fall back to automation.sock when raveld is not running/listening
+            // AND the command is NOT an explicit anonymous read (F2: never upgrade
+            // anonymous reads to signed-in live-shell reads).
             // Never fall back on read timeout, EOF, or protocol errors so mutating commands
             // (click/fill/type/key) can never be executed twice.
             Err(CliError::SocketConnect { ref source, .. })
-                if matches!(
-                    source.kind(),
-                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
-                ) => {}
+                if !is_anonymous_read
+                    && matches!(
+                        source.kind(),
+                        ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                    ) => {}
             Err(err) => return Err(err),
         }
+    }
+    if is_anonymous_read {
+        return Err(CliError::DaemonNotRunning {
+            socket_path: daemon_sock
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| auto_sock.to_path_buf()),
+        });
     }
     match &envelope.command {
         Command::Read(read_req) => {
@@ -673,36 +694,100 @@ fn dispatch_mcp_envelope_with_paths_and_config(
 fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<AgentResponse>> {
     match tool_name {
         "ravel_read" => {
-            let auth = args.get("auth").and_then(Value::as_bool).unwrap_or(true);
+            let explicit_auth = args.get("auth").and_then(Value::as_bool);
             let space = opt_str(args, "space");
+            let space_id = opt_str(args, "space_id");
+            let tab_id = opt_str(args, "tab_id");
             let raw_url = opt_str(args, "url");
-            let url = if let Some(u) = raw_url {
-                if auth {
-                    let (norm, _) = validate_auth_http_url(&u).map_err(|msg| {
-                        Box::new(AgentResponse::denied(
-                            "domain_not_allowed",
-                            msg,
-                            space.clone(),
-                            None,
-                        ))
-                    })?;
-                    Some(norm)
-                } else {
-                    let norm = validate_url(&u).map_err(|e| {
+
+            // F2: Never silently upgrade explicit `auth: false` to signed-in Space access.
+            if explicit_auth == Some(false) {
+                if tab_id.is_some() || space.is_some() || space_id.is_some() {
+                    return Err(Box::new(AgentResponse::denied(
+                        "auth_required",
+                        "explicit auth=false cannot read a live Space tab or signed-in Space URL (never silently injects Space cookies); pass auth=true for signed-in Space reads or omit space/tab_id for an anonymous read",
+                        space,
+                        None,
+                    )));
+                }
+                let norm = match raw_url {
+                    Some(u) => validate_url(&u).map_err(|e| {
                         Box::new(AgentResponse::denied(
                             "invalid_url",
                             e.to_string(),
-                            space.clone(),
+                            None,
                             None,
                         ))
-                    })?;
-                    Some(norm)
-                }
+                    })?,
+                    None => {
+                        return Err(Box::new(AgentResponse::error(
+                            "invalid_request",
+                            "anonymous ravel_read with auth=false requires a 'url'",
+                            None,
+                            None,
+                        )));
+                    }
+                };
+                return Ok(Command::Read(ReadRequest {
+                    tab_id: None,
+                    url: Some(norm),
+                    max_chars: args
+                        .get("max_chars")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize),
+                    format: ReadFormat::Markdown,
+                    space: None,
+                    space_id: None,
+                    auth: false,
+                    include_embedded: args
+                        .get("include_embedded")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    surface_on_auth: false,
+                    timeout_ms: args.get("timeout_ms").and_then(Value::as_u64),
+                }));
+            }
+
+            // Live-tab read (`tab_id` provided without a URL) reads that live tab's rendered DOM.
+            if tab_id.is_some() && raw_url.is_none() {
+                return Ok(Command::Read(ReadRequest {
+                    tab_id,
+                    url: None,
+                    max_chars: args
+                        .get("max_chars")
+                        .and_then(Value::as_u64)
+                        .map(|n| n as usize),
+                    format: ReadFormat::Markdown,
+                    space,
+                    space_id,
+                    auth: explicit_auth.unwrap_or(false),
+                    include_embedded: args
+                        .get("include_embedded")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    surface_on_auth: args
+                        .get("surface_on_auth")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    timeout_ms: args.get("timeout_ms").and_then(Value::as_u64),
+                }));
+            }
+
+            let url = if let Some(u) = raw_url {
+                let (norm, _) = validate_auth_http_url(&u).map_err(|msg| {
+                    Box::new(AgentResponse::denied(
+                        "domain_not_allowed",
+                        msg,
+                        space.clone(),
+                        None,
+                    ))
+                })?;
+                Some(norm)
             } else {
                 None
             };
             Ok(Command::Read(ReadRequest {
-                tab_id: opt_str(args, "tab_id"),
+                tab_id,
                 url,
                 max_chars: args
                     .get("max_chars")
@@ -710,7 +795,8 @@ fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<Agent
                     .map(|n| n as usize),
                 format: ReadFormat::Markdown,
                 space,
-                auth,
+                space_id,
+                auth: true,
                 include_embedded: args
                     .get("include_embedded")
                     .and_then(Value::as_bool)
@@ -936,14 +1022,15 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "tab_id": { "type": "string" },
                     "url": { "type": "string" },
                     "space": { "type": "string" },
+                    "space_id": { "type": "string" },
                     "auth": { "type": "boolean" },
                     "include_embedded": { "type": "boolean" },
                     "surface_on_auth": { "type": "boolean" },
                     "max_chars": { "type": "integer" }
-                },
-                "required": ["url", "space"]
+                }
             }
         }),
         json!({
@@ -1801,6 +1888,122 @@ mod tests {
         assert!(
             !inner.contains("RAVEL_UNTRUSTED_"),
             "wait hostile title must have RAVEL_UNTRUSTED_ scrubbed: {inner}"
+        );
+    }
+
+    #[test]
+    fn mcp_ravel_read_explicit_auth_false_never_upgrades_to_signed_in() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.toml");
+        fs::write(
+            &cfg_path,
+            r#"
+            [automation]
+            enabled = true
+
+            [automation.spaces.work]
+            trust = "full-control"
+            allow_agent_auth = true
+            allowed_domains = ["example.com"]
+            "#,
+        )
+        .expect("write cfg");
+
+        // Canary socket records raw JSON of any incoming frame so we prove ZERO `"auth": true` ever leaks.
+        let canary_sock = dir.path().join("canary_mcp_read.sock");
+        let listener = UnixListener::bind(&canary_sock).expect("bind canary");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let saw_auth_true = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hits_bg = Arc::clone(&hits);
+        let saw_auth_bg = Arc::clone(&saw_auth_true);
+        let stop_bg = Arc::clone(&stop);
+
+        let canary_thread = thread::spawn(move || {
+            while !stop_bg.load(Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        hits_bg.fetch_add(1, Ordering::SeqCst);
+                        let write_stream = stream.try_clone().expect("clone");
+                        let mut r = BufReader::new(stream);
+                        let mut w = BufWriter::new(write_stream);
+                        let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+                            .expect("read")
+                            .expect("line");
+                        let raw_val: Value = serde_json::from_str(&line).expect("json");
+                        if raw_val["command"].get("auth") == Some(&Value::Bool(true)) {
+                            saw_auth_bg.store(true, Ordering::SeqCst);
+                        }
+                        let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
+                        let resp = ResponseEnvelope::ok(
+                            req.id,
+                            ResponsePayload::Read {
+                                tab_id: None,
+                                url: "https://example.com/public".to_owned(),
+                                title: "Public".to_owned(),
+                                markdown: "# Public".to_owned(),
+                                truncated: false,
+                            },
+                        );
+                        write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
+                    }
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        let input = concat!(
+            // 1. Explicit auth:false + space:"work" -> MUST be refused with auth_required, zero socket hits!
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ravel_read","arguments":{"url":"https://example.com/private","space":"work","auth":false}}}"#,
+            "\n",
+            // 2. Explicit auth:false + tab_id:"5" -> MUST be refused with auth_required, zero socket hits!
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"ravel_read","arguments":{"tab_id":"5","space":"work","auth":false}}}"#,
+            "\n",
+            // 3. Explicit auth:false + url ONLY (no space, no tab_id) -> anonymous read, NEVER sets auth:true!
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ravel_read","arguments":{"url":"https://example.com/public","auth":false}}}"#,
+            "\n",
+        );
+        let mut reader = Cursor::new(input.as_bytes());
+        let mut output = Vec::new();
+        serve_mcp(&mut reader, &mut output, &cfg_path, Some(&canary_sock)).expect("serve_mcp");
+
+        stop.store(true, Ordering::SeqCst);
+        canary_thread.join().expect("join canary");
+
+        let lines: Vec<Value> = String::from_utf8(output)
+            .expect("utf8")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("json"))
+            .collect();
+        assert_eq!(lines.len(), 3);
+
+        // Call 1 & 2: refused cleanly with auth_required.
+        for idx in [0, 1] {
+            assert_eq!(lines[idx]["result"]["isError"], true);
+            let inner: Value = serde_json::from_str(
+                lines[idx]["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("text"),
+            )
+            .expect("inner");
+            assert_eq!(inner["status"], "denied");
+            assert_eq!(inner["reason"], "auth_required");
+        }
+
+        // Call 3: reached socket once as anonymous read, NEVER with `"auth": true`.
+        assert_eq!(lines[2]["result"]["isError"], false);
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "only the spaceless anonymous read should hit the socket"
+        );
+        assert!(
+            !saw_auth_true.load(Ordering::SeqCst),
+            "explicit auth=false must NEVER forward \"auth\": true"
         );
     }
 }

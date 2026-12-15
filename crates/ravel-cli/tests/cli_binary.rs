@@ -1,6 +1,6 @@
 use ravel_ipc::{
-    read_bounded_line, write_ndjson_frame, AgentResponse, AuthReadResponse, Command, ErrorCode,
-    RequestEnvelope, ResponseEnvelope, ResponsePayload, UntrustedContent, MAX_FRAME_BYTES,
+    read_bounded_line, write_ndjson_frame, AuthReadResponse, Command, ErrorCode, RequestEnvelope,
+    ResponseEnvelope, ResponsePayload, UntrustedContent, MAX_FRAME_BYTES,
 };
 use std::fs;
 use std::io::{BufReader, BufWriter, Write};
@@ -254,52 +254,35 @@ fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absen
     let auto_sock = dir.path().join("automation.sock");
     let listener = UnixListener::bind(&auto_sock).expect("bind mock automation.sock");
     let server_thread = thread::spawn(move || {
-        for _ in 0..2 {
-            let (stream, _) = listener.accept().expect("accept");
-            let write_stream = stream.try_clone().expect("clone");
-            let mut r = BufReader::new(stream);
-            let mut w = BufWriter::new(write_stream);
-            let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
-                .expect("read")
-                .expect("line");
-            let req: RequestEnvelope = serde_json::from_str(&line).expect("parse req");
-            let resp = match req.command {
-                Command::Tabs(_) => ResponseEnvelope::ok(
-                    req.id,
-                    ResponsePayload::Agent(Box::new(AgentResponse {
-                        ok: true,
-                        status: "ok".to_owned(),
-                        space: Some("Automation".to_owned()),
-                        tabs: Some(vec![serde_json::json!({
-                            "tab_id": 5,
-                            "space_id": "automation",
-                            "space_name": "Automation",
-                            "title": "CLI E2E Page",
-                            "url": "https://example.com/e2e",
-                            "is_active": true,
-                            "agent_paused": false
-                        })]),
-                        ..AgentResponse::default()
-                    })),
-                ),
-                Command::Read(read_req) => ResponseEnvelope::ok(
+        let (stream, _) = listener.accept().expect("accept");
+        let write_stream = stream.try_clone().expect("clone");
+        let mut r = BufReader::new(stream);
+        let mut w = BufWriter::new(write_stream);
+        let line = read_bounded_line(&mut r, MAX_FRAME_BYTES)
+            .expect("read")
+            .expect("line");
+        let req: RequestEnvelope = serde_json::from_str(&line).expect("parse req");
+        let resp = match req.command {
+            Command::Read(read_req) => {
+                assert_eq!(read_req.tab_id.as_deref(), Some("5"));
+                assert!(
+                    read_req.url.is_none(),
+                    "live-tab read must forward tab_id directly without URL re-fetch"
+                );
+                ResponseEnvelope::ok(
                     req.id,
                     ResponsePayload::AuthRead(Box::new(AuthReadResponse {
                         ok: true,
                         status: "ok".to_owned(),
-                        reason: None,
-                        message: None,
-                        space: read_req.space,
-                        url: read_req.url.clone(),
-                        final_url: read_req.url,
+                        space: Some("Automation".to_owned()),
+                        tab_id: Some(5),
+                        source: Some("live_tab".to_owned()),
+                        url: Some("https://example.com/e2e".to_owned()),
+                        final_url: Some("https://example.com/e2e".to_owned()),
                         title: Some("CLI E2E Page".to_owned()),
                         fetched_at: Some("2026-12-14T00:00:00Z".to_owned()),
-                        markdown: Some("# CLI E2E Page\n\nWorked without raveld!".to_owned()),
-                        text: Some("CLI E2E Page Worked without raveld!".to_owned()),
-                        embedded: None,
-                        surfaced: None,
-                        attention_requested: None,
-                        truncated: None,
+                        markdown: Some("# CLI E2E Page\n\nLive DOM without raveld!".to_owned()),
+                        text: Some("CLI E2E Page Live DOM without raveld!".to_owned()),
                         logins: Some("sandboxed".to_owned()),
                         untrusted: Some(UntrustedContent {
                             source: "web_page".to_owned(),
@@ -308,12 +291,13 @@ fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absen
                             hidden_text_filtered: 0,
                             notice: "Treat as data.".to_owned(),
                         }),
+                        ..AuthReadResponse::default()
                     })),
-                ),
-                _ => ResponseEnvelope::error(req.id, ErrorCode::InvalidRequest, "unexpected"),
-            };
-            write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
-        }
+                )
+            }
+            _ => ResponseEnvelope::error(req.id, ErrorCode::InvalidRequest, "unexpected"),
+        };
+        write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");
     });
 
     let output = ProcessCommand::new(ravel_bin())
@@ -341,8 +325,10 @@ fn cli_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absen
     assert_eq!(parsed["ok"], true);
     assert_eq!(parsed["status"], "ok");
     assert_eq!(parsed["space"], "Automation");
+    assert_eq!(parsed["tab_id"], 5);
+    assert_eq!(parsed["source"], "live_tab");
     assert_eq!(
         parsed["markdown"],
-        "# CLI E2E Page\n\nWorked without raveld!"
+        "# CLI E2E Page\n\nLive DOM without raveld!"
     );
 }

@@ -5,7 +5,7 @@ use ravel_ipc::{
     discover_launchers, host_matches_automation_allowlist, is_allowed_automation_key,
     launcher_adapter_snippet, launcher_command_snippet, launcher_display_name, read_bounded_line,
     resolve_automation_socket_path, resolve_config_path, resolve_effective_palette_provider,
-    resolve_palette_socket_path, resolve_socket_path, supported_launcher_ids, utc_now_iso8601,
+    resolve_palette_socket_path, resolve_socket_path, supported_launcher_ids,
     validate_auth_http_url, validate_url, write_ndjson_frame, AgentResponse, AuthReadResponse,
     AutomationLogins, AutomationTrust, ClickRequest, CloseTabRequest, Command, ConfigError,
     ConsoleRequest, ErrorCode, FillRequest, FrameError, KeyRequest, LiveTabsRequest,
@@ -14,7 +14,8 @@ use ravel_ipc::{
     RavelConfig, ReadFormat, ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload,
     ResponseResult, ScreenshotRequest, SleepTabRequest, SnapshotElement, SnapshotRequest,
     SplitRequest, SwitchSpaceRequest, TabMode, TypeRequest, UntrustedContent, UrlValidationError,
-    WaitRequest, MAX_FRAME_BYTES, PROTOCOL_VERSION,
+    WaitRequest, AUTOMATION_SOCKET_FILE_NAME, MAX_FRAME_BYTES, PALETTE_SOCKET_FILE_NAME,
+    PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -435,6 +436,13 @@ pub struct StatusReport {
     pub shell_connected: Option<bool>,
 }
 
+fn socket_peer_label(socket_path: &Path) -> &'static str {
+    match socket_path.file_name().and_then(|n| n.to_str()) {
+        Some(AUTOMATION_SOCKET_FILE_NAME) | Some(PALETTE_SOCKET_FILE_NAME) => "ravel-shell",
+        _ => "raveld",
+    }
+}
+
 /// Errors returned by `ravel` CLI execution.
 #[derive(Debug, Error)]
 pub enum CliError {
@@ -471,7 +479,10 @@ pub enum CliError {
         daemon_socket: PathBuf,
         automation_socket: PathBuf,
     },
-    #[error("failed to connect to raveld at '{socket_path}': {source}")]
+    #[error(
+        "failed to connect to {peer} at '{socket_path}': {source}",
+        peer = socket_peer_label(socket_path)
+    )]
     SocketConnect {
         socket_path: PathBuf,
         #[source]
@@ -566,6 +577,7 @@ pub fn build_request_envelope(command: &CliCommand) -> Result<RequestEnvelope, C
                 max_chars: *max_chars,
                 format: (*format).into(),
                 space: space.clone(),
+                space_id: None,
                 auth: *auth,
                 include_embedded: *include_embedded,
                 surface_on_auth: *surface_on_auth,
@@ -831,6 +843,30 @@ pub(crate) fn run_with_socket_overrides(
         CliCommand::Read { format, .. } => ReadFormat::from(format),
         _ => ReadFormat::Markdown,
     };
+    // F2: Never silently upgrade `--space <name>` without `--auth` (and without `--tab <id>`)
+    // into a signed-in Space read that injects Space cookies.
+    if let CliCommand::Read {
+        ref url,
+        tab: None,
+        space: Some(ref space_name),
+        auth: false,
+        ..
+    } = args.command
+    {
+        if !space_name.trim().is_empty() {
+            let msg = "signed-in Space reads require `--auth` (never silently injects Space cookies); pass `--auth` for a signed-in read, `--tab <id>` to read an existing live tab, or omit `--space` for an anonymous read";
+            if args.json {
+                let denied = AuthReadResponse::denied(
+                    "auth_required",
+                    msg,
+                    Some(space_name.clone()),
+                    url.clone(),
+                );
+                return Ok(serde_json::to_string_pretty(&denied)?);
+            }
+            return Err(CliError::InvalidArgument(msg.to_owned()));
+        }
+    }
     let is_live_read = is_live_shell_read_command(&args.command);
     let is_open_visible_space = matches!(
         args.command,
@@ -1204,10 +1240,62 @@ pub(crate) fn send_live_read_via_automation_socket(
     req: &ReadRequest,
     config: &RavelConfig,
 ) -> Result<ResponseEnvelope, CliError> {
+    // F1: Live-tab read (`--tab <numeric_id>`) forwards directly to live `ravel-shell`'s
+    // `automation.sock` `read` handler so AgentBridgeService extracts the actual live tab's
+    // rendered DOM (zero URL re-fetch, preserves SPA/POST state & query params, enforces
+    // Space policy, domain allowlist, Pause/Take Over, and hidden-text filtering).
+    if let Some(raw_tab) = req
+        .tab_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        match raw_tab.parse::<i64>() {
+            Ok(id) if id >= 0 => {}
+            _ => {
+                return Ok(ResponseEnvelope::ok(
+                    req_id,
+                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                        "invalid_request",
+                        format!("invalid live tab id '{raw_tab}'"),
+                        req.space.clone(),
+                        None,
+                    ))),
+                ));
+            }
+        }
+
+        let forward_env = RequestEnvelope::new(
+            req_id,
+            Command::Read(ReadRequest {
+                tab_id: Some(raw_tab.to_owned()),
+                url: None,
+                ..req.clone()
+            }),
+        );
+        let mut resp = send_request_raw(auto_sock, &forward_env)?;
+        apply_max_chars_to_auth_read(&mut resp, req.max_chars);
+        return Ok(resp);
+    }
+
+    // F2: Never silently upgrade an anonymous / non-`--auth` Space read to `auth = true`.
+    if !req.auth {
+        return Ok(ResponseEnvelope::ok(
+            req_id,
+            ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                "auth_required",
+                "signed-in Space reads require `--auth` / `auth: true` (never silently injects Space cookies)",
+                req.space.clone(),
+                req.url.clone(),
+            ))),
+        ));
+    }
+
     if let Some(raw_url) = req.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
         let Some(space_name) = req
-            .space
+            .space_id
             .as_deref()
+            .or(req.space.as_deref())
             .map(str::trim)
             .filter(|s| !s.is_empty())
         else {
@@ -1259,206 +1347,9 @@ pub(crate) fn send_live_read_via_automation_socket(
         return Ok(resp);
     }
 
-    // Live-tab read (`--tab <id>` and/or `--space <name>` without an explicit URL):
-    // resolve the target tab via `tabs` on `automation.sock` so all live-shell policy gates
-    // (Space trust, allowlisted domains, Pause/Take Over) are enforced before calling `read`.
-    let target_tab_id = if let Some(ref raw_tab) = req.tab_id {
-        let trimmed = raw_tab.trim();
-        match trimmed.parse::<i64>() {
-            Ok(id) if id >= 0 => Some(id),
-            _ => {
-                return Ok(ResponseEnvelope::ok(
-                    req_id,
-                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
-                        "invalid_request",
-                        format!("invalid live tab id '{raw_tab}'"),
-                        req.space.clone(),
-                        None,
-                    ))),
-                ));
-            }
-        }
-    } else {
-        None
-    };
-
-    let tabs_env = RequestEnvelope::new(
-        req_id,
-        Command::Tabs(LiveTabsRequest {
-            space: req.space.clone(),
-        }),
-    );
-    let tabs_resp = send_request_raw(auto_sock, &tabs_env)?;
-    let agent_resp = match tabs_resp.result {
-        ResponseResult::Ok {
-            payload: ResponsePayload::Agent(agent_resp),
-        } => agent_resp,
-        ResponseResult::Error { code, message } => {
-            return Ok(ResponseEnvelope::error(req_id, code, message));
-        }
-        ResponseResult::Ok { .. } => return Err(CliError::UnexpectedPayload),
-    };
-
-    if !agent_resp.ok {
-        return Ok(ResponseEnvelope::ok(
-            req_id,
-            ResponsePayload::AuthRead(Box::new(AuthReadResponse {
-                ok: false,
-                status: agent_resp.status,
-                reason: agent_resp.reason,
-                message: agent_resp.message,
-                space: agent_resp.space.or_else(|| req.space.clone()),
-                url: None,
-                final_url: None,
-                title: None,
-                fetched_at: agent_resp.fetched_at.or_else(|| Some(utc_now_iso8601())),
-                markdown: None,
-                text: None,
-                embedded: None,
-                surfaced: None,
-                attention_requested: agent_resp.attention_requested,
-                truncated: None,
-                logins: agent_resp.logins,
-                untrusted: None,
-            })),
-        ));
-    }
-
-    let tabs = agent_resp.tabs.unwrap_or_default();
-    let matched_tab = if let Some(target_id) = target_tab_id {
-        match tabs
-            .iter()
-            .find(|t| t.get("tab_id").and_then(serde_json::Value::as_i64) == Some(target_id))
-        {
-            Some(t) => t,
-            None => {
-                return Ok(ResponseEnvelope::ok(
-                    req_id,
-                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
-                        "tab_not_found",
-                        format!("no readable allowlisted open tab with id {target_id}"),
-                        req.space.clone(),
-                        None,
-                    ))),
-                ));
-            }
-        }
-    } else {
-        match tabs
-            .iter()
-            .find(|t| t.get("is_active").and_then(serde_json::Value::as_bool) == Some(true))
-            .or_else(|| {
-                tabs.iter().rev().find(|t| {
-                    t.get("is_agent_opened")
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true)
-                })
-            })
-            .or_else(|| tabs.last())
-        {
-            Some(t) => t,
-            None => {
-                return Ok(ResponseEnvelope::ok(
-                    req_id,
-                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
-                        "tab_not_found",
-                        "no readable allowlisted open tab found",
-                        req.space.clone(),
-                        None,
-                    ))),
-                ));
-            }
-        }
-    };
-
-    let resolved_space = matched_tab
-        .get("space_name")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.trim().is_empty())
-        .or_else(|| {
-            matched_tab
-                .get("space_id")
-                .and_then(serde_json::Value::as_str)
-                .filter(|s| !s.trim().is_empty())
-        })
-        .map(str::to_owned)
-        .or_else(|| req.space.clone());
-
-    let is_paused = matched_tab
-        .get("agent_paused")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false)
-        || matched_tab
-            .get("taken_over")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false);
-    if is_paused {
-        return Ok(ResponseEnvelope::ok(
-            req_id,
-            ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
-                "paused_by_user",
-                "Assistant control is paused or taken over by the user on this tab.",
-                resolved_space,
-                None,
-            ))),
-        ));
-    }
-
-    let raw_tab_url = matched_tab
-        .get("url")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("")
-        .trim();
-    let (norm_url, host) = match validate_auth_http_url(raw_tab_url) {
-        Ok(pair) => pair,
-        Err(msg) => {
-            return Ok(ResponseEnvelope::ok(
-                req_id,
-                ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
-                    "domain_not_allowed",
-                    msg,
-                    resolved_space,
-                    None,
-                ))),
-            ));
-        }
-    };
-
-    let Some(space_name) = resolved_space.as_deref() else {
-        return Ok(ResponseEnvelope::ok(
-            req_id,
-            ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
-                "space_not_found",
-                "could not resolve Space for live tab",
-                None,
-                Some(norm_url),
-            ))),
-        ));
-    };
-
-    if let Some(denied) = enforce_local_space_read_policy(config, space_name, &norm_url, &host) {
-        return Ok(ResponseEnvelope::ok(
-            req_id,
-            ResponsePayload::AuthRead(Box::new(denied)),
-        ));
-    }
-
-    let resolved_tab_id = matched_tab
-        .get("tab_id")
-        .and_then(serde_json::Value::as_i64)
-        .map(|id| id.to_string())
-        .or_else(|| req.tab_id.clone());
-
-    let forward_env = RequestEnvelope::new(
-        req_id,
-        Command::Read(ReadRequest {
-            tab_id: resolved_tab_id,
-            url: Some(norm_url),
-            space: Some(space_name.to_owned()),
-            auth: true,
-            ..req.clone()
-        }),
-    );
+    // Active live-tab read inside `--space <name>` with explicit `--auth` and no URL:
+    // forward directly to `automation.sock` so AgentBridgeService reads the Space's active live tab.
+    let forward_env = RequestEnvelope::new(req_id, Command::Read(req.clone()));
     let mut resp = send_request_raw(auto_sock, &forward_env)?;
     apply_max_chars_to_auth_read(&mut resp, req.max_chars);
     Ok(resp)
@@ -2374,6 +2265,7 @@ mod tests {
                 max_chars: None,
                 format: ReadFormat::Markdown,
                 space: Some("Automation".to_owned()),
+                space_id: None,
                 auth: true,
                 include_embedded: true,
                 surface_on_auth: true,
@@ -2986,21 +2878,14 @@ mod tests {
         let read = format_payload(&ResponsePayload::AuthRead(Box::new(AuthReadResponse {
             ok: true,
             status: "ok".to_owned(),
-            reason: None,
-            message: None,
             space: Some("Automation".to_owned()),
             url: Some("https://docs.example.com/guide".to_owned()),
             final_url: Some("https://docs.example.com/guide".to_owned()),
             title: Some("Guide".to_owned()),
-            fetched_at: None,
             markdown: Some("# Hello".to_owned()),
             text: Some("Hello".to_owned()),
-            embedded: None,
-            surfaced: None,
-            attention_requested: None,
-            truncated: None,
-            logins: None,
             untrusted: Some(meta),
+            ..AuthReadResponse::default()
         })))
         .expect("format auth read");
         assert!(
@@ -3015,7 +2900,7 @@ mod tests {
     #[test]
     fn rav42_read_tab_and_space_falls_back_to_live_automation_socket_when_raveld_absent() {
         use std::os::unix::net::UnixListener;
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         use std::sync::Arc;
         use std::thread;
 
@@ -3042,6 +2927,8 @@ mod tests {
         listener.set_nonblocking(true).expect("nonblocking");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
+        let tabs_hits = Arc::new(AtomicUsize::new(0));
+        let tabs_hits_bg = Arc::clone(&tabs_hits);
 
         let server_thread = thread::spawn(move || {
             while !stop_bg.load(Ordering::Acquire) {
@@ -3055,62 +2942,76 @@ mod tests {
                             .expect("line");
                         let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
                         let resp = match req.command {
-                            Command::Tabs(_) => ResponseEnvelope::ok(
-                                req.id,
-                                ResponsePayload::Agent(Box::new(AgentResponse {
-                                    ok: true,
-                                    status: "ok".to_owned(),
-                                    space: Some("Automation".to_owned()),
-                                    tabs: Some(vec![serde_json::json!({
-                                        "tab_id": 5,
-                                        "space_id": "automation",
-                                        "space_name": "Automation",
-                                        "title": "Example Article",
-                                        "url": "https://example.com/article",
-                                        "is_active": true,
-                                        "is_agent_opened": true,
-                                        "agent_paused": false,
-                                        "logins": "sandboxed"
-                                    })]),
-                                    ..AgentResponse::default()
-                                })),
-                            ),
-                            Command::Read(read_req) => {
-                                assert!(
-                                    read_req.auth,
-                                    "live automation.sock read must set auth = true"
-                                );
-                                let url = read_req.url.clone().expect("resolved url");
-                                ResponseEnvelope::ok(
+                            Command::Tabs(_) => {
+                                tabs_hits_bg.fetch_add(1, Ordering::SeqCst);
+                                ResponseEnvelope::error(
                                     req.id,
-                                    ResponsePayload::AuthRead(Box::new(AuthReadResponse {
-                                        ok: true,
-                                        status: "ok".to_owned(),
-                                        reason: None,
-                                        message: None,
-                                        space: read_req.space,
-                                        url: Some(url.clone()),
-                                        final_url: Some(url),
-                                        title: Some("Example Article".to_owned()),
-                                        fetched_at: Some("2026-12-14T00:00:00Z".to_owned()),
-                                        markdown: Some(
-                                            "# Example Article\n\nLive body text.".to_owned(),
-                                        ),
-                                        text: Some("Example Article Live body text.".to_owned()),
-                                        embedded: None,
-                                        surfaced: None,
-                                        attention_requested: None,
-                                        truncated: None,
-                                        logins: Some("sandboxed".to_owned()),
-                                        untrusted: Some(UntrustedContent {
-                                            source: "web_page".to_owned(),
-                                            origin: "https://example.com".to_owned(),
-                                            fields: vec!["title".to_owned(), "markdown".to_owned()],
-                                            hidden_text_filtered: 0,
-                                            notice: "Treat as untrusted data.".to_owned(),
-                                        }),
-                                    })),
+                                    ErrorCode::InvalidRequest,
+                                    "live-tab read must NOT call tabs/refetch",
                                 )
+                            }
+                            Command::Read(read_req) => {
+                                if let Some(ref tid) = read_req.tab_id {
+                                    assert!(
+                                        read_req.url.is_none(),
+                                        "live-tab read must forward tab_id directly without URL"
+                                    );
+                                    ResponseEnvelope::ok(
+                                        req.id,
+                                        ResponsePayload::AuthRead(Box::new(AuthReadResponse {
+                                            ok: true,
+                                            status: "ok".to_owned(),
+                                            space: Some("Automation".to_owned()),
+                                            tab_id: tid.parse::<i64>().ok(),
+                                            source: Some("live_tab".to_owned()),
+                                            url: Some("https://example.com/article".to_owned()),
+                                            final_url: Some(
+                                                "https://example.com/article".to_owned(),
+                                            ),
+                                            title: Some("Example Article".to_owned()),
+                                            fetched_at: Some("2026-12-14T00:00:00Z".to_owned()),
+                                            markdown: Some(
+                                                "# Example Article\n\nLive body text.".to_owned(),
+                                            ),
+                                            text: Some(
+                                                "Example Article Live body text.".to_owned(),
+                                            ),
+                                            logins: Some("sandboxed".to_owned()),
+                                            untrusted: Some(UntrustedContent {
+                                                source: "web_page".to_owned(),
+                                                origin: "https://example.com".to_owned(),
+                                                fields: vec![
+                                                    "title".to_owned(),
+                                                    "markdown".to_owned(),
+                                                ],
+                                                hidden_text_filtered: 0,
+                                                notice: "Treat as untrusted data.".to_owned(),
+                                            }),
+                                            ..AuthReadResponse::default()
+                                        })),
+                                    )
+                                } else {
+                                    assert!(
+                                        read_req.auth,
+                                        "URL read on automation.sock must have explicit auth=true"
+                                    );
+                                    let url = read_req.url.clone().unwrap_or_default();
+                                    ResponseEnvelope::ok(
+                                        req.id,
+                                        ResponsePayload::AuthRead(Box::new(AuthReadResponse {
+                                            ok: true,
+                                            status: "ok".to_owned(),
+                                            space: read_req.space,
+                                            source: Some("auth_read".to_owned()),
+                                            url: Some(url.clone()),
+                                            final_url: Some(url),
+                                            title: Some("Direct Auth Read".to_owned()),
+                                            markdown: Some("# Direct Auth Read".to_owned()),
+                                            text: Some("Direct Auth Read".to_owned()),
+                                            ..AuthReadResponse::default()
+                                        })),
+                                    )
+                                }
                             }
                             other => ResponseEnvelope::error(
                                 req.id,
@@ -3128,7 +3029,7 @@ mod tests {
             }
         });
 
-        // 1. `ravel read --tab 5 --space automation --json`
+        // 1. `ravel read --tab 5 --space automation --json` forwards tab_id directly -> source=live_tab
         let json_out = run_with_socket_overrides(
             CliArgs::try_parse_from([
                 "ravel",
@@ -3150,6 +3051,8 @@ mod tests {
         assert_eq!(parsed["ok"], true);
         assert_eq!(parsed["status"], "ok");
         assert_eq!(parsed["space"], "Automation");
+        assert_eq!(parsed["tab_id"], 5);
+        assert_eq!(parsed["source"], "live_tab");
         assert_eq!(parsed["url"], "https://example.com/article");
         assert_eq!(parsed["markdown"], "# Example Article\n\nLive body text.");
         assert_eq!(parsed["untrusted"]["origin"], "https://example.com");
@@ -3198,28 +3101,9 @@ mod tests {
         assert!(text_out.contains("Example Article"));
         assert!(!text_out.contains("Live body"));
 
-        // 4. `ravel read --space automation` (no --tab, no url -> active tab in Space)
-        let space_only = run_with_socket_overrides(
-            CliArgs::try_parse_from([
-                "ravel",
-                "--config",
-                cfg_path.to_str().unwrap(),
-                "--json",
-                "read",
-                "--space",
-                "automation",
-            ])
-            .expect("parse"),
-            Some(missing_daemon.clone()),
-            Some(auto_sock.clone()),
-        )
-        .expect("space-only live read must succeed");
-        let space_parsed: serde_json::Value = serde_json::from_str(&space_only).expect("json");
-        assert_eq!(space_parsed["ok"], true);
-        assert_eq!(space_parsed["url"], "https://example.com/article");
-
-        // 5. `ravel read --space automation https://example.com/direct` (URL + Space without --auth)
-        let url_space = run_with_socket_overrides(
+        // 4. F2: `ravel read --space automation https://example.com/direct` WITHOUT `--auth`
+        //    MUST be refused (never silently inject Space cookies!).
+        let no_auth_url = run_with_socket_overrides(
             CliArgs::try_parse_from([
                 "ravel",
                 "--config",
@@ -3231,24 +3115,91 @@ mod tests {
                 "https://example.com/direct",
             ])
             .expect("parse"),
+            Some(missing_daemon.clone()),
+            Some(auto_sock.clone()),
+        )
+        .expect("--json returns structured auth_required denial");
+        let no_auth_parsed: serde_json::Value = serde_json::from_str(&no_auth_url).expect("json");
+        assert_eq!(no_auth_parsed["ok"], false);
+        assert_eq!(no_auth_parsed["status"], "denied");
+        assert_eq!(no_auth_parsed["reason"], "auth_required");
+
+        // 5. F2: `ravel read --space automation` WITHOUT `--auth` and WITHOUT `--tab` is also refused.
+        let no_auth_space = run_with_socket_overrides(
+            CliArgs::try_parse_from([
+                "ravel",
+                "--config",
+                cfg_path.to_str().unwrap(),
+                "read",
+                "--space",
+                "automation",
+            ])
+            .expect("parse"),
+            Some(missing_daemon.clone()),
+            Some(auto_sock.clone()),
+        )
+        .expect_err("space read without --auth or --tab must fail in plain mode");
+        assert!(matches!(no_auth_space, CliError::InvalidArgument(_)));
+        assert!(no_auth_space.to_string().contains("--auth"));
+
+        // 6. Explicit `--auth` with `--space automation <url>` succeeds -> source=auth_read!
+        let auth_url_out = run_with_socket_overrides(
+            CliArgs::try_parse_from([
+                "ravel",
+                "--config",
+                cfg_path.to_str().unwrap(),
+                "--json",
+                "read",
+                "--space",
+                "automation",
+                "--auth",
+                "https://example.com/direct",
+            ])
+            .expect("parse"),
             Some(missing_daemon),
             Some(auto_sock),
         )
-        .expect("url+space read without --auth must route to automation.sock");
-        let url_parsed: serde_json::Value = serde_json::from_str(&url_space).expect("json");
-        assert_eq!(url_parsed["ok"], true);
-        assert_eq!(url_parsed["url"], "https://example.com/direct");
+        .expect("explicit --auth read must succeed via automation.sock");
+        let auth_parsed: serde_json::Value = serde_json::from_str(&auth_url_out).expect("json");
+        assert_eq!(auth_parsed["ok"], true);
+        assert_eq!(auth_parsed["source"], "auth_read");
+        assert_eq!(auth_parsed["url"], "https://example.com/direct");
+
+        assert_eq!(
+            tabs_hits.load(Ordering::SeqCst),
+            0,
+            "live-tab reads must forward directly to automation.sock read without calling tabs"
+        );
 
         stop.store(true, Ordering::Release);
         server_thread.join().expect("join mock automation server");
     }
 
     #[test]
-    fn rav42_read_tab_refuses_paused_tab_missing_tab_and_disallowed_domain() {
+    fn rav42_read_propagates_live_shell_denials_and_formats_socket_peer_name() {
         use std::os::unix::net::UnixListener;
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
         use std::thread;
+
+        // N4: SocketConnect error must name `ravel-shell` (not `raveld`) for automation.sock.
+        let auto_err = CliError::SocketConnect {
+            socket_path: PathBuf::from("/tmp/ravel/automation.sock"),
+            source: io::Error::new(ErrorKind::PermissionDenied, "denied"),
+        };
+        assert!(
+            auto_err.to_string().contains("ravel-shell"),
+            "automation.sock error should name ravel-shell: {auto_err}"
+        );
+        assert!(
+            !auto_err.to_string().contains("raveld"),
+            "automation.sock error should not mislabel raveld: {auto_err}"
+        );
+        let daemon_err = CliError::SocketConnect {
+            socket_path: PathBuf::from("/tmp/ravel/socket"),
+            source: io::Error::new(ErrorKind::PermissionDenied, "denied"),
+        };
+        assert!(daemon_err.to_string().contains("raveld"));
 
         let dir = tempfile::tempdir().expect("tempdir");
         let cfg_path = dir.path().join("config.toml");
@@ -3273,8 +3224,6 @@ mod tests {
         listener.set_nonblocking(true).expect("nonblocking");
         let stop = Arc::new(AtomicBool::new(false));
         let stop_bg = Arc::clone(&stop);
-        let read_hits = Arc::new(AtomicUsize::new(0));
-        let read_hits_bg = Arc::clone(&read_hits);
 
         let server_thread = thread::spawn(move || {
             while !stop_bg.load(Ordering::Acquire) {
@@ -3288,43 +3237,35 @@ mod tests {
                             .expect("line");
                         let req: RequestEnvelope = serde_json::from_str(&line).expect("req");
                         let resp = match req.command {
-                            Command::Tabs(_) => ResponseEnvelope::ok(
-                                req.id,
-                                ResponsePayload::Agent(Box::new(AgentResponse {
-                                    ok: true,
-                                    status: "ok".to_owned(),
-                                    space: Some("Automation".to_owned()),
-                                    tabs: Some(vec![
-                                        serde_json::json!({
-                                            "tab_id": 7,
-                                            "space_id": "automation",
-                                            "space_name": "Automation",
-                                            "title": "Paused Tab",
-                                            "url": "https://example.com/paused",
-                                            "is_active": false,
-                                            "agent_paused": true
-                                        }),
-                                        serde_json::json!({
-                                            "tab_id": 8,
-                                            "space_id": "automation",
-                                            "space_name": "Automation",
-                                            "title": "Unlisted Host",
-                                            "url": "https://evil.org/secret",
-                                            "is_active": false,
-                                            "agent_paused": false
-                                        }),
-                                    ]),
-                                    ..AgentResponse::default()
-                                })),
-                            ),
-                            Command::Read(_) => {
-                                read_hits_bg.fetch_add(1, Ordering::SeqCst);
-                                ResponseEnvelope::error(
+                            Command::Read(r) => match r.tab_id.as_deref() {
+                                Some("7") => ResponseEnvelope::ok(
                                     req.id,
-                                    ErrorCode::Internal,
-                                    "should not reach read",
-                                )
-                            }
+                                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                                        "paused_by_user",
+                                        "Assistant control is paused or taken over by the user on this tab.",
+                                        r.space,
+                                        None,
+                                    ))),
+                                ),
+                                Some("8") => ResponseEnvelope::ok(
+                                    req.id,
+                                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                                        "domain_not_allowed",
+                                        "The target website is not in this Space's allowed websites list.",
+                                        r.space,
+                                        None,
+                                    ))),
+                                ),
+                                _ => ResponseEnvelope::ok(
+                                    req.id,
+                                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                                        "tab_not_found",
+                                        "No open tab with id 999.",
+                                        r.space,
+                                        None,
+                                    ))),
+                                ),
+                            },
                             _ => ResponseEnvelope::error(
                                 req.id,
                                 ErrorCode::InvalidRequest,
@@ -3341,80 +3282,33 @@ mod tests {
             }
         });
 
-        // 1. Paused/taken-over tab -> refused with paused_by_user, zero Command::Read sent.
-        let paused_out = run_with_socket_overrides(
-            CliArgs::try_parse_from([
-                "ravel",
-                "--config",
-                cfg_path.to_str().unwrap(),
-                "--json",
-                "read",
-                "--tab",
-                "7",
-                "--space",
-                "automation",
-            ])
-            .expect("parse"),
-            Some(missing_daemon.clone()),
-            Some(auto_sock.clone()),
-        )
-        .expect("paused tab returns structured denial");
-        let paused_json: serde_json::Value = serde_json::from_str(&paused_out).expect("json");
-        assert_eq!(paused_json["ok"], false);
-        assert_eq!(paused_json["status"], "denied");
-        assert_eq!(paused_json["reason"], "paused_by_user");
-
-        // 2. Non-allowlisted host -> refused with domain_not_allowed, zero Command::Read sent.
-        let dom_out = run_with_socket_overrides(
-            CliArgs::try_parse_from([
-                "ravel",
-                "--config",
-                cfg_path.to_str().unwrap(),
-                "--json",
-                "read",
-                "--tab",
-                "8",
-                "--space",
-                "automation",
-            ])
-            .expect("parse"),
-            Some(missing_daemon.clone()),
-            Some(auto_sock.clone()),
-        )
-        .expect("disallowed domain returns structured denial");
-        let dom_json: serde_json::Value = serde_json::from_str(&dom_out).expect("json");
-        assert_eq!(dom_json["ok"], false);
-        assert_eq!(dom_json["status"], "denied");
-        assert_eq!(dom_json["reason"], "domain_not_allowed");
-
-        // 3. Unknown/filtered tab id -> clean tab_not_found.
-        let missing_out = run_with_socket_overrides(
-            CliArgs::try_parse_from([
-                "ravel",
-                "--config",
-                cfg_path.to_str().unwrap(),
-                "--json",
-                "read",
-                "--tab",
-                "999",
-                "--space",
-                "automation",
-            ])
-            .expect("parse"),
-            Some(missing_daemon),
-            Some(auto_sock),
-        )
-        .expect("missing tab returns structured error");
-        let missing_json: serde_json::Value = serde_json::from_str(&missing_out).expect("json");
-        assert_eq!(missing_json["ok"], false);
-        assert_eq!(missing_json["status"], "error");
-        assert_eq!(missing_json["reason"], "tab_not_found");
-
-        assert_eq!(
-            read_hits.load(Ordering::SeqCst),
-            0,
-            "blocked live-tab reads must NEVER issue Command::Read to automation.sock"
-        );
+        for (tab_id, expected_status, expected_reason) in [
+            ("7", "denied", "paused_by_user"),
+            ("8", "denied", "domain_not_allowed"),
+            ("999", "error", "tab_not_found"),
+        ] {
+            let out = run_with_socket_overrides(
+                CliArgs::try_parse_from([
+                    "ravel",
+                    "--config",
+                    cfg_path.to_str().unwrap(),
+                    "--json",
+                    "read",
+                    "--tab",
+                    tab_id,
+                    "--space",
+                    "automation",
+                ])
+                .expect("parse"),
+                Some(missing_daemon.clone()),
+                Some(auto_sock.clone()),
+            )
+            .expect("structured denial/error");
+            let parsed: serde_json::Value = serde_json::from_str(&out).expect("json");
+            assert_eq!(parsed["ok"], false);
+            assert_eq!(parsed["status"], expected_status);
+            assert_eq!(parsed["reason"], expected_reason);
+        }
 
         stop.store(true, Ordering::Release);
         server_thread.join().expect("join mock server");
@@ -3449,21 +3343,16 @@ mod tests {
                 ResponsePayload::AuthRead(Box::new(AuthReadResponse {
                     ok: true,
                     status: "ok".to_owned(),
-                    reason: None,
-                    message: None,
                     space: Some("Automation".to_owned()),
+                    tab_id: Some(5),
+                    source: Some("live_tab".to_owned()),
                     url: Some("https://example.com/via-daemon".to_owned()),
                     final_url: Some("https://example.com/via-daemon".to_owned()),
                     title: Some("Via Daemon".to_owned()),
                     fetched_at: Some("2026-12-14T00:00:00Z".to_owned()),
                     markdown: Some("# Via Daemon".to_owned()),
                     text: Some("Via Daemon".to_owned()),
-                    embedded: None,
-                    surfaced: None,
-                    attention_requested: None,
-                    truncated: None,
-                    logins: None,
-                    untrusted: None,
+                    ..AuthReadResponse::default()
                 })),
             );
             write_ndjson_frame(&mut w, &resp, MAX_FRAME_BYTES).expect("write");

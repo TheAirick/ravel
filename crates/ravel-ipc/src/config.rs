@@ -600,6 +600,75 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
 const KNOWN_SPACE_AUTOMATION_FIELDS: &[&str] =
     &["trust", "allow_agent_auth", "allowed_domains", "logins"];
 
+fn sanitize_warning_single_line(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // 7-bit ESC introducer: strip CSI, OSC, DCS/PM/APC/SOS, or 2-byte ESC sequence.
+            '\u{001B}' => match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    for ch in chars.by_ref() {
+                        if (0x40..=0x7E).contains(&(ch as u32)) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') | Some('P') | Some('X') | Some('^') | Some('_') => {
+                    chars.next();
+                    while let Some(ch) = chars.next() {
+                        match ch {
+                            '\u{0007}' | '\u{009C}' => break,
+                            '\u{001B}' if chars.peek() == Some(&'\\') => {
+                                chars.next();
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Some(next) if (' '..='~').contains(&next) => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            // 8-bit C1 CSI (`0x9B`)
+            '\u{009B}' => {
+                for ch in chars.by_ref() {
+                    if (0x40..=0x7E).contains(&(ch as u32)) {
+                        break;
+                    }
+                }
+            }
+            // 8-bit C1 DCS/SOS/OSC/PM/APC
+            '\u{0090}' | '\u{0098}' | '\u{009D}' | '\u{009E}' | '\u{009F}' => {
+                while let Some(ch) = chars.next() {
+                    match ch {
+                        '\u{0007}' | '\u{009C}' => break,
+                        '\u{001B}' if chars.peek() == Some(&'\\') => {
+                            chars.next();
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            '\n' | '\r' | '\t' => out.push(' '),
+            '\u{0000}'..='\u{001F}'
+            | '\u{007F}'..='\u{009F}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{E0000}'..='\u{E007F}' => {}
+            normal => out.push(normal),
+        }
+    }
+    out
+}
+
 fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
     let mut warnings = Vec::new();
 
@@ -615,12 +684,13 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
 
     for key in unknown_top_keys {
         if let Some(val) = table.remove(&key) {
+            let safe_key = sanitize_warning_single_line(&key);
             let is_section = matches!(val, toml::Value::Table(_))
                 || matches!(val, toml::Value::Array(ref arr) if arr.iter().any(toml::Value::is_table));
             if is_section {
-                warnings.push(format!("[{key}]"));
+                warnings.push(format!("[{safe_key}]"));
             } else {
-                warnings.push(key);
+                warnings.push(safe_key);
             }
         }
     }
@@ -637,7 +707,8 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
             .collect();
         for field in unknown_fields {
             sub.remove(&field);
-            warnings.push(format!("{section}.{field}"));
+            let safe_field = sanitize_warning_single_line(&field);
+            warnings.push(format!("{section}.{safe_field}"));
         }
 
         if section == "automation" {
@@ -646,6 +717,7 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
                     let toml::Value::Table(space_table) = space_val else {
                         continue;
                     };
+                    let safe_space = sanitize_warning_single_line(space_key);
                     let unknown_space_fields: Vec<String> = space_table
                         .keys()
                         .filter(|k| !KNOWN_SPACE_AUTOMATION_FIELDS.contains(&k.as_str()))
@@ -653,7 +725,8 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
                         .collect();
                     for field in unknown_space_fields {
                         space_table.remove(&field);
-                        warnings.push(format!("automation.spaces.{space_key}.{field}"));
+                        let safe_field = sanitize_warning_single_line(&field);
+                        warnings.push(format!("automation.spaces.{safe_space}.{safe_field}"));
                     }
                 }
             }
@@ -666,16 +739,21 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
 
 /// Formats a single concise stderr warning naming ignored unknown config sections/fields.
 ///
+/// Sanitizes all unknown keys and the config path against terminal control/escape sequences.
 /// Returns `None` when `warnings` is empty.
 #[must_use]
 pub fn format_config_warnings(path: &Path, warnings: &[String]) -> Option<String> {
     if warnings.is_empty() {
         return None;
     }
+    let safe_path = sanitize_warning_single_line(&path.display().to_string());
+    let safe_entries: Vec<String> = warnings
+        .iter()
+        .map(|w| sanitize_warning_single_line(w))
+        .collect();
     Some(format!(
-        "warning: ignoring unknown config entries in {}: {} (run `raveld --check-config` for strict validation)",
-        path.display(),
-        warnings.join(", ")
+        "warning: ignoring unknown config entries in {safe_path}: {} (run `raveld --check-config` for strict validation)",
+        safe_entries.join(", ")
     ))
 }
 
@@ -3373,5 +3451,41 @@ mod tests {
                 "compat parser must STILL reject {label}"
             );
         }
+    }
+
+    #[test]
+    fn compat_warnings_sanitize_ansi_and_control_escapes_in_unknown_keys() {
+        let hostile_toml = concat!(
+            "[\"\\u001b[31mfuture\\u001b[0m\"]\n",
+            "ok = true\n",
+            "[theme]\n",
+            "\"\\u001b]52;c;SGk=\\u0007bad\\nkey\" = 1\n",
+        );
+        let (_cfg, warnings) = RavelConfig::from_toml_str_compat(hostile_toml)
+            .expect("hostile unknown keys must still parse forward-compatibly");
+        assert_eq!(warnings.len(), 2);
+        let msg = format_config_warnings(Path::new("/tmp/\x1b[31mcfg\x1b[0m.toml"), &warnings)
+            .expect("warning message");
+        assert!(
+            !msg.as_bytes().contains(&0x1b),
+            "ESC must never reach stderr warnings: {msg:?}"
+        );
+        assert!(
+            !msg.as_bytes().contains(&0x07),
+            "BEL must never reach stderr warnings: {msg:?}"
+        );
+        assert!(
+            !msg.chars()
+                .any(|c| c <= '\u{001F}' || ('\u{007F}'..='\u{009F}').contains(&c)),
+            "control chars must never reach stderr warnings: {msg:?}"
+        );
+        assert!(
+            msg.contains("[future]"),
+            "clean section name preserved: {msg}"
+        );
+        assert!(
+            msg.contains("theme.bad key"),
+            "clean key name preserved: {msg}"
+        );
     }
 }
