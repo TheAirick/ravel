@@ -3,13 +3,13 @@ use ravel_ipc::{
     discover_launchers, ensure_socket_dir, host_matches_automation_allowlist,
     is_allowed_automation_key, is_mutating_automation_action, read_bounded_line,
     resolve_automation_socket_path, resolve_effective_palette_provider,
-    resolve_palette_socket_path, validate_auth_http_url, validate_url, verify_socket_file,
-    write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationTrust, Command, ErrorCode,
-    FrameError, OpenRequest, OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest,
-    PaletteItem, PaletteItemKind, PaletteListRequest, PathError, RavelConfig, ReadFormat,
-    ReadRequest, RequestEnvelope, ResponseEnvelope, ResponsePayload, ResponseResult,
-    SnapshotRequest, SpaceActionRequest, TabInfo, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION,
-    SOCKET_FILE_MODE,
+    resolve_palette_socket_path, utc_now_iso8601, validate_auth_http_url, validate_url,
+    verify_socket_file, write_ndjson_frame, AgentResponse, AuthReadResponse, AutomationLogins,
+    AutomationTrust, Command, ErrorCode, FrameError, LiveTabsRequest, OpenRequest,
+    OpenVisibleRequest, OpenVisibleResponse, PaletteExecRequest, PaletteItem, PaletteItemKind,
+    PaletteListRequest, PathError, RavelConfig, ReadFormat, ReadRequest, RequestEnvelope,
+    ResponseEnvelope, ResponsePayload, ResponseResult, SnapshotRequest, SpaceActionRequest,
+    TabInfo, TabMode, MAX_FRAME_BYTES, PROTOCOL_VERSION, SOCKET_FILE_MODE,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -289,8 +289,11 @@ impl DaemonState {
         let Some(ref path) = self.config_path else {
             return;
         };
-        match RavelConfig::load_from_path(path) {
+        match RavelConfig::load_from_path_compat(path) {
             Ok(loaded) => {
+                if let Some(warning) = loaded.warning_message() {
+                    eprintln!("raveld: {warning}");
+                }
                 let mut guard = self.config.write().expect("config lock poisoned");
                 if *guard != loaded.config {
                     *guard = loaded.config;
@@ -341,7 +344,13 @@ impl DaemonState {
                 self.handle_open_visible(req.id, open_vis, &cfg)
             }
             Command::Read(read) => {
-                if read.auth {
+                let is_live_read = read.auth
+                    || read.space.as_deref().is_some_and(|s| !s.trim().is_empty())
+                    || read.tab_id.as_deref().is_some_and(|t| {
+                        let trimmed = t.trim();
+                        !trimmed.is_empty() && trimmed.bytes().all(|b| b.is_ascii_digit())
+                    });
+                if is_live_read {
                     if !automation_enabled {
                         return ResponseEnvelope::ok(
                             req.id,
@@ -353,7 +362,7 @@ impl DaemonState {
                             ))),
                         );
                     }
-                    return self.handle_auth_read(req.id, read, &cfg);
+                    return self.handle_live_read(req.id, read, &cfg);
                 }
                 if !automation_enabled {
                     return ResponseEnvelope::error(
@@ -1103,6 +1112,202 @@ impl DaemonState {
         Some(resp)
     }
 
+    fn handle_live_read(&self, id: u64, req: ReadRequest, cfg: &RavelConfig) -> ResponseEnvelope {
+        if req.url.as_deref().is_some_and(|u| !u.trim().is_empty()) {
+            return self.handle_auth_read(id, ReadRequest { auth: true, ..req }, cfg);
+        }
+
+        // Live-tab read (`--tab <id>` and/or `--space <name>` without an explicit URL):
+        // resolve the live tab via `tabs` on `automation.sock` so all live-shell policy gates
+        // (Space trust, allowlisted domains, Pause/Take Over) are enforced before calling `read`.
+        let target_tab_id = if let Some(ref raw_tab) = req.tab_id {
+            let trimmed = raw_tab.trim();
+            match trimmed.parse::<i64>() {
+                Ok(tab_id) if tab_id >= 0 => Some(tab_id),
+                _ => {
+                    return ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                            "invalid_request",
+                            format!("invalid live tab id '{raw_tab}'"),
+                            req.space,
+                            None,
+                        ))),
+                    );
+                }
+            }
+        } else {
+            None
+        };
+
+        let tabs_req = RequestEnvelope::new(
+            id,
+            Command::Tabs(LiveTabsRequest {
+                space: req.space.clone(),
+            }),
+        );
+        let Some(tabs_resp) = self.forward_to_live_automation_socket(&tabs_req) else {
+            return ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                    "shell_not_running",
+                    "live Ravel browser window is not running (automation socket unavailable)",
+                    req.space,
+                    None,
+                ))),
+            );
+        };
+
+        let agent_resp = match tabs_resp.result {
+            ResponseResult::Ok {
+                payload: ResponsePayload::Agent(agent_resp),
+            } => agent_resp,
+            ResponseResult::Error { code, message } => {
+                return ResponseEnvelope::error(id, code, message);
+            }
+            ResponseResult::Ok { .. } => {
+                return ResponseEnvelope::ok(
+                    id,
+                    ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                        "internal",
+                        "unexpected response while resolving live tab",
+                        req.space,
+                        None,
+                    ))),
+                );
+            }
+        };
+
+        if !agent_resp.ok {
+            return ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse {
+                    ok: false,
+                    status: agent_resp.status,
+                    reason: agent_resp.reason,
+                    message: agent_resp.message,
+                    space: agent_resp.space.or(req.space),
+                    url: None,
+                    final_url: None,
+                    title: None,
+                    fetched_at: agent_resp.fetched_at.or_else(|| Some(utc_now_iso8601())),
+                    markdown: None,
+                    text: None,
+                    embedded: None,
+                    surfaced: None,
+                    attention_requested: agent_resp.attention_requested,
+                    truncated: None,
+                    logins: agent_resp.logins,
+                    untrusted: None,
+                })),
+            );
+        }
+
+        let tabs = agent_resp.tabs.unwrap_or_default();
+        let matched_tab = if let Some(target_id) = target_tab_id {
+            match tabs
+                .iter()
+                .find(|t| t.get("tab_id").and_then(serde_json::Value::as_i64) == Some(target_id))
+            {
+                Some(t) => t,
+                None => {
+                    return ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                            "tab_not_found",
+                            format!("no readable allowlisted open tab with id {target_id}"),
+                            req.space,
+                            None,
+                        ))),
+                    );
+                }
+            }
+        } else {
+            match tabs
+                .iter()
+                .find(|t| t.get("is_active").and_then(serde_json::Value::as_bool) == Some(true))
+                .or_else(|| {
+                    tabs.iter().rev().find(|t| {
+                        t.get("is_agent_opened")
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true)
+                    })
+                })
+                .or_else(|| tabs.last())
+            {
+                Some(t) => t,
+                None => {
+                    return ResponseEnvelope::ok(
+                        id,
+                        ResponsePayload::AuthRead(Box::new(AuthReadResponse::error(
+                            "tab_not_found",
+                            "no readable allowlisted open tab found",
+                            req.space,
+                            None,
+                        ))),
+                    );
+                }
+            }
+        };
+
+        let resolved_space = matched_tab
+            .get("space_name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| {
+                matched_tab
+                    .get("space_id")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+            })
+            .map(str::to_owned)
+            .or_else(|| req.space.clone());
+
+        let is_paused = matched_tab
+            .get("agent_paused")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+            || matched_tab
+                .get("taken_over")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+        if is_paused {
+            return ResponseEnvelope::ok(
+                id,
+                ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(
+                    "paused_by_user",
+                    "Assistant control is paused or taken over by the user on this tab.",
+                    resolved_space,
+                    None,
+                ))),
+            );
+        }
+
+        let resolved_url = matched_tab
+            .get("url")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned);
+        let resolved_tab_id = matched_tab
+            .get("tab_id")
+            .and_then(serde_json::Value::as_i64)
+            .map(|tid| tid.to_string())
+            .or(req.tab_id);
+
+        self.handle_auth_read(
+            id,
+            ReadRequest {
+                tab_id: resolved_tab_id,
+                url: resolved_url,
+                space: resolved_space,
+                auth: true,
+                ..req
+            },
+            cfg,
+        )
+    }
+
     fn handle_auth_read(&self, id: u64, req: ReadRequest, cfg: &RavelConfig) -> ResponseEnvelope {
         let space = req
             .space
@@ -1153,7 +1358,9 @@ impl DaemonState {
         // obviously denied reads fail fast even before contacting the live shell.
         let eff = cfg.effective_space_automation(&space_name);
         if eff.has_explicit_policy {
-            if eff.trust == AutomationTrust::Off || !eff.configured_allow_agent_auth {
+            let allow_auth =
+                eff.logins == AutomationLogins::Sandboxed || eff.configured_allow_agent_auth;
+            if eff.trust == AutomationTrust::Off || !allow_auth {
                 return ResponseEnvelope::ok(
                     id,
                     ResponsePayload::AuthRead(Box::new(AuthReadResponse::denied(

@@ -67,11 +67,29 @@ fn read_bounded_raw_line<R: BufRead>(reader: &mut R, max_bytes: usize) -> io::Re
 
 /// Runs the opt-in stdio JSON-RPC 2.0 MCP server on stdin/stdout.
 pub fn run_mcp_stdio(config_path: &Path, socket_override: Option<&Path>) -> Result<(), CliError> {
+    run_mcp_stdio_with_warned(config_path, socket_override, Vec::new())
+}
+
+pub(crate) fn run_mcp_stdio_with_warned(
+    config_path: &Path,
+    socket_override: Option<&Path>,
+    already_warned: Vec<String>,
+) -> Result<(), CliError> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
-    serve_mcp(&mut reader, &mut writer, config_path, socket_override)
+    serve_mcp_with_warned(
+        &mut reader,
+        &mut writer,
+        config_path,
+        socket_override,
+        if already_warned.is_empty() {
+            None
+        } else {
+            Some(already_warned)
+        },
+    )
 }
 
 /// Serves MCP JSON-RPC 2.0 requests over arbitrary `BufRead` / `Write` streams (used by CLI and unit tests).
@@ -80,6 +98,16 @@ pub fn serve_mcp<R: BufRead, W: Write>(
     writer: &mut W,
     config_path: &Path,
     socket_override: Option<&Path>,
+) -> Result<(), CliError> {
+    serve_mcp_with_warned(reader, writer, config_path, socket_override, None)
+}
+
+fn serve_mcp_with_warned<R: BufRead, W: Write>(
+    reader: &mut R,
+    writer: &mut W,
+    config_path: &Path,
+    socket_override: Option<&Path>,
+    mut last_warned: Option<Vec<String>>,
 ) -> Result<(), CliError> {
     let mut next_ipc_id: u64 = 1;
     loop {
@@ -133,9 +161,13 @@ pub fn serve_mcp<R: BufRead, W: Write>(
 
         match parsed {
             Value::Object(_) => {
-                if let Some(resp) =
-                    handle_jsonrpc_object(&parsed, &mut next_ipc_id, config_path, socket_override)
-                {
+                if let Some(resp) = handle_jsonrpc_object(
+                    &parsed,
+                    &mut next_ipc_id,
+                    config_path,
+                    socket_override,
+                    &mut last_warned,
+                ) {
                     write_jsonrpc_value(writer, &resp)?;
                 }
             }
@@ -160,9 +192,13 @@ pub fn serve_mcp<R: BufRead, W: Write>(
                 }
                 let mut responses = Vec::with_capacity(items.len());
                 for item in &items {
-                    if let Some(resp) =
-                        handle_jsonrpc_object(item, &mut next_ipc_id, config_path, socket_override)
-                    {
+                    if let Some(resp) = handle_jsonrpc_object(
+                        item,
+                        &mut next_ipc_id,
+                        config_path,
+                        socket_override,
+                        &mut last_warned,
+                    ) {
                         responses.push(resp);
                     }
                 }
@@ -190,6 +226,7 @@ fn handle_jsonrpc_object(
     next_ipc_id: &mut u64,
     config_path: &Path,
     socket_override: Option<&Path>,
+    last_warned: &mut Option<Vec<String>>,
 ) -> Option<Value> {
     if !parsed.is_object() {
         return Some(jsonrpc_error_frame(
@@ -244,6 +281,7 @@ fn handle_jsonrpc_object(
                 &arguments,
                 config_path,
                 socket_override,
+                last_warned,
             );
             *next_ipc_id = next_ipc_id.saturating_add(1);
             jsonrpc_result_frame(req_id, call_result)
@@ -449,15 +487,23 @@ fn execute_mcp_tool(
     args: &Value,
     config_path: &Path,
     socket_override: Option<&Path>,
+    last_warned: &mut Option<Vec<String>>,
 ) -> Value {
     // Hard kill-switch gate on EVERY tool call — zero socket touched when automation.enabled == false.
-    let loaded = match RavelConfig::load_from_path(config_path) {
+    let loaded = match RavelConfig::load_from_path_compat(config_path) {
         Ok(l) => l,
         Err(err) => {
             let resp = AgentResponse::error("config_error", err.to_string(), None, None);
             return tool_text_result(&json!(resp), true);
         }
     };
+    if !loaded.warnings.is_empty() && last_warned.as_deref() != Some(loaded.warnings.as_slice()) {
+        if let Some(warning) = loaded.warning_message() {
+            // Strictly stderr — stdout is reserved exclusively for JSON-RPC 2.0 frames.
+            eprintln!("ravel: {warning}");
+        }
+        *last_warned = Some(loaded.warnings.clone());
+    }
     if !loaded.config.automation.enabled {
         let denied = AgentResponse::denied(
             "automation_disabled",
@@ -477,7 +523,7 @@ fn execute_mcp_tool(
     };
 
     let envelope = RequestEnvelope::new(ipc_id, command);
-    let response = dispatch_mcp_envelope(&envelope, socket_override);
+    let response = dispatch_mcp_envelope(&envelope, socket_override, &loaded.config);
     match response {
         Ok(resp_env) => match unwrap_response(resp_env) {
             Ok(payload) => {
@@ -548,9 +594,9 @@ fn execute_mcp_tool(
         },
         Err(err) => {
             let reason = match err {
-                CliError::DaemonNotRunning { .. } | CliError::SocketConnect { .. } => {
-                    "shell_not_running"
-                }
+                CliError::DaemonNotRunning { .. }
+                | CliError::DaemonAndShellNotRunning { .. }
+                | CliError::SocketConnect { .. } => "shell_not_running",
                 _ => "transport_error",
             };
             let resp = AgentResponse::error(reason, err.to_string(), None, None);
@@ -562,19 +608,45 @@ fn execute_mcp_tool(
 fn dispatch_mcp_envelope(
     envelope: &RequestEnvelope,
     socket_override: Option<&Path>,
+    config: &RavelConfig,
 ) -> Result<ravel_ipc::ResponseEnvelope, CliError> {
     if let Some(custom) = socket_override {
-        return send_request_raw(custom, envelope);
+        return match &envelope.command {
+            Command::Read(read_req) if read_req.url.is_none() => {
+                crate::send_live_read_via_automation_socket(custom, envelope.id, read_req, config)
+            }
+            _ => send_request_raw(custom, envelope),
+        };
     }
     let daemon_sock = resolve_socket_path().ok();
     let auto_sock = resolve_automation_socket_path()?;
-    dispatch_mcp_envelope_with_paths(envelope, daemon_sock.as_deref(), &auto_sock)
+    dispatch_mcp_envelope_with_paths_and_config(
+        envelope,
+        daemon_sock.as_deref(),
+        &auto_sock,
+        config,
+    )
 }
 
+#[cfg(test)]
 fn dispatch_mcp_envelope_with_paths(
     envelope: &RequestEnvelope,
     daemon_sock: Option<&Path>,
     auto_sock: &Path,
+) -> Result<ravel_ipc::ResponseEnvelope, CliError> {
+    dispatch_mcp_envelope_with_paths_and_config(
+        envelope,
+        daemon_sock,
+        auto_sock,
+        &RavelConfig::default(),
+    )
+}
+
+fn dispatch_mcp_envelope_with_paths_and_config(
+    envelope: &RequestEnvelope,
+    daemon_sock: Option<&Path>,
+    auto_sock: &Path,
+    config: &RavelConfig,
 ) -> Result<ravel_ipc::ResponseEnvelope, CliError> {
     if let Some(daemon_path) = daemon_sock {
         match send_request_raw(daemon_path, envelope) {
@@ -590,7 +662,12 @@ fn dispatch_mcp_envelope_with_paths(
             Err(err) => return Err(err),
         }
     }
-    send_request_raw(auto_sock, envelope)
+    match &envelope.command {
+        Command::Read(read_req) => {
+            crate::send_live_read_via_automation_socket(auto_sock, envelope.id, read_req, config)
+        }
+        _ => send_request_raw(auto_sock, envelope),
+    }
 }
 
 fn build_mcp_command(tool_name: &str, args: &Value) -> Result<Command, Box<AgentResponse>> {
