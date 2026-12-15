@@ -141,8 +141,10 @@ QString SleepPolicy::sourceToString(SleepSource source)
 
 qint64 SleepPolicy::parseDuration(QString const& text)
 {
-    static QRegularExpression const re(QStringLiteral("^\\s*(\\d{1,6})\\s*([mhd])\\s*$"));
-    QRegularExpressionMatch const m = re.match(text.toLower());
+    // The one grammar shared with config.toml (RavelConfig::isValidSleepDuration) and Rust
+    // (ravel_ipc::parse_sleep_duration_minutes): 1 to 6 digits, then m, h or d. No spaces.
+    static QRegularExpression const re(QStringLiteral("^([0-9]{1,6})([mhd])$"));
+    QRegularExpressionMatch const m = re.match(text);
     if (!m.hasMatch())
         return -1;
     bool ok = false;

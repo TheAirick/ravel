@@ -2805,7 +2805,7 @@ bool normalizeSleepPair(QString const& levelIn, QString const& unloadIn, QString
     levelOut = SleepPolicy::levelToString(*parsed);
     unloadOut.clear();
     if (*parsed == SleepLevel::Unload && !unloadIn.trimmed().isEmpty()) {
-        qint64 const ms = SleepPolicy::parseDuration(unloadIn);
+        qint64 const ms = SleepPolicy::parseDuration(unloadIn.trimmed().toLower());
         if (ms <= 0)
             return false;
         unloadOut = SleepPolicy::formatDuration(ms);

@@ -761,6 +761,15 @@ fn strip_unknown_config_keys(table: &mut toml::Table) -> Vec<String> {
                     kind_table.remove("sleep");
                     warnings.push(format!("lifecycle.{kind}.sleep"));
                 }
+                // A newer duration form (say "never" or "30s") keeps the kind's default too.
+                let unknown_duration = matches!(
+                    kind_table.get("unload_after"),
+                    Some(toml::Value::String(v)) if parse_sleep_duration_minutes(v).is_none()
+                );
+                if unknown_duration {
+                    kind_table.remove("unload_after");
+                    warnings.push(format!("lifecycle.{kind}.unload_after"));
+                }
             }
         }
 
@@ -1497,12 +1506,14 @@ pub enum SleepLevel {
 }
 
 /// Minutes in a sleep duration (`<n>m`, `<n>h` or `<n>d`, from 1 minute to 7 days).
+///
+/// The one grammar shared with the shell (`RavelConfig::isValidSleepDuration`,
+/// `SleepPolicy::parseDuration`): 1 to 6 ASCII digits, then `m`, `h` or `d`, no spaces.
 #[must_use]
 pub fn parse_sleep_duration_minutes(value: &str) -> Option<u64> {
-    let value = value.trim();
     let unit = value.chars().last()?;
     let digits = &value[..value.len() - unit.len_utf8()];
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+    if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let n: u64 = digits.parse().ok()?;
@@ -3882,7 +3893,9 @@ mod tests {
         );
         assert_eq!(compat.lifecycle, cfg.lifecycle);
 
-        for bad in ["0m", "8d", "90s", "1.5h", "h", "", "-5m", "2w"] {
+        for bad in [
+            "0m", "8d", "90s", "1.5h", "h", "", "-5m", "2w", " 2h", "2 h", "2h ", "0000120m", "2H",
+        ] {
             let raw = format!("[lifecycle.today]\nsleep = \"unload\"\nunload_after = \"{bad}\"\n");
             assert!(
                 RavelConfig::from_toml_str(&raw).is_err(),
@@ -3892,6 +3905,7 @@ mod tests {
         assert_eq!(parse_sleep_duration_minutes("1m"), Some(1));
         assert_eq!(parse_sleep_duration_minutes("2h"), Some(120));
         assert_eq!(parse_sleep_duration_minutes("7d"), Some(7 * 24 * 60));
+        assert_eq!(parse_sleep_duration_minutes("000120m"), Some(120));
         assert_eq!(parse_sleep_duration_minutes("5\u{00e9}"), None);
     }
 
@@ -3920,6 +3934,10 @@ mod tests {
 
             [lifecycle.pinned]
             sleep = "freeze"
+
+            [lifecycle.essentials]
+            sleep = "unload"
+            unload_after = "never"
         "#;
         assert!(
             RavelConfig::from_toml_str(raw).is_err(),
@@ -3929,9 +3947,16 @@ mod tests {
         assert_eq!(
             warnings,
             vec![
+                "lifecycle.essentials.unload_after".to_owned(),
                 "lifecycle.today.cpu_cap".to_owned(),
                 "lifecycle.today.sleep".to_owned()
             ]
+        );
+        let essentials = cfg.lifecycle.essentials.as_ref().expect("essentials kept");
+        assert_eq!(essentials.sleep, Some(SleepLevel::Unload));
+        assert_eq!(
+            essentials.unload_after, None,
+            "an unknown duration falls back to the default"
         );
         let today = cfg.lifecycle.today.as_ref().expect("today table kept");
         assert_eq!(

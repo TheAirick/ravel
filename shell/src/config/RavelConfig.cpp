@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJSEngine>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUrl>
@@ -481,24 +482,18 @@ bool RavelConfig::isValidSleepLevel(QString const& level)
 
 bool RavelConfig::isValidSleepDuration(QString const& value)
 {
-    // Exact, like ravel_ipc::parse_sleep_duration_minutes: "<n>m", "<n>h" or "<n>d".
-    QString const v = value.trimmed();
-    if (v.size() < 2)
+    // Exact, like ravel_ipc::parse_sleep_duration_minutes and SleepPolicy::parseDuration:
+    // 1 to 6 digits, then m, h or d, from 1 minute to 7 days. No spaces.
+    static QRegularExpression const re(QStringLiteral("^([0-9]{1,6})([mhd])$"));
+    QRegularExpressionMatch const m = re.match(value);
+    if (!m.hasMatch())
         return false;
-    QChar const unit = v.back();
-    bool ok = false;
-    qlonglong const n = v.left(v.size() - 1).toLongLong(&ok);
-    if (!ok || n <= 0 || !v.at(0).isDigit())
-        return false;
-    qlonglong minutes = 0;
-    if (unit == QLatin1Char('m'))
-        minutes = n;
-    else if (unit == QLatin1Char('h'))
-        minutes = n * 60;
+    qlonglong minutes = m.captured(1).toLongLong();
+    QChar const unit = m.captured(2).at(0);
+    if (unit == QLatin1Char('h'))
+        minutes *= 60;
     else if (unit == QLatin1Char('d'))
-        minutes = n * 24 * 60;
-    else
-        return false;
+        minutes *= 24 * 60;
     return minutes >= 1 && minutes <= 7 * 24 * 60;
 }
 
@@ -4515,11 +4510,12 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                         *sleepField = v;
                 } else if (key == QStringLiteral("unload_after")) {
                     QString v;
-                    if (!parse_quoted_toml_string(rawValue, v) || !isValidSleepDuration(v))
-                        fail(QStringLiteral("invalid %1.unload_after '%2' (expected <n>m, <n>h or <n>d, from 1 minute to 7 days)")
-                                 .arg(section, unquote_toml_string(rawValue)));
+                    if (!parse_quoted_toml_string(rawValue, v))
+                        fail(QStringLiteral("%1.unload_after must be a string (\"<n>m\", \"<n>h\" or \"<n>d\")").arg(section));
+                    else if (!isValidSleepDuration(v))
+                        unknown(section + QStringLiteral(".unload_after")); // a newer form ("never", "30s"): keep the default
                     else
-                        *unloadField = v.trimmed();
+                        *unloadField = v;
                 } else {
                     unknown(section + QLatin1Char('.') + key);
                 }

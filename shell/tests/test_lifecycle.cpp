@@ -31,10 +31,14 @@ using Ravel::PsiMemoryMonitor;
 using Ravel::RavelConfig;
 using Ravel::TabLifecycleManager;
 using Ravel::TabManager;
+using Ravel::SleepPolicy;
 
 namespace {
 
 int g_failures = 0;
+
+constexpr qint64 kMin = 60LL * 1000LL;
+constexpr qint64 kHour = 60LL * kMin;
 
 void expect(bool cond, QString const& msg)
 {
@@ -983,8 +987,6 @@ void testActivationThawsEveryProcessBeforeShowing()
 // RAV-48 step 2: sleep levels, Doze, compression and calmer memory pressure
 // ---------------------------------------------------------------------------------------------
 
-constexpr qint64 kMin = 60LL * 1000LL;
-constexpr qint64 kHour = 60LL * kMin;
 
 void writeFileBytes(QString const& path, QByteArray const& bytes)
 {
@@ -1318,9 +1320,11 @@ void testConfigSleepTablesAndMigration()
     }
     {
         RavelConfig bad(false);
-        expect(!bad.loadFromTomlStrings(QStringLiteral("[lifecycle.pinned]\nsleep = \"unload\"\nunload_after = \"9d\"\n")),
-            QStringLiteral("an unload_after over 7 days is rejected"));
-        expect(RavelConfig::isValidSleepDuration(QStringLiteral("7d")) && !RavelConfig::isValidSleepDuration(QStringLiteral("0m"))
+        expect(!bad.loadFromTomlStrings(QStringLiteral("[lifecycle.pinned]\nunload_after = 120\n")),
+            QStringLiteral("a non-string unload_after is still an error"));
+        // One grammar in RavelConfig, SleepPolicy and ravel_ipc: 1-6 digits then m|h|d, no spaces.
+        expect(RavelConfig::isValidSleepDuration(QStringLiteral("7d")) && RavelConfig::isValidSleepDuration(QStringLiteral("000120m"))
+                && !RavelConfig::isValidSleepDuration(QStringLiteral("0m"))
                 && !RavelConfig::isValidSleepDuration(QStringLiteral("90s")) && !RavelConfig::isValidSleepDuration(QStringLiteral("-5m")),
             QStringLiteral("sleep durations validate"));
     }
@@ -1570,12 +1574,29 @@ void testFreezeTabsUnloadOnlyAsLastResort()
         fx.mgr.freezer().associateTabWithPid(tid, pid++);
         fx.tabs.setTabLastActivatedMsForTesting(tid, fx.now - kHour);
     }
+        // An unload_after this Ravel doesn't understand (over 7 days, or a newer form) is a
+        // warning, and the kind keeps its default: config.toml stays valid.
+        LifecycleFixture fx(QStringLiteral("[lifecycle.pinned]\nsleep = \"unload\"\nunload_after = \"9d\"\n"
+                                           "[lifecycle.today]\nunload_after = \"never\"\n"));
+        expect(fx.cfg.lastConfigValid() && fx.cfg.configWarnings().contains(QStringLiteral("lifecycle.pinned.unload_after"))
+                && fx.cfg.configWarnings().contains(QStringLiteral("lifecycle.today.unload_after")),
+            QStringLiteral("unknown unload_after values are warnings (got %1)").arg(fx.cfg.configWarnings().join(QLatin1Char(','))));
+        auto const [essential, pinned, today, notifier] = kindTabs(fx);
+        Q_UNUSED(essential);
+        Q_UNUSED(notifier);
+        expect(fx.mgr.tabUnloadAfterMs(pinned) == 2 * kHour && fx.mgr.tabUnloadAfterMs(today) == 30 * kMin,
+            QStringLiteral("unknown unload_after values keep the defaults"));
     fx.tabs.setTabLastActivatedMsForTesting(today, fx.now - 20 * kMin);
     fx.mgr.runLifecycleSweepNow(fx.now);
     expect(fx.tabs.tabLifecycleState(essential) == QStringLiteral("frozen") && fx.tabs.tabLifecycleState(today) == QStringLiteral("frozen")
             && fx.tabs.tabLifecycleState(dozer) == QStringLiteral("dozing") && fx.tabs.tabLifecycleState(awake) == QStringLiteral("awake"),
         QStringLiteral("setup: freeze, freeze, doze, awake"));
 
+        for (char const* bad : { " 2h", "2 h", "2h ", "0000120m", "2H" }) {
+            expect(!RavelConfig::isValidSleepDuration(QString::fromLatin1(bad)) && SleepPolicy::parseDuration(QString::fromLatin1(bad)) < 0,
+                QStringLiteral("'%1' is rejected by both C++ checks").arg(QString::fromLatin1(bad)));
+        }
+        expect(SleepPolicy::parseDuration(QStringLiteral("000120m")) == 2 * kHour, QStringLiteral("six digits are allowed"));
     expect(fx.mgr.selectPsiDiscardCandidate(/*allowFreezeLastResort=*/true) == today,
         QStringLiteral("even as a last resort, every Unload-after tab goes before a Freeze tab"));
 
