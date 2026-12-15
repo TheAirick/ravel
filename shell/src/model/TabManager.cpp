@@ -9,6 +9,7 @@
 #include "engine/RavelWebViewItem.h"
 #include "engine/StringUtils.h"
 #include "importer/ImportSafety.h"
+#include "lifecycle/DiscardBridge.h"
 #include "model/SessionStore.h"
 #include "model/SettingsRoutes.h"
 #include "reader/ReaderArticleModel.h"
@@ -1098,8 +1099,11 @@ void TabManager::unloadForSessionBoundary(int tabId)
     target.hoveredUrl.clear();
 
     // B2: synchronously mark the web view deferred BEFORE any workspaceId/isEssential flip.
-    if (target.webView)
+    // The tab's kept sessionStorage and history belong to the session it leaves.
+    if (target.webView) {
+        target.webView->setPendingDiscardRestore(nullptr, {}, {});
         target.webView->setDeferredLoad(true);
+    }
 
     emitRowDataChanged(resolvedRow, {
         IsLoadedRole,
@@ -2978,10 +2982,22 @@ bool TabManager::discardTabWithSnapshot(int tabId, DiscardSnapshot snapshot)
     target.isLoaded = false;
     target.explicitlyUnloaded = false;
     target.lifecycleState = LifecycleState::Discarded;
-    if (snapshot.valid)
+    if (snapshot.valid || snapshot.kept) {
+        // Smart resume: with upstream's kept history the next page view restores it (its URL gets
+        // the site's time parameter); without, the tab reloads its URL with that parameter.
+        if (snapshot.url.isEmpty())
+            snapshot.url = target.url;
+        QString const resumeUrl = snapshot.resumeUrl();
+        if (!keptStateHasHistory(snapshot.kept.get()) && !resumeUrl.isEmpty())
+            target.initialUrl = resumeUrl;
+        if (target.webView)
+            target.webView->setPendingDiscardRestore(snapshot.kept, target.url, resumeUrl);
         target.discardSnapshot = std::move(snapshot);
-    else
+    } else {
         target.discardSnapshot.reset();
+        if (target.webView)
+            target.webView->setPendingDiscardRestore(nullptr, {}, {});
+    }
     target.isLoading = false;
     target.loadProgress = 0.0;
     target.isAudible = false;
@@ -3034,6 +3050,8 @@ bool TabManager::unloadTab(int tabId)
     target.explicitlyUnloaded = true;
     target.lifecycleState = LifecycleState::Discarded;
     target.discardSnapshot.reset();
+    if (target.webView)
+        target.webView->setPendingDiscardRestore(nullptr, {}, {});
     target.isLoading = false;
     target.loadProgress = 0.0;
     target.isAudible = false;
@@ -7274,6 +7292,9 @@ void TabManager::attachWebView(int tabId, RavelWebViewItem* view)
 
     disconnectTabConnections(*entry);
     entry->webView = view;
+    // A tab unloaded with a kept state may get a new view (its delegate was recreated).
+    if (!entry->isLoaded && entry->discardSnapshot.has_value() && entry->discardSnapshot->kept && view->deferredLoad())
+        view->setPendingDiscardRestore(entry->discardSnapshot->kept, entry->url, entry->discardSnapshot->resumeUrl());
     QString const curActiveSplitId = activeSplitGroupId();
     if (!curActiveSplitId.isEmpty() && entry->splitGroupId == curActiveSplitId
         && !entry->explicitlyUnloaded && view->deferredLoad()) {
@@ -8621,6 +8642,13 @@ QJsonObject TabManager::serializeSessionToJson() const
         obj.insert(QStringLiteral("workspaceId"), tab.workspaceId);
         obj.insert(QStringLiteral("lastActiveMs"), tab.lastActiveMs);
         obj.insert(QStringLiteral("unloaded"), tab.explicitlyUnloaded);
+        // Smart resume across a restart (Erik's Q4 answer b): only the scroll and media position
+        // of a tab Ravel unloaded, never form text or media URLs, and never for a sandboxed Space.
+        if (!tab.isLoaded && tab.discardSnapshot.has_value() && (tab.isEssential || !isWorkspaceSandboxed(tab.workspaceId))) {
+            QJsonObject const resume = tab.discardSnapshot->toResumeJson();
+            if (!resume.isEmpty())
+                obj.insert(QStringLiteral("resume"), resume);
+        }
         if (!tab.sleepLevel.isEmpty()) {
             obj.insert(QStringLiteral("sleep"), tab.sleepLevel);
             if (!tab.sleepUnloadAfter.isEmpty())
@@ -8797,6 +8825,18 @@ bool TabManager::restoreSessionFromJson(QJsonObject const& root, bool deferAllTa
             tab.sleepUnloadAfter.clear();
         }
         applyInternalPageDefaults(tab);
+        // Smart resume across a restart (Q4 b): where the user was in a tab Ravel had unloaded.
+        // The tab reloads with the site's time parameter, then the restore script puts the scroll
+        // and media positions back once it has loaded.
+        if (obj.value(QStringLiteral("resume")).isObject() && !tab.url.isEmpty() && tab.internalPage.isEmpty()) {
+            DiscardSnapshot resume = DiscardSnapshot::fromResumeJson(obj.value(QStringLiteral("resume")).toObject(), tab.url);
+            if (resume.valid) {
+                QString const resumeUrl = resume.resumeUrl();
+                if (!resumeUrl.isEmpty())
+                    tab.initialUrl = resumeUrl;
+                tab.discardSnapshot = std::move(resume);
+            }
+        }
         nextTabs.append(tab);
     }
 

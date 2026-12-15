@@ -14,6 +14,19 @@ enum class DiscardReason : int {
     UserRequest = 2,
 };
 
+// How the save before an unload went (RavelWebViewItem::beginDiscard).
+enum class DiscardPreparation : int {
+    // No page, Ravel's start page or an empty address: nothing to keep, unload it as it is.
+    NothingToSave = 0,
+    // Upstream said go (its pages saved their history) and the page answered Ravel's capture.
+    Ready = 1,
+    // Upstream never said go: the tab was shown meanwhile, or its pages took too long.
+    NotReady = 2,
+    // Upstream said go, but the page didn't answer Ravel's capture in time, so typed text and
+    // files waiting to upload are unknown.
+    CaptureTimedOut = 3,
+};
+
 // Ravel-side copy of upstream WebView::DiscardBlockers (LibWebView/DiscardBlockers.h). The bits are
 // translated name by name in RavelWebViewItem::discardBlockers(), so an upstream reorder can't
 // silently change their meaning and a removed blocker is a compile error there.
@@ -42,8 +55,11 @@ enum : quint32 {
 
     // Ravel-side (RAV-48), not reported by upstream. An automatic unload would lose them, so the
     // tab stays loaded; a user's own "Unload tab" still works.
-    FileSelected = 1u << 24, // files chosen in a file input on the current page
+    FileSelected = 1u << 24, // files chosen or dropped into a file input on the current page
     PostResult = 1u << 25, // the page is the result of a form POST (reloading would GET it)
+    // RAV-48 step 3: upstream's keep_state_for_discarding() returned nothing (the tab became
+    // visible, or a blocker appeared while its pages saved their state), so it stayed loaded.
+    StateNotKept = 1u << 26,
 };
 
 // The Ravel-side blockers for a page (none when the user asks to unload).
@@ -93,6 +109,7 @@ inline QStringList names(quint32 blockers)
         { CapturingVideo, "capturing-video" },
         { FileSelected, "file-selected" },
         { PostResult, "post-result" },
+        { StateNotKept, "state-not-kept" },
     };
     QStringList out;
     for (auto const& entry : kNames) {
