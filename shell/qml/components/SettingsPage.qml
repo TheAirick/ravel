@@ -1,8 +1,10 @@
 import QtQuick
+import QtQml
 import QtQuick.Controls
 import QtQuick.Layouts
 import Ravel.Shell
 import "SettingsIndex.js" as SettingsIndex
+import "SettingsShortcutCatalog.js" as ShortcutCatalog
 
 // Native in-tab & Mini Ravel Settings page (RAV-33 §2, redesigned in RAV-51).
 // Routes: ravel://settings[/<page>[/<sub-page>]][#<setting>] (SettingsRoutes.h / SettingsIndex.js).
@@ -49,11 +51,26 @@ Rectangle {
     property var _localHistory: []          // peek host: [{ route, scrollY, query }]
     property int _localIndex: -1
 
+    // ---- Search (§5) ----
+    // The field text. It survives a jump so Back can show the same results again.
+    property string searchQuery: ""
+    // True while the content column shows results instead of the page.
+    property bool showingResults: false
+    readonly property bool searching: showingResults && searchQuery.trim().length > 0
+    readonly property var searchResult: searching
+        ? SettingsIndex.search(searchQuery, settingsPage.searchContext())
+        : ({ total: 0, groups: [], counts: {}, flat: [] })
+    property int searchHighlight: 0
+    readonly property string resultsTitle: !searching ? ""
+        : (searchResult.total === 1 ? qsTr("1 result for \u201C%1\u201D").arg(searchQuery.trim())
+            : qsTr("%1 results for \u201C%2\u201D").arg(searchResult.total).arg(searchQuery.trim()))
+
     property bool copiedTomlFeedback: false
     property real pageTransitionX: 0
     property real pageTransitionY: 0
     property real pageTransitionOpacity: 1.0
     property bool _initialized: false
+    property bool narrowSearchOpen: false
 
     // ---- Navigation API ----
 
@@ -90,6 +107,10 @@ Rectangle {
     }
 
     function goBack() {
+        if (settingsPage.searching) {
+            settingsPage.clearSearch()
+            return true
+        }
         if (settingsPage.usesTabHistory)
             return settingsPage.tabManager.settingsBack(settingsPage.tabId)
         if (settingsPage._localIndex <= 0)
@@ -138,9 +159,196 @@ Rectangle {
         return { scrollY: 0, query: "" }
     }
 
-    // Search query to remember on the history entry being left (step 2 fills this in).
+    // Search query to remember on the history entry being left.
+    property string _jumpQuery: ""
     function currentQuery() {
-        return ""
+        if (settingsPage._jumpQuery.length > 0)
+            return settingsPage._jumpQuery
+        return settingsPage.searching ? settingsPage.searchQuery : ""
+    }
+
+    // Live rows for the search index (boost domains, right-click actions, Spaces, shortcuts).
+    function searchContext() {
+        var spaces = []
+        for (var i = 0; i < spaceList.count; ++i) {
+            var o = spaceList.objectAt(i)
+            if (o)
+                spaces.push({ id: o.workspaceId, name: o.name })
+        }
+        return {
+            boostDomains: BoostsManager.discoveredDomains || [],
+            builtinActions: ContextActionsManager.builtinActions || [],
+            customActions: ContextActionsManager.customActions || [],
+            spaces: spaces,
+            shortcutGroups: ShortcutCatalog.shortcutGroups(RavelConfig)
+        }
+    }
+
+    function setSearchText(text) {
+        settingsPage.searchQuery = String(text || "")
+        settingsPage.showingResults = settingsPage.searchQuery.trim().length > 0
+        settingsPage.searchHighlight = 0
+        if (settingsPage.showingResults)
+            contentFlick.contentY = 0
+    }
+
+    // Esc: clear the search and show the page underneath, without touching history.
+    function clearSearch() {
+        settingsPage.searchQuery = ""
+        settingsPage.showingResults = false
+        settingsPage.searchHighlight = 0
+    }
+
+    function focusSearch() {
+        if (sideRail.visible && sideRail.layoutMode === "wide")
+            return sideRail.focusSearch()
+        narrowSearchOpen = true
+        Qt.callLater(function() {
+            narrowSearchField.forceActiveFocus()
+            narrowSearchField.selectAll()
+        })
+        return true
+    }
+
+    function moveSearchHighlight(delta) {
+        var n = settingsPage.searchResult.total
+        if (n <= 0)
+            return
+        settingsPage.searchHighlight = (settingsPage.searchHighlight + delta + n) % n
+        var item = resultsView.itemForIndex(settingsPage.searchHighlight)
+        if (item) {
+            var p = item.mapToItem(centerColumn, 0, 0)
+            var top = centerWrapper.y + p.y - Theme.settingsHeaderH - 8
+            var bottom = centerWrapper.y + p.y + item.height + 8
+            if (top < contentFlick.contentY)
+                contentFlick.contentY = Math.max(0, top)
+            else if (bottom > contentFlick.contentY + contentFlick.height)
+                contentFlick.contentY = Math.min(contentFlick.contentHeight - contentFlick.height, bottom - contentFlick.height)
+        }
+    }
+
+    function handleSearchKey(event) {
+        if (event.key === Qt.Key_Down) {
+            settingsPage.moveSearchHighlight(1)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Up) {
+            settingsPage.moveSearchHighlight(-1)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            if (settingsPage.searching)
+                settingsPage.activateResult(settingsPage.searchHighlight)
+            event.accepted = true
+        } else if (event.key === Qt.Key_Escape) {
+            // First Esc clears, a second one leaves the field.
+            if (settingsPage.searchQuery.length > 0)
+                settingsPage.clearSearch()
+            else
+                settingsPage.forceActiveFocus()
+            event.accepted = true
+        }
+    }
+
+    // §5.4: jump to a result. Pushes the destination; the query stays on the entry we leave.
+    property var _pendingJump: null
+    function activateResult(index) {
+        var entry = (settingsPage.searchResult.flat || [])[index]
+        if (!entry || !entry.page || entry.page.length === 0)
+            return false
+        var anchor = entry.kind === "shortcut" ? "" : SettingsIndex.anchorForId(entry.id)
+        var entryPath = SettingsIndex.entryPath(entry)
+        var route = entryPath + (anchor.length > 0 ? "#" + anchor : "")
+        settingsPage._pendingJump = entry
+        var samePage = entryPath === settingsPage.currentPath && anchor.length === 0
+        // The entry we leave keeps the query, so Back shows these results again.
+        settingsPage._jumpQuery = settingsPage.searchQuery
+        settingsPage.showingResults = false
+        settingsPage.navigateTo(route)
+        settingsPage._jumpQuery = ""
+        // Jump once the destination page has laid out (see settleTick).
+        if (samePage || entry.kind === "shortcut")
+            settingsPage.scheduleSettle("", 0)
+        else if (settingsPage._pendingJump)
+            settleTimer.restart()
+        return true
+    }
+
+    function jumpToEntry(entry) {
+        settingsPage._pendingJump = null
+        var row = null
+        if (entry.kind === "shortcut")
+            row = settingsPage.shortcutRowFor(entry)
+        else
+            row = settingsPage.rowForId(entry.id)
+        if (!row)
+            return false
+        settingsPage.scrollToRow(row, true)
+        if (row.flashHighlight !== undefined)
+            row.flashHighlight()
+        if (row.focusControl !== undefined)
+            row.focusControl()
+        return true
+    }
+
+    function shortcutRowFor(entry) {
+        var rows = []
+        settingsPage.collectShortcutRows(settingsPage.activePageItem(), rows)
+        for (var i = 0; i < rows.length; ++i) {
+            if (rows[i].title === entry.title && rows[i].visible) {
+                var card = rows[i].parent
+                while (card && card.groupTitle === undefined)
+                    card = card.parent
+                if (!card || String(card.groupTitle) === String(entry.card))
+                    return rows[i]
+            }
+        }
+        return null
+    }
+
+    // ---- Index parity helpers for --verify-settings (§5.1) ----
+    function indexCovers(rowId) {
+        return SettingsIndex.entryById(rowId) !== null || SettingsIndex.templateForId(rowId) !== null
+    }
+
+    function indexIdsForRoute(route) {
+        var out = []
+        var split = SettingsIndex.splitRoute(route)
+        for (var i = 0; i < SettingsIndex.entries.length; ++i) {
+            var e = SettingsIndex.entries[i]
+            var entryRoute = e.id === "import" ? "general" : SettingsIndex.entryPath(e)
+            if (entryRoute === split.path)
+                out.push(e.id)
+        }
+        return out
+    }
+
+    function indexDuplicateIds() {
+        var seen = {}
+        var dup = []
+        for (var i = 0; i < SettingsIndex.entries.length; ++i) {
+            var id = SettingsIndex.entries[i].id
+            if (seen[id])
+                dup.push(id)
+            seen[id] = true
+        }
+        return dup
+    }
+
+    function searchResultIds() {
+        var flat = settingsPage.searchResult.flat || []
+        var out = []
+        for (var i = 0; i < flat.length; ++i)
+            out.push(flat[i].id)
+        return out
+    }
+
+    function collectShortcutRows(item, out) {
+        if (!item)
+            return
+        if (String(item.objectName || "").indexOf("settingsShortcutRow_") === 0)
+            out.push(item)
+        var kids = item.children
+        for (var i = 0; i < kids.length; ++i)
+            settingsPage.collectShortcutRows(kids[i], out)
     }
 
     function refreshHistoryState() {
@@ -201,6 +409,13 @@ Rectangle {
 
         var state = settingsPage.currentViewState()
         var restoreY = (state && state.scrollY !== undefined) ? Number(state.scrollY) : 0
+        var restoreQuery = (state && state.query) ? String(state.query) : ""
+        if (restoreQuery.length > 0) {
+            settingsPage.searchQuery = restoreQuery
+            settingsPage.showingResults = true
+        } else {
+            settingsPage.showingResults = false
+        }
         contentFlick.contentY = 0
         settingsPage.scheduleSettle(nextAnchor, restoreY)
     }
@@ -219,7 +434,8 @@ Rectangle {
         settingsPage._settleAction = action || null
         settingsPage._settleTicks = 0
         settingsPage._settleLastH = -1
-        if (settingsPage._settleAnchor.length === 0 && settingsPage._settleRestoreY < 0 && !settingsPage._settleAction)
+        if (settingsPage._settleAnchor.length === 0 && settingsPage._settleRestoreY < 0 && !settingsPage._settleAction
+                && !settingsPage._pendingJump)
             settleTimer.stop()
         else
             settleTimer.restart()
@@ -242,7 +458,9 @@ Rectangle {
         settingsPage._settleAction = null
         if (action) {
             action()
-        } else if (anchor.length > 0 && settingsPage.currentAnchor === anchor) {
+        } else if (settingsPage._pendingJump && !settingsPage.showingResults) {
+            settingsPage.jumpToEntry(settingsPage._pendingJump)
+        } else if (anchor.length > 0 && settingsPage.currentAnchor === anchor && !settingsPage.showingResults) {
             settingsPage.jumpToAnchor(anchor)
         } else if (restoreY > 0) {
             contentFlick.contentY = Math.max(0, Math.min(restoreY, contentFlick.contentHeight - contentFlick.height))
@@ -333,7 +551,13 @@ Rectangle {
         if (!row)
             return -1
         var p = row.mapToItem(centerColumn, 0, 0)
-        var target = centerWrapper.y + p.y - Theme.settingsHeaderH - 16
+        var rowTop = centerWrapper.y + p.y
+        var visibleTop = contentFlick.contentY + Theme.settingsHeaderH
+        var visibleBottom = contentFlick.contentY + contentFlick.height
+        if (rowTop >= visibleTop && rowTop + row.height <= visibleBottom)
+            return contentFlick.contentY
+        var paneMid = Theme.settingsHeaderH + (contentFlick.height - Theme.settingsHeaderH) / 2
+        var target = rowTop + row.height / 2 - paneMid
         target = Math.max(0, Math.min(target, contentFlick.contentHeight - contentFlick.height))
         jumpAnim.stop()
         if (animate && Motion.scale > 0 && Math.abs(target - contentFlick.contentY) > 1) {
@@ -354,6 +578,8 @@ Rectangle {
         settingsPage.scrollToRow(row, true)
         if (row.flashHighlight !== undefined)
             row.flashHighlight()
+        if (row.focusControl !== undefined)
+            row.focusControl()
         return true
     }
 
@@ -376,6 +602,24 @@ Rectangle {
         }
         settingsPage.applyRoute(initial, "")
         settingsPage._initialized = true
+    }
+
+    Connections {
+        target: settingsPage.Window.window
+        ignoreUnknownSignals: true
+        function onSettingsSearchFocusRequested(requestedTabId) {
+            if (requestedTabId === settingsPage.tabId && settingsPage.hostMode === "tab")
+                settingsPage.focusSearch()
+        }
+    }
+
+    Instantiator {
+        id: spaceList
+        model: WorkspacesModel { tabManager: settingsPage.tabManager }
+        delegate: QtObject {
+            required property string workspaceId
+            required property string name
+        }
     }
 
     Connections {
@@ -406,6 +650,17 @@ Rectangle {
 
     // Mini Ravel has no TabManager tab, so Alt+Left/Right is handled here.
     Keys.onPressed: function(event) {
+        if (((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_F)
+                || (event.key === Qt.Key_Slash && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier)))) {
+            settingsPage.focusSearch()
+            event.accepted = true
+            return
+        }
+        if (event.key === Qt.Key_Escape && settingsPage.searching) {
+            settingsPage.clearSearch()
+            event.accepted = true
+            return
+        }
         if (settingsPage.usesTabHistory)
             return
         if ((event.modifiers & Qt.AltModifier) && event.key === Qt.Key_Left) {
@@ -624,7 +879,21 @@ Rectangle {
             Layout.fillHeight: true
             layoutMode: settingsPage.layoutMode === "medium" ? "medium" : "wide"
             currentPage: settingsPage.activePage
-            onPageSelected: function(slug) { settingsPage.navigateTo(slug) }
+            searchEnabled: true
+            searchText: settingsPage.searchQuery
+            searching: settingsPage.searching
+            searchCounts: settingsPage.searchResult.counts
+            searchHasNoResults: settingsPage.searching && settingsPage.searchResult.total === 0
+            onPageSelected: function(slug) {
+                // Clicking a page while searching clears the search and opens it (§5.3).
+                var wasSearching = settingsPage.searching
+                settingsPage.clearSearch()
+                if (!settingsPage.navigateTo(slug) && wasSearching)
+                    contentFlick.contentY = 0
+            }
+            onSearchTextEdited: function(text) { settingsPage.setSearchText(text) }
+            onSearchKeyPressed: function(event) { settingsPage.handleSearchKey(event) }
+            onSearchButtonClicked: settingsPage.focusSearch()
         }
 
         Item {
@@ -804,9 +1073,77 @@ Rectangle {
                             onActionClicked: RavelConfig.openThemeFile()
                         }
 
+                        // Narrow / medium: search field above the content (the wide rail has its own).
+                        Rectangle {
+                            id: narrowSearchBox
+                            objectName: "settingsNarrowSearch"
+                            visible: settingsPage.layoutMode !== "wide"
+                                && (settingsPage.isNarrow || settingsPage.narrowSearchOpen || settingsPage.searchQuery.length > 0)
+                            width: parent.width
+                            height: Theme.settingsSearchH
+                            radius: height / 2
+                            color: narrowSearchField.activeFocus ? Theme.inkA(0.09) : Theme.settingsSearchFill
+                            border.width: 1
+                            border.color: narrowSearchField.activeFocus ? Theme.withA(Theme.workspaceAccent, 0.55) : Theme.settingsEdge
+
+                            WonderIcon {
+                                id: narrowSearchGlyph
+                                x: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: "search"
+                                opticalSize: 14
+                                color: Theme.textTertiary
+                            }
+
+                            TextInput {
+                                id: narrowSearchField
+                                objectName: "settingsNarrowSearchField"
+                                anchors.left: narrowSearchGlyph.right
+                                anchors.leftMargin: 6
+                                anchors.right: parent.right
+                                anchors.rightMargin: 12
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: settingsPage.searchQuery
+                                clip: true
+                                color: Theme.textPrimary
+                                selectionColor: Theme.withA(Theme.workspaceAccent, 0.35)
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 13
+                                selectByMouse: true
+                                onTextEdited: settingsPage.setSearchText(text)
+                                Keys.onPressed: function(event) { settingsPage.handleSearchKey(event) }
+                                onActiveFocusChanged: if (!activeFocus && text.length === 0) settingsPage.narrowSearchOpen = false
+
+                                Text {
+                                    anchors.fill: parent
+                                    verticalAlignment: Text.AlignVCenter
+                                    visible: narrowSearchField.text.length === 0
+                                    text: qsTr("Search Settings\u2026")
+                                    color: Theme.textTertiary
+                                    font: narrowSearchField.font
+                                    elide: Text.ElideRight
+                                }
+                            }
+                        }
+
+                        SettingsSearchResults {
+                            id: resultsView
+                            objectName: "settingsSearchResults"
+                            visible: settingsPage.searching
+                            width: parent.width
+                            result: settingsPage.searchResult
+                            query: settingsPage.searchQuery
+                            highlightIndex: settingsPage.searchHighlight
+                            tabManager: settingsPage.tabManager
+                            sourceTabId: settingsPage.tabId
+                            onActivated: function(index) { settingsPage.activateResult(index) }
+                            onHovered: function(index) { settingsPage.searchHighlight = index }
+                        }
+
                         // ---- Page content (with its intro line, Q3) ----
                         Column {
                             id: pageColumn
+                            visible: !settingsPage.searching
                             width: parent.width
                             spacing: 14
                             opacity: settingsPage.pageTransitionOpacity
@@ -882,9 +1219,10 @@ Rectangle {
                 contentWidth: contentPane.columnWidth
                 title: settingsPage.pageTitle
                 parentTitle: settingsPage.parentTitle
-                canGoBack: settingsPage.historyCanGoBack
+                resultsTitle: settingsPage.resultsTitle
+                canGoBack: settingsPage.historyCanGoBack || settingsPage.searching
                 canGoForward: settingsPage.historyCanGoForward
-                backTitle: settingsPage.historyBackTitle
+                backTitle: settingsPage.searching ? settingsPage.pageTitle : settingsPage.historyBackTitle
                 forwardTitle: settingsPage.historyForwardTitle
                 scrolled: contentFlick.contentY > 0.5
                 onBackClicked: settingsPage.goBack()

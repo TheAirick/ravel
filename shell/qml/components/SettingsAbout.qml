@@ -56,7 +56,7 @@ Column {
 
             Text {
                 id: valueText
-                objectName: valueRow.objectName + "_value"
+                objectName: "settingsValue_" + valueRow.rowId
                 anchors.verticalCenter: parent.verticalCenter
                 text: valueRow.value
                 textFormat: Text.PlainText

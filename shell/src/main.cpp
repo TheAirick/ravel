@@ -5889,8 +5889,8 @@ int main(int argc, char* argv[])
                         QFile pinFile(QStringLiteral(RAVEL_PIN_FILE_FOR_VERIFY));
                         if (pinFile.open(QIODevice::ReadOnly))
                             pinRev = QJsonDocument::fromJson(pinFile.readAll()).object().value(QStringLiteral("rev")).toString();
-                        QString const engineValue = p ? textOf(p, QStringLiteral("settingsRow_about_engine_value")) : QString();
-                        QString const channelValue = p ? textOf(p, QStringLiteral("settingsRow_about_channel_value")) : QString();
+                        QString const engineValue = p ? textOf(p, QStringLiteral("settingsValue_about_engine")) : QString();
+                        QString const channelValue = p ? textOf(p, QStringLiteral("settingsValue_about_channel")) : QString();
                         bool const versionOk = p && textOf(p, QStringLiteral("settingsAboutVersion")) == QStringLiteral("Version ") + QStringLiteral(RAVEL_SHELL_VERSION);
                         bool const engineOk = pinRev.size() >= 7
                             ? (engineValue.contains(pinRev.left(7)) && Ravel::BuildInfo::engineRev() == pinRev.left(7))
@@ -5998,11 +5998,260 @@ int main(int argc, char* argv[])
                     reportStep(QStringLiteral("18.rav51-rail-history-links"), step18Fail.isEmpty(), step18Fail.join(QStringLiteral("; ")));
                 }
 
+                // ---- Step 19: RAV-51 search (index parity, filter + dim, jump, Back/Esc, deep-link anchors) ----
+                if (tabMgr) {
+                    QSize const step19OrigSize = rootWindow->size();
+                    rootWindow->resize(1600, 1000);
+                    config->setChromeMode(QStringLiteral("sidebar"));
+                    config->setThemeMode(QStringLiteral("dark"));
+                    config->setMotionMode(QStringLiteral("full"));
+                    config->setAutomationEnabled(true);
+                    config->flushPendingWrites();
+                    pumpMs(60);
+                    QStringList step19Fail;
+                    auto fail19 = [&](QString const& why) { step19Fail.append(why); };
+                    int const searchTab = tabMgr->createTab(QStringLiteral("ravel://settings/general"), true);
+                    QQuickItem* page = nullptr;
+                    pumpUntil([&]() {
+                        page = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(searchTab));
+                        return page && page->isVisible();
+                    }, 800);
+                    pumpMs(40);
+                    auto callPage = [&](char const* method, QVariant const& arg = QVariant()) -> QVariant {
+                        QVariant ret;
+                        if (arg.isValid())
+                            QMetaObject::invokeMethod(page, method, Q_RETURN_ARG(QVariant, ret), Q_ARG(QVariant, arg));
+                        else
+                            QMetaObject::invokeMethod(page, method, Q_RETURN_ARG(QVariant, ret));
+                        return ret;
+                    };
+                    auto settleOn = [&](QString const& route) {
+                        pumpUntil([&]() { return page->property("currentPath").toString() == route; }, 800);
+                        pumpMs(80);
+                    };
+
+                    if (!page) {
+                        fail19(QStringLiteral("no settings page"));
+                    } else {
+                        // (a) Index parity: every row has one entry, every entry has a row.
+                        QStringList const dups = callPage("indexDuplicateIds").toStringList();
+                        if (!dups.isEmpty())
+                            fail19(QStringLiteral("duplicate index ids: %1").arg(dups.join(QStringLiteral(", "))));
+                        QStringList routes = Ravel::TabManager::settingsPageSlugs();
+                        routes << QStringLiteral("general/import") << QStringLiteral("about/licenses");
+                        QStringList rowsWithoutEntry;
+                        QStringList entriesWithoutRow;
+                        int rowsSeen = 0;
+                        for (QString const& route : routes) {
+                            QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, route));
+                            settleOn(route);
+                            QString const catName = QStringLiteral("settingsCategory_") + route.section(QLatin1Char('/'), -1);
+                            QQuickItem* cat = findQuickItem(page, catName);
+                            if (!cat) {
+                                fail19(QStringLiteral("page %1 not loaded").arg(route));
+                                continue;
+                            }
+                            QSet<QString> names;
+                            for (QQuickItem* it : findAllQuickItems(cat, QStringLiteral("settingsRow_"))) {
+                                QString const id = it->objectName().mid(12);
+                                names.insert(it->objectName());
+                                ++rowsSeen;
+                                if (!callPage("indexCovers", id).toBool())
+                                    rowsWithoutEntry.append(route + QLatin1Char('/') + id);
+                            }
+                            for (QQuickItem* it : findAllQuickItems(cat, QStringLiteral("settingsControl_")))
+                                names.insert(it->objectName());
+                            for (QQuickItem* it : findAllQuickItems(cat, QStringLiteral("settingsCard_")))
+                                names.insert(it->objectName());
+                            for (QString const& id : callPage("indexIdsForRoute", route).toStringList()) {
+                                if (!names.contains(QStringLiteral("settingsRow_") + id)
+                                    && !names.contains(QStringLiteral("settingsControl_") + id)
+                                    && !names.contains(QStringLiteral("settingsCard_") + id))
+                                    entriesWithoutRow.append(route + QLatin1Char('/') + id);
+                            }
+                        }
+                        if (!rowsWithoutEntry.isEmpty())
+                            fail19(QStringLiteral("rows without an index entry: %1").arg(rowsWithoutEntry.join(QStringLiteral(", "))));
+                        if (!entriesWithoutRow.isEmpty())
+                            fail19(QStringLiteral("index entries without a row: %1").arg(entriesWithoutRow.join(QStringLiteral(", "))));
+                        std::cout << "  step19: index parity over " << rowsSeen << " rows\n";
+
+                        // (b) "close": result ids, rail counts, dimmed rail items, header title.
+                        QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("general")));
+                        settleOn(QStringLiteral("general"));
+                        int const histBeforeSearch = tabMgr->settingsHistoryLength(searchTab);
+                        QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, QStringLiteral("close")));
+                        pumpMs(300);
+                        QStringList const ids = callPage("searchResultIds").toStringList();
+                        QStringList const expectIds {
+                            QStringLiteral("tabs_close_button_behavior"), QStringLiteral("tabs_show_close_on_active"), QStringLiteral("window_controls"),
+                            QStringLiteral("shortcut_navigation_close_menus_or_mini_ravel"), QStringLiteral("shortcut_tabs_split_view_close_tab"),
+                            QStringLiteral("shortcut_tabs_split_view_reopen_closed_tab"),
+                        };
+                        if (ids != expectIds)
+                            fail19(QStringLiteral("close -> %1").arg(ids.join(QLatin1Char(','))));
+                        QVariantMap const counts = page->property("searchResult").toMap().value(QStringLiteral("counts")).toMap();
+                        if (counts.value(QStringLiteral("tabs")).toInt() != 2 || counts.value(QStringLiteral("appearance")).toInt() != 1
+                            || counts.value(QStringLiteral("shortcuts")).toInt() != 3 || counts.size() != 3)
+                            fail19(QStringLiteral("close counts wrong"));
+                        for (QString const& slug : Ravel::TabManager::settingsPageSlugs()) {
+                            auto* item = findQuickItem(page, QStringLiteral("settingsRailItem_") + slug);
+                            bool const hit = counts.contains(slug);
+                            qreal const op = item ? item->opacity() : -1.0;
+                            if (!item || (hit ? op < 0.99 : std::abs(op - 0.38) > 0.01))
+                                fail19(QStringLiteral("rail %1 opacity %2").arg(slug).arg(op));
+                            auto* countText = findQuickItem(page, QStringLiteral("settingsRailCount_") + slug);
+                            if (hit && (!countText || !countText->isVisible()
+                                    || countText->property("text").toString() != QString::number(counts.value(slug).toInt())))
+                                fail19(QStringLiteral("rail count for %1 missing").arg(slug));
+                        }
+                        auto* pill = findQuickItem(page, QStringLiteral("settingsRailSelectionPill"));
+                        if (pill && pill->isVisible())
+                            fail19(QStringLiteral("selection pill visible while searching"));
+                        auto* title = findQuickItem(page, QStringLiteral("settingsHeaderTitle"));
+                        if (!title || title->property("text").toString() != QStringLiteral("6 results for “close”"))
+                            fail19(QStringLiteral("header title '%1'").arg(title ? title->property("text").toString() : QString()));
+                        if (tabMgr->settingsHistoryLength(searchTab) != histBeforeSearch)
+                            fail19(QStringLiteral("typing pushed history"));
+
+                        // (c) Matching: glass synonyms, empty state.
+                        for (QString const& q : { QStringLiteral("glass effect"), QStringLiteral("window glass"), QStringLiteral("window.glass") }) {
+                            QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, q));
+                            pumpMs(20);
+                            QStringList const r = callPage("searchResultIds").toStringList();
+                            if (r.isEmpty() || r.first() != QStringLiteral("window_glass"))
+                                fail19(QStringLiteral("'%1' -> %2").arg(q, r.join(QLatin1Char(','))));
+                        }
+                        QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, QStringLiteral("zzzz")));
+                        pumpMs(60);
+                        auto* emptyCard = findQuickItem(page, QStringLiteral("settingsSearchEmpty"));
+                        auto* footer = findQuickItem(page, QStringLiteral("settingsRailFooter"));
+                        if (!emptyCard || !emptyCard->isVisible() || !footer || !footer->property("accentLook").toBool())
+                            fail19(QStringLiteral("zzzz: empty state or footer highlight missing"));
+
+                        // (d) Enter on the first "close" result jumps to Tabs, row in view, highlighted, focused.
+                        QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, QStringLiteral("close")));
+                        pumpMs(40);
+                        page->setProperty("searchHighlight", 0);
+                        callPage("activateResult", 0);
+                        settleOn(QStringLiteral("tabs"));
+                        pumpMs(400);
+                        auto* flick = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
+                        auto* row = findQuickItem(findQuickItem(page, QStringLiteral("settingsCategory_tabs")), QStringLiteral("settingsRow_tabs_close_button_behavior"));
+                        bool inView = false;
+                        auto* headerItem = findQuickItem(page, QStringLiteral("settingsHeader"));
+                        qreal const headerH = headerItem ? headerItem->height() : 52.0;
+                        if (row && flick) {
+                            QPointF const tl = row->mapToItem(flick, QPointF(0, 0));
+                            inView = tl.y() >= headerH - 0.5 && tl.y() + row->height() <= flick->height() + 0.5;
+                        }
+                        bool const highlighted = row && row->property("highlighted").toBool();
+                        auto* ctrl = findQuickItem(page, QStringLiteral("settingsControl_tabs_close_button_behavior"));
+                        bool focused = false;
+                        if (ctrl && rootWindow->activeFocusItem()) {
+                            for (QQuickItem* f = rootWindow->activeFocusItem(); f; f = f->parentItem()) {
+                                if (f == ctrl) {
+                                    focused = true;
+                                    break;
+                                }
+                            }
+                        }
+                        bool const onTabs = page->property("activeCategory").toString() == QStringLiteral("tabs")
+                            && tabMgr->activeUrl() == QStringLiteral("ravel://settings/tabs#tabs-close-button-behavior")
+                            && !page->property("searching").toBool();
+                        bool const fadedOut = pumpUntil([&]() { return row && !row->property("highlighted").toBool(); }, 2500);
+                        if (!(onTabs && inView && highlighted && focused && fadedOut))
+                            fail19(QStringLiteral("jump onTabs=%1 inView=%2 highlighted=%3 focused=%4 fadedOut=%5")
+                                       .arg(onTabs).arg(inView).arg(highlighted).arg(focused).arg(fadedOut));
+
+                        // (e) Back shows the same results again; Esc restores the page without touching history.
+                        tabMgr->goBack();
+                        settleOn(QStringLiteral("general"));
+                        bool const backToResults = page->property("searching").toBool()
+                            && page->property("searchQuery").toString() == QStringLiteral("close")
+                            && findQuickItem(page, QStringLiteral("settingsSearchResults"))->isVisible();
+                        int const histLen = tabMgr->settingsHistoryLength(searchTab);
+                        int const histIdx = tabMgr->settingsHistoryIndex(searchTab);
+                        QKeyEvent escPress(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+                        page->forceActiveFocus();
+                        QCoreApplication::sendEvent(rootWindow, &escPress);
+                        pumpMs(40);
+                        bool const escOk = !page->property("searching").toBool()
+                            && page->property("activeCategory").toString() == QStringLiteral("general")
+                            && tabMgr->settingsHistoryLength(searchTab) == histLen
+                            && tabMgr->settingsHistoryIndex(searchTab) == histIdx;
+                        if (!(backToResults && escOk))
+                            fail19(QStringLiteral("back-to-results=%1 esc=%2").arg(backToResults).arg(escOk));
+
+                        // (f) Ctrl+F in the Settings tab focuses the search field (not the page find bar).
+                        QMetaObject::invokeMethod(rootObj, "openFindBar");
+                        pumpMs(40);
+                        auto* field = findQuickItem(page, QStringLiteral("settingsSearchField"));
+                        if (!field || !field->hasActiveFocus())
+                            fail19(QStringLiteral("Ctrl+F did not focus Settings search"));
+                        page->forceActiveFocus();
+
+                        // (g) Deep-link anchor: highlighted; unknown anchor: top, no warning.
+                        int const warnBefore = qmlWarnings.size();
+                        int const deepTab = tabMgr->createTab(QStringLiteral("ravel://settings/appearance#theme-glass-opacity"), true);
+                        QQuickItem* deepPage = nullptr;
+                        pumpUntil([&]() {
+                            deepPage = findQuickItem(rootWindow->contentItem(), QStringLiteral("settingsPage_%1").arg(deepTab));
+                            return deepPage && deepPage->isVisible();
+                        }, 800);
+                        pumpMs(200);
+                        auto* opacityRow = deepPage ? findQuickItem(deepPage, QStringLiteral("settingsRow_theme_glass_opacity")) : nullptr;
+                        bool const deepHighlighted = opacityRow && opacityRow->property("highlighted").toBool();
+                        tabMgr->closeTab(deepTab);
+                        if (!deepHighlighted || qmlWarnings.size() != warnBefore)
+                            fail19(QStringLiteral("deep link highlight=%1 warnings=%2").arg(deepHighlighted).arg(qmlWarnings.size() - warnBefore));
+
+                        // (h) Reduced motion: the same jump, every animation instant, highlight still shown.
+                        config->setMotionMode(QStringLiteral("reduced"));
+                        config->flushPendingWrites();
+                        pumpMs(40);
+                        tabMgr->activateTab(searchTab);
+                        QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, QStringLiteral("close")));
+                        pumpMs(20);
+                        callPage("activateResult", 0);
+                        pumpMs(60);
+                        auto* rowR = findQuickItem(findQuickItem(page, QStringLiteral("settingsCategory_tabs")), QStringLiteral("settingsRow_tabs_close_button_behavior"));
+                        bool const reducedOk = rowR && rowR->property("highlighted").toBool()
+                            && std::abs(rowR->property("hitOpacity").toReal() - 1.0) < 0.01
+                            && page->property("pageTransitionOpacity").toReal() > 0.99;
+                        if (!reducedOk)
+                            fail19(QStringLiteral("reduced-motion jump not instant"));
+                        config->setMotionMode(QStringLiteral("full"));
+                        config->flushPendingWrites();
+
+                        // (i) Review screenshots for the search states.
+                        QString const shotDir = qEnvironmentVariable("RAVEL_SETTINGS_SHOT_DIR");
+                        if (!shotDir.isEmpty()) {
+                            QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("general")));
+                            settleOn(QStringLiteral("general"));
+                            QMetaObject::invokeMethod(page, "focusSearch");
+                            QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, QStringLiteral("close")));
+                            pumpMs(400);
+                            rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-search-close.png")));
+                            callPage("activateResult", 0);
+                            pumpMs(450);
+                            rootWindow->grabWindow().save(QDir(shotDir).filePath(QStringLiteral("settings-search-jump.png")));
+                        }
+                    }
+                    config->resetCategory(QStringLiteral("automation"));
+                    config->flushPendingWrites();
+                    tabMgr->closeTab(searchTab);
+                    rootWindow->resize(step19OrigSize);
+                    pumpMs(60);
+                    reportStep(QStringLiteral("19.rav51-search"), step19Fail.isEmpty(), step19Fail.join(QStringLiteral("; ")));
+                }
+
+
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (18/18 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (19/19 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });

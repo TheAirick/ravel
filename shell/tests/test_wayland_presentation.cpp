@@ -949,6 +949,7 @@ void test_hover_overlay_and_qml_policy()
                  "SettingsPerformance",
                  "SettingsRail",
                  "SettingsResetFooter",
+                 "SettingsSearchResults",
                  "SettingsRow",
                  "SettingsSaveStatus",
                  "SettingsSegmented",

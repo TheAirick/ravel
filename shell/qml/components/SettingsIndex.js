@@ -129,6 +129,13 @@ function titleForRoute(path) {
 }
 
 // Row ID ("theme_glass_opacity", "boost_github.com") -> deep-link anchor ("theme-glass-opacity", "boost-github-com").
+// Route path of an index entry: its page, plus the sub-page when the row lives on one.
+function entryPath(entry) {
+    if (!entry || !entry.page)
+        return ""
+    return entry.sub ? entry.page + "/" + entry.sub : entry.page
+}
+
 function anchorForId(id) {
     return String(id || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48)
 }
@@ -380,6 +387,19 @@ var entries = [
     { id: "about_licenses", page: "about", card: "More", title: "Open-source licenses",
       desc: "", keywords: ["license", "credits", "legal"],
       key: "", kind: "page" },
+    // About → Open-source licenses sub-page (rows expand to the full licence text).
+    { id: "license_ladybird", page: "about", sub: "licenses", card: "Open-source licenses", title: "Ladybird",
+      desc: "Web engine · BSD 2-Clause", keywords: ["license", "credits", "engine"],
+      key: "", kind: "info" },
+    { id: "license_qt", page: "about", sub: "licenses", card: "Open-source licenses", title: "Qt",
+      desc: "Interface toolkit · LGPL-3.0", keywords: ["license", "credits", "lgpl"],
+      key: "", kind: "info" },
+    { id: "license_inter", page: "about", sub: "licenses", card: "Open-source licenses", title: "Inter",
+      desc: "Interface typeface · SIL OFL 1.1", keywords: ["license", "credits", "font"],
+      key: "", kind: "info" },
+    { id: "license_lucide", page: "about", sub: "licenses", card: "Open-source licenses", title: "Lucide",
+      desc: "Icons · ISC", keywords: ["license", "credits", "icons"],
+      key: "", kind: "info" },
 
     // "Where is it" entries (Q5): not rows, they explain where a setting lives.
     { id: "where_reader_typography", page: "", card: "Reader Mode", title: "Reader Mode font, size and width",

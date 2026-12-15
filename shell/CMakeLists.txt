@@ -310,6 +310,7 @@ foreach(_comp
     SettingsRow.qml
     SettingsSaveStatus.qml
     SettingsResetFooter.qml
+    SettingsSearchResults.qml
     SettingsSegmented.qml
     SettingsIndex.js
     SettingsShortcutCatalog.js
@@ -621,6 +622,7 @@ qt_add_qml_module(ravel-shell
         qml/components/SettingsRow.qml
         qml/components/SettingsSaveStatus.qml
         qml/components/SettingsResetFooter.qml
+        qml/components/SettingsSearchResults.qml
         qml/components/SettingsSegmented.qml
         qml/components/SettingsShortcuts.qml
         qml/components/SettingsSlider.qml

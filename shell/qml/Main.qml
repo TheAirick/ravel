@@ -261,7 +261,14 @@ Window {
             openHistoryPopover()
     }
 
+    // RAV-51 §2: Ctrl+F in a Settings tab focuses Settings search.
+    signal settingsSearchFocusRequested(int tabId)
+
     function openFindBar() {
+        if (tabManager && tabManager.activeInternalPage === "settings") {
+            root.settingsSearchFocusRequested(tabManager.activeTabId)
+            return
+        }
         if (!tabManager || tabManager.activeInternalPage.length > 0)
             return
         if (tabManager.activeReaderOn) {
