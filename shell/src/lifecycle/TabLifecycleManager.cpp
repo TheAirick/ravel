@@ -6,6 +6,8 @@
 #include "model/TabManager.h"
 
 #include <QDateTime>
+#include <QRegularExpression>
+#include <QUrl>
 
 #include <unistd.h>
 #include <QJSEngine>
@@ -705,6 +707,14 @@ void TabLifecycleManager::handleTabFrozenChanged(int tabId, bool frozen)
     }
     updateVisibleGuardTimer();
     recomputeStats();
+}
+
+bool TabLifecycleManager::tabShowsFormResult(int tabId) const
+{
+    if (!m_tabManager)
+        return false;
+    auto* view = m_tabManager->webViewForTab(tabId);
+    return view && view->showsPostResult();
 }
 
 bool TabLifecycleManager::canFreezeTab(int tabId) const
@@ -1425,6 +1435,494 @@ void TabLifecycleManager::thawAllAndShutdown()
     m_freezer.releaseAllScopes();
     m_discardInFlightTabs.clear();
     m_discardInFlightSinceMs.clear();
+}
+
+// ---- RAV-48 step 4: menus, hover meter, Settings → Performance ----
+
+namespace {
+
+QString uiStateOf(TabEntry const& tab)
+{
+    if (!tab.isLoaded || tab.lifecycleState == LifecycleState::Discarded)
+        return QStringLiteral("unloaded");
+    if (tab.lifecycleState == LifecycleState::Frozen)
+        return QStringLiteral("frozen");
+    if (tab.lifecycleState == LifecycleState::Dozing)
+        return QStringLiteral("dozing");
+    return QStringLiteral("awake");
+}
+
+QString glyphForState(QString const& state)
+{
+    if (state == QLatin1String("dozing"))
+        return QStringLiteral("moon");
+    if (state == QLatin1String("frozen"))
+        return QStringLiteral("snowflake");
+    if (state == QLatin1String("unloaded"))
+        return QStringLiteral("power");
+    return QStringLiteral("sun");
+}
+
+QString unloadAfterString(ResolvedSleep const& r)
+{
+    return r.level == SleepLevel::Unload ? SleepPolicy::formatDuration(r.unloadAfterMs) : QString();
+}
+
+void putResolved(QVariantMap& out, QString const& prefix, ResolvedSleep const& r)
+{
+    auto key = [&](char const* k) {
+        QString const name = QString::fromLatin1(k);
+        if (prefix.isEmpty())
+            return name;
+        return prefix + name.left(1).toUpper() + name.mid(1);
+    };
+    out.insert(key("level"), SleepPolicy::levelToString(r.level));
+    out.insert(key("unloadAfter"), unloadAfterString(r));
+    out.insert(key("short"), SleepPolicy::levelShort(r.level, r.unloadAfterMs));
+    out.insert(key("long"), SleepPolicy::levelLong(r.level, r.unloadAfterMs));
+    out.insert(key("source"), SleepPolicy::sourceToString(r.source));
+    out.insert(key("sourceLabel"), SleepPolicy::sourceLabel(r.source, r.sourceDetail));
+}
+
+// "Inbox (3) - Gmail" → "Gmail"; "#ravel-dev | Discord" → "Discord"; else the host.
+QString shortSiteName(TabEntry const& tab)
+{
+    static QRegularExpression const sep(QStringLiteral("\\s+[-|·—–]\\s+"));
+    QStringList const parts = tab.title.split(sep, Qt::SkipEmptyParts);
+    if (parts.size() >= 2 && parts.last().trimmed().size() <= 20)
+        return parts.last().trimmed();
+    QString host = QUrl(tab.url).host();
+    if (host.startsWith(QStringLiteral("www.")))
+        host = host.mid(4);
+    return host.isEmpty() ? tab.title.left(20) : host;
+}
+
+QString joinNames(QStringList const& names)
+{
+    if (names.isEmpty())
+        return {};
+    if (names.size() == 1)
+        return names.first();
+    if (names.size() == 2)
+        return QStringLiteral("%1 and %2").arg(names.at(0), names.at(1));
+    return QStringLiteral("%1, %2 and %3 more").arg(names.at(0), names.at(1)).arg(names.size() - 2);
+}
+
+TabKind kindFromString(QString const& kind, bool* ok = nullptr)
+{
+    if (ok)
+        *ok = true;
+    if (kind == QLatin1String("essentials"))
+        return TabKind::Essential;
+    if (kind == QLatin1String("pinned"))
+        return TabKind::Pinned;
+    if (kind == QLatin1String("today"))
+        return TabKind::Today;
+    if (ok)
+        *ok = false;
+    return TabKind::Today;
+}
+
+TabKind kindOfTab(TabEntry const& tab)
+{
+    if (tab.isEssential)
+        return TabKind::Essential;
+    if (tab.isPinned || !tab.groupId.isEmpty())
+        return TabKind::Pinned;
+    return TabKind::Today;
+}
+
+}
+
+QString TabLifecycleManager::keptAwakeReason(int tabId) const
+{
+    if (!m_tabManager)
+        return {};
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->isLoaded)
+        return {};
+    if (!tab->internalPage.isEmpty())
+        return QStringLiteral("Ravel page");
+    if (tab->agentActive || tab->agentBusy)
+        return QStringLiteral("assistant at work");
+    if (tab->isInPip || (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() == tabId))
+        return QStringLiteral("Picture-in-Picture");
+    auto* cfg = effectiveConfig();
+    bool const exemptAudio = cfg ? cfg->lifecycleExemptAudio() : true;
+    if (exemptAudio && (tab->isAudible || (m_mediaController && m_mediaController->isPlaying() && m_mediaController->mediaTabId() == tabId)))
+        return QStringLiteral("playing sound");
+    quint32 const kept = keptAwakeBlockers(*tab);
+    if (kept & DiscardBlocker::CapturingVideo)
+        return QStringLiteral("camera");
+    if (kept & DiscardBlocker::CapturingAudio)
+        return QStringLiteral("microphone");
+    if (kept & DiscardBlocker::UsingLocation)
+        return QStringLiteral("location");
+    if (kept & DiscardBlocker::OwnsAView)
+        return QStringLiteral("Picture-in-Picture");
+    if (kept & DiscardBlocker::PlayingAudio)
+        return QStringLiteral("playing sound");
+    return {};
+}
+
+QVariantMap TabLifecycleManager::tabSleepInfo(int tabId) const
+{
+    QVariantMap out;
+    if (!m_tabManager)
+        return out;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab)
+        return out;
+    auto* cfg = effectiveConfig();
+    SleepDefaults const defaults = sleepDefaults();
+    SleepFacts facts = m_tabManager->sleepFactsForTab(tabId);
+    facts.mayShowNotifications = tab->isLoaded && tabMayShowNotifications(tabId);
+    ResolvedSleep const eff = SleepPolicy::resolve(facts, defaults);
+    SleepFacts noOverride = facts;
+    noOverride.tab = {};
+    ResolvedSleep const def = SleepPolicy::resolve(noOverride, defaults);
+
+    putResolved(out, QString(), eff);
+    putResolved(out, QStringLiteral("default"), def);
+    out.insert(QStringLiteral("tabId"), tabId);
+    out.insert(QStringLiteral("overrideLevel"), tab->sleepLevel);
+    out.insert(QStringLiteral("overrideUnloadAfter"), tab->sleepUnloadAfter);
+    out.insert(QStringLiteral("hasOverride"), facts.tab.isSet());
+
+    QString const state = uiStateOf(*tab);
+    bool const visible = visibleTabIds().contains(tabId);
+    QString const kept = visible ? QString() : keptAwakeReason(tabId);
+    out.insert(QStringLiteral("state"), state);
+    out.insert(QStringLiteral("stateWord"), SleepPolicy::stateWord(state));
+    out.insert(QStringLiteral("glyph"), glyphForState(state));
+    out.insert(QStringLiteral("visible"), visible);
+    out.insert(QStringLiteral("keptAwake"), kept);
+    out.insert(QStringLiteral("unloaded"), state == QLatin1String("unloaded"));
+    out.insert(QStringLiteral("kind"), kindOfTab(*tab) == TabKind::Essential ? QStringLiteral("essentials")
+            : (kindOfTab(*tab) == TabKind::Pinned ? QStringLiteral("pinned") : QStringLiteral("today")));
+
+    bool const sleeping = state == QLatin1String("dozing") || state == QLatin1String("frozen");
+    bool const lifecycleOn = cfg && cfg->lifecycleEnabled();
+    QString hint;
+    if (!lifecycleOn)
+        hint = QStringLiteral("Sleeping is off");
+    else if (state == QLatin1String("unloaded"))
+        hint = QStringLiteral("Unloaded");
+    else if (eff.level == SleepLevel::AlwaysAwake)
+        hint = QStringLiteral("Always awake");
+    else if (visible)
+        hint = QStringLiteral("Visible");
+    else if (!kept.isEmpty())
+        hint = kept.left(1).toUpper() + kept.mid(1);
+    else if (!tab->internalPage.isEmpty())
+        hint = QStringLiteral("Ravel page");
+    else if ((eff.level == SleepLevel::Doze || eff.level == SleepLevel::Freeze) && !m_freezer.isAvailable())
+        hint = QStringLiteral("Not supported here");
+    bool const canSleep = hint.isEmpty() && !sleeping;
+    out.insert(QStringLiteral("canSleepNow"), canSleep || (sleeping && hint.isEmpty() && eff.level == SleepLevel::Unload));
+    out.insert(QStringLiteral("sleepNowHint"), hint);
+    out.insert(QStringLiteral("canWake"), sleeping);
+    out.insert(QStringLiteral("sleeping"), sleeping);
+
+    SleepMeterFacts mf;
+    mf.state = state;
+    mf.sleep = eff;
+    mf.lifecycleEnabled = lifecycleOn;
+    mf.visible = visible;
+    mf.canFreeze = m_freezer.isAvailable();
+    qint64 const now = currentTimeMs();
+    qint64 const idleAnchor = tab->lastIdleSinceMs > 0 ? tab->lastIdleSinceMs : tab->lastActivatedMs;
+    mf.hiddenMs = std::max<qint64>(0, now - idleAnchor);
+    mf.freezeAfterMs = std::max<qint64>(0, cfg ? freezeThresholdMs(cfg->lifecycleFreezeAfter()) : 2LL * 60LL * 1000LL);
+    mf.keptAwake = kept;
+    mf.unloadBlockers = DiscardBlocker::relevant(m_lastDiscardBlockers.value(tabId, 0));
+    if (m_discardRetryAfterMs.value(tabId, 0) > now && mf.unloadBlockers == 0)
+        mf.unloadBlockers = DiscardBlocker::StateNotKept;
+    if (tab->discardSnapshot) {
+        mf.resumeSeconds = tab->discardSnapshot->primaryMediaSeconds();
+        mf.hasResumePoint = tab->discardSnapshot->hasResumePoint();
+    }
+    out.insert(QStringLiteral("nextStep"), SleepPolicy::meterNextStep(mf));
+    return out;
+}
+
+QVariantMap TabLifecycleManager::groupSleepInfo(QString const& groupId) const
+{
+    QVariantMap out;
+    if (!m_tabManager)
+        return out;
+    auto const* grp = m_tabManager->groupById(groupId);
+    if (!grp)
+        return out;
+    SleepDefaults const defaults = sleepDefaults();
+    // The folder's default: its parent folders, then the Pinned kind (folder tabs count as pinned).
+    SleepFacts parentFacts;
+    parentFacts.kind = TabKind::Pinned;
+    QString pid = grp->parentGroupId;
+    QSet<QString> seen { groupId };
+    while (!pid.isEmpty() && !seen.contains(pid) && seen.size() < 32) {
+        seen.insert(pid);
+        auto const* parent = m_tabManager->groupById(pid);
+        if (!parent)
+            break;
+        parentFacts.folderChain.append(SleepPolicy::settingFromStrings(parent->sleepLevel, parent->sleepUnloadAfter));
+        parentFacts.folderNames.append(parent->name);
+        pid = parent->parentGroupId;
+    }
+    ResolvedSleep const def = SleepPolicy::resolve(parentFacts, defaults);
+    SleepFacts ownFacts = parentFacts;
+    ownFacts.folderChain.prepend(SleepPolicy::settingFromStrings(grp->sleepLevel, grp->sleepUnloadAfter));
+    ownFacts.folderNames.prepend(grp->name);
+    ResolvedSleep const eff = SleepPolicy::resolve(ownFacts, defaults);
+    putResolved(out, QString(), eff);
+    putResolved(out, QStringLiteral("default"), def);
+    out.insert(QStringLiteral("overrideLevel"), grp->sleepLevel);
+    out.insert(QStringLiteral("overrideUnloadAfter"), grp->sleepUnloadAfter);
+    out.insert(QStringLiteral("hasOverride"), ownFacts.folderChain.first().isSet());
+    out.insert(QStringLiteral("name"), grp->name);
+
+    // Tabs in this folder and the folders inside it.
+    QSet<QString> inFolder { groupId };
+    bool grew = true;
+    while (grew) {
+        grew = false;
+        for (auto const& g : m_tabManager->groups()) {
+            if (!inFolder.contains(g.id) && inFolder.contains(g.parentGroupId)) {
+                inFolder.insert(g.id);
+                grew = true;
+            }
+        }
+    }
+    int hidden = 0;
+    int own = 0;
+    QSet<int> const visible = visibleTabIds();
+    for (auto const& tab : m_tabManager->tabs()) {
+        if (!inFolder.contains(tab.groupId))
+            continue;
+        if (SleepPolicy::levelFromString(tab.sleepLevel))
+            ++own;
+        if (tab.isLoaded && !visible.contains(tab.id) && tab.internalPage.isEmpty() && !isTabExemptEntry(tab, true)
+            && tab.lifecycleState != LifecycleState::Frozen && tab.lifecycleState != LifecycleState::Dozing
+            && resolvedSleepForTab(tab.id).level != SleepLevel::AlwaysAwake)
+            ++hidden;
+    }
+    out.insert(QStringLiteral("hiddenCount"), hidden);
+    out.insert(QStringLiteral("ownLevelCount"), own);
+    return out;
+}
+
+QVariantMap TabLifecycleManager::kindSleepInfo(QString const& kind) const
+{
+    QVariantMap out;
+    bool ok = false;
+    TabKind const k = kindFromString(kind, &ok);
+    if (!ok)
+        return out;
+    auto* cfg = effectiveConfig();
+    SleepDefaults const defaults = sleepDefaults();
+    SleepFacts facts;
+    facts.kind = k;
+    ResolvedSleep const eff = SleepPolicy::resolve(facts, defaults);
+
+    // "Use default": what applies without this kind's table (Ravel's built-in default, or what an
+    // old exempt_pinned / discard_after key still means).
+    SleepDefaults builtIn;
+    bool legacy = false;
+    if (cfg && cfg->lifecycleExemptPinnedExplicit() && cfg->lifecycleExemptPinned() && k != TabKind::Today) {
+        legacy = true;
+        (k == TabKind::Essential ? builtIn.essentials : builtIn.pinned) = SleepSetting::of(SleepLevel::Freeze);
+    }
+    if (cfg && cfg->lifecycleDiscardAfterExplicit() && k == TabKind::Today) {
+        qint64 const ms = discardThresholdMs(cfg->lifecycleDiscardAfter());
+        if (ms > 0) {
+            legacy = true;
+            builtIn.today = SleepSetting::of(SleepLevel::Unload, ms);
+        } else if (cfg->lifecycleDiscardAfter() == QStringLiteral("never")) {
+            legacy = true;
+            builtIn.today = SleepSetting::of(SleepLevel::Freeze);
+        }
+    }
+    // Keep the other kinds' unload times so the fallback chain matches.
+    builtIn.notificationsDoze = defaults.notificationsDoze;
+    ResolvedSleep def = SleepPolicy::resolve(facts, builtIn);
+    putResolved(out, QString(), eff);
+    putResolved(out, QStringLiteral("default"), def);
+    out.insert(QStringLiteral("defaultSourceLabel"), legacy ? QStringLiteral("old setting") : QStringLiteral("Ravel default"));
+    QString const configured = cfg ? cfg->lifecycleKindSleep(kind) : QString();
+    out.insert(QStringLiteral("overrideLevel"), configured);
+    out.insert(QStringLiteral("overrideUnloadAfter"), cfg ? cfg->lifecycleKindUnloadAfter(kind) : QString());
+    out.insert(QStringLiteral("hasOverride"), SleepPolicy::levelFromString(configured).has_value());
+
+    int hidden = 0;
+    QStringList notifyNames;
+    if (m_tabManager) {
+        QSet<int> const visible = visibleTabIds();
+        for (auto const& tab : m_tabManager->tabs()) {
+            if (kindOfTab(tab) != k)
+                continue;
+            ResolvedSleep const r = resolvedSleepForTab(tab.id);
+            if (r.source == SleepSource::Notifications) {
+                QString const n = shortSiteName(tab);
+                if (!n.isEmpty() && !notifyNames.contains(n))
+                    notifyNames.append(n);
+            }
+            if (tab.isLoaded && !visible.contains(tab.id) && tab.internalPage.isEmpty() && !isTabExemptEntry(tab, true)
+                && tab.lifecycleState != LifecycleState::Frozen && tab.lifecycleState != LifecycleState::Dozing
+                && r.level != SleepLevel::AlwaysAwake)
+                ++hidden;
+        }
+    }
+    out.insert(QStringLiteral("hiddenCount"), hidden);
+    out.insert(QStringLiteral("notificationsCaption"),
+        notifyNames.isEmpty() ? QString()
+                              : QStringLiteral("%1 %2 for notifications").arg(joinNames(notifyNames), notifyNames.size() == 1 ? QStringLiteral("dozes") : QStringLiteral("doze")));
+    return out;
+}
+
+bool TabLifecycleManager::setKindSleepLevel(QString const& kind, QString const& level, QString const& unloadAfter)
+{
+    bool ok = false;
+    kindFromString(kind, &ok);
+    auto* cfg = effectiveConfig();
+    if (!ok || !cfg)
+        return false;
+    bool const changed = cfg->setLifecycleKindSleep(kind, level, unloadAfter);
+    if (changed)
+        enforceLevelsNow();
+    return changed;
+}
+
+int TabLifecycleManager::sleepGroupNow(QString const& groupId)
+{
+    if (!m_tabManager || !m_tabManager->groupById(groupId))
+        return 0;
+    QSet<QString> inFolder { groupId };
+    bool grew = true;
+    while (grew) {
+        grew = false;
+        for (auto const& g : m_tabManager->groups()) {
+            if (!inFolder.contains(g.id) && inFolder.contains(g.parentGroupId)) {
+                inFolder.insert(g.id);
+                grew = true;
+            }
+        }
+    }
+    QVector<int> ids;
+    for (auto const& tab : m_tabManager->tabs()) {
+        if (inFolder.contains(tab.groupId))
+            ids.append(tab.id);
+    }
+    int n = 0;
+    QSet<int> const visible = visibleTabIds();
+    for (int id : ids) {
+        if (!visible.contains(id) && sleepTabNow(id))
+            ++n;
+    }
+    return n;
+}
+
+int TabLifecycleManager::sleepKindNow(QString const& kind)
+{
+    bool ok = false;
+    TabKind const k = kindFromString(kind, &ok);
+    if (!ok || !m_tabManager)
+        return 0;
+    QVector<int> ids;
+    for (auto const& tab : m_tabManager->tabs()) {
+        if (kindOfTab(tab) == k)
+            ids.append(tab.id);
+    }
+    int n = 0;
+    QSet<int> const visible = visibleTabIds();
+    for (int id : ids) {
+        if (!visible.contains(id) && sleepTabNow(id))
+            ++n;
+    }
+    return n;
+}
+
+int TabLifecycleManager::sleepHiddenTabsNow()
+{
+    if (!m_tabManager)
+        return 0;
+    QVector<int> ids;
+    for (auto const& tab : m_tabManager->tabs())
+        ids.append(tab.id);
+    int n = 0;
+    QSet<int> const visible = visibleTabIds();
+    for (int id : ids) {
+        auto const* tab = m_tabManager->tabById(id);
+        if (!tab || visible.contains(id) || tab->lifecycleState == LifecycleState::Frozen || tab->lifecycleState == LifecycleState::Dozing)
+            continue;
+        if (sleepTabNow(id))
+            ++n;
+    }
+    return n;
+}
+
+QVariantList TabLifecycleManager::performanceRows() const
+{
+    QVariantList out;
+    if (!m_tabManager)
+        return out;
+    QHash<QString, int> wsOrder;
+    QHash<QString, WorkspaceEntry> wsById;
+    int i = 0;
+    for (auto const& ws : m_tabManager->workspaces()) {
+        wsOrder.insert(ws.id, i++);
+        wsById.insert(ws.id, ws);
+    }
+    struct Row {
+        int order;
+        int index;
+        QVariantMap map;
+    };
+    QVector<Row> rows;
+    int idx = 0;
+    for (auto const& tab : m_tabManager->tabs()) {
+        if (!tab.internalPage.isEmpty())
+            continue;
+        QVariantMap const info = tabSleepInfo(tab.id);
+        QVariantMap m;
+        m.insert(QStringLiteral("tabId"), tab.id);
+        m.insert(QStringLiteral("title"), tab.title.isEmpty() ? tab.url : tab.title);
+        m.insert(QStringLiteral("url"), tab.url);
+        m.insert(QStringLiteral("favicon"), tab.faviconSource);
+        m.insert(QStringLiteral("essential"), tab.isEssential);
+        QString const wsId = tab.isEssential ? QStringLiteral("__essentials__") : tab.workspaceId;
+        m.insert(QStringLiteral("workspaceId"), wsId);
+        WorkspaceEntry const ws = wsById.value(tab.workspaceId);
+        m.insert(QStringLiteral("workspaceName"), tab.isEssential ? QStringLiteral("Essentials") : (ws.name.isEmpty() ? tab.workspaceId : ws.name));
+        m.insert(QStringLiteral("workspaceColor"), tab.isEssential ? QColor() : ws.accent);
+        for (char const* key : { "level", "short", "sourceLabel", "state", "stateWord", "glyph", "canSleepNow", "canWake", "sleepNowHint", "visible", "keptAwake" })
+            m.insert(QString::fromLatin1(key), info.value(QString::fromLatin1(key)));
+        m.insert(QStringLiteral("loaded"), tab.isLoaded);
+        rows.append({ tab.isEssential ? -1 : wsOrder.value(tab.workspaceId, 1000), idx++, m });
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](Row const& a, Row const& b) { return a.order < b.order; });
+    for (auto const& r : rows)
+        out.append(r.map);
+    return out;
+}
+
+QVariantMap TabLifecycleManager::sleepingSummary() const
+{
+    QVariantMap out;
+    int total = 0;
+    int sleeping = 0;
+    if (m_tabManager) {
+        for (auto const& tab : m_tabManager->tabs()) {
+            if (!tab.internalPage.isEmpty())
+                continue;
+            ++total;
+            QString const st = uiStateOf(tab);
+            if (st != QLatin1String("awake"))
+                ++sleeping;
+        }
+    }
+    out.insert(QStringLiteral("total"), total);
+    out.insert(QStringLiteral("sleeping"), sleeping);
+    return out;
 }
 
 }
