@@ -244,7 +244,8 @@ QString ShellHandoff::defaultSocketPath()
 
 bool ShellHandoff::isSafeAction(QString const& action)
 {
-    return action == QStringLiteral("peek") || action == QStringLiteral("open");
+    return action == QStringLiteral("peek") || action == QStringLiteral("open")
+        || action == QStringLiteral("raise");
 }
 
 bool ShellHandoff::validateHandoffUrl(QString const& rawUrl, QString& outNormalizedUrl, QString* outError)
@@ -384,6 +385,13 @@ bool ShellHandoff::parseRequestLine(QByteArray const& line, ParsedRequest& outRe
             return false;
         }
         rawUrl = urlVal.toString();
+    }
+
+    // `raise` (a second launch with no URL, RAV-56) only brings the running window forward.
+    if (action == QStringLiteral("raise") && !rawUrl.isEmpty()) {
+        if (outError)
+            *outError = QStringLiteral("'raise' does not take a url");
+        return false;
     }
 
     QString normalizedUrl;

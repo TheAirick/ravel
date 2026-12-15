@@ -14,6 +14,8 @@ namespace Ravel {
 
 // Local single-instance Unix domain socket handoff ($XDG_RUNTIME_DIR/ravel/shell-handoff.sock)
 // for instant Little Arc Peek and external URL delivery (xdg-open / `ravel-shell --peek`).
+// Actions: `open` (URL into the main window), `peek` (URL into Peek) and `raise` (no URL: a
+// second plain launch such as the dock icon brings the running window forward and exits).
 // Enforces 0700 parent dir, 0600 socket perms, stale-socket connect-test safety, bounded
 // <= 8 KiB single-line JSON, and strict HTTP(S)/normalized-search URL validation.
 class ShellHandoff final : public QObject {

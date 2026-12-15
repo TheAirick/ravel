@@ -1706,8 +1706,29 @@ int main(int argc, char* argv[])
         }
     }
 
+    // A plain second launch (dock icon, `Exec=ravel-shell %u` with no link) must not start a
+    // second browser on the same profile and session.json (RAV-56 bug 1): ask the running shell
+    // to bring its window forward, then exit. A running shell from before `raise` existed rejects
+    // the action; `open` with no URL does the same thing there.
+    if (!smokeTest && !renderCheck && !printGraphicsInfo && !verifyPeek && !resetSession && !showOnboarding
+        && !exerciseHoverOverlay && !handoffSocketPath.isEmpty() && !peekFlag && positionalArgs.isEmpty()) {
+        QString handoffErr;
+        auto status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("raise"), QString(), &handoffErr);
+        if (status == Ravel::ShellHandoff::SendStatus::Rejected)
+            status = Ravel::ShellHandoff::sendRequest(handoffSocketPath, QStringLiteral("open"), QString(), &handoffErr);
+        if (status == Ravel::ShellHandoff::SendStatus::Accepted) {
+            std::cerr << "ravel-shell: Ravel is already running; brought its window forward\n";
+            return 0;
+        }
+        if (status != Ravel::ShellHandoff::SendStatus::NoRunningInstance) {
+            std::cerr << "ravel-shell: Ravel is already running but did not answer ("
+                      << handoffErr.toStdString() << "); not starting a second copy on the same profile\n";
+            return 1;
+        }
+    }
+
     const bool startInPeekMode = !smokeTest && !renderCheck && !printGraphicsInfo
-        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer
+        && !verifySettings && !verifyLifecycle && !verifyResume && !verifyResumeLive && !verifyPalette && !verifyIcons && !verifyPopouts && !verifyTileFolders && !verifyImport && !verifyReader && !verifySpaceOrganizer && !verifyCrash
         && ((peekFlag && config->peekEnabled()) || verifyPeek);
     Ravel::GlassBridge::configureAlphaBuffer(config->glassMode());
     config->setStartupAlphaBuffer(config->glassMode().compare(QStringLiteral("off"), Qt::CaseInsensitive) != 0);
@@ -2042,7 +2063,13 @@ int main(int argc, char* argv[])
                 QObject::connect(&shellHandoff, &Ravel::ShellHandoff::requestReceived, &app, [safeRootObj, config](QString const& action, QString const& url) {
                     if (!safeRootObj)
                         return;
-                    if (action == QStringLiteral("peek") && config->peekEnabled()) {
+                    if (action == QStringLiteral("raise")) {
+                        std::cerr << "ravel-shell: handoff: a second launch raised this window\n";
+                        QMetaObject::invokeMethod(
+                            safeRootObj,
+                            "openExternalUrlInMainWindow",
+                            Q_ARG(QVariant, QString()));
+                    } else if (action == QStringLiteral("peek") && config->peekEnabled()) {
                         QMetaObject::invokeMethod(
                             safeRootObj,
                             "openPeekWindow",

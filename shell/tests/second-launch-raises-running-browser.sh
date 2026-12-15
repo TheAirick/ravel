@@ -1,17 +1,15 @@
 #!/usr/bin/env bash
-# RAV-56 known bug (expected-fail): launching Ravel a second time with no URL starts a second
-# browser on the same profile and session.json, instead of raising the running window.
+# RAV-56 (bug 1): launching Ravel a second time with no URL (dock icon, `Exec=ravel-shell %u`
+# with no link) must hand off to the running browser: the running window is raised and the
+# second process exits 0 instead of starting a second browser on the same profile.
 #
-# Usage: second-launch-starts-second-browser.sh /path/to/ravel-shell [--strict]
-#   exit 0 = XFAIL (bug still reproduces) or PASS in --strict mode never happens while broken
-#   exit 1 = XPASS (bug looks fixed: turn this into a normal test) or, with --strict, XFAIL
-#   exit 2 = could not run the check
+# Usage: second-launch-raises-running-browser.sh /path/to/ravel-shell
+#   exit 0 = pass, 1 = fail, 2 = could not run the check
 #
 # Safety: every HOME/XDG directory is a fresh mktemp directory, D-Bus/Wayland/X are unset and
 # Qt runs offscreen, so nothing touches the user's real browser, profile, sockets or cgroups.
 set -u
-SHELL_BIN=${1:?usage: $0 /path/to/ravel-shell [--strict]}
-STRICT=${2:-}
+SHELL_BIN=${1:?usage: $0 /path/to/ravel-shell}
 T=$(mktemp -d /tmp/ravel-second-launch-XXXXXX)
 trap 'kill -TERM ${A_PID:-0} 2>/dev/null; wait ${A_PID:-0} 2>/dev/null; rm -rf "$T"' EXIT
 mkdir -p "$T/home" "$T/config" "$T/data" "$T/state" "$T/cache" "$T/run"
@@ -42,11 +40,16 @@ timeout 25 env -u RAVEL_NO_SESSION -u DBUS_SESSION_BUS_ADDRESS -u WAYLAND_DISPLA
 rc=$?
 elapsed=$(( $(date +%s) - start ))
 
-if [ "$rc" -eq 124 ]; then
-  echo "XFAIL: RAV56-INST-1: a second launch with no URL kept running for 25 s as a second browser (same profile, same session.json)"
-  [ "$STRICT" = "--strict" ] && exit 1
-  exit 0
-fi
-echo "XPASS: RAV56-INST-1: the second launch exited after ${elapsed}s (rc=$rc); move this into the real suite"
-tail -5 "$T/b.log"
-exit 1
+fail() { echo "FAIL: $*"; echo "--- second launch:"; tail -5 "$T/b.log"; echo "--- running browser:"; tail -10 "$T/a.log"; exit 1; }
+[ "$rc" -eq 124 ] && fail "the second launch kept running for 25 s as a second browser"
+[ "$rc" -eq 0 ] || fail "the second launch exited with rc=$rc (expected 0)"
+[ "$elapsed" -le 5 ] || fail "the second launch took ${elapsed}s to hand off (expected a few hundred ms)"
+kill -0 "$A_PID" 2>/dev/null || fail "the running browser exited"
+for _ in $(seq 1 20); do
+  grep -q "a second launch raised this window" "$T/a.log" && break
+  sleep 0.25
+done
+grep -q "a second launch raised this window" "$T/a.log" || fail "the running browser never got the raise request"
+[ -S "$T/run/ravel/shell-handoff.sock" ] || fail "the running browser lost its handoff socket"
+echo "PASS: second launch with no URL raised the running browser and exited 0 after ${elapsed}s"
+exit 0

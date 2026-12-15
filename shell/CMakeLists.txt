@@ -2347,4 +2347,10 @@ foreach(_ravel_prop INCLUDE_DIRECTORIES COMPILE_DEFINITIONS COMPILE_OPTIONS LINK
     endif()
 endforeach()
 add_test(NAME ravel-known-bugs-tests COMMAND ravel-known-bugs-tests)
+
+# RAV-56 bug 1: a second plain launch raises the running browser and exits 0 (fully sandboxed:
+# throwaway HOME/XDG dirs, offscreen, no D-Bus/Wayland/X).
+add_test(NAME ravel-second-launch-test
+    COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/tests/second-launch-raises-running-browser.sh $<TARGET_FILE:ravel-shell>)
+set_tests_properties(ravel-second-launch-test PROPERTIES TIMEOUT 120)
 endif()
