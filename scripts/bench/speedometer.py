@@ -420,7 +420,9 @@ def other_bench_lock_held() -> bool:
         os.close(fd)
 
 
-def gate_check(args, cpus: list[int], *, check_load: bool = True, holding_lock: bool = False) -> tuple[bool, list[str], dict]:
+def gate_check(
+    args, cpus: list[int], *, check_load: bool = True, check_cores: bool = True, holding_lock: bool = False
+) -> tuple[bool, list[str], dict]:
     reasons: list[str] = []
     info: dict = {}
     load = os.getloadavg()
@@ -434,7 +436,7 @@ def gate_check(args, cpus: list[int], *, check_load: bool = True, holding_lock: 
         reasons.append("busy: " + "; ".join(busy[:6]) + (" ..." if len(busy) > 6 else ""))
     if not holding_lock and other_bench_lock_held():
         reasons.append(f"another benchmark holds {LOCK_PATH}")
-    if check_load:
+    if check_cores:
         busy_pct = core_busy(cpus)
         info["core_busy_percent"] = {str(k): round(v, 1) for k, v in busy_pct.items()}
         hot = {c: v for c, v in busy_pct.items() if v >= args.max_core_busy}
@@ -447,11 +449,15 @@ def gate_check(args, cpus: list[int], *, check_load: bool = True, holding_lock: 
     return not reasons, reasons, info
 
 
-def wait_for_gate(args, cpus, *, check_load=True, holding_lock=False, what="start") -> tuple[bool, list[str], dict, float]:
+def wait_for_gate(
+    args, cpus, *, check_load=True, check_cores=True, holding_lock=False, what="start"
+) -> tuple[bool, list[str], dict, float]:
     started = time.monotonic()
     last_msg = ""
     while True:
-        ok, reasons, info = gate_check(args, cpus, check_load=check_load, holding_lock=holding_lock)
+        ok, reasons, info = gate_check(
+            args, cpus, check_load=check_load, check_cores=check_cores, holding_lock=holding_lock
+        )
         waited = time.monotonic() - started
         if ok:
             return True, [], info, waited
@@ -537,6 +543,8 @@ def resolve_browser(args, b: str) -> dict:
     if b == "ravel":
         if args.ravel_bin:
             exe = Path(args.ravel_bin)
+            if not exe.exists():
+                raise SystemExit(f"--ravel-bin {exe} does not exist")
             info["store_path"] = None
         else:
             out = nix_eval("ravel.outPath")
@@ -915,21 +923,56 @@ def loopback_up() -> None:
         s.close()
 
 
-def kill_group(proc: subprocess.Popen | None, grace: float = 5.0) -> None:
-    if proc is None or proc.poll() is not None:
-        return
-    try:
-        os.killpg(proc.pid, signal.SIGTERM)
-    except OSError:
+def install_interrupt_handlers() -> None:
+    """Turn SIGINT, SIGTERM and SIGHUP into one KeyboardInterrupt, so `finally` blocks clean up.
+
+    Later signals are ignored, so a second Ctrl-C can't cut the cleanup short.
+    """
+
+    def ignore_more(signum, frame):  # noqa: ARG001
         pass
-    try:
-        proc.wait(timeout=grace)
-    except subprocess.TimeoutExpired:
+
+    def on_signal(signum, frame):  # noqa: ARG001
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, ignore_more)
+        raise KeyboardInterrupt(f"signal {signum}")
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, on_signal)
+
+
+def kill_groups(procs: list[subprocess.Popen | None], grace: float = 5.0) -> None:
+    """SIGTERM every process group at once, wait for the leaders, then SIGKILL what is left.
+
+    Each browser and compositor runs in its own session (its own process group), so it never
+    gets the terminal's Ctrl-C; this is what stops them. Groups are signalled even when their
+    leader has already exited, so helpers it left behind in the group go too.
+    """
+    procs = [p for p in procs if p is not None]
+    for p in procs:
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
+            os.killpg(p.pid, signal.SIGTERM)
         except OSError:
             pass
-        proc.wait(timeout=5)
+    deadline = time.monotonic() + grace
+    for p in procs:
+        try:
+            p.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+    for p in procs:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def kill_group(proc: subprocess.Popen | None, grace: float = 5.0) -> None:
+    kill_groups([proc], grace)
 
 
 def tail(path: Path, lines: int = 40) -> str:
@@ -1020,12 +1063,20 @@ def inner_main(spec_path: str) -> int:
     result_path = Path(spec["result_path"])
     out: dict = {"ok": False}
     weston = browser = None
+    install_interrupt_handlers()
     try:
+        # This runner (the static server, the result collection) stays off the benchmark CPUs;
+        # only the compositor and the browser are pinned to them, with taskset.
+        bench = set(parse_cpus(spec["cpus"]))
+        others = set(range(os.cpu_count() or 1)) - bench
+        if others:
+            os.sched_setaffinity(0, others)
+        out["harness_cpus"] = ",".join(str(c) for c in sorted(os.sched_getaffinity(0)))
         if spec["netns"]:
             loopback_up()
         # Children drop back to the real uid/gid inside a nested user namespace, so browsers
         # never run as (namespaced) root; the network namespace stays loopback-only.
-        drop = (
+        drop = ["taskset", "-c", spec["cpus"]] + (
             ["unshare", "--user", f"--map-user={spec['uid']}", f"--map-group={spec['gid']}", "--"]
             if spec["netns"]
             else []
@@ -1116,7 +1167,7 @@ def inner_main(spec_path: str) -> int:
             out["graphics"] = {
                 "presentation": "shareable bitmaps (CPU copy; GPU backing store unavailable)"
                 if "falling back to shareable bitmaps" in log_text
-                else "GPU backing store"
+                else "GPU backing store (inferred: no shareable-bitmap fallback in the log)"
             }
         out["page_load_seconds"] = round(server.first_request_at - t0, 2) if server.first_request_at else None
         out["requests"] = server.requests
@@ -1135,17 +1186,20 @@ def inner_main(spec_path: str) -> int:
                 if isinstance(m, dict)
             }
             score = metrics.get("Score", {}).get("mean")
-            if score is None:
-                out["error"] = "results had no Score metric"
+            # Speedometer's own rule for a valid result: a finite score above zero.
+            if not isinstance(score, (int, float)) or not math.isfinite(score) or score <= 0:
+                out["error"] = f"results had no valid Score (got {score!r})"
             else:
                 out["score"] = score
                 out["ok"] = True
         server.shutdown()
+    except KeyboardInterrupt:
+        out["ok"] = False
+        out["error"] = "interrupted"
     except Exception as exc:  # noqa: BLE001 - report every failure in the result file
         out["error"] = str(exc)
     finally:
-        kill_group(browser)
-        kill_group(weston)
+        kill_groups([browser, weston])
         if spec["browser"] in CHROMIUM_KINDS:
             # Read after the browser has shut down and written its Preferences.
             out["extensions"] = run_extensions(spec["browser"], sandbox)
@@ -1163,21 +1217,27 @@ def inner_main(spec_path: str) -> int:
 # --------------------------------------------------------------------------------------
 
 
-def iteration_command(args, spec_path: Path, unit: str, cpus_spec: str, use_scope: bool) -> list[str]:
+def iteration_command(args, spec_path: Path, unit: str, use_scope: bool) -> list[str]:
+    # The scope holds every process of one run, so stopping it reaps them all, whatever session
+    # or process group they ended up in. CPU pinning is done by the runner with taskset: the
+    # runner itself stays on the other CPUs (inherited from this process).
     cmd: list[str] = []
     if use_scope:
-        cmd += [
-            "systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}",
-            "-p", f"AllowedCPUs={cpus_spec}", "--",
-        ]
-    cmd += ["taskset", "-c", cpus_spec]
+        cmd += ["systemd-run", "--user", "--scope", "--quiet", "--collect", f"--unit={unit}", "--"]
     if args.netns:
         cmd += ["unshare", "--user", "--map-root-user", "--net", "--"]
     cmd += [sys.executable, "-I", str(Path(__file__).resolve()), "_inner", str(spec_path)]
     return cmd
 
 
-def run_one(args, browser: dict, cpus_spec: str, window, index: int, tag: str, use_scope: bool) -> dict:
+def stop_scope(unit: str) -> None:
+    subprocess.run(["systemctl", "--user", "stop", f"{unit}.scope"], capture_output=True, timeout=60)
+
+
+def run_one(
+    args, browser: dict, cpus_spec: str, window, index: int, tag: str, use_scope: bool,
+    *, warmup: bool = False, probe: bool = False,
+) -> dict:
     kind = browser["name"]
     sandbox = Path(tempfile.mkdtemp(prefix=f"ravel-bench-{kind}-", dir=args.sandbox_root))
     for sub in ("home", "config", "data", "state", "cache", "tmp", "run"):
@@ -1187,7 +1247,8 @@ def run_one(args, browser: dict, cpus_spec: str, window, index: int, tag: str, u
         "browser": kind,
         "binary": browser["binary"],
         "launch_env": browser.get("launch_env") or {},
-        "probe_graphics": index == 1,
+        "probe_graphics": probe,
+        "cpus": cpus_spec,
         "sandbox": str(sandbox),
         "result_path": str(sandbox / "result.json"),
         "speedometer_dir": str(SPEEDOMETER_DIR),
@@ -1204,8 +1265,8 @@ def run_one(args, browser: dict, cpus_spec: str, window, index: int, tag: str, u
     }
     spec_path = sandbox / "spec.json"
     spec_path.write_text(json.dumps(spec))
-    unit = f"ravel-bench-{tag}-{kind}-{index}"
-    cmd = iteration_command(args, spec_path, unit, cpus_spec, use_scope)
+    unit = f"ravel-bench-{tag}-{kind}-{'w' if warmup else ''}{index}"
+    cmd = iteration_command(args, spec_path, unit, use_scope)
     load_before = [round(x, 2) for x in os.getloadavg()]
     # Watch the rest of the machine while the browser runs (this process is pinned to the
     # other CPUs, so watching does not touch the benchmark cores).
@@ -1225,13 +1286,23 @@ def run_one(args, browser: dict, cpus_spec: str, window, index: int, tag: str, u
 
     watcher = threading.Thread(target=monitor, daemon=True)
     watcher.start()
+    proc = None
+    rc: int | str = "not started"
     try:
-        proc = subprocess.run(cmd, stdin=subprocess.DEVNULL, timeout=args.timeout + 90)
-        rc = proc.returncode
+        proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL)
+        rc = proc.wait(timeout=args.timeout + 90)
     except subprocess.TimeoutExpired:
         rc = "timeout"
-        if use_scope:
-            subprocess.run(["systemctl", "--user", "stop", f"{unit}.scope"], capture_output=True)
+    except KeyboardInterrupt:
+        # Ctrl-C, SIGTERM or SIGHUP: let the runner stop the browser and compositor itself,
+        # then reap whatever is left in the scope and delete the sandbox.
+        log(f"interrupted: stopping run {index} ({kind}) and cleaning up")
+        stop.set()
+        cleanup_run(proc, unit, use_scope)
+        if not args.keep_sandbox:
+            shutil.rmtree(sandbox, ignore_errors=True)
+        raise
+    cleanup_run(proc, unit, use_scope)
     try:
         result = json.loads((sandbox / "result.json").read_text())
     except (OSError, ValueError):
@@ -1239,6 +1310,8 @@ def run_one(args, browser: dict, cpus_spec: str, window, index: int, tag: str, u
     stop.set()
     watcher.join(timeout=10)
     result["index"] = index
+    if warmup:
+        result["warmup"] = True
     result["load_before"] = load_before
     result["peak_load_during"] = round(peak_load[0], 2)
     if seen:
@@ -1249,6 +1322,23 @@ def run_one(args, browser: dict, cpus_spec: str, window, index: int, tag: str, u
     if not args.keep_sandbox and result.get("ok"):
         shutil.rmtree(sandbox, ignore_errors=True)
     return result
+
+
+def cleanup_run(proc: subprocess.Popen | None, unit: str, use_scope: bool) -> None:
+    """Stop one run completely: the runner, then everything still in its scope."""
+    if proc is not None and proc.poll() is None:
+        try:
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+        except OSError:
+            pass
+    if use_scope:
+        # Backstop after every run, not only on errors: anything that left the browser's process
+        # group (or a compositor that didn't exit) is still in the scope, and this kills it.
+        stop_scope(unit)
 
 
 def summarize(runs: list[dict]) -> dict:
@@ -1308,6 +1398,8 @@ def cmd_run(args) -> int:
         raise SystemExit(f"--browser takes one or more of {', '.join(BROWSERS)} (comma-separated, no repeats)")
     if args.iterations < 1:
         raise SystemExit("--iterations must be at least 1")
+    if args.warmup < 0:
+        raise SystemExit("--warmup can't be negative")
     if args.out and len(kinds) > 1 and not Path(args.out).is_dir():
         raise SystemExit("with several browsers, --out must be an existing directory")
 
@@ -1376,40 +1468,54 @@ def cmd_run(args) -> int:
     env_rec["gate_skipped"] = bool(args.skip_gate)
 
     runs: dict[str, list[dict]] = {k: [] for k in kinds}
+    warmups: dict[str, list[dict]] = {k: [] for k in kinds}
     failures: dict[str, list[dict]] = {k: [] for k in kinds}
     stopped = False
+    # Rotate the order every round (A B C, B C A, C A B, ...), so each browser takes each
+    # position equally often and slow drift hits all of them alike. Warm-up rounds come first,
+    # are discarded from the statistics, and also carry the one-off graphics probes, so no
+    # timed run shares a sandbox with a probe.
+    schedule = [(True, w, kinds[(w - 1) % len(kinds):] + kinds[:(w - 1) % len(kinds)]) for w in range(1, args.warmup + 1)]
+    schedule += [(False, i, kinds[(i - 1) % len(kinds):] + kinds[:(i - 1) % len(kinds)]) for i in range(1, args.iterations + 1)]
+    probed: set[str] = set()
+    core_busy_before = gate_info.get("core_busy_percent")
     first = True
-    for i in range(1, args.iterations + 1):
-        # A B, B A, A B, ...: alternating the order cancels "who ran first" effects.
-        order = kinds if i % 2 == 1 else list(reversed(kinds))
+    for warm, i, order in schedule:
+        what = f"warm-up {i}/{args.warmup}" if warm else f"run {i}/{args.iterations}"
         for kind in order:
             if not first:
                 time.sleep(args.cooldown)
                 if not args.skip_gate:
-                    # Our own previous run raised the load average, so between runs only the
-                    # "no builds / no other benchmark" part of the gate applies.
+                    # Our own previous run raised the load average, so between runs the load
+                    # average isn't checked; the benchmark CPUs being idle, no builds and no
+                    # other benchmark are.
                     saved = args.wait_idle
                     args.wait_idle = args.between_wait
-                    ok_between, why, _, _ = wait_for_gate(
-                        args, cpus, check_load=False, holding_lock=True, what=f"run {i} ({kind})"
+                    ok_between, why, between_info, _ = wait_for_gate(
+                        args, cpus, check_load=False, check_cores=True, holding_lock=True, what=f"{what} ({kind})"
                     )
                     args.wait_idle = saved
+                    core_busy_before = between_info.get("core_busy_percent")
                     if not ok_between:
                         log("stopping: the machine stayed busy between runs: " + "; ".join(why))
-                        failures[kind].append({"index": i, "error": "gate failed between runs: " + "; ".join(why)})
+                        failures[kind].append({"index": i, "warmup": warm, "error": "gate failed between runs: " + "; ".join(why)})
                         stopped = True
                         break
             first = False
-            log(f"run {i}/{args.iterations}: {kind} on CPUs {cpus_spec}, {args.display} {args.window}")
-            res = run_one(args, browsers[kind], cpus_spec, window, i, tag, use_scope)
+            log(f"{what}: {kind} on CPUs {cpus_spec}, {args.display} {args.window}")
+            probe = kind not in probed
+            probed.add(kind)
+            res = run_one(args, browsers[kind], cpus_spec, window, i, tag, use_scope, warmup=warm, probe=probe)
+            res["core_busy_before"] = core_busy_before
             if res.get("ok"):
                 log(
-                    f"run {i}: {kind} score {res['score']:.2f} ({res['wall_seconds']}s)"
+                    f"{what}: {kind} score {res['score']:.2f} ({res['wall_seconds']}s)"
+                    + (" [warm-up, not counted]" if warm else "")
                     + (f" DISTURBED by {', '.join(res['disturbed_by'][:3])}" if res.get("disturbed_by") else "")
                 )
-                runs[kind].append(res)
+                (warmups if warm else runs)[kind].append(res)
             else:
-                log(f"run {i} {kind} FAILED: {str(res.get('error'))[:2000]}")
+                log(f"{what} {kind} FAILED: {str(res.get('error'))[:2000]}")
                 failures[kind].append(res)
                 if args.stop_on_failure:
                     stopped = True
@@ -1439,12 +1545,15 @@ def cmd_run(args) -> int:
             "ravel": repo,
             "settings": {
                 "iterations": args.iterations,
+                "warmup": args.warmup,
                 "interleaved_with": [k for k in kinds if k != kind],
+                "order": "rotated each round (A B C, B C A, C A B, ...)",
                 "cpus": cpus_spec,
-                "cpu_pinning": ("systemd user scope (AllowedCPUs) + " if use_scope else "") + "taskset (sched_setaffinity)",
+                "cpu_pinning": "taskset (sched_setaffinity) on compositor and browser; harness and static server on the other CPUs"
+                + ("; each run in its own systemd user scope (for cleanup)" if use_scope else ""),
                 "display": args.display,
                 "compositor": first_ok.get("compositor"),
-                "graphics": next((r.get("graphics") for r in kind_runs if r.get("graphics")), None),
+                "graphics": next((r.get("graphics") for r in warmups[kind] + kind_runs if r.get("graphics")), None),
                 "window": args.window,
                 "viewport": {
                     k: (first_ok.get("page") or {}).get(k) for k in ("innerWidth", "innerHeight", "devicePixelRatio")
@@ -1462,6 +1571,8 @@ def cmd_run(args) -> int:
             "started_at": started.isoformat(timespec="seconds"),
             "finished_at": finished.isoformat(timespec="seconds"),
             "runs": kind_runs,
+            "warmup_runs": warmups[kind],
+            "stopped_early": stopped,
             "failures": failures[kind],
             "summary": summarize(kind_runs),
             "command": [Path(sys.argv[0]).name, *sys.argv[1:]],
@@ -1483,6 +1594,9 @@ def cmd_run(args) -> int:
     if len(paths) > 1:
         print()
         cmd_compare(argparse.Namespace(files=paths, all=False))
+    if stopped:
+        log("the benchmark stopped early; the results files hold only the runs that finished")
+        return 1
     return 0 if all(runs[k] for k in kinds) else 1
 
 
@@ -1491,31 +1605,88 @@ def cmd_run(args) -> int:
 # --------------------------------------------------------------------------------------
 
 
+def browser_label(doc: dict) -> str:
+    """Ravel by its commit; the other browsers by their own build, not Ravel's commit."""
+    b = doc.get("browser", {})
+    name = b.get("name", "?")
+    if name == "ravel":
+        return f"ravel@{(doc.get('ravel') or {}).get('short') or '?'}"
+    store = b.get("store_path")
+    if store:
+        return Path(store).name.split("-", 1)[-1]
+    return f"{name} {b.get('version') or ''}".strip()
+
+
 def label_of(doc: dict, path: str) -> str:
-    b = doc.get("browser", {}).get("name", "?")
-    c = (doc.get("ravel") or {}).get("short") or "?"
-    return f"{b}@{c} {doc.get('started_at', '')[:16]} ({Path(path).name})"
+    return f"{browser_label(doc)} {doc.get('started_at', '')[:16]} ({Path(path).name})"
+
+
+def holm(pvalues: list[float]) -> list[float]:
+    """Holm-Bonferroni adjusted p-values (NaN entries are left out of the family)."""
+    ranked = sorted((p, i) for i, p in enumerate(pvalues) if not math.isnan(p))
+    m = len(ranked)
+    out = [float("nan")] * len(pvalues)
+    running = 0.0
+    for rank, (p, i) in enumerate(ranked):
+        running = max(running, min(1.0, (m - rank) * p))
+        out[i] = running
+    return out
+
+
+def fmt_p(p: float) -> str:
+    if math.isnan(p):
+        return "-"
+    return f"{p:.3f}" if p >= 0.001 else "<0.001"
+
+
+def load_results(path: str) -> dict:
+    try:
+        doc = json.loads(Path(path).read_text())
+    except OSError as exc:
+        raise SystemExit(f"{path}: can't read it ({exc.strerror or exc})")
+    except ValueError as exc:
+        raise SystemExit(f"{path}: not a JSON results file ({exc})")
+    if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
+        raise SystemExit(f"{path}: not a {SCHEMA} results file")
+    return doc
 
 
 def cmd_compare(args) -> int:
-    docs = []
-    for p in args.files:
-        doc = json.loads(Path(p).read_text())
-        if doc.get("schema") != SCHEMA:
-            raise SystemExit(f"{p}: not a {SCHEMA} results file")
-        docs.append((p, doc))
+    docs = [(p, load_results(p)) for p in args.files]
     base_path, base = docs[0]
     print("Files:")
     for i, (p, d) in enumerate(docs):
         n = d["summary"]["score"].get("n", 0)
-        print(f"  [{chr(65 + i)}] {label_of(d, p)}  — {n} runs, display {d['settings']['display']}, CPUs {d['settings']['cpus']}")
+        print(
+            f"  [{chr(65 + i)}] {label_of(d, p)}  — {n} run{'s' if n != 1 else ''}, "
+            f"display {d['settings']['display']}, CPUs {d['settings']['cpus']}"
+        )
     warn = []
-    for p, d in docs[1:]:
-        for key in ("display", "window", "cpus"):
-            if d["settings"].get(key) != base["settings"].get(key):
-                warn.append(f"{Path(p).name}: {key} differs ({d['settings'].get(key)} vs {base['settings'].get(key)})")
-        if d["environment"].get("cpu_model") != base["environment"].get("cpu_model"):
-            warn.append(f"{Path(p).name}: different CPU — not a same-machine comparison")
+    for p, d in docs:
+        name = Path(p).name
+        if d["settings"] is not base["settings"]:
+            for key in ("display", "window", "cpus"):
+                if d["settings"].get(key) != base["settings"].get(key):
+                    warn.append(f"{name}: {key} differs ({d['settings'].get(key)} vs {base['settings'].get(key)})")
+            if d["environment"].get("cpu_model") != base["environment"].get("cpu_model"):
+                warn.append(f"{name}: different CPU — not a same-machine comparison")
+        if d["environment"].get("gate_skipped"):
+            warn.append(f"{name}: taken with --skip-gate (not controlled)")
+        if d.get("failures"):
+            warn.append(f"{name}: {len(d['failures'])} failed run(s)")
+        if d.get("stopped_early"):
+            warn.append(f"{name}: the benchmark stopped early")
+        disturbed = [r.get("index") for r in d.get("runs", []) if r.get("disturbed_by")]
+        if disturbed:
+            warn.append(f"{name}: run(s) {', '.join(map(str, disturbed))} overlapped a build or another benchmark")
+    seen_builds: dict[str, set] = {}
+    for p, d in docs:
+        b = d.get("browser", {})
+        if b.get("name") != "ravel" and b.get("store_path"):
+            seen_builds.setdefault(b["name"], set()).add(b["store_path"])
+    for name, builds in seen_builds.items():
+        if len(builds) > 1:
+            warn.append(f"{name}: the files measure different builds ({', '.join(sorted(Path(x).name[:12] for x in builds))})")
     for w in warn:
         print(f"  WARNING: {w}")
     print()
@@ -1532,31 +1703,43 @@ def cmd_compare(args) -> int:
     else:
         metrics += [n for n in all_names if is_suite_metric(n)]
 
-    header = ["metric", "A"] + [f"{chr(66 + i)}" for i in range(len(docs) - 1)]
-    for i in range(1, len(docs)):
-        header += [f"{chr(65 + i)} vs A", "p", ""]
-    rows = [header]
-    for m in metrics:
-        av = values(base, m)
-        row = [m + (" (higher=better)" if m == "Score" else "")]
-        row.append(fmt_stat(describe(av)))
-        for _, d in docs[1:]:
-            row.append(fmt_stat(describe(values(d, m))))
-        for _, d in docs[1:]:
-            bv = values(d, m)
+    # Per comparison (B vs A, C vs A, ...): the Score is the primary result and is tested on its
+    # own. The other rows are a family of many tests, so their p-values are Holm-adjusted within
+    # the comparison, and only the adjusted value decides "better"/"worse".
+    cells: list[list[tuple[str, str, float, float, str]]] = []
+    for _, d in docs[1:]:
+        col = []
+        for m in metrics:
+            av, bv = values(base, m), values(d, m)
             if not av or not bv:
-                row += ["-", "-", ""]
+                col.append(("-", "-", float("nan"), float("nan"), ""))
                 continue
             ma, mb = sum(av) / len(av), sum(bv) / len(bv)
             pct = 100.0 * (mb - ma) / ma if ma else float("nan")
-            _, p = welch(av, bv)
+            _, pv = welch(av, bv)
             better = (mb > ma) if m == "Score" else (mb < ma)
-            sig = ""
-            if not math.isnan(p) and p < 0.05:
-                sig = "better" if better else "worse"
-            elif math.isnan(p):
-                sig = "n<2"
-            row += [f"{pct:+.1f}%", "-" if math.isnan(p) else (f"{p:.3f}" if p >= 0.001 else "<0.001"), sig]
+            col.append((f"{pct:+.1f}%", "better" if better else "worse", pv, float("nan"), ""))
+        adjusted = holm([c[2] for c in col[1:]])
+        col = [col[0]] + [(c[0], c[1], c[2], a, "") for c, a in zip(col[1:], adjusted)]
+        cells.append(col)
+
+    header = ["metric", "A"] + [f"{chr(66 + i)}" for i in range(len(docs) - 1)]
+    for i in range(1, len(docs)):
+        header += [f"{chr(65 + i)} vs A", "p", "p Holm", ""]
+    rows = [header]
+    for j, m in enumerate(metrics):
+        row = [m + (" (higher=better)" if m == "Score" else "")]
+        row.append(fmt_stat(describe(values(base, m))))
+        for _, d in docs[1:]:
+            row.append(fmt_stat(describe(values(d, m))))
+        for col in cells:
+            pct, direction, pv, padj, _ = col[j]
+            decisive = pv if j == 0 else padj
+            if pct == "-":
+                row += ["-", "-", "-", ""]
+                continue
+            sig = "n<2" if math.isnan(pv) else (direction if decisive < 0.05 else "")
+            row += [pct, fmt_p(pv), "(primary)" if j == 0 else fmt_p(padj), sig]
         rows.append(row)
     widths = [max(len(r[i]) for r in rows) for i in range(len(header))]
     for j, r in enumerate(rows):
@@ -1564,8 +1747,11 @@ def cmd_compare(args) -> int:
         if j == 0:
             print("  ".join("-" * w for w in widths))
     print()
-    print("Score is runs per minute (higher is better); suite rows are milliseconds (lower is better).")
-    print("Values are mean ± 95% confidence half-width. p is Welch's t-test; 'better'/'worse' means p < 0.05.")
+    print("Score is Speedometer's 1000 / geometric mean of the suite times in ms (higher is better);")
+    print("the other rows are milliseconds (lower is better). Values are mean ± 95% confidence half-width.")
+    print("p is Welch's t-test. The Score is the primary result and is judged on its own p. The other rows")
+    print(f"are judged on the Holm-adjusted p (family: the {len(metrics) - 1} non-Score rows of each comparison);")
+    print("'better'/'worse' means the deciding p is under 0.05.")
     return 0
 
 
@@ -1607,6 +1793,8 @@ def main(argv: list[str]) -> int:
                    help="ravel, ladybird, helium, firefox or chromium; several comma-separated (e.g. ravel,ladybird) "
                         "alternate run by run and write one results file each")
     r.add_argument("--iterations", type=int, default=10, help="fresh-browser runs (default 10)")
+    r.add_argument("--warmup", type=int, default=1,
+                   help="discarded warm-up runs per browser before the timed ones (default 1)")
     r.add_argument("--inner-iterations", type=int, default=1,
                    help="Speedometer iterations inside each run (Speedometer's iterationCount, default 1)")
     r.add_argument("--out", help="results file or directory (default ~/.local/share/ravel/bench/<date>-<browser>-<commit>.json)")
@@ -1654,7 +1842,14 @@ def main(argv: list[str]) -> int:
     args = ap.parse_args(argv)
     if args.cmd == "compare" and len(args.files) < 2:
         ap.error("compare needs at least two files")
-    return args.func(args)
+    if args.cmd == "run":
+        install_interrupt_handlers()
+    try:
+        return args.func(args)
+    except KeyboardInterrupt:
+        log("interrupted; the browser, compositor, scope and sandbox of the current run were cleaned up "
+            "and no results file was written")
+        return 130
 
 
 if __name__ == "__main__":
