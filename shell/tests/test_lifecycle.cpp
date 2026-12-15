@@ -11,14 +11,19 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QDir>
+#include <QFile>
 #include <QSet>
+#include <QTemporaryDir>
 
 #include <cmath>
 #include <iostream>
 #include <unistd.h>
 
 using Ravel::CgroupFreezer;
+using Ravel::DiscardReason;
 using Ravel::DiscardSnapshot;
+namespace DiscardBlocker = Ravel::DiscardBlocker;
 using Ravel::LifecycleState;
 using Ravel::MediaController;
 using Ravel::PsiMemoryMonitor;
@@ -43,14 +48,17 @@ void testCgroupPathAndEventsParsing()
     pid_t const shellPid = 4242;
     pid_t const childPid = 9001;
 
+    // RAV-48: one scope per TAB (ravel-tab-<shellPid>-<tabId>.scope), holding every process of the tab.
     expect(CgroupFreezer::expectedScopeName(shellPid, childPid) == QStringLiteral("ravel-tab-4242-9001.scope"),
-        QStringLiteral("expectedScopeName formats shellPid-targetPid"));
-    expect(CgroupFreezer::expectedScopeName(shellPid, shellPid).isEmpty(),
-        QStringLiteral("expectedScopeName rejects self pid"));
-    expect(CgroupFreezer::expectedScopeName(shellPid, 1).isEmpty(),
-        QStringLiteral("expectedScopeName rejects pid 1"));
-    expect(CgroupFreezer::expectedScopeName(shellPid, 0).isEmpty(),
-        QStringLiteral("expectedScopeName rejects pid 0"));
+        QStringLiteral("expectedScopeName formats shellPid-tabId"));
+    expect(CgroupFreezer::expectedScopeName(shellPid, 0) == QStringLiteral("ravel-tab-4242-0.scope"),
+        QStringLiteral("expectedScopeName accepts tab id 0"));
+    expect(CgroupFreezer::expectedScopeName(shellPid, -1).isEmpty(),
+        QStringLiteral("expectedScopeName rejects negative tab ids"));
+    expect(CgroupFreezer::expectedScopeName(1, 5).isEmpty(),
+        QStringLiteral("expectedScopeName rejects shell pid 1"));
+    expect(CgroupFreezer::expectedScopeName(0, 5).isEmpty(),
+        QStringLiteral("expectedScopeName rejects shell pid 0"));
 
     QByteArray const procCgroup = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/ravel-tab-4242-9001.scope\n";
     QString const relPath = CgroupFreezer::parseCgroupV2RelativePath(procCgroup);
@@ -644,6 +652,303 @@ void testRav42AgentBusyExemptionAndBackgroundWake()
         QStringLiteral("waking discarded agentOpened tab never activates it or switches Space"));
 }
 
+// ---------------------------------------------------------------------------------------------
+// RAV-48 step 1: whole-tab freezing (fake cgroup tree) and upstream discard signals
+// ---------------------------------------------------------------------------------------------
+
+QSet<pid_t> readProcsFile(QString const& path)
+{
+    QSet<pid_t> out;
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return out;
+    for (QByteArray const& line : f.readAll().split('\n')) {
+        bool ok = false;
+        qint64 const v = line.trimmed().toLongLong(&ok);
+        if (ok)
+            out.insert(static_cast<pid_t>(v));
+    }
+    return out;
+}
+
+QByteArray readFileTrimmed(QString const& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return f.readAll().trimmed();
+}
+
+QString fakeScopeDir(QTemporaryDir const& root, CgroupFreezer const& freezer, int tabId)
+{
+    return QDir(root.path()).canonicalPath() + QStringLiteral("/app.slice/")
+        + CgroupFreezer::expectedScopeName(freezer.shellPid(), tabId);
+}
+
+void testWholeTabFreezeInFakeCgroupTree()
+{
+    QTemporaryDir root;
+    expect(root.isValid(), QStringLiteral("temp cgroup root created"));
+    CgroupFreezer freezer;
+    freezer.setFakeCgroupRootForTesting(root.path());
+    expect(freezer.isAvailable() && freezer.backend() == QStringLiteral("fake-cgroup-tree"),
+        QStringLiteral("fake cgroup tree backend is available"));
+
+    // A hidden tab whose top-level renderer embeds two cross-site iframes (two more renderers).
+    int const tab = 7;
+    pid_t const mainPid = 71001;
+    pid_t const iframeA = 71002;
+    pid_t const iframeB = 71003;
+    freezer.setTabPids(tab, { mainPid, iframeA, iframeB }, mainPid);
+    freezer.setTabFreezeEligible(tab, true);
+
+    QString const dir = fakeScopeDir(root, freezer, tab);
+    QSet<pid_t> const procs = readProcsFile(dir + QStringLiteral("/cgroup.procs"));
+    expect(procs == QSet<pid_t>({ mainPid, iframeA, iframeB }),
+        QStringLiteral("all three processes of the hidden tab are in its scope's cgroup.procs (got %1)").arg(procs.size()));
+    expect(freezer.cgroupDirForTab(tab) == dir, QStringLiteral("scope dir is ravel-tab-<shell>-<tab>.scope"));
+    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "1",
+        QStringLiteral("the tab's scope has cgroup.freeze = 1"));
+    expect(freezer.isTabFrozen(tab) && freezer.isPidFrozen(iframeA) && freezer.isPidFrozen(iframeB),
+        QStringLiteral("main renderer and both iframe renderers report frozen"));
+
+    // A new iframe process appearing while frozen joins the same (frozen) scope.
+    pid_t const iframeC = 71004;
+    freezer.setTabPids(tab, { mainPid, iframeA, iframeB, iframeC }, mainPid);
+    expect(readProcsFile(dir + QStringLiteral("/cgroup.procs")).contains(iframeC),
+        QStringLiteral("a new iframe process is added to the tab's scope"));
+
+    // Thawing the tab writes 0 synchronously.
+    expect(freezer.thawTab(tab), QStringLiteral("thawTab succeeds"));
+    expect(readFileTrimmed(dir + QStringLiteral("/cgroup.freeze")) == "0" && !freezer.isTabFrozen(tab),
+        QStringLiteral("thawTab writes cgroup.freeze = 0 synchronously"));
+
+    // Containment: nothing outside <root>/app.slice/ravel-tab-<shell>-<tab>.scope was created.
+    QStringList const slices = QDir(root.path() + QStringLiteral("/app.slice")).entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    expect(slices == QStringList { CgroupFreezer::expectedScopeName(freezer.shellPid(), tab) },
+        QStringLiteral("only the tab's own scope exists in the fake tree"));
+}
+
+void testSharedRendererNeverFrozenWhileVisible()
+{
+    QTemporaryDir root;
+    CgroupFreezer freezer;
+    freezer.setFakeCgroupRootForTesting(root.path());
+
+    // Two tabs share one renderer (same site). Tab 21 is visible, tab 22 hidden with its own iframe.
+    int const visibleTab = 21;
+    int const hiddenTab = 22;
+    pid_t const shared = 72001;
+    pid_t const hiddenIframe = 72002;
+    freezer.setVisibleTabs({ visibleTab });
+    freezer.setTabPids(visibleTab, { shared }, shared);
+    freezer.setTabPids(hiddenTab, { shared, hiddenIframe }, shared);
+    freezer.setTabFreezeEligible(hiddenTab, true);
+    // Even a stray "eligible" flag on the visible tab must not freeze it (visible guard).
+    freezer.setTabFreezeEligible(visibleTab, true);
+
+    expect(!freezer.isPidFreezeRequested(shared) && !freezer.isPidFrozen(shared),
+        QStringLiteral("the shared renderer of a visible tab is never frozen"));
+    expect(freezer.hostsPartOfVisibleTab(shared) && !freezer.isPidFreezable(shared),
+        QStringLiteral("shared renderer is flagged as hosting part of a visible tab"));
+    QString const hiddenDir = fakeScopeDir(root, freezer, hiddenTab);
+    expect(!readProcsFile(hiddenDir + QStringLiteral("/cgroup.procs")).contains(shared),
+        QStringLiteral("the shared renderer is not placed in the hidden tab's scope"));
+    expect(freezer.isPidFreezeRequested(hiddenIframe),
+        QStringLiteral("the hidden tab's own iframe renderer still freezes"));
+
+    // Now the other way round: a hidden, frozen tab's iframe process starts hosting part of a tab
+    // the user sees. Its scope thaws at once, the process moves to the visible tab's own unfrozen
+    // scope, and the rest of the hidden tab freezes again.
+    int const frozenTab = 23;
+    int const shownTab = 24;
+    pid_t const frozenMain = 73001;
+    pid_t const embed = 73002;
+    freezer.setTabPids(frozenTab, { frozenMain, embed }, frozenMain);
+    freezer.setTabFreezeEligible(frozenTab, true);
+    QString const frozenDir = fakeScopeDir(root, freezer, frozenTab);
+    expect(freezer.isPidFreezeRequested(embed) && readProcsFile(frozenDir + QStringLiteral("/cgroup.procs")).contains(embed),
+        QStringLiteral("embed process frozen inside the hidden tab's scope"));
+
+    bool sawEmbedFrozenWhileShown = false;
+    QObject::connect(&freezer, &CgroupFreezer::pidFrozenChanged, &freezer, [&](qint64 pid, bool frozen) {
+        if (pid == embed && frozen && freezer.isTabVisible(shownTab))
+            sawEmbedFrozenWhileShown = true;
+    });
+    freezer.setVisibleTabs({ visibleTab, shownTab });
+    freezer.setTabPids(shownTab, { 74001, embed }, 74001);
+    expect(!freezer.isPidFreezeRequested(embed) && !sawEmbedFrozenWhileShown,
+        QStringLiteral("embed process thawed as soon as a visible tab hosts it, and never re-frozen"));
+    QString const shownDir = fakeScopeDir(root, freezer, shownTab);
+    expect(readProcsFile(shownDir + QStringLiteral("/cgroup.procs")).contains(embed)
+            && !readProcsFile(frozenDir + QStringLiteral("/cgroup.procs")).contains(embed),
+        QStringLiteral("embed process moved to the visible tab's own (unfrozen) scope"));
+    expect(readFileTrimmed(shownDir + QStringLiteral("/cgroup.freeze")) == "0",
+        QStringLiteral("the visible tab's scope stays thawed"));
+    expect(freezer.isTabFrozen(frozenTab) && readFileTrimmed(frozenDir + QStringLiteral("/cgroup.freeze")) == "1",
+        QStringLiteral("the hidden tab refreezes without the shared process"));
+}
+
+struct LifecycleFixture {
+    RavelConfig cfg { false };
+    TabManager tabs;
+    MediaController media;
+    qint64 now { 50'000'000 };
+    QSet<pid_t> frozenPids;
+    TabLifecycleManager mgr { true };
+
+    explicit LifecycleFixture(QString const& toml)
+    {
+        cfg.loadFromTomlStrings(toml);
+        tabs.setConfigForTesting(&cfg);
+        media.setConfigForTesting(&cfg);
+        media.setTabManager(&tabs);
+        mgr.setClockForTesting([this]() { return now; });
+        mgr.freezer().setTestBackendHooks(CgroupFreezer::TestBackendHooks {
+            .freezePid = [this](pid_t pid) {
+                frozenPids.insert(pid);
+                return true;
+            },
+            .thawPid = [this](pid_t pid) {
+                frozenPids.remove(pid);
+                return true;
+            },
+            .isPidFrozen = [this](pid_t pid) {
+                return frozenPids.contains(pid);
+            },
+        });
+        mgr.bind(&tabs, &media, &cfg);
+    }
+
+    ~LifecycleFixture()
+    {
+        mgr.thawAllAndShutdown();
+    }
+};
+
+void testUpstreamBlockersKeepTabsLoaded()
+{
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"30m\"\n"
+        "psi_discard = true\n"));
+
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const editing = fx.tabs.createTab(QStringLiteral("https://editor.example"), false);
+    int const prompting = fx.tabs.createTab(QStringLiteral("https://prompt.example"), false);
+    int const recentAudio = fx.tabs.createTab(QStringLiteral("https://music.example"), false);
+    int const plain = fx.tabs.createTab(QStringLiteral("https://plain.example"), false);
+    int const policyOnly = fx.tabs.createTab(QStringLiteral("https://policy.example"), false);
+    fx.tabs.activateTab(active);
+
+    QHash<int, quint32> blockers {
+        { editing, DiscardBlocker::UserEdits },
+        { prompting, DiscardBlocker::AwaitingPermissionPrompt },
+        { recentAudio, DiscardBlocker::RecentlyPlayedAudio },
+        // Ravel-policy blockers (visibility, pinning, session-history reporting) never count.
+        { policyOnly, DiscardBlocker::NotRestorable | DiscardBlocker::Pinned | DiscardBlocker::CurrentTabOfWindow },
+    };
+    fx.mgr.setDiscardSignalsForTesting(
+        [&](int tabId, DiscardReason reason) -> quint32 {
+            // A user's own unload is never even asked about.
+            expect(reason != DiscardReason::UserRequest, QStringLiteral("manual unload does not consult blockers"));
+            return blockers.value(tabId, DiscardBlocker::None);
+        },
+        [](int) { return true; });
+
+    int pid = 75001;
+    for (int tid : { active, editing, prompting, recentAudio, plain, policyOnly })
+        fx.mgr.freezer().associateTabWithPid(tid, pid++);
+
+    qint64 const twoHoursAgo = fx.now - 2LL * 60LL * 60LL * 1000LL;
+    for (int tid : { editing, prompting, recentAudio, plain, policyOnly })
+        fx.tabs.setTabLastActivatedMsForTesting(tid, twoHoursAgo);
+
+    fx.mgr.runLifecycleSweepNow(fx.now);
+    // The sweep's first pass freezes; tabs idle past discard_after unload in the same pass.
+    expect(fx.tabs.isTabUnloaded(plain), QStringLiteral("unblocked idle tab unloads"));
+    expect(fx.tabs.isTabUnloaded(policyOnly), QStringLiteral("tab with only Ravel-policy blockers unloads"));
+    for (int tid : { editing, prompting, recentAudio }) {
+        expect(!fx.tabs.isTabUnloaded(tid),
+            QStringLiteral("tab %1 with an upstream blocker is never unloaded by the sweep").arg(tid));
+    }
+    expect(fx.mgr.lastDiscardBlockers(editing) == DiscardBlocker::UserEdits,
+        QStringLiteral("the blocker that kept the tab loaded is remembered"));
+
+    // Blocked tabs still freeze (they just don't unload), and repeated sweeps keep them loaded.
+    fx.mgr.runLifecycleSweepNow(fx.now);
+    fx.now += 15'000;
+    fx.mgr.runLifecycleSweepNow(fx.now);
+    for (int tid : { editing, prompting, recentAudio }) {
+        expect(fx.tabs.tabLifecycleState(tid) == QStringLiteral("frozen"),
+            QStringLiteral("blocked tab %1 stays frozen across sweeps").arg(tid));
+    }
+
+    // Memory pressure respects the same blockers.
+    expect(fx.mgr.selectPsiDiscardCandidate() < 0,
+        QStringLiteral("PSI finds no candidate when every hidden tab has a blocker"));
+
+    // A manual "Unload tab" always works.
+    fx.mgr.discardTabNow(editing);
+    expect(fx.tabs.isTabUnloaded(editing), QStringLiteral("manual unload of a tab with UserEdits works"));
+}
+
+void testPsiPrefersTabsWhoseDiscardEndsAProcess()
+{
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"2h\"\n"
+        "psi_discard = true\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const olderShared = fx.tabs.createTab(QStringLiteral("https://shared.example/a"), false);
+    int const newerOwn = fx.tabs.createTab(QStringLiteral("https://own.example"), false);
+    fx.tabs.activateTab(active);
+    fx.mgr.setDiscardSignalsForTesting(
+        [](int, DiscardReason) -> quint32 { return DiscardBlocker::None; },
+        [&](int tabId) { return tabId == newerOwn; });
+    fx.mgr.freezer().associateTabWithPid(olderShared, 76001);
+    fx.mgr.freezer().associateTabWithPid(newerOwn, 76002);
+    fx.tabs.setTabLastActivatedMsForTesting(olderShared, fx.now - 40LL * 60LL * 1000LL);
+    fx.tabs.setTabLastActivatedMsForTesting(newerOwn, fx.now - 20LL * 60LL * 1000LL);
+    fx.mgr.runLifecycleSweepNow(fx.now);
+    expect(fx.tabs.tabLifecycleState(olderShared) == QStringLiteral("frozen")
+            && fx.tabs.tabLifecycleState(newerOwn) == QStringLiteral("frozen"),
+        QStringLiteral("both hidden tabs frozen"));
+    expect(fx.mgr.selectPsiDiscardCandidate() == newerOwn,
+        QStringLiteral("PSI prefers the tab whose unload lets a process exit over an older shared one"));
+}
+
+void testActivationThawsEveryProcessBeforeShowing()
+{
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "freeze_after = \"2m\"\n"
+        "discard_after = \"2h\"\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const hidden = fx.tabs.createTab(QStringLiteral("https://iframes.example"), false);
+    fx.tabs.activateTab(active);
+    QSet<pid_t> const procs { 77001, 77002, 77003 };
+    fx.mgr.freezer().setTabPids(hidden, procs, 77001);
+    expect(fx.mgr.freezeTabNow(hidden), QStringLiteral("freezeTabNow freezes the whole tab"));
+    expect(fx.frozenPids.contains(procs), QStringLiteral("main + both iframe processes frozen"));
+
+    bool anyFrozenWhenShown = true;
+    QMetaObject::Connection conn = QObject::connect(&fx.tabs, &TabManager::activeTabChanged, &fx.tabs, [&]() {
+        if (fx.tabs.activeTabId() == hidden)
+            anyFrozenWhenShown = fx.frozenPids.intersects(procs);
+    });
+    fx.tabs.activateTab(hidden);
+    QObject::disconnect(conn);
+    expect(!anyFrozenWhenShown, QStringLiteral("every process of the tab is thawed before it becomes the active tab"));
+    expect(!fx.frozenPids.intersects(procs) && fx.tabs.tabLifecycleState(hidden) == QStringLiteral("active"),
+        QStringLiteral("activated tab is fully thawed and active"));
+}
+
 }
 
 int main(int argc, char** argv)
@@ -659,6 +964,11 @@ int main(int argc, char** argv)
     testLifecycleManagerExemptionsSweepAndPsiSelection();
     testAsyncCgroupEventsLagAndNestedThaw();
     testRav42AgentBusyExemptionAndBackgroundWake();
+    testWholeTabFreezeInFakeCgroupTree();
+    testSharedRendererNeverFrozenWhileVisible();
+    testUpstreamBlockersKeepTabsLoaded();
+    testPsiPrefersTabsWhoseDiscardEndsAProcess();
+    testActivationThawsEveryProcessBeforeShowing();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

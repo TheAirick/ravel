@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <limits>
 
 namespace Ravel {
 
@@ -26,7 +27,7 @@ TabLifecycleManager::TabLifecycleManager(bool standaloneForTesting, QObject* par
     });
 
     connect(&m_freezer, &CgroupFreezer::backendChanged, this, &TabLifecycleManager::backendChanged);
-    connect(&m_freezer, &CgroupFreezer::pidFrozenChanged, this, &TabLifecycleManager::handlePidFrozenChanged);
+    connect(&m_freezer, &CgroupFreezer::tabFrozenChanged, this, &TabLifecycleManager::handleTabFrozenChanged);
     connect(&m_psiMonitor, &PsiMemoryMonitor::psiAvailableChanged, this, &TabLifecycleManager::psiAvailableChanged);
     connect(&m_psiMonitor, &PsiMemoryMonitor::memoryPressureTriggered, this, &TabLifecycleManager::handleMemoryPressure);
 }
@@ -105,8 +106,10 @@ void TabLifecycleManager::disconnectAllBindings()
         QObject::disconnect(conn);
     m_managerConns.clear();
 
-    for (auto it = m_webViewPidConns.constBegin(); it != m_webViewPidConns.constEnd(); ++it)
-        QObject::disconnect(it.value());
+    for (auto it = m_webViewPidConns.constBegin(); it != m_webViewPidConns.constEnd(); ++it) {
+        for (auto const& conn : it.value())
+            QObject::disconnect(conn);
+    }
     m_webViewPidConns.clear();
 
     if (m_tabManager)
@@ -136,22 +139,26 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
         m_managerConns.append(connect(m_tabManager, &TabManager::tabWebViewDetaching, this,
             [this](int tabId) {
                 if (auto it = m_webViewPidConns.find(tabId); it != m_webViewPidConns.end()) {
-                    QObject::disconnect(it.value());
+                    for (auto const& conn : it.value())
+                        QObject::disconnect(conn);
                     m_webViewPidConns.erase(it);
                 }
                 m_freezer.dissociateTab(tabId);
                 m_discardInFlightTabs.remove(tabId);
+                m_lastDiscardBlockers.remove(tabId);
                 recomputeStats();
             }));
 
         m_managerConns.append(connect(m_tabManager, &TabManager::tabClosed, this,
             [this](int tabId) {
                 if (auto it = m_webViewPidConns.find(tabId); it != m_webViewPidConns.end()) {
-                    QObject::disconnect(it.value());
+                    for (auto const& conn : it.value())
+                        QObject::disconnect(conn);
                     m_webViewPidConns.erase(it);
                 }
                 m_freezer.dissociateTab(tabId);
                 m_discardInFlightTabs.remove(tabId);
+                m_lastDiscardBlockers.remove(tabId);
                 recomputeStats();
             }));
 
@@ -222,38 +229,109 @@ void TabLifecycleManager::bind(TabManager* tabManager, MediaController* mediaCon
 void TabLifecycleManager::connectTabWebView(int tabId, RavelWebViewItem* view)
 {
     if (auto it = m_webViewPidConns.find(tabId); it != m_webViewPidConns.end()) {
-        QObject::disconnect(it.value());
+        for (auto const& conn : it.value())
+            QObject::disconnect(conn);
         m_webViewPidConns.erase(it);
     }
     if (!view)
         return;
 
     QPointer<RavelWebViewItem> safeView(view);
-    m_webViewPidConns.insert(tabId, connect(view, &RavelWebViewItem::webContentPidChanged, this, [this, tabId, safeView]() {
+    auto resync = [this, tabId, safeView]() {
         if (safeView)
-            syncTabWebContentPid(tabId, safeView.data());
-    }));
-    syncTabWebContentPid(tabId, view);
+            syncTabProcesses(tabId, safeView.data());
+    };
+    QVector<QMetaObject::Connection> conns;
+    conns.append(connect(view, &RavelWebViewItem::webContentPidChanged, this, resync));
+    // RAV-48: re-collect the whole process set on every process swap or new iframe process.
+    conns.append(connect(view, &RavelWebViewItem::processSetChanged, this, resync));
+    m_webViewPidConns.insert(tabId, conns);
+    syncTabProcesses(tabId, view);
 }
 
-void TabLifecycleManager::syncTabWebContentPid(int tabId, RavelWebViewItem* view)
+void TabLifecycleManager::syncTabProcesses(int tabId, RavelWebViewItem* view)
 {
     if (!view)
         return;
-    qint64 const pid = view->webContentPid();
-    if (pid > 1) {
-        m_freezer.associateTabWithPid(tabId, static_cast<pid_t>(pid));
+    qint64 const mainPid = view->webContentPid();
+    QSet<pid_t> pids;
+    for (qint64 pid : view->hostingPids()) {
+        if (pid > 1)
+            pids.insert(static_cast<pid_t>(pid));
+    }
+    if (mainPid > 1)
+        pids.insert(static_cast<pid_t>(mainPid));
+
+    if (pids.isEmpty()) {
+        m_freezer.dissociateTab(tabId);
+    } else {
+        m_freezer.setTabPids(tabId, pids, mainPid > 1 ? static_cast<pid_t>(mainPid) : 0);
         if (m_tabManager) {
             if (auto const* tab = m_tabManager->tabById(tabId); tab && tab->lifecycleState == LifecycleState::Frozen) {
-                // If process swapped (cross-site navigation or crash restart), mark tab awake again.
-                if (!m_freezer.isPidFrozen(static_cast<pid_t>(pid)))
+                // If the process set changed (cross-site navigation or crash restart) and the tab's
+                // main process isn't frozen any more, mark the tab awake again.
+                if (!m_freezer.isTabFrozen(tabId))
                     m_tabManager->setTabLifecycleState(tabId, tab->isActive ? LifecycleState::Active : LifecycleState::Awake);
             }
         }
-    } else {
-        m_freezer.dissociateTab(tabId);
     }
     recomputeStats();
+}
+
+void TabLifecycleManager::syncTabProcessesIfViewed(int tabId)
+{
+    if (!m_tabManager)
+        return;
+    if (auto const* tab = m_tabManager->tabById(tabId); tab && tab->webView)
+        syncTabProcesses(tabId, tab->webView);
+}
+
+QSet<int> TabLifecycleManager::visibleTabIds() const
+{
+    QSet<int> out;
+    if (!m_tabManager)
+        return out;
+    if (m_tabManager->activeTabId() >= 0)
+        out.insert(m_tabManager->activeTabId());
+    for (auto const& tab : m_tabManager->tabs()) {
+        if (tab.isActive || m_tabManager->isTabInActiveSplit(tab.id) || tab.isInPip)
+            out.insert(tab.id);
+    }
+    if (m_mediaController && m_mediaController->pipActive() && m_mediaController->pipTabId() >= 0)
+        out.insert(m_mediaController->pipTabId());
+    return out;
+}
+
+void TabLifecycleManager::setDiscardSignalsForTesting(
+    std::function<quint32(int, DiscardReason)> blockers,
+    std::function<bool(int)> endsAProcess)
+{
+    m_discardBlockersForTesting = std::move(blockers);
+    m_endsAProcessForTesting = std::move(endsAProcess);
+}
+
+quint32 TabLifecycleManager::discardBlockersForTab(int tabId, DiscardReason reason) const
+{
+    if (m_discardBlockersForTesting)
+        return DiscardBlocker::relevant(m_discardBlockersForTesting(tabId, reason));
+    if (!m_tabManager)
+        return DiscardBlocker::None;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->webView || !tab->webView->hasLivePageView())
+        return DiscardBlocker::None;
+    return DiscardBlocker::relevant(tab->webView->discardBlockers(reason));
+}
+
+bool TabLifecycleManager::discardingEndsAProcessForTab(int tabId) const
+{
+    if (m_endsAProcessForTesting)
+        return m_endsAProcessForTesting(tabId);
+    if (!m_tabManager)
+        return false;
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->webView || !tab->webView->hasLivePageView())
+        return true;
+    return tab->webView->discardingEndsAProcess();
 }
 
 void TabLifecycleManager::syncConfigToMonitors()
@@ -285,6 +363,10 @@ void TabLifecycleManager::thawTabSync(int tabId)
 {
     if (tabId < 0)
         return;
+    // Thaw every process the tab is known to host, then re-collect the set (it may have changed
+    // while frozen) and thaw again, so the first frame never waits on a frozen iframe process.
+    m_freezer.thawTab(tabId);
+    syncTabProcessesIfViewed(tabId);
     m_freezer.thawTab(tabId);
     if (m_tabManager) {
         if (auto const* tab = m_tabManager->tabById(tabId); tab && tab->lifecycleState == LifecycleState::Frozen) {
@@ -346,6 +428,9 @@ void TabLifecycleManager::enforceExemptionsNow()
     if (!m_tabManager)
         return;
 
+    // Visible guard first: a process hosting part of a visible tab is never left frozen.
+    m_freezer.setVisibleTabs(visibleTabIds());
+
     QVector<int> toThaw;
     for (auto const& tab : m_tabManager->tabs()) {
         if (!isTabExemptEntry(tab, /*forFreeze=*/true))
@@ -361,33 +446,29 @@ void TabLifecycleManager::enforceExemptionsNow()
         thawTabSync(tid);
 }
 
-void TabLifecycleManager::handlePidFrozenChanged(qint64 pid, bool frozen)
+void TabLifecycleManager::handleTabFrozenChanged(int tabId, bool frozen)
 {
-    if (!m_tabManager || pid <= 1)
+    if (!m_tabManager || tabId < 0)
         return;
+    Q_UNUSED(frozen);
 
-    pid_t const targetPid = static_cast<pid_t>(pid);
-    QSet<int> const tabIds = m_freezer.tabsForPid(targetPid);
-    for (int tid : tabIds) {
-        auto const* tab = m_tabManager->tabById(tid);
-        if (!tab || !tab->isLoaded)
-            continue;
-        // Re-check synchronous in-memory freeze state (NOT cgroup.events, which flips
-        // asynchronously for multi-threaded WebContent) so a nested thaw triggered by
-        // signals on a shared PID never leaves a sibling marked Frozen.
-        bool const currentlyFrozen = frozen && m_freezer.isPidFreezeRequested(targetPid);
-        if (currentlyFrozen) {
-            if (!isTabExemptEntry(*tab, /*forFreeze=*/true)) {
-                m_tabManager->setTabLifecycleState(tid, LifecycleState::Frozen);
-                if (!m_freezer.isPidFreezeRequested(targetPid)) {
-                    auto const* refreshed = m_tabManager->tabById(tid);
-                    if (refreshed && refreshed->isLoaded && refreshed->lifecycleState == LifecycleState::Frozen)
-                        m_tabManager->setTabLifecycleState(tid, refreshed->isActive ? LifecycleState::Active : LifecycleState::Awake);
-                }
+    auto const* tab = m_tabManager->tabById(tabId);
+    if (!tab || !tab->isLoaded)
+        return;
+    // Re-check the synchronous in-memory freeze state (NOT the signal argument, and NOT
+    // cgroup.events, which flips asynchronously for multi-threaded WebContent) so a nested thaw
+    // triggered by signals on a shared process never leaves a sibling marked Frozen.
+    if (m_freezer.isTabFrozen(tabId)) {
+        if (tab->lifecycleState != LifecycleState::Frozen && !isTabExemptEntry(*tab, /*forFreeze=*/true)) {
+            m_tabManager->setTabLifecycleState(tabId, LifecycleState::Frozen);
+            if (!m_freezer.isTabFrozen(tabId)) {
+                auto const* refreshed = m_tabManager->tabById(tabId);
+                if (refreshed && refreshed->isLoaded && refreshed->lifecycleState == LifecycleState::Frozen)
+                    m_tabManager->setTabLifecycleState(tabId, refreshed->isActive ? LifecycleState::Active : LifecycleState::Awake);
             }
-        } else if (tab->lifecycleState == LifecycleState::Frozen) {
-            m_tabManager->setTabLifecycleState(tid, tab->isActive ? LifecycleState::Active : LifecycleState::Awake);
         }
+    } else if (tab->lifecycleState == LifecycleState::Frozen) {
+        m_tabManager->setTabLifecycleState(tabId, tab->isActive ? LifecycleState::Active : LifecycleState::Awake);
     }
     recomputeStats();
 }
@@ -413,13 +494,14 @@ bool TabLifecycleManager::freezeTabNow(int tabId)
     if (!tab)
         return false;
 
-    if (tab->webView && m_freezer.pidForTab(tabId) <= 1)
-        syncTabWebContentPid(tabId, tab->webView);
+    // Re-collect the whole process set right before freezing.
+    if (tab->webView)
+        syncTabProcesses(tabId, tab->webView);
 
-    pid_t const pid = m_freezer.pidForTab(tabId);
-    if (pid <= 1)
+    if (m_freezer.pidsForTab(tabId).isEmpty())
         return false;
 
+    m_freezer.setVisibleTabs(visibleTabIds());
     m_freezer.setTabFreezeEligible(tabId, true);
     return true;
 }
@@ -435,7 +517,8 @@ bool TabLifecycleManager::thawTabNow(int tabId)
 
 void TabLifecycleManager::discardTabNow(int tabId)
 {
-    discardTabAsync(tabId, /*isPsiDiscard=*/false);
+    // A user's own "Unload tab" always works: upstream blockers are not consulted.
+    discardTabAsync(tabId, DiscardReason::UserRequest);
 }
 
 void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
@@ -459,10 +542,17 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
         qint64 const idleAnchor = tab.lastIdleSinceMs > 0 ? tab.lastIdleSinceMs : tab.lastActivatedMs;
         qint64 const idleMs = std::max<qint64>(0, now - idleAnchor);
 
-        // Stage 2 (long-idle discard) takes precedence once idle >= discard_after.
+        // Stage 2 (long-idle discard) takes precedence once idle >= discard_after, unless upstream
+        // says the page would lose something (typed text, a pending permission prompt, sound in
+        // the last minute, ...). Then the tab just stays frozen and the next sweep asks again.
         if (discardMs > 0 && idleMs >= discardMs && !isTabExemptEntry(tab, /*forFreeze=*/false)) {
-            tabsToDiscard.append(tab.id);
-            continue;
+            quint32 const blockers = discardBlockersForTab(tab.id, DiscardReason::Inactivity);
+            if (blockers == DiscardBlocker::None) {
+                m_lastDiscardBlockers.remove(tab.id);
+                tabsToDiscard.append(tab.id);
+                continue;
+            }
+            m_lastDiscardBlockers.insert(tab.id, blockers);
         }
 
         // Stage 1 (kernel freeze) when idle >= freeze_after.
@@ -473,14 +563,15 @@ void TabLifecycleManager::runLifecycleSweepNow(qint64 nowMs)
         }
     }
 
+    if (!tabsToFreeze.isEmpty())
+        m_freezer.setVisibleTabs(visibleTabIds());
     for (int tid : tabsToFreeze) {
-        if (auto const* tab = m_tabManager->tabById(tid); tab && tab->webView && m_freezer.pidForTab(tid) <= 1)
-            syncTabWebContentPid(tid, tab->webView);
+        syncTabProcessesIfViewed(tid);
         m_freezer.setTabFreezeEligible(tid, true);
     }
 
     for (int tid : tabsToDiscard)
-        discardTabAsync(tid, /*isPsiDiscard=*/false);
+        discardTabAsync(tid, DiscardReason::Inactivity);
 
     recomputeStats();
 }
@@ -491,10 +582,23 @@ int TabLifecycleManager::selectPsiDiscardCandidate() const
         return -1;
 
     qint64 const now = currentTimeMs();
-    int bestFrozenId = -1;
-    qint64 bestFrozenStamp = std::numeric_limits<qint64>::max();
-    int bestAwakeId = -1;
-    qint64 bestAwakeStamp = std::numeric_limits<qint64>::max();
+    // Oldest-hidden first, but (like upstream's TabDiscarder) a tab whose discard lets a process
+    // exit goes before one whose processes all host other tabs too, which would free nothing.
+    struct Best {
+        int id { -1 };
+        qint64 stamp { std::numeric_limits<qint64>::max() };
+        void offer(int tabId, qint64 anchor)
+        {
+            if (anchor < stamp) {
+                stamp = anchor;
+                id = tabId;
+            }
+        }
+    };
+    Best frozenEnding;
+    Best frozenAny;
+    Best awakeEnding;
+    Best awakeAny;
 
     for (auto const& tab : m_tabManager->tabs()) {
         if (m_discardInFlightTabs.contains(tab.id))
@@ -505,20 +609,27 @@ int TabLifecycleManager::selectPsiDiscardCandidate() const
         // Avoid discarding a tab the user just left moments ago unless it is already frozen.
         if (tab.lifecycleState != LifecycleState::Frozen && (now - idleAnchor) < kMinPsiDiscardIdleMs)
             continue;
+        if (tab.lifecycleState != LifecycleState::Frozen && tab.lifecycleState != LifecycleState::Awake)
+            continue;
+        if (discardBlockersForTab(tab.id, DiscardReason::MemoryPressure) != DiscardBlocker::None)
+            continue;
+        bool const endsAProcess = discardingEndsAProcessForTab(tab.id);
         if (tab.lifecycleState == LifecycleState::Frozen) {
-            if (idleAnchor < bestFrozenStamp) {
-                bestFrozenStamp = idleAnchor;
-                bestFrozenId = tab.id;
-            }
-        } else if (tab.lifecycleState == LifecycleState::Awake) {
-            if (idleAnchor < bestAwakeStamp) {
-                bestAwakeStamp = idleAnchor;
-                bestAwakeId = tab.id;
-            }
+            frozenAny.offer(tab.id, idleAnchor);
+            if (endsAProcess)
+                frozenEnding.offer(tab.id, idleAnchor);
+        } else {
+            awakeAny.offer(tab.id, idleAnchor);
+            if (endsAProcess)
+                awakeEnding.offer(tab.id, idleAnchor);
         }
     }
 
-    return bestFrozenId >= 0 ? bestFrozenId : bestAwakeId;
+    for (Best const* best : { &frozenEnding, &frozenAny, &awakeEnding, &awakeAny }) {
+        if (best->id >= 0)
+            return best->id;
+    }
+    return -1;
 }
 
 void TabLifecycleManager::handleMemoryPressure(QString const& level, double avg10)
@@ -533,22 +644,30 @@ void TabLifecycleManager::handleMemoryPressure(QString const& level, double avg1
 
     std::cerr << "ravel-shell: PSI memory pressure (" << level.toStdString()
               << " avg10=" << avg10 << ") discarding idle tab " << candidateId << "\n";
-    discardTabAsync(candidateId, /*isPsiDiscard=*/true);
+    discardTabAsync(candidateId, DiscardReason::MemoryPressure);
 }
 
-void TabLifecycleManager::discardTabAsync(int tabId, bool isPsiDiscard)
+void TabLifecycleManager::discardTabAsync(int tabId, DiscardReason reason)
 {
+    bool const isPsiDiscard = reason == DiscardReason::MemoryPressure;
     if (!m_tabManager || tabId < 0 || m_discardInFlightTabs.contains(tabId))
         return;
 
     auto const* tab = m_tabManager->tabById(tabId);
     if (!tab || isTabExemptEntry(*tab, /*forFreeze=*/false))
         return;
+    if (reason != DiscardReason::UserRequest) {
+        quint32 const blockers = discardBlockersForTab(tabId, reason);
+        if (blockers != DiscardBlocker::None) {
+            m_lastDiscardBlockers.insert(tabId, blockers);
+            return;
+        }
+    }
 
     // Synchronously thaw BEFORE capturing Stage-2 snapshot or tearing down WebContent!
     thawTabSync(tabId);
 
-    auto applyDiscard = [this, tabId, isPsiDiscard](DiscardSnapshot snap) {
+    auto applyDiscard = [this, tabId, isPsiDiscard, reason](DiscardSnapshot snap) {
         m_discardInFlightTabs.remove(tabId);
         if (!m_tabManager)
             return;
@@ -558,6 +677,15 @@ void TabLifecycleManager::discardTabAsync(int tabId, bool isPsiDiscard)
         // during the <=250 ms snapshot window is spared.
         if (!cur || isTabExemptEntry(*cur, /*forFreeze=*/false))
             return;
+        // Automatic unloads also re-ask upstream: a blocker that appeared meanwhile (typed text,
+        // a permission prompt) keeps the tab loaded.
+        if (reason != DiscardReason::UserRequest) {
+            quint32 const blockers = discardBlockersForTab(tabId, reason);
+            if (blockers != DiscardBlocker::None) {
+                m_lastDiscardBlockers.insert(tabId, blockers);
+                return;
+            }
+        }
         if (m_tabManager->discardTabWithSnapshot(tabId, std::move(snap))) {
             m_freezer.dissociateTab(tabId);
             if (isPsiDiscard)

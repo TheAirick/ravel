@@ -3,6 +3,7 @@
 #include "BackingStoreRelease.h"
 #include "DmaBufTextureImporter.h"
 #include "ViewportResizeCoalescer.h"
+#include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/DiscardSnapshot.h"
 
 #include <AK/Function.h>
@@ -167,6 +168,13 @@ public:
     Q_INVOKABLE void recreatePageView();
     qint64 webContentPid() const { return m_webContentPid; }
     bool hasLivePageView() const { return m_pageView != nullptr; }
+    // RAV-48: every process hosting a page of this tab (the top-level document's renderer plus the
+    // renderers of its cross-site iframes), via upstream CanonicalTraversable::for_each_hosting_page.
+    QList<qint64> hostingPids() const { return m_hostingPids; }
+    // Upstream's view of what keeps this tab from being unloaded (Ravel::DiscardBlocker bits).
+    quint32 discardBlockers(DiscardReason reason) const;
+    // Whether unloading this tab would let at least one process exit (so memory really comes back).
+    bool discardingEndsAProcess() const;
     Q_INVOKABLE void unloadPageView();
     void captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs = 250);
     void applyDiscardSnapshot(DiscardSnapshot const& snapshot);
@@ -323,6 +331,9 @@ signals:
     void agentFrameReady();
     void privateSessionChanged();
     void webContentPidChanged();
+    // The set of processes hosting this tab's pages changed (process swap on cross-site navigation,
+    // a new cross-site iframe process, a crash).
+    void processSetChanged();
     void zoomLevelChanged();
     void zoomChangedByUser(double zoomLevel);
     void findInPageChanged();
@@ -398,6 +409,7 @@ private:
     void closeActiveFileDialog();
     void dispatchNextJsEvaluation();
     void updateWebContentPid();
+    void refreshHostingPids();
     void resetFindState();
     void setZoomLevelInternal(double zoom, bool notifyUser);
     void cancelPendingPasteConfirmation(bool answerDeny = false);
@@ -524,6 +536,7 @@ private:
     std::deque<std::function<void(QImage)>> m_pendingScreenshots;
     quint64 m_activeScreenshotRequestId { 0 };
     qint64 m_webContentPid { 0 };
+    QList<qint64> m_hostingPids;
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };
     bool m_resizeThrottleActive { false };

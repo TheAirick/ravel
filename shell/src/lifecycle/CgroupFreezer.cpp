@@ -17,9 +17,13 @@
 #    include <QDBusVariant>
 #endif
 
+#include <algorithm>
 #include <cerrno>
 #include <fcntl.h>
 #include <iostream>
+#include <poll.h>
+#include <signal.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 #if defined(RAVEL_HAS_QT_DBUS)
@@ -86,6 +90,7 @@ constexpr char const* kSystemdPath = "/org/freedesktop/systemd1";
 constexpr char const* kSystemdManagerIface = "org.freedesktop.systemd1.Manager";
 constexpr int kMaxScopePollRetries = 30;
 constexpr int kScopePollIntervalMs = 15;
+constexpr int kMaxPlacementFailuresPerPid = 3;
 
 #if defined(RAVEL_HAS_QT_DBUS)
 void registerSystemdDbusTypesOnce()
@@ -123,6 +128,56 @@ bool writeSingleCharSysfs(QString const& path, char ch)
     return written == 1;
 }
 
+bool writeBytesSysfs(QString const& path, QByteArray const& bytes)
+{
+    QByteArray const encoded = QFile::encodeName(path);
+    int const fd = ::open(encoded.constData(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    ssize_t const written = ::write(fd, bytes.constData(), static_cast<size_t>(bytes.size()));
+    int const savedErr = errno;
+    ::close(fd);
+    errno = savedErr;
+    return written == static_cast<ssize_t>(bytes.size());
+}
+
+int openPidfd(pid_t pid)
+{
+#if defined(SYS_pidfd_open)
+    long const fd = ::syscall(SYS_pidfd_open, pid, 0);
+    return fd >= 0 ? static_cast<int>(fd) : -1;
+#else
+    Q_UNUSED(pid);
+    return -1;
+#endif
+}
+
+QSet<pid_t> parsePidList(QByteArray const& content)
+{
+    QSet<pid_t> out;
+    for (QByteArray const& raw : content.split('\n')) {
+        bool ok = false;
+        qint64 const v = raw.trimmed().toLongLong(&ok);
+        if (ok && v > 1)
+            out.insert(static_cast<pid_t>(v));
+    }
+    return out;
+}
+
+bool isAllowedScopeFile(QString const& name)
+{
+    static QSet<QString> const allowed {
+        QStringLiteral("cgroup.freeze"),
+        QStringLiteral("cgroup.events"),
+        QStringLiteral("cgroup.procs"),
+        QStringLiteral("memory.reclaim"),
+        QStringLiteral("memory.current"),
+        QStringLiteral("memory.stat"),
+        QStringLiteral("cpu.weight"),
+    };
+    return allowed.contains(name);
+}
+
 }
 
 CgroupFreezer::CgroupFreezer(QObject* parent)
@@ -134,16 +189,30 @@ CgroupFreezer::CgroupFreezer(QObject* parent)
 
 CgroupFreezer::~CgroupFreezer()
 {
-    thawAll();
+    // Never leave a tab's processes frozen behind us, even on a crash-free shutdown path.
+    m_tabModes.clear();
+    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+        if (it->frozen || it->wantFrozen)
+            writeScopeFreeze(it.value(), false);
+    }
+    for (int fd : std::as_const(m_pidfds)) {
+        if (fd >= 0)
+            ::close(fd);
+    }
+    m_pidfds.clear();
 }
 
-QString CgroupFreezer::expectedScopeName(pid_t shellPid, pid_t targetPid)
+// ---------------------------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------------------------
+
+QString CgroupFreezer::expectedScopeName(pid_t shellPid, int tabId)
 {
-    if (shellPid <= 1 || targetPid <= 1 || targetPid == shellPid)
+    if (shellPid <= 1 || tabId < 0)
         return {};
     return QStringLiteral("ravel-tab-%1-%2.scope")
         .arg(static_cast<qint64>(shellPid))
-        .arg(static_cast<qint64>(targetPid));
+        .arg(tabId);
 }
 
 QString CgroupFreezer::parseCgroupV2RelativePath(QByteArray const& procCgroupContent)
@@ -158,9 +227,9 @@ QString CgroupFreezer::parseCgroupV2RelativePath(QByteArray const& procCgroupCon
     return {};
 }
 
-bool CgroupFreezer::validateScopeCgroupPath(QString const& relativePath, pid_t shellPid, pid_t targetPid)
+bool CgroupFreezer::validateScopeCgroupPath(QString const& relativePath, pid_t shellPid, int tabId)
 {
-    QString const expectedScope = expectedScopeName(shellPid, targetPid);
+    QString const expectedScope = expectedScopeName(shellPid, tabId);
     if (expectedScope.isEmpty())
         return false;
     if (relativePath.isEmpty() || !relativePath.startsWith(QLatin1Char('/')))
@@ -260,6 +329,10 @@ bool CgroupFreezer::readProcCpuTicks(pid_t targetPid, quint64& outTicks)
     return true;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Backend selection
+// ---------------------------------------------------------------------------------------------
+
 void CgroupFreezer::probeBackend()
 {
     bool nextAvailable = false;
@@ -277,6 +350,8 @@ void CgroupFreezer::probeBackend()
     }
 #endif
 
+    m_backendKind = Backend::Systemd;
+    m_cgroupRoot = QString::fromLatin1(kCgroupRoot);
     if (m_available != nextAvailable || m_backend != nextBackend) {
         m_available = nextAvailable;
         m_backend = nextBackend;
@@ -302,7 +377,7 @@ void CgroupFreezer::markBackendUnavailableOnce(QString const& reason)
 void CgroupFreezer::setTestBackendHooks(TestBackendHooks hooks)
 {
     m_testHooks = std::move(hooks);
-    m_usingTestHooks = true;
+    m_backendKind = Backend::Hooks;
     m_available = true;
     m_backend = QStringLiteral("systemd-cgroup-v2");
     emit backendChanged();
@@ -311,357 +386,711 @@ void CgroupFreezer::setTestBackendHooks(TestBackendHooks hooks)
 void CgroupFreezer::clearTestBackendHooks()
 {
     m_testHooks = {};
-    m_usingTestHooks = false;
     probeBackend();
 }
+
+void CgroupFreezer::setFakeCgroupRootForTesting(QString const& root)
+{
+    m_testHooks = {};
+    m_backendKind = Backend::FakeTree;
+    m_cgroupRoot = QDir(root).canonicalPath();
+    if (m_cgroupRoot.isEmpty())
+        m_cgroupRoot = QDir::cleanPath(root);
+    QDir().mkpath(m_cgroupRoot + QStringLiteral("/app.slice"));
+    m_available = true;
+    m_backend = QStringLiteral("fake-cgroup-tree");
+    emit backendChanged();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Process tracking (trust + pidfds)
+// ---------------------------------------------------------------------------------------------
 
 bool CgroupFreezer::isPidTrusted(pid_t pid) const
 {
     if (pid <= 1 || pid == m_shellPid)
         return false;
-    if (m_usingTestHooks)
+    if (m_backendKind != Backend::Systemd)
         return true;
     return isProcessOwnedByShell(pid, m_shellPid);
 }
 
-void CgroupFreezer::associateTabWithPid(int tabId, pid_t pid)
+bool CgroupFreezer::isPidAlive(pid_t pid) const
+{
+    if (m_backendKind != Backend::Systemd)
+        return true;
+    int const fd = m_pidfds.value(pid, -1);
+    if (fd < 0)
+        return ::kill(pid, 0) == 0 || errno == EPERM;
+    // A pidfd becomes readable once its process has exited; the fd keeps naming the original
+    // process even if the PID number is recycled, so a reused PID is never mistaken for it.
+    struct pollfd pfd { fd, POLLIN, 0 };
+    int const rc = ::poll(&pfd, 1, 0);
+    return !(rc > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)));
+}
+
+void CgroupFreezer::trackPid(pid_t pid)
+{
+    if (m_pidfds.contains(pid) || m_backendKind != Backend::Systemd)
+        return;
+    m_pidfds.insert(pid, openPidfd(pid));
+}
+
+void CgroupFreezer::untrackPid(pid_t pid)
+{
+    int const fd = m_pidfds.take(pid);
+    if (fd >= 0)
+        ::close(fd);
+    m_pidTabs.remove(pid);
+    m_pidOwner.remove(pid);
+    m_lastPidFrozen.remove(pid);
+    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+        it->members.remove(pid);
+        it->attachInFlight.remove(pid);
+    }
+}
+
+void CgroupFreezer::prunePidIfUnused(pid_t pid)
+{
+    if (!m_pidTabs.value(pid).isEmpty())
+        return;
+    // A process that physically sits in one of our scopes stays tracked until it exits, so a scope
+    // is never frozen with an unknown process inside it.
+    for (auto const& rec : std::as_const(m_scopes)) {
+        if (rec.members.contains(pid) || rec.attachInFlight.contains(pid))
+            return;
+    }
+    untrackPid(pid);
+}
+
+void CgroupFreezer::pruneDeadPids()
+{
+    if (m_backendKind != Backend::Systemd)
+        return;
+    QList<pid_t> dead;
+    for (auto it = m_pidfds.constBegin(); it != m_pidfds.constEnd(); ++it) {
+        if (!isPidAlive(it.key()))
+            dead.append(it.key());
+    }
+    for (pid_t pid : dead) {
+        for (int tabId : m_pidTabs.value(pid)) {
+            m_tabPids[tabId].remove(pid);
+            if (m_tabMainPid.value(tabId, 0) == pid)
+                m_tabMainPid.remove(tabId);
+        }
+        untrackPid(pid);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Tab <-> process set
+// ---------------------------------------------------------------------------------------------
+
+void CgroupFreezer::setTabPids(int tabId, QSet<pid_t> const& pidsIn, pid_t mainPid)
 {
     if (tabId < 0)
         return;
 
-    pid_t const prevPid = m_tabToPid.value(tabId, 0);
-    if (prevPid == pid && pid > 1) {
-        // Ensure eligibility invariant still holds if tab is awake.
-        if (!m_freezeEligibleTabs.contains(tabId) && isPidFrozen(pid))
-            thawPid(pid);
-        return;
+    QSet<pid_t> pids;
+    for (pid_t pid : pidsIn) {
+        if (pid <= 1 || pid == m_shellPid)
+            continue;
+        // Trust is decided once per process; the pidfd then pins its identity.
+        if (!m_pidfds.contains(pid) && !m_pidTabs.contains(pid) && !isPidTrusted(pid))
+            continue;
+        pids.insert(pid);
     }
+    if (mainPid > 1 && !pids.contains(mainPid))
+        mainPid = 0;
 
-    if (prevPid > 1) {
-        auto it = m_pidToTabs.find(prevPid);
-        if (it != m_pidToTabs.end()) {
+    QSet<pid_t> const previous = m_tabPids.value(tabId);
+    bool const mainChanged = m_tabMainPid.value(tabId, 0) != mainPid;
+    if (previous == pids && !mainChanged)
+        return;
+
+    for (pid_t pid : previous) {
+        if (pids.contains(pid))
+            continue;
+        auto it = m_pidTabs.find(pid);
+        if (it != m_pidTabs.end())
             it->remove(tabId);
-            if (it->isEmpty()) {
-                m_pidToTabs.erase(it);
-                thawPid(prevPid);
-                m_pidRecords.remove(prevPid);
-            }
-        }
-        m_tabToPid.remove(tabId);
+        prunePidIfUnused(pid);
+    }
+    for (pid_t pid : pids) {
+        trackPid(pid);
+        m_pidTabs[pid].insert(tabId);
     }
 
-    if (pid <= 1 || pid == m_shellPid)
+    if (pids.isEmpty())
+        m_tabPids.remove(tabId);
+    else
+        m_tabPids.insert(tabId, pids);
+    if (mainPid > 1)
+        m_tabMainPid.insert(tabId, mainPid);
+    else
+        m_tabMainPid.remove(tabId);
+
+    reconcile();
+}
+
+void CgroupFreezer::associateTabWithPid(int tabId, pid_t pid)
+{
+    if (pid <= 1 || pid == m_shellPid) {
+        setTabPids(tabId, {}, 0);
         return;
-
-    m_tabToPid.insert(tabId, pid);
-    m_pidToTabs[pid].insert(tabId);
-
-    // If a non-eligible tab joins a currently frozen PID, thaw immediately!
-    if (!m_freezeEligibleTabs.contains(tabId)) {
-        auto recIt = m_pidRecords.find(pid);
-        if (recIt != m_pidRecords.end() && (recIt->frozen || recIt->wantFrozen))
-            thawPid(pid);
     }
+    setTabPids(tabId, QSet<pid_t> { pid }, pid);
 }
 
 void CgroupFreezer::dissociateTab(int tabId)
 {
-    m_freezeEligibleTabs.remove(tabId);
-    pid_t const pid = m_tabToPid.take(tabId);
-    if (pid <= 1)
+    if (tabId < 0)
         return;
 
-    auto it = m_pidToTabs.find(pid);
-    if (it != m_pidToTabs.end()) {
-        it->remove(tabId);
-        if (it->isEmpty()) {
-            m_pidToTabs.erase(it);
-            thawPid(pid);
-            m_pidRecords.remove(pid);
-        } else {
-            // A tab closed/detached on a shared PID: thaw defensively so close/teardown IPC never stalls.
-            thawPid(pid);
+    // Thaw every scope holding one of this tab's processes so close/teardown IPC never stalls.
+    QSet<pid_t> const pids = m_tabPids.take(tabId);
+    for (pid_t pid : pids) {
+        for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+            if (it->members.contains(pid) && (it->frozen || it->wantFrozen))
+                syncThawScope(it.value());
         }
     }
+    if (auto it = m_scopes.find(tabId); it != m_scopes.end() && (it->frozen || it->wantFrozen))
+        syncThawScope(it.value());
+
+    m_tabModes.remove(tabId);
+    m_tabMainPid.remove(tabId);
+    m_visibleTabs.remove(tabId);
+
+    for (pid_t pid : pids) {
+        auto it = m_pidTabs.find(pid);
+        if (it != m_pidTabs.end())
+            it->remove(tabId);
+        prunePidIfUnused(pid);
+    }
+
+    if (auto it = m_scopes.find(tabId); it != m_scopes.end() && it->members.isEmpty() && it->attachInFlight.isEmpty())
+        m_scopes.erase(it);
+
+    reconcile();
+}
+
+pid_t CgroupFreezer::pidForTab(int tabId) const
+{
+    pid_t const main = m_tabMainPid.value(tabId, 0);
+    if (main > 1)
+        return main;
+    QSet<pid_t> const pids = m_tabPids.value(tabId);
+    if (pids.isEmpty())
+        return 0;
+    return *std::min_element(pids.cbegin(), pids.cend());
+}
+
+QSet<int> CgroupFreezer::tabsForPid(pid_t pid) const
+{
+    return m_pidTabs.value(pid);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Desired state
+// ---------------------------------------------------------------------------------------------
+
+void CgroupFreezer::placeInScope(int tabId, QSet<pid_t> const& pids, ScopeMode mode, pid_t mainPid)
+{
+    if (tabId < 0)
+        return;
+    if (mode == ScopeMode::None)
+        m_tabModes.remove(tabId);
+    else
+        m_tabModes.insert(tabId, mode);
+    setTabPids(tabId, pids, mainPid);
+    reconcile();
+}
+
+void CgroupFreezer::setTabScopeMode(int tabId, ScopeMode mode)
+{
+    if (tabId < 0)
+        return;
+    ScopeMode const previous = tabScopeMode(tabId);
+    if (mode == ScopeMode::None)
+        m_tabModes.remove(tabId);
+    else
+        m_tabModes.insert(tabId, mode);
+
+    // Leaving Frozen must thaw synchronously, before any caller shows the tab.
+    if (previous == ScopeMode::Frozen && mode != ScopeMode::Frozen) {
+        for (pid_t pid : m_tabPids.value(tabId)) {
+            for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+                if (it->members.contains(pid) && (it->frozen || it->wantFrozen))
+                    syncThawScope(it.value());
+            }
+        }
+        if (auto it = m_scopes.find(tabId); it != m_scopes.end() && (it->frozen || it->wantFrozen))
+            syncThawScope(it.value());
+    }
+    reconcile();
 }
 
 void CgroupFreezer::setTabFreezeEligible(int tabId, bool eligible)
 {
     if (tabId < 0)
         return;
-
-    if (eligible)
-        m_freezeEligibleTabs.insert(tabId);
-    else
-        m_freezeEligibleTabs.remove(tabId);
-
-    pid_t const pid = m_tabToPid.value(tabId, 0);
-    if (pid <= 1)
-        return;
-
-    if (!eligible) {
-        thawPid(pid);
+    if (eligible) {
+        setTabScopeMode(tabId, ScopeMode::Frozen);
         return;
     }
-
-    if (areAllTabsForPidEligible(pid))
-        freezePid(pid);
+    if (tabScopeMode(tabId) == ScopeMode::Frozen)
+        setTabScopeMode(tabId, ScopeMode::None);
+    else
+        reconcile();
 }
 
 void CgroupFreezer::clearAllFreezeEligibility()
 {
-    m_freezeEligibleTabs.clear();
+    QList<int> frozenTabs;
+    for (auto it = m_tabModes.constBegin(); it != m_tabModes.constEnd(); ++it) {
+        if (it.value() == ScopeMode::Frozen)
+            frozenTabs.append(it.key());
+    }
+    for (int tabId : frozenTabs)
+        m_tabModes.remove(tabId);
+    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+        if (it->frozen || it->wantFrozen)
+            syncThawScope(it.value());
+    }
+    reconcile();
+}
+
+void CgroupFreezer::setVisibleTabs(QSet<int> const& tabIds)
+{
+    QSet<int> const newlyVisible = tabIds - m_visibleTabs;
+    m_visibleTabs = tabIds;
+    // Visible guard: thaw synchronously before reconcile so the first frame is never frozen.
+    for (int tabId : newlyVisible) {
+        for (pid_t pid : m_tabPids.value(tabId)) {
+            for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+                if (it->members.contains(pid) && (it->frozen || it->wantFrozen))
+                    syncThawScope(it.value());
+            }
+        }
+    }
+    reconcile();
+}
+
+void CgroupFreezer::setTabVisible(int tabId, bool visible)
+{
+    if (tabId < 0)
+        return;
+    QSet<int> next = m_visibleTabs;
+    if (visible)
+        next.insert(tabId);
+    else
+        next.remove(tabId);
+    if (next != m_visibleTabs)
+        setVisibleTabs(next);
+}
+
+bool CgroupFreezer::hostsPartOfVisibleTab(pid_t pid) const
+{
+    for (int tabId : m_pidTabs.value(pid)) {
+        if (m_visibleTabs.contains(tabId))
+            return true;
+    }
+    return false;
+}
+
+bool CgroupFreezer::isPidFreezable(pid_t pid) const
+{
+    QSet<int> const tabs = m_pidTabs.value(pid);
+    if (tabs.isEmpty())
+        return false;
+    for (int tabId : tabs) {
+        if (m_visibleTabs.contains(tabId) || tabScopeMode(tabId) != ScopeMode::Frozen)
+            return false;
+    }
+    return true;
+}
+
+bool CgroupFreezer::isPidScopable(pid_t pid) const
+{
+    QSet<int> const tabs = m_pidTabs.value(pid);
+    if (tabs.isEmpty())
+        return false;
+    for (int tabId : tabs) {
+        if (m_visibleTabs.contains(tabId) || tabScopeMode(tabId) == ScopeMode::None)
+            return false;
+    }
+    return true;
+}
+
+CgroupFreezer::ScopeMode CgroupFreezer::weakestModeForPid(pid_t pid, int* weakestTab) const
+{
+    QSet<int> const tabs = m_pidTabs.value(pid);
+    ScopeMode weakest = ScopeMode::Frozen;
+    int bestTab = -1;
+    int const owner = m_pidOwner.value(pid, -1);
+    for (int tabId : tabs) {
+        ScopeMode const mode = m_visibleTabs.contains(tabId) ? ScopeMode::None : tabScopeMode(tabId);
+        bool better = bestTab < 0 || static_cast<int>(mode) < static_cast<int>(weakest);
+        // Ties: keep the current owner (no churn), else the lowest tab id (deterministic).
+        if (!better && mode == weakest && tabId != bestTab) {
+            if (tabId == owner)
+                better = true;
+            else if (bestTab != owner && tabId < bestTab)
+                better = true;
+        }
+        if (better) {
+            weakest = mode;
+            bestTab = tabId;
+        }
+    }
+    if (weakestTab)
+        *weakestTab = bestTab;
+    return bestTab < 0 ? ScopeMode::None : weakest;
 }
 
 bool CgroupFreezer::thawTab(int tabId)
 {
-    m_freezeEligibleTabs.remove(tabId);
-    pid_t const pid = m_tabToPid.value(tabId, 0);
-    if (pid <= 1)
+    if (tabId < 0)
         return true;
-    return thawPid(pid);
+    bool ok = true;
+    for (pid_t pid : m_tabPids.value(tabId)) {
+        for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+            if (it->members.contains(pid) && (it->frozen || it->wantFrozen))
+                ok = syncThawScope(it.value()) && ok;
+        }
+    }
+    if (auto it = m_scopes.find(tabId); it != m_scopes.end() && (it->frozen || it->wantFrozen))
+        ok = syncThawScope(it.value()) && ok;
+    m_tabModes.remove(tabId);
+    reconcile();
+    return ok;
 }
 
-bool CgroupFreezer::isTabPidFrozen(int tabId) const
+bool CgroupFreezer::isTabFrozen(int tabId) const
 {
-    pid_t const pid = m_tabToPid.value(tabId, 0);
-    return pid > 1 && isPidFrozen(pid);
-}
-
-pid_t CgroupFreezer::pidForTab(int tabId) const
-{
-    return m_tabToPid.value(tabId, 0);
-}
-
-QSet<int> CgroupFreezer::tabsForPid(pid_t pid) const
-{
-    return m_pidToTabs.value(pid);
-}
-
-bool CgroupFreezer::areAllTabsForPidEligible(pid_t pid) const
-{
-    auto const it = m_pidToTabs.constFind(pid);
-    if (it == m_pidToTabs.constEnd() || it->isEmpty())
+    pid_t const main = m_tabMainPid.value(tabId, 0);
+    QSet<pid_t> const pids = main > 1 ? QSet<pid_t> { main } : m_tabPids.value(tabId);
+    if (pids.isEmpty())
         return false;
-    for (int tid : *it) {
-        if (!m_freezeEligibleTabs.contains(tid))
+    for (pid_t pid : pids) {
+        if (!isPidFreezeRequested(pid))
             return false;
     }
     return true;
 }
 
-QString CgroupFreezer::scopeNameForPid(pid_t pid) const
-{
-    return expectedScopeName(m_shellPid, pid);
-}
-
-QString CgroupFreezer::cgroupDirForPid(pid_t pid) const
-{
-    auto const it = m_pidRecords.constFind(pid);
-    return (it != m_pidRecords.constEnd()) ? it->cgroupDir : QString();
-}
-
-bool CgroupFreezer::tryResolveValidatedScopeOnDisk(PidRecord& rec) const
-{
-    QByteArray const cgroupRaw = readSmallProcOrSysFile(
-        QStringLiteral("/proc/%1/cgroup").arg(static_cast<qint64>(rec.pid)));
-    QString const relPath = parseCgroupV2RelativePath(cgroupRaw);
-    if (!validateScopeCgroupPath(relPath, m_shellPid, rec.pid))
-        return false;
-
-    QString const fullDir = QString::fromLatin1(kCgroupRoot) + relPath;
-    QFileInfo const dirInfo(fullDir);
-    if (!dirInfo.exists() || !dirInfo.isDir())
-        return false;
-
-    QString const canonical = dirInfo.canonicalFilePath();
-    QString const expectedLeaf = QStringLiteral("/") + expectedScopeName(m_shellPid, rec.pid);
-    if (!canonical.startsWith(QStringLiteral("/sys/fs/cgroup/")) || !canonical.endsWith(expectedLeaf))
-        return false;
-
-    QString const freezeFile = canonical + QStringLiteral("/cgroup.freeze");
-    QString const eventsFile = canonical + QStringLiteral("/cgroup.events");
-    if (::access(QFile::encodeName(freezeFile).constData(), W_OK) != 0)
-        return false;
-
-    rec.scopeName = expectedScopeName(m_shellPid, rec.pid);
-    rec.cgroupDir = canonical;
-    rec.freezeFilePath = freezeFile;
-    rec.eventsFilePath = eventsFile;
-    return true;
-}
-
-bool CgroupFreezer::writeFreezeStateSync(PidRecord& rec, bool freeze)
-{
-    if (rec.freezeFilePath.isEmpty()) {
-        if (!tryResolveValidatedScopeOnDisk(rec))
-            return false;
-    }
-
-    // Re-validate containment before every sysfs write.
-    QString const expectedLeaf = QStringLiteral("/") + expectedScopeName(m_shellPid, rec.pid) + QStringLiteral("/cgroup.freeze");
-    if (!rec.freezeFilePath.startsWith(QStringLiteral("/sys/fs/cgroup/")) || !rec.freezeFilePath.endsWith(expectedLeaf))
-        return false;
-
-    QElapsedTimer timer;
-    if (!freeze)
-        timer.start();
-
-    bool const ok = writeSingleCharSysfs(rec.freezeFilePath, freeze ? '1' : '0');
-    if (!ok)
-        return false;
-
-    if (!freeze)
-        m_lastThawLatencyMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
-
-    bool const changed = (rec.frozen != freeze);
-    rec.frozen = freeze;
-    if (changed)
-        emit pidFrozenChanged(static_cast<qint64>(rec.pid), freeze);
-    return true;
-}
-
-bool CgroupFreezer::freezePid(pid_t pid)
-{
-    if (!m_available || !isPidTrusted(pid))
-        return false;
-
-    PidRecord& rec = m_pidRecords[pid];
-    rec.pid = pid;
-    rec.scopeName = expectedScopeName(m_shellPid, pid);
-    rec.wantFrozen = true;
-
-    if (m_usingTestHooks) {
-        if (rec.frozen)
-            return true;
-        bool const ok = m_testHooks.freezePid ? m_testHooks.freezePid(pid) : true;
-        if (ok) {
-            rec.frozen = true;
-            emit pidFrozenChanged(static_cast<qint64>(pid), true);
-        }
-        return ok;
-    }
-
-    // Fast path: PID is already inside its validated delegated scope.
-    if (tryResolveValidatedScopeOnDisk(rec))
-        return writeFreezeStateSync(rec, true);
-
-    if (rec.scopeCreationInFlight)
-        return true;
-
-    startTransientScopeAsync(pid);
-    return true;
-}
-
-bool CgroupFreezer::thawPid(pid_t pid)
-{
-    if (pid <= 1)
-        return true;
-
-    auto it = m_pidRecords.find(pid);
-    if (it == m_pidRecords.end())
-        return true;
-
-    PidRecord& rec = it.value();
-    rec.wantFrozen = false;
-
-    if (m_usingTestHooks) {
-        if (!rec.frozen)
-            return true;
-        QElapsedTimer timer;
-        timer.start();
-        bool const ok = m_testHooks.thawPid ? m_testHooks.thawPid(pid) : true;
-        m_lastThawLatencyMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
-        if (ok) {
-            rec.frozen = false;
-            emit pidFrozenChanged(static_cast<qint64>(pid), false);
-        }
-        return ok;
-    }
-
-    if (!rec.frozen && rec.freezeFilePath.isEmpty())
-        return true;
-
-    if (!rec.freezeFilePath.isEmpty() || tryResolveValidatedScopeOnDisk(rec))
-        return writeFreezeStateSync(rec, false);
-
-    if (rec.frozen) {
-        rec.frozen = false;
-        emit pidFrozenChanged(static_cast<qint64>(pid), false);
-    }
-    return true;
-}
+// ---------------------------------------------------------------------------------------------
+// Queries
+// ---------------------------------------------------------------------------------------------
 
 void CgroupFreezer::thawAll()
 {
-    m_freezeEligibleTabs.clear();
-    QList<pid_t> const pids = m_pidRecords.keys();
-    for (pid_t pid : pids)
-        thawPid(pid);
+    m_tabModes.clear();
+    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+        if (it->frozen || it->wantFrozen)
+            syncThawScope(it.value());
+    }
+    emitFrozenDiffs();
 }
 
 bool CgroupFreezer::isPidFrozen(pid_t pid) const
 {
     if (pid <= 1)
         return false;
-    if (m_usingTestHooks) {
-        if (m_testHooks.isPidFrozen)
-            return m_testHooks.isPidFrozen(pid);
-        auto const it = m_pidRecords.constFind(pid);
-        return it != m_pidRecords.constEnd() && it->frozen;
-    }
+    if (m_backendKind == Backend::Hooks && m_testHooks.isPidFrozen)
+        return m_testHooks.isPidFrozen(pid);
 
-    auto const it = m_pidRecords.constFind(pid);
-    if (it == m_pidRecords.constEnd())
-        return false;
-
-    if (!it->eventsFilePath.isEmpty()) {
-        QByteArray const events = readSmallProcOrSysFile(it->eventsFilePath);
-        if (!events.isEmpty())
-            return parseCgroupEventsFrozen(events);
+    for (auto const& rec : m_scopes) {
+        if (!rec.members.contains(pid))
+            continue;
+        if (m_backendKind == Backend::Hooks)
+            return rec.frozen;
+        QString const events = scopeFilePath(rec, QStringLiteral("cgroup.events"));
+        if (!events.isEmpty()) {
+            QByteArray const content = readSmallProcOrSysFile(events);
+            if (!content.isEmpty())
+                return parseCgroupEventsFrozen(content);
+        }
+        return rec.frozen;
     }
-    if (!it->freezeFilePath.isEmpty()) {
-        QByteArray const val = readSmallProcOrSysFile(it->freezeFilePath).trimmed();
-        if (!val.isEmpty())
-            return val == "1";
-    }
-    return it->frozen;
+    return false;
 }
 
 bool CgroupFreezer::isPidFreezeRequested(pid_t pid) const
 {
     if (pid <= 1)
         return false;
-    auto const it = m_pidRecords.constFind(pid);
-    return it != m_pidRecords.constEnd() && it->frozen && it->wantFrozen;
+    for (auto const& rec : m_scopes) {
+        if (rec.members.contains(pid))
+            return rec.frozen && rec.wantFrozen;
+    }
+    return false;
 }
 
-void CgroupFreezer::startTransientScopeAsync(pid_t pid)
+QSet<pid_t> CgroupFreezer::scopeMembers(int tabId) const
+{
+    auto const it = m_scopes.constFind(tabId);
+    return it != m_scopes.constEnd() ? it->members : QSet<pid_t> {};
+}
+
+QString CgroupFreezer::scopeNameForTab(int tabId) const
+{
+    return expectedScopeName(m_shellPid, tabId);
+}
+
+QString CgroupFreezer::cgroupDirForTab(int tabId) const
+{
+    auto const it = m_scopes.constFind(tabId);
+    return it != m_scopes.constEnd() ? it->dir : QString();
+}
+
+QString CgroupFreezer::cgroupDirForPid(pid_t pid) const
+{
+    for (auto const& rec : m_scopes) {
+        if (rec.members.contains(pid))
+            return rec.dir;
+    }
+    return {};
+}
+
+QString CgroupFreezer::scopeFilePath(ScopeRecord const& rec, QString const& fileName) const
+{
+    if (rec.dir.isEmpty() || !isAllowedScopeFile(fileName))
+        return {};
+    QString const expected = expectedScopeName(m_shellPid, rec.tabId);
+    if (expected.isEmpty() || rec.name != expected)
+        return {};
+    // Re-validate containment before every access.
+    if (!rec.dir.startsWith(m_cgroupRoot + QLatin1Char('/')) || !rec.dir.endsWith(QLatin1Char('/') + expected))
+        return {};
+    if (rec.dir.contains(QStringLiteral("/../")) || rec.dir.contains(QStringLiteral("/./")))
+        return {};
+    return rec.dir + QLatin1Char('/') + fileName;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Placement
+// ---------------------------------------------------------------------------------------------
+
+CgroupFreezer::ScopeRecord& CgroupFreezer::ensureScopeRecord(int tabId)
+{
+    auto it = m_scopes.find(tabId);
+    if (it == m_scopes.end()) {
+        ScopeRecord rec;
+        rec.tabId = tabId;
+        rec.name = expectedScopeName(m_shellPid, tabId);
+        it = m_scopes.insert(tabId, rec);
+    }
+    return it.value();
+}
+
+void CgroupFreezer::requestPlacement(int tabId, QSet<pid_t> const& pids)
+{
+    if (pids.isEmpty() || !m_available)
+        return;
+    ScopeRecord& rec = ensureScopeRecord(tabId);
+    for (pid_t pid : pids) {
+        m_pidOwner.insert(pid, tabId);
+        rec.attachInFlight.insert(pid);
+    }
+
+    switch (m_backendKind) {
+    case Backend::Hooks:
+        rec.created = true;
+        confirmPlacement(tabId, pids);
+        return;
+    case Backend::FakeTree:
+        if (fakePlace(rec, pids))
+            confirmPlacement(tabId, pids);
+        else
+            placementFailed(tabId, pids);
+        return;
+    case Backend::Systemd:
+        if (rec.creationInFlight)
+            return; // picked up once the scope exists
+        if (!rec.created)
+            startTransientScopeAsync(tabId, pids);
+        else
+            attachProcessesAsync(tabId, pids);
+        return;
+    }
+}
+
+void CgroupFreezer::confirmPlacement(int tabId, QSet<pid_t> const& pids)
+{
+    auto target = m_scopes.find(tabId);
+    if (target == m_scopes.end())
+        return;
+    for (pid_t pid : pids) {
+        for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+            if (it.key() == tabId || !it->members.contains(pid))
+                continue;
+            it->members.remove(pid);
+            // In-memory backend: emulate the kernel, where moving a task out of a frozen cgroup into
+            // a thawed one thaws it (and the other way round).
+            if (m_backendKind == Backend::Hooks && it->frozen && !target->frozen && m_testHooks.thawPid)
+                m_testHooks.thawPid(pid);
+        }
+        if (m_backendKind == Backend::Hooks && target->frozen && !target->members.contains(pid) && m_testHooks.freezePid)
+            m_testHooks.freezePid(pid);
+        target->members.insert(pid);
+        target->attachInFlight.remove(pid);
+        m_pidOwner.insert(pid, tabId);
+    }
+    reconcile();
+}
+
+void CgroupFreezer::placementFailed(int tabId, QSet<pid_t> const& pids)
+{
+    auto target = m_scopes.find(tabId);
+    for (pid_t pid : pids) {
+        if (target != m_scopes.end())
+            target->attachInFlight.remove(pid);
+        int actualOwner = -1;
+        for (auto it = m_scopes.constBegin(); it != m_scopes.constEnd(); ++it) {
+            if (it->members.contains(pid)) {
+                actualOwner = it.key();
+                break;
+            }
+        }
+        if (actualOwner >= 0) {
+            m_pidOwner.insert(pid, actualOwner);
+        } else {
+            // Remember the failure (as a negative owner) so a process that can't be moved isn't
+            // retried on every reconcile; it gets kMaxPlacementFailuresPerPid tries.
+            int const previousOwner = m_pidOwner.value(pid, -1);
+            int const failures = (previousOwner <= -2 ? -previousOwner - 1 : 0) + 1;
+            m_pidOwner.insert(pid, -(failures + 1));
+        }
+    }
+}
+
+bool CgroupFreezer::fakePlace(ScopeRecord& rec, QSet<pid_t> const& pids)
+{
+    QString const dir = m_cgroupRoot + QStringLiteral("/app.slice/") + rec.name;
+    if (!QDir().mkpath(dir))
+        return false;
+    auto ensureFile = [&](QString const& name, QByteArray const& content) {
+        QFile f(dir + QLatin1Char('/') + name);
+        if (f.exists())
+            return;
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write(content);
+    };
+    ensureFile(QStringLiteral("cgroup.freeze"), "0\n");
+    ensureFile(QStringLiteral("cgroup.events"), "populated 1\nfrozen 0\n");
+    ensureFile(QStringLiteral("cgroup.procs"), QByteArray());
+    ensureFile(QStringLiteral("cpu.weight"), "100\n");
+    ensureFile(QStringLiteral("memory.reclaim"), QByteArray());
+    ensureFile(QStringLiteral("memory.current"), "0\n");
+    ensureFile(QStringLiteral("memory.stat"), "anon 0\nfile 0\nworkingset_refault_anon 0\n");
+
+    // Emulate migration: a process lives in exactly one cgroup.
+    QDir slice(m_cgroupRoot + QStringLiteral("/app.slice"));
+    for (QString const& other : slice.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        if (other == rec.name)
+            continue;
+        QString const procsPath = slice.filePath(other) + QStringLiteral("/cgroup.procs");
+        QSet<pid_t> procs = parsePidList(readSmallProcOrSysFile(procsPath));
+        if (!procs.intersects(pids))
+            continue;
+        procs.subtract(pids);
+        QByteArray out;
+        for (pid_t p : procs)
+            out += QByteArray::number(static_cast<qint64>(p)) + '\n';
+        QFile f(procsPath);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            f.write(out);
+    }
+
+    QString const procsPath = dir + QStringLiteral("/cgroup.procs");
+    QSet<pid_t> procs = parsePidList(readSmallProcOrSysFile(procsPath));
+    procs.unite(pids);
+    QList<pid_t> sorted(procs.cbegin(), procs.cend());
+    std::sort(sorted.begin(), sorted.end());
+    QByteArray out;
+    for (pid_t p : sorted)
+        out += QByteArray::number(static_cast<qint64>(p)) + '\n';
+    QFile f(procsPath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return false;
+    f.write(out);
+    f.close();
+
+    rec.dir = QDir(dir).canonicalPath();
+    rec.created = true;
+    return !rec.dir.isEmpty();
+}
+
+bool CgroupFreezer::resolveScopeDir(ScopeRecord& rec)
+{
+    if (m_backendKind != Backend::Systemd)
+        return !rec.dir.isEmpty();
+
+    QSet<pid_t> candidates = rec.members;
+    candidates.unite(rec.attachInFlight);
+    for (pid_t pid : candidates) {
+        QByteArray const cgroupRaw = readSmallProcOrSysFile(
+            QStringLiteral("/proc/%1/cgroup").arg(static_cast<qint64>(pid)));
+        QString const relPath = parseCgroupV2RelativePath(cgroupRaw);
+        if (!validateScopeCgroupPath(relPath, m_shellPid, rec.tabId))
+            continue;
+
+        QString const fullDir = m_cgroupRoot + relPath;
+        QFileInfo const dirInfo(fullDir);
+        if (!dirInfo.exists() || !dirInfo.isDir())
+            continue;
+        QString const canonical = dirInfo.canonicalFilePath();
+        QString const expectedLeaf = QLatin1Char('/') + rec.name;
+        if (!canonical.startsWith(m_cgroupRoot + QLatin1Char('/')) || !canonical.endsWith(expectedLeaf))
+            continue;
+        if (::access(QFile::encodeName(canonical + QStringLiteral("/cgroup.freeze")).constData(), W_OK) != 0)
+            continue;
+        rec.dir = canonical;
+        return true;
+    }
+    return false;
+}
+
+void CgroupFreezer::startTransientScopeAsync(int tabId, QSet<pid_t> const& pidsIn)
 {
 #if defined(RAVEL_HAS_QT_DBUS)
     QDBusConnection bus = QDBusConnection::sessionBus();
     if (!bus.isConnected()) {
         markBackendUnavailableOnce(QStringLiteral("session D-Bus disconnected"));
+        placementFailed(tabId, pidsIn);
         return;
     }
 
-    auto it = m_pidRecords.find(pid);
-    if (it == m_pidRecords.end())
+    auto it = m_scopes.find(tabId);
+    if (it == m_scopes.end())
         return;
+
+    QSet<pid_t> pids;
+    for (pid_t pid : pidsIn) {
+        if (isPidAlive(pid))
+            pids.insert(pid);
+    }
+    if (pids.isEmpty()) {
+        placementFailed(tabId, pidsIn);
+        return;
+    }
 
     registerSystemdDbusTypesOnce();
 
-    PidRecord& rec = it.value();
-    rec.scopeCreationInFlight = true;
-    rec.scopePollRetries = 0;
+    ScopeRecord& rec = it.value();
+    rec.creationInFlight = true;
+    rec.resolveRetries = 0;
 
-    QString const unitName = expectedScopeName(m_shellPid, pid);
-    QList<quint32> pids { static_cast<quint32>(pid) };
+    QList<quint32> pidList;
+    for (pid_t pid : pids)
+        pidList.append(static_cast<quint32>(pid));
     QList<SystemdUnitProperty> props;
-    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(pids)) });
+    props.append(SystemdUnitProperty { QStringLiteral("PIDs"), QDBusVariant(QVariant::fromValue(pidList)) });
     props.append(SystemdUnitProperty { QStringLiteral("Delegate"), QDBusVariant(true) });
     props.append(SystemdUnitProperty { QStringLiteral("CollectMode"), QDBusVariant(QStringLiteral("inactive-or-failed")) });
-    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(QStringLiteral("Ravel Tab WebContent")) });
+    props.append(SystemdUnitProperty { QStringLiteral("Description"), QDBusVariant(QStringLiteral("Ravel Tab")) });
 
     QList<SystemdAuxUnit> aux;
 
@@ -670,81 +1099,359 @@ void CgroupFreezer::startTransientScopeAsync(pid_t pid)
         QString::fromLatin1(kSystemdPath),
         QString::fromLatin1(kSystemdManagerIface),
         QStringLiteral("StartTransientUnit"));
-    msg << unitName
+    msg << rec.name
         << QStringLiteral("fail")
         << QVariant::fromValue(props)
         << QVariant::fromValue(aux);
 
     QDBusPendingCall pending = bus.asyncCall(msg, 2000);
     auto* watcher = new QDBusPendingCallWatcher(pending, this);
-    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, pid, watcher]() {
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, tabId, pids, watcher]() {
         watcher->deleteLater();
-        auto recIt = m_pidRecords.find(pid);
-        if (recIt == m_pidRecords.end())
+        auto recIt = m_scopes.find(tabId);
+        if (recIt == m_scopes.end())
             return;
 
         if (watcher->isError()) {
             QString const errName = watcher->error().name();
             QString const errMsg = watcher->error().message();
-            std::cerr << "ravel-shell: StartTransientUnit(" << recIt->scopeName.toStdString()
-                      << ") failed: " << errName.toStdString() << ": " << errMsg.toStdString() << "\n";
-            // UnitExists can happen if the scope already exists; check disk before failing.
-            if (errName != QStringLiteral("org.freedesktop.systemd1.UnitExists")
-                && !tryResolveValidatedScopeOnDisk(recIt.value())) {
-                recIt->scopeCreationInFlight = false;
-                // Transient process exit ("NoSuchProcess" / ESRCH) shouldn't disable the backend globally.
-                if (errName == QStringLiteral("org.freedesktop.DBus.Error.AccessDenied")
-                    || errName == QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown")
-                    || errName == QStringLiteral("org.freedesktop.DBus.Error.NoReply")) {
-                    markBackendUnavailableOnce(errName + QStringLiteral(": ") + errMsg);
-                }
+            recIt->creationInFlight = false;
+            if (errName == QStringLiteral("org.freedesktop.systemd1.UnitExists")) {
+                // The tab's earlier scope is still around: add the processes to it instead.
+                recIt->created = true;
+                attachProcessesAsync(tabId, recIt->attachInFlight);
                 return;
             }
+            std::cerr << "ravel-shell: StartTransientUnit(" << recIt->name.toStdString()
+                      << ") failed: " << errName.toStdString() << ": " << errMsg.toStdString() << "\n";
+            QSet<pid_t> const failed = recIt->attachInFlight;
+            placementFailed(tabId, failed);
+            // A process that exited meanwhile ("NoSuchProcess") must not disable the backend globally.
+            if (errName == QStringLiteral("org.freedesktop.DBus.Error.AccessDenied")
+                || errName == QStringLiteral("org.freedesktop.DBus.Error.ServiceUnknown")
+                || errName == QStringLiteral("org.freedesktop.DBus.Error.NoReply")) {
+                markBackendUnavailableOnce(errName + QStringLiteral(": ") + errMsg);
+            }
+            return;
         }
 
-        pollScopeReadyAndApplyFreeze(pid);
+        recIt->created = true;
+        Q_UNUSED(pids);
+        pollScopeReady(tabId);
     });
 #else
-    Q_UNUSED(pid);
+    Q_UNUSED(tabId);
     markBackendUnavailableOnce(QStringLiteral("built without Qt6::DBus"));
+    placementFailed(tabId, pidsIn);
 #endif
 }
 
-void CgroupFreezer::pollScopeReadyAndApplyFreeze(pid_t pid)
+void CgroupFreezer::pollScopeReady(int tabId)
 {
-    auto recIt = m_pidRecords.find(pid);
-    if (recIt == m_pidRecords.end())
+    auto recIt = m_scopes.find(tabId);
+    if (recIt == m_scopes.end())
         return;
+    ScopeRecord& rec = recIt.value();
 
-    PidRecord& rec = recIt.value();
-    if (!rec.wantFrozen) {
-        rec.scopeCreationInFlight = false;
-        // Resolve path if ready so future freeze/thaw is instant, but stay thawed.
-        tryResolveValidatedScopeOnDisk(rec);
-        return;
-    }
-
-    if (!isPidTrusted(pid)) {
-        rec.scopeCreationInFlight = false;
-        return;
-    }
-
-    if (tryResolveValidatedScopeOnDisk(rec)) {
-        rec.scopeCreationInFlight = false;
-        if (rec.wantFrozen)
-            writeFreezeStateSync(rec, true);
-        return;
-    }
-
-    if (rec.scopePollRetries >= kMaxScopePollRetries) {
-        rec.scopeCreationInFlight = false;
+    if (resolveScopeDir(rec)) {
+        rec.creationInFlight = false;
+        // Confirm the processes that really are inside now; attach the ones requested meanwhile.
+        QSet<pid_t> inside;
+        QSet<pid_t> stillOutside;
+        QSet<pid_t> const actual = parsePidList(readSmallProcOrSysFile(rec.dir + QStringLiteral("/cgroup.procs")));
+        for (pid_t pid : std::as_const(rec.attachInFlight)) {
+            if (actual.contains(pid))
+                inside.insert(pid);
+            else
+                stillOutside.insert(pid);
+        }
+        if (!inside.isEmpty())
+            confirmPlacement(tabId, inside);
+        if (!stillOutside.isEmpty())
+            attachProcessesAsync(tabId, stillOutside);
         return;
     }
 
-    ++rec.scopePollRetries;
-    QTimer::singleShot(kScopePollIntervalMs, this, [this, pid]() {
-        pollScopeReadyAndApplyFreeze(pid);
+    if (rec.resolveRetries >= kMaxScopePollRetries) {
+        rec.creationInFlight = false;
+        placementFailed(tabId, rec.attachInFlight);
+        return;
+    }
+
+    ++rec.resolveRetries;
+    QTimer::singleShot(kScopePollIntervalMs, this, [this, tabId]() {
+        pollScopeReady(tabId);
     });
+}
+
+void CgroupFreezer::attachProcessesAsync(int tabId, QSet<pid_t> const& pidsIn)
+{
+#if defined(RAVEL_HAS_QT_DBUS)
+    QDBusConnection bus = QDBusConnection::sessionBus();
+    auto it = m_scopes.find(tabId);
+    if (it == m_scopes.end() || pidsIn.isEmpty())
+        return;
+    if (!bus.isConnected()) {
+        placementFailed(tabId, pidsIn);
+        return;
+    }
+
+    QSet<pid_t> pids;
+    for (pid_t pid : pidsIn) {
+        if (isPidAlive(pid))
+            pids.insert(pid);
+    }
+    if (pids.isEmpty()) {
+        placementFailed(tabId, pidsIn);
+        return;
+    }
+
+    QList<quint32> pidList;
+    for (pid_t pid : pids)
+        pidList.append(static_cast<quint32>(pid));
+
+    QDBusMessage msg = QDBusMessage::createMethodCall(
+        QString::fromLatin1(kSystemdService),
+        QString::fromLatin1(kSystemdPath),
+        QString::fromLatin1(kSystemdManagerIface),
+        QStringLiteral("AttachProcessesToUnit"));
+    msg << it->name << QString() << QVariant::fromValue(pidList);
+
+    QDBusPendingCall pending = bus.asyncCall(msg, 2000);
+    auto* watcher = new QDBusPendingCallWatcher(pending, this);
+    connect(watcher, &QDBusPendingCallWatcher::finished, this, [this, tabId, pids, watcher]() {
+        watcher->deleteLater();
+        auto recIt = m_scopes.find(tabId);
+        if (recIt == m_scopes.end())
+            return;
+        if (watcher->isError()) {
+            QString const errName = watcher->error().name();
+            if (errName == QStringLiteral("org.freedesktop.systemd1.NoSuchUnit")
+                || errName == QStringLiteral("org.freedesktop.systemd1.UnitInactive")) {
+                // The empty scope was collected; create it again next time.
+                recIt->created = false;
+                recIt->dir.clear();
+            } else {
+                std::cerr << "ravel-shell: AttachProcessesToUnit(" << recIt->name.toStdString()
+                          << ") failed: " << errName.toStdString() << ": "
+                          << watcher->error().message().toStdString() << "\n";
+            }
+            placementFailed(tabId, pids);
+            return;
+        }
+        if (recIt->dir.isEmpty())
+            resolveScopeDir(recIt.value());
+        confirmPlacement(tabId, pids);
+    });
+#else
+    Q_UNUSED(tabId);
+    Q_UNUSED(pidsIn);
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------
+// Applying state
+// ---------------------------------------------------------------------------------------------
+
+bool CgroupFreezer::writeScopeFreeze(ScopeRecord& rec, bool freeze)
+{
+    rec.wantFrozen = freeze;
+    if (m_backendKind == Backend::Hooks) {
+        if (rec.frozen == freeze)
+            return true;
+        QElapsedTimer timer;
+        timer.start();
+        bool ok = true;
+        for (pid_t pid : std::as_const(rec.members)) {
+            if (freeze)
+                ok = (m_testHooks.freezePid ? m_testHooks.freezePid(pid) : true) && ok;
+            else
+                ok = (m_testHooks.thawPid ? m_testHooks.thawPid(pid) : true) && ok;
+        }
+        if (!freeze)
+            m_lastThawLatencyMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+        if (ok)
+            rec.frozen = freeze;
+        return ok;
+    }
+
+    QString const freezePath = scopeFilePath(rec, QStringLiteral("cgroup.freeze"));
+    if (freezePath.isEmpty()) {
+        if (!freeze)
+            rec.frozen = false;
+        return !freeze;
+    }
+
+    QElapsedTimer timer;
+    if (!freeze)
+        timer.start();
+    bool const ok = writeSingleCharSysfs(freezePath, freeze ? '1' : '0');
+    if (!ok)
+        return false;
+    if (!freeze)
+        m_lastThawLatencyMs = static_cast<double>(timer.nsecsElapsed()) / 1e6;
+
+    if (m_backendKind == Backend::FakeTree) {
+        // The kernel flips cgroup.events itself; the fake tree mirrors it.
+        writeBytesSysfs(scopeFilePath(rec, QStringLiteral("cgroup.events")),
+            freeze ? QByteArray("populated 1\nfrozen 1\n") : QByteArray("populated 1\nfrozen 0\n"));
+    }
+    rec.frozen = freeze;
+    return true;
+}
+
+bool CgroupFreezer::syncThawScope(ScopeRecord& rec)
+{
+    return writeScopeFreeze(rec, false);
+}
+
+void CgroupFreezer::reconcile()
+{
+    if (m_inReconcile) {
+        m_reconcileAgain = true;
+        return;
+    }
+    m_inReconcile = true;
+    int rounds = 0;
+    do {
+        m_reconcileAgain = false;
+        reconcileOnce();
+        emitFrozenDiffs();
+    } while (m_reconcileAgain && ++rounds < 8);
+    m_inReconcile = false;
+}
+
+void CgroupFreezer::reconcileOnce()
+{
+    pruneDeadPids();
+
+    auto scopeMayFreeze = [&](ScopeRecord const& rec) -> bool {
+        if (!m_available || rec.members.isEmpty())
+            return false;
+        if (m_visibleTabs.contains(rec.tabId) || tabScopeMode(rec.tabId) != ScopeMode::Frozen)
+            return false;
+        for (pid_t pid : rec.members) {
+            if (!isPidFreezable(pid))
+                return false;
+        }
+        return true;
+    };
+
+    // Pass A: thaw every scope that must not be frozen (synchronously, first).
+    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+        if ((it->frozen || it->wantFrozen) && !scopeMayFreeze(it.value()))
+            syncThawScope(it.value());
+    }
+
+    // Pass B: place unplaced processes and move processes whose scope is stricter than the
+    // weakest tab they host (e.g. a frozen tab's iframe process that now also hosts an awake tab).
+    if (m_available) {
+        QHash<int, QSet<pid_t>> placements;
+        for (auto it = m_pidTabs.constBegin(); it != m_pidTabs.constEnd(); ++it) {
+            pid_t const pid = it.key();
+            int const owner = m_pidOwner.value(pid, -1);
+            if (owner <= -2 && -owner - 1 >= kMaxPlacementFailuresPerPid)
+                continue; // gave up on this process
+            int weakestTab = -1;
+            ScopeMode const weakest = weakestModeForPid(pid, &weakestTab);
+            if (weakestTab < 0)
+                continue;
+
+            bool inFlight = false;
+            for (auto const& rec : std::as_const(m_scopes)) {
+                if (rec.attachInFlight.contains(pid)) {
+                    inFlight = true;
+                    break;
+                }
+            }
+            if (inFlight)
+                continue;
+
+            if (owner < 0) {
+                if (weakest != ScopeMode::None && isPidScopable(pid))
+                    placements[weakestTab].insert(pid);
+                continue;
+            }
+
+            ScopeMode const ownerMode = (m_tabPids.contains(owner) && !m_visibleTabs.contains(owner))
+                ? tabScopeMode(owner)
+                : ScopeMode::None;
+            if (static_cast<int>(ownerMode) > static_cast<int>(weakest) && weakestTab != owner)
+                placements[weakestTab].insert(pid);
+        }
+        for (auto it = placements.constBegin(); it != placements.constEnd(); ++it)
+            requestPlacement(it.key(), it.value());
+    }
+
+    // Pass C: freeze scopes whose every process hosts only hidden, freeze-eligible tabs.
+    for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
+        ScopeRecord& rec = it.value();
+        if (!scopeMayFreeze(rec)) {
+            rec.wantFrozen = false;
+            continue;
+        }
+        if (rec.frozen && rec.wantFrozen)
+            continue;
+        if (m_backendKind != Backend::Hooks) {
+            if (rec.dir.isEmpty() && !resolveScopeDir(rec))
+                continue;
+            // Safety: never freeze a scope that holds a process we don't know about.
+            QSet<pid_t> const actual = parsePidList(readSmallProcOrSysFile(scopeFilePath(rec, QStringLiteral("cgroup.procs"))));
+            bool unknown = false;
+            for (pid_t pid : actual) {
+                if (!rec.members.contains(pid)) {
+                    unknown = true;
+                    trackPid(pid);
+                    m_pidTabs.insert(pid, m_pidTabs.value(pid)); // tracked, hosts no known tab
+                    rec.members.insert(pid);
+                    m_pidOwner.insert(pid, rec.tabId);
+                }
+            }
+            if (unknown)
+                continue;
+        }
+        writeScopeFreeze(rec, true);
+    }
+}
+
+void CgroupFreezer::emitFrozenDiffs()
+{
+    QSet<pid_t> pids;
+    for (auto const& rec : std::as_const(m_scopes))
+        pids.unite(rec.members);
+    for (auto it = m_lastPidFrozen.constBegin(); it != m_lastPidFrozen.constEnd(); ++it)
+        pids.insert(it.key());
+    QList<QPair<pid_t, bool>> pidChanges;
+    for (pid_t pid : pids) {
+        bool const now = isPidFreezeRequested(pid);
+        if (m_lastPidFrozen.value(pid, false) != now)
+            pidChanges.append({ pid, now });
+        if (now)
+            m_lastPidFrozen.insert(pid, true);
+        else
+            m_lastPidFrozen.remove(pid);
+    }
+
+    QSet<int> tabs;
+    for (auto it = m_tabPids.constBegin(); it != m_tabPids.constEnd(); ++it)
+        tabs.insert(it.key());
+    for (auto it = m_lastTabFrozen.constBegin(); it != m_lastTabFrozen.constEnd(); ++it)
+        tabs.insert(it.key());
+    QList<QPair<int, bool>> tabChanges;
+    for (int tabId : tabs) {
+        bool const now = isTabFrozen(tabId);
+        if (m_lastTabFrozen.value(tabId, false) != now)
+            tabChanges.append({ tabId, now });
+        if (now)
+            m_lastTabFrozen.insert(tabId, true);
+        else
+            m_lastTabFrozen.remove(tabId);
+    }
+
+    for (auto const& change : pidChanges)
+        emit pidFrozenChanged(static_cast<qint64>(change.first), change.second);
+    for (auto const& change : tabChanges)
+        emit tabFrozenChanged(change.first, change.second);
 }
 
 }

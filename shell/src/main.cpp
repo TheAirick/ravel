@@ -5677,7 +5677,8 @@ int main(int argc, char* argv[])
                 }, 4000);
 
                 QString const scopeDirA = lifecycle->freezer().cgroupDirForPid(pidA);
-                QString const expectedScopeSuffix = QStringLiteral("/") + Ravel::CgroupFreezer::expectedScopeName(::getpid(), pidA);
+                // RAV-48: one scope per tab (ravel-tab-<shell>-<tab>.scope), holding every process of the tab.
+                QString const expectedScopeSuffix = QStringLiteral("/") + Ravel::CgroupFreezer::expectedScopeName(::getpid(), tabA);
                 QString cgroupEventsText;
                 if (!scopeDirA.isEmpty()) {
                     QFile ef(scopeDirA + QStringLiteral("/cgroup.events"));

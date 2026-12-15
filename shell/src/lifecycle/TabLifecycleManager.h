@@ -1,6 +1,7 @@
 #pragma once
 
 #include "lifecycle/CgroupFreezer.h"
+#include "lifecycle/DiscardBlockers.h"
 #include "lifecycle/PsiMemoryMonitor.h"
 
 #include <QHash>
@@ -76,6 +77,18 @@ public:
     bool isTabExempt(int tabId, bool forFreeze) const;
     int selectPsiDiscardCandidate() const;
 
+    // RAV-48 step 1: upstream discard signals. Only the blockers that mean "the page would lose
+    // something" count (DiscardBlocker::relevant); visibility/pinning are Ravel's own policy.
+    quint32 discardBlockersForTab(int tabId, DiscardReason reason) const;
+    bool discardingEndsAProcessForTab(int tabId) const;
+    // Last relevant blockers that kept an automatic unload from happening (0 = none).
+    quint32 lastDiscardBlockers(int tabId) const { return m_lastDiscardBlockers.value(tabId, 0); }
+    void setDiscardSignalsForTesting(
+        std::function<quint32(int tabId, DiscardReason reason)> blockers,
+        std::function<bool(int tabId)> endsAProcess);
+    // Tabs the user can see right now (active tab, visible Split View panes, Picture-in-Picture).
+    QSet<int> visibleTabIds() const;
+
     CgroupFreezer& freezer() { return m_freezer; }
     CgroupFreezer const& freezer() const { return m_freezer; }
     PsiMemoryMonitor& psiMonitor() { return m_psiMonitor; }
@@ -97,13 +110,14 @@ private:
     qint64 currentTimeMs() const;
     bool isTabExemptEntry(TabEntry const& tab, bool forFreeze) const;
     void connectTabWebView(int tabId, RavelWebViewItem* view);
-    void syncTabWebContentPid(int tabId, RavelWebViewItem* view);
+    void syncTabProcesses(int tabId, RavelWebViewItem* view);
+    void syncTabProcessesIfViewed(int tabId);
     void thawTabSync(int tabId);
     void enforceExemptionsNow();
     void syncConfigToMonitors();
-    void handlePidFrozenChanged(qint64 pid, bool frozen);
+    void handleTabFrozenChanged(int tabId, bool frozen);
     void handleMemoryPressure(QString const& level, double avg10);
-    void discardTabAsync(int tabId, bool isPsiDiscard = false);
+    void discardTabAsync(int tabId, DiscardReason reason);
     void recomputeStats();
     void disconnectAllBindings();
 
@@ -112,7 +126,10 @@ private:
     QPointer<RavelConfig> m_configOverride;
 
     QVector<QMetaObject::Connection> m_managerConns;
-    QHash<int, QMetaObject::Connection> m_webViewPidConns;
+    QHash<int, QVector<QMetaObject::Connection>> m_webViewPidConns;
+    QHash<int, quint32> m_lastDiscardBlockers;
+    std::function<quint32(int, DiscardReason)> m_discardBlockersForTesting;
+    std::function<bool(int)> m_endsAProcessForTesting;
 
     CgroupFreezer m_freezer;
     PsiMemoryMonitor m_psiMonitor;

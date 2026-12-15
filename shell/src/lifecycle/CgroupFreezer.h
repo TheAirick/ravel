@@ -6,27 +6,49 @@
 #include <QSet>
 #include <QString>
 
+#include <algorithm>
 #include <functional>
 #include <sys/types.h>
 
 namespace Ravel {
 
-// Linux cgroup v2 tab process freezer using unprivileged delegated systemd user scopes
-// (org.freedesktop.systemd1.Manager.StartTransientUnit over session D-Bus).
+// Linux cgroup v2 whole-tab freezer using unprivileged delegated systemd user scopes
+// (org.freedesktop.systemd1.Manager.StartTransientUnit / AttachProcessesToUnit over session D-Bus).
+//
+// RAV-48 step 1: a tab is a SET of processes, not one PID. Its main renderer, the renderers of its
+// cross-site iframes, and (later) helpers all go into one scope per tab:
+//     ravel-tab-<shellPid>-<tabId>.scope
+// so the whole tab freezes, thaws, and (step 2) gets memory.reclaim / cpu.weight as one unit.
 //
 // Safety invariants:
-// 1. Zero root required; zero subprocesses (pure Qt D-Bus async calls).
-// 2. PID ownership validated (pid > 1, pid != shellPid, shellPid in process ancestry).
-// 3. Strict cgroup v2 path containment: ONLY writes cgroup.freeze inside
-//    /sys/fs/cgroup/.../ravel-tab-<shellPid>-<pid>.scope.
-// 4. PID refcounting: when multiple tabs share one WebContent PID (e.g. window.open),
-//    the PID is frozen ONLY when ALL associated tabs are freeze-eligible, and thawed
-//    immediately (synchronously, <1 ms) when ANY tab wakes up.
-// 5. Graceful fallback on non-systemd / container environments (backend() == "unavailable").
+// 1. Zero root required; zero subprocesses (pure Qt D-Bus async calls + cgroupfs file writes).
+// 2. PID ownership validated (pid > 1, pid != shellPid, shellPid in process ancestry), and every
+//    tracked PID is held open as a pidfd so a recycled PID number is never moved or frozen.
+// 3. Strict cgroup v2 path containment: ONLY writes files inside <root>/.../ravel-tab-<shellPid>-<tabId>.scope.
+// 4. Process sharing: a process may host pages of several tabs (same-site tabs, or one site's
+//    cross-site frames in several tabs). A scope is frozen ONLY when every process in it hosts
+//    nothing but freeze-eligible, hidden tabs. A process that hosts part of a visible tab is never
+//    frozen ("visible guard"). When a scope member starts hosting an awake tab, the scope thaws
+//    synchronously and the member is moved to that tab's own (unfrozen) scope, so the rest of the
+//    hidden tab can freeze again.
+// 5. Thaw is synchronous (<1 ms sysfs write) and happens before a tab is shown.
+// 6. Graceful fallback on non-systemd / container environments (backend() == "unavailable").
 class CgroupFreezer : public QObject {
     Q_OBJECT
 
 public:
+    // What a tab wants from its scope.
+    //   None   — no scope needed (awake). An existing scope stays, thawed, at default CPU weight.
+    //   Scoped — processes in the tab's own scope, running (Doze, step 2).
+    //   Frozen — processes in the tab's own scope, frozen.
+    enum class ScopeMode : int {
+        None = 0,
+        Scoped = 1,
+        Frozen = 2,
+    };
+
+    // Pure in-memory backend (no files, no D-Bus): placement is immediate and freeze/thaw of a scope
+    // calls freezePid/thawPid once per member process.
     struct TestBackendHooks {
         std::function<bool(pid_t pid)> freezePid;
         std::function<bool(pid_t pid)> thawPid;
@@ -41,79 +63,147 @@ public:
     pid_t shellPid() const { return m_shellPid; }
     double lastThawLatencyMs() const { return m_lastThawLatencyMs; }
 
-    // Tab <-> WebContent PID refcounting API
+    // ---- Tab <-> process set ----
+    // Replaces the tab's process set. mainPid (the process hosting the top-level document) decides
+    // whether the tab counts as frozen; 0 = use every process.
+    void setTabPids(int tabId, QSet<pid_t> const& pids, pid_t mainPid = 0);
+    // Compatibility helper: the tab's process set becomes exactly { pid }.
     void associateTabWithPid(int tabId, pid_t pid);
     void dissociateTab(int tabId);
-    void setTabFreezeEligible(int tabId, bool eligible);
-    void clearAllFreezeEligibility();
-    bool isTabFreezeEligible(int tabId) const { return m_freezeEligibleTabs.contains(tabId); }
-    bool thawTab(int tabId);
-    bool isTabPidFrozen(int tabId) const;
+    QSet<pid_t> pidsForTab(int tabId) const { return m_tabPids.value(tabId); }
     pid_t pidForTab(int tabId) const;
     QSet<int> tabsForPid(pid_t pid) const;
-    bool areAllTabsForPidEligible(pid_t pid) const;
 
-    // Low-level PID freeze/thaw operations (never freeze untrusted PIDs)
-    bool freezePid(pid_t pid);
-    bool thawPid(pid_t pid);
+    // ---- Desired state ----
+    void placeInScope(int tabId, QSet<pid_t> const& pids, ScopeMode mode, pid_t mainPid = 0);
+    void setTabScopeMode(int tabId, ScopeMode mode);
+    ScopeMode tabScopeMode(int tabId) const { return m_tabModes.value(tabId, ScopeMode::None); }
+    void setTabFreezeEligible(int tabId, bool eligible);
+    void clearAllFreezeEligibility();
+    bool isTabFreezeEligible(int tabId) const { return tabScopeMode(tabId) == ScopeMode::Frozen; }
+
+    // Visible guard: tabs the user can see right now (active tab, visible Split View panes, PiP/Peek).
+    void setVisibleTabs(QSet<int> const& tabIds);
+    void setTabVisible(int tabId, bool visible);
+    bool isTabVisible(int tabId) const { return m_visibleTabs.contains(tabId); }
+    bool hostsPartOfVisibleTab(pid_t pid) const;
+    bool isPidFreezable(pid_t pid) const;
+
+    // Synchronously thaws every process of the tab and drops it back to ScopeMode::None.
+    bool thawTab(int tabId);
+    // True when the tab's main process (or, without one, every process) is frozen.
+    bool isTabFrozen(int tabId) const;
+    bool isTabPidFrozen(int tabId) const { return isTabFrozen(tabId); }
+    bool areAllTabsForPidEligible(pid_t pid) const { return isPidFreezable(pid); }
+
+    // ---- Process / scope queries ----
     void thawAll();
     bool isPidFrozen(pid_t pid) const;
     // Synchronous in-memory freeze state (set when "1" is written to cgroup.freeze, cleared
-    // immediately on thawPid) — avoids racing Linux's asynchronous cgroup.events flip.
+    // immediately on thaw) — avoids racing Linux's asynchronous cgroup.events flip.
     bool isPidFreezeRequested(pid_t pid) const;
-    QString scopeNameForPid(pid_t pid) const;
+    // The tab whose scope a process was placed in (-1 = not placed).
+    int scopeOwnerOfPid(pid_t pid) const { return std::max(-1, m_pidOwner.value(pid, -1)); }
+    QSet<pid_t> scopeMembers(int tabId) const;
+    QString scopeNameForTab(int tabId) const;
+    QString cgroupDirForTab(int tabId) const;
     QString cgroupDirForPid(pid_t pid) const;
 
-    // Pure testable helpers
-    static QString expectedScopeName(pid_t shellPid, pid_t targetPid);
+    // ---- Pure testable helpers ----
+    static QString expectedScopeName(pid_t shellPid, int tabId);
     static QString parseCgroupV2RelativePath(QByteArray const& procCgroupContent);
-    static bool validateScopeCgroupPath(QString const& relativePath, pid_t shellPid, pid_t targetPid);
+    static bool validateScopeCgroupPath(QString const& relativePath, pid_t shellPid, int tabId);
     static bool parseCgroupEventsFrozen(QByteArray const& eventsContent);
     static pid_t parsePpidFromProcStat(QByteArray const& procStatContent);
     static bool isProcessOwnedByShell(pid_t targetPid, pid_t shellPid);
     static bool readProcCpuTicks(pid_t targetPid, quint64& outTicks);
 
-    // Testing hooks (deterministic refcounting & backend simulation without touching real PIDs)
+    // ---- Testing backends ----
     void setTestBackendHooks(TestBackendHooks hooks);
     void clearTestBackendHooks();
+    // File-backed fake cgroup tree rooted at `root` (a temp dir). Scopes are directories created
+    // synchronously under <root>/app.slice/, placement writes PIDs into their cgroup.procs, and every
+    // control file write goes through the same containment-checked code as the real backend.
+    void setFakeCgroupRootForTesting(QString const& root);
+    QString cgroupRoot() const { return m_cgroupRoot; }
 
 signals:
     void backendChanged();
     void pidFrozenChanged(qint64 pid, bool frozen);
+    void tabFrozenChanged(int tabId, bool frozen);
 
 private:
-    struct PidRecord {
-        pid_t pid { 0 };
-        QString scopeName;
-        QString cgroupDir;
-        QString freezeFilePath;
-        QString eventsFilePath;
+    enum class Backend {
+        Systemd,
+        Hooks,
+        FakeTree,
+    };
+
+    struct ScopeRecord {
+        int tabId { -1 };
+        QString name;
+        QString dir; // canonical, validated
+        QSet<pid_t> members; // confirmed inside the scope
+        QSet<pid_t> attachInFlight; // placement requested, not confirmed yet
+        bool created { false };
+        bool creationInFlight { false };
         bool wantFrozen { false };
-        bool scopeCreationInFlight { false };
         bool frozen { false };
-        int scopePollRetries { 0 };
+        int resolveRetries { 0 };
     };
 
     void probeBackend();
     void markBackendUnavailableOnce(QString const& reason);
-    bool tryResolveValidatedScopeOnDisk(PidRecord& rec) const;
-    bool writeFreezeStateSync(PidRecord& rec, bool freeze);
-    void startTransientScopeAsync(pid_t pid);
-    void pollScopeReadyAndApplyFreeze(pid_t pid);
     bool isPidTrusted(pid_t pid) const;
+    bool isPidAlive(pid_t pid) const;
+    void trackPid(pid_t pid);
+    void untrackPid(pid_t pid);
+    void prunePidIfUnused(pid_t pid);
+    void pruneDeadPids();
+
+    // Placement
+    ScopeRecord& ensureScopeRecord(int tabId);
+    void requestPlacement(int tabId, QSet<pid_t> const& pids);
+    void confirmPlacement(int tabId, QSet<pid_t> const& pids);
+    void placementFailed(int tabId, QSet<pid_t> const& pids);
+    bool resolveScopeDir(ScopeRecord& rec);
+    void pollScopeReady(int tabId);
+    void startTransientScopeAsync(int tabId, QSet<pid_t> const& pids);
+    void attachProcessesAsync(int tabId, QSet<pid_t> const& pids);
+    bool fakePlace(ScopeRecord& rec, QSet<pid_t> const& pids);
+
+    // State application
+    void reconcile();
+    void reconcileOnce();
+    ScopeMode weakestModeForPid(pid_t pid, int* weakestTab = nullptr) const;
+    bool isPidScopable(pid_t pid) const;
+    bool writeScopeFreeze(ScopeRecord& rec, bool freeze);
+    bool syncThawScope(ScopeRecord& rec);
+    QString scopeFilePath(ScopeRecord const& rec, QString const& fileName) const;
+    void emitFrozenDiffs();
 
     pid_t m_shellPid { 0 };
     bool m_available { false };
     bool m_loggedUnavailable { false };
     QString m_backend { QStringLiteral("unavailable") };
+    Backend m_backendKind { Backend::Systemd };
+    QString m_cgroupRoot { QStringLiteral("/sys/fs/cgroup") };
     double m_lastThawLatencyMs { 0.0 };
 
-    QHash<int, pid_t> m_tabToPid;
-    QHash<pid_t, QSet<int>> m_pidToTabs;
-    QSet<int> m_freezeEligibleTabs;
-    QHash<pid_t, PidRecord> m_pidRecords;
+    QHash<int, QSet<pid_t>> m_tabPids;
+    QHash<int, pid_t> m_tabMainPid;
+    QHash<pid_t, QSet<int>> m_pidTabs;
+    QHash<int, ScopeMode> m_tabModes;
+    QSet<int> m_visibleTabs;
+    QHash<pid_t, int> m_pidOwner; // pid -> tab whose scope holds (or will hold) it
+    QHash<int, ScopeRecord> m_scopes;
+    QHash<pid_t, int> m_pidfds;
 
-    bool m_usingTestHooks { false };
+    QHash<int, bool> m_lastTabFrozen;
+    QHash<pid_t, bool> m_lastPidFrozen;
+    bool m_inReconcile { false };
+    bool m_reconcileAgain { false };
+
     TestBackendHooks m_testHooks;
 };
 
