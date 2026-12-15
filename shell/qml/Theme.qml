@@ -11,14 +11,14 @@ QtObject {
     readonly property bool glassOn: RavelConfig.glassAvailable
     readonly property int d: density === "compact" ? 0 : (density === "comfortable" ? 2 : 1)
 
-    function pick(compactVal, defaultVal, comfortableVal) {
+    function pick(compactVal: real, defaultVal: real, comfortableVal: real): real {
         return d === 0 ? compactVal : (d === 2 ? comfortableVal : defaultVal)
     }
 
     // ---- ink & alpha helpers (§2.12–2.13) ----
     readonly property color ink: dark ? "#FFFFFF" : "#000000"
-    function inkA(a) { return Qt.rgba(ink.r, ink.g, ink.b, a) }
-    function withA(c, a) { return Qt.rgba(c.r, c.g, c.b, a) }
+    function inkA(a: real): color { return Qt.rgba(ink.r, ink.g, ink.b, a) }
+    function withA(c: color, a: real): color { return Qt.rgba(c.r, c.g, c.b, a) }
 
     // ---- surface & color tokens (§2.12) ----
     readonly property color glass: withA(RavelConfig.glassColor, glassOn ? RavelConfig.glassOpacity : 1.0)
@@ -79,7 +79,7 @@ QtObject {
 
     // ---- RAV-42 background assistant activity tokens ----
     readonly property color agentAttention: dark ? "#F5B342" : "#C98A12"
-    function agentTint(accentColor) {
+    function agentTint(accentColor: color): color {
         return withA(Qt.tint(accentColor, "#3838BDF8"), 0.90)
     }
 
@@ -158,7 +158,7 @@ QtObject {
         "passwords": "#E0AF68", "boosts": "#F7768E", "media": "#FF9E64", "fallback": "#7DCFFF",
         "shortcuts": "#A0A8B8", "automation": "#73DACA", "rules": "#E0AF68", "about": "#A0A8B8"
     })
-    function settingsTileSelGlyph(slug) {
+    function settingsTileSelGlyph(slug: string): color {
         var hue = settingsTileHues[slug] || "#A0A8B8"
         return dark ? Qt.color(hue) : Qt.darker(hue, 1.45)
     }
