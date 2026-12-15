@@ -1016,6 +1016,12 @@ add_executable(ravel-presentation-tests
     src/reader/ReaderExtractor.cpp
     src/reader/ReaderText.h
     src/reader/ReaderText.cpp
+    src/rules/RuleApprovals.h
+    src/rules/RuleApprovals.cpp
+    src/rules/RulesFile.h
+    src/rules/RulesFile.cpp
+    src/rules/RulesManager.h
+    src/rules/RulesManager.cpp
 )
 
 set_target_properties(ravel-presentation-tests PROPERTIES
