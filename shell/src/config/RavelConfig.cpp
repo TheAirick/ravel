@@ -4905,6 +4905,40 @@ bool RavelConfig::applyConfigToml(ConfigState& target, QString const& content, Q
                 return;
             }
 
+            if (section == QStringLiteral("rules")) {
+                // RAV-48 step 5: switches for rules.toml. They live here, never in the rules file,
+                // so a rules file can't turn on its own powers.
+                if (key == QStringLiteral("enabled")) {
+                    bool enabled = true;
+                    if (!parse_toml_bool(rawValue, enabled))
+                        fail(QStringLiteral("rules.enabled must be a boolean"));
+                    else
+                        target.rulesEnabled = enabled;
+                } else if (key == QStringLiteral("allow_run")) {
+                    bool allow = false;
+                    if (!parse_toml_bool(rawValue, allow))
+                        fail(QStringLiteral("rules.allow_run must be a boolean"));
+                    else
+                        target.rulesAllowRun = allow;
+                } else if (key == QStringLiteral("editor")) {
+                    QStringList argv;
+                    bool ok = parse_toml_string_array(rawValue, argv);
+                    for (QString const& arg : argv) {
+                        if (TomlLite::hasAsciiControlChars(arg))
+                            ok = false;
+                    }
+                    if (ok && !argv.isEmpty() && argv.first().trimmed().isEmpty())
+                        ok = false;
+                    if (!ok)
+                        fail(QStringLiteral("rules.editor must be a list of words like [\"code\", \"--goto\", \"{file}:{line}\"]"));
+                    else
+                        target.rulesEditor = argv;
+                } else {
+                    unknown(QStringLiteral("rules.") + key);
+                }
+                return;
+            }
+
             if (section == QStringLiteral("workspaces")) {
                 if (key == QStringLiteral("default_workspace")) {
                     if (unquote_toml_string(rawValue).trimmed().isEmpty())

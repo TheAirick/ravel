@@ -1,0 +1,31 @@
+# The Settings → Rules mockup: two problems, one rule that never applies.
+version = 1
+
+[[rule]]
+name = "Chat stays reachable"
+host = ["slack.com", "discord.com", "app.element.io"]
+sleep = "doze"
+
+[[rule]]
+name = "YouTube watch pages"
+url = "https://www.youtube.com/watch*"
+sleep = "freeze"
+
+[[rule]]
+name = "Chat apps"
+host = "*.slack.com"
+sleep = "freeze"
+sleeep = "doze"
+
+[[rule]]
+name = "Shopping goes quickly"
+folder = "Shopping"
+sleep = "unload"
+unload_after = "15m"
+
+[[rule]]
+name = "Wall dashboard"
+space = "Work"
+unload_after = "90"
+host = "grafana.example.internal"
+sleep = "always-awake"

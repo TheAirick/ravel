@@ -1,0 +1,17 @@
+{
+  "files": [
+    {
+      "error": {
+        "column": 9,
+        "line": 3,
+        "message": "inline tables ({ ... }) aren't supported in rules.toml"
+      },
+      "file": "unsupported-inline-table.toml",
+      "ok": false,
+      "rules": 0,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": []
+}

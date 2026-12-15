@@ -1,0 +1,178 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "full-example.toml",
+      "ok": true,
+      "rules": 8,
+      "version": 1
+    }
+  ],
+  "problems": [],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "full-example.toml",
+      "index": 1,
+      "label": "Chat stays reachable",
+      "later": [],
+      "line": 8,
+      "match": {
+        "host": [
+          "slack.com",
+          "discord.com",
+          "app.element.io",
+          "mail.proton.me"
+        ]
+      },
+      "name": "Chat stays reachable",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "freeze"
+      },
+      "file": "full-example.toml",
+      "index": 2,
+      "label": "YouTube watch pages",
+      "later": [],
+      "line": 14,
+      "match": {
+        "url": [
+          "https://www.youtube.com/watch*"
+        ]
+      },
+      "name": "YouTube watch pages",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "unload",
+        "unload_after": "15m",
+        "unload_after_ms": 900000
+      },
+      "file": "full-example.toml",
+      "index": 3,
+      "label": "Shopping goes quickly",
+      "later": [],
+      "line": 20,
+      "match": {
+        "folder": [
+          "Shopping"
+        ]
+      },
+      "name": "Shopping goes quickly",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "always-awake"
+      },
+      "file": "full-example.toml",
+      "index": 4,
+      "label": "Wall dashboard",
+      "later": [],
+      "line": 27,
+      "match": {
+        "host": [
+          "grafana.example.internal"
+        ],
+        "space": [
+          "Work"
+        ]
+      },
+      "name": "Wall dashboard",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "open_in_space": "Work"
+      },
+      "file": "full-example.toml",
+      "index": 5,
+      "label": "Slack links open in Work",
+      "later": [
+        "open_in_space"
+      ],
+      "line": 36,
+      "match": {
+        "host": [
+          "*.slack.com"
+        ]
+      },
+      "name": "Slack links open in Work",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "rewrite": "https://old.reddit.com{path}{query}"
+      },
+      "file": "full-example.toml",
+      "index": 6,
+      "label": "Old Reddit",
+      "later": [
+        "rewrite"
+      ],
+      "line": 42,
+      "match": {
+        "url": [
+          "https://reddit.com/*",
+          "https://www.reddit.com/*"
+        ]
+      },
+      "name": "Old Reddit",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "download_to": "~/Documents/Papers"
+      },
+      "file": "full-example.toml",
+      "index": 7,
+      "label": "Papers",
+      "later": [
+        "download_to"
+      ],
+      "line": 48,
+      "match": {
+        "download": [
+          "pdf"
+        ],
+        "host": [
+          "*"
+        ]
+      },
+      "name": "Papers",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "on": "download-finished",
+        "run": [
+          "notify-send",
+          "Saved paper",
+          "{file}"
+        ]
+      },
+      "file": "full-example.toml",
+      "index": 8,
+      "label": "Paper notification",
+      "later": [
+        "run"
+      ],
+      "line": 55,
+      "match": {
+        "download": [
+          "pdf"
+        ],
+        "host": [
+          "*"
+        ]
+      },
+      "name": "Paper notification",
+      "never_applies": []
+    }
+  ]
+}

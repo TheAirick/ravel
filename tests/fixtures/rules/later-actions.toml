@@ -1,0 +1,30 @@
+version = 1
+
+[[rule]]
+name = "Work links"
+host = ["*.slack.com", "linear.app"]
+open_in_space = "Work"
+sleep = "doze"
+
+[[rule]]
+name = "Old Reddit"
+url = ["https://reddit.com/*", "https://www.reddit.com/*"]
+rewrite = "{scheme}://old.reddit.com{path}{query}{fragment}"
+
+[[rule]]
+name = "Books"
+host = "*"
+download = [".EPUB", "application/epub+zip"]
+download_to = "~/Books"
+
+[[rule]]
+name = "Loaded hook"
+host = "example.org"
+on = "page-loaded"
+run = ["  logger  ", "-t", "ravel", "{url}"]
+
+[[rule]]
+name = "Woke hook"
+host = "example.org"
+on = "tab-woke"
+run = ["logger", "woke"]

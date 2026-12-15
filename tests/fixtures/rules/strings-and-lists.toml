@@ -1,0 +1,25 @@
+# Multi-line lists, comments inside lists, escapes, literal strings, trailing commas.
+[[rule]]
+name = "Esc \"quoted\" été \U0001F600 tab\there"
+host = [
+    # chat
+    "Slack.COM",      # uppercase is fine
+    '*.discord.com.',
+    "bücher.de",
+    'xn--bcher-kva.de',
+
+]
+sleep = 'DOZE'
+
+[[rule]]   # a comment after the header
+name='Literal \n stays'
+url=["HTTPS://WWW.Example.COM:443/Path?Q=1#frag", "http://example.com:80", "*", "https://*.example.net"]
+sleep="freeze"
+
+  [[ rule ]]
+  name = "Indented"
+  folder = ["Work", "*"]
+  space = ["work", "Space-2"]
+  kind = ["TODAY", "pinned"]
+  sleep = "unload"
+  unload_after = "  7d "

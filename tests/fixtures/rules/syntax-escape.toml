@@ -1,0 +1,3 @@
+[[rule]]
+name = "Bad \q escape"
+host = "x.example"

@@ -1,0 +1,89 @@
+{
+  "files": [
+    {
+      "error": null,
+      "file": "strings-and-lists.toml",
+      "ok": true,
+      "rules": 3,
+      "version": 1
+    }
+  ],
+  "problems": [
+    {
+      "file": "strings-and-lists.toml",
+      "line": 3,
+      "message": "name must be plain text in quotes; ignored.",
+      "severity": "warning"
+    }
+  ],
+  "rules": [
+    {
+      "actions": {
+        "sleep": "doze"
+      },
+      "file": "strings-and-lists.toml",
+      "index": 1,
+      "label": "Rule 1",
+      "later": [],
+      "line": 2,
+      "match": {
+        "host": [
+          "slack.com",
+          "*.discord.com",
+          "bücher.de",
+          "xn--bcher-kva.de"
+        ]
+      },
+      "name": null,
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "freeze"
+      },
+      "file": "strings-and-lists.toml",
+      "index": 2,
+      "label": "Literal \\n stays",
+      "later": [],
+      "line": 14,
+      "match": {
+        "url": [
+          "https://www.example.com/Path?Q=1",
+          "http://example.com/",
+          "*",
+          "https://*.example.net"
+        ]
+      },
+      "name": "Literal \\n stays",
+      "never_applies": []
+    },
+    {
+      "actions": {
+        "sleep": "unload",
+        "unload_after": "7d",
+        "unload_after_ms": 604800000
+      },
+      "file": "strings-and-lists.toml",
+      "index": 3,
+      "label": "Indented",
+      "later": [],
+      "line": 19,
+      "match": {
+        "folder": [
+          "Work",
+          "*"
+        ],
+        "kind": [
+          "today",
+          "pinned"
+        ],
+        "space": [
+          "work",
+          "Space-2"
+        ]
+      },
+      "name": "Indented",
+      "never_applies": []
+    }
+  ]
+}

@@ -31,6 +31,7 @@ pub struct RavelConfig {
     pub reader: ReaderConfig,
     pub workspaces: WorkspacesConfig,
     pub automation: AutomationConfig,
+    pub rules: RulesConfig,
 }
 
 fn is_valid_hex_rgb(value: &str) -> bool {
@@ -595,6 +596,7 @@ const KNOWN_SECTION_FIELDS: &[(&str, &[&str])] = &[
         &["theme", "font", "font_size", "max_width", "line_height"],
     ),
     ("workspaces", &["default_workspace"]),
+    ("rules", &["enabled", "allow_run", "editor"]),
     (
         "automation",
         &[
@@ -912,6 +914,22 @@ impl RavelConfig {
 
     /// Validates invariants across configuration fields.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        if self
+            .rules
+            .editor
+            .first()
+            .is_some_and(|program| program.trim().is_empty())
+            || self
+                .rules
+                .editor
+                .iter()
+                .any(|arg| arg.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7f))
+        {
+            return Err(ConfigError::Validation(
+                "rules.editor must be a list of words like [\"code\", \"--goto\", \"{file}:{line}\"]"
+                    .to_owned(),
+            ));
+        }
         if self.workspaces.default_workspace.trim().is_empty() {
             return Err(ConfigError::Validation(
                 "workspaces.default_workspace must not be empty".to_owned(),
@@ -1696,6 +1714,30 @@ impl Default for MediaConfig {
             auto_pip: true,
             mini_player: true,
             mpris: true,
+        }
+    }
+}
+
+/// Switches for the shared rules file (`[rules]`, RAV-48 step 5). They live in `config.toml`, never
+/// in `rules.toml`, so a rules file can't turn on its own powers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RulesConfig {
+    /// `false` ignores `rules.toml` and `rules.d/` entirely (a kill switch).
+    pub enabled: bool,
+    /// `run` hooks (not applied yet). Also needs `[automation] enabled = true` and a one-time
+    /// approval per command.
+    pub allow_run: bool,
+    /// Editor argv for "Open in editor", with `{file}` and `{line}`; empty = `xdg-open`.
+    pub editor: Vec<String>,
+}
+
+impl Default for RulesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            allow_run: false,
+            editor: Vec::new(),
         }
     }
 }
