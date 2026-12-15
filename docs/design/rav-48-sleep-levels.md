@@ -519,7 +519,7 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   after it finished loading, or when the Peek window's page is put in an existing renderer. So the
   process sets of what the user sees (visible tabs, and every web view that isn't a tab: Peek and any
   later one) are collected fresh from upstream right before anything freezes, at every wake, and
-  every 0.5 s while anything is frozen. A process one of them uses is thawed within that poll.
+  every 1 s while anything is frozen. A process one of them uses is thawed within that poll.
 - **After a crash (review #8):** a tab frozen by a shell that crashed (or was killed) can never be
   woken again. At start-up Ravel looks in this user's `app.slice` for `ravel-tab-<shell>-<tab>.scope`
   units whose shell process is gone. It thaws each one first, then stops the unit, so the renderers
@@ -540,6 +540,8 @@ All three keep the hover meter as the one place that explains a tab's state. (Op
   stay in the shell's own cgroup and under any limits set on it. Turning it off at run time
   (hot reload) stops new placements. Processes already placed stay where they are, thawed, at the
   default CPU weight.
+- **A woken tab is never compressed:** a `memory.reclaim` still queued for a tab that wakes (it
+  becomes visible, is thawed, or leaves its sleep level) is skipped.
 - **Unload after X:** behaves like Freeze, then at X hidden (measured from when it was hidden, not from
   when it froze) it asks Ladybird to discard it (§5). If a discard blocker says no, it stays frozen
   and the meter says why. The sweep retries every 15 s.

@@ -2172,6 +2172,35 @@ void testEarlyPlacementFollowsLifecycleSwitch()
         QStringLiteral("ones already placed stay put, awake, at the default CPU weight"));
 }
 
+void testQueuedReclaimIsSkippedWhenTheTabWakes()
+{
+    QTemporaryDir root;
+    CgroupFreezer freezer;
+    freezer.setFakeCgroupRootForTesting(root.path());
+    freezer.setTabPids(1, { 96001 }, 96001);
+    freezer.setTabPids(2, { 96002 }, 96002);
+    freezer.setTabFreezeEligible(1, true);
+    freezer.setTabFreezeEligible(2, true);
+    std::mutex mutex;
+    QStringList written;
+    freezer.setReclaimWriterForTesting([&](QString const& path, QByteArray const&) {
+        QThread::msleep(200); // keeps the one worker busy so the next job waits in the queue
+        std::lock_guard<std::mutex> lock(mutex);
+        written.append(path);
+        return true;
+    });
+    QString const dir1 = freezer.cgroupDirForTab(1);
+    QString const dir2 = freezer.cgroupDirForTab(2);
+    bool done1 = false;
+    bool ok1 = true;
+    expect(freezer.startReclaim(2, 1 << 20) && freezer.startReclaim(1, 1 << 20, [&](bool ok) { done1 = true; ok1 = ok; }),
+        QStringLiteral("two reclaims queued"));
+    freezer.setTabVisible(1, true); // the user opens tab 1 while its reclaim still waits
+    freezer.waitForReclaimsForTesting();
+    std::lock_guard<std::mutex> lock(mutex);
+    expect(written == QStringList { dir2 + QStringLiteral("/memory.reclaim") } && done1 && !ok1,
+        QStringLiteral("a queued reclaim is skipped once its tab wakes (written: %1)").arg(written.join(QLatin1Char(','))));
+}
 }
 
 int main(int argc, char** argv)
@@ -2209,6 +2238,7 @@ int main(int argc, char** argv)
     testStaleScopeUnitsAreFoundSafely();
     testCrashedShellScopesAreThawedThenStopped();
     testEarlyPlacementFollowsLifecycleSwitch();
+    testQueuedReclaimIsSkippedWhenTheTabWakes();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

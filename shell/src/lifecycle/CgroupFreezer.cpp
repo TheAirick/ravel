@@ -937,6 +937,8 @@ void CgroupFreezer::setTabScopeMode(int tabId, ScopeMode mode)
         return;
     ScopeMode const previous = tabScopeMode(tabId);
     if (mode == ScopeMode::None)
+        cancelQueuedReclaims(tabId);
+    if (mode == ScopeMode::None)
         m_tabModes.remove(tabId);
     else
         m_tabModes.insert(tabId, mode);
@@ -991,6 +993,7 @@ void CgroupFreezer::setVisibleTabs(QSet<int> const& tabIds)
     m_visibleTabs = tabIds;
     // Visible guard: thaw synchronously before reconcile so the first frame is never frozen.
     for (int tabId : newlyVisible) {
+        cancelQueuedReclaims(tabId);
         for (pid_t pid : m_tabPids.value(tabId)) {
             for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
                 if (it->members.contains(pid) && (it->frozen || it->wantFrozen))
@@ -1077,6 +1080,7 @@ bool CgroupFreezer::thawTab(int tabId)
 {
     if (tabId < 0)
         return true;
+    cancelQueuedReclaims(tabId);
     bool ok = true;
     for (pid_t pid : m_tabPids.value(tabId)) {
         for (auto it = m_scopes.begin(); it != m_scopes.end(); ++it) {
@@ -1653,10 +1657,16 @@ bool CgroupFreezer::startReclaim(int tabId, quint64 bytes, ReclaimDone done)
         return false;
     QByteArray const payload = QByteArray::number(bytes);
     auto writer = m_reclaimWriterForTesting;
+    // Set when the tab wakes before the worker gets to this job: then it is skipped, so a tab the
+    // user is looking at never has its memory pushed out.
+    auto cancelled = std::make_shared<std::atomic<bool>>(false);
+    m_reclaimCancels[tabId].append(cancelled);
     ++m_reclaimsInFlight;
-    m_reclaimPool.start([this, path, payload, writer, done = std::move(done)]() {
+    m_reclaimPool.start([this, tabId, path, payload, writer, cancelled, done = std::move(done)]() {
         bool ok = false;
-        if (writer) {
+        if (cancelled->load()) {
+            ok = false;
+        } else if (writer) {
             ok = writer(path, payload);
         } else {
             // The kernel reclaims what it can and returns EAGAIN when it fell short of the full
@@ -1665,13 +1675,24 @@ bool CgroupFreezer::startReclaim(int tabId, quint64 bytes, ReclaimDone done)
         }
         // Report back on the owner's thread. The destructor waits for this pool, so `this` is
         // alive here; a result still queued when it is destroyed is dropped with it.
-        QMetaObject::invokeMethod(this, [this, ok, done]() {
+        QMetaObject::invokeMethod(this, [this, tabId, cancelled, ok, done]() {
             --m_reclaimsInFlight;
+            if (auto it = m_reclaimCancels.find(tabId); it != m_reclaimCancels.end()) {
+                it->removeAll(cancelled);
+                if (it->isEmpty())
+                    m_reclaimCancels.erase(it);
+            }
             if (done)
                 done(ok);
         }, Qt::QueuedConnection);
     });
     return true;
+}
+
+void CgroupFreezer::cancelQueuedReclaims(int tabId)
+{
+    for (auto const& flag : m_reclaimCancels.value(tabId))
+        flag->store(true);
 }
 
 void CgroupFreezer::setReclaimWriterForTesting(std::function<bool(QString const&, QByteArray const&)> writer)

@@ -9,7 +9,9 @@
 #include <QThreadPool>
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <sys/types.h>
 
@@ -133,6 +135,8 @@ public:
     using ReclaimDone = std::function<void(bool ok)>;
     bool startReclaim(int tabId, quint64 bytes, ReclaimDone done = {});
     int reclaimsInFlight() const { return m_reclaimsInFlight; }
+    // Skips every reclaim still queued for the tab (it woke). Called by every wake path.
+    void cancelQueuedReclaims(int tabId);
     // Test hooks: replace the file write (runs on the worker thread) and wait for queued writes.
     void setReclaimWriterForTesting(std::function<bool(QString const& path, QByteArray const& payload)> writer);
     bool waitForReclaimsForTesting(int timeoutMs = 5000);
@@ -302,6 +306,7 @@ private:
     std::function<bool(pid_t)> m_isProcessAliveForTesting;
     std::function<void(QString const&)> m_stopUnitForTesting;
     QString m_procRootForTesting;
+    QHash<int, QList<std::shared_ptr<std::atomic<bool>>>> m_reclaimCancels;
     bool m_reconcileAgain { false };
 
     TestBackendHooks m_testHooks;

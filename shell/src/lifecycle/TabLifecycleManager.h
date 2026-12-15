@@ -76,7 +76,7 @@ public:
     // While anything is frozen, the process sets of what the user sees are re-collected this often:
     // upstream reports no event when a visible page gains a frame (or a Peek page is put) in a
     // process a frozen tab also uses.
-    static constexpr int kVisibleGuardPollMs = 500;
+    static constexpr int kVisibleGuardPollMs = 1000;
 
     struct SleepRuntime {
         qint64 frozenSinceMs { 0 };
