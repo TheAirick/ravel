@@ -350,6 +350,7 @@ Item {
             dropState: bottomStrip.spaceDropState
             dropBlockedReason: bottomStrip.spaceDropBlockedReason
             dragActive: bottomStrip.dragActive
+            suppressTooltips: workspaceEditorPopup.visible || downloadsPopup.visible
             onEditWorkspaceRequested: function(wsId, wsName, wsIcon, wsAccent, anchor) {
                 bottomStrip.openEditWorkspacePopover(wsId, wsName, wsIcon, wsAccent, anchor)
             }
@@ -1007,7 +1008,12 @@ Item {
                 Layout.preferredHeight: 26
                 radius: Theme.radiusClose + 1
                 color: (delWsMouse.containsMouse && canDelete) ? Theme.withA(Theme.danger, 0.16) : "transparent"
-                readonly property bool canDelete: bottomStrip.tabManager !== null && bottomStrip.tabManager.workspaceCount > 1
+                readonly property bool canDelete: spaceSwitcher.count > 1
+                    && bottomStrip.tabManager !== null
+                    && !(workspaceEditorPopup.editingWorkspaceId.length > 0
+                        && !bottomStrip.tabManager.isAutomationWorkspace(workspaceEditorPopup.editingWorkspaceId)
+                        && bottomStrip.tabManager.nonAutomationWorkspaceCount() <= 1
+                        && !bottomStrip.tabManager.isAutomationSpaceEffectivelyEnabled())
 
                 Text {
                     anchors.centerIn: parent

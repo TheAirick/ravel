@@ -53,6 +53,7 @@ Item {
                 leftPadding: 11
                 rightPadding: 11
                 text: String(modelData.label || "")
+                textFormat: Text.PlainText
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall + 1
                 font.weight: Theme.fontWeightMedium
@@ -151,6 +152,7 @@ Item {
                         id: segLabel
                         anchors.centerIn: parent
                         text: String(segBtn.modelData.label || "")
+                        textFormat: Text.PlainText
                         color: segBtn.isSelected ? Theme.textActive : Theme.textSecondary
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSmall + 1

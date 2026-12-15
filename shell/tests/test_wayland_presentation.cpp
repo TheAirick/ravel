@@ -6805,40 +6805,46 @@ void test_hover_overlay_and_qml_policy()
                     };
                     QCoreApplication::processEvents();
                     QQuickItem* autoRoot = autoWin ? autoWin->contentItem() : nullptr;
-                    auto* createBtn = findVisual(autoRoot, QStringLiteral("settingsButton_create_automation_space"));
+                    auto* autoSpaceRow = findVisual(autoRoot, QStringLiteral("settingsRow_automation_space_enabled"));
+                    auto* autoSpaceToggle = findVisual(autoRoot, QStringLiteral("settingsControl_automation_space_enabled"));
+                    auto* perSpaceHeader = findVisual(autoRoot, QStringLiteral("settingsAutomationPerSpaceHeader"));
+                    auto* perSpaceTitle = findVisual(autoRoot, QStringLiteral("settingsAutomationPerSpaceTitle"));
                     auto* defaultCard = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceCard_default"));
+                    auto* defaultNameTxt = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceName_default"));
+                    auto* defaultBadge = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceBadge_default"));
                     auto* trustSeg = findVisual(autoRoot, QStringLiteral("settingsControl_space_trust_default"));
-                    auto* allowToggle = findVisual(autoRoot, QStringLiteral("settingsControl_space_allow_auth_default"));
+                    auto* loginsRow = findVisual(autoRoot, QStringLiteral("settingsRow_space_logins_default"));
+                    auto* loginsSeg = findVisual(autoRoot, QStringLiteral("settingsControl_space_logins_default"));
+                    auto* domainsRow = findVisual(autoRoot, QStringLiteral("settingsRow_space_domains_default"));
                     auto* domChips = findVisual(autoRoot, QStringLiteral("settingsControl_space_domains_default"));
-                    check(autoWin && autoTm && createBtn && defaultCard && trustSeg && allowToggle && domChips,
-                        "RAV-37 AOT: SettingsAutomation exposes create button, default Space card, trust control, toggle, and domain chips");
+                    auto* removedDupToggle = findVisual(autoRoot, QStringLiteral("settingsControl_space_allow_auth_default"));
+                    check(autoWin && autoTm && autoSpaceRow && autoSpaceToggle && perSpaceHeader && perSpaceTitle
+                            && defaultCard && defaultNameTxt && defaultBadge && trustSeg && loginsRow && loginsSeg
+                            && domainsRow && domChips && removedDupToggle == nullptr,
+                        "RAV-37/42 AOT: SettingsAutomation exposes Dedicated Automation Space toggle, Per-Space Controls header, Space card header, trust/logins/domains, and zero duplicate allow-auth toggle");
 
-                    if (autoWin && autoTm && createBtn && defaultCard && trustSeg && allowToggle && domChips) {
+                    if (autoWin && autoTm && autoSpaceToggle && defaultCard && trustSeg && loginsRow && loginsSeg && domainsRow && domChips) {
                         QCoreApplication::processEvents();
-                        qreal const wideW = createBtn->width();
-                        check(wideW >= 150.0 && wideW <= 300.0,
-                            "RAV-37 AOT: Create Automation Space button is not squished at Wide width (900px)");
+                        check(perSpaceTitle->property("text").toString() == QStringLiteral("Per-Space Controls")
+                                && perSpaceTitle->property("textFormat").toInt() == static_cast<int>(Qt::PlainText)
+                                && defaultNameTxt->property("textFormat").toInt() == static_cast<int>(Qt::PlainText),
+                            "RAV-42 UX: Per-Space Controls header and Space name use strict Text.PlainText");
 
-                        autoWin->resize(650, 760);
-                        QCoreApplication::processEvents();
-                        qreal const medW = createBtn->width();
-                        check(medW >= 150.0 && medW <= 300.0,
-                            "RAV-37 AOT: Create Automation Space button is not squished at Medium width (650px)");
-
-                        autoWin->resize(280, 760);
-                        QCoreApplication::processEvents();
-                        qreal const narrowW = createBtn->width();
-                        check(narrowW >= 140.0 && narrowW <= 250.0,
-                            "RAV-37 AOT: Create Automation Space button fits cleanly without overflow at Narrow width (280px)");
-
+                        // Responsive widths: Wide (900), Medium (650), Narrow (280) with zero overflow
+                        for (int w : { 900, 650, 280 }) {
+                            autoWin->resize(w, 760);
+                            QCoreApplication::processEvents();
+                            check(autoSpaceRow->width() <= w + 1.0 && defaultCard->width() <= w + 1.0,
+                                "RAV-42 UX: SettingsAutomation cards fit cleanly without overflow across wide/medium/narrow widths");
+                        }
                         autoWin->resize(900, 760);
                         QCoreApplication::processEvents();
 
-                        // Initially default Space trust is "off", so allow_auth toggle and domain chips are disabled.
+                        // Initially default Space trust is "off", so Logins and Allowed websites rows are cleanly collapsed!
                         check(defaultCard->property("currentTrust").toString() == QStringLiteral("off")
-                                && !allowToggle->isEnabled()
-                                && !domChips->isEnabled(),
-                            "RAV-37 AOT: default Space starts at trust='off' with allow_auth and domains disabled");
+                                && !loginsRow->isVisible()
+                                && !domainsRow->isVisible(),
+                            "RAV-42 UX: default Space starts at trust='off' with Logins and Allowed websites rows collapsed");
 
                         // Click "Read-only" segment inside SettingsSegmented via real QMouseEvent!
                         std::function<QQuickItem*(QQuickItem*)> findReadOnlySeg = [&](QQuickItem* node) -> QQuickItem* {
@@ -6866,9 +6872,27 @@ void test_hover_overlay_and_qml_policy()
                         }
 
                         check(defaultCard->property("currentTrust").toString() == QStringLiteral("read-only")
-                                && allowToggle->isEnabled()
-                                && domChips->isEnabled(),
-                            "RAV-37 AOT: clicking 'Read-only' immediately updates spaceCard.currentTrust and enables SettingsToggle & SettingsDomainChips without recreating page");
+                                && loginsRow->isVisible()
+                                && domainsRow->isVisible()
+                                && domChips->isEnabled()
+                                && cfg->spaceAutomationAllowAuth(QStringLiteral("default")),
+                            "RAV-42 UX: clicking 'Read-only' expands Logins & Allowed websites immediately and syncs allowAgentAuth for shared logins");
+
+                        // Verify shortened Logins labels never truncate and sync allowAgentAuth cleanly
+                        QVariantList const loginsModel = loginsSeg->property("model").toList();
+                        bool const shortLoginsLabelsOk = loginsModel.size() == 2
+                            && loginsModel[0].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Sandboxed (no logins)")
+                            && loginsModel[1].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Share saved logins");
+                        QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("sandboxed")));
+                        QCoreApplication::processEvents();
+                        bool const sandboxedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("sandboxed")
+                            && !cfg->spaceAutomationAllowAuth(QStringLiteral("default"));
+                        QMetaObject::invokeMethod(loginsSeg, "activate", Q_ARG(QVariant, QStringLiteral("shared")));
+                        QCoreApplication::processEvents();
+                        bool const sharedSynced = cfg->spaceLoginsMode(QStringLiteral("default")) == QStringLiteral("shared")
+                            && cfg->spaceAutomationAllowAuth(QStringLiteral("default"));
+                        check(shortLoginsLabelsOk && sandboxedSynced && sharedSynced,
+                            "RAV-42 UX: Logins control uses short non-truncating labels and cleanly syncs allowAgentAuth");
 
                         // RAV-37 URL auto-trim: paste full URL into live SettingsDomainChips and press Enter -> emits domainAdded("netflix.com") with zero error!
                         {
@@ -6947,12 +6971,13 @@ void test_hover_overlay_and_qml_policy()
                             }
                         }
 
-                        // Click "Create Automation Space" -> new Automation Space card immediately renders Read-only + allow_auth=true + empty icon!
-                        QPointF const createPt = createBtn->mapToScene(QPointF(createBtn->width() * 0.5, createBtn->height() * 0.5));
-                        QMouseEvent cPress(QEvent::MouseButtonPress, createPt, createPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                        QMouseEvent cRelease(QEvent::MouseButtonRelease, createPt, createPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
-                        QCoreApplication::sendEvent(autoWin, &cPress);
-                        QCoreApplication::sendEvent(autoWin, &cRelease);
+                        // Toggle Dedicated Automation Space OFF -> ON: hides then ensures & reveals Automation Space card cleanly!
+                        QMetaObject::invokeMethod(autoSpaceToggle, "activate", Q_ARG(QVariant, false));
+                        QCoreApplication::processEvents();
+                        bool const hiddenWhenOff = !cfg->automationSpaceEnabled()
+                            && findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceCard_automation")) == nullptr;
+
+                        QMetaObject::invokeMethod(autoSpaceToggle, "activate", Q_ARG(QVariant, true));
                         QCoreApplication::processEvents();
 
                         auto* autoCard = findVisual(autoRoot, QStringLiteral("settingsAutomationSpaceCard_automation"));
@@ -6961,11 +6986,19 @@ void test_hover_overlay_and_qml_policy()
                             if (ws.id == QStringLiteral("automation"))
                                 autoIcon = ws.icon;
                         }
-                        check(autoCard != nullptr
+                        check(hiddenWhenOff
+                                && autoCard != nullptr
                                 && autoCard->property("currentTrust").toString() == QStringLiteral("read-only")
                                 && autoCard->property("currentAllowAuth").toBool()
                                 && autoIcon.isEmpty(),
-                            "RAV-37 AOT: brand-new Automation Space card renders immediately as read-only + allowAuth=true with empty Space icon");
+                            "RAV-42 UX: toggling Dedicated Automation Space OFF hides it and ON creates/restores read-only + allowAuth=true card with empty Space icon");
+
+                        // Turning master automation OFF collapses Per-Space list cleanly
+                        cfg->setAutomationEnabled(false);
+                        QCoreApplication::processEvents();
+                        auto* perSpaceList = findVisual(autoRoot, QStringLiteral("settingsAutomationPerSpaceList"));
+                        check(perSpaceList && !perSpaceList->isVisible(),
+                            "RAV-42 UX: turning master automation OFF collapses Per-Space Controls cleanly");
                     }
 
                     autoWin->close();
@@ -8430,6 +8463,158 @@ void test_hover_overlay_and_qml_policy()
                         QMetaObject::invokeMethod(tipWin, "closeExplicit");
 
                         tipWin->close();
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    }
+
+                    // RAV-42 UX: SpaceSwitcher hover tooltips (PlainText, working/needs-you states,
+                    // rendered ABOVE bottom strip, suppressed on drag/editor) + Automation Space dot hide/show!
+                    {
+                        bool const prevAuto42 = ravelCfg->automationEnabled();
+                        bool const prevAutoSpace42 = ravelCfg->automationSpaceEnabled();
+                        ravelCfg->setThemeMode(QStringLiteral("dark"));
+                        ravelCfg->setMotionMode(QStringLiteral("reduced"));
+                        ravelCfg->setAutomationEnabled(true);
+                        ravelCfg->setAutomationSpaceEnabled(true);
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                        QQmlComponent ssTipComp(&engine);
+                        ssTipComp.setData(
+                            "import QtQuick\n"
+                            "import QtQuick.Controls\n"
+                            "import Ravel.Shell\n"
+                            "Window {\n"
+                            "    id: w\n"
+                            "    width: 360; height: 260; visible: true; color: '#0B0D12'\n"
+                            "    RavelToolTipHost {}\n"
+                            "    property var sharedTip: probeItem.ToolTip.toolTip\n"
+                            "    Item { id: probeItem; width: 1; height: 1 }\n"
+                            "    TabManager { id: ssTm; objectName: 'ssTooltipTm' }\n"
+                            "    SpaceSwitcher {\n"
+                            "        id: ss\n"
+                            "        objectName: 'ssTooltipSwitcher'\n"
+                            "        anchors.left: parent.left\n"
+                            "        anchors.right: parent.right\n"
+                            "        anchors.bottom: parent.bottom\n"
+                            "        anchors.bottomMargin: 4\n"
+                            "        tabManager: ssTm\n"
+                            "    }\n"
+                            "    function showTipForItem(item) {\n"
+                            "        if (!item) return false\n"
+                            "        RavelToolTipStyle.apply(item.ToolTip.toolTip)\n"
+                            "        item.ToolTip.show(item.tooltipText)\n"
+                            "        return Boolean(item.ToolTip.toolTip && item.ToolTip.toolTip.visible)\n"
+                            "    }\n"
+                            "    function hideTip() { if (sharedTip) sharedTip.hide() }\n"
+                            "}\n",
+                            QUrl(QStringLiteral("qrc:/test_rav42_space_switcher_tooltip.qml")));
+
+                        QScopedPointer<QObject> ssObj(ssTipComp.create());
+                        auto* ssWin = qobject_cast<QQuickWindow*>(ssObj.data());
+                        auto* ssTm = ssObj ? ssObj->findChild<Ravel::TabManager*>(QStringLiteral("ssTooltipTm")) : nullptr;
+                        auto* ssSwitcher = ssObj ? ssObj->findChild<QQuickItem*>(QStringLiteral("ssTooltipSwitcher")) : nullptr;
+                        check(ssWin && ssTm && ssSwitcher,
+                            "RAV-42 UX: SpaceSwitcher tooltip test harness mounts cleanly");
+
+                        if (ssWin && ssTm && ssSwitcher) {
+                            QString const evilWs = ssTm->createWorkspace(QStringLiteral("<b>Evil</b>"), QString(), QColor(QStringLiteral("#F7768E")));
+                            QString const autoWs = ssTm->ensureAutomationSpace();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
+                            int const countWithAuto = ssSwitcher->property("count").toInt();
+                            QQuickItem* personalDot = findVis40(ssSwitcher, QStringLiteral("spaceItem_0"));
+                            QQuickItem* evilDot = findVis40(ssSwitcher, QStringLiteral("spaceItem_1"));
+                            QQuickItem* autoDot = findVis40(ssSwitcher, QStringLiteral("spaceItem_2"));
+                            check(countWithAuto == 3 && personalDot && evilDot && autoDot,
+                                "RAV-42 UX: SpaceSwitcher shows Personal, custom, and Automation Space dots when enabled");
+
+                            if (personalDot && evilDot && autoDot) {
+                                // 1. Real pointer hover triggers SpaceSwitcher tooltip after 300ms delay -> PlainText & above bottom strip!
+                                QString const pText = personalDot->property("tooltipText").toString();
+                                QString const evilText = evilDot->property("tooltipText").toString();
+                                auto* sharedTip = ssWin->property("sharedTip").value<QObject*>();
+                                QPointF const evilCenter = evilDot->mapToScene(QPointF(evilDot->width() * 0.5, evilDot->height() * 0.5));
+                                QHoverEvent hoverEvil(QEvent::HoverMove, evilCenter, evilCenter, evilCenter, Qt::NoModifier);
+                                QCoreApplication::sendEvent(ssWin, &hoverEvil);
+                                QElapsedTimer tSpaceTip;
+                                tSpaceTip.start();
+                                while (tSpaceTip.elapsed() < 800 && (!sharedTip || !sharedTip->property("visible").toBool())) {
+                                    QCoreApplication::processEvents(QEventLoop::AllEvents, 16);
+                                    QThread::msleep(10);
+                                }
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+
+                                bool const hoverOpened = sharedTip && sharedTip->property("visible").toBool();
+                                auto* tipContent = sharedTip ? qobject_cast<QQuickItem*>(sharedTip->property("contentItem").value<QObject*>()) : nullptr;
+                                auto* tipLabel = tipContent ? findVis40(tipContent, QStringLiteral("ravelToolTipLabel")) : nullptr;
+                                auto* tipBg = sharedTip ? qobject_cast<QQuickItem*>(sharedTip->property("background").value<QObject*>()) : nullptr;
+                                QPointF const dotTopScene = evilDot->mapToScene(QPointF(0, 0));
+                                QPointF const tipTopScene = tipBg ? tipBg->mapToScene(QPointF(0, 0)) : QPointF(0, -1);
+                                QPointF const tipBottomScene = tipBg ? tipBg->mapToScene(QPointF(0, tipBg->height())) : QPointF(0, 9999);
+                                bool const aboveDot = tipBg && tipBottomScene.y() <= dotTopScene.y() - 2.0
+                                    && tipTopScene.y() >= 0.0;
+
+                                bool const tipCheckOk = hoverOpened
+                                    && pText == QStringLiteral("Personal \u00B7 Right-click to edit")
+                                    && evilText == QStringLiteral("<b>Evil</b> \u00B7 Right-click to edit")
+                                    && tipLabel
+                                    && tipLabel->property("textFormat").toInt() == static_cast<int>(Qt::PlainText)
+                                    && tipLabel->property("text").toString() == evilText
+                                    && aboveDot;
+                                if (!tipCheckOk) {
+                                    std::cerr << "  [diag ssTip] hoverOpened=" << hoverOpened
+                                              << " pText='" << pText.toStdString()
+                                              << "' evilText='" << evilText.toStdString()
+                                              << "' tipLabelText='" << (tipLabel ? tipLabel->property("text").toString().toStdString() : "<null>")
+                                              << "' dotTopY=" << dotTopScene.y()
+                                              << " tipTopY=" << tipTopScene.y()
+                                              << " tipBottomY=" << tipBottomScene.y() << "\n";
+                                }
+                                check(tipCheckOk,
+                                    "RAV-42 UX: SpaceSwitcher hover tooltip renders PlainText above bottom strip with Right-click to edit hint");
+
+                                // 2. Drag or workspaceEditorPopup suppression immediately hides the tooltip!
+                                ssSwitcher->setProperty("dragActive", true);
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                                bool const suppressedOnDrag = !sharedTip || !sharedTip->property("visible").toBool();
+                                ssSwitcher->setProperty("dragActive", false);
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                                check(suppressedOnDrag,
+                                    "RAV-42 UX: SpaceSwitcher hover tooltip is suppressed while dragActive is true");
+
+                                // 3. Working & Needs-you states reflected in Automation Space tooltip
+                                int const bgTab = ssTm->createAgentTab(autoWs, QStringLiteral("https://example.com/bg"));
+                                ssTm->setTabAgentActive(bgTab, true);
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                                QString const busyText = autoDot->property("tooltipText").toString();
+                                ssTm->setSpaceAttention(autoWs, QStringLiteral("login"));
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                                QString const attnText = autoDot->property("tooltipText").toString();
+                                check(busyText == QStringLiteral("Automation \u00B7 Working \u00B7 Right-click to edit")
+                                        && attnText == QStringLiteral("Automation \u00B7 Needs you \u00B7 Right-click to edit"),
+                                    "RAV-42 UX: SpaceSwitcher tooltip shows Working when agentBusy and Needs you when needsAttention");
+
+                                QMetaObject::invokeMethod(ssWin, "hideTip");
+                                QHoverEvent leaveEvt(QEvent::HoverLeave, QPointF(-10, -10), QPointF(-10, -10), evilCenter, Qt::NoModifier);
+                                QCoreApplication::sendEvent(ssWin, &leaveEvt);
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+
+                                // 4. Toggling Automation Space OFF hides its dot immediately; toggling back ON shows it again!
+                                ravelCfg->setAutomationSpaceEnabled(false);
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                                int const countWhenOff = ssSwitcher->property("count").toInt();
+                                ravelCfg->setAutomationSpaceEnabled(true);
+                                QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+                                int const countBackOn = ssSwitcher->property("count").toInt();
+                                check(countWhenOff == 2 && countBackOn == 3,
+                                    "RAV-42 UX: toggling automationSpaceEnabled OFF/ON immediately hides/shows Automation Space dot in SpaceSwitcher");
+                            }
+
+                            ssWin->close();
+                            QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                        }
+
+                        ravelCfg->setAutomationSpaceEnabled(prevAutoSpace42);
+                        ravelCfg->setAutomationEnabled(prevAuto42);
                         QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
                     }
 

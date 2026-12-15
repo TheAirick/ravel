@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import Ravel.Shell
 
 // Centered Workspace / Space switcher strip (§4.3).
@@ -12,6 +13,7 @@ Item {
     property string dropState: "" // "" | "accept" | "confirm" | "blocked"
     property string dropBlockedReason: ""
     property bool dragActive: false
+    property bool suppressTooltips: false
 
     readonly property int count: workspacesModel.count
     readonly property bool dragTargeting: dropTargetWorkspaceId.length > 0
@@ -140,6 +142,24 @@ Item {
                     readonly property bool showAttention: RavelConfig.automationEnabled && !isActive && needsAttention
                     readonly property bool showBusyOnly: RavelConfig.automationEnabled && !isActive && agentBusy && !needsAttention
                     readonly property color agentColor: showAttention ? Theme.agentAttention : Theme.agentTint(accent)
+                    readonly property string tooltipText: {
+                        var base = spaceBtn.name
+                        if (base.length === 0)
+                            return ""
+                        if (RavelConfig.automationEnabled && spaceBtn.needsAttention)
+                            return qsTr("%1 \u00B7 Needs you \u00B7 Right-click to edit").arg(base)
+                        if (RavelConfig.automationEnabled && spaceBtn.agentBusy)
+                            return qsTr("%1 \u00B7 Working \u00B7 Right-click to edit").arg(base)
+                        return qsTr("%1 \u00B7 Right-click to edit").arg(base)
+                    }
+
+                    ToolTip.visible: spaceBtn.visible
+                        && spaceMouse.containsMouse
+                        && !switcher.dragActive
+                        && !switcher.suppressTooltips
+                        && spaceBtn.tooltipText.length > 0
+                    ToolTip.delay: 300
+                    ToolTip.text: spaceBtn.tooltipText
 
                     function triggerAbsorbPulse() {
                         if (Motion.scale === 0.0)

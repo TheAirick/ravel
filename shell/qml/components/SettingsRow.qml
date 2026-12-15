@@ -102,6 +102,7 @@ Item {
             Text {
                 width: parent.width
                 text: rowRoot.title
+                textFormat: Text.PlainText
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
@@ -114,6 +115,7 @@ Item {
                 visible: rowRoot.subtitle.length > 0
                 width: parent.width
                 text: rowRoot.subtitle
+                textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall + 1
@@ -134,6 +136,7 @@ Item {
                     visible: rowRoot.caption.length > 0
                     width: Math.min(implicitWidth, parent.width)
                     text: rowRoot.caption
+                    textFormat: Text.PlainText
                     color: rowRoot.captionDanger ? Theme.danger : Theme.textTertiary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall
@@ -144,6 +147,7 @@ Item {
                 Text {
                     visible: rowRoot.captionActionLabel.length > 0
                     text: rowRoot.captionActionLabel
+                    textFormat: Text.PlainText
                     color: Theme.workspaceAccent
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall
@@ -190,6 +194,7 @@ Item {
             Text {
                 width: parent.width
                 text: rowRoot.title
+                textFormat: Text.PlainText
                 color: Theme.textPrimary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontBody
@@ -202,6 +207,7 @@ Item {
                 visible: rowRoot.subtitle.length > 0
                 width: parent.width
                 text: rowRoot.subtitle
+                textFormat: Text.PlainText
                 color: Theme.textSecondary
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall + 1
@@ -222,6 +228,7 @@ Item {
                     visible: rowRoot.caption.length > 0
                     width: Math.min(implicitWidth, parent.width)
                     text: rowRoot.caption
+                    textFormat: Text.PlainText
                     color: rowRoot.captionDanger ? Theme.danger : Theme.textTertiary
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall
@@ -232,6 +239,7 @@ Item {
                 Text {
                     visible: rowRoot.captionActionLabel.length > 0
                     text: rowRoot.captionActionLabel
+                    textFormat: Text.PlainText
                     color: Theme.workspaceAccent
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSmall

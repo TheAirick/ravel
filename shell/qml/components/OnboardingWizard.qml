@@ -129,6 +129,7 @@ Popup {
 
     function enableAutomationWithSpace() {
         RavelConfig.setAutomationEnabled(true)
+        RavelConfig.setAutomationSpaceEnabled(true)
         if (wizardPopup.tabManager && wizardPopup.tabManager.ensureAutomationSpace) {
             var spaceId = String(wizardPopup.tabManager.ensureAutomationSpace() || "")
             if (spaceId.length > 0)

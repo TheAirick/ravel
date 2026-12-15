@@ -4712,47 +4712,44 @@ int main(int argc, char* argv[])
                     bool const pillBarAllVisible = pillsVisible460 && pillsVisible280;
 
                     // Navigate to Automation category at 280px narrow floor, verify 0 overflow,
-                    // idempotent Create Automation Space, and reactive visibility on Space rename!
+                    // Dedicated Automation Space toggle visibility/reactivity, and idempotent ensureAutomationSpace!
                     settingsPage->setProperty("activeCategory", QStringLiteral("automation"));
+                    config->setAutomationEnabled(true);
                     pumpMs(80);
                     bool const noOverflowAuto280 = checkNoRowOverflow(settingsPage);
-                    auto* createAutoRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_create_automation_space"));
-                    bool const createShownBefore = createAutoRow && createAutoRow->isVisible();
+                    auto* autoSpaceRow280 = findQuickItem(settingsPage, QStringLiteral("settingsRow_automation_space_enabled"));
+                    auto* autoSpaceToggle280 = findQuickItem(settingsPage, QStringLiteral("settingsControl_automation_space_enabled"));
+                    bool const autoToggleShown = autoSpaceRow280 && autoSpaceRow280->isVisible() && autoSpaceToggle280 != nullptr;
                     int const wsCountBefore = tabMgr->workspaceCount();
                     QString const autoId1 = tabMgr->ensureAutomationSpace();
                     QString const autoId2 = tabMgr->ensureAutomationSpace();
                     pumpMs(40);
                     bool const idempotentAuto = !autoId1.isEmpty() && autoId1 == autoId2
-                        && tabMgr->workspaceCount() == (wsCountBefore + 1)
-                        && createAutoRow && !createAutoRow->isVisible();
-                    // Delete Automation Space, create a custom Space, rename it TO "Automation" and back -> reactive visibility!
+                        && tabMgr->workspaceCount() == (wsCountBefore + 1);
+                    // Toggle Dedicated Automation Space OFF -> hides Automation Space card; ON -> restores it cleanly!
+                    config->setAutomationSpaceEnabled(false);
+                    pumpMs(40);
+                    bool const hiddenWhenSpaceOff = findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_automation")) == nullptr;
+                    config->setAutomationSpaceEnabled(true);
+                    pumpMs(40);
+                    bool const shownWhenSpaceOn = findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_automation")) != nullptr;
                     tabMgr->deleteWorkspace(autoId1);
-                    pumpMs(40);
-                    bool const shownAfterDelete = createAutoRow && createAutoRow->isVisible();
-                    QString const customWsId = tabMgr->createWorkspace(QStringLiteral("Lab"));
-                    pumpMs(40);
-                    tabMgr->updateWorkspace(customWsId, QStringLiteral("Automation"), QString(), QColor());
-                    pumpMs(40);
-                    bool const hiddenAfterRenameToAuto = createAutoRow && !createAutoRow->isVisible();
-                    tabMgr->updateWorkspace(customWsId, QStringLiteral("Lab"), QString(), QColor());
-                    pumpMs(40);
-                    bool const shownAfterRenameAway = createAutoRow && createAutoRow->isVisible();
-                    tabMgr->deleteWorkspace(customWsId);
+                    config->resetCategory(QStringLiteral("automation"));
                     settingsPage->setProperty("activeCategory", QStringLiteral("appearance"));
                     settingsPage->setWidth(origW);
                     pumpMs(40);
-                    bool const autoSettingsOk = noOverflowAuto280 && createShownBefore && idempotentAuto
-                        && shownAfterDelete && hiddenAfterRenameToAuto && shownAfterRenameAway;
+                    bool const autoSettingsOk = noOverflowAuto280 && autoToggleShown && idempotentAuto
+                        && hiddenWhenSpaceOff && shownWhenSpaceOn;
                     reportStep(
                         QStringLiteral("5.narrow-floor-280"),
                         noOverflow280 && pillBarAllVisible && autoSettingsOk,
-                        QStringLiteral("noOverflow=%1 pills460=%2 pills280=%3 auto280=%4 idempotent=%5 renameReactive=%6")
+                        QStringLiteral("noOverflow=%1 pills460=%2 pills280=%3 auto280=%4 idempotent=%5 spaceToggle=%6")
                             .arg(noOverflow280 ? "true" : "false")
                             .arg(pillsVisible460 ? "true" : "false")
                             .arg(pillsVisible280 ? "true" : "false")
                             .arg(noOverflowAuto280 ? "true" : "false")
                             .arg(idempotentAuto ? "true" : "false")
-                            .arg((shownAfterDelete && hiddenAfterRenameToAuto && shownAfterRenameAway) ? "true" : "false"));
+                            .arg((hiddenWhenSpaceOff && shownWhenSpaceOn) ? "true" : "false"));
                 }
 
                 // ---- Step 6: Mini Ravel (PeekWindow) hosting + Ctrl+O promote ----
@@ -5057,35 +5054,68 @@ int main(int argc, char* argv[])
                                        .arg(keycapsRenderedOk ? "true" : "false"));
                 }
 
-                // ---- Step 13: Automation Settings AOT reactivity, button geometry & #automation nav ----
+                // ---- Step 13: Automation Settings AOT reactivity, Per-Space Controls, non-truncated Logins & #automation nav ----
                 if (settingsPage && tabMgr) {
                     config->resetCategory(QStringLiteral("automation"));
                     config->setAutomationEnabled(true);
                     QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("automation")));
-                    QQuickItem* autoCreateBtn = nullptr;
+                    QQuickItem* autoSpaceToggle = nullptr;
+                    QQuickItem* perSpaceTitle = nullptr;
                     QQuickItem* defaultCard = nullptr;
                     QQuickItem* defaultTrustSeg = nullptr;
-                    QQuickItem* defaultAllowToggle = nullptr;
+                    QQuickItem* defaultLoginsRow = nullptr;
+                    QQuickItem* defaultLoginsSeg = nullptr;
+                    QQuickItem* defaultDomainsRow = nullptr;
                     QQuickItem* defaultDomains = nullptr;
                     pumpUntil([&]() {
-                        autoCreateBtn = findQuickItem(settingsPage, QStringLiteral("settingsButton_create_automation_space"));
+                        autoSpaceToggle = findQuickItem(settingsPage, QStringLiteral("settingsControl_automation_space_enabled"));
+                        perSpaceTitle = findQuickItem(settingsPage, QStringLiteral("settingsAutomationPerSpaceTitle"));
                         defaultCard = findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_default"));
                         defaultTrustSeg = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_trust_default"));
-                        defaultAllowToggle = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_allow_auth_default"));
+                        defaultLoginsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_logins_default"));
+                        defaultLoginsSeg = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_logins_default"));
+                        defaultDomainsRow = findQuickItem(settingsPage, QStringLiteral("settingsRow_space_domains_default"));
                         defaultDomains = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_domains_default"));
-                        return autoCreateBtn && defaultCard && defaultTrustSeg && defaultAllowToggle && defaultDomains;
+                        return autoSpaceToggle && perSpaceTitle && defaultCard && defaultTrustSeg
+                            && defaultLoginsRow && defaultLoginsSeg && defaultDomainsRow && defaultDomains;
                     }, 800);
 
                     bool const urlIsAuto = tabMgr->activeUrl() == QStringLiteral("ravel://settings#automation");
-                    qreal const autoBtnW = autoCreateBtn ? autoCreateBtn->width() : 0.0;
-                    bool const btnNotSquished = autoBtnW >= 150.0;
+                    bool const headerOk = perSpaceTitle
+                        && perSpaceTitle->property("text").toString() == QStringLiteral("Per-Space Controls")
+                        && perSpaceTitle->property("textFormat").toInt() == static_cast<int>(Qt::PlainText);
+                    bool const noDupAllowToggle = findQuickItem(settingsPage, QStringLiteral("settingsControl_space_allow_auth_default")) == nullptr;
+                    bool const collapsedWhenOff = defaultLoginsRow && !defaultLoginsRow->isVisible()
+                        && defaultDomainsRow && !defaultDomainsRow->isVisible();
                     bool clickReactiveOk = false;
-                    if (defaultCard && defaultTrustSeg && defaultAllowToggle && defaultDomains) {
+                    bool loginsLabelsOk = false;
+                    if (defaultCard && defaultTrustSeg && defaultLoginsRow && defaultLoginsSeg && defaultDomainsRow && defaultDomains) {
                         QMetaObject::invokeMethod(defaultTrustSeg, "activate", Q_ARG(QVariant, QStringLiteral("read-only")));
                         pumpMs(40);
                         clickReactiveOk = defaultCard->property("currentTrust").toString() == QStringLiteral("read-only")
-                            && defaultAllowToggle->isEnabled()
-                            && defaultDomains->isEnabled();
+                            && defaultLoginsRow->isVisible()
+                            && defaultDomainsRow->isVisible()
+                            && defaultDomains->isEnabled()
+                            && config->spaceAutomationAllowAuth(QStringLiteral("default"));
+
+                        QVariantList const lm = defaultLoginsSeg->property("model").toList();
+                        loginsLabelsOk = lm.size() == 2
+                            && lm[0].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Sandboxed (no logins)")
+                            && lm[1].toMap().value(QStringLiteral("label")).toString() == QStringLiteral("Share saved logins");
+                    }
+
+                    // Dedicated Automation Space toggle hides/shows Automation Space cleanly
+                    bool dedicatedToggleOk = false;
+                    if (autoSpaceToggle) {
+                        QMetaObject::invokeMethod(autoSpaceToggle, "activate", Q_ARG(QVariant, false));
+                        pumpMs(40);
+                        bool const hiddenOff = !config->automationSpaceEnabled()
+                            && findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_automation")) == nullptr;
+                        QMetaObject::invokeMethod(autoSpaceToggle, "activate", Q_ARG(QVariant, true));
+                        pumpMs(40);
+                        bool const shownOn = config->automationSpaceEnabled()
+                            && findQuickItem(settingsPage, QStringLiteral("settingsAutomationSpaceCard_automation")) != nullptr;
+                        dedicatedToggleOk = hiddenOff && shownOn;
                     }
 
                     // Leaving automation -> tabs MUST stay on #tabs without snapping back to #appearance!
@@ -5094,24 +5124,30 @@ int main(int argc, char* argv[])
                     bool const leftAutoCleanly = settingsPage->property("activeCategory").toString() == QStringLiteral("tabs")
                         && tabMgr->activeUrl() == QStringLiteral("ravel://settings#tabs");
 
-                    // Switching back to automation keeps the button un-squished.
+                    // Switching back to automation preserves Per-Space Controls cleanly.
                     QMetaObject::invokeMethod(settingsPage, "selectCategory", Q_ARG(QVariant, QStringLiteral("automation")));
                     pumpMs(40);
-                    qreal const autoBtnWAfterReturn = autoCreateBtn ? autoCreateBtn->width() : 0.0;
-                    bool const btnStaysWideOnReturn = autoBtnWAfterReturn >= 150.0;
+                    bool const returnedCleanly = settingsPage->property("activeCategory").toString() == QStringLiteral("automation")
+                        && perSpaceTitle && perSpaceTitle->isVisible();
 
+                    if (tabMgr->hasAutomationSpace())
+                        tabMgr->deleteWorkspace(QStringLiteral("automation"));
                     config->resetCategory(QStringLiteral("automation"));
                     config->flushPendingWrites();
 
-                    bool const step13AutoOk = urlIsAuto && btnNotSquished && btnStaysWideOnReturn && clickReactiveOk && leftAutoCleanly;
+                    bool const step13AutoOk = urlIsAuto && headerOk && noDupAllowToggle && collapsedWhenOff
+                        && clickReactiveOk && loginsLabelsOk && dedicatedToggleOk && leftAutoCleanly && returnedCleanly;
                     reportStep(
                         QStringLiteral("13.automation-ui-and-section-nav"),
                         step13AutoOk,
-                        QStringLiteral("urlAuto=%1 btnW=%2 returnBtnW=%3 reactive=%4 leftToTabs=%5")
+                        QStringLiteral("urlAuto=%1 header=%2 noDup=%3 collapsedOff=%4 reactive=%5 logins=%6 dedicated=%7 leftToTabs=%8")
                             .arg(urlIsAuto ? "true" : "false")
-                            .arg(autoBtnW, 0, 'f', 1)
-                            .arg(autoBtnWAfterReturn, 0, 'f', 1)
+                            .arg(headerOk ? "true" : "false")
+                            .arg(noDupAllowToggle ? "true" : "false")
+                            .arg(collapsedWhenOff ? "true" : "false")
                             .arg(clickReactiveOk ? "true" : "false")
+                            .arg(loginsLabelsOk ? "true" : "false")
+                            .arg(dedicatedToggleOk ? "true" : "false")
                             .arg(leftAutoCleanly ? "true" : "false"));
                 }
 
@@ -10081,7 +10117,7 @@ Window {
                 }
                 QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
                 QQuickItem* const rootContentItem = quickWin ? quickWin->contentItem() : nullptr;
-                auto* autoHalo = (autoWsIdx >= 0 && rootContentItem)
+                QPointer<QQuickItem> autoHalo = (autoWsIdx >= 0 && rootContentItem)
                     ? findVisualItem(rootContentItem, QStringLiteral("spaceAgentHalo_%1").arg(autoWsIdx))
                     : nullptr;
                 bool const haloVisibleWhileBgBusy = autoHalo && autoHalo->isVisible();
@@ -10865,6 +10901,42 @@ Window {
 
                 bool const wsUnchangedAfterLiveRead = (tabMgr->activeWorkspaceId() == wsBeforeLiveRead);
 
+                // RAV-42 UX: Disabling Dedicated Automation Space refuses open_tab / read in Automation Space
+                // with structured reason='automation_space_disabled', while other explicitly enabled Spaces still work!
+                config->setAutomationSpaceEnabled(false);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+                QJsonObject const disabledOpenAuto = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("open_tab") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                QJsonObject const disabledReadAutoTab = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("tab_id"), liveTabA },
+                });
+                QJsonObject const disabledReadAutoUrl = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("read") },
+                    { QStringLiteral("auth"), true },
+                    { QStringLiteral("space"), QStringLiteral("Automation") },
+                    { QStringLiteral("url"), splitUrl },
+                });
+                config->setSpaceAutomationAllowAuth(roSpaceId, true);
+                QJsonObject const otherSpaceStillAllowed = sendAutomationJson(QJsonObject {
+                    { QStringLiteral("type"), QStringLiteral("tabs") },
+                    { QStringLiteral("space"), QStringLiteral("ReadOnlySpace") },
+                });
+                bool const disabledAutoSpaceRefusedOk =
+                    disabledOpenAuto.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && disabledOpenAuto.value(QStringLiteral("reason")).toString() == QStringLiteral("automation_space_disabled")
+                    && disabledReadAutoTab.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && disabledReadAutoTab.value(QStringLiteral("reason")).toString() == QStringLiteral("automation_space_disabled")
+                    && disabledReadAutoUrl.value(QStringLiteral("status")).toString() == QStringLiteral("denied")
+                    && disabledReadAutoUrl.value(QStringLiteral("reason")).toString() == QStringLiteral("automation_space_disabled")
+                    && otherSpaceStillAllowed.value(QStringLiteral("ok")).toBool(false);
+                config->setAutomationSpaceEnabled(true);
+                config->flushPendingWrites();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 40);
+
                 sendAutomationJson(QJsonObject {
                     { QStringLiteral("type"), QStringLiteral("close_tab") },
                     { QStringLiteral("tab_id"), liveTabA },
@@ -10876,11 +10948,11 @@ Window {
 
                 bool const step12Ok = mutatedBoth && zeroRefetchOk && liveTabAOk && liveTabBOk
                     && pausedReadRefused && wrongSpaceRefused && blockedDomainRefused && explicitNoAuthRefused
-                    && urlAuthSourceOk && wsUnchangedAfterLiveRead;
+                    && urlAuthSourceOk && wsUnchangedAfterLiveRead && disabledAutoSpaceRefusedOk;
                 reportStep(
                     QStringLiteral("12.live-tab-read-f1-f2"),
                     step12Ok,
-                    QStringLiteral("mutated=%1 zeroRefetch=%2 tabA=%3 tabB=%4 paused=%5 wrongSpace=%6 blockedDomain=%7 noAuth=%8 urlSrc=%9 wsSame=%10")
+                    QStringLiteral("mutated=%1 zeroRefetch=%2 tabA=%3 tabB=%4 paused=%5 wrongSpace=%6 blockedDomain=%7 noAuth=%8 urlSrc=%9 wsSame=%10 autoSpaceOff=%11")
                         .arg(mutatedBoth ? "true" : "false")
                         .arg(zeroRefetchOk ? "true" : "false")
                         .arg(liveTabAOk ? "true" : "false")
@@ -10890,7 +10962,8 @@ Window {
                         .arg(blockedDomainRefused ? "true" : "false")
                         .arg(explicitNoAuthRefused ? "true" : "false")
                         .arg(urlAuthSourceOk ? "true" : "false")
-                        .arg(wsUnchangedAfterLiveRead ? "true" : "false"));
+                        .arg(wsUnchangedAfterLiveRead ? "true" : "false")
+                        .arg(disabledAutoSpaceRefusedOk ? "true" : "false"));
 
                 // Check 7: Disable automation -> socket unlinked, 0 QML warnings, 0 pending/busy ops, real XDG/runtime untouched
                 config->setAutomationEnabled(false);

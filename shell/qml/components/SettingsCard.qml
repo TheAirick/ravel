@@ -16,6 +16,7 @@ Column {
         width: parent.width
         leftPadding: 2
         text: cardRoot.groupTitle
+        textFormat: Text.PlainText
         color: Theme.textTertiary
         font.family: Theme.fontFamily
         font.pixelSize: Theme.fontSmall
