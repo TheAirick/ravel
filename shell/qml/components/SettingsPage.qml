@@ -78,6 +78,27 @@ Rectangle {
     property bool narrowListOpen: false
     property int _listReturnIndex: -1
     readonly property bool showingNarrowList: isNarrow && narrowListOpen && !searching
+    // True when Back stays on this page: it clears the search, or (narrow) returns to the page
+    // list. TabManager mirrors it so the sidebar buttons and Alt+Left act like the header.
+    readonly property bool localBackPending: searching
+        || (isNarrow && !narrowListOpen && (_listReturnIndex === historyIndex || !historyCanGoBack))
+    onLocalBackPendingChanged: settingsPage.reportLocalBack()
+    onUsesTabHistoryChanged: settingsPage.reportLocalBack()
+    property int _reportedLocalBackTabId: -1
+
+    function reportLocalBack() {
+        var tm = settingsPage.tabManager
+        if (!tm)
+            return
+        if (settingsPage._reportedLocalBackTabId >= 0 && settingsPage._reportedLocalBackTabId !== settingsPage.tabId) {
+            tm.setSettingsLocalBack(settingsPage._reportedLocalBackTabId, false)
+            settingsPage._reportedLocalBackTabId = -1
+        }
+        if (!settingsPage.usesTabHistory)
+            return
+        tm.setSettingsLocalBack(settingsPage.tabId, settingsPage.localBackPending)
+        settingsPage._reportedLocalBackTabId = settingsPage.tabId
+    }
 
     function currentHistoryIndex() {
         if (settingsPage.usesTabHistory)
@@ -237,6 +258,8 @@ Rectangle {
     function focusSearch() {
         if (sideRail.visible && sideRail.layoutMode === "wide")
             return sideRail.focusSearch()
+        // Medium and narrow: the field sits in the scrolling column, so bring it into view.
+        contentFlick.contentY = 0
         narrowSearchOpen = true
         Qt.callLater(function() {
             narrowSearchField.forceActiveFocus()
@@ -641,6 +664,14 @@ Rectangle {
         settingsPage.applyRoute(initial, "")
         settingsPage.narrowListOpen = initial === "general" && settingsPage.historyLength() <= 1
         settingsPage._initialized = true
+        settingsPage.reportLocalBack()
+    }
+
+    onTabIdChanged: settingsPage.reportLocalBack()
+
+    Component.onDestruction: {
+        if (settingsPage.tabManager && settingsPage._reportedLocalBackTabId >= 0)
+            settingsPage.tabManager.setSettingsLocalBack(settingsPage._reportedLocalBackTabId, false)
     }
 
     Connections {
@@ -668,6 +699,11 @@ Rectangle {
         function onSettingsHistoryAboutToMove(movingTabId) {
             if (movingTabId === settingsPage.tabId)
                 settingsPage.tabManager.settingsSaveViewState(settingsPage.tabId, contentFlick.contentY, settingsPage.currentQuery())
+        }
+        // Sidebar Back and Alt+Left on this tab while Back stays on the page (search, page list).
+        function onSettingsBackRequested(requestedTabId) {
+            if (requestedTabId === settingsPage.tabId)
+                settingsPage.goBack()
         }
     }
 

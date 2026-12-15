@@ -192,6 +192,9 @@ struct TabEntry {
     // RAV-51: per-tab Settings history (in memory only; session restore keeps just the URL).
     QVector<SettingsHistoryEntry> settingsHistory;
     int settingsHistoryIndex { -1 };
+    // RAV-51: the live Settings page says Back stays on the page (clears its search, or returns
+    // to the narrow page list). Runtime only; never saved.
+    bool settingsLocalBack { false };
 };
 
 // Multi-tab model and controller exposed to QML.
@@ -674,6 +677,7 @@ public:
     Q_INVOKABLE int settingsHistoryIndex(int tabId) const;
     Q_INVOKABLE QVariantList settingsHistoryEntries(int tabId) const;
     Q_INVOKABLE void settingsSaveViewState(int tabId, qreal scrollY, QString const& query);
+    Q_INVOKABLE void setSettingsLocalBack(int tabId, bool pending);
     Q_INVOKABLE QVariantMap settingsViewState(int tabId) const;
     static constexpr int kSettingsHistoryCap = 50;
 
@@ -728,6 +732,8 @@ signals:
     void internalPageErrorToast(QString const& message);
     // Emitted right before a Settings tab's history moves so the page can save its scroll/search.
     void settingsHistoryAboutToMove(int tabId);
+    // Sidebar Back / Alt+Left on a Settings tab whose page handles Back itself (settingsLocalBack).
+    void settingsBackRequested(int tabId);
     void readerFocusRequested(int tabId);
     void readerUnavailable(int tabId, QString const& reason);
     void readerExited(int tabId, QString const& cause);

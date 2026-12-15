@@ -604,8 +604,8 @@ Top to bottom, in the 680 column, 18 px between blocks:
 
 3. **Card: links** (link rows ↗, open in a new tab next to Settings):
    **Release Notes** (GitHub releases), **Report a Problem** (GitHub's new-issue page, with the
-   version block from "Copy version info" pre-filled in the issue body; description "Opens a new
-   GitHub issue with your version filled in. Nothing is sent until you submit it."), **Star Ravel on
+   version block from "Copy version info" pre-filled in the issue body; description "Opens
+   GitHub with your version filled in. You review it before posting."), **Star Ravel on
    GitHub**, **ravelbrowser.com**.
 4. **Card: extras**: **Copy version info** (action row; copies a plain-text block with version,
    channel, engine rev, Qt, compositor, `XDG_CURRENT_DESKTOP`, GPU renderer; no paths, usernames or

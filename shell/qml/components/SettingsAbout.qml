@@ -274,7 +274,7 @@ Column {
         SettingsRow {
             objectName: "settingsRow_about_report_problem"
             title: qsTr("Report a Problem")
-            subtitle: qsTr("Opens a new GitHub issue with your version filled in. Nothing is sent until you submit it.")
+            subtitle: qsTr("Opens GitHub with your version filled in. You review it before posting.")
             kind: "link"
             clickableRow: true
             onRowClicked: aboutRoot.openLink(BuildInfo.reportProblemUrl())

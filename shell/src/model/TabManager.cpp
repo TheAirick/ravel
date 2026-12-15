@@ -676,7 +676,12 @@ qreal TabManager::activeLoadProgress() const
 bool TabManager::activeCanGoBack() const
 {
     auto const* tab = tabById(m_activeTabId);
-    return tab ? tab->canGoBack : false;
+    if (!tab)
+        return false;
+    // RAV-51 §3.2: one Back for Settings; the sidebar mirrors the page header.
+    if (tab->settingsLocalBack && tab->internalPage == QStringLiteral("settings"))
+        return true;
+    return tab->canGoBack;
 }
 
 bool TabManager::activeCanGoForward() const
@@ -2270,7 +2275,11 @@ void TabManager::loadStartPageActive()
 void TabManager::goBack()
 {
     if (auto const* active = tabById(m_activeTabId); active && active->internalPage == QStringLiteral("settings")) {
-        settingsBack(m_activeTabId);
+        // The page clears its search or shows the narrow page list first, as its header Back does.
+        if (active->settingsLocalBack)
+            emit settingsBackRequested(m_activeTabId);
+        else
+            settingsBack(m_activeTabId);
         return;
     }
     if (m_activeTabId >= 0)
@@ -8381,6 +8390,20 @@ bool TabManager::settingsForward(int tabId)
     t.settingsHistoryIndex += 1;
     applySettingsHistoryUrl(rowAfter, t.settingsHistory.at(t.settingsHistoryIndex).url);
     return true;
+}
+
+void TabManager::setSettingsLocalBack(int tabId, bool pending)
+{
+    int const row = findIndexById(tabId);
+    if (row < 0)
+        return;
+    TabEntry& tab = m_tabs[row];
+    bool const next = pending && tab.internalPage == QStringLiteral("settings");
+    if (tab.settingsLocalBack == next)
+        return;
+    tab.settingsLocalBack = next;
+    if (m_activeTabId == tabId)
+        emit activeTabStateChanged();
 }
 
 bool TabManager::settingsCanGoBack(int tabId) const

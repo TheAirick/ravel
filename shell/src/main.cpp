@@ -5657,6 +5657,9 @@ int main(int argc, char* argv[])
                             .arg(qmlWarnings.size()));
                 }
 
+                // Step 21 checks that steps 18-20 add no QML warnings.
+                qsizetype const warningsBeforeRav51 = qmlWarnings.size();
+
                 // ---- Step 18: RAV-51 grouped rail, header, history, deep links, About, tint ----
                 if (tabMgr) {
                     QSize const step18OrigSize = rootWindow->size();
@@ -6230,7 +6233,19 @@ int main(int argc, char* argv[])
                         QMetaObject::invokeMethod(page, "setSearchText", Q_ARG(QVariant, QStringLiteral("close")));
                         pumpMs(40);
                         page->setProperty("searchHighlight", 0);
-                        callPage("activateResult", 0);
+                        // A real Return in the search field (the handleSearchKey path), not activateResult().
+                        bool enterFocused = false;
+                        if (auto* searchField = findQuickItem(page, QStringLiteral("settingsSearchField"))) {
+                            searchField->forceActiveFocus();
+                            pumpMs(20);
+                            enterFocused = searchField->hasActiveFocus();
+                            QKeyEvent enterPress(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+                            QKeyEvent enterRelease(QEvent::KeyRelease, Qt::Key_Return, Qt::NoModifier);
+                            QCoreApplication::sendEvent(rootWindow, &enterPress);
+                            QCoreApplication::sendEvent(rootWindow, &enterRelease);
+                        }
+                        if (!enterFocused)
+                            fail19(QStringLiteral("search field could not take focus for Enter"));
                         settleOn(QStringLiteral("tabs"));
                         pumpMs(400);
                         auto* flick = findQuickItem(page, QStringLiteral("settingsContentFlickable"));
@@ -6279,6 +6294,41 @@ int main(int argc, char* argv[])
                             && tabMgr->settingsHistoryIndex(searchTab) == histIdx;
                         if (!(backToResults && escOk))
                             fail19(QStringLiteral("back-to-results=%1 esc=%2").arg(backToResults).arg(escOk));
+
+                        // (e2) Sidebar Back and Alt+Left (TabManager::goBack) act like the header Back:
+                        // they clear an active search first, even on the first history entry.
+                        {
+                            callPage("setSearchText", QStringLiteral("close"));
+                            pumpMs(40);
+                            int const idxFresh = tabMgr->settingsHistoryIndex(searchTab);
+                            bool const enabledFresh = tabMgr->activeTabId() == searchTab && tabMgr->activeCanGoBack()
+                                && !tabMgr->settingsCanGoBack(searchTab) && page->property("searching").toBool();
+                            tabMgr->goBack();
+                            pumpMs(40);
+                            bool const clearedFresh = !page->property("searching").toBool()
+                                && page->property("searchQuery").toString().isEmpty()
+                                && page->property("activeCategory").toString() == QStringLiteral("general")
+                                && tabMgr->settingsHistoryIndex(searchTab) == idxFresh
+                                && !tabMgr->activeCanGoBack();
+                            QMetaObject::invokeMethod(page, "selectCategory", Q_ARG(QVariant, QStringLiteral("media")));
+                            settleOn(QStringLiteral("media"));
+                            callPage("setSearchText", QStringLiteral("close"));
+                            pumpMs(40);
+                            int const idxMedia = tabMgr->settingsHistoryIndex(searchTab);
+                            tabMgr->goBack();
+                            pumpMs(40);
+                            bool const clearedStayed = !page->property("searching").toBool()
+                                && page->property("searchQuery").toString().isEmpty()
+                                && page->property("activeCategory").toString() == QStringLiteral("media")
+                                && tabMgr->settingsHistoryIndex(searchTab) == idxMedia && tabMgr->activeCanGoBack();
+                            tabMgr->goBack();
+                            settleOn(QStringLiteral("general"));
+                            bool const thenLeft = page->property("activeCategory").toString() == QStringLiteral("general")
+                                && tabMgr->settingsHistoryIndex(searchTab) == idxMedia - 1;
+                            if (!(enabledFresh && clearedFresh && clearedStayed && thenLeft))
+                                fail19(QStringLiteral("sidebar back enabledFresh=%1 clearedFresh=%2 clearedStayed=%3 thenLeft=%4")
+                                           .arg(enabledFresh).arg(clearedFresh).arg(clearedStayed).arg(thenLeft));
+                        }
 
                         // (f) Ctrl+F in the Settings tab focuses the search field (not the page find bar).
                         QMetaObject::invokeMethod(rootObj, "openFindBar");
@@ -6524,10 +6574,13 @@ int main(int argc, char* argv[])
                         bool backToList = false;
                         if (auto* hb = lp ? findQuickItem(lp, QStringLiteral("settingsHeaderBack")) : nullptr) {
                             bool const active = hb->property("active").toBool();
-                            QVariant r;
-                            QMetaObject::invokeMethod(lp, "goBack", Q_RETURN_ARG(QVariant, r));
+                            // The sidebar / Alt+Left path must return to the list too, like the header.
+                            bool const sidebarActive = tabMgr->activeTabId() == listTab && tabMgr->activeCanGoBack();
+                            int const idxBeforeBack = tabMgr->settingsHistoryIndex(listTab);
+                            tabMgr->goBack();
                             pumpMs(300);
-                            backToList = active && lp->property("showingNarrowList").toBool()
+                            backToList = active && sidebarActive && lp->property("showingNarrowList").toBool()
+                                && tabMgr->settingsHistoryIndex(listTab) == idxBeforeBack
                                 && list && list->isVisible()
                                 && hdrTitle && hdrTitle->property("text").toString() == QStringLiteral("Settings");
                         }
@@ -6593,12 +6646,24 @@ int main(int argc, char* argv[])
                     reportStep(QStringLiteral("20.rav51-cards-and-widths"), step20Fail.isEmpty(), step20Fail.join(QStringLiteral("; ")));
                 }
 
+                // ---- Step 21: no QML warnings from the RAV-51 steps (search, medium rail, narrow list, light mode) ----
+                {
+                    pumpMs(60);
+                    QStringList newWarnings;
+                    for (qsizetype i = warningsBeforeRav51; i < qmlWarnings.size(); ++i)
+                        newWarnings.append(qmlWarnings.at(i).toString());
+                    reportStep(QStringLiteral("21.rav51-no-qml-warnings"), newWarnings.isEmpty(),
+                        QStringLiteral("%1 new warning(s)%2")
+                            .arg(newWarnings.size())
+                            .arg(newWarnings.isEmpty() ? QString() : QStringLiteral(": ") + newWarnings.mid(0, 5).join(QStringLiteral(" | "))));
+                }
+
 
                 if (settingsFailures > 0) {
                     std::cerr << "ravel-shell: verify-settings FAILED (" << settingsFailures << " check(s) failed)\n";
                     QCoreApplication::exit(1);
                 } else {
-                    std::cout << "ravel-shell: verify-settings OK (20/20 checks passed)\n" << std::flush;
+                    std::cout << "ravel-shell: verify-settings OK (21/21 checks passed)\n" << std::flush;
                     QCoreApplication::exit(0);
                 }
             });
