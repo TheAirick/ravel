@@ -749,10 +749,14 @@ SleepDefaults TabLifecycleManager::sleepDefaults() const
         return *m_sleepDefaultsForTesting;
     SleepDefaults defaults;
     if (auto* cfg = effectiveConfig()) {
-        // An explicit [lifecycle] discard_after keeps working as the Today tabs' unload time.
-        qint64 const legacyDiscardMs = discardThresholdMs(cfg->lifecycleDiscardAfter());
+        // An explicit [lifecycle] discard_after keeps working as the Today tabs' unload time;
+        // "never" (no idle unloading) keeps them frozen instead.
+        QString const legacyDiscard = cfg->lifecycleDiscardAfter();
+        qint64 const legacyDiscardMs = discardThresholdMs(legacyDiscard);
         if (legacyDiscardMs > 0)
             defaults.today.unloadAfterMs = legacyDiscardMs;
+        else if (legacyDiscard == QStringLiteral("never"))
+            defaults.today = SleepSetting::of(SleepLevel::Freeze);
     }
     return defaults;
 }

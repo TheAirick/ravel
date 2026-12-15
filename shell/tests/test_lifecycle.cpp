@@ -1209,6 +1209,22 @@ void testSleepLevelsOnSimulatedClock()
     expect(tabs.isTabUnloaded(awake), QStringLiteral("the next sweep applies the stricter level"));
 }
 
+void testLegacyDiscardAfterStillApplies()
+{
+    LifecycleFixture fx(QStringLiteral(
+        "[lifecycle]\n"
+        "enabled = true\n"
+        "discard_after = \"1h\"\n"));
+    int const active = fx.tabs.createTab(QStringLiteral("https://active.example"), true);
+    int const today = fx.tabs.createTab(QStringLiteral("https://today.example"), false);
+    fx.tabs.activateTab(active);
+    expect(fx.mgr.tabUnloadAfterMs(today) == kHour && fx.mgr.tabSleepLevel(today) == QStringLiteral("unload"),
+        QStringLiteral("discard_after = 1h becomes the Today tabs' unload time"));
+    fx.cfg.setLifecycleDiscardAfter(QStringLiteral("never"));
+    expect(fx.mgr.tabSleepLevel(today) == QStringLiteral("freeze"),
+        QStringLiteral("discard_after = never keeps Today tabs frozen, never unloaded"));
+}
+
 void testFrozenTabsCompressAfterAMinute()
 {
     LifecycleFixture fx(QStringLiteral(
@@ -1573,6 +1589,7 @@ int main(int argc, char** argv)
     testActivationThawsEveryProcessBeforeShowing();
     testSleepPolicyResolverTable();
     testSleepLevelsOnSimulatedClock();
+    testLegacyDiscardAfterStillApplies();
     testFrozenTabsCompressAfterAMinute();
     testDozeSqueezesMemoryAndBacksOff();
     testPsiStormUnloadsCalmly();
