@@ -503,6 +503,10 @@ qt_add_qml_module(ravel-shell
         src/lifecycle/DiscardBlockers.h
         src/lifecycle/DiscardSnapshot.h
         src/lifecycle/DiscardSnapshot.cpp
+        src/lifecycle/DiscardBridge.h
+        src/lifecycle/DiscardBridge.cpp
+        src/lifecycle/SmartResumeVerify.h
+        src/lifecycle/SmartResumeVerify.cpp
         src/lifecycle/SleepPolicy.h
         src/lifecycle/SleepPolicy.cpp
         src/lifecycle/PsiMemoryMonitor.h
@@ -810,6 +814,14 @@ install(TARGETS ravel-shell
 if(RAVEL_BUILD_TESTS)
 enable_testing()
 
+# RAV-48 step 3: the --verify-resume fixture video (100 s, 64x36 VP8, ~59 KB).
+qt_add_resources(ravel-shell "ravel_verify_fixtures"
+    PREFIX "/ravel/verify"
+    BASE tests/fixtures
+    FILES
+        tests/fixtures/resume-fixture.webm
+)
+
 add_executable(ravel-url-tests
     tests/test_url_parsing.cpp
 )
@@ -941,6 +953,8 @@ add_executable(ravel-presentation-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
@@ -1162,6 +1176,8 @@ add_executable(ravel-tabmodel-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
@@ -1447,6 +1463,8 @@ add_executable(ravel-lifecycle-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
@@ -1587,6 +1605,8 @@ add_executable(ravel-palette-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/lifecycle/PsiMemoryMonitor.h
@@ -1872,6 +1892,8 @@ add_executable(ravel-essentials-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/model/DownloadsManager.h
@@ -2075,6 +2097,8 @@ add_executable(ravel-boosts-vim-tests
     src/lifecycle/DiscardBlockers.h
     src/lifecycle/DiscardSnapshot.h
     src/lifecycle/DiscardSnapshot.cpp
+    src/lifecycle/DiscardBridge.h
+    src/lifecycle/DiscardBridge.cpp
     src/lifecycle/SleepPolicy.h
     src/lifecycle/SleepPolicy.cpp
     src/model/SessionStore.h

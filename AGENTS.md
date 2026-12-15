@@ -41,6 +41,7 @@ nix develop --command ./build/shell/ravel-boosts-vim-tests
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --smoke-test
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-settings
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-lifecycle
+nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-resume
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-palette
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-icons
 nix develop --command env QT_QPA_PLATFORM=offscreen ./build/shell/ravel-shell --verify-context-actions

@@ -6,6 +6,7 @@
 #include "media/MediaController.h"
 #include "model/TabManager.h"
 
+#include <QColor>
 #include <QCoreApplication>
 #include <QGuiApplication>
 #include <QJsonArray>
@@ -490,16 +491,24 @@ void testLifecycleManagerExemptionsSweepAndPsiSelection()
     expect(!frozenPids.contains(61004) && tabs.tabLifecycleState(idleBg2) == QStringLiteral("active"),
         QStringLiteral("activating frozen tab immediately thaws its PID and marks active"));
 
-    // Verify Stage-2 snapshot is NEVER written into serializeSessionToJson()!
+    // RAV-48 step 3 (Q4 b): an unloaded tab's scroll survives a restart in session.json, but
+    // its form text never goes to disk.
     tabs.activateTab(activeTab);
     DiscardSnapshot secretCheck;
     secretCheck.url = QStringLiteral("https://bg2.example");
     secretCheck.scrollY = 420.0;
     secretCheck.valid = true;
+    Ravel::CapturedFormField draft;
+    draft.tag = QStringLiteral("textarea");
+    draft.id = QStringLiteral("draft");
+    draft.value = QStringLiteral("my-unsent-draft-text");
+    secretCheck.fields.append(draft);
     tabs.discardTabWithSnapshot(idleBg2, secretCheck);
     QByteArray const sessionBytes = QJsonDocument(tabs.serializeSessionToJson()).toJson(QJsonDocument::Compact);
-    expect(!sessionBytes.contains("discardSnapshot") && !sessionBytes.contains("420"),
-        QStringLiteral("Stage-2 snapshot is strictly in memory and NEVER serialized into session.json"));
+    expect(!sessionBytes.contains("discardSnapshot") && !sessionBytes.contains("my-unsent-draft-text") && !sessionBytes.contains("fields"),
+        QStringLiteral("form text of an unloaded tab is never serialized into session.json"));
+    expect(sessionBytes.contains("\"resume\"") && sessionBytes.contains("420"),
+        QStringLiteral("the scroll position of an unloaded tab is saved in session.json"));
 
     // Verify Polish 1: becoming exempt clears freeze eligibility, and disabling lifecycle clears all eligibility!
     int const bg3 = tabs.createTab(QStringLiteral("https://bg3.example"), false);
@@ -2201,7 +2210,260 @@ void testQueuedReclaimIsSkippedWhenTheTabWakes()
     expect(written == QStringList { dir2 + QStringLiteral("/memory.reclaim") } && done1 && !ok1,
         QStringLiteral("a queued reclaim is skipped once its tab wakes (written: %1)").arg(written.join(QLatin1Char(','))));
 }
+
+// RAV-48 step 3: smart resume, schema v2.
+void testSmartResumeSnapshotV2()
+{
+    QJsonArray media;
+    auto addMedia = [&](QString const& tag, int index, QString const& src, double time, double duration, bool paused, double rate, double volume, bool muted) {
+        QJsonObject o;
+        o.insert(QStringLiteral("tag"), tag);
+        o.insert(QStringLiteral("index"), index);
+        o.insert(QStringLiteral("src"), src);
+        o.insert(QStringLiteral("time"), time);
+        o.insert(QStringLiteral("duration"), duration);
+        o.insert(QStringLiteral("paused"), paused);
+        o.insert(QStringLiteral("rate"), rate);
+        o.insert(QStringLiteral("volume"), volume);
+        o.insert(QStringLiteral("muted"), muted);
+        media.append(o);
+    };
+    addMedia(QStringLiteral("audio"), 0, QStringLiteral("https://cdn.example/jingle.mp3?sig=SECRET-SIG"), 4.5, 30.0, true, 1.0, 1.0, false);
+    addMedia(QStringLiteral("video"), 1, QStringLiteral("https://cdn.example/talk.webm?sig=SECRET-SIG"), 83.25, 100.0, false, 1.5, 0.4, true);
+    addMedia(QStringLiteral("video"), 2, QString(), std::nan(""), 0.0, true, 99.0, 7.0, false);
+    addMedia(QStringLiteral("iframe"), 3, QString(), 10.0, 0.0, true, 1.0, 1.0, false);
+
+    QJsonArray fields;
+    QJsonObject note;
+    note.insert(QStringLiteral("tag"), QStringLiteral("textarea"));
+    note.insert(QStringLiteral("id"), QStringLiteral("note"));
+    note.insert(QStringLiteral("value"), QStringLiteral("typed-note-text"));
+    fields.append(note);
+    QJsonObject pw;
+    pw.insert(QStringLiteral("tag"), QStringLiteral("input"));
+    pw.insert(QStringLiteral("type"), QStringLiteral("password"));
+    pw.insert(QStringLiteral("id"), QStringLiteral("pw"));
+    pw.insert(QStringLiteral("value"), QStringLiteral("hunter2"));
+    fields.append(pw);
+
+    QJsonObject root;
+    root.insert(QStringLiteral("v"), 2);
+    root.insert(QStringLiteral("scrollX"), 0);
+    root.insert(QStringLiteral("scrollY"), 2400);
+    root.insert(QStringLiteral("fields"), fields);
+    root.insert(QStringLiteral("media"), media);
+    root.insert(QStringLiteral("filesPending"), true);
+
+    QString const url = QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=10s");
+    DiscardSnapshot const snap = DiscardSnapshot::fromCapturedJson(
+        QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Compact)), url);
+    expect(snap.valid && snap.scrollY == 2400.0, QStringLiteral("v2 snapshot parses with scroll"));
+    expect(snap.filesPending, QStringLiteral("files waiting to be uploaded are reported"));
+    expect(snap.media.size() == 3, QStringLiteral("video and audio entries kept, other tags dropped (got %1)").arg(snap.media.size()));
+    expect(snap.fields.size() == 1 && snap.fields.at(0).id == QStringLiteral("note"), QStringLiteral("password field never in the snapshot"));
+    if (snap.media.size() == 3) {
+        auto const& v = snap.media.at(1);
+        expect(v.tag == QStringLiteral("video") && v.index == 1 && v.currentTime == 83.25 && !v.paused
+                && v.playbackRate == 1.5 && v.volume == 0.4 && v.muted,
+            QStringLiteral("video entry keeps time, rate, volume and muted"));
+        auto const& bad = snap.media.at(2);
+        expect(bad.currentTime == 0.0 && bad.playbackRate == 1.0 && bad.volume == 1.0,
+            QStringLiteral("NaN time and out-of-range rate/volume are sanitized"));
+    }
+    expect(snap.primaryMediaSeconds() == 83.25, QStringLiteral("the first video wins over earlier audio"));
+    expect(snap.resumeUrl() == QStringLiteral("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=83s"),
+        QStringLiteral("YouTube resume URL replaces t (got %1)").arg(snap.resumeUrl()));
+
+    QString const restoreJs = DiscardSnapshot::buildRestoreScript(snap);
+    expect(restoreJs.contains(QStringLiteral("83.25")) && restoreJs.contains(QStringLiteral("typed-note-text"))
+            && !restoreJs.contains(QStringLiteral("hunter2")),
+        QStringLiteral("restore script carries media time and safe text, never the password"));
+    expect(restoreJs.contains(QStringLiteral("pause()")) && restoreJs.contains(QStringLiteral("loadedmetadata")),
+        QStringLiteral("restore script pauses and waits for metadata"));
+    QString const captureJs = DiscardSnapshot::buildCaptureScript();
+    expect(captureJs.contains(QStringLiteral("video, audio")) && captureJs.contains(QStringLiteral("filesPending"))
+            && captureJs.contains(QStringLiteral("input[type=file]")),
+        QStringLiteral("capture script reads media and pending files"));
+
+    // On disk: scroll and media positions only.
+    QJsonObject const resume = snap.toResumeJson();
+    QByteArray const resumeBytes = QJsonDocument(resume).toJson(QJsonDocument::Compact);
+    expect(resume.value(QStringLiteral("v")).toInt() == 2 && resume.value(QStringLiteral("scrollY")).toDouble() == 2400.0,
+        QStringLiteral("resume JSON is schema v2 with scroll"));
+    expect(!resumeBytes.contains("typed-note-text") && !resumeBytes.contains("hunter2") && !resumeBytes.contains("SECRET-SIG")
+            && !resumeBytes.contains("fields") && !resumeBytes.contains("src"),
+        QStringLiteral("resume JSON never holds form text or media URLs (%1)").arg(QString::fromUtf8(resumeBytes)));
+    expect(resume.value(QStringLiteral("media")).toArray().size() == 2,
+        QStringLiteral("media under a second aren't saved"));
+
+    DiscardSnapshot const back = DiscardSnapshot::fromResumeJson(resume, url);
+    expect(back.valid && back.fromDisk && back.scrollY == 2400.0 && back.fields.isEmpty() && back.primaryMediaSeconds() == 83.25,
+        QStringLiteral("resume JSON round-trips"));
+    if (back.media.size() == 2) {
+        expect(back.media.at(1).playbackRate == 1.5 && back.media.at(1).volume == 0.4 && back.media.at(1).muted && back.media.at(1).src.isEmpty(),
+            QStringLiteral("round-tripped video keeps rate/volume/muted and no URL"));
+    } else {
+        expect(false, QStringLiteral("round-tripped media count (got %1)").arg(back.media.size()));
+    }
+    QJsonObject wrongVersion = resume;
+    wrongVersion.insert(QStringLiteral("v"), 3);
+    expect(!DiscardSnapshot::fromResumeJson(wrongVersion, url).valid, QStringLiteral("another schema version is ignored"));
+    DiscardSnapshot nothing;
+    nothing.valid = true;
+    nothing.url = url;
+    expect(nothing.toResumeJson().isEmpty() && !nothing.hasResumePoint(), QStringLiteral("no scroll and no media: nothing saved"));
 }
+
+void testResumeTimeUrls()
+{
+    auto check = [](QString const& in, double secs, QString const& want) {
+        QString const got = DiscardSnapshot::urlWithResumeTime(in, secs);
+        expect(got == want, QStringLiteral("time URL for %1 @%2: got %3, want %4").arg(in).arg(secs).arg(got, want));
+    };
+    check(QStringLiteral("https://www.youtube.com/watch?v=abc123"), 761.9, QStringLiteral("https://www.youtube.com/watch?v=abc123&t=761s"));
+    check(QStringLiteral("https://m.youtube.com/watch?v=abc&start=5&t=9"), 83, QStringLiteral("https://m.youtube.com/watch?v=abc&t=83s"));
+    check(QStringLiteral("https://music.youtube.com/watch?v=abc&list=L1"), 83, QStringLiteral("https://music.youtube.com/watch?v=abc&list=L1&t=83s"));
+    check(QStringLiteral("https://youtu.be/abc123"), 83, QStringLiteral("https://youtu.be/abc123?t=83"));
+    check(QStringLiteral("https://vimeo.com/76979871"), 83, QStringLiteral("https://vimeo.com/76979871#t=83s"));
+    check(QStringLiteral("https://player.vimeo.com/video/76979871#t=5s"), 83, QStringLiteral("https://player.vimeo.com/video/76979871#t=83s"));
+    check(QStringLiteral("https://www.twitch.tv/videos/123456789"), 3723, QStringLiteral("https://www.twitch.tv/videos/123456789?t=1h2m3s"));
+    check(QStringLiteral("https://www.twitch.tv/videos/123456789?t=5s"), 83, QStringLiteral("https://www.twitch.tv/videos/123456789?t=1m23s"));
+    check(QStringLiteral("https://www.twitch.tv/videos/1"), 7, QStringLiteral("https://www.twitch.tv/videos/1?t=7s"));
+    // Unchanged: other sites, live channels, the YouTube home page, under a second.
+    check(QStringLiteral("https://www.twitch.tv/somechannel"), 83, QStringLiteral("https://www.twitch.tv/somechannel"));
+    check(QStringLiteral("https://www.youtube.com/"), 83, QStringLiteral("https://www.youtube.com/"));
+    check(QStringLiteral("https://example.com/watch?v=abc"), 83, QStringLiteral("https://example.com/watch?v=abc"));
+    check(QStringLiteral("https://notyoutube.com/watch?v=abc"), 83, QStringLiteral("https://notyoutube.com/watch?v=abc"));
+    check(QStringLiteral("https://www.youtube.com/watch?v=abc"), 0.6, QStringLiteral("https://www.youtube.com/watch?v=abc"));
+    check(QStringLiteral("https://www.youtube.com/watch?v=abc"), std::nan(""), QStringLiteral("https://www.youtube.com/watch?v=abc"));
+}
+
+// Review of RAV-48 step 3: a tab in a sandboxed (private) Space never writes a resume point.
+void testSandboxedSpaceSavesNoResumePoint()
+{
+    RavelConfig cfg(false);
+    TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    tabs.createTab(QStringLiteral("https://active.example"), true);
+    QString const ws = tabs.createWorkspace(QStringLiteral("Private"), QStringLiteral("P"), QColor(QStringLiteral("#F7768E")));
+    cfg.setSpaceLoginsMode(ws, QStringLiteral("sandboxed"));
+    expect(!ws.isEmpty() && tabs.isWorkspaceSandboxed(ws), QStringLiteral("the Space is sandboxed"));
+    QString const url = QStringLiteral("https://www.youtube.com/watch?v=private42");
+    int const tab = tabs.createTabInWorkspace(ws, url, false);
+    DiscardSnapshot snap;
+    snap.url = url;
+    snap.valid = true;
+    snap.scrollY = 1800.0;
+    Ravel::CapturedMedia m;
+    m.tag = QStringLiteral("video");
+    m.index = 0;
+    m.currentTime = 312.0;
+    snap.media.append(m);
+    expect(tabs.discardTabWithSnapshot(tab, snap), QStringLiteral("the private tab unloads with a snapshot"));
+    QByteArray const bytes = QJsonDocument(tabs.serializeSessionToJson()).toJson(QJsonDocument::Compact);
+    expect(!bytes.contains("\"resume\"") && !bytes.contains("312"),
+        QStringLiteral("a tab in a sandboxed Space saves no resume point in session.json"));
+}
+
+// Review of RAV-48 step 3: one-time codes, PINs, card and bank fields are never captured, and
+// restoring a field never sends its form.
+void testSensitiveFieldsAndRestoreGuard()
+{
+    for (QString const& name : { QStringLiteral("otp"), QStringLiteral("otp_code"), QStringLiteral("otpCode"), QStringLiteral("totp"),
+             QStringLiteral("user_pin"), QStringLiteral("userPin"), QStringLiteral("pin"), QStringLiteral("cvc"),
+             QStringLiteral("card_csc"), QStringLiteral("iban"), QStringLiteral("verification_code"), QStringLiteral("verificationCode"),
+             QStringLiteral("security-code"), QStringLiteral("mfa-code"), QStringLiteral("2fa"), QStringLiteral("g-recaptcha-response") }) {
+        expect(DiscardSnapshot::isSensitiveField(QStringLiteral("text"), QString(), name, QString()),
+            QStringLiteral("field named %1 is sensitive").arg(name));
+    }
+    for (QString const& name : { QStringLiteral("shipping"), QStringLiteral("footprint"), QStringLiteral("spinner"),
+             QStringLiteral("opinion"), QStringLiteral("note"), QStringLiteral("pick"), QStringLiteral("comment") }) {
+        expect(!DiscardSnapshot::isSensitiveField(QStringLiteral("text"), QString(), name, QString()),
+            QStringLiteral("field named %1 is ordinary").arg(name));
+    }
+    QString const capture = DiscardSnapshot::buildCaptureScript();
+    expect(!capture.contains(QStringLiteral("__RAVEL_SENSITIVE_RE__")) && capture.contains(QStringLiteral("otp|pin|csc"))
+            && capture.contains(QStringLiteral("inputmode")),
+        QStringLiteral("the capture script uses the same sensitive pattern and skips short numeric code boxes"));
+
+    DiscardSnapshot snap;
+    snap.valid = true;
+    Ravel::CapturedFormField f;
+    f.tag = QStringLiteral("select");
+    f.id = QStringLiteral("sort");
+    f.value = QStringLiteral("__RAVEL_SENSITIVE_RE__ price");
+    snap.fields.append(f);
+    QString const restore = DiscardSnapshot::buildRestoreScript(snap);
+    expect(restore.contains(QStringLiteral("HTMLFormElement.prototype")) && restore.contains(QStringLiteral("if (!changed) continue;"))
+            && restore.contains(QStringLiteral("addEventListener('submit'")),
+        QStringLiteral("the restore script announces only changed fields and holds form submission meanwhile"));
+    expect(restore.contains(QStringLiteral("__RAVEL_SENSITIVE_RE__ price")),
+        QStringLiteral("page data in the restore payload is never rewritten"));
+}
+
+void testResumePointSurvivesSessionRestart()
+{
+    RavelConfig cfg(false);
+    TabManager tabs;
+    tabs.setConfigForTesting(&cfg);
+    int const active = tabs.createTab(QStringLiteral("https://active.example"), true);
+    QString const videoUrl = QStringLiteral("https://www.youtube.com/watch?v=abc123");
+    int const video = tabs.createTab(videoUrl, false);
+    Q_UNUSED(active);
+
+    DiscardSnapshot snap;
+    snap.url = videoUrl;
+    snap.valid = true;
+    snap.scrollY = 2400.0;
+    Ravel::CapturedMedia m;
+    m.tag = QStringLiteral("video");
+    m.index = 0;
+    m.src = QStringLiteral("blob:https://www.youtube.com/0000-SECRET");
+    m.currentTime = 761.4;
+    snap.media.append(m);
+    Ravel::CapturedFormField f;
+    f.tag = QStringLiteral("textarea");
+    f.id = QStringLiteral("comment");
+    f.value = QStringLiteral("half-written comment");
+    snap.fields.append(f);
+    expect(tabs.discardTabWithSnapshot(video, snap), QStringLiteral("video tab unloads with a snapshot"));
+    auto const* unloaded = tabs.tabById(video);
+    expect(unloaded && unloaded->initialUrl == QStringLiteral("https://www.youtube.com/watch?v=abc123&t=761s"),
+        QStringLiteral("without upstream history the tab reloads with the time URL (got %1)").arg(unloaded ? unloaded->initialUrl : QString()));
+
+    QJsonObject const json = tabs.serializeSessionToJson();
+    QByteArray const bytes = QJsonDocument(json).toJson(QJsonDocument::Compact);
+    expect(!bytes.contains("half-written comment") && !bytes.contains("SECRET"),
+        QStringLiteral("session.json has no form text and no media URL"));
+
+    TabManager restored;
+    restored.setConfigForTesting(&cfg);
+    expect(restored.restoreSessionFromJson(json), QStringLiteral("session restores"));
+    Ravel::TabEntry const* rt = nullptr;
+    for (auto const& tab : restored.tabs()) {
+        if (tab.url == videoUrl)
+            rt = &tab;
+    }
+    expect(rt && rt->discardSnapshot.has_value() && rt->discardSnapshot->fromDisk
+            && rt->discardSnapshot->scrollY == 2400.0 && rt->discardSnapshot->primaryMediaSeconds() > 761.0
+            && rt->discardSnapshot->fields.isEmpty(),
+        QStringLiteral("video and scroll position come back after a restart, form text doesn't"));
+    expect(rt && rt->initialUrl == QStringLiteral("https://www.youtube.com/watch?v=abc123&t=761s") && rt->url == videoUrl,
+        QStringLiteral("a restored video tab loads at its time URL; its saved URL is unchanged"));
+
+    // A second restart before the tab is ever opened keeps the resume point.
+    QJsonObject const json2 = restored.serializeSessionToJson();
+    expect(QJsonDocument(json2).toJson(QJsonDocument::Compact).contains("\"resume\""),
+        QStringLiteral("a resume point not used yet survives another restart"));
+
+    // Once the tab is loaded again, it saves no resume point.
+    restored.activateTab(rt ? rt->id : -1);
+    QJsonObject const json3 = restored.serializeSessionToJson();
+    expect(!QJsonDocument(json3).toJson(QJsonDocument::Compact).contains("\"resume\""),
+        QStringLiteral("a loaded tab has no resume point in session.json"));
+}
+}
+
 
 int main(int argc, char** argv)
 {
@@ -2239,6 +2501,11 @@ int main(int argc, char** argv)
     testCrashedShellScopesAreThawedThenStopped();
     testEarlyPlacementFollowsLifecycleSwitch();
     testQueuedReclaimIsSkippedWhenTheTabWakes();
+    testSmartResumeSnapshotV2();
+    testResumeTimeUrls();
+    testResumePointSurvivesSessionRestart();
+    testSandboxedSpaceSavesNoResumePoint();
+    testSensitiveFieldsAndRestoreGuard();
 
     if (g_failures > 0) {
         std::cerr << g_failures << " lifecycle test(s) failed\n";

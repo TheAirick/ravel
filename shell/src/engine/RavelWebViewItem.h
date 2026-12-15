@@ -207,6 +207,32 @@ public:
     Q_INVOKABLE void unloadPageView();
     void captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs = 250);
     void applyDiscardSnapshot(DiscardSnapshot const& snapshot);
+
+    // RAV-48 step 3 (smart resume): upstream's unload flow, through DiscardBridge (design §5.1).
+    // The pages save where the user was into the tab's session history, then Ravel's capture
+    // script runs. `callback` runs once, on a later event-loop turn, with how that went
+    // (DiscardPreparation: nothing to save, ready, upstream never said go within timeoutMs, or the
+    // capture timed out); the snapshot is Ravel's own capture. The caller then calls
+    // keepDiscardState() and drops the view, or declineDiscard().
+    static constexpr int kDiscardRequestTimeoutMs = 2500;
+    static constexpr int kDiscardCaptureTimeoutMs = 1000;
+    void beginDiscard(
+        DiscardReason reason,
+        std::function<void(DiscardPreparation preparation, DiscardSnapshot snapshot)> callback,
+        int timeoutMs = kDiscardRequestTimeoutMs);
+    bool discardRequestPending() const { return m_discardPhase != DiscardPhase::Idle; }
+    // Upstream keeps the tab's sessionStorage, mute state and history (snapshot.kept). False when
+    // upstream refuses: the unload must not happen, or happens without them (manual unload).
+    bool keepDiscardState(DiscardSnapshot& snapshot);
+    void declineDiscard();
+    // What the next page view restores before it loads anything: the kept state of this tab, and
+    // the time-URL fallback for the current history entry. Dropped when the tab is sent elsewhere.
+    void setPendingDiscardRestore(std::shared_ptr<KeptDiscardState> kept, QString const& pageUrl, QString const& resumeUrl);
+    bool hasPendingDiscardRestore() const { return m_pendingRestore != nullptr; }
+    // Whether the last page view came back from a kept state (history + sessionStorage).
+    bool lastLoadRestoredKeptState() const { return m_lastLoadRestoredKeptState; }
+    // Verify modes: make upstream really refuse the next keep_state_for_discarding().
+    void setRefuseNextKeepStateForTesting(bool refuse) { m_refuseNextKeepStateForTesting = refuse; }
     WebView::ViewImplementation const* pageViewPtr() const;
     String pageViewHandle() const;
     static void setPendingParentTraversable(
@@ -570,6 +596,22 @@ private:
     qint64 m_webContentPid { 0 };
     QList<qint64> m_hostingPids;
     bool m_filesSelected { false };
+    enum class DiscardPhase {
+        Idle,
+        WaitingForUpstream,
+        Capturing,
+        AwaitingDecision,
+    };
+    void handleUpstreamReadyToDiscard();
+    void finishDiscardRequest(DiscardPreparation preparation, DiscardSnapshot snapshot);
+    DiscardPhase m_discardPhase { DiscardPhase::Idle };
+    quint64 m_discardGeneration { 0 };
+    std::function<void(DiscardPreparation, DiscardSnapshot)> m_discardCallback;
+    std::shared_ptr<KeptDiscardState> m_pendingRestore;
+    QString m_pendingRestorePageUrl;
+    QString m_pendingRestoreResumeUrl;
+    bool m_lastLoadRestoredKeptState { false };
+    bool m_refuseNextKeepStateForTesting { false };
     bool m_viewportLocked { false };
     bool m_viewportSyncDeferred { false };
     bool m_resizeThrottleActive { false };

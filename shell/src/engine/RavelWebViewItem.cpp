@@ -14,6 +14,7 @@
 #include "reader/ReaderExtractor.h"
 #include "vim/VimHintController.h"
 #include "credentials/CredentialTypes.h"
+#include "lifecycle/DiscardBridge.h"
 
 #include <AK/ByteString.h>
 #include <AK/NeverDestroyed.h>
@@ -477,19 +478,15 @@ public:
 
     ~RavelPageView() override = default;
 
-    // RAV-48 step 1: Ravel asks upstream which discard blockers apply, but upstream only answers
-    // for views that support discarding. Claiming support permanently would also let upstream's own
-    // TabDiscarder start discards behind Ravel's back (step 3 adopts that flow on purpose), so the
-    // view claims it only for the duration of Ravel's own synchronous question.
-    WebView::DiscardBlockers query_discard_blockers(WebView::ViewImplementation::DiscardReason reason) const
-    {
-        m_answering_discard_query = true;
-        auto const blockers = discard_blockers(reason, MonotonicTime::now());
-        m_answering_discard_query = false;
-        return blockers;
-    }
+    // RAV-48: every upstream discard call goes through the bridge. Upstream only answers views that
+    // support discarding, and claiming that permanently would let upstream's own TabDiscarder
+    // unload tabs behind the sleep levels' back, so the view claims it only while Ravel asks about
+    // blockers or runs its own unload request (DiscardBridge::claimsDiscardSupport()).
+    Ravel::DiscardBridge& discard_bridge() { return m_discard_bridge; }
+    Ravel::DiscardBridge const& discard_bridge() const { return m_discard_bridge; }
 
-    bool supports_discarding() const override { return m_answering_discard_query; }
+    bool supports_discarding() const override { return m_discard_bridge.claimsDiscardSupport(); }
+    void did_request_discard() override { m_discard_bridge.upstreamAskedToDiscard(); }
 
     struct FrameSnapshot {
         QImage image;
@@ -627,7 +624,7 @@ public:
     }
 
 private:
-    mutable bool m_answering_discard_query { false };
+    Ravel::DiscardBridge m_discard_bridge { *this };
     static FrameSnapshot snapshot_from_bitmap(Gfx::Bitmap const& bitmap, Gfx::IntSize painted_size, double dpr)
     {
         int const copy_w = std::clamp(
@@ -1264,6 +1261,11 @@ RavelWebViewItem::~RavelWebViewItem()
 void RavelWebViewItem::shutdown()
 {
     closeActiveFileDialog();
+    // RAV-48: a closing tab ends any unload in progress and lets go of what upstream kept for it
+    // (its sessionStorage), so the UI process doesn't hold it after the tab is gone.
+    if (m_discardPhase != DiscardPhase::Idle)
+        declineDiscard();
+    setPendingDiscardRestore(nullptr, QString(), QString());
     cancelPendingVimProbe(/*replayKeys=*/false);
     if (VimHintController::instance()->isActiveForView(this))
         VimHintController::instance()->dismiss();
@@ -2408,6 +2410,17 @@ void RavelWebViewItem::ensurePageView()
     setCanGoBack(m_pageView->can_navigate_back());
     setCanGoForward(m_pageView->can_navigate_forward());
 
+    // RAV-48 smart resume: a tab Ravel unloaded comes back from what upstream kept for it (its
+    // sessionStorage, mute state and back/forward history, with where the user was in each
+    // entry), unless it is being sent somewhere else.
+    auto pendingRestore = std::exchange(m_pendingRestore, nullptr);
+    QString const restorePageUrl = std::exchange(m_pendingRestorePageUrl, QString());
+    QString const restoreResumeUrl = std::exchange(m_pendingRestoreResumeUrl, QString());
+    m_lastLoadRestoredKeptState = false;
+    bool const restoreStillWanted = pendingRestore && m_pendingHtml.isEmpty() && m_pendingUrl.isEmpty()
+        && (m_initialUrl.isEmpty()
+            || DiscardSnapshot::normalizeOriginAndPath(m_initialUrl) == DiscardSnapshot::normalizeOriginAndPath(restorePageUrl));
+
     if (!m_pendingHtml.isEmpty()) {
         auto html = m_pendingHtml;
         m_pendingHtml.clear();
@@ -2416,6 +2429,12 @@ void RavelWebViewItem::ensurePageView()
         auto url = m_pendingUrl;
         m_pendingUrl.clear();
         loadUrl(url);
+    } else if (restoreStillWanted && m_pageView->discard_bridge().restore(*pendingRestore, restoreResumeUrl)) {
+        m_lastLoadRestoredKeptState = true;
+        // Ravel's own mute setting is the tab's; upstream restored the page's earlier one.
+        m_pageView->set_page_mute_state(m_isMuted ? Web::HTML::MuteState::Muted : Web::HTML::MuteState::Unmuted);
+        setCanGoBack(m_pageView->can_navigate_back());
+        setCanGoForward(m_pageView->can_navigate_forward());
     } else if (!m_initialUrl.isEmpty()) {
         loadUrl(m_initialUrl);
     } else if (!m_url.isEmpty()) {
@@ -4075,59 +4094,15 @@ quint32 RavelWebViewItem::discardBlockers(DiscardReason reason) const
 {
     if (!m_pageView || !m_pageView->has_traversable())
         return DiscardBlocker::NotATab;
-
-    using Upstream = WebView::DiscardBlockers;
-    WebView::ViewImplementation::DiscardReason upstreamReason = WebView::ViewImplementation::DiscardReason::Inactivity;
-    switch (reason) {
-    case DiscardReason::Inactivity:
-        upstreamReason = WebView::ViewImplementation::DiscardReason::Inactivity;
-        break;
-    case DiscardReason::MemoryPressure:
-        upstreamReason = WebView::ViewImplementation::DiscardReason::MemoryPressure;
-        break;
-    case DiscardReason::UserRequest:
-        upstreamReason = WebView::ViewImplementation::DiscardReason::UserRequest;
-        break;
-    }
-    Upstream const upstream = m_pageView->query_discard_blockers(upstreamReason);
-
-    static constexpr struct {
-        Upstream from;
-        quint32 to;
-    } kMap[] = {
-        { Upstream::NotATab, DiscardBlocker::NotATab },
-        { Upstream::NotRestorable, DiscardBlocker::NotRestorable },
-        { Upstream::Visible, DiscardBlocker::Visible },
-        { Upstream::Pinned, DiscardBlocker::Pinned },
-        { Upstream::CurrentTabOfWindow, DiscardBlocker::CurrentTabOfWindow },
-        { Upstream::Loading, DiscardBlocker::Loading },
-        { Upstream::Crashed, DiscardBlocker::Crashed },
-        { Upstream::PlayingAudio, DiscardBlocker::PlayingAudio },
-        { Upstream::RecentlyPlayedAudio, DiscardBlocker::RecentlyPlayedAudio },
-        { Upstream::CapturingAudio, DiscardBlocker::CapturingAudio },
-        { Upstream::UsingLocation, DiscardBlocker::UsingLocation },
-        { Upstream::OwnsAView, DiscardBlocker::OwnsAView },
-        { Upstream::DevToolsConnected, DiscardBlocker::DevToolsConnected },
-        { Upstream::UserEdits, DiscardBlocker::UserEdits },
-        { Upstream::AwaitingPermissionPrompt, DiscardBlocker::AwaitingPermissionPrompt },
-        { Upstream::ChangedTitleWhileHidden, DiscardBlocker::ChangedTitleWhileHidden },
-        { Upstream::ChangedFaviconWhileHidden, DiscardBlocker::ChangedFaviconWhileHidden },
-        { Upstream::MayShowNotifications, DiscardBlocker::MayShowNotifications },
-        { Upstream::CapturingVideo, DiscardBlocker::CapturingVideo },
-    };
-    quint32 out = DiscardBlocker::None;
-    for (auto const& entry : kMap) {
-        if (has_flag(upstream, entry.from))
-            out |= entry.to;
-    }
-    return out | DiscardBlocker::ravelSide(m_filesSelected, showsPostResult(), reason);
+    return m_pageView->discard_bridge().blockers(reason)
+        | DiscardBlocker::ravelSide(m_filesSelected, showsPostResult(), reason);
 }
 
 bool RavelWebViewItem::discardingEndsAProcess() const
 {
     if (!m_pageView || !m_pageView->has_traversable())
         return false;
-    return m_pageView->discarding_ends_a_process();
+    return m_pageView->discard_bridge().discardingEndsAProcess();
 }
 
 void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot)> callback, int timeoutMs)
@@ -4146,12 +4121,14 @@ void RavelWebViewItem::captureDiscardSnapshot(std::function<void(DiscardSnapshot
     QString const capturedUrl = m_url;
     int const clampedTimeout = std::clamp(timeoutMs, 20, 1000);
 
-    QTimer::singleShot(clampedTimeout, this, [completed, cb, capturedUrl]() {
+    QTimer::singleShot(clampedTimeout, this, [completed, cb, capturedUrl, clampedTimeout]() {
         if (*completed)
             return;
         *completed = true;
+        std::cerr << "ravel-shell: smart resume: the page didn't answer within " << clampedTimeout << " ms\n";
         DiscardSnapshot fallback;
         fallback.url = capturedUrl;
+        fallback.captureTimedOut = true;
         (*cb)(std::move(fallback));
     });
 
@@ -4168,6 +4145,129 @@ void RavelWebViewItem::applyDiscardSnapshot(DiscardSnapshot const& snapshot)
     if (!m_pageView || !snapshot.valid)
         return;
     runJavaScript(DiscardSnapshot::buildRestoreScript(snapshot));
+}
+
+void RavelWebViewItem::beginDiscard(
+    DiscardReason reason,
+    std::function<void(DiscardPreparation preparation, DiscardSnapshot snapshot)> callback,
+    int timeoutMs)
+{
+    if (!callback)
+        return;
+    if (m_discardPhase != DiscardPhase::Idle) {
+        // One request at a time; the earlier one ends as declined.
+        declineDiscard();
+    }
+    m_discardCallback = std::move(callback);
+    quint64 const generation = ++m_discardGeneration;
+    QPointer<RavelWebViewItem> safeThis(this);
+
+    bool const hasPage = m_pageView && m_pageView->has_traversable() && !m_showingStartPage && !m_url.isEmpty();
+    if (!hasPage) {
+        // Nothing the user would miss: the tab unloads as it is, without asking upstream.
+        m_discardPhase = DiscardPhase::Capturing;
+        DiscardSnapshot nothing;
+        nothing.url = m_url;
+        finishDiscardRequest(DiscardPreparation::NothingToSave, std::move(nothing));
+        return;
+    }
+
+    auto& bridge = m_pageView->discard_bridge();
+    bridge.setOnReadyToDiscard([safeThis, generation]() {
+        if (safeThis && safeThis->m_discardGeneration == generation)
+            safeThis->handleUpstreamReadyToDiscard();
+    });
+    m_discardPhase = DiscardPhase::WaitingForUpstream;
+    // Upstream may answer synchronously (no page to wait for), which moves the phase on.
+    if (!bridge.requestDiscard(reason) && m_discardPhase == DiscardPhase::WaitingForUpstream) {
+        m_discardPhase = DiscardPhase::Capturing;
+        captureDiscardSnapshot([safeThis, generation](DiscardSnapshot snap) {
+            if (safeThis && safeThis->m_discardGeneration == generation)
+                safeThis->finishDiscardRequest(DiscardPreparation::NotReady, std::move(snap));
+        });
+        return;
+    }
+
+    // Upstream only asks while the tab stays hidden; a tab the user comes back to is never asked
+    // about, so Ravel gives up after timeoutMs and keeps it.
+    QTimer::singleShot(std::clamp(timeoutMs, 100, 10000), this, [safeThis, generation]() {
+        if (!safeThis || safeThis->m_discardGeneration != generation
+            || safeThis->m_discardPhase != DiscardPhase::WaitingForUpstream) {
+            return;
+        }
+        if (safeThis->m_pageView)
+            safeThis->m_pageView->discard_bridge().declineDiscard();
+        safeThis->m_discardPhase = DiscardPhase::Capturing;
+        safeThis->captureDiscardSnapshot([safeThis, generation](DiscardSnapshot snap) {
+            if (safeThis && safeThis->m_discardGeneration == generation)
+                safeThis->finishDiscardRequest(DiscardPreparation::NotReady, std::move(snap));
+        }, kDiscardCaptureTimeoutMs);
+    });
+}
+
+void RavelWebViewItem::handleUpstreamReadyToDiscard()
+{
+    if (m_discardPhase != DiscardPhase::WaitingForUpstream)
+        return;
+    m_discardPhase = DiscardPhase::Capturing;
+    quint64 const generation = m_discardGeneration;
+    QPointer<RavelWebViewItem> safeThis(this);
+    // Called from inside upstream's did_request_discard(): the capture script (and the caller's
+    // decision, which may drop this view) run on later event-loop turns.
+    captureDiscardSnapshot([safeThis, generation](DiscardSnapshot snap) {
+        if (safeThis && safeThis->m_discardGeneration == generation) {
+            DiscardPreparation const preparation = snap.captureTimedOut ? DiscardPreparation::CaptureTimedOut : DiscardPreparation::Ready;
+            safeThis->finishDiscardRequest(preparation, std::move(snap));
+        }
+    }, kDiscardCaptureTimeoutMs);
+}
+
+void RavelWebViewItem::finishDiscardRequest(DiscardPreparation preparation, DiscardSnapshot snapshot)
+{
+    if (m_discardPhase != DiscardPhase::Capturing)
+        return;
+    bool const upstreamSaidGo = preparation == DiscardPreparation::Ready || preparation == DiscardPreparation::CaptureTimedOut;
+    bool const stillPending = upstreamSaidGo && m_pageView && m_pageView->discard_bridge().requestPending();
+    // Upstream's go-ahead lapsed meanwhile (the tab was shown): it counts as never given.
+    if (upstreamSaidGo && !stillPending)
+        preparation = DiscardPreparation::NotReady;
+    m_discardPhase = stillPending ? DiscardPhase::AwaitingDecision : DiscardPhase::Idle;
+    auto callback = std::move(m_discardCallback);
+    m_discardCallback = nullptr;
+    if (!callback)
+        return;
+    // Never let the caller tear this view down from inside a LibWebView callback.
+    QTimer::singleShot(0, QCoreApplication::instance(), [callback = std::move(callback), preparation, snapshot = std::move(snapshot)]() mutable {
+        callback(preparation, std::move(snapshot));
+    });
+}
+
+bool RavelWebViewItem::keepDiscardState(DiscardSnapshot& snapshot)
+{
+    if (m_discardPhase != DiscardPhase::AwaitingDecision || !m_pageView) {
+        m_discardPhase = DiscardPhase::Idle;
+        return false;
+    }
+    m_discardPhase = DiscardPhase::Idle;
+    bool const refuse = std::exchange(m_refuseNextKeepStateForTesting, false);
+    // A POST result is reloaded by URL, never from its history entry (which could send the form again).
+    return m_pageView->discard_bridge().keepState(snapshot, /*keepHistory=*/!showsPostResult(), refuse);
+}
+
+void RavelWebViewItem::declineDiscard()
+{
+    ++m_discardGeneration;
+    m_discardPhase = DiscardPhase::Idle;
+    m_discardCallback = nullptr;
+    if (m_pageView)
+        m_pageView->discard_bridge().declineDiscard();
+}
+
+void RavelWebViewItem::setPendingDiscardRestore(std::shared_ptr<KeptDiscardState> kept, QString const& pageUrl, QString const& resumeUrl)
+{
+    m_pendingRestore = std::move(kept);
+    m_pendingRestorePageUrl = m_pendingRestore ? pageUrl : QString();
+    m_pendingRestoreResumeUrl = m_pendingRestore ? resumeUrl : QString();
 }
 
 void RavelWebViewItem::setMuted(bool muted)

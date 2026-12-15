@@ -876,7 +876,7 @@ overrides the user's levels.
 | `sessionStorage` | **Yes** | `keep_state_for_discarding()` |
 | Tab muted state | **Yes** | `keep_state_for_discarding()` |
 | Text in ordinary `<input>`, `<textarea>`, `<select>`, checkboxes, radios (top document) | **Yes** | Ravel `DiscardSnapshot` (existing, ≤ 16 KiB, matched by form/field index plus id/name) |
-| Passwords, card numbers, one-time codes, anything `autocomplete` marks sensitive | **Never saved** | `DiscardSnapshot::isSensitiveField` (existing) |
+| Passwords, card and bank numbers (`cvc`, `csc`, `iban`), one-time and verification codes (`otp`, `totp`, `mfa`, `2fa`, `verification_code`), PINs, captcha answers, short numeric code boxes (`inputmode=numeric`, `maxlength` ≤ 8), anything `autocomplete` marks sensitive | **Never saved** | `DiscardSnapshot::isSensitiveField`; one pattern shared by C++ and both page scripts |
 | Video and audio position in the top document (`<video>`, `<audio>`, including YouTube's player) | **Yes** | New: capture `currentTime`, `paused`, `playbackRate`, `volume`, `muted` per element, by index and `currentSrc`. Restore sets `currentTime` once `readyState ≥ HAVE_METADATA`, and **never autoplays** (the tab wasn't playing, or it wouldn't have been unloaded). |
 | YouTube, Vimeo and Twitch VOD position when the player script ignores `currentTime` before it's ready | **Yes** | Fallback: the restore URL gets the site's own time parameter (`&t=123s`, `#t=123`, `?t=1h2m3s`). This works even when the script restore fails. |
 | Scroll position inside scrolling panels (Gmail's message list, Discord or Slack channels, code viewers) | **No** | Upstream saves only the viewport for now (its own FIXME). Most of these apps restore their own position on reload. |
@@ -884,11 +884,53 @@ overrides the user's levels.
 | Text in rich editors (`contenteditable`: Gmail compose, Google Docs, Notion, Discord's message box) | **No** | Not a form field. This is why Ladybird's `UserEdits` blocker stops automatic unloads of such tabs: they stay frozen until you're done. |
 | In-memory app state (an open dialog, a draft only in JS memory, an infinite-scroll feed past its first page, a player queue) | **No** | Gone with the process. Single-page apps that keep state in the URL, `history.state` or `sessionStorage` come back; others reload to their start screen. |
 | Pages reached by submitting a form (POST) | **Not unloaded automatically** | Reloading could submit the form again, or GET a different page. Ravel sees the POST in the tab's current history entry (blocker `post-result`); such tabs stay frozen. A manual unload still works (asks first, Step 4). |
+| Earlier back/forward entries reached by a form POST | Come back, **loaded by address** | Upstream keeps the form body in each entry, so Back after a restore would send it again. Ravel drops those bodies from the kept history (`DiscardBridge`); Back loads the page by its address instead. |
 | Files chosen in a file input (an upload not sent yet) | **Not unloaded automatically** | Chosen files can't be restored. Ravel notes the choice when the file picker returns files (blocker `file-selected`) until the page is left; the tab stays frozen. |
 | `file://` pages with granted permissions | Reloaded, permissions not kept | Upstream behaviour. |
 
-Resume data is in memory only today (the existing `DiscardSnapshot` rule). Whether the video
-position and scroll should survive a browser restart is open question Q4.
+**Restart (Q4, answered (b)):** the video position and scroll position of an unloaded tab are saved
+in `session.json` (an additive `"resume"` object on the tab: `{"v":2, "scrollX", "scrollY",
+"media":[{"tag","index","time"}]}`; the session schema stays 1, so older builds still read the file).
+Form text, `sessionStorage` and media URLs stay in memory only. Tabs in a sandboxed Space save no
+resume point at all. After a restart the tab comes back from its URL (with the site's time parameter
+for YouTube, Vimeo and Twitch) and Ravel's restore script puts the video and scroll back.
+
+### 5.3 As built (Step 3)
+
+- Every upstream discard call lives in `shell/src/lifecycle/DiscardBridge.{h,cpp}`. Ravel claims
+  `supports_discarding()` only while it asks about blockers or runs its own `request_discard`, so
+  upstream's own `TabDiscarder` never unloads a Ravel tab by itself.
+- The flow is two-phase: `RavelWebViewItem::beginDiscard` runs the request and capture, then
+  `TabLifecycleManager` checks exemptions and blockers again before `keep_state_for_discarding()`.
+  A 2.5 s watchdog covers the case where upstream never calls back (the tab became visible).
+  The view reports how the save went (`DiscardPreparation`): a tab with nothing to save (no page,
+  the start page, an empty address) unloads as it is without asking upstream; an automatic unload
+  whose page never answered (upstream never said go, or Ravel's 1 s capture timed out, so typed text
+  and files waiting to upload are unknown) is declined as `state-not-kept`.
+- Restore order follows upstream's own Qt UI: `restore_state_of_discarded_tab` (`sessionStorage`)
+  first, then the history snapshot. The time URL replaces the current history entry's URL when only
+  its query or fragment differs.
+- A declined automatic unload (a blocker, files waiting, or `keep_state_for_discarding()` returning
+  nothing, logged as blocker `state-not-kept`) refreezes the tab and waits 5 minutes before trying
+  again. A manual "Unload tab" always unloads; if upstream keeps nothing, it falls back to Ravel's own
+  snapshot. A manually unloaded POST result comes back by URL without its history, so it can never
+  resubmit.
+- Restoring form fields writes and announces (`input`, `change`) only values that really change,
+  and for 1 s holds form submission unless the user acts, so a `<select onchange=submit()>` can't
+  send its form again.
+- What upstream keeps for an unloaded tab is forgotten when the tab is closed, reloaded with a new
+  page, or moved across a Space boundary (so `sessionStorage` never leaks between Spaces).
+- The only `set_pinned()` call is the test-only `setRefuseNextKeepStateForTesting`, which makes
+  `keep_state_for_discarding()` return nothing for one request.
+- **Files waiting to be uploaded (dropped or chosen):** Ravel doesn't forward desktop drops into
+  pages itself, so the guard is page-side. At unload time the capture script reports any
+  `<input type=file>` holding files (top document and same-origin frames), and the automatic unload
+  is declined with `file-selected`. **Limit:** an upload already in flight through `fetch`/XHR, or
+  files a page keeps only in JavaScript memory (no file input), can't be seen; such a tab can still
+  be unloaded automatically once it's past its Unload-after time.
+- Self-test: `ravel-shell --verify-resume` (local fixture sites, a sandboxed two-process restart
+  check; builds with tests on only, as the fixture video is built in there). `--verify-resume-live=<url> [--verify-resume-seconds=761]` runs the same check on a real
+  video page when the network allows.
 
 ---
 
@@ -989,7 +1031,8 @@ for YouTube, Vimeo and Twitch), `shell/src/model/TabManager.cpp:2823-2873` (swit
 - If `keep_state_for_discarding()` returns nothing, the tab stays loaded and frozen.
 
 **Risks:** the upstream discard API is new at pin `518646bc` and may change on pin bumps (keep it all
-in `DiscardBridge`, and `scripts/verify-ladybird-pin.sh` builds it); players that ignore
+in `DiscardBridge`; a pin bump shows up as a compile error in that one file when the shell is
+built, as `scripts/verify-ladybird-pin.sh` checks only the SDK's libraries, headers and helpers); players that ignore
 `currentTime` before they're ready (the URL fallback covers the big ones); sites that autoplay on load.
 
 ### Step 4: menus, hover meter, Settings → Performance, honest memory (fix #7)
@@ -1068,7 +1111,7 @@ Each has a recommendation; the design above already assumes it.
 - (b) Keep the 5 px frost dot on frozen tabs.
 - (c) Show the dot only while the pointer is over the sidebar.
 
-**Q4. Should your spot survive a browser restart?**
+**Q4. Should your spot survive a browser restart?** *Answered (b), built in Step 3 (§5.2).*
 - (a) Memory only, as today: a restart reloads unloaded tabs from the top.
 - (b) **Recommended:** save the video position and scroll position of unloaded tabs in `session.json`,
   but never form text (it can be personal).
