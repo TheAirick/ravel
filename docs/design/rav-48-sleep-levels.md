@@ -1062,6 +1062,40 @@ gating); `PopoverCard` gaining complexity (keep the new row types small, with th
 taller hover card overlapping the window bottom for the last rows (`PopoutGeometry` already clamps;
 add a test).
 
+**As built (Step 4).**
+
+- Menu rows live in one shared delegate, `PopoverMenuRow.qml`, used by both the menu and its submenu
+  (separators, headers, captions, swatches, chips with the inline duration field, icons, the
+  check/inherited slot and the right-hand hint). The Sleep submenu is built in one place,
+  `SleepMenu.js`, for the tab, folder, Essentials, Today and stacked-tab menus and for the level cell
+  on the Performance page. Its actions are `sleep|<tab|group|kind>|<id>|<op>|<arg>`.
+- Menu words come from `TabLifecycleManager::tabSleepInfo` / `groupSleepInfo` / `kindSleepInfo`,
+  which use the same resolver as the engine, so the "Use default" hint always says what really applies
+  and where it comes from. The hover meter's right-hand text is `SleepPolicy::meterNextStep`.
+- **Sidebar indicators:** option A (Erik's Q3). The frost dot is gone from `TabRow`, `FolderTile` and
+  `SplitTabRow`, and frozen rows are no longer dimmed; unloaded rows keep their quiet look. There is
+  no `[sidebar] sleep_indicator` key.
+- **Settings → Performance:** the Defaults card writes `[lifecycle.essentials|pinned|today]`. The
+  first change to any default rewrites old `exempt_pinned` / `discard_after` keys into those tables
+  (a small banner on the page says so and offers "Update now"). The card keeps one row the mockup
+  doesn't show, **Let hidden tabs sleep** (`lifecycle.enabled`), so the kill switch stays one click
+  away. "Unload after" dropdowns offer 15 min to 4 hours and Custom… (an inline field).
+- **`ravel status`** reads `/proc` itself and prints private memory per process kind (page
+  processes, shared helpers, Ravel itself) and the compressed amount; `--verbose` lists every process
+  and the sleeping tabs' scopes with `memory.current`. Only the shell knows which tab lives in which
+  page process, so the per-tab split stays on the Performance page; the CLI's Total is the same.
+- The palette command "Pause Idle Background Tabs" is now **Sleep Hidden Tabs Now** and applies each
+  tab's own level, like the Performance button. The palette badge says "Frozen".
+- The overview tile reads "Compressed (≈ 126 MB RAM)" (the Total row's wording) so it fits on one
+  line, and plain "Compressed" when nothing is compressed. Group headers in the Tabs table show
+  whenever Essentials are listed, so tabs below them never look like Essentials.
+- Without cgroup freezing (no systemd user session, or inside a sandbox) tabs can't freeze, so the
+  hover meter says "Unloads in …" for a hidden tab instead of "Freezes in …". Memory per tab still
+  works: the sampler gets each tab's processes from its web view, not from the cgroup.
+- **Unload tab** on a page that came from a form opens a small submenu instead of unloading at once:
+  "This page came from a form. Coming back reloads it without sending the form again." with
+  **Unload anyway**. Other pages unload straight away, as before.
+
 ### Step 5: the rules file and Settings → Rules
 
 **Files:** new `shell/src/rules/RulesFile.{h,cpp}` (parser on `TomlLite`, the §4.6 messages),
