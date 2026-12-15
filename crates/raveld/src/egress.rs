@@ -187,14 +187,106 @@ pub struct BlockedEgress {
     pub message: String,
 }
 
+impl BlockedEgress {
+    /// `host:port`, with IPv6 hosts bracketed (`[::1]:80`).
+    #[must_use]
+    pub fn target(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]:{}", self.host, self.port)
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// At most this many distinct refused targets are kept per run (a hostile page can fire
+/// thousands of requests); every refusal is still counted.
+pub const MAX_RECORDED_BLOCKS: usize = 50;
+/// At most this many targets are named in the stderr summary line.
+pub const MAX_LOGGED_BLOCKS: usize = 10;
+const MAX_LOGGED_HOST_LEN: usize = 253;
+
 /// What a proxy saw during one engine run.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EgressReport {
+    /// Distinct refused targets (host, port, reason), first refusal first, capped at
+    /// [`MAX_RECORDED_BLOCKS`]. The top-level page is the engine's first request, so its
+    /// refusal is always kept.
     pub blocked: Vec<BlockedEgress>,
+    /// Every refusal, including repeats and those past the cap.
+    pub refused_total: u32,
+    /// Refusals by policy (not counting DNS failures).
+    pub policy_refused_total: u32,
     pub allowed: u32,
 }
 
+/// Lowercase, brackets stripped, control and non-ASCII characters replaced, length capped,
+/// so a raw request-line host can never put control characters into logs.
+fn sanitize_logged_host(host: &str) -> String {
+    host.trim_start_matches('[')
+        .trim_end_matches(']')
+        .chars()
+        .take(MAX_LOGGED_HOST_LEN)
+        .map(|c| {
+            if c.is_ascii_graphic() {
+                c.to_ascii_lowercase()
+            } else {
+                '?'
+            }
+        })
+        .collect()
+}
+
 impl EgressReport {
+    /// Counts one refusal and remembers its target if it is new and there is room.
+    pub fn record_refusal(&mut self, host: &str, port: u16, reason: &'static str, message: &str) {
+        self.refused_total = self.refused_total.saturating_add(1);
+        if reason != "dns_failed" {
+            self.policy_refused_total = self.policy_refused_total.saturating_add(1);
+        }
+        let host = sanitize_logged_host(host);
+        if self.blocked.len() >= MAX_RECORDED_BLOCKS
+            || self
+                .blocked
+                .iter()
+                .any(|b| b.port == port && b.reason == reason && b.host == host)
+        {
+            return;
+        }
+        self.blocked.push(BlockedEgress {
+            host,
+            port,
+            reason,
+            message: message.to_owned(),
+        });
+    }
+
+    /// One bounded stderr line naming up to [`MAX_LOGGED_BLOCKS`] targets, or `None` when
+    /// nothing was refused.
+    #[must_use]
+    pub fn refusal_summary(&self) -> Option<String> {
+        if self.refused_total == 0 {
+            return None;
+        }
+        let mut list: Vec<String> = self
+            .blocked
+            .iter()
+            .take(MAX_LOGGED_BLOCKS)
+            .map(|b| format!("{} ({})", b.target(), b.reason))
+            .collect();
+        let unnamed = self.blocked.len().saturating_sub(MAX_LOGGED_BLOCKS);
+        if self.blocked.len() >= MAX_RECORDED_BLOCKS {
+            list.push(format!("and at least {unnamed} other target(s)"));
+        } else if unnamed > 0 {
+            list.push(format!("and {unnamed} other target(s)"));
+        }
+        Some(format!(
+            "ravel: network filter refused {} request(s) from the headless engine: {}",
+            self.refused_total,
+            list.join(", ")
+        ))
+    }
+
     /// The policy refusal (not a mere DNS failure) that matches `url`'s host and port, if any.
     #[must_use]
     pub fn blocked_for_url(&self, url: &str) -> Option<&BlockedEgress> {
@@ -211,12 +303,7 @@ impl EgressReport {
     /// Number of requests refused by policy (not counting DNS failures).
     #[must_use]
     pub fn policy_blocked_count(&self) -> u32 {
-        self.blocked
-            .iter()
-            .filter(|b| b.reason != "dns_failed")
-            .count()
-            .try_into()
-            .unwrap_or(u32::MAX)
+        self.policy_refused_total
     }
 }
 
@@ -271,15 +358,7 @@ impl Shared {
             .report
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        report.blocked.push(BlockedEgress {
-            host: host
-                .trim_start_matches('[')
-                .trim_end_matches(']')
-                .to_ascii_lowercase(),
-            port,
-            reason: err.reason(),
-            message: err.message().to_owned(),
-        });
+        report.record_refusal(host, port, err.reason(), err.message());
     }
 
     fn record_allowed(&self) {
@@ -775,7 +854,11 @@ mod tests {
             );
         }
         let report = proxy.stop();
-        assert!(report.blocked.len() >= 14, "{report:?}");
+        assert!(report.refused_total >= 14, "{report:?}");
+        assert!(
+            report.blocked.len() >= 13,
+            "distinct targets kept: {report:?}"
+        );
         assert_eq!(report.allowed, 0);
         assert_eq!(
             hits.load(Ordering::SeqCst),
@@ -922,17 +1005,60 @@ mod tests {
     }
 
     #[test]
+    fn refusal_log_is_bounded_deduplicated_and_sanitized() {
+        let mut report = EgressReport::default();
+        assert_eq!(report.refusal_summary(), None);
+        // The top-level page is refused first, then a hostile page floods the filter.
+        report.record_refusal("127.0.0.1", 80, "not_public", "page");
+        for i in 0..5000u32 {
+            report.record_refusal("127.0.0.1", 11434, "not_public", "repeat");
+            report.record_refusal(
+                &format!("10.0.{}.{}", i / 256, i % 256),
+                80,
+                "not_public",
+                "m",
+            );
+        }
+        report.record_refusal("[::1]", 631, "not_public", "v6");
+        report.record_refusal("evil\x1b[31m\nhost", 80, "invalid_url", "ctl");
+        assert_eq!(report.refused_total, 10_003);
+        assert_eq!(report.policy_blocked_count(), 10_003);
+        assert_eq!(report.blocked.len(), MAX_RECORDED_BLOCKS);
+        assert!(
+            report.blocked_for_url("http://127.0.0.1/").is_some(),
+            "the first (top-level) refusal is always kept"
+        );
+        let line = report.refusal_summary().expect("summary");
+        assert!(line.contains("refused 10003 request(s)"), "{line}");
+        assert!(
+            line.contains("127.0.0.1:80 (not_public), 127.0.0.1:11434 (not_public)"),
+            "{line}"
+        );
+        assert!(line.contains("and at least 40 other target(s)"), "{line}");
+        assert!(line.len() < 1024, "bounded line: {} bytes", line.len());
+
+        let mut small = EgressReport::default();
+        small.record_refusal("[::1]", 631, "not_public", "v6");
+        small.record_refusal("evil\x1b[31m\nhost", 80, "invalid_url", "ctl");
+        let line = small.refusal_summary().expect("summary");
+        assert!(
+            line.contains("[::1]:631 (not_public)"),
+            "IPv6 bracketed: {line}"
+        );
+        assert!(
+            line.contains("evil?[31m?host:80"),
+            "control chars replaced: {line}"
+        );
+        assert!(!line.chars().any(|c| c.is_control()), "{line:?}");
+    }
+
+    #[test]
     fn report_matches_blocked_top_level_url() {
-        let report = EgressReport {
-            blocked: vec![BlockedEgress {
-                host: "127.0.0.1".to_owned(),
-                port: 80,
-                reason: "not_public",
-                message: "x".to_owned(),
-            }],
-            allowed: 3,
-        };
+        let mut report = EgressReport::default();
+        report.record_refusal("127.0.0.1", 80, "not_public", "x");
+        report.record_refusal("unknown.example", 443, "dns_failed", "y");
         assert!(report.blocked_for_url("http://127.0.0.1/").is_some());
+        assert!(report.blocked_for_url("https://unknown.example/").is_none());
         assert!(report.blocked_for_url("http://127.0.0.1:8080/").is_none());
         assert!(report.blocked_for_url("https://example.com/").is_none());
         assert_eq!(report.policy_blocked_count(), 1);
