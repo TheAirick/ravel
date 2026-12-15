@@ -19,12 +19,12 @@
 #     --copy-back    copy the built .#ravel closure (engine, SDK, shell) back to the local store.
 #     --out FILE     also write the results table to FILE.
 #     --skip-cargo   leave out cargo test.
-# Environment (cloud VM mode), the same names runic-cloud-build reads:
-#   RUNIC_CLOUD_VM, RUNIC_CLOUD_PROJECT, RUNIC_CLOUD_ZONE, RUNIC_CLOUD_USER, RUNIC_CLOUD_KEY;
-#   unset values default to runic-cloud-build's own. RUNIC_CLOUD_KEEP=1 leaves the VM running.
-#   RAVEL_CLOUD_LOCK (default ~/.cache/ravel/cloud-build.lock): only one Ravel build on the VM at a time.
+# Cloud VM configuration, lock and ref-count: see scripts/lib/cloud-vm.sh (RUNIC_CLOUD_* as for
+# runic-cloud-build; RUNIC_CLOUD_KEEP=1 leaves the VM running).
 set -uo pipefail
 
+# Everything runs inside main(), so editing this file during a long run can't change what runs.
+main() {
 ROOT=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)
 REV=HEAD
 WORKTREE=0
@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
     --copy-back) COPY_BACK=1; shift ;;
     --out) OUT=$2; shift 2 ;;
     --skip-cargo) SKIP_CARGO=1; shift ;;
-    -h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "cloud-test: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -56,59 +56,24 @@ else
   fi
 fi
 
-KEY=${RUNIC_CLOUD_KEY:-$HOME/.ssh/runic_builder}
+# shellcheck source=scripts/lib/cloud-vm.sh
+. "$ROOT/scripts/lib/cloud-vm.sh"
+cloud_vm_config
+KEY=$CLOUD_KEY
 SSH_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10 -o ServerAliveInterval=30)
 [ -f "$KEY" ] && SSH_OPTS+=(-i "$KEY")
 
-# ---- the shared lock: one Ravel build/test on the VM at a time -------------------------------
-LOCK=${RAVEL_CLOUD_LOCK:-$HOME/.cache/ravel/cloud-build.lock}
-mkdir -p "$(dirname "$LOCK")"
-exec 9>"$LOCK"
-if ! flock -n 9; then
-  echo "cloud-test: waiting for $LOCK (another Ravel build is using the VM)..." >&2
-  flock 9
-fi
-
-# ---- start the VM and take part in runic-cloud-build's ref-count so auto-stop keeps working ----
 if [ -z "$HOST" ]; then
-  RCB=$(command -v runic-cloud-build 2>/dev/null || true)
-  rcb_default() { # runic-cloud-build's default for VAR=${ENVNAME:-default}
-    [ -n "$RCB" ] || return 0
-    sed -n "s/^$1=\${$2:-\(.*\)}\$/\1/p" "$(readlink -f "$RCB")" | head -n1
-  }
-  P=${RUNIC_CLOUD_PROJECT:-$(rcb_default P RUNIC_CLOUD_PROJECT)}
-  Z=${RUNIC_CLOUD_ZONE:-$(rcb_default Z RUNIC_CLOUD_ZONE)}
-  VM=${RUNIC_CLOUD_VM:-$(rcb_default VM RUNIC_CLOUD_VM)}
-  BUSER=${RUNIC_CLOUD_USER:-$(rcb_default BUSER RUNIC_CLOUD_USER)}
-  if [ -z "$P" ] || [ -z "$Z" ] || [ -z "$VM" ] || [ -z "$BUSER" ]; then
-    echo "cloud-test: no cloud VM configured (set RUNIC_CLOUD_* or use --host)" >&2
-    exit 69
-  fi
-  GCLOUD=$(command -v gcloud 2>/dev/null || ls /nix/store/*-google-cloud-sdk-*/bin/gcloud 2>/dev/null | head -n1)
-  [ -n "$GCLOUD" ] || { echo "cloud-test: gcloud not found" >&2; exit 69; }
-  ACT=$(runic-paths cache cloud/active 2>/dev/null || echo "${XDG_CACHE_HOME:-$HOME/.cache}/runic/cloud/active")
-  mkdir -p "$ACT"
-  me="$ACT/$$"
-  echo "ravel-cloud-test $ROOT $(date +%s)" > "$me"
-  cleanup() {
-    rm -f "$me"
-    for f in "$ACT"/*; do
-      [ -e "$f" ] || continue
-      b=$(basename "$f")
-      case "$b" in *[!0-9]*) continue ;; esac
-      kill -0 "$b" 2>/dev/null || rm -f "$f"
-    done
-    if [ -z "${RUNIC_CLOUD_KEEP:-}" ] && [ -z "$(ls -A "$ACT" 2>/dev/null)" ]; then
-      "$GCLOUD" compute instances stop "$VM" --project="$P" --zone="$Z" --quiet --async >/dev/null 2>&1 || true
-    fi
-  }
-  trap cleanup EXIT
-  "$GCLOUD" compute instances start "$VM" --project="$P" --zone="$Z" --quiet >/dev/null 2>&1 \
-    || { echo "cloud-test: VM $VM could not start" >&2; exit 69; }
-  IP=$("$GCLOUD" compute instances describe "$VM" --project="$P" --zone="$Z" \
-    --format='value(networkInterfaces[0].accessConfigs[0].natIP)' 2>/dev/null)
-  [ -n "$IP" ] || { echo "cloud-test: VM $VM has no external IP" >&2; exit 69; }
-  HOST="$BUSER@$IP"
+  cloud_vm_configured || { echo "cloud-test: no cloud VM configured (set RUNIC_CLOUD_* or use --host)" >&2; exit 69; }
+  # Count as a VM user before queueing for the lock, so the VM stays up while builds wait.
+  cloud_vm_register "ravel-cloud-test $ROOT"
+  trap cloud_vm_release EXIT
+  trap 'exit 130' INT TERM HUP
+  cloud_vm_lock
+  cloud_vm_start || { echo "cloud-test: VM $CLOUD_VM could not start" >&2; exit 69; }
+  HOST=$CLOUD_HOST
+else
+  cloud_vm_lock
 fi
 SSH=(ssh "${SSH_OPTS[@]}" "$HOST")
 ok=0
@@ -315,3 +280,7 @@ if [ -n "$OUT" ]; then
 fi
 rm -f "$REPORT"
 exit $rc
+}
+
+main "$@"
+exit $?

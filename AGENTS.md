@@ -101,11 +101,30 @@ scripts/cloud-test.sh --host user@machine  # any other SSH machine with Nix
 ```
 
 - It takes the shared lock `~/.cache/ravel/cloud-build.lock`, so only one Ravel build runs on the VM at
-  a time. Wrap any other `runic-cloud-build` call for Ravel in the same lock:
-  `flock ~/.cache/ravel/cloud-build.lock runic-cloud-build <flake> <attr>`.
-- It joins `runic-cloud-build`'s ref-count, so the VM still stops by itself when the last user is done.
+  a time, and it counts itself as a VM user *before* queueing for that lock (see below).
 - The builder is an AMD Zen 3 (no AVX-512), unlike the main development PC, so a clean pass proves the
   engine and shell aren't tied to the build machine's CPU.
 - Precondition: the test machine needs a user D-Bus session bus (`/run/user/<uid>/bus`) for
   `--verify-lifecycle`'s systemd freeze backend. On Debian/Ubuntu that is the `dbus-user-session`
   package; the script fails at once with that fix if the bus is missing.
+
+### Building in the cloud: `scripts/cloud-build.sh`
+
+Every Ravel build on the shared cloud builder goes through `scripts/cloud-build.sh`, never a bare
+`runic-cloud-build` (which belongs to the RunicOS tools and stays unchanged):
+
+```sh
+scripts/cloud-build.sh . ravel                 # same arguments as runic-cloud-build
+scripts/cloud-build.sh . ladybird-engine --keep-failed
+```
+
+1. It writes its PID into `runic-cloud-build`'s active directory (`RUNIC_CLOUD_ACTIVE`, else
+   `runic-paths cache cloud/active`) *before* waiting for the lock, so the VM stays up while a queue
+   exists instead of stopping after every build. Cleanup only ever removes files of dead PIDs.
+2. It waits for `~/.cache/ravel/cloud-build.lock`: one Ravel build on the VM at a time.
+3. It runs `runic-cloud-build`. On exit code 69 (the VM couldn't start, e.g. it was still stopping) it
+   waits for the instance to leave `STOPPING` and retries up to 5 times (30 s, 60 s, 120 s, 240 s, 480 s).
+4. It removes its PID file at the end; the last user out stops the VM.
+
+`scripts/cloud-test.sh` uses the same helpers (`scripts/lib/cloud-vm.sh`). Both scripts run their whole
+body from a `main()` function, so editing them while a long build runs can't change what runs.
